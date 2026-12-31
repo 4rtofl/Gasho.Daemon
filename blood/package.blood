@@ -1,0 +1,9 @@
+Package {
+    name: "gasho"
+    version: "0.1.0"
+    entry: "gasho.daemon.main"
+    ffi: Ffi {
+        symbols: ["gn_*", "getpid", "getuid", "gethostname", "getpwuid", "localtime_r", "setrlimit", "getrlimit", "kill", "fork", "setsid", "execvp", "_exit", "chmod", "umask", "mkdtemp", "isatty", "tcgetattr", "tcsetattr", "ioctl", "inotify_init1", "inotify_add_watch", "inotify_rm_watch"]
+        linux: Link { libs: ["gasho_blood_native", "dl", "m", "pthread"], lib_dirs: ["vendor/lib"] }
+    }
+}

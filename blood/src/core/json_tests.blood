@@ -1,0 +1,29 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.json
+
+priv fn round(s: str) -> str {
+    try { write(parse(s)?) } catch { Bad { message } => message }
+}
+
+test "a value is written as serde_json writes it" {
+    assert round("{\"b\":1,\"a\":[1.0,null,true,-0.0],\"b\":2}") == "{\"b\":2,\"a\":[1.0,null,true,-0.0]}"
+    assert round("[1e-5, 1e16, 1e17, 1004.9999999999999, -3, 18446744073709551615, 18446744073709551616]") == "[0.00001,1e16,1e17,1004.9999999999999,-3,18446744073709551615,1.8446744073709552e19]"
+    assert round("[1.5e300, 100.0, 1e100, 2.5e-8, -0]") == "[1.5e300,100.0,1e100,2.5e-8,-0.0]"
+    assert round("\"a\\u0001\\n\\/日本\\uD83D\\uDE00\"") == "\"a\\u0001\\n/日本😀\""
+}
+
+test "bad JSON fails in serde_json's words" {
+    assert round("") == "EOF while parsing a value at line 1 column 0"
+    assert round("{,}") == "key must be a string at line 1 column 2"
+    assert round("[1,]") == "trailing comma at line 1 column 4"
+    assert round("nul") == "EOF while parsing a value at line 1 column 3"
+    assert round("1 2") == "trailing characters at line 1 column 3"
+}
+
+test "pretty form" {
+    let v = try { parse("{\"a\":{},\"b\":[1]}")? } catch { Bad { .. } => Value.Null }
+    assert write_pretty(v) == "{\n  \"a\": {},\n  \"b\": [\n    1\n  ]\n}"
+}

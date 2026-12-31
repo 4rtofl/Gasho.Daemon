@@ -1,0 +1,641 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// JSON as `serde_json` with `preserve_order` and `float_roundtrip` reads and writes it: keys keep their order, a
+/// number is an unsigned or negative integer or an f64, and `write` gives the compact form byte for byte.
+namespace gasho.json
+
+/// A JSON value. `Obj` keeps its keys in order; a repeated key keeps its first place and its last value.
+pub enum Value {
+    Null
+    Bool(bool)
+    Int(i64)
+    UInt(u64)
+    Float(f64)
+    Str(str)
+    Arr(Vec<Value>)
+    Obj(Map<str, Value>)
+}
+
+/// Why text is not JSON, in serde_json's words ("expected value at line 1 column 1").
+pub struct Bad {
+    message: str
+}
+
+pub const MAX_DEPTH: u64 = 128
+
+priv struct Parser {
+    src: Vec<u8>
+    at: u64
+}
+
+/// Parses the whole text; anything but blanks after the value fails.
+pub fn parse(s: str) -> Value fails { Bad } {
+    parse_bytes(std.bytes.of_str(s))?
+}
+
+pub fn parse_bytes(src: [u8]) -> Value fails { Bad } {
+    let p = Parser { src: src.to_vec(), at: 0 }
+    blanks(mut p)
+    let v = value(mut p, 0)?
+    blanks(mut p)
+    if p.at < p.src.len() {
+        fail error(p, "trailing characters")
+    }
+    v
+}
+
+priv fn error(p: Parser, what: str) -> Bad {
+    let line: u64 = 1
+    let start: u64 = 0
+    let stop = if p.at < p.src.len() { p.at } else { p.src.len() }
+    for i in 0..stop {
+        if p.src[i] == '\n' {
+            line += 1
+            start = i + 1
+        }
+    }
+    let column = if p.at < p.src.len() { p.at - start + 1 } else { p.src.len() - start }
+    Bad { message: "$what at line $line column $column" }
+}
+
+priv fn blanks(mut p: Parser) {
+    while p.at < p.src.len() {
+        let c = p.src[p.at]
+        if c == ' ' || c == '\n' || c == '\r' || c == '\t' {
+            p.at += 1
+        } else {
+            break
+        }
+    }
+}
+
+priv fn value(mut p: Parser, depth: u64) -> Value fails { Bad } {
+    if p.at >= p.src.len() {
+        fail error(p, "EOF while parsing a value")
+    }
+    let c = p.src[p.at]
+    if c == '{' {
+        if depth >= MAX_DEPTH { fail error(p, "recursion limit exceeded") }
+        object(mut p, depth + 1)?
+    } else if c == '[' {
+        if depth >= MAX_DEPTH { fail error(p, "recursion limit exceeded") }
+        array(mut p, depth + 1)?
+    } else if c == '"' {
+        Value.Str(string(mut p)?)
+    } else if c == '-' || (c >= '0' && c <= '9') {
+        number(mut p)?
+    } else if literal(mut p, "null")? {
+        Value.Null
+    } else if literal(mut p, "true")? {
+        Value.Bool(true)
+    } else if literal(mut p, "false")? {
+        Value.Bool(false)
+    } else {
+        fail error(p, "expected value")
+    }
+}
+
+/// Whether the literal starts here (and then takes it). A wrong literal that starts alike fails.
+priv fn literal(mut p: Parser, word: str) -> bool fails { Bad } {
+    if p.src[p.at] != word.byte(0) {
+        return false
+    }
+    for i in 0..word.len() {
+        if p.at >= p.src.len() {
+            fail error(p, "EOF while parsing a value")
+        }
+        if p.src[p.at] != word.byte(i) {
+            fail error(p, "expected ident")
+        }
+        p.at += 1
+    }
+    true
+}
+
+priv fn object(mut p: Parser, depth: u64) -> Value fails { Bad } {
+    p.at += 1
+    let m: Map<str, Value> = Map.new()
+    let first = true
+    while true {
+        blanks(mut p)
+        if p.at >= p.src.len() { fail error(p, "EOF while parsing an object") }
+        if p.src[p.at] == '}' {
+            p.at += 1
+            break
+        }
+        if !first {
+            if p.src[p.at] != ',' { fail error(p, "expected `,` or `}`") }
+            p.at += 1
+            blanks(mut p)
+            if p.at >= p.src.len() { fail error(p, "EOF while parsing a value") }
+            if p.src[p.at] == '}' { fail error(p, "trailing comma") }
+        }
+        first = false
+        if p.src[p.at] != '"' { fail error(p, "key must be a string") }
+        let key = string(mut p)?
+        blanks(mut p)
+        if p.at >= p.src.len() { fail error(p, "EOF while parsing an object") }
+        if p.src[p.at] != ':' { fail error(p, "expected `:`") }
+        p.at += 1
+        blanks(mut p)
+        let v = value(mut p, depth)?
+        let _ = m.put(move key, move v)
+    }
+    Value.Obj(move m)
+}
+
+priv fn array(mut p: Parser, depth: u64) -> Value fails { Bad } {
+    p.at += 1
+    let items: Vec<Value> = []
+    let first = true
+    while true {
+        blanks(mut p)
+        if p.at >= p.src.len() { fail error(p, "EOF while parsing a list") }
+        if p.src[p.at] == ']' {
+            p.at += 1
+            break
+        }
+        if !first {
+            if p.src[p.at] != ',' { fail error(p, "expected `,` or `]`") }
+            p.at += 1
+            blanks(mut p)
+            if p.at < p.src.len() && p.src[p.at] == ']' { fail error(p, "trailing comma") }
+        }
+        first = false
+        let v = value(mut p, depth)?
+        items.push(move v)
+    }
+    Value.Arr(move items)
+}
+
+priv fn hex4(mut p: Parser) -> u32 fails { Bad } {
+    let n: u32 = 0
+    for _ in 0..4 {
+        if p.at >= p.src.len() { fail error(p, "EOF while parsing a string") }
+        let c = p.src[p.at]
+        let d = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else {
+            fail error(p, "invalid escape")
+        }
+        n = n * 16 + d.to_u32()
+        p.at += 1
+    }
+    n
+}
+
+priv fn string(mut p: Parser) -> str fails { Bad } {
+    p.at += 1
+    let out = std.bytes.Bytes.new()
+    while true {
+        let start = p.at
+        while p.at < p.src.len() {
+            let c = p.src[p.at]
+            if c == '"' || c == '\\' || c < 32 { break }
+            p.at += 1
+        }
+        out.push_bytes(p.src.view_of()[start..p.at])
+        if p.at >= p.src.len() { fail error(p, "EOF while parsing a string") }
+        let c = p.src[p.at]
+        if c == '"' {
+            p.at += 1
+            break
+        }
+        if c < 32 { fail error(p, "control character (\\u0000-\\u001F) found while parsing a string") }
+        p.at += 1
+        if p.at >= p.src.len() { fail error(p, "EOF while parsing a string") }
+        let e = p.src[p.at]
+        p.at += 1
+        if e == '"' || e == '\\' || e == '/' {
+            out.push_byte(e)
+        } else if e == 'b' {
+            out.push_byte(8)
+        } else if e == 'f' {
+            out.push_byte(12)
+        } else if e == 'n' {
+            out.push_byte('\n')
+        } else if e == 'r' {
+            out.push_byte('\r')
+        } else if e == 't' {
+            out.push_byte('\t')
+        } else if e == 'u' {
+            let u = hex4(mut p)?
+            let scalar = if u >= 0xDC00u32 && u <= 0xDFFFu32 {
+                fail error(p, "lone leading surrogate in hex escape")
+            } else if u >= 0xD800u32 && u <= 0xDBFFu32 {
+                if p.at + 1 >= p.src.len() || p.src[p.at] != '\\' || p.src[p.at + 1] != 'u' {
+                    fail error(p, "unexpected end of hex escape")
+                }
+                p.at += 2
+                let low = hex4(mut p)?
+                if low < 0xDC00u32 || low > 0xDFFFu32 { fail error(p, "lone leading surrogate in hex escape") }
+                0x10000u32 + (u - 0xD800u32) * 1024u32 + (low - 0xDC00u32)
+            } else {
+                u
+            }
+            let s = std.text.from_scalar(scalar)
+            out.push_str(s)
+        } else {
+            fail error(p, "invalid escape")
+        }
+    }
+    out.to_str() catch { _ => { fail error(p, "invalid unicode code point") } }
+}
+
+priv fn digit(p: Parser) -> bool {
+    p.at < p.src.len() && p.src[p.at] >= '0' && p.src[p.at] <= '9'
+}
+
+priv fn number(mut p: Parser) -> Value fails { Bad } {
+    let start = p.at
+    let negative = p.src[p.at] == '-'
+    if negative { p.at += 1 }
+    if !digit(p) { fail error(p, "invalid number") }
+    if p.src[p.at] == '0' {
+        p.at += 1
+        if digit(p) { fail error(p, "invalid number") }
+    } else {
+        while digit(p) { p.at += 1 }
+    }
+    let float = false
+    if p.at < p.src.len() && p.src[p.at] == '.' {
+        float = true
+        p.at += 1
+        if !digit(p) { fail error(p, "invalid number") }
+        while digit(p) { p.at += 1 }
+    }
+    if p.at < p.src.len() && (p.src[p.at] == 'e' || p.src[p.at] == 'E') {
+        float = true
+        p.at += 1
+        if p.at < p.src.len() && (p.src[p.at] == '+' || p.src[p.at] == '-') { p.at += 1 }
+        if !digit(p) { fail error(p, "invalid number") }
+        while digit(p) { p.at += 1 }
+    }
+    let text = std.text.from_utf8_slice(p.src.view_of()[start..p.at]) catch { _ => { fail error(p, "invalid number") } }
+    if !float {
+        if !negative {
+            let u: Option<u64> = try std.num.parse_u64(text)
+            if u is .Some(n) { return Value.UInt(n) }
+        } else {
+            let i: Option<i64> = try std.num.parse_i64(text)
+            if i is .Some(n) {
+                if n != 0 { return Value.Int(n) }
+            }
+        }
+    }
+    let f = std.num.parse_f64(text) catch { _ => { fail error(p, "number out of range") } }
+    if !f.is_finite() { fail error(p, "number out of range") }
+    Value.Float(f)
+}
+
+// ---- Writing ----------------------------------------------------------------------------------------------------------
+
+/// The shortest digits that read back as a finite, positive `x`, and the decimal exponent: x = 0.d1d2d3… × 10^point.
+pub struct Digits {
+    digits: str
+    point: i64
+}
+
+pub fn shortest(x: f64) -> Digits {
+    let s = ""
+    std.text.push_f64_shortest(mut s, x)
+    let b = std.bytes.of_str(s)
+    let digits = ""
+    let point: i64 = 0
+    let seen_point = false
+    let exp: i64 = 0
+    let exp_neg = false
+    let in_exp = false
+    for c in b {
+        if in_exp {
+            if c == '-' {
+                exp_neg = true
+            } else if c >= '0' && c <= '9' {
+                exp = exp * 10 + (c - '0').to_i64()
+            }
+        } else if c >= '0' && c <= '9' {
+            digits.push_byte(c)
+            if !seen_point { point += 1 }
+        } else if c == '.' {
+            seen_point = true
+        } else if c == 'e' || c == 'E' {
+            in_exp = true
+        }
+    }
+    if exp_neg { point -= exp } else { point += exp }
+    // Leading zeros do not count, nor trailing ones.
+    let from: u64 = 0
+    while from + 1 < digits.len() && digits.byte(from) == '0' {
+        from += 1
+        point -= 1
+    }
+    let to = digits.len()
+    while to > from + 1 && digits.byte(to - 1) == '0' {
+        to -= 1
+    }
+    Digits { digits: digits[from..to].clone(), point: point }
+}
+
+priv fn zeros(mut out: std.bytes.Bytes, n: i64) {
+    let i: i64 = 0
+    while i < n {
+        out.push_byte('0')
+        i += 1
+    }
+}
+
+/// An f64 as serde_json writes it (ryu): "1.0", "-0.0", "1e30", "1.2345e-7", "0.00001".
+pub fn push_float(mut out: std.bytes.Bytes, x: f64) {
+    if !x.is_finite() {
+        out.push_str("null")
+        return
+    }
+    if x.to_bits() >> 63 != 0 { out.push_byte('-') }
+    let a = if x < 0.0 { 0.0 - x } else { x }
+    if a == 0.0 {
+        out.push_str("0.0")
+        return
+    }
+    let d = shortest(a)
+    let digits = d.digits
+    let k = digits.len().to_i64()
+    let kk = d.point
+    if 0 <= kk - k && kk <= 16 {
+        out.push_str(digits)
+        zeros(mut out, kk - k)
+        out.push_str(".0")
+    } else if 0 < kk && kk <= 16 {
+        out.push_str(digits[0..kk.to_u64()])
+        out.push_byte('.')
+        out.push_str(digits[kk.to_u64()..digits.len()])
+    } else if -5 < kk && kk <= 0 {
+        out.push_str("0.")
+        zeros(mut out, 0 - kk)
+        out.push_str(digits)
+    } else {
+        out.push_str(digits[0..1])
+        if k > 1 {
+            out.push_byte('.')
+            out.push_str(digits[1..digits.len()])
+        }
+        out.push_byte('e')
+        out.push_i64(kk - 1)
+    }
+}
+
+/// A string with its quotes, escaped as serde_json (and JSON.stringify) escape it.
+pub fn push_string(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let b = std.bytes.of_str(s)
+    let from: u64 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        if c == '"' || c == '\\' || c < 32 {
+            out.push_bytes(b.view_of()[from..i])
+            from = i + 1
+            out.push_byte('\\')
+            if c == '"' || c == '\\' {
+                out.push_byte(c)
+            } else if c == 8 {
+                out.push_byte('b')
+            } else if c == 12 {
+                out.push_byte('f')
+            } else if c == '\n' {
+                out.push_byte('n')
+            } else if c == '\r' {
+                out.push_byte('r')
+            } else if c == '\t' {
+                out.push_byte('t')
+            } else {
+                out.push_str("u00")
+                out.push_hex(c.to_u64(), 2, .Lower)
+            }
+        }
+    }
+    out.push_bytes(b.view_of()[from..b.len()])
+    out.push_byte('"')
+}
+
+pub fn push_value(mut out: std.bytes.Bytes, v: Value) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Int(i) => out.push_i64(i)
+        .UInt(u) => out.push_u64(u)
+        .Float(f) => push_float(mut out, f)
+        .Str(s) => push_string(mut out, s)
+        .Arr(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                push_value(mut out, items[i])
+            }
+            out.push_byte(']')
+        }
+        .Obj(m) => {
+            out.push_byte('{')
+            let keys = m.keys_view()
+            let vals = m.values_view()
+            for i in 0..keys.len() {
+                if i > 0 { out.push_byte(',') }
+                push_string(mut out, keys[i])
+                out.push_byte(':')
+                push_value(mut out, vals[i])
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+/// `serde_json::to_string`.
+pub fn write(v: Value) -> str {
+    let out = std.bytes.Bytes.new()
+    push_value(mut out, v)
+    out.to_str() catch { _ => "" }
+}
+
+priv fn newline(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..depth {
+        out.push_str("  ")
+    }
+}
+
+priv fn push_pretty(mut out: std.bytes.Bytes, v: Value, depth: u64) {
+    match v {
+        .Arr(items) => {
+            if items.is_empty() {
+                out.push_str("[]")
+            } else {
+                out.push_byte('[')
+                for i in 0..items.len() {
+                    if i > 0 { out.push_byte(',') }
+                    newline(mut out, depth + 1)
+                    push_pretty(mut out, items[i], depth + 1)
+                }
+                newline(mut out, depth)
+                out.push_byte(']')
+            }
+        }
+        .Obj(m) => {
+            if m.is_empty() {
+                out.push_str("{}")
+            } else {
+                out.push_byte('{')
+                let keys = m.keys_view()
+                let vals = m.values_view()
+                for i in 0..keys.len() {
+                    if i > 0 { out.push_byte(',') }
+                    newline(mut out, depth + 1)
+                    push_string(mut out, keys[i])
+                    out.push_str(": ")
+                    push_pretty(mut out, vals[i], depth + 1)
+                }
+                newline(mut out, depth)
+                out.push_byte('}')
+            }
+        }
+        _ => push_value(mut out, v)
+    }
+}
+
+/// `serde_json::to_string_pretty`.
+pub fn write_pretty(v: Value) -> str {
+    let out = std.bytes.Bytes.new()
+    push_pretty(mut out, v, 0)
+    out.to_str() catch { _ => "" }
+}
+
+// ---- Reading a value ---------------------------------------------------------------------------------------------------
+
+pub fn Value.is_null(v: Value) -> bool {
+    match v {
+        .Null => true
+        _ => false
+    }
+}
+
+pub fn Value.as_str(v: Value) -> Option<str> {
+    match v {
+        .Str(s) => .Some(s.clone())
+        _ => .None
+    }
+}
+
+pub fn Value.as_bool(v: Value) -> Option<bool> {
+    match v {
+        .Bool(b) => .Some(b)
+        _ => .None
+    }
+}
+
+/// As serde_json's `as_i64`: integers that fit only, not floats.
+pub fn Value.as_i64(v: Value) -> Option<i64> {
+    match v {
+        .Int(i) => .Some(i)
+        .UInt(u) => if u <= 9223372036854775807u64 { .Some(u.to_i64()) } else { .None }
+        _ => .None
+    }
+}
+
+pub fn Value.as_u64(v: Value) -> Option<u64> {
+    match v {
+        .UInt(u) => .Some(u)
+        _ => .None
+    }
+}
+
+/// Any number as f64.
+pub fn Value.as_f64(v: Value) -> Option<f64> {
+    match v {
+        .Int(i) => .Some(i.to_f64())
+        .UInt(u) => .Some(u.to_f64())
+        .Float(f) => .Some(f)
+        _ => .None
+    }
+}
+
+/// The member of an object (a copy); None when `v` is no object or has no such key.
+pub fn Value.get(v: Value, key: str) -> Option<Value> {
+    match v {
+        .Obj(m) => if m.get_view_str(key) is .Some(x) { .Some(x.clone()) } else { .None }
+        _ => .None
+    }
+}
+
+/// `v.get(key).and_then(Value::as_str)`.
+pub fn Value.str_at(v: Value, key: str) -> Option<str> {
+    match v {
+        .Obj(m) => if m.get_view_str(key) is .Some(x) { x.as_str() } else { .None }
+        _ => .None
+    }
+}
+
+pub fn Value.i64_at(v: Value, key: str) -> Option<i64> {
+    match v {
+        .Obj(m) => if m.get_view_str(key) is .Some(x) { x.as_i64() } else { .None }
+        _ => .None
+    }
+}
+
+pub fn Value.bool_at(v: Value, key: str) -> Option<bool> {
+    match v {
+        .Obj(m) => if m.get_view_str(key) is .Some(x) { x.as_bool() } else { .None }
+        _ => .None
+    }
+}
+
+// ---- Building a value --------------------------------------------------------------------------------------------------
+
+/// An empty object, to fill with `set`.
+pub fn object_new() -> Value {
+    let m: Map<str, Value> = Map.new()
+    Value.Obj(move m)
+}
+
+/// Sets a key of an object (a no-op for other values): a new key goes last, a key already there keeps its place.
+pub fn Value.set(mut v: Value, key: str, move item: Value) {
+    match move v {
+        .Obj(m) => {
+            let _ = m.put(key.clone(), move item)
+            v = Value.Obj(move m)
+        }
+        other => {
+            v = move other
+        }
+    }
+}
+
+pub fn Value.set_str(mut v: Value, key: str, s: str) {
+    v.set(key, Value.Str(s.clone()))
+}
+
+/// Removes a key, as serde_json's `remove` does (the last key takes its place).
+pub fn Value.remove(mut v: Value, key: str) -> Option<Value> {
+    match move v {
+        .Obj(m) => {
+            let taken = m.remove(key.clone())
+            v = Value.Obj(move m)
+            taken
+        }
+        other => {
+            v = move other
+            .None
+        }
+    }
+}
+
+/// A number as serde_json makes it from an i64.
+pub fn num(i: i64) -> Value {
+    if i < 0 { Value.Int(i) } else { Value.UInt(i.to_u64()) }
+}
+
+pub fn text(s: str) -> Value {
+    Value.Str(s.clone())
+}
