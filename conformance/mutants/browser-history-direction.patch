@@ -1,0 +1,13 @@
+diff --git a/daemon/src/browser/run.rs b/daemon/src/browser/run.rs
+index e2ac3e00..82f12b83 100644
+--- a/daemon/src/browser/run.rs
++++ b/daemon/src/browser/run.rs
+@@ -1468,7 +1468,7 @@ impl Run {
+                 let (cdp, session) = (t.cdp.clone(), t.session.clone());
+                 tokio::spawn(async move {
+                     let history = tab::history(&cdp, &session).await;
+-                    let forward = action == HubToDaemonAction::Forward;
++                    let forward = action == HubToDaemonAction::Back;
+                     if let Some(id) = history.and_then(|h| beside(&h, forward)) {
+                         let to = json!({ "entryId": id });
+                         cdp.tell(Some(&session), "Page.navigateToHistoryEntry", to);

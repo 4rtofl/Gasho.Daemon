@@ -1,0 +1,13 @@
+diff --git a/daemon/src/control.rs b/daemon/src/control.rs
+index bed615ec..a64079c5 100644
+--- a/daemon/src/control.rs
++++ b/daemon/src/control.rs
+@@ -1029,7 +1029,7 @@ pub async fn session_command(args: &[String], io: &SessionCliIo<'_>) -> Result<(
+                     text.as_str(),
+                     text_field(m, "error").unwrap_or(""),
+                 ];
+-                (io.out)(cols.join("\t").trim_end());
++                (io.out)(cols.join(" ").trim_end());
+             }
+             return Ok(());
+         }

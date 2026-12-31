@@ -1,0 +1,40 @@
+{
+  "id": "terminal-host/screen-alt",
+  "parties": {
+    "facts": [
+      {
+        "screen": {
+          "ansi": "alternate                               \n                                        \n                                        \n                                        \n                                        \n                                        \n                                        \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "attached": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J\u001b[?1049h\u001b[H\u001b[2Jalternate\r\n\r\n\r\n\r\n\r\n\r\n\r\n\u001b[1;10H"
+          }
+        ]
+      },
+      {
+        "attached small": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J\u001b[?1049h\u001b[H\u001b[2Jalternate\r\n\r\n\r\n\u001b[1;10H"
+          }
+        ]
+      },
+      {
+        "screen small": {
+          "ansi": "alternate   \n            \n            \n            ",
+          "ok": true
+        }
+      }
+    ]
+  },
+  "title": "the screen after writing alt: screen, and what a viewer is sent on attaching"
+}

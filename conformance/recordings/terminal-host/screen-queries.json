@@ -1,0 +1,40 @@
+{
+  "id": "terminal-host/screen-queries",
+  "parties": {
+    "facts": [
+      {
+        "screen": {
+          "ansi": "^[[1;1R^[[?1;2c^[[>0;276;0c^[[0n0000000 \n033   [   1   ;   1   R 033   [   ?   1 \n  ;   2   c 033   [   >                 \n                       0000020   0   ;  \n 2   7   6   ;   0   c 033   [   0   n  \n                                      00\n00034                                   \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "attached": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J^[[1;1R^[[?1;2c^[[>0;276;0c^[[0n0000000 033   [   1   ;   1   R 033   [   ?   1   ;   2   c 033   [   >\r\n                       0000020   0   ;   2   7   6   ;   0   c 033   [   0   n\r\n                                      0000034\r\n\u001b[8;6H"
+          }
+        ]
+      },
+      {
+        "attached small": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J^[[1;1R^[[?1;2c^[[>0;276;0c^[[0n0000000 033   [   1   ;   1   R 033   [   ?   1   ;   2   c 033   [   >\r\n                       0000020   0   ;   2   7   6   ;   0   c 033   [   0   n\r\n                                      0000034\r\n\u001b[4;6H"
+          }
+        ]
+      },
+      {
+        "screen small": {
+          "ansi": "            \n            \n  0000034   \n            ",
+          "ok": true
+        }
+      }
+    ]
+  },
+  "title": "the screen after writing queries: screen, and what a viewer is sent on attaching"
+}

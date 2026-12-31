@@ -1,0 +1,13 @@
+diff --git a/daemon/src/browser/run.rs b/daemon/src/browser/run.rs
+index e2ac3e00..ac84e3bb 100644
+--- a/daemon/src/browser/run.rs
++++ b/daemon/src/browser/run.rs
+@@ -1486,7 +1486,7 @@ fn beside(history: &Value, forward: bool) -> Option<i64> {
+     let entries = history["entries"].as_array()?;
+     let web = |e: &&Value| e["url"].as_str().is_some_and(address::is_web);
+     let found = if forward {
+-        entries.iter().skip(at + 1).find(web)
++        entries.iter().skip(at + 2).find(web)
+     } else {
+         entries.iter().take(at).rfind(web)
+     };

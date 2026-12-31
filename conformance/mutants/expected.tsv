@@ -1,0 +1,10 @@
+orchestration-max-tasks	orchestration/roster
+visuals-max-series	mcp
+http-to-public-allowed	lifecycle/register
+browser-history-direction	browser/open
+component-hash-message	wasm/broken
+question-hook-interrupt	terminal-host/question-hook
+worktree-guard-asks	terminal-host/worktree-guard
+session-list-separator	session-cli/launch-send-list
+history-forward-skips	browser/open
+hooks-unknown-path-ok	hooks

@@ -1,0 +1,121 @@
+{
+  "id": "cli/settings",
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "setting"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "codex-acp\toff\tCodex のセッションを、app-server ではなく codex-acp（ACP）で動かす\nacp-relay\ton\tACP のセッション（Antigravity・Qwen Code と、codex-acp で動かす Codex）を、gasho-daemon とは別の中継のプロセスで動かし、gasho-daemon を起動し直してもターンを続ける\n"
+      },
+      {
+        "args": [
+          "setting",
+          "list"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "codex-acp\toff\tCodex のセッションを、app-server ではなく codex-acp（ACP）で動かす\nacp-relay\ton\tACP のセッション（Antigravity・Qwen Code と、codex-acp で動かす Codex）を、gasho-daemon とは別の中継のプロセスで動かし、gasho-daemon を起動し直してもターンを続ける\n"
+      },
+      {
+        "args": [
+          "setting",
+          "on",
+          "codex-acp"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "codex-acp を On にしました。次に始めるセッションから効きます。\n"
+      },
+      {
+        "args": [
+          "setting",
+          "on",
+          "codex-acp"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "codex-acp は、すでに On です。\n"
+      },
+      {
+        "args": [
+          "setting",
+          "on",
+          "acp-relay"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "acp-relay は、すでに On です。\n"
+      },
+      {
+        "args": [
+          "setting",
+          "list"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "codex-acp\ton\tCodex のセッションを、app-server ではなく codex-acp（ACP）で動かす\nacp-relay\ton\tACP のセッション（Antigravity・Qwen Code と、codex-acp で動かす Codex）を、gasho-daemon とは別の中継のプロセスで動かし、gasho-daemon を起動し直してもターンを続ける\n"
+      },
+      {
+        "args": [
+          "setting",
+          "off",
+          "codex-acp"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "codex-acp を Off にしました。次に始めるセッションから効きます。\n"
+      },
+      {
+        "args": [
+          "setting",
+          "off",
+          "codex-acp"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "codex-acp は、すでに Off です。\n"
+      },
+      {
+        "args": [
+          "setting",
+          "list"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "codex-acp\toff\tCodex のセッションを、app-server ではなく codex-acp（ACP）で動かす\nacp-relay\ton\tACP のセッション（Antigravity・Qwen Code と、codex-acp で動かす Codex）を、gasho-daemon とは別の中継のプロセスで動かし、gasho-daemon を起動し直してもターンを続ける\n"
+      },
+      {
+        "args": [
+          "setting",
+          "off",
+          "bad"
+        ],
+        "code": 1,
+        "stderr": "その設定はありません：bad（codex-acp・acp-relay のどれか）\n",
+        "stdout": ""
+      }
+    ],
+    "facts": [
+      {
+        "files": [
+          "settings.json"
+        ]
+      }
+    ],
+    "files": [
+      {
+        "content": {
+          "acp-relay": true,
+          "codex-acp": false
+        },
+        "dirMode": "775",
+        "mode": "600",
+        "path": "<dir-1>/state/settings.json"
+      }
+    ]
+  },
+  "title": "setting list, on and off, kept in the state folder"
+}

@@ -1,0 +1,40 @@
+{
+  "id": "terminal-host/screen-wide",
+  "parties": {
+    "facts": [
+      {
+        "screen": {
+          "ansi": "日本語の文 abc 全角！                   \n絵文字😀👍🏽👨‍👩‍👧 é                    \n                                        \n                                        \n                                        \n                                        \n                                        \n                                        ",
+          "ok": true
+        }
+      },
+      {
+        "attached": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J日本語の文 abc 全角！\r\n絵文字😀👍🏽👨‍👩‍👧 é\r\n\r\n\r\n\r\n\r\n\r\n\u001b[3;1H"
+          }
+        ]
+      },
+      {
+        "attached small": [
+          {
+            "ok": true
+          },
+          {
+            "out": "\u001b[H\u001b[2J日本語の文 abc 全角！\r\n絵文字😀👍🏽👨‍👩‍👧 é\r\n\r\n\u001b[3;1H"
+          }
+        ]
+      },
+      {
+        "screen small": {
+          "ansi": "絵文字😀👍🏽\n👨‍👩‍👧 é    \n            \n            ",
+          "ok": true
+        }
+      }
+    ]
+  },
+  "title": "the screen after writing wide: screen, and what a viewer is sent on attaching"
+}

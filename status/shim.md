@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # shim（wasm-shim/）の状態
 
-できました。C の試験（`wasm-shim/tests/host.c`、1101 件の確かめ）が通ります。`unported` はありません。契約は `wasm-shim/include/gasho_wasm.h`（先に全部読んでください）、置き場所の表は `wasm-shim/README.md` です。
+できました。C の試験（`wasm-shim/tests/host.c`、1101 件の確かめ）と、`src/limits.rs` の試験 4 件（`cargo test --manifest-path wasm-shim/Cargo.toml`）が通ります。`unported` はありません。Rust の試験ごとの扱いは `status/tests-shim.tsv` です（`skipped` の Gasho のロジックの試験は、Zig・Blood の作業で移してください）。契約は `wasm-shim/include/gasho_wasm.h`（先に全部読んでください）、置き場所の表は `wasm-shim/README.md` です。
 
 ブランチ `exp/rewrite-shim` にあります。Zig・Blood のブランチは、`git merge origin/exp/rewrite-shim` で取り込めます（足すのは `wasm-shim/` と `status/` だけ）。
 

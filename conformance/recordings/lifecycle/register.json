@@ -1,0 +1,169 @@
+{
+  "id": "lifecycle/register",
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "register"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "http://<gasho-host>"
+        ],
+        "code": 1,
+        "stderr": "<string 18745 chars, sha256 3cae49552870be7c>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "http://8.8.8.8",
+          "--code",
+          "<code-1>"
+        ],
+        "code": 1,
+        "stderr": "not registered: http://8.8.8.8 is http to a public IP address, so the connection is not encrypted. Use an https URL or a Tailscale address, or add --allow-http to register with it as it is\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "ftp://x",
+          "--code",
+          "<code-1>"
+        ],
+        "code": 1,
+        "stderr": "fetch failed: bad uri: unknown scheme: ftp\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "http://<gasho-host>",
+          "--code",
+          "<code-1>",
+          "--name",
+          "box"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "registered \"box\" (m1) with http://<gasho-host>\nsaved to <dir-1>/state/daemon.json\n"
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "http://<gasho-host>",
+          "--code",
+          "<code-2>"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "registered \"ubuntu\" (m1) with http://<gasho-host>\nsaved to <dir-1>/state/daemon.json\n"
+      },
+      {
+        "args": [
+          "register",
+          "--server",
+          "http://<gasho-host>",
+          "--name",
+          "again"
+        ],
+        "code": 0,
+        "stderr": "",
+        "stdout": "registered \"again\" (m1) with http://<gasho-host>\nsaved to <dir-1>/state/daemon.json\n"
+      }
+    ],
+    "files": [
+      {
+        "content": {
+          "machineId": "m1",
+          "name": "again",
+          "server": "http://<gasho-host>",
+          "token": "machine-token-of-the-tests"
+        },
+        "dirMode": "700",
+        "mode": "600",
+        "path": "<dir-1>/state/daemon.json"
+      }
+    ],
+    "gasho:http": [
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "box"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "box",
+            "token": "machine-token-of-the-tests"
+          },
+          "status": 201
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "code": "<code-2>",
+            "kind": "machine",
+            "name": "ubuntu"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "ubuntu",
+            "token": "machine-token-of-the-tests"
+          },
+          "status": 201
+        }
+      },
+      {
+        "req": {
+          "body": {
+            "code": "<code-1>",
+            "kind": "machine",
+            "name": "again"
+          },
+          "headers": {
+            "content-type": "application/json"
+          },
+          "method": "POST",
+          "path": "/api/pair"
+        },
+        "res": {
+          "body": {
+            "deviceId": "m1",
+            "name": "again",
+            "token": "machine-token-of-the-tests"
+          },
+          "status": 201
+        }
+      }
+    ]
+  },
+  "title": "register: a code taken and refused, an http URL, missing arguments, the code from the environment"
+}

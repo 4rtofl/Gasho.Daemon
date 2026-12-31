@@ -1,0 +1,803 @@
+{
+  "id": "cli/arguments",
+  "parties": {
+    "cli": [
+      {
+        "args": [
+          "session",
+          "launch"
+        ],
+        "code": 1,
+        "stderr": "session launch needs --cwd DIR\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd"
+        ],
+        "code": 1,
+        "stderr": "--cwd needs a value\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd",
+          ".",
+          "--agent",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "unknown agent: nope (claude, codex, antigravity or qwen)\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd",
+          ".",
+          "--effort",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<text of 372 characters, sha256 093480d3afc7304e>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd",
+          ".",
+          "--agent",
+          "qwen",
+          "--effort",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<text of 372 characters, sha256 093480d3afc7304e>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd",
+          ".",
+          "--agent",
+          "codex",
+          "--effort",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "<text of 372 characters, sha256 093480d3afc7304e>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd",
+          ".",
+          "--model",
+          ""
+        ],
+        "code": 1,
+        "stderr": "<text of 371 characters, sha256 04ece11a122fd2fa>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd",
+          ".",
+          "--prompt",
+          "a",
+          "--prompt-file",
+          "b"
+        ],
+        "code": 1,
+        "stderr": "give the text only once (--prompt, a file, or -)\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd",
+          ".",
+          "--prompt-file",
+          "missing"
+        ],
+        "code": 1,
+        "stderr": "missing: No such file or directory (os error 2)\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd",
+          ".",
+          "--account",
+          ""
+        ],
+        "code": 1,
+        "stderr": "<text of 373 characters, sha256 29938d002c98bac1>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "launch",
+          "--cwd",
+          ".",
+          "--nope"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "send"
+        ],
+        "code": 1,
+        "stderr": "session send needs the session's name or id\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "send",
+          "x"
+        ],
+        "code": 1,
+        "stderr": "session send needs --text TEXT, --file FILE or - (standard input)\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "send",
+          "x",
+          "--text",
+          "a",
+          "--at",
+          "yesterday"
+        ],
+        "code": 1,
+        "stderr": "--at yesterday is not a time: write it as 2026-12-18T09:00+09:00, or without the offset in this machine's time zone\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "send",
+          "x",
+          "--file",
+          "missing"
+        ],
+        "code": 1,
+        "stderr": "missing: No such file or directory (os error 2)\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "answer"
+        ],
+        "code": 1,
+        "stderr": "session answer needs the session's name or id\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "answer",
+          "x",
+          "--answer"
+        ],
+        "code": 1,
+        "stderr": "--answer needs a value\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "wait"
+        ],
+        "code": 1,
+        "stderr": "session wait is run by a session's agent: neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID names one\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "wait",
+          "--for",
+          "a"
+        ],
+        "code": 1,
+        "stderr": "session wait is run by a session's agent: neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID names one\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "fork"
+        ],
+        "code": 1,
+        "stderr": "session fork needs the session's name or id\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "remove"
+        ],
+        "code": 1,
+        "stderr": "session remove needs the session's name or id\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "remove",
+          "--x"
+        ],
+        "code": 1,
+        "stderr": "session remove needs the session's name or id\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "unschedule"
+        ],
+        "code": 1,
+        "stderr": "session unschedule needs the id of the message (session scheduled lists them)\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "session",
+          "rename"
+        ],
+        "code": 1,
+        "stderr": "<string 8748 chars, sha256 812d0944e1a9ade2>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "worktree",
+          "remove"
+        ],
+        "code": 1,
+        "stderr": "worktree remove needs one folder: the worktree's\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "worktree",
+          "remove",
+          "a",
+          "b"
+        ],
+        "code": 1,
+        "stderr": "worktree remove needs one folder: the worktree's\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "worktree",
+          "name"
+        ],
+        "code": 1,
+        "stderr": "worktree name needs the folder and one name (quote a name with spaces or \"#\"), or the folder and --clear\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "worktree",
+          "name",
+          "."
+        ],
+        "code": 1,
+        "stderr": "worktree name needs the folder and one name (quote a name with spaces or \"#\"), or the folder and --clear\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "worktree",
+          "name",
+          ".",
+          "n",
+          "--clear"
+        ],
+        "code": 1,
+        "stderr": "worktree name needs the folder and one name (quote a name with spaces or \"#\"), or the folder and --clear\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add"
+        ],
+        "code": 1,
+        "stderr": "--name is needed\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n"
+        ],
+        "code": 1,
+        "stderr": "give --worktree or --cwd DIR\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n",
+          "--worktree"
+        ],
+        "code": 1,
+        "stderr": "give the prompt (--prompt TEXT, --prompt-file FILE or --prompt -)\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n",
+          "--cwd",
+          ".",
+          "--prompt",
+          "p"
+        ],
+        "code": 1,
+        "stderr": "--on is needed (review, checks, comment, schedule, review-request or session)\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n",
+          "--on",
+          "nope",
+          "--worktree",
+          "--prompt",
+          "p"
+        ],
+        "code": 1,
+        "stderr": "--on must be review, checks, comment, schedule, review-request or session, not nope\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n",
+          "--on",
+          "schedule",
+          "--at",
+          "25:00",
+          "--cwd",
+          ".",
+          "--prompt",
+          "p"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n",
+          "--on",
+          "schedule",
+          "--at",
+          "9:00",
+          "--days",
+          "xyz",
+          "--cwd",
+          ".",
+          "--prompt",
+          "p"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n",
+          "--on",
+          "checks",
+          "--conclusion",
+          "nope",
+          "--repo",
+          "a/b",
+          "--worktree",
+          "--prompt",
+          "p"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n",
+          "--on",
+          "review",
+          "--state",
+          "nope",
+          "--repo",
+          "a/b",
+          "--worktree",
+          "--prompt",
+          "p"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n",
+          "--on",
+          "session",
+          "--worktree",
+          "--prompt",
+          "p"
+        ],
+        "code": 1,
+        "stderr": "session needs --in DIR: it starts on the sessions in that folder, or below it\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n",
+          "--on",
+          "comment",
+          "--comment-on",
+          "x",
+          "--repo",
+          "a/b",
+          "--worktree",
+          "--prompt",
+          "p"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n",
+          "--on",
+          "review",
+          "--repo",
+          "bad",
+          "--worktree",
+          "--prompt",
+          "p"
+        ],
+        "code": 1,
+        "stderr": "gasho-daemon is not running: nothing answers on <dir-1>/state/control.sock.\nStart it (gasho-daemon run, or gasho-daemon service install to keep it running). If it runs, it may be a version without the control socket: update it from Gasho, or use the state folder it runs with (GASHO_DAEMON_CONFIG).\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--name",
+          "n",
+          "--name",
+          "n"
+        ],
+        "code": 1,
+        "stderr": "--name is given twice\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--unknown"
+        ],
+        "code": 1,
+        "stderr": "<string 4021 chars, sha256 087fb25aa7c984ce>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "add",
+          "--limit",
+          "1"
+        ],
+        "code": 1,
+        "stderr": "<text of 3995 characters, sha256 3714b9e1e9cebeb9>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "edit"
+        ],
+        "code": 1,
+        "stderr": "<string 4045 chars, sha256 173c6210b30f25f7>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "pause"
+        ],
+        "code": 1,
+        "stderr": "<string 4046 chars, sha256 d6b90c111c680145>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "pause",
+          "a",
+          "b"
+        ],
+        "code": 1,
+        "stderr": "<string 4046 chars, sha256 d6b90c111c680145>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "resume",
+          "--name",
+          "x"
+        ],
+        "code": 1,
+        "stderr": "<text of 3995 characters, sha256 3714b9e1e9cebeb9>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "remove"
+        ],
+        "code": 1,
+        "stderr": "<string 4047 chars, sha256 5777f4df277b05d3>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "runs",
+          "a",
+          "b"
+        ],
+        "code": 1,
+        "stderr": "<text of 3995 characters, sha256 3714b9e1e9cebeb9>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "runs",
+          "--limit",
+          "x"
+        ],
+        "code": 1,
+        "stderr": "--limit must be a whole number, not x\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "automation",
+          "list",
+          "x"
+        ],
+        "code": 1,
+        "stderr": "<text of 3995 characters, sha256 3714b9e1e9cebeb9>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "list",
+          "x"
+        ],
+        "code": 1,
+        "stderr": "<text of 1126 characters, sha256 e8a369b495182483>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "add-api"
+        ],
+        "code": 1,
+        "stderr": "--name is needed\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "add-api",
+          "--name",
+          "n"
+        ],
+        "code": 1,
+        "stderr": "--url is needed\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "add-api",
+          "--name",
+          "n",
+          "--url",
+          "u",
+          "--model",
+          "m"
+        ],
+        "code": 1,
+        "stderr": "give the API key with either --key-file FILE or --key-stdin\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "add-api",
+          "--name",
+          "n",
+          "--url",
+          "u",
+          "--model",
+          "m",
+          "--key",
+          "k"
+        ],
+        "code": 1,
+        "stderr": "the API key is not taken as an argument: give --key-file FILE or --key-stdin\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "add-api",
+          "--name=n",
+          "--url=u",
+          "--model=m",
+          "--key-file=missing"
+        ],
+        "code": 1,
+        "stderr": "missing: No such file or directory (os error 2)\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "add-api",
+          "--name",
+          "n",
+          "--url",
+          "u",
+          "--model",
+          "m",
+          "--key-file",
+          "key",
+          "--key-stdin"
+        ],
+        "code": 1,
+        "stderr": "give the API key with either --key-file FILE or --key-stdin\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "add-api",
+          "--name",
+          "n",
+          "--url",
+          "u",
+          "--model",
+          "m",
+          "--key-file",
+          "key",
+          "--context-tokens",
+          "x"
+        ],
+        "code": 1,
+        "stderr": "--context-tokens must be a whole number, not x\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "remove"
+        ],
+        "code": 1,
+        "stderr": "<text of 1171 characters, sha256 0b249746712160f5>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "remove",
+          "a",
+          "b"
+        ],
+        "code": 1,
+        "stderr": "<text of 1171 characters, sha256 0b249746712160f5>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "account",
+          "add-api",
+          "--name"
+        ],
+        "code": 1,
+        "stderr": "--name needs a value\n",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "update",
+          "--nope"
+        ],
+        "code": 1,
+        "stderr": "<text of 475 characters, sha256 2fb8636dcc9dccae>",
+        "stdout": ""
+      },
+      {
+        "args": [
+          "attach",
+          "nope"
+        ],
+        "code": 1,
+        "stderr": "attach needs a terminal\n",
+        "stdout": ""
+      }
+    ]
+  },
+  "title": "the arguments session, worktree, automation and account refuse before they ask the daemon"
+}

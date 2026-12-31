@@ -1,0 +1,477 @@
+{
+  "id": "mcp/g2-check-agents",
+  "parties": {
+    "mcp": [
+      {
+        "args": [
+          "--tools",
+          "g2rusl"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 307 characters, sha256 f6d37401b6de0dbf>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "zar77z",
+              "words": "4 ストロークエンジンの断面\n［絵：シリンダーとピストン。今は吸気の工程で、クランク角は0度］ 文字：吸気\n［1 吸気］\n［2 圧縮］\n［3 燃焼］\n［4 排気］\n速さ：90 度/秒（仮）\n動かす：動いている\nクランクは 2 回転（720 度）で 4 つの工程がひと回り。吸気と排気の弁は、その工程のあいだだけ開く。火花は圧縮の終わりに飛ぶ。0 度はピストンが一番上の位置\n出どころ：見せるための図。弁の開き・点火の位置は描き方の見本で、寸法は比例していない"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 322 characters, sha256 4de8d8efff975ae7>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "fb1rqa",
+              "words": "月の満ち欠け\n［絵：右に太陽、中央に地球と月の位置。左は地球から見た月。月齢 7 日で上弦の月］ 文字：光、月、太陽、地球、地球から見た月、上弦の月（7 日目）\n新月からの日数：7 日\n照らされている割合：46%\n月齢：7.0 日\n月は自分では光らず、太陽に照らされた半分を見ている。満ちていく間は右、欠けていく間は左が照らされる。照らされた割合 = (1 − cos 月の角度) ÷ 2、月の角度 = 日数 ÷ 29.5 × 360 度\n出どころ：月の周期（会合周期）は約 29.5 日"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:wz2imp]\n\nカードを出せない画面には、次の文が出ます。\n\nmerge と rebase\n［絵：main と feature の枝。今は merge の形］ 文字：A、B、C、D、E、F、M、main、feature\n見せ方：はじめ ［merge］ rebase\nmerge：feature の E・F はそのまま残り、M が D と F をつなぐ。枝が分かれて合流した形\n出どころ：枝の形は見せるための図",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "wz2imp",
+              "words": "merge と rebase\n［絵：main と feature の枝。今は merge の形］ 文字：A、B、C、D、E、F、M、main、feature\n見せ方：はじめ ［merge］ rebase\nmerge：feature の E・F はそのまま残り、M が D と F をつなぐ。枝が分かれて合流した形\n出どころ：枝の形は見せるための図"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 4,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 647 characters, sha256 628e1de98b74e8a0>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D12",
+                  "column": 8,
+                  "excerpt": "      <Label x={19 + n_index * 24} y={44} align=\"center\" size={11} weight={n_index == mid ? \"strong\" : \"normal\"}>{n}</Label>",
+                  "excerpt_from": 0,
+                  "hint": "fill=\"bg\" にします",
+                  "length": 5,
+                  "level": "warning",
+                  "line": 35,
+                  "message": "「3」の色が、下の色（#a9c7b4）と近くて読みにくいです（初めの値のとき）。"
+                }
+              ],
+              "ok": true,
+              "ticket": "fu9qhx",
+              "words": "<text of 308 characters, sha256 58759d0c6b16c62a>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 5,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 386 characters, sha256 ef5f411986ecde85>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D20",
+                  "column": 25,
+                  "excerpt": "<Card title=\"バックアップの間隔\" theme=\"ocean\">",
+                  "excerpt_from": 0,
+                  "hint": "theme を消します。ほかのカードは、画面の地の色のまま出ます",
+                  "length": 5,
+                  "level": "warning",
+                  "line": 6,
+                  "message": "theme（地の色）は、絵・立体・音のあるカードだけに付きます。"
+                }
+              ],
+              "ok": true,
+              "ticket": "gztoir",
+              "words": "バックアップの間隔\n間隔：1時間ごと ［毎日］ 毎週\n残す数：14 本\nさかのぼれる日数：14 日（毎日に取り、14 本残すとき）\n日数 = 残す数 ÷ 24（1時間ごと）、残す数（毎日）、残す数 × 7（毎週）"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 6,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:jrk78h]\n\nカードを出せない画面には、次の文が出ます。\n\n歯車の比と速さ\n歯の大きさと間隔は同じ。歯が多い歯車ほど大きい\n［絵：左 12 歯と右 24 歯の歯車。かみ合って逆向きに回る。右は 1 分に 10 回］ 文字：左 12 歯 / 右 24 歯\n左（1 分に）：20 回\n右（1 分に）：10 回\n左の歯の数：12 歯\n右の歯の数：24 歯\n回す：動いている\n右の回数 = 20 × 左の歯の数 ÷ 右の歯の数",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "jrk78h",
+              "words": "歯車の比と速さ\n歯の大きさと間隔は同じ。歯が多い歯車ほど大きい\n［絵：左 12 歯と右 24 歯の歯車。かみ合って逆向きに回る。右は 1 分に 10 回］ 文字：左 12 歯 / 右 24 歯\n左（1 分に）：20 回\n右（1 分に）：10 回\n左の歯の数：12 歯\n右の歯の数：24 歯\n回す：動いている\n右の回数 = 20 × 左の歯の数 ÷ 右の歯の数"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 7,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:pgz4gs]\n\nカードを出せない画面には、次の文が出ます。\n\n飛行機の 3 つの軸\n選んだ軸の線が太く、色つきで見える\n［立体：飛行機。ロールの軸が太く色つき］ 文字：ロール、ヨー、ピッチ\n軸：［ロール］ ピッチ ヨー\n傾け：0 度",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "pgz4gs",
+              "words": "飛行機の 3 つの軸\n選んだ軸の線が太く、色つきで見える\n［立体：飛行機。ロールの軸が太く色つき］ 文字：ロール、ヨー、ピッチ\n軸：［ロール］ ピッチ ヨー\n傾け：0 度"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 8,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 462 characters, sha256 7fc644e155c00d0a>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D12",
+                  "column": 8,
+                  "excerpt": "      <Label x={8 + w_index * 48 + 22} y={150} size={12} align=\"center\" fill=\"ink\">{w.kana}</Label>",
+                  "excerpt_from": 0,
+                  "hint": "fill=\"bg\" にします",
+                  "length": 5,
+                  "level": "warning",
+                  "line": 11,
+                  "message": "「レ」の色が、下の色（#ffffff）と近くて読みにくいです（初めの値のとき）。"
+                }
+              ],
+              "ok": true,
+              "ticket": "vjksfr",
+              "words": "長調と短調の和音\nド・ミ・ソ（長調）\n［絵：鍵盤。ド・ミ・ソの鍵に色がつく。鳴らしている間は濃く、止まると薄く］ 文字：ド、レ、ミ、ファ、ソ、ラ、シ、ド\n和音：［長調（ド・ミ・ソ）］ 短調（ド・ミ♭・ソ）\n♪ 鳴らす（3 音、くり返し）\nミ（E4）を半音下げたのが Eb4（ミ♭）。ほかの音は同じ"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 9,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 1031 characters, sha256 dd9950e1b006bc6e>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D20",
+                  "column": 25,
+                  "excerpt": "<Card title=\"依存の更新 8 件\" theme=\"amber\" source=\"見本の値（自分で作った例。実際の依存の一覧ではない）\">",
+                  "excerpt_from": 0,
+                  "hint": "theme を消します。ほかのカードは、画面の地の色のまま出ます",
+                  "length": 5,
+                  "level": "warning",
+                  "line": 8,
+                  "message": "theme（地の色）は、絵・立体・音のあるカードだけに付きます。"
+                },
+                {
+                  "code": "D16",
+                  "column": 4,
+                  "excerpt": "  <Send text={`${pick} を上げてください。`} when={pick != \"\"}>これを上げる</Send>",
+                  "excerpt_from": 0,
+                  "hint": "作業を始める文なら starts を付けます（引いて送る形になります）",
+                  "length": 4,
+                  "level": "warning",
+                  "line": 28,
+                  "message": "「上げて」と頼む文が、1 回押すだけで送れます。"
+                }
+              ],
+              "ok": true,
+              "ticket": "nto5cn",
+              "words": "<text of 545 characters, sha256 3caf7280a6a9e733>"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 10,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:rph5ja]\n\nカードを出せない画面には、次の文が出ます。\n\n4 ストロークエンジン\n［絵：エンジンの断面図。今は吸気の工程］ 文字：吸気（入る）、排気（出る）、点火プラグ、吸気、1 / 4 工程、クランク 0°、▶ 吸気、圧縮、燃焼、排気\n吸気弁が開き、ピストンが下がって混合気を吸い込む。\n速さ（クランクの回転）：180 °/秒\n動かす：動いている\nクランク 2 回転（720°）で 4 工程が 1 まわり。弁の開き方は見やすく簡略化している。",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "rph5ja",
+              "words": "4 ストロークエンジン\n［絵：エンジンの断面図。今は吸気の工程］ 文字：吸気（入る）、排気（出る）、点火プラグ、吸気、1 / 4 工程、クランク 0°、▶ 吸気、圧縮、燃焼、排気\n吸気弁が開き、ピストンが下がって混合気を吸い込む。\n速さ（クランクの回転）：180 °/秒\n動かす：動いている\nクランク 2 回転（720°）で 4 工程が 1 まわり。弁の開き方は見やすく簡略化している。"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 11,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 358 characters, sha256 102d6b98577823b3>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "ptk8vv",
+              "words": "月の満ち欠け\n［絵：左は宇宙から北を上に見た太陽の光と地球と月の位置、右は地球から見た月の形。今は上弦（半月）］ 文字：宇宙から見た位置、地球から見える形、太陽の光、地球、月、上弦（半月）、光って見える割合 46%\n新月からの日数：7 日\n月はいつも太陽側の半分が光っています。月が地球のまわりを回ると、その光る半分をどの向きから見るかが変わり、形が変わって見えます。地球の影が原因ではありません。\n角度 = 日数 ÷ 29.5 × 360°。光る割合 = (1 − cos 角度) ÷ 2。北半球から見た向き（右から満ちる）。大きさと距離は実際の比ではない。"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 12,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:3h61k4]\n\nカードを出せない画面には、次の文が出ます。\n\ngit の merge と rebase\n操作：［操作の前］ merge rebase\n［絵：操作の前。feature は B から分かれている］ 文字：A、B、C、D、E、F、main、feature\nB で分かれ、main は C・D、feature は E・F を積んでいます。\nmerge は main で git merge feature、rebase は feature で git rebase main をした場合の図です。",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "3h61k4",
+              "words": "git の merge と rebase\n操作：［操作の前］ merge rebase\n［絵：操作の前。feature は B から分かれている］ 文字：A、B、C、D、E、F、main、feature\nB で分かれ、main は C・D、feature は E・F を積んでいます。\nmerge は main で git merge feature、rebase は feature で git rebase main をした場合の図です。"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 13,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 653 characters, sha256 08df60d644ff7631>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D12",
+                  "column": 8,
+                  "excerpt": "      <Label x={13.5 + n_index * 24.7} y={77} size={12} align=\"center\" weight={n_index == mid ? \"strong\" : \"normal\"} fill={n_index >= lo && n_index <= hi ? \"ink",
+                  "excerpt_from": 0,
+                  "hint": "fill=\"bg\" にします",
+                  "length": 5,
+                  "level": "warning",
+                  "line": 46,
+                  "message": "「34」の色が、下の色（#7cb7ff）と近くて読みにくいです（初めの値のとき）。"
+                }
+              ],
+              "ok": true,
+              "ticket": "s01g4l",
+              "words": "二分探索を一歩ずつ\n探す数（返事に書いてください）\n  ・3\n  ・15\n  ・23\n  ・34\n  ・50（並びに無い数）\n  ・58（今の選択）\n  ・72\n  ・91\n何歩目（右に動かすと一歩進む）：1 歩目\n［絵：16 個の数を左から並べ、今の範囲を明るく、真ん中の 34 を差し色の枠で示す］ 文字：3、7、11、15、19、23、28、34、41、47、53、58、64、72、85、91、真ん中、今見ている範囲（16 個）、34 < 58 なので右半分へ\n1 歩目（この数は 2 歩で終わります）。端から順に調べるより少ない回数で済みます。"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 14,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:axj8r2]\n\nカードを出せない画面には、次の文が出ます。\n\nバックアップの間隔と残す数\n間隔（返事に書いてください）（仮）\n  ・1 時間ごと\n  ・毎日（今の選択）\n  ・毎週\n残す数：14 個（仮）\n戻れる期間：14 日前まで\n残す数 × 間隔（時間） ÷ 24。小数第 1 位に丸める",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "axj8r2",
+              "words": "バックアップの間隔と残す数\n間隔（返事に書いてください）（仮）\n  ・1 時間ごと\n  ・毎日（今の選択）\n  ・毎週\n残す数：14 個（仮）\n戻れる期間：14 日前まで\n残す数 × 間隔（時間） ÷ 24。小数第 1 位に丸める"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 15,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:95von7]\n\nカードを出せない画面には、次の文が出ます。\n\n歯車の比と速さ\n［絵：左の歯 12 枚と右の歯 24 枚の歯車。右は 1 分に 10 回回る］\n左の歯の数：12 枚\n右の歯の数：24 枚\n左の回転：20 回/分\n右の回転：10 回/分\n右の回転 = 20 × 左の歯の数 ÷ 右の歯の数（小数第 1 位に丸める）\n動かす：動いている",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "95von7",
+              "words": "歯車の比と速さ\n［絵：左の歯 12 枚と右の歯 24 枚の歯車。右は 1 分に 10 回回る］\n左の歯の数：12 枚\n右の歯の数：24 枚\n左の回転：20 回/分\n右の回転：10 回/分\n右の回転 = 20 × 左の歯の数 ÷ 右の歯の数（小数第 1 位に丸める）\n動かす：動いている"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 16,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:am4rhn]\n\nカードを出せない画面には、次の文が出ます。\n\nヨー・ピッチ・ロール\n［立体：飛行機をヨーの軸で 25 度傾けた様子。太い線が回る軸］ 文字：ヨー軸、ピッチ軸、ロール軸\n軸：［ヨー］ ピッチ ロール\n傾き：25 度\nヨーは、縦の軸のまわりに、機首を左右に振る動きです。",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "am4rhn",
+              "words": "ヨー・ピッチ・ロール\n［立体：飛行機をヨーの軸で 25 度傾けた様子。太い線が回る軸］ 文字：ヨー軸、ピッチ軸、ロール軸\n軸：［ヨー］ ピッチ ロール\n傾き：25 度\nヨーは、縦の軸のまわりに、機首を左右に振る動きです。"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 17,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "置けます。\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n[g2:6ka6vg]\n\nカードを出せない画面には、次の文が出ます。\n\n長調と短調の和音\n［絵：鍵盤。鳴らす鍵は ド・ミ・ソ］ 文字：ド、ミ、ソ\n和音：［長調（ド・ミ・ソ）］ 短調（ド・ミ♭・ソ）\n♪ 鳴らす（6 音）\n1 音ずつ鳴らしたあと、3 音を重ねて鳴らします。違うのは真ん中の音だけです。",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [],
+              "ok": true,
+              "ticket": "6ka6vg",
+              "words": "長調と短調の和音\n［絵：鍵盤。鳴らす鍵は ド・ミ・ソ］ 文字：ド、ミ、ソ\n和音：［長調（ド・ミ・ソ）］ 短調（ド・ミ♭・ソ）\n♪ 鳴らす（6 音）\n1 音ずつ鳴らしたあと、3 音を重ねて鳴らします。違うのは真ん中の音だけです。"
+            }
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 18,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "<text of 752 characters, sha256 e28f20b738b88818>",
+                "type": "text"
+              }
+            ],
+            "isError": false,
+            "structuredContent": {
+              "diagnostics": [
+                {
+                  "code": "D16",
+                  "column": 4,
+                  "excerpt": "  <Send text={`依存の ${pick} を先に上げてください。`} when={pick != \"\"}>これを上げる</Send>",
+                  "excerpt_from": 0,
+                  "hint": "作業を始める文なら starts を付けます（引いて送る形になります）",
+                  "length": 4,
+                  "level": "warning",
+                  "line": 32,
+                  "message": "「上げて」と頼む文が、1 回押すだけで送れます。"
+                }
+              ],
+              "ok": true,
+              "ticket": "aau0bd",
+              "words": "<text of 465 characters, sha256 11e049a012e9e3a6>"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "title": "g2_check of every card of agents"
+}

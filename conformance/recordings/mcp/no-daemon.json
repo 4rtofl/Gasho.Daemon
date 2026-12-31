@@ -1,0 +1,174 @@
+{
+  "id": "mcp/no-daemon",
+  "parties": {
+    "mcp": [
+      {
+        "args": [
+          "--tools",
+          "screen,orchestration"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "この道具は、Gasho が起動したセッションでだけ使えます。このセッションには使えません。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "この道具は、Gasho が起動したセッションでだけ使えます。このセッションには使えません。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "この道具は、Gasho が起動したセッションでだけ使えます。このセッションには使えません。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 4,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "この道具は、Gasho が起動したセッションでだけ使えます。このセッションには使えません。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 5,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "この道具は、Gasho が起動したセッションでだけ使えます。このセッションには使えません。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "args": [
+          "--tools",
+          "screen,orchestration"
+        ],
+        "code": 0,
+        "stderr": ""
+      },
+      {
+        "answer": {
+          "id": 1,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "gasho-daemon に届きませんでした（No such file or directory (os error 2)）。gasho-daemon が動いていないか、更新の途中かもしれません。少し待ってから、もう一度呼びます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 2,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "gasho-daemon に届きませんでした（No such file or directory (os error 2)）。gasho-daemon が動いていないか、更新の途中かもしれません。少し待ってから、もう一度呼びます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 3,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "gasho-daemon に届きませんでした（No such file or directory (os error 2)）。gasho-daemon が動いていないか、更新の途中かもしれません。少し待ってから、もう一度呼びます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 4,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "gasho-daemon に届きませんでした（No such file or directory (os error 2)）。gasho-daemon が動いていないか、更新の途中かもしれません。少し待ってから、もう一度呼びます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      },
+      {
+        "answer": {
+          "id": 5,
+          "jsonrpc": "2.0",
+          "result": {
+            "content": [
+              {
+                "text": "gasho-daemon に届きませんでした（No such file or directory (os error 2)）。gasho-daemon が動いていないか、更新の途中かもしれません。少し待ってから、もう一度呼びます。",
+                "type": "text"
+              }
+            ],
+            "isError": true
+          }
+        }
+      }
+    ]
+  },
+  "title": "the screen and orchestration tools without a session's key, and with a socket nobody answers"
+}
