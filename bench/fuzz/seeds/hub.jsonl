@@ -1,0 +1,7 @@
+{"type":"transcript.get","requestId":"r1","sessionId":"00000000-0000-4000-8000-000000000001","limit":50,"before":3}
+{"type":"git.graph.get","requestId":"r2","sessionId":"00000000-0000-4000-8000-000000000001"}
+{"type":"dir.get","requestId":"r3","sessionId":"00000000-0000-4000-8000-000000000001","path":""}
+{"type":"file.get","requestId":"r4","sessionId":"00000000-0000-4000-8000-000000000001","path":"a.txt"}
+{"type":"plugins","plugins":[{"id":"x","hash":"0000000000000000","run":true,"settings":{}}]}
+{"type":"machine.name","name":"bench"}
+{"type":"session.input","requestId":"r5","sessionId":"00000000-0000-4000-8000-000000000001","text":"hello"}

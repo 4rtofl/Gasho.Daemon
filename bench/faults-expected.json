@@ -1,0 +1,46 @@
+{
+  "hubDisconnect": {
+    "alive": true,
+    "answersWhileDown": true,
+    "hookAnsweredWhileDown": true,
+    "reconnected": true
+  },
+  "slowHub": {
+    "alive": true,
+    "hooksAnswered": true,
+    "answers": true,
+    "hooksDelivered": 200
+  },
+  "brokenFromHub": {
+    "alive": true,
+    "stillAnswersHub": true,
+    "connectionsBefore": 1,
+    "reconnectsAfterBadFrame": true,
+    "aliveAfter": true
+  },
+  "truncatedTranscript": {
+    "alive": true,
+    "error": "",
+    "entries": 10,
+    "allWholeLines": true
+  },
+  "killedDaemon": {
+    "hostSurvived": true,
+    "restarted": true,
+    "listedAgain": true,
+    "hostsAfter": 1
+  },
+  "agentExit": {
+    "alive": true,
+    "toldOfChange": true,
+    "status": "gone",
+    "hostGone": true
+  },
+  "diskFull": {
+    "aliveWhenFull": true,
+    "hookWhenFull": true,
+    "answersWhenFull": true,
+    "aliveAfter": true,
+    "answersAfter": true
+  }
+}
