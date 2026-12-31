@@ -69,7 +69,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: protocol/generate.sh
-      - run: git diff --exit-code -- protocol
+      - run: git diff --exit-code -- protocol protocol-client
       - name: the plugin API is not older than the SDK's
         run: node scripts/check-plugin-api.ts
       # The copy of the plugins' WIT (wasm-host/wit) is Gasho.Plugins' wit/, with its deps: that of its main, or of one of

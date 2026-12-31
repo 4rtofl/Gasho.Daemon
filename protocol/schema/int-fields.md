@@ -168,6 +168,13 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 
 `scale`、座標（BrowserRect、x・y・dx・dy）、`cssWidth`・`cssHeight` は小数になるので、印を付けない。
 
+## gasho-hub が画面に送るもの（4rtofl/Gasho.Epic#2037）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| HubToClient snapshot.sentAt | `events` の INTEGER 列（`now()`。int64 の ms） | Gasho.Hub go/internal/store の SentTimes |
+| DbWriteFailure.since・at | `now()`（int64 の ms） | Gasho.Hub go/internal/relay/writes.go |
+
 ## 印を付けなかった `percent` について
 
 `ContextWindow.percent`・`UsageWindow.percent`・`PlanUsageWindow.percent` は、Claude Code の status line と get_usage の値をそのまま入れていて、整数の保証はない（`ContextWindow.percent` のコメントは「a whole number」だが、確かめていない）。f64 のままにしたのは正しい。
