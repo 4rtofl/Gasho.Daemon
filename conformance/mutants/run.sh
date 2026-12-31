@@ -34,8 +34,12 @@ for name in "${names[@]}"; do
     -p gasho-daemon -p gasho-terminal-host -p gasho-plugin-host); then
     echo "$name: does not build"
     failed=1
-  elif CONFORMANCE_BIN_DIR="$target/conf" node "$repo/conformance/run.ts" check --only "$scenario" --out "$repo/conformance/.out/mutant-$name.json" >/dev/null; then
+  elif rm -f "$repo/conformance/.out/mutant-$name.json"; CONFORMANCE_BIN_DIR="$target/conf" node "$repo/conformance/run.ts" check --only "$scenario" --out "$repo/conformance/.out/mutant-$name.json" >/dev/null; then
     echo "$name: NOT caught by $scenario"
+    failed=1
+  elif [ ! -s "$repo/conformance/.out/mutant-$name.json" ]; then
+    # It ended without results (no such scenario, a broken harness): that is not a catch.
+    echo "$name: the check of $scenario did not run"
     failed=1
   else
     echo "$name: caught by $scenario (failed all 3 times: $(node -p 'require(process.argv[1]).failed.join(" ")' "$repo/conformance/.out/mutant-$name.json"))"

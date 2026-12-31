@@ -274,7 +274,7 @@ export class Scene {
     } catch (e) {
       // Given up by the scenario, as Claude Code gives up a hook (closes the connection).
       if (!opts.signal?.aborted) throw e;
-      if (opts.record !== false) this.rec.add("hooks", { req: { path: p, headers: opts.headers ?? {}, body }, abandoned: true });
+      if (opts.record !== false) this.rec.add("hooks", { req: { path: p, headers: opts.headers ?? {}, body, ...(opts.method ? { method } : {}) }, abandoned: true });
       return { status: 0, body: undefined };
     }
     const text = await res.text();
@@ -284,7 +284,7 @@ export class Scene {
     } catch {
       // kept as text
     }
-    if (opts.record !== false) this.rec.add("hooks", { req: { path: p, headers: opts.headers ?? {}, body }, res: { status: res.status, body: resBody } });
+    if (opts.record !== false) this.rec.add("hooks", { req: { path: p, headers: opts.headers ?? {}, body, ...(opts.method ? { method } : {}) }, res: { status: res.status, body: resBody } });
     return { status: res.status, body: resBody };
   }
 
@@ -446,16 +446,16 @@ export class Scene {
 }
 
 /** A POST over a unix socket, answered as fetch answers. */
-function socketPost(socketPath: string, p: string, headers: Record<string, string>, body: string, signal?: AbortSignal): Promise<{ status: number; text(): Promise<string> }> {
+function socketPost(socketPath: string, p: string, headers: Record<string, string>, body: string, signal?: AbortSignal, method = "POST"): Promise<{ status: number; text(): Promise<string> }> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ socketPath, path: p, method: "POST", headers, signal, agent: false }, (res) => {
+    const req = http.request({ socketPath, path: p, method, headers, signal, agent: false }, (res) => {
       let text = "";
       res.on("data", (d) => (text += String(d)));
       res.on("end", () => resolve({ status: res.statusCode ?? 0, text: async () => text }));
       res.on("error", reject);
     });
     req.on("error", reject);
-    req.end(body);
+    req.end(method === "GET" ? undefined : body);
   });
 }
 
