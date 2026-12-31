@@ -1,0 +1,454 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// terminal.test.ts (daemon/src/terminal/tests.rs): real pseudo-terminals and real host processes, with a shell in place
+// of Claude Code. No claude, no zellij, no systemd (a fake systemd-run at most). Every test ends the hosts of its folder,
+// also when it fails (4rtofl/Gasho.Epic#925).
+
+namespace gasho.terminals
+
+priv fn sh(name: str, script: str) -> TerminalStart needs { gasho.c.C } {
+    TerminalStart { name: name.clone(), cwd: "/tmp".clone(), file: "/bin/sh".clone(), args: ["-c".clone(), script.clone()], env: own_clean_env() }
+}
+
+/// The program's PID, or why it did not start.
+priv fn started(t: Terminals, o: TerminalStart) -> Result<i64, str> needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } {
+    match try t.start_terminal(o) {
+        .Ok(pid) => .Ok(pid)
+        .Err(e) => .Err(e.message)
+    }
+}
+
+priv fn pid_of(t: Terminals, o: TerminalStart) -> i64 needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } {
+    match started(t, o) {
+        .Ok(pid) => pid
+        .Err(_) => -1i64
+    }
+}
+
+priv fn refusal_of_start(t: Terminals, o: TerminalStart) -> str needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } {
+    match started(t, o) {
+        .Ok(_) => "".clone()
+        .Err(e) => e
+    }
+}
+
+priv fn plain(t: Terminals, name: str) -> str needs { gasho.c.C, std.sys.Clock } {
+    let ansi = match try t.screen_of(name) { .Ok(a) => a, .Err(_) => "".clone() }
+    let (p, _) = gasho.testhost.plain_and_typed(ansi)
+    p
+}
+
+priv fn until_plain(t: Terminals, name: str, text: str) -> bool needs { gasho.c.C, std.sys.Clock } {
+    let end = gasho.testhost.now_ms() + 5000u64
+    while gasho.testhost.now_ms() < end {
+        if plain(t, name).contains(text) { return true }
+        gasho.testhost.sleep_ms(50u64)
+    }
+    false
+}
+
+priv fn until_gone(pid: i64) -> bool needs { gasho.c.C, std.sys.Clock } {
+    let end = gasho.testhost.now_ms() + 5000u64
+    while gasho.testhost.now_ms() < end {
+        if !gasho.testhost.alive(pid) { return true }
+        gasho.testhost.sleep_ms(50u64)
+    }
+    false
+}
+
+priv fn trimmed_lines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in s.split("\n") {
+        let end = l.len()
+        while end > 0 && std.bytes.of_str(l)[end - 1] == ' ' { end -= 1 }
+        out.push(l[0..end].clone())
+    }
+    out
+}
+
+priv fn count_of(lines: Vec<str>, want: str) -> u64 {
+    let n: u64 = 0
+    for l in lines {
+        if l == want { n += 1 }
+    }
+    n
+}
+
+priv fn refused(r: Result<(), Failed>) -> str {
+    match r {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+priv fn files_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    match try { std.sys.Fs.list(dir)? } {
+        .Ok(entries) => {
+            for e in entries {
+                out.push(e.name.clone())
+            }
+        }
+        .Err(_) => {}
+    }
+    out
+}
+
+test "a terminal runs its program shows its screen with dim text told apart and takes keys and pastes" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-t-")?
+        defer dir.close() catch { _ => {} }
+        let t = Terminals.new(dir.path(), own_clean_env(), gasho.testhost.host(), false)
+        defer gasho.testhost.kill_hosts_in(dir.path())
+        // Bracketed paste and the application cursor keys on, a dim word and a wide one, then everything typed comes
+        // back through cat -v (the terminal echoes it too) with escape characters shown as ^[.
+        let script = "printf '\\033[?2004h\\033[?1h\\033[2mdim\\033[22m ok 日本語\\n'; exec cat -v"
+        let pid = pid_of(t, sh("gasho-sh-0001", script))
+        assert gasho.testhost.alive(pid)
+        assert until_plain(t, "gasho-sh-0001", "dim ok 日本語")
+        let ansi = t.screen_of("gasho-sh-0001") catch { e => { "".clone() } }
+        let (p, typed) = gasho.testhost.plain_and_typed(ansi)
+        assert trimmed_lines(typed)[0] == " ok 日本語"
+        assert p.split("\n").len() == 50
+
+        t.keys_to("gasho-sh-0001", ["a".clone(), "b".clone(), "Enter".clone(), "Up".clone(), "Enter".clone()]) catch { e => { assert false } }
+        t.paste_to("gasho-sh-0001", "hi\x1b") catch { e => { assert false } }
+        t.keys_to("gasho-sh-0001", ["Enter".clone()]) catch { e => { assert false } }
+        let end = gasho.testhost.now_ms() + 5000u64
+        let lines = trimmed_lines(plain(t, "gasho-sh-0001"))
+        while count_of(lines, "^[[200~hi^[[201~") != 2 && gasho.testhost.now_ms() < end {
+            gasho.testhost.sleep_ms(50u64)
+            lines = trimmed_lines(plain(t, "gasho-sh-0001"))
+        }
+        assert count_of(lines, "^[[200~hi^[[201~") == 2
+        assert count_of(lines, "ab") == 2
+        assert count_of(lines, "^[OA") == 2
+        assert refused(try t.keys_to("gasho-sh-0001", ["a".clone(), "F13".clone()])).contains("unknown key")
+
+        t.kill_terminal("gasho-sh-0001")
+        assert until_gone(pid)
+    }
+}
+
+/// What a test that fails part-way does: it starts a terminal, and fails before it ends it.
+priv fn fails_part_way(t: Terminals, mut seen: Vec<i64>) needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } fails { Failed } {
+    defer gasho.testhost.kill_hosts_in(t.dir)
+    let pid = t.start_terminal(sh("gasho-fail-0010", "exec cat"))?
+    seen.push(pid)
+    seen.push(gasho.testhost.parent_of(pid))
+    fail Failed { message: "a test that fails before it ends its terminal".clone() }
+}
+
+test "a test that fails part way leaves neither the host nor its program running" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-t-")?
+        defer dir.close() catch { _ => {} }
+        let t = Terminals.new(dir.path(), own_clean_env(), gasho.testhost.host(), false)
+        let seen: Vec<i64> = []
+        assert refused(try fails_part_way(t, mut seen)).contains("before it ends")
+        assert seen.len() == 2
+        let pid = seen[0]
+        let host_pid = seen[1]
+        assert host_pid > 1
+        let end = gasho.testhost.now_ms() + 5000u64
+        while (gasho.testhost.alive(pid) || gasho.testhost.alive(host_pid)) && gasho.testhost.now_ms() < end {
+            gasho.testhost.sleep_ms(50u64)
+        }
+        assert !gasho.testhost.alive(pid)
+        assert !gasho.testhost.alive(host_pid)
+    }
+}
+
+test "a terminal outlives the daemon that started it a new one finds it and closing it ends its program" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-t-")?
+        defer dir.close() catch { _ => {} }
+        defer gasho.testhost.kill_hosts_in(dir.path())
+        // One value starts the terminal and is dropped, as gasho-daemon is when it is restarted.
+        let first = Terminals.new(dir.path(), own_clean_env(), gasho.testhost.host(), false)
+        let o = sh("gasho-left-0002", "echo still here; exec cat")
+        o.cwd = "/".clone()
+        let pid = pid_of(first, o)
+        assert gasho.testhost.alive(pid)
+
+        let t = Terminals.new(dir.path(), own_clean_env(), gasho.testhost.host(), false)
+        let live = t.live()
+        assert live.len() == 1
+        let (name, hello) = live[0]
+        assert name == "gasho-left-0002"
+        assert hello.pid == pid
+        assert hello.cwd == "/"
+        assert hello.exited.is_none()
+        assert until_plain(t, "gasho-left-0002", "still here")
+        t.kill_terminal("gasho-left-0002")
+        assert until_gone(pid)
+        let end = gasho.testhost.now_ms() + 5000u64
+        while !t.live().is_empty() && gasho.testhost.now_ms() < end { gasho.testhost.sleep_ms(50u64) }
+        assert t.live().is_empty()
+        for f in files_in(t.dir) {
+            assert f.ends_with(".log")
+        }
+    }
+}
+
+test "the last screen of a program that exited stays readable and nothing more is typed into it" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-t-")?
+        defer dir.close() catch { _ => {} }
+        let t = Terminals.new(dir.path(), own_clean_env(), gasho.testhost.host(), false)
+        defer gasho.testhost.kill_hosts_in(dir.path())
+        assert pid_of(t, sh("gasho-done-0003", "echo did not start")) > 0
+        let code = -1i64
+        let end = gasho.testhost.now_ms() + 5000u64
+        while code == -1 && gasho.testhost.now_ms() < end {
+            match try t.hello("gasho-done-0003") {
+                .Ok(h) => match h.exited { .Some(e) => code = e.i64_at("code") ?? -2i64, .None => gasho.testhost.sleep_ms(50u64) },
+                .Err(_) => gasho.testhost.sleep_ms(50u64),
+            }
+        }
+        assert code == 0
+        assert plain(t, "gasho-done-0003").starts_with("did not start")
+        assert refused(try t.keys_to("gasho-done-0003", ["Enter".clone()])).contains("the program has exited")
+        assert refused(try t.paste_to("gasho-done-0003", "x")).contains("the program has exited")
+        t.kill_terminal("gasho-done-0003")
+    }
+}
+
+test "a terminal that cannot start says why and leaves nothing behind" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-t-")?
+        defer dir.close() catch { _ => {} }
+        defer gasho.testhost.kill_hosts_in(dir.path())
+        let (bin, log) = gasho.testhost.fake_systemd_run(dir.path())
+        let env = gasho.testhost.env_with(bin, log, ["REFUSE=1".clone()])
+        let t = Terminals.new("${dir.path()}/state", env, gasho.testhost.host(), true)
+        let start = gasho.testhost.now_ms()
+        let e = refusal_of_start(t, sh("gasho-bad-0004", "exec cat"))
+        assert e.contains("did not start (it exited (code 1)):\nFailed to start transient scope unit")
+        // It gives up as soon as the host is gone, not after the whole wait.
+        assert gasho.testhost.now_ms() - start < 5000
+        assert files_in(t.dir).is_empty()
+    }
+}
+
+priv fn both(t: Terminals, name: str) -> str needs { std.sys.Fs } {
+    let json = gasho.fsx.read_text(gasho.util.join(t.dir, "$name.json")) ?? "".clone()
+    let log = gasho.fsx.read_text(gasho.util.join(t.dir, "$name.log")) ?? "".clone()
+    "$json|$log"
+}
+
+priv fn signal(pid: i64, name: str) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let _ = try gasho.proc.run("kill", ["-$name", "$pid"], gasho.proc.Run { timeout_ms: 5000u64 })
+}
+
+// 4rtofl/Gasho.Epic#1366: the clean-up after such a start ended the terminal that ran, once its host answered again.
+test "a start refused for the scope of a terminal that runs leaves that terminal its socket its settings and its log" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-t-")?
+        defer dir.close() catch { _ => {} }
+        defer gasho.testhost.kill_hosts_in(dir.path())
+        let (bin, log) = gasho.testhost.fake_systemd_run(dir.path())
+        let state = "${dir.path()}/state"
+        let t = Terminals.new(state, gasho.testhost.env_with(bin, log, Vec.new()), gasho.testhost.host(), true)
+        let pid = pid_of(t, sh("gasho-two-0011", "exec cat"))
+        assert pid > 0
+        let before = both(t, "gasho-two-0011")
+
+        // Its host does not answer meanwhile (stopped, it reads what it was sent once it goes on).
+        let host_pid = gasho.testhost.parent_of(pid)
+        assert host_pid > 1
+        signal(host_pid, "STOP")
+        gasho.testhost.sleep_ms(100u64)
+        let again = Terminals.new(state, gasho.testhost.env_with(bin, log, ["REFUSE=1".clone()]), gasho.testhost.host(), true)
+        let why = refusal_of_start(again, sh("gasho-two-0011", "echo another"))
+        signal(host_pid, "CONT")
+        assert why == "the terminal gasho-two-0011 runs already"
+        gasho.testhost.sleep_ms(500u64)
+        let said = match try t.hello("gasho-two-0011") { .Ok(h) => h.pid, .Err(_) => -1i64 }
+        assert said == pid
+        assert gasho.testhost.alive(pid)
+        assert both(t, "gasho-two-0011") == before
+        t.kill_terminal("gasho-two-0011")
+    }
+}
+
+test "a host that does not answer in time is ended with the start that gave it up" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-t-")?
+        defer dir.close() catch { _ => {} }
+        let host = "${dir.path()}/host"
+        let pid_file = "${dir.path()}/pid"
+        gasho.testhost.write_program(host, "#!/bin/sh\n[ \"$$1\" = --version ] && exit 0\necho $$$$ > '$pid_file'\nexec sleep 60\n")
+        let t = Terminals.new(dir.path(), own_clean_env(), host, false)
+        assert refusal_of_start(t, sh("gasho-mute-0012", "exec cat")).contains("did not start")
+        let said: Option<i64> = try std.num.parse_i64(gasho.js.trim(gasho.fsx.read_text(pid_file) ?? "".clone()))
+        let pid = said ?? -1i64
+        assert pid > 1
+        assert !gasho.testhost.alive(pid)
+        assert files_in(t.dir).is_empty()
+    }
+}
+
+test "where systemd runs for the user a terminal gets a scope of its own and its paths reach it as they are" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        // systemd 254 and later would make the "$$" in this folder a "$" (and the terminal would find no config).
+        let dir = std.test.TempDir.new_in("/tmp", "g$$$$-")?
+        defer dir.close() catch { _ => {} }
+        defer gasho.testhost.kill_hosts_in(dir.path())
+        assert dir.path().contains("$$$$")
+        let (bin, log) = gasho.testhost.fake_systemd_run(dir.path())
+        let host = gasho.testhost.host()
+        let with = "--expand-environment=no "
+        let t = Terminals.new(dir.path(), gasho.testhost.env_with(bin, log, Vec.new()), host, true)
+        assert pid_of(t, sh("gasho-scoped-0005", "exec cat")) > 0
+        assert pid_of(t, sh("gasho-scoped-0006", "exec cat")) > 0
+        let c = gasho.testhost.calls(log)
+        // Checked once: scopes can be made, and run their command as it is given; each terminal is started in its own.
+        assert c.len() == 3
+        assert c[0] == "systemd-run --user --scope --quiet --collect $with-- echo $$$$"
+        for pair in [(1u64, "gasho-scoped-0005"), (2u64, "gasho-scoped-0006")] {
+            let (i, name) = pair
+            assert c[i].starts_with("systemd-run --user --scope --quiet --collect $with--unit=$name -- $host")
+            assert c[i].ends_with(gasho.util.join(t.dir, "$name.json"))
+        }
+        let live = t.live()
+        assert live.len() == 2
+
+        // An older systemd (before 254) knows no --expand-environment, and expands nothing: scopes are made without it.
+        std.sys.Fs.remove(log)?
+        let old = Terminals.new(dir.path(), gasho.testhost.env_with(bin, log, ["OLD=1".clone()]), host, true)
+        assert pid_of(old, sh("gasho-scoped-0007", "exec cat")) > 0
+        let o = gasho.testhost.calls(log)
+        assert o.len() == 3
+        assert o[0] == "systemd-run --user --scope --quiet --collect $with-- echo $$$$"
+        assert o[1] == "systemd-run --user --scope --quiet --collect -- echo $$$$"
+        assert o[2].starts_with("systemd-run --user --scope --quiet --collect --unit=gasho-scoped-0007 -- $host")
+
+        // Without systemd for the user (macOS, no user manager), a terminal starts without a scope.
+        std.sys.Fs.remove(log)?
+        let none = Terminals.new(dir.path(), gasho.testhost.env_with(bin, log, ["FAIL=1".clone()]), host, true)
+        assert pid_of(none, sh("gasho-scoped-0008", "exec cat")) > 0
+        let n = gasho.testhost.calls(log)
+        assert n.len() == 2
+        assert n[0] == "systemd-run --user --scope --quiet --collect $with-- echo $$$$"
+        assert n[1] == "systemd-run --user --scope --quiet --collect -- echo $$$$"
+        let all = none.live()
+        assert all.len() == 4
+        for entry in all {
+            let (name, _) = entry
+            t.kill_terminal(name)
+        }
+    }
+}
+
+priv struct Fake {
+    listeners: Vec<i32>
+    answers: Vec<str>
+    stop: i32
+}
+
+/// Answers each connection with its listener's answer ("": hangs up), until `stop` can be read.
+priv fn answer_requests(move f: Fake) needs { gasho.c.C } {
+    let fds: Vec<i32> = f.listeners.clone()
+    fds.push(f.stop)
+    let events: Vec<i32> = []
+    for _ in 0..fds.len() {
+        events.push(gasho.tn.READ)
+    }
+    loop {
+        for i in 0..events.len() {
+            events[i] = gasho.tn.READ
+        }
+        if gasho.c.C.poll(fds, mut events, 10000i64) <= 0 { break }
+        if events[fds.len() - 1] != 0 { break }
+        for i in 0..f.listeners.len() {
+            if events[i] == 0 { continue }
+            let c = gasho.c.C.unix_accept(f.listeners[i])
+            if c < 0 { continue }
+            let buf = Vec.filled<u8>(256, 0)
+            let _ = gasho.c.C.fd_read(c.to_i32(), mut buf)
+            if !f.answers[i].is_empty() { let _ = gasho.tn.write_all(c.to_i32(), std.bytes.of_str(f.answers[i])) }
+            gasho.c.C.fd_close(c.to_i32())
+        }
+    }
+    for l in f.listeners {
+        gasho.c.C.fd_close(l)
+    }
+}
+
+priv fn screen_refusal(t: Terminals, name: str) -> str needs { gasho.c.C, std.sys.Clock } {
+    match try t.screen_of(name) {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "a terminal that refuses a request answers what is not json or hangs up says so" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-t-")?
+        defer dir.close() catch { _ => {} }
+        let t = Terminals.new(dir.path(), Vec.new(), "/nonexistent", false)
+        std.sys.Fs.create_dir(t.dir)?
+        let listeners: Vec<i32> = []
+        for name in ["refuses", "vague", "garbage", "hangs"] {
+            listeners.push(gasho.testhost.listen(t.socket_of(name)))
+        }
+        let answers: Vec<str> = ["{\"ok\":false,\"error\":\"no such key\"}\n".clone(), "{\"ok\":false}\n".clone(), "nope\n".clone(), "".clone()]
+        let ends = gasho.c.C.pipe()
+        let stop_read = (ends & 0xffffffff).to_i32()
+        let stop_write = (ends >> 32).to_i32()
+        let fake = Fake { listeners: listeners, answers: answers, stop: stop_read }
+        match std.sys.Thread.spawn(move fake, std.sys.Thread.Options {}, answer_requests) {
+            .Ok(th) => {
+                assert screen_refusal(t, "refuses") == "no such key"
+                assert screen_refusal(t, "vague") == "${t.socket_of("vague")} refused the request"
+                assert screen_refusal(t, "garbage") == "a bad answer from ${t.socket_of("garbage")}"
+                assert refused(try t.keys_to("hangs", ["Enter".clone()])) == "${t.socket_of("hangs")} closed the connection"
+                // A socket nobody listens on is that of a host that died: it is cleared away.
+                let dead = gasho.testhost.listen(gasho.util.join(t.dir, "dead.sock"))
+                gasho.c.C.fd_close(dead)
+                std.sys.write_text(gasho.util.join(t.dir, "dead.json"), "{}") catch { _ => {} }
+                let live = t.live()
+                for entry in live {
+                    let (name, _) = entry
+                    assert name != "dead"
+                }
+                assert gasho.fsx.read_text(gasho.util.join(t.dir, "dead.json")).is_none()
+                let _ = gasho.tn.write_all(stop_write, std.bytes.of_str("x"))
+                let _ = std.sys.Thread.join(move th)
+            }
+            .Err(_) => assert false
+        }
+        gasho.c.C.fd_close(stop_read)
+        gasho.c.C.fd_close(stop_write)
+    }
+}
+
+// 4rtofl/Gasho.Epic#715: a session of an API connection has its key in its environment.
+test "a terminals environment reaches its program through a file only its owner reads never through the arguments" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let key = "sk-gasho-test-key-not-real"
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-t-")?
+        defer dir.close() catch { _ => {} }
+        defer gasho.testhost.kill_hosts_in(dir.path())
+        let (bin, log) = gasho.testhost.fake_systemd_run(dir.path())
+        let t = Terminals.new("${dir.path()}/state", gasho.testhost.env_with(bin, log, Vec.new()), gasho.testhost.host(), true)
+        let start = sh("gasho-api-0009", "[ \"$${#ANTHROPIC_AUTH_TOKEN}\" = 26 ] && echo key-given; exec cat")
+        start.env.push("ANTHROPIC_AUTH_TOKEN=$key")
+        assert pid_of(t, start) > 0
+        assert until_plain(t, "gasho-api-0009", "key-given")
+        // Not in systemd-run's arguments (nor the host's, which follow them), nor in the terminal's log.
+        for c in gasho.testhost.calls(log) {
+            assert !c.contains(key)
+        }
+        assert !(gasho.fsx.read_text(gasho.util.join(t.dir, "gasho-api-0009.log")) ?? "".clone()).contains(key)
+        // In the file the host reads, which only its owner can read, in a folder only its owner can enter.
+        let config = gasho.util.join(t.dir, "gasho-api-0009.json")
+        assert (gasho.fsx.read_text(config) ?? "".clone()).contains(key)
+        assert std.sys.Fs.stat(config)?.mode.to_u32() & 0o777u32 == 0o600u32
+        assert std.sys.Fs.stat(t.dir)?.mode.to_u32() & 0o777u32 == 0o700u32
+        t.kill_terminal("gasho-api-0009")
+    }
+}

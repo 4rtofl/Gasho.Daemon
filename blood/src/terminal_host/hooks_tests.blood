@@ -142,8 +142,8 @@ test "what it cannot read and other tools are denied with the reason" {
             let reply = chat_reply(std.bytes.of_str(payload), "$dir/attachments")
             assert decision(reply) == "deny"
             let v = value(reply)
-            let reason = match v.get("hookSpecificOutput") { .Some(o) => o.str_at("permissionDecisionReason"), .None => .None }
-            assert reason == .Some(ONLY_ATTACHED.clone())
+            let reason = match v.get("hookSpecificOutput") { .Some(o) => o.str_at("permissionDecisionReason") ?? "".clone(), .None => "".clone() }
+            assert reason == ONLY_ATTACHED
         }
     }
 }

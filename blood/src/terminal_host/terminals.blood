@@ -412,13 +412,13 @@ priv fn scope_flags(t: Terminals) -> Option<Vec<str>> needs { gasho.c.C, std.sys
         for way in [2u64, 3u64] {
             let args: Vec<str> = ["--user", "--scope", "--quiet", "--collect"]
             if way == 2 { args.push(NO_EXPANSION.clone()) }
-            for a in ["--", "echo", "$$"] {
+            for a in ["--", "echo", "$$$$"] {
                 args.push(a.clone())
             }
             let how = gasho.proc.Run { timeout_ms: 15000u64, env: .Some(t.env.clone()) }
             match try gasho.proc.run(program, args, how) {
                 .Ok(out) => {
-                    if gasho.js.trim(out.stdout.clone()) == "$$" {
+                    if gasho.js.trim(out.stdout.clone()) == "$$$$" {
                         known = way
                         break
                     }

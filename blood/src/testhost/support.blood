@@ -199,3 +199,67 @@ pub fn body_of(request: str) -> str {
 pub fn http(status: str, body: str) -> str {
     "HTTP/1.1 $status\r\ncontent-type: application/json\r\ncontent-length: ${body.len()}\r\n\r\n$body"
 }
+
+/// A systemd-run like systemd 254 and later: it writes its arguments to $$LOG, then runs its command (after "--") as
+/// `--scope` does, with each "$$$$" made a "$$" unless it is given --expand-environment=no. With $$OLD set, it is like an
+/// older one: it knows no --expand-environment, and expands nothing. With $$FAIL set, it fails like one that finds no
+/// user manager. With $$REFUSE set, it runs the check but refuses to make a terminal's scope.
+pub const FAKE_SYSTEMD_RUN: str = "#!/bin/sh\necho \"systemd-run $$*\" >> \"$$LOG\"\n[ -n \"$$FAIL\" ] && exit 1\ngiven=\nfor a; do\n  [ \"$$a\" = --expand-environment=no ] && given=1\n  case \"$$a\" in --unit=*) [ -n \"$$REFUSE\" ] && { echo \"Failed to start transient scope unit: Unit $${a#--unit=}.scope already exists.\" >&2; exit 1; };; esac\ndone\n[ -n \"$$given\" ] && [ -n \"$$OLD\" ] && exit 1\nwhile [ $$# -gt 0 ] && [ \"$$1\" != \"--\" ]; do shift; done\nshift\nif [ -z \"$$given\" ] && [ -z \"$$OLD\" ]; then\n  i=0\n  for a; do\n    [ $$i = 0 ] && set --\n    i=$$((i + 1))\n    set -- \"$$@\" \"$$(printf '%s' \"$$a\" | sed 's/\\$$\\$$/$$/g')\"\n  done\nfi\nexec \"$$@\"\n"
+
+/// Writes an executable file.
+pub fn write_program(path: str, text: str) needs { gasho.c.C } {
+    let fd = gasho.c.C.open_write(std.bytes.of_str(path), 0u8, 0o755u32).to_i32()
+    if fd < 0 { return }
+    let _ = gasho.tn.write_all(fd, std.bytes.of_str(text))
+    gasho.c.C.fd_close(fd)
+}
+
+/// Writes the fake systemd-run into `dir`/bin and gives (that folder, its log).
+pub fn fake_systemd_run(dir: str) -> (str, str) needs { gasho.c.C, std.sys.Fs, std.mem.Arena } {
+    try { gasho.fsx.make_dirs("$dir/bin", 0o700u32)? } catch { _ => {} }
+    write_program("$dir/bin/systemd-run", FAKE_SYSTEMD_RUN)
+    ("$dir/bin", "$dir/systemd-run.log")
+}
+
+/// The terminals' environment with `bin` first in PATH, LOG and `more` ("NAME=value").
+pub fn env_with(bin: str, log: str, more: Vec<str>) -> Vec<str> needs { gasho.c.C } {
+    let out: Vec<str> = []
+    for e in gasho.terminals.own_clean_env() {
+        if !e.starts_with("PATH=") { out.push(e.clone()) }
+    }
+    out.push("PATH=$bin:${gasho.c.env("PATH") ?? "".clone()}")
+    out.push("LOG=$log")
+    for m in more {
+        out.push(m.clone())
+    }
+    out
+}
+
+/// The lines of the fake systemd-run's log.
+pub fn calls(log: str) -> Vec<str> needs { std.sys.Fs } {
+    gasho.js.trim(gasho.fsx.read_text(log) ?? "".clone()).split("\n")
+}
+
+/// A screen (`{"op":"screen"}`) as its text alone, and as what was typed (without the dim text).
+pub fn plain_and_typed(ansi: str) -> (str, str) {
+    let plain = std.bytes.Bytes.new()
+    let typed = std.bytes.Bytes.new()
+    let bytes = std.bytes.of_str(ansi)
+    let dim = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        if bytes[i] == '\x1b' && i + 1 < bytes.len() && bytes[i + 1] == '[' {
+            let j = i + 2
+            while j < bytes.len() && bytes[j] != 'm' { j += 1 }
+            let code = std.text.from_utf8_lossy(bytes[(i + 2)..j])
+            if code == "2" { dim = true }
+            if code == "22" || code == "0" { dim = false }
+            i = j + 1
+            continue
+        }
+        plain.push_byte(bytes[i])
+        if !dim || bytes[i] == '\n' { typed.push_byte(bytes[i]) }
+        i += 1
+    }
+    (std.text.from_utf8_lossy(plain.view_of()), std.text.from_utf8_lossy(typed.view_of()))
+}
