@@ -79,7 +79,7 @@ priv fn drive(mut l: gasho.rt.Loop<gasho.daemon.Event>, url: str) -> str needs {
     gasho.rt.after(mut l, "give up", "", 5000, 0)
     loop {
         match gasho.rt.next(mut l) {
-            .Event(e) => match e {
+            .Event(ev) => match move ev {
                 .Hub(e) => {
                     hub.on_event(e, std.sys.Clock.now())
                     match e {
@@ -101,10 +101,11 @@ priv fn drive(mut l: gasho.rt.Loop<gasho.daemon.Event>, url: str) -> str needs {
                         }
                     }
                 }
-                _ => {}
+                other => gasho.daemon.drop_event(move other)
             },
             .Timer { .. } => break,
-            _ => {}
+            .Ready(_) => {}
+            .Signal(_) => {}
         }
         link.flush(mut hub)
     }
@@ -123,7 +124,7 @@ test "the connection says hello, takes and sends messages, and ends when the mac
     provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
         let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open([std.sys.Signal.Usr1])?
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) catch { std.sys.IoError { .. } => {
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
             assert false
             return
         } }
@@ -131,7 +132,7 @@ test "the connection says hello, takes and sends messages, and ends when the mac
         let heard = std.sync.Channel.unbounded<str>()
         assert gasho.rt.spawn(mut l, Server { listener: listener, heard: heard.sink() }, fake_hub, lost_server)
         let seen = drive(mut l, "ws://127.0.0.1:$port/ws/daemon")
-        gasho.rt.close(move l, { move e => let _ = e })
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
         assert seen == "ready;sessions.get;sent;gone;rejected no;pending 0"
         let got: Vec<str> = Vec.new()
         let _ = heard.drain(mut got)

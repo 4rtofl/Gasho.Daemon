@@ -29,6 +29,7 @@ pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         .Page { request_id, session_id, before, limit, turns } => answer_page(mut d, mut l, request_id, session_id, before, limit, turns)
         .Skills { request_id, session_id } => answer_skills(mut d, request_id, session_id)
         .List { id, fresh } => answer_list(mut d, mut l, id, fresh)
+        .Ticket(t) => { let _ = d.sessions.launch.waited.insert(t) }
         .Nothing => {}
     }
 }
@@ -159,7 +160,7 @@ struct HistoryJob {
 priv fn history_work(move job: HistoryJob) needs { std.sys.Fs, gasho.c.C } {
     let HistoryJob { post, request_id, claude_dir, folder, subfolders, open } = move job
     let found = gasho.sessions.history.past_conversations(claude_dir, folder, subfolders, open, gasho.sessions.history.HISTORY_LIMIT)
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.History { request_id: request_id, conversations: move found }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.History { request_id: request_id, conversations: move found }), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 
@@ -207,7 +208,7 @@ priv fn usage_work(move job: UsageJob) needs { std.sys.Fs, std.sys.Process, std.
         .Ok(a) => (Option.Some(move a), "".clone())
         .Err(e) => (Option.None, move e)
     }
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Usage { account: account, run: run, asked: move asked, error: move error }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Usage { account: account, run: run, asked: move asked, error: move error }), { move e => gasho.daemon.drop_event(move e) })
     gasho.sessions.plan_usage.reap(move reaper)
     gasho.rt.done(move post)
 }

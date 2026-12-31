@@ -1,0 +1,488 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What launch.rs does without waiting, on the main thread: follow_new_ids, after_refresh, launched_view, the requests of
+// the Gasho server and of the control socket, and what the flows ask for (parent_at, the queues).
+
+namespace gasho.daemon.sessions
+
+/// How much of an input waiting the screen is told.
+const WAITING_TEXT: u64 = 500u64
+/// The Claude Code of a session that had come back ended before the inputs kept for it were typed.
+pub const ENDED_WITH_INPUTS: str = "再開したあと、発言を入力する前に Claude Code が終了しました。"
+
+priv fn resume_waiting_for(terminal: str) -> str {
+    "会話の再開の確認。ターミナル（gasho-daemon attach $terminal）で選んでください"
+}
+
+/// The parent a session remembers when it is launched from `id`: its id and folder now.
+pub fn parent_at(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.SessionParent> {
+    if d.sessions.managed.find(id) is .Some(k) {
+        return .Some(gasho.proto.SessionParent { session_id: d.sessions.managed.list[k].session_id.clone(), cwd: d.sessions.managed.list[k].cwd.clone() })
+    }
+    // unported: the folders of the sessions of the other agents (cwd_of).
+    if tracked_index(d, id) is .Some(t) {
+        if !d.sessions.tracked[t].cwd.is_empty() {
+            return .Some(gasho.proto.SessionParent { session_id: id.clone(), cwd: d.sessions.tracked[t].cwd.clone() })
+        }
+    }
+    d.hub.notes.push("a session was launched from $id, which gasho-daemon does not know; it has no parent")
+    .None
+}
+
+/// Switches the orchestration tools that the session has, at once. One without them that sleeps wakes with them; else,
+/// whether it is to be given them before the input is typed.
+pub fn switch_orchestration(mut d: gasho.daemon.Daemon, id: str, on: bool) -> bool {
+    let k = match d.sessions.managed.index_of(id) { .Some(k) => k, .None => { return false } }
+    if d.sessions.managed.list[k].orchestration {
+        // unported: Switched.set (orchestration): tells Claude of the switch.
+        note_unported(mut d, "switching the orchestration tools a session has (orchestration)")
+    } else if !on {
+        d.sessions.managed.ask_no_orchestration(id)
+    } else if d.sessions.managed.list[k].hibernated.is_some() {
+        note_unported(mut d, "giving a hibernated session the orchestration tools (asleep.rs)")
+    } else {
+        return true
+    }
+    false
+}
+
+/// Whether a Claude Code is being started on this conversation, and may not be listed yet.
+priv fn opening_claude_tmp(mut d: gasho.daemon.Daemon, id: str) -> bool needs { std.sys.Clock } {
+    match d.sessions.launch.claude_tmp_opening.get_cloned_str(id) {
+        .Some(until) => if until > gasho.time.now_ms().to_u64() {
+            true
+        } else {
+            let _ = d.sessions.launch.claude_tmp_opening.remove(id.clone())
+            false
+        }
+        .None => false
+    }
+}
+
+/// Whether the temporary folder of `id` is needed by another session.
+pub fn claude_tmp_needed(mut d: gasho.daemon.Daemon, id: str) -> bool needs { std.sys.Clock } {
+    d.sessions.managed.needs_tmp_of(id) || opening_claude_tmp(mut d, id)
+}
+
+// ---- what a refresh does for them ----------------------------------------------------------------------------------
+
+/// Sessions started from Gasho whose Claude Code `claude agents` lists under another id: /clear (or /resume) made it go
+/// on in the same process with another conversation. The session stays Gasho's under the new id.
+pub fn follow_new_ids(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessions.AgentRow>) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let from: Vec<str> = []
+    let to: Vec<str> = []
+    let names: Vec<str> = []
+    for m in d.sessions.managed.list {
+        // A hibernated session's PID is that of a Claude Code that has ended: another process may have it by now.
+        if m.hibernated.is_some() { continue }
+        for r in 0..rows.len() {
+            if rows[r].pid != .Some(m.pid) { continue }
+            let id = match rows[r].session_id { .Some(s) => s.clone(), .None => { continue } }
+            if id.is_empty() { continue }
+            let later = match rows[r].started_at { .Some(s) => s > m.launched_at, .None => false }
+            if id != m.session_id && !later {
+                from.push(m.session_id.clone())
+                to.push(id)
+                names.push(m.name.clone())
+            }
+            break
+        }
+    }
+    let changed = false
+    for i in 0..from.len() {
+        if d.sessions.managed.has(to[i]) { continue }
+        // unported: read_left_behind: what a conversation left behind before gasho-daemon ran says.
+        if !d.sessions.managed.rekey(from[i], to[i]) { continue }
+        d.sessions.pins.rekey(from[i], to[i])
+        // unported: the browsers' and the scheduled inputs' rekey.
+        d.sessions.launch.following_new_ids = true
+        if d.sessions.launch.settle_until.remove(from[i].clone()) is .Some(v) { let _ = d.sessions.launch.settle_until.put(to[i].clone(), v) }
+        let name = names[i].clone()
+        let new_id = to[i].clone()
+        let old_id = from[i].clone()
+        d.hub.notes.push("$name: Claude Code went on with another conversation ($new_id) in place of $old_id")
+        changed = true
+    }
+    if changed { save_managed(mut d) }
+}
+
+pub fn following_new_ids(mut d: gasho.daemon.Daemon) -> bool {
+    d.sessions.launch.following_new_ids
+}
+
+pub fn end_following_new_ids(mut d: gasho.daemon.Daemon) {
+    // Sent by refresh_from itself once it has ended (emit_sessions after after_refresh).
+    d.sessions.launch.following_new_ids = false
+}
+
+pub fn take_following_new_ids(mut d: gasho.daemon.Daemon) -> bool {
+    let was = d.sessions.launch.following_new_ids
+    d.sessions.launch.following_new_ids = false
+    was
+}
+
+/// After a refresh: the PIDs of Claude Codes that have ended are no longer Gasho's own, the sessions whose Claude Code
+/// has ended are forgotten.
+pub fn after_refresh(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessions.AgentRow>, seen: Set<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    // One that ended while `claude agents` was read is still in rows.
+    let gone: Vec<i64> = []
+    for p in d.sessions.launch.own_pids.items_view() {
+        let listed = false
+        for r in 0..rows.len() { if rows[r].pid == .Some(p) { listed = true } }
+        if !listed && !gasho.managed.is_alive(p) { gone.push(p) }
+    }
+    for p in gone { let _ = d.sessions.launch.own_pids.remove(p) }
+    let ended: Vec<gasho.managed.ManagedSession> = []
+    for m in d.sessions.managed.list {
+        if m.hibernated.is_none() && !seen.contains(m.session_id) && !gasho.managed.is_alive(m.pid) { ended.push(m.clone()) }
+    }
+    let changed = false
+    for m in ended {
+        let flushing = d.sessions.launch.flushing.contains(m.terminal)
+        if m.woken_from.is_some() && (flushing || d.sessions.managed.has_kept(m.session_id)) {
+            // Once typing has stopped, what it was typing is back on the queue.
+            if flushing { continue }
+            // unported: back_to_hibernation (asleep.rs track_hibernated).
+            note_unported(mut d, "back_to_hibernation (asleep.rs)")
+            continue
+        }
+        d.sessions.managed.remove(m.session_id)
+        let _ = d.sessions.launch.settle_until.remove(m.session_id.clone())
+        // Its terminal is closed and its attachments removed on a thread.
+        d.sessions.launch.forget_wanted.push(m.clone())
+        changed = true
+    }
+    if changed { save_managed(mut d) }
+}
+
+/// Closes the terminals of the sessions that ended and removes their attachments.
+pub fn forget_flow(c: Ctx, move ended: Vec<gasho.managed.ManagedSession>) needs { Main, Tty, std.sys.Fs } {
+    for m in ended {
+        Tty.kill(m.terminal)
+        let ids: Vec<str> = [m.session_id.clone()]
+        if m.previous_ids is .Some(p) {
+            for x in p { ids.push(x.clone()) }
+        }
+        for x in ids { let _ = try std.sys.Fs.remove_tree(gasho.util.join(c.attachments_dir, x)) }
+        say("session ${m.name} ended; closed its terminal ${m.terminal}")
+    }
+}
+
+// ---- what the screen is sent -------------------------------------------------------------------------------------
+
+/// The name a file was sent under, from its path in a folder of attachments: "<stamp>-<n>-<name>".
+pub fn attachment_name(path: str) -> str {
+    let name = last_part(path)
+    let parts = std.text.split(name, "-")
+    if parts.len() < 3u64 { return name }
+    let rest: Vec<str> = []
+    for i in 2..parts.len() { rest.push(parts[i].clone()) }
+    std.text.join(rest, "-")
+}
+
+/// An input waiting as the screen lists it: by the request that asked for it, with its text, and the files sent with it,
+/// the @paths of the session's folder of attachments that the text ends with.
+pub fn waiting_of(id: str, text: str, attachments: str, next: bool) -> gasho.proto.WaitingInput {
+    let dir = "@$attachments/"
+    let lines = std.text.split(gasho.js.trim_end(text.clone()), "\n")
+    let files: Vec<str> = []
+    let n = lines.len()
+    while n > 0u64 && lines[n - 1u64].starts_with(dir) {
+        let line = lines[n - 1u64].clone()
+        files.push(attachment_name(line[dir.len()..line.len()].clone()))
+        n -= 1
+    }
+    let ordered: Vec<str> = []
+    let k = files.len()
+    while k > 0u64 {
+        ordered.push(files[k - 1u64].clone())
+        k -= 1
+    }
+    let kept: Vec<str> = []
+    for i in 0..n { kept.push(lines[i].clone()) }
+    let out = gasho.proto.WaitingInput { id: id.clone(), text: gasho.sessions.turns.head(gasho.js.trim(std.text.join(kept, "\n")), WAITING_TEXT), next: next }
+    if !ordered.is_empty() { out.files = .Some(move ordered) }
+    out
+}
+
+/// The sessions as they are sent: those Gasho is starting or removing are left out, and those it started carry what
+/// Gasho keeps of them.
+pub fn launched_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
+    let i: u64 = 0
+    while i < sessions.len() {
+        let has = d.sessions.managed.has(sessions[i].session_id)
+        let own = match sessions[i].pid { .Some(p) => d.sessions.launch.own_pids.contains(p), .None => false }
+        if !has && own {
+            let _ = try sessions.remove(i)
+            continue
+        }
+        if d.sessions.managed.index_of(sessions[i].session_id) is .Some(k) {
+            view_managed(mut d, mut sessions, i, k)
+        }
+        i += 1
+    }
+}
+
+priv fn view_managed(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>, i: u64, k: u64) {
+    let m = d.sessions.managed.list[k].clone()
+    let id = sessions[i].session_id.clone()
+    // A session started from Gasho keeps the name it was given (also its Remote Control name).
+    sessions[i].name = .Some(m.name.clone())
+    sessions[i].managed = .Some(true)
+    // For `gasho-daemon attach`: a hibernated session has no terminal until it is back.
+    sessions[i].terminal = if m.hibernated.is_none() { .Some(m.terminal.clone()) } else { .None }
+    let pending = d.sessions.managed.pending_inputs(id)
+    sessions[i].pending_inputs = if pending > 0u64 { .Some(pending.to_i64()) } else { .None }
+    let attachments = gasho.util.join(d.cfg.attachments_dir, id)
+    let queued: Vec<gasho.proto.WaitingInput> = []
+    let waiting = d.sessions.managed.waiting(id)
+    for q in waiting {
+        if q.auto || gasho.managed.is_rename(q.text) { continue }
+        if q.id is .Some(request) { queued.push(waiting_of(request, q.text, attachments, !q.while_busy)) }
+    }
+    sessions[i].queued_inputs = .Some(move queued)
+    sessions[i].previous_session_ids = match m.previous_ids { .Some(p) => .Some(p.clone()), .None => .None }
+    sessions[i].launched_by = match m.launched_by { .Some(lb) => .Some(gasho.managed.parent_now(d.sessions.managed, lb)), .None => .None }
+    sessions[i].profile = m.profile_of()
+    sessions[i].simplify = if m.simplify { .Some(true) } else { .None }
+    sessions[i].orchestration = if m.orchestration && !m.switched.off { .Some(true) } else { .None }
+    sessions[i].account = match m.account { .Some(a) => .Some(a.clone()), .None => .None }
+    sessions[i].reaction_id = match m.reaction_id { .Some(r) => .Some(r.clone()), .None => .None }
+    // unported: cvp (accounts), automation_id (automations).
+    if m.hibernated.is_some() {
+        note_unported(mut d, "hibernated_info (asleep.rs)")
+    } else if pending > 0u64 && d.sessions.launch.resume_blocked.contains(m.terminal) {
+        // Claude Code's file may say idle meanwhile (see flush_in).
+        sessions[i].status = .Waiting
+        sessions[i].waiting_for = .Some(resume_waiting_for(m.terminal))
+    }
+}
+
+/// The Gasho server connected again: it tells its defaults again, if it has them. unported: guide_by (orchestration).
+pub fn launch_on_ready(mut d: gasho.daemon.Daemon) {
+    d.sessions.launch.default_effort = .None
+    d.sessions.launch.default_model = .None
+    d.sessions.launch.agent_defaults = .None
+}
+
+// ---- requests ----------------------------------------------------------------------------------------------------
+
+/// The requests of the Gasho server that launch.rs answers; the others are given back.
+pub fn on_hub_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move m {
+        .SessionLaunch(q) => {
+            // The screen's effort level is one of Claude Code's: Codex started from it goes on at its own default.
+            let codex = q.agent is .Some(.Codex)
+            let effort: Option<str> = match q.effort {
+                .Some(e) => {
+                    let word = effort_word(e)
+                    if codex || word.is_empty() || (e is .Unrecognized) { .None } else { .Some(word) }
+                }
+                .None => .None
+            }
+            let claude = match q.agent { .None => true, .Some(.Claude) => true, _ => false }
+            // Else one of the agent's own models: an alias of Claude Code's names none of them.
+            let model: Option<str> = if claude {
+                launch_model(q.model.clone())
+            } else {
+                match q.model {
+                    .Some(m) => if gasho.sessions.model_catalog.alias(m).is_none() { .Some(m.clone()) } else { .None }
+                    .None => .None
+                }
+            }
+            let request = LaunchRequest {
+                cwd: q.cwd.clone(),
+                name: q.name.clone(),
+                trust: q.trust == .Some(true),
+                agent: q.agent.clone(),
+                effort: effort,
+                model: model,
+                profile: q.profile.clone(),
+                account: q.account.clone(),
+                options: gasho.managed.StartOptions { tables: q.tables == .Some(true), g2rusl: q.g2rusl == .Some(true), orchestration: q.orchestration == .Some(true) },
+            }
+            spawn_flow(mut d, mut l, Flow.Launch { r: move request, to: .Hub(q.request_id.clone()) })
+            .None
+        }
+        .SessionInput(q) => {
+            let files: Vec<gasho.proto.InputFile> = match q.files { .Some(f) => f.clone(), .None => Vec.new() }
+            let request = SentInput {
+                request_id: q.request_id.clone(),
+                session_id: q.session_id.clone(),
+                text: q.text.clone(),
+                switches: Switches {
+                    model: q.model.clone(),
+                    effort: match q.effort { .Some(e) => .Some(effort_word(e)), .None => .None },
+                    ultracode: q.ultracode,
+                    fast: q.fast,
+                    agent_model: q.agent_model.clone(),
+                    agent_effort: q.agent_effort.clone(),
+                    simplify: q.simplify,
+                    plan: q.plan,
+                    goal: q.goal == .Some(true),
+                    orchestration: q.orchestration,
+                },
+                files: move files,
+                from: .Screen,
+            }
+            spawn_flow(mut d, mut l, Flow.Input { r: move request, to: .Hub(q.request_id.clone()) })
+            .None
+        }
+        .SessionRename(q) => {
+            let request = SentRename { request_id: q.request_id.clone(), session_id: q.session_id.clone(), name: q.name.clone() }
+            spawn_flow(mut d, mut l, Flow.Rename { r: move request, to: .Hub(q.request_id.clone()) })
+            .None
+        }
+        .SessionRemove(q) => {
+            spawn_flow(mut d, mut l, Flow.Remove { id: q.session_id.clone(), to: .Hub(q.request_id.clone()) })
+            .None
+        }
+        .SessionEnd(q) => {
+            spawn_flow(mut d, mut l, Flow.End { ids: q.session_ids.clone(), to: .Hub(q.request_id.clone()) })
+            .None
+        }
+        .SessionCancelInput(q) => {
+            let result = cancel_input(mut d, q.session_id, q.input_id)
+            answer_request(mut d, mut l, .Hub(q.request_id.clone()), move result)
+            .None
+        }
+        .LaunchDefaults(q) => {
+            d.sessions.launch.default_effort = match q.effort {
+                .Some(e) => if e is .Unrecognized { .None } else { .Some(e) }
+                .None => .None
+            }
+            d.sessions.launch.default_model = launch_model(q.model.clone())
+            .None
+        }
+        .AgentDefaults(q) => {
+            d.sessions.launch.agent_defaults = .Some(q.defaults.clone())
+            .None
+        }
+        other => .Some(move other)
+    }
+}
+
+priv fn effort_word(e: gasho.proto.EffortLevel) -> str {
+    let v = gasho.proto.EffortLevel.write(e)
+    match v.as_str() { .Some(s) => s.clone(), .None => "".clone() }
+}
+
+/// The model to start Claude Code with: none for "default" and for one it does not take.
+pub fn launch_model(model: Option<str>) -> Option<str> {
+    match model {
+        .Some(m) => if m != "default" && gasho.sessions.model_catalog.is_value(m) { .Some(m.clone()) } else { .None }
+        .None => .None
+    }
+}
+
+/// Takes an input waiting off a session's queue (session.cancelInput), unless it is being typed or was typed already.
+pub fn cancel_input(mut d: gasho.daemon.Daemon, session_id: str, input_id: str) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    // unported: the queues of Codex and the agents over ACP.
+    let id = match d.sessions.managed.find(session_id) {
+        .Some(k) => d.sessions.managed.list[k].session_id.clone()
+        .None => { return failed("このセッションは Gasho から起動したものではないため、指示を取り消せません。") }
+    }
+    let wanted = input_id.clone()
+    let taken = d.sessions.managed.drop_where(id, |i: gasho.managed.QueuedInput| i.id == .Some(wanted.clone()) && !i.auto)
+    if taken == 0u64 { return failed("この指示は、もう Claude Code に打ち込んだため取り消せません。") }
+    d.hub.notes.push("cancelled an input waiting for $id")
+    save_managed(mut d)
+    emit_sessions(mut d)
+    ok_result()
+}
+
+/// session.launch, input, rename and remove of the control socket. None: the answer comes later.
+pub fn control_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, request: gasho.json.Value) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let req = match try gasho.control.parse_request(request) {
+        .Ok(v) => v
+        .Err(e) => { return .Some(gasho.control.failure(e.message)) }
+    }
+    let op = req.str_at("op") ?? "".clone()
+    let session_id = req.str_at("sessionId") ?? "".clone()
+    match op {
+        "session.launch" => {
+            let cwd = req.str_at("cwd") ?? "".clone()
+            gasho.util.log("session.launch in $cwd from the control socket")
+            let agent: Option<gasho.proto.AgentKind> = match req.str_at("agent") {
+                .Some(a) => match a {
+                    "codex" => .Some(.Codex)
+                    "antigravity" => .Some(.Antigravity)
+                    "qwen" => .Some(.Qwen)
+                    "claude" => .Some(.Claude)
+                    _ => .None
+                }
+                .None => .None
+            }
+            // The Gasho server's default effort level is Claude Code's: Codex goes on at its own without --effort.
+            let effort: Option<str> = match req.str_at("effort") {
+                .Some(e) => .Some(e)
+                .None => match d.sessions.launch.default_effort {
+                    .Some(e) => if agent is .Some(.Codex) { .None } else { .Some(effort_word(e)) }
+                    .None => .None
+                }
+            }
+            // So is its default model.
+            let claude = match agent { .None => true, .Some(.Claude) => true, _ => false }
+            let model: Option<str> = match req.str_at("model") {
+                .Some(m) => .Some(m)
+                .None => if claude {
+                    match d.sessions.launch.default_model { .Some(m) => .Some(m.clone()), .None => .None }
+                } else {
+                    .None
+                }
+            }
+            let launch = LaunchRequest {
+                cwd: cwd,
+                name: req.str_at("name"),
+                trust: request_flag(req, "trust"),
+                agent: agent,
+                chrome: request_flag(req, "chrome"),
+                effort: effort,
+                model: model,
+                launched_by: req.str_at("launchedBy"),
+                account: req.str_at("account"),
+                // Not the orchestration tools: only the person's screen gives them.
+                options: gasho.managed.StartOptions { no_screen: request_flag(req, "noScreen"), tables: request_flag(req, "tables"), g2rusl: request_flag(req, "g2rusl") },
+                reaction: req.str_at("reactionId"),
+            }
+            spawn_flow(mut d, mut l, Flow.Launch { r: move launch, to: .Control(id) })
+            .None
+        }
+        "session.input" => {
+            let input = SentInput {
+                request_id: "control-${gasho.managed.random_uuid()}",
+                session_id: session_id,
+                text: req.str_at("text") ?? "".clone(),
+                switches: Switches {},
+                files: Vec.new(),
+                from: .Control,
+            }
+            spawn_flow(mut d, mut l, Flow.Input { r: move input, to: .Control(id) })
+            .None
+        }
+        "session.rename" => {
+            let rename = SentRename { request_id: "control-${gasho.managed.random_uuid()}", session_id: session_id, name: req.str_at("name") ?? "".clone() }
+            spawn_flow(mut d, mut l, Flow.Rename { r: move rename, to: .Control(id) })
+            .None
+        }
+        "session.remove" => {
+            gasho.util.log("session.remove of $session_id from the control socket")
+            spawn_flow(mut d, mut l, Flow.Remove { id: session_id, to: .Control(id) })
+            .None
+        }
+        _ => {
+            // unported: session.fork (asleep.rs), schedule.* and worktree.*.
+            note_unported(mut d, "control $op")
+            .Some(gasho.control.failure("unported: $op"))
+        }
+    }
+}
+
+priv fn request_flag(req: gasho.json.Value, key: str) -> bool {
+    match req.get(key) {
+        .Some(v) => v.as_bool() == .Some(true)
+        .None => false
+    }
+}

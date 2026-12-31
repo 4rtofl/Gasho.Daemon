@@ -1,0 +1,270 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Typing into Claude Code's prompt box and closing what it shows (launch.rs type_text, close_picker, close_tasks,
+// close_command_panel). Every decision is read off the screen, with the words and in the order of the Rust version.
+
+namespace gasho.daemon.sessions
+
+/// How long the prompt box may take to let go of a text after Enter.
+pub const ENTER_WAIT_MS: u64 = 8000u64
+/// How much of a hold of the tool calls is left at least when a key is pressed (#15).
+const TOOL_HOLD_MARGIN_MS: u64 = 1000u64
+/// After a slash command typed from Gasho, how long a panel it opens may take to show.
+const COMMAND_PANEL_WAIT_MS: u64 = 1500u64
+/// How long a panel that shows later still counts as the command's.
+pub const COMMAND_PANEL_LATE_MS: u64 = 30000u64
+/// What Claude Code's file says the session waits for while a command's panel has the keys.
+pub const DIALOG_OPEN: str = "dialog open"
+
+/// Waits until the screen satisfies `ok` (polling every `step`, up to `ms`).
+pub fn wait_screen_tty(terminal: str, ok: gasho.screen.Screen -> bool, ms: u64, step: u64) -> Option<gasho.screen.Screen> needs { Tty, gasho.c.C } {
+    let waited: u64 = 0
+    while waited < ms {
+        Tty.sleep(step)
+        waited += step
+        if Tty.screen(terminal) is .Some(s) {
+            if ok(s) { return .Some(s.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn launch_keys(terminal: str, key: str) -> Result<(), str> needs { Tty } {
+    Tty.keys(terminal, [key.clone()])
+}
+
+/// The prompt box is shown in `s` without text, and not in shell mode.
+priv fn box_is_empty(s: gasho.screen.Screen) -> bool needs { gasho.c.C } {
+    gasho.screen.typed_in_box(s) == .Some("".clone()) && !gasho.screen.prompt_in_shell_mode(s.plain)
+}
+
+priv fn holds_box_text(s: gasho.screen.Screen) -> bool needs { gasho.c.C } {
+    match gasho.screen.typed_in_box(s) { .Some(b) => !b.is_empty(), .None => false }
+}
+
+/// Taken: the box lets go of the text, or what Claude Code opens takes the place of the box.
+priv fn box_taken(s: gasho.screen.Screen, text: str, command: bool) -> bool needs { gasho.c.C } {
+    match gasho.screen.typed_in_box(s) {
+        .Some(_) => !gasho.screen.prompt_holds(s, text)
+        .None => command || gasho.screen.dialog_open(s.plain) || gasho.screen.question_dialog(s.plain).is_some() || gasho.screen.tasks_dialog_open(s.plain)
+    }
+}
+
+/// A collapsed box's hidden lines are emptied too.
+priv fn clear_box(terminal: str, s: gasho.screen.Screen) -> Result<(), str> needs { Tty, gasho.c.C } {
+    let lines = gasho.screen.prompt_box_height(s.plain) ?? 1u64
+    let keys: Vec<str> = []
+    for k in gasho.screen.clear_prompt_keys(lines) { keys.push(k.clone()) }
+    Tty.keys(terminal, keys)
+}
+
+priv fn press_enter(terminal: str, text: str, command: bool, hold_until: Option<u64>, enter_wait_ms: u64) -> gasho.sessions.models.TypeResult needs { Tty, Main, gasho.c.C } {
+    if launch_keys(terminal, "Enter") is .Err(e) {
+        // The key may have reached the pane before the call failed.
+        say("pressing Enter failed $e")
+        return .Unsure
+    }
+    // Taken: the box lets go of the text (or a picker, such as /model's, takes its place).
+    let ms = match hold_until {
+        .Some(h) => {
+            let now = Tty.now()
+            let left = if h > now { h - now } else { 0u64 }
+            if enter_wait_ms < left { enter_wait_ms } else { left }
+        }
+        .None => enter_wait_ms
+    }
+    // An Enter lets go of the text some 10-20 ms after the key.
+    match wait_screen_tty(terminal, |s: gasho.screen.Screen| box_taken(s, text, command), ms, 50u64) {
+        .Some(s) => {
+            // Claude Code's question about resuming took the place of the box, and maybe the Enter.
+            if gasho.screen.resume_question_shown(s.plain) { .Unsure } else { .Sent }
+        }
+        .None => .Unsure
+    }
+}
+
+/// launch.rs type_text (and type_input, which is it with `as_message` false).
+/// Types `text` into Claude Code's prompt box and presses Enter once, checking each step on the screen:
+/// - nothing is typed unless the prompt box is shown and no picker or dialog has the keys; a notice above the box that
+///   has the keys is closed first;
+/// - the box is emptied first;
+/// - the text must be in the box before Enter, and the box must let go of it after Enter.
+/// Enter is never pressed twice for one paste. With `entered`, nothing is typed: Enter is pressed again only if the box
+/// still holds the text. With `keep_typed`, a box that holds text is left as it is. With `hold_until`, the offer to set
+/// up auto mode is left open, and no key is pressed late. With `as_message`, Enter is pressed only while the box takes
+/// what it holds as a message.
+pub fn type_text(terminal: str, text: str, entered: bool, keep_typed: bool, hold_until: Option<u64>, as_message: bool, enter_wait_ms: u64) -> Result<gasho.sessions.models.TypeResult, str> needs { Tty, Main, gasho.c.C } {
+    let step: u64 = 150
+    // A paste shows in the box some 10-20 ms after the key.
+    let key_step: u64 = 50
+    // A command's panel takes the place of the box (panel_after_command closes it).
+    let command = gasho.js.trim_start(text).starts_with("/")
+    // The prompt box is mostly there already. Right after a picker or a command, Claude Code is still redrawing.
+    let first: Option<gasho.screen.Screen> = match Tty.screen(terminal) {
+        .Some(s) => if gasho.screen.typed_in_box(s).is_some() { .Some(move s) } else { .None }
+        .None => .None
+    }
+    let ready: gasho.screen.Screen = match move first {
+        .Some(s) => move s
+        .None => match wait_screen_tty(terminal, |s: gasho.screen.Screen| gasho.screen.typed_in_box(s).is_some(), 3000u64, step) {
+            .Some(s) => move s
+            .None => { return .Ok(.NotTyped) }
+        }
+    }
+    if entered {
+        // Taken after all if the box no longer holds the text. Otherwise press Enter, unless a notice above the box has
+        // the keys.
+        if !gasho.screen.prompt_holds(ready, text) { return .Ok(.Sent) }
+        if gasho.screen.notice_key(ready.plain).is_some() || (as_message && gasho.screen.prompt_in_shell_mode(ready.plain)) || !in_time(hold_until) {
+            return .Ok(.NotTyped)
+        }
+        return .Ok(press_enter(terminal, text, command, hold_until, enter_wait_ms))
+    }
+    let key = gasho.screen.notice_key(ready.plain)
+    if (key == .Some("Esc".clone()) && hold_until.is_some()) || !in_time(hold_until) { return .Ok(.NotTyped) }
+    if key is .Some(k) {
+        match launch_keys(terminal, k) {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(e.clone()) }
+        }
+        // Decide on what the screen shows now: had the notice not taken the key, a "0" is in the box.
+        match wait_screen_tty(terminal, |s: gasho.screen.Screen| gasho.screen.notice_key(s.plain).is_none() && gasho.screen.typed_in_box(s).is_some(), 1500u64, step) {
+            .Some(s) => ready = move s
+            .None => { return .Ok(.NotTyped) }
+        }
+    }
+    if holds_box_text(ready) || (as_message && gasho.screen.prompt_in_shell_mode(ready.plain)) {
+        if keep_typed { return .Ok(.NotTyped) }
+        match clear_box(terminal, ready) {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(e.clone()) }
+        }
+        let emptied = wait_screen_tty(terminal, |s: gasho.screen.Screen| gasho.screen.typed_in_box(s) == .Some("".clone()) && !(as_message && gasho.screen.prompt_in_shell_mode(s.plain)), 1500u64, step)
+        if emptied.is_none() || !in_time(hold_until) { return .Ok(.NotTyped) }
+    }
+    match Tty.paste(terminal, text) {
+        .Ok(_) => {}
+        .Err(e) => { return .Err(e.clone()) }
+    }
+    // Enter only once the text is in the box. Otherwise an empty box after Enter could not tell "sent" from "never
+    // typed" (a redraw can drop a paste).
+    let held = wait_screen_tty(terminal, |s: gasho.screen.Screen| gasho.screen.prompt_holds(s, text), 2000u64, key_step)
+    let bad = match held {
+        .Some(s) => as_message && gasho.screen.prompt_in_shell_mode(s.plain)
+        .None => true
+    }
+    if bad || !in_time(hold_until) {
+        if Tty.screen(terminal) is .Some(s) {
+            if holds_box_text(s) || (as_message && gasho.screen.prompt_in_shell_mode(s.plain)) {
+                match clear_box(terminal, s) {
+                    .Ok(_) => {}
+                    .Err(e) => { return .Err(e.clone()) }
+                }
+            }
+        }
+        return .Ok(.NotTyped)
+    }
+    .Ok(press_enter(terminal, text, command, hold_until, enter_wait_ms))
+}
+
+priv fn in_time(hold_until: Option<u64>) -> bool needs { Tty } {
+    match hold_until {
+        .Some(h) => Tty.now() + TOOL_HOLD_MARGIN_MS < h
+        .None => true
+    }
+}
+
+/// launch.rs close_picker: closes the /model picker, and the question it may have asked, with Esc (nothing is changed).
+pub fn close_model_picker(terminal: str) -> Result<(), str> needs { Tty, gasho.c.C } {
+    for _ in 0..3u64 {
+        match launch_keys(terminal, "Esc") {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(e.clone()) }
+        }
+        let closed = wait_screen_tty(terminal, |s: gasho.screen.Screen| gasho.screen.prompt_box_lines(s.plain).is_some() && !gasho.screen.dialog_open(s.plain), 3000u64, 200u64)
+        if closed.is_some() { return .Ok(()) }
+    }
+    .Err("the /model picker did not close".clone())
+}
+
+/// launch.rs close_tasks: closes Claude Code's list of background tasks with Esc.
+pub fn close_tasks(terminal: str) needs { Tty, Main, gasho.c.C } {
+    for _ in 0..3u64 {
+        let open = match Tty.screen(terminal) { .Some(s) => gasho.screen.tasks_dialog_open(s.plain), .None => false }
+        if !open { return }
+        if launch_keys(terminal, "Esc") is .Err(_) { break }
+        let closed = wait_screen_tty(terminal, |s: gasho.screen.Screen| !gasho.screen.tasks_dialog_open(s.plain), 1500u64, 150u64)
+        if closed.is_some() { return }
+    }
+    say("could not close the list of background tasks in $terminal")
+}
+
+/// launch.rs other_question_open: questions that Claude Code asks of its own while its file says `dialog open`, which no
+/// command typed from Gasho opened and Esc would answer.
+pub fn other_question_open(screen: str) -> bool needs { gasho.c.C, std.mem.Arena } {
+    gasho.screen.resume_question_shown(screen) || gasho.screen.mcp_question_open(screen) || gasho.dialogs.permission_dialog(screen).is_some() || gasho.screen.at_bottom(screen, gasho.screen.PERMISSION_PROMPT_RE, 15)
+}
+
+/// launch.rs waits_for_dialog: whether Claude Code's file says that a dialog of its own is open.
+priv fn waits_for_dialog(claude_dir: str, pid: i64) -> bool needs { std.sys.Fs, gasho.c.C } {
+    if !gasho.managed.is_alive(pid) { return false }
+    match gasho.sessions.sessions.read_registry(claude_dir, pid) {
+        .Some(r) => r.status == .Some("waiting".clone()) && r.waiting_for == .Some(DIALOG_OPEN.clone())
+        .None => false
+    }
+}
+
+/// launch.rs command_panel_open: whether a panel of Claude Code's own has the keys.
+priv fn command_panel_open(claude_dir: str, terminal: str, pid: i64) -> bool needs { Tty, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if !waits_for_dialog(claude_dir, pid) { return false }
+    match Tty.screen(terminal) {
+        .Some(s) => !gasho.screen.prompt_box_at_bottom(gasho.screen.screen_lines(s.plain)) && !other_question_open(s.plain)
+        .None => false
+    }
+}
+
+/// launch.rs close_command_panel: closes with Esc a panel that a slash command typed from Gasho opened. Some(whether it
+/// is closed now), or None when no panel is open.
+pub fn close_command_panel(claude_dir: str, terminal: str, pid: i64) -> Option<bool> needs { Tty, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if !command_panel_open(claude_dir, terminal, pid) { return .None }
+    for _ in 0..4u64 {
+        if launch_keys(terminal, "Esc") is .Err(_) { return .Some(false) }
+        let _ = wait_screen_tty(terminal, |s: gasho.screen.Screen| gasho.screen.prompt_box_at_bottom(gasho.screen.screen_lines(s.plain)), 1500u64, 150u64)
+        if !command_panel_open(claude_dir, terminal, pid) { break }
+    }
+    // Claude Code writes its file once it has drawn the prompt box again.
+    for _ in 0..10u64 {
+        if !waits_for_dialog(claude_dir, pid) { return .Some(true) }
+        Tty.sleep(100u64)
+    }
+    .Some(false)
+}
+
+/// launch.rs panel_after_command: right after a slash command was typed, waits for a panel it opens, and closes it.
+pub fn panel_after_command(claude_dir: str, terminal: str, pid: i64) -> Option<bool> needs { Tty, Main, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let until = Tty.now() + COMMAND_PANEL_WAIT_MS
+    loop {
+        let reg = gasho.sessions.sessions.read_registry(claude_dir, pid)
+        let status: Option<str> = match reg { .Some(r) => r.status.clone(), .None => .None }
+        let waiting_for: Option<str> = match reg { .Some(r) => r.waiting_for.clone(), .None => .None }
+        match status {
+            .Some(s) => {
+                // Claude works on the command: what opens from now on is not its panel.
+                if s == "busy" {
+                    done(Ask.CommandTyped { terminal: terminal.clone(), on: false })
+                    return .None
+                }
+                if s == "waiting" {
+                    if waiting_for != .Some(DIALOG_OPEN.clone()) { return .None }
+                    // Claude Code can write its file before the panel is drawn: looked at again until it is.
+                    if close_command_panel(claude_dir, terminal, pid) is .Some(closed) { return .Some(closed) }
+                }
+            }
+            .None => {}
+        }
+        if Tty.now() >= until { return .None }
+        Tty.sleep(100u64)
+    }
+}

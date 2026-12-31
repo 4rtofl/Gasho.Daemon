@@ -205,7 +205,7 @@ priv fn list_work(move job: ListJob) needs { std.sys.Process, std.sys.Clock, gas
             .Err(e) => error = .Some(e.message.clone())
         }
     }
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Listed { rows: move rows, error: move error }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Listed { rows: move rows, error: move error }), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 
@@ -634,7 +634,7 @@ pub fn detect_claude(bin: str) -> ClaudeInfo needs { std.sys.Process, std.sys.Cl
 priv fn claude_work(move job: ClaudeJob) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
     let ClaudeJob { post, read, bin } = move job
     let info = provide { std.mem.Arena } { detect_claude(bin) }
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Claude { read: read, info: move info }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Claude { read: read, info: move info }), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 

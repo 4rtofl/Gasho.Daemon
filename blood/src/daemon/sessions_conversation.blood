@@ -290,7 +290,7 @@ struct ReadJob {
 priv fn read_work(move job: ReadJob) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
     let ReadJob { post, session_id, file } = move job
     let followed = gasho.sessions.transcript.follow_transcript(file)
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.FirstRead { session_id: session_id, file: file, followed: move followed }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.FirstRead { session_id: session_id, file: file, followed: move followed }), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 
@@ -579,7 +579,7 @@ priv fn title_work(move job: TitleJob) needs { std.sys.Fs, std.sys.Process, std.
     let TitleJob { post, session_id, turn, run, cell, claude, cwd, env, reply, stopped } = move job
     let (asked, reaper) = gasho.sessions.turn_titles.haiku(claude, cwd, env, turn.prompt, reply, gasho.sessions.turn_titles.RUN_MS, stopped, cell)
     let gasho.sessions.turn_titles.Asked { title, log } = move asked
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Titled { session_id: session_id, turn: move turn, run: run, title: move title, log: move log }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Titled { session_id: session_id, turn: move turn, run: run, title: move title, log: move log }), { move e => gasho.daemon.drop_event(move e) })
     gasho.sessions.plan_usage.reap(move reaper)
     gasho.rt.done(move post)
 }

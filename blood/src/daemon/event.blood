@@ -18,3 +18,18 @@ pub enum Event {
     Accounts(gasho.daemon.accounts.Event)
     Shells(gasho.daemon.shells.Event)
 }
+
+/// An event that nothing will handle (the main loop is gone).
+pub fn drop_event(move e: Event) {
+    match move e {
+        .Hub(x) => { let _ = x }
+        .Sessions(x) => gasho.daemon.sessions.drop_event(move x)
+        .Codex(x) => { let _ = x }
+        .Antigravity(x) => { let _ = x }
+        .Files(x) => { let _ = x }
+        .Plugins(x) => { let _ = x }
+        .Screen(x) => { let _ = x }
+        .Accounts(x) => { let _ = x }
+        .Shells(x) => { let _ = x }
+    }
+}

@@ -1,0 +1,598 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the main thread does for the flows (see sessions_launch_proxy.blood), and the threads they run on.
+
+namespace gasho.daemon.sessions
+
+// ---- the threads of the flows ---------------------------------------------------------------------------------
+
+pub enum Flow {
+    Launch { r: LaunchRequest, to: ReplyTo }
+    Input { r: SentInput, to: ReplyTo }
+    Rename { r: SentRename, to: ReplyTo }
+    Flush { id: str }
+    Remove { id: str, to: ReplyTo }
+    End { ids: Vec<str>, to: ReplyTo }
+    Forget { ended: Vec<gasho.managed.ManagedSession> }
+    PutBack { before: gasho.sessions.fast_setting.Remembered }
+}
+
+struct FlowJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    c: Ctx
+    flow: Flow
+}
+
+pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    match move flow {
+        .Launch { r, to } => {
+            let result = launch_flow(c, move r)
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .Input { r, to } => {
+            let result = input_flow(c, move r)
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .Rename { r, to } => {
+            let result = rename_flow(c, move r)
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .Flush { id } => {
+            if flush_flow(c, id) is .Error(e) { say("could not send the waiting input to $id $e") }
+        }
+        .Remove { id, to } => {
+            let result = remove_flow(c, id)
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .End { ids, to } => {
+            let result = end_flow(c, ids)
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .Forget { ended } => forget_flow(c, move ended)
+        .PutBack { before } => put_back_flow(c, before)
+    }
+}
+
+priv fn flow_work(move job: FlowJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C } {
+    let FlowJob { post, c, flow } = move job
+    provide { std.mem.Arena } {
+        let own = gasho.terminals.own_clean_env()
+        let zellij_env = own.clone()
+        let built_in = gasho.terminals.Terminals.new(c.state_dir, own, gasho.terminals.native_host(), true)
+        let terminals = gasho.terminals.SessionTerminals.new(move built_in, gasho.terminals.Zellij.new(zellij_env))
+        provide { Tty.Real(terminals) } {
+            provide { Main.Thread(post) } {
+                run_flow(c, move flow)
+            }
+        }
+    }
+    gasho.rt.done(move post)
+}
+
+priv fn flow_lost(move job: FlowJob) {
+    let FlowJob { post, c: _, flow: _ } = move job
+    gasho.rt.done(move post)
+}
+
+pub fn spawn_flow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move flow: Flow) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    let c = ctx_of(d)
+    let job = FlowJob { post: gasho.rt.post(l), c: move c, flow: move flow }
+    if !gasho.rt.spawn(mut l, move job, flow_work, flow_lost) { d.hub.notes.push("could not start a thread for a session") }
+}
+
+/// The inputs a hook, a refresh or an answer asked to be typed since this was last called.
+pub fn run_flushes(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    if d.sessions.launch.flush_wanted {
+        d.sessions.launch.flush_wanted = false
+        let ids: Vec<str> = []
+        let names: Vec<str> = []
+        for m in d.sessions.managed.list {
+            if m.hibernated.is_none() { ids.push(m.session_id.clone()) }
+        }
+        for id in ids {
+            if d.sessions.managed.pending(id) == 0 || d.sessions.launch.reopening.contains(id) { continue }
+            if !d.sessions.launch.flush_ids.contains(id) { d.sessions.launch.flush_ids.push(id.clone()) }
+        }
+    }
+    let ids = std.mem.replace(mut d.sessions.launch.flush_ids, [])
+    for id in ids { spawn_flow(mut d, mut l, Flow.Flush { id: id.clone() }) }
+    if !d.sessions.launch.forget_wanted.is_empty() {
+        let ended = std.mem.replace(mut d.sessions.launch.forget_wanted, [])
+        spawn_flow(mut d, mut l, Flow.Forget { ended: move ended })
+    }
+}
+
+// ---- the answers ----------------------------------------------------------------------------------------------
+
+priv struct ListJob2 {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    claude_bin: str
+    ticket: u64
+    rc: str
+}
+
+priv fn list2_work(move job: ListJob2) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let ListJob2 { post, claude_bin, ticket, rc } = move job
+    let rows: Vec<gasho.sessions.sessions.AgentRow> = []
+    let error: Option<str> = .None
+    provide { std.mem.Arena } {
+        let env: Vec<str> = []
+        match try gasho.sessions.sessions.list_agents(claude_bin, env) {
+            .Ok(r) => rows = move r
+            .Err(e) => error = .Some(e.message.clone())
+        }
+    }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.ClaudeListed { ticket: ticket, rc: rc.clone(), rows: move rows, error: move error }), { move e => gasho.daemon.drop_event(move e) })
+    gasho.rt.done(move post)
+}
+
+priv fn list2_lost(move job: ListJob2) {
+    let ListJob2 { post, claude_bin: _, ticket: _, rc: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// `claude agents --json` of a Claude Code that is starting was read.
+pub fn claude_listed_done(mut d: gasho.daemon.Daemon, ticket: u64, rc: str, move rows: Vec<gasho.sessions.sessions.AgentRow>, move error: Option<str>) {
+    let _ = d.sessions.launch.listing.remove(ticket)
+    if error is .Some(e) {
+        if !d.sessions.launch.list_failed.contains(ticket) {
+            d.sessions.launch.list_failed.insert(ticket)
+            d.hub.notes.push("\"$rc\": could not read Claude Code's list of sessions, reading its file only $e")
+        }
+    } else {
+        let _ = d.sessions.launch.listed.put("$ticket", move rows)
+    }
+}
+
+priv fn now_ns() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
+pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move ask: Ask) -> Answer needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move ask {
+        .Log(line) => {
+            gasho.util.log(line)
+            .Unit
+        }
+        .Emit => {
+            emit_sessions(mut d)
+            .Unit
+        }
+        .Save => {
+            save_managed(mut d)
+            .Unit
+        }
+        .Reply { to, result } => {
+            answer_request(mut d, mut l, move to, move result)
+            .Unit
+        }
+        .SessionIn(terminal) => match d.sessions.managed.by_terminal(terminal) {
+            .Some(k) => {
+                let id = d.sessions.managed.list[k].session_id.clone()
+                .At(.Some(SessionAt {
+                    pid: d.sessions.managed.list[k].pid,
+                    name: d.sessions.managed.list[k].name.clone(),
+                    hibernated: d.sessions.managed.list[k].hibernated.is_some(),
+                    pending: d.sessions.managed.pending(id),
+                    id: id,
+                }))
+            }
+            .None => .At(.None)
+        }
+        .Flushing { terminal, on } => {
+            if on {
+                if d.sessions.launch.flushing.contains(terminal) {
+                    .Yes(false)
+                } else {
+                    d.sessions.launch.flushing.insert(terminal.clone())
+                    .Yes(true)
+                }
+            } else {
+                let _ = d.sessions.launch.flushing.remove(terminal)
+                .Yes(true)
+            }
+        }
+        .Typed(terminal) => {
+            if d.sessions.managed.by_terminal(terminal) is .Some(k) {
+                let id = d.sessions.managed.list[k].session_id.clone()
+                if d.sessions.managed.typed(id) { save_managed(mut d) }
+            }
+            .Unit
+        }
+        .ResumeBlocked(terminal) => .Yes(d.sessions.launch.resume_blocked.contains(terminal))
+        .SetResumeBlocked { terminal, on } => {
+            if on {
+                if !d.sessions.launch.resume_blocked.contains(terminal) {
+                    d.sessions.launch.resume_blocked.insert(terminal.clone())
+                    emit_sessions(mut d)
+                }
+            } else if d.sessions.launch.resume_blocked.remove(terminal) {
+                emit_sessions(mut d)
+            }
+            .Unit
+        }
+        .Settle(id) => {
+            let now = gasho.time.now_ms().to_u64()
+            match d.sessions.launch.settle_until.get_cloned_str(id) {
+                .Some(until) => if until > now {
+                    .Num((until - now).to_i64())
+                } else {
+                    let _ = d.sessions.launch.settle_until.remove(id.clone())
+                    .Num(0i64)
+                }
+                .None => .Num(0i64)
+            }
+        }
+        .SetSettle { id, ms } => {
+            if ms == 0 {
+                let _ = d.sessions.launch.settle_until.remove(id.clone())
+            } else {
+                let _ = d.sessions.launch.settle_until.put(id.clone(), gasho.time.now_ms().to_u64() + ms)
+            }
+            .Unit
+        }
+        .ScheduleRefresh(ms) => {
+            schedule_refresh(mut d, mut l, ms)
+            .Unit
+        }
+        .SawWork(id) => {
+            saw_work(mut d, id)
+            .Unit
+        }
+        .Lately { terminal, id } => {
+            match d.sessions.launch.command_typed.get_cloned_str(terminal) {
+                .Some(at) => {
+                    let recent = now_ns() - at < COMMAND_PANEL_LATE_MS * 1000000u64
+                    let worked = match d.sessions.busy.worked_at.get_cloned_str(id) { .Some(w) => w >= at, .None => false }
+                    .Yes(recent && !worked)
+                }
+                .None => .Yes(false)
+            }
+        }
+        .CommandTyped { terminal, on } => {
+            if on {
+                let _ = d.sessions.launch.command_typed.put(terminal.clone(), now_ns())
+            } else {
+                let _ = d.sessions.launch.command_typed.remove(terminal.clone())
+            }
+            .Unit
+        }
+        .SeenBusy(id) => {
+            if d.sessions.managed.head(id) is .Some(head) {
+                if head.entered && !head.entered_while_busy {
+                    let h = head.clone()
+                    h.seen_busy = true
+                    d.sessions.managed.replace_head(id, move h)
+                }
+            }
+            .Unit
+        }
+        .HasNextWhileBusy(id) => .Yes(d.sessions.managed.next_at(id, true).is_some())
+        .HoldTools(id) => match hold_tools(mut d, mut l, id) {
+            .Some(h) => .Num(h.to_i64() + 1i64)
+            .None => .Num(0i64)
+        }
+        .ReleaseTools { id, held } => .Num(release_tools(mut d, id, held - 1u64).to_i64())
+        .WantsOrchestration(id) => {
+            let q = d.sessions.managed.waiting(id)
+            let wants = !q.is_empty() && q[0].orchestration && match d.sessions.managed.index_of(id) {
+                .Some(k) => !d.sessions.managed.list[k].orchestration
+                .None => false
+            }
+            if wants {
+                let first: Option<str> = .Some(match q[0].id { .Some(x) => x.clone(), .None => "".clone() })
+                .Text(move first)
+            } else {
+                .Text(.None)
+            }
+        }
+        .NextId(id) => {
+            let q = d.sessions.managed.waiting(id)
+            .Text(if q.is_empty() { .None } else { match q[0].id { .Some(x) => .Some(x.clone()), .None => .None } })
+        }
+        .Next { id, busy } => .Item(d.sessions.managed.next(id, busy))
+        .TitleSent(id) => {
+            d.sessions.busy.title_sent.insert(id.clone())
+            .Unit
+        }
+        .TranscriptPath(id) => {
+            let followed: Option<str> = match conv_index(d, id) {
+                .Some(i) => match d.sessions.convs[i].transcript { .Some(f) => .Some(f.clone()), .None => .None }
+                .None => .None
+            }
+            .Text(match move followed {
+                .Some(f) => .Some(move f)
+                .None => gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, id)
+            })
+        }
+        .TypingAs { id, item } => {
+            d.sessions.managed.typing_as(id, item)
+            .Unit
+        }
+        .Unshift { id, item } => {
+            d.sessions.managed.unshift(id, item.clone())
+            .Unit
+        }
+        .Follows(id) => .Yes(follows_transcript(d, id))
+        .ReadTails => {
+            read_tails_now(mut d, mut l)
+            .Unit
+        }
+        .Taken { id, text, since } => .Yes(prompt_taken(d, id, text, since))
+        .Needed { id, item } => .Needed(switches_needed(d, id, item, .None))
+        .SetSimplify { id, on } => {
+            if d.sessions.managed.index_of(id) is .Some(k) { d.sessions.managed.list[k].simplify = on }
+            .Unit
+        }
+        .SwitchContext(id) => {
+            let current: Option<str> = match tracked_index(d, id) {
+                .Some(t) => match d.sessions.tracked[t].model { .Some(m) => .Some(m.clone()), .None => .None }
+                .None => .None
+            }
+            // unported: the account's model list and API connections (accounts).
+            .Context(SwitchContext { current: move current, models: d.sessions.models.clone() })
+        }
+        .SessionSwitches(id) => .Num(session_switches(d, id))
+        .FastRecord(id) => {
+            let (n, f, r) = fast_record(d, id)
+            .Fast(n, f, r)
+        }
+        .RememberModels(screen) => {
+            remember_models(mut d, screen)
+            .Unit
+        }
+        .NotePlan { id, mode } => {
+            note_plan(mut d, id, mode, .None)
+            .Unit
+        }
+        .BeforePlan(id) => .Text(match d.sessions.managed.index_of(id) {
+            .Some(k) => match d.sessions.managed.list[k].before_plan { .Some(m) => .Some(m.clone()), .None => .None }
+            .None => .None
+        })
+        .SetBeforePlan { id, mode } => {
+            if d.sessions.managed.index_of(id) is .Some(k) {
+                d.sessions.managed.list[k].before_plan = .Some(mode.clone())
+                save_managed(mut d)
+            }
+            .Unit
+        }
+        .SetTrackedFast { id, on } => {
+            if tracked_index(d, id) is .Some(t) {
+                d.sessions.tracked[t].fast = .Some(on)
+                emit_sessions(mut d)
+            }
+            .Unit
+        }
+        .FastSetting { id, put_back } => {
+            fast_setting(mut d, mut l, id, put_back)
+            .Unit
+        }
+        .PidOf(id) => .Num(match d.sessions.managed.index_of(id) { .Some(k) => d.sessions.managed.list[k].pid, .None => 0i64 })
+        .Record(id) => .Record(d.sessions.managed.get_cloned(id))
+        .Commands => .Commands(d.sessions.launch.session_commands.clone())
+        .SetCommands(k) => {
+            d.sessions.launch.session_commands = .Some(k.clone())
+            .Unit
+        }
+        .Opening { id, ms } => {
+            let _ = d.sessions.launch.claude_tmp_opening.put(id.clone(), gasho.time.now_ms().to_u64() + ms)
+            .Unit
+        }
+        .OwnPid { pid, on } => {
+            if on { d.sessions.launch.own_pids.insert(pid) } else { let _ = d.sessions.launch.own_pids.remove(pid) }
+            .Unit
+        }
+        .ListTicket => {
+            d.sessions.launch.ticket += 1
+            .Num(d.sessions.launch.ticket.to_i64())
+        }
+        .ListStart { ticket, account: _, rc } => {
+            if d.sessions.launch.listing.contains(ticket) {
+                .Yes(false)
+            } else {
+                d.sessions.launch.listing.insert(ticket)
+                let job = ListJob2 { post: gasho.rt.post(l), claude_bin: d.cfg.claude_bin.clone(), ticket: ticket, rc: rc.clone() }
+                if !gasho.rt.spawn(mut l, move job, list2_work, list2_lost) { let _ = d.sessions.launch.listing.remove(ticket) }
+                .Yes(true)
+            }
+        }
+        .Listed(ticket) => .Rows(match d.sessions.launch.listed.get_cloned_str("$ticket") {
+            .Some(r) => .Some(move r)
+            .None => .None
+        })
+        .Add(m) => {
+            d.sessions.managed.add(m.clone())
+            .Unit
+        }
+        .ChatFolder(dir) => {
+            let folders = std.mem.replace(mut d.sessions.launch.chat_folders, .None)
+            if folders is .Some(f) {
+                let kept = f.clone()
+                if kept.add(dir) is .Some(w) { gasho.util.log(w) }
+                d.sessions.launch.chat_folders = .Some(move kept)
+            }
+            .Unit
+        }
+        .RefreshStart => {
+            d.sessions.launch.ticket += 1
+            let ticket = d.sessions.launch.ticket
+            d.sessions.refresh_waiters.push(Waiter.Ticket(ticket))
+            start_refresh(mut d, mut l)
+            .Num(ticket.to_i64())
+        }
+        .Waited(ticket) => .Yes(d.sessions.launch.waited.remove(ticket))
+        .StartedWithEffort { id, effort } => {
+            if started_with_effort(mut d, id, effort) { emit_sessions(mut d) }
+            .Unit
+        }
+        .ParentAt(id) => .Parent(parent_at(mut d, id))
+        .RefreshFolders => {
+            refresh_folders(mut d)
+            .Unit
+        }
+        .Has(id) => .Yes(d.sessions.managed.has(id))
+        .OwnPids => {
+            let out: Vec<str> = []
+            for p in d.sessions.launch.own_pids.items_view() { out.push("$p") }
+            .Texts(out)
+        }
+        .Label(id) => .Text(.Some(ended_label(d, id)))
+        .CountRemoved(id) => {
+            count_removed(mut d, id)
+            .Unit
+        }
+        .Remove(id) => {
+            // A hibernated one is no longer listed at once.
+            let asleep = match d.sessions.managed.index_of(id) { .Some(k) => d.sessions.managed.list[k].hibernated.is_some(), .None => false }
+            d.sessions.managed.remove(id)
+            if asleep {
+                if tracked_index(d, id) is .Some(t) { let _ = try d.sessions.tracked.remove(t) }
+            }
+            let _ = d.sessions.launch.settle_until.remove(id.clone())
+            .Unit
+        }
+        .TakeStarting(dir) => .Num(d.sessions.launch.starting.begin(dir).to_i64())
+        .DoneStarting(ticket) => {
+            d.sessions.launch.starting.done(ticket)
+            .Unit
+        }
+        .TmpNeeded(id) => .Yes(claude_tmp_needed(mut d, id))
+        .TmpShown(except) => {
+            let out: Vec<str> = []
+            for id in tmp_shown_by_others(mut d, if except.is_empty() { .None } else { .Some(except.clone()) }).items_view() { out.push(id.clone()) }
+            .Texts(out)
+        }
+        .IsChatFolder(dir) => .Yes(match d.sessions.launch.chat_folders {
+            .Some(f) => f.contains(dir)
+            .None => false
+        })
+        .CanLaunch => .Yes(d.sessions.can_launch)
+        .SwitchOrchestration { id, on } => .Yes(switch_orchestration(mut d, id, on))
+        .Enqueue { id, input } => {
+            let _ = d.sessions.managed.enqueue(id, input.clone())
+            .Unit
+        }
+        .Wake(id) => {
+            wake(mut d, id)
+            .Unit
+        }
+        .IsQueued { id, request } => {
+            let found = false
+            for q in d.sessions.managed.waiting(id) {
+                if q.id == .Some(request.clone()) { found = true }
+            }
+            .Yes(found)
+        }
+        .Found(id) => .Record(match d.sessions.managed.find(id) {
+            .Some(k) => .Some(d.sessions.managed.list[k].clone())
+            .None => .None
+        })
+        .TakeExpired(id) => {
+            let out: Vec<str> = []
+            for q in d.sessions.managed.take_expired(id) { out.push(q.text.clone()) }
+            .Texts(out)
+        }
+        .RenameHibernated { id, name } => {
+            let _ = d.sessions.managed.named(id)
+            let _ = d.sessions.managed.set_name(id, name)
+            if d.sessions.managed.index_of(id) is .Some(k) {
+                if d.sessions.managed.list[k].hibernated is .Some(h) {
+                    let changed = h.clone()
+                    changed.renamed = .Some(true)
+                    d.sessions.managed.list[k].hibernated = .Some(move changed)
+                }
+            }
+            .Unit
+        }
+        .SetName { id, name } => {
+            let _ = d.sessions.managed.drop_where(id, |i: gasho.managed.QueuedInput| gasho.managed.is_rename(i.text))
+            let _ = d.sessions.managed.named(id)
+            let _ = d.sessions.managed.set_name(id, name)
+            .Text(match d.sessions.managed.find(id) { .Some(k) => .Some(d.sessions.managed.list[k].session_id.clone()), .None => .None })
+        }
+        .Pending(id) => .Num(d.sessions.managed.pending(id).to_i64())
+        .PluginDataDir => .Text(.Some(d.cfg.plugin_data_dir.clone()))
+        .Unpin(id) => {
+            d.sessions.pins.set(id, false)
+            // unported: the browsers of the removed session.
+            .Unit
+        }
+    }
+}
+
+/// Answers who asked.
+pub fn answer_request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move to: ReplyTo, move result: gasho.proto.CommandResult) {
+    match move to {
+        .Hub(request_id) => d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: request_id.clone(), result: move result }))
+        .Control(id) => d.answer_control(id, gasho.json.write(gasho.proto.CommandResult.write(result)))
+        .Nobody => {}
+    }
+}
+
+// ---- the fast mode setting and the model names ------------------------------------------------------------------
+
+/// The settings of "home". unported: the settings of other accounts (accounts).
+priv fn settings_of(claude_dir: str) -> str {
+    gasho.util.join(claude_dir, "settings.json")
+}
+
+/// /fast writes the account's `fastMode`: remembered before it is typed, put back afterwards.
+pub fn fast_setting(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, put_back: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    if put_back {
+        if d.sessions.launch.fast_before.remove(id.clone()) is .Some(before) { spawn_flow(mut d, mut l, Flow.PutBack { before: move before }) }
+        return
+    }
+    let file = settings_of(d.cfg.claude_dir)
+    match try gasho.sessions.fast_setting.remember(file) {
+        .Ok(before) => { let _ = d.sessions.launch.fast_before.put(id.clone(), move before) }
+        .Err(e) => d.hub.notes.push("cannot read $file; leaving it as /fast leaves it ${e.message}")
+    }
+}
+
+/// Claude Code writes the setting after it has drawn the answer: looked at again a few times.
+priv fn put_back_flow(c: Ctx, before: gasho.sessions.fast_setting.Remembered) needs { Main, Tty, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let file = settings_of(c.claude_dir)
+    let waits: [u64; 3] = [500u64, 1500u64, 3000u64]
+    for i in 0..waits.len() {
+        Tty.sleep(waits[i])
+        match try gasho.sessions.fast_setting.put_back(file, before) {
+            .Ok(wrote) => if wrote { say("put back fastMode in $file after /fast") }
+            .Err(e) => say("could not put back fastMode in $file ${e.message}")
+        }
+    }
+}
+
+/// models.rs remember_models: the model names a /model picker shows are kept when they are better than what is known.
+pub fn remember_models(mut d: gasho.daemon.Daemon, screen: str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let options = gasho.sessions.models.picker_catalog(gasho.screen.model_picker_options(screen))
+    let now = gasho.time.now_ms()
+    let kept: Option<gasho.sessions.models.Models> = d.sessions.models.clone()
+    if !gasho.sessions.models.taken(kept, options, now) { return }
+    let models = gasho.sessions.models.Models { at: now, options: move options }
+    d.sessions.models = .Some(models.clone())
+    gasho.sessions.models.write_models(d.cfg.state_dir, models)
+    emit_capabilities(mut d)
+}
+
+/// How a conversation is named in what session.end says: its title, else its name, else the start of its id.
+priv fn ended_label(d: gasho.daemon.Daemon, id: str) -> str {
+    if tracked_index(d, id) is .Some(t) {
+        if d.sessions.tracked[t].title is .Some(title) {
+            if !title.is_empty() { return title.clone() }
+        }
+        if d.sessions.tracked[t].name is .Some(name) {
+            if !name.is_empty() { return name.clone() }
+        }
+    }
+    let out = ""
+    let n: u64 = 0
+    for ch in id.chars() {
+        if n == 8u64 { break }
+        let u: u32 = ch
+        out.push(std.text.from_scalar(u))
+        n += 1
+    }
+    out
+}

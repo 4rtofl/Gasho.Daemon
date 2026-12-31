@@ -48,7 +48,7 @@ priv fn serve_for(mut h: HookListeners, mut none: Vec<gasho.listen.Listener>, mu
         match gasho.rt.next(mut l) {
             .Event(e) => match move e {
                 .Sessions(x) => gasho.daemon.sessions.on_event(mut d, mut l, move x)
-                other => { let _ = other }
+                other => gasho.daemon.drop_event(move other)
             },
             .Timer { name, arg } => {
                 if name == "test.until" { break }
@@ -145,7 +145,7 @@ test "the hook server holds a hook until it is answered and answers others at on
             }
             .Err(_) => assert false
         }
-        gasho.rt.close(move l, { move e => let _ = e })
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
     }
 }
 
@@ -188,6 +188,6 @@ test "the hook server answers a pre tool use only when claude code may go on wit
             }
             .Err(_) => assert false
         }
-        gasho.rt.close(move l, { move e => let _ = e })
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
     }
 }

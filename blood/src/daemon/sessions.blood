@@ -79,6 +79,8 @@ pub struct State {
     pub managed: gasho.managed.ManagedSessions
     // ---- questions, permissions and switching (daemon/busy.rs; sessions_busy*.blood) ----
     pub busy: Busy
+    // ---- starting, typing and removing (sessions_launch*.blood) ----
+    pub launch: Launch
     pub unported: Set<str>
 }
 
@@ -127,6 +129,8 @@ pub enum Waiter {
     Skills { request_id: str, session_id: str }
     /// `session.list` on the control socket.
     List { id: u64, fresh: bool }
+    /// A flow waits for a refresh to end (refresh_wait).
+    Ticket(u64)
     /// Nothing is left to do (the start of a clean-up, a test).
     Nothing
 }
@@ -193,6 +197,7 @@ pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.
         awaiting: Map.new(),
         managed: gasho.managed.ManagedSessions.new(gasho.util.join(cfg.state_dir, "managed.json")),
         busy: new_busy(),
+        launch: new_launch(),
         unported: std.Set.new(),
     }
 }
@@ -241,20 +246,27 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
             d.sessions.sent.features(features)
             .None
         }
-        other => if moves_a_session(other) {
-            // unported: launching, input, hibernation and the rest that moves the sessions (launch.rs, daemon/busy.rs,
-            // asleep.rs).
-            gasho.daemon.unported(mut d, other)
-            .None
-        } else {
-            .Some(move other)
+        other => {
+            let rest = on_hub_launch(mut d, mut l, move other)
+            run_flushes(mut d, mut l)
+            match move rest {
+                .Some(m) => if moves_a_session(m) {
+                    // unported: handoff, interrupt, stop_task, fork, resume, wake, switch_account, schedule.* and
+                    // worktree.* (the other parts of this task).
+                    gasho.daemon.unported(mut d, m)
+                    .None
+                } else {
+                    .Some(move m)
+                }
+                .None => .None
+            }
         }
     }
 }
 
 priv fn moves_a_session(m: gasho.proto.HubToDaemon) -> bool {
     match m {
-        .SessionLaunch(_) | .SessionHandoff(_) | .SessionInput(_) | .SessionInterrupt(_) | .SessionCancelInput(_) | .SessionStopTask(_) | .SessionRename(_) | .SessionFork(_) | .SessionRemove(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .SessionEnd(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .LaunchDefaults(_) | .AgentDefaults(_) | .WorktreeNameResult(_) => true
+        .SessionHandoff(_) | .SessionInterrupt(_) | .SessionStopTask(_) | .SessionFork(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .WorktreeNameResult(_) => true
         _ => false
     }
 }
@@ -275,6 +287,34 @@ pub enum Event {
     Driven { task: DriveTask, outcome: Drove }
     /// The past conversations of a folder were read (see history).
     History { request_id: str, conversations: Vec<gasho.proto.PastConversation> }
+    /// A flow asks something of the main thread (sessions_launch_proxy.blood).
+    Ask { ask: Ask, reply: std.sync.Sink<Answer> }
+    /// `claude agents` of a Claude Code that is starting was read.
+    ClaudeListed { ticket: u64, rc: str, rows: Vec<gasho.sessions.sessions.AgentRow>, error: Option<str> }
+}
+
+/// An event that nothing will handle: a flow that waits gets no answer.
+pub fn drop_event(move e: Event) {
+    match move e {
+        .Ask { ask, reply } => {
+            let _ = ask
+            reply.release()
+        }
+        .Listed { rows, error } => {
+            let _ = rows
+            let _ = error
+        }
+        .FirstRead { session_id: _, file: _, followed } => { let _ = followed }
+        .Usage { account: _, run: _, asked, error: _ } => { let _ = asked }
+        .Titled { session_id: _, turn, run: _, title: _, log: _ } => { let _ = turn }
+        .Claude { read: _, info } => { let _ = info }
+        .Driven { task, outcome } => {
+            let _ = task
+            let _ = outcome
+        }
+        .History { request_id: _, conversations } => { let _ = conversations }
+        .ClaudeListed { ticket: _, rc: _, rows, error: _ } => { let _ = rows }
+    }
 }
 
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
@@ -286,7 +326,14 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         .Titled { session_id, turn, run, title, log } => title_done(mut d, session_id, move turn, run, move title, move log)
         .Claude { read, info } => claude_seen(mut d, read, move info)
         .Driven { task, outcome } => driven(mut d, mut l, move task, move outcome)
+        .Ask { ask, reply } => {
+            let answer = serve_ask(mut d, mut l, move ask)
+            let _ = reply.send(move answer)
+            reply.release()
+        }
+        .ClaudeListed { ticket, rc, rows, error } => claude_listed_done(mut d, ticket, rc, move rows, move error)
     }
+    run_flushes(mut d, mut l)
     flush_notes(mut d)
 }
 
@@ -296,6 +343,13 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     if !d.sessions.can_launch { gasho.util.log("no pseudo-terminal on this machine; sessions cannot be started from Gasho") }
     d.sessions.models = gasho.sessions.models.read_models(d.cfg.state_dir)
     load_managed(mut d)
+    d.sessions.launch.mcp_program = .Some(gasho.terminals.this_release_program())
+    d.sessions.launch.plugin_dir = gasho.session_args.plugin_dir()
+    d.sessions.launch.native_host = gasho.terminals.native_host()
+    let chats = gasho.sessions.chat.load(gasho.util.join(d.cfg.state_dir, "chat-folders.json"))
+    let gasho.sessions.chat.Loaded { folders, warning } = move chats
+    if warning is .Some(w) { gasho.util.log(w) }
+    d.sessions.launch.chat_folders = .Some(move folders)
     note_unported(mut d, "start_scheduled, automations, hibernation, the browsers' sweep and the clean-up of the temporary folders of daemon.rs's run")
     refresh_folders(mut d)
     refresh_repos(mut d, true)
@@ -340,12 +394,14 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         "sessions.tool_release" => release_timer(mut d, arg)
         _ => {}
     }
+    run_flushes(mut d, mut l)
     flush_notes(mut d)
 }
 
 /// The connection to the Gasho server was made.
 pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-    note_unported(mut d, "launch_on_ready, automations_on_ready, scheduled_on_ready, the browsers' views and the plugins' status on connection")
+    note_unported(mut d, "automations_on_ready, scheduled_on_ready, the browsers' views and the plugins' status on connection")
+    launch_on_ready(mut d)
     d.sessions.sent.forget()
     d.sessions.repos_sent = "".clone()
     emit_sessions(mut d)
@@ -363,6 +419,7 @@ pub fn on_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
     let answer_now = !hold_hook(mut d, id, p)
     if !is_from_plugin(d, p) { hook(mut d, mut l, p) }
     send_hook_answers(mut d)
+    run_flushes(mut d, mut l)
     flush_notes(mut d)
     answer_now
 }
@@ -450,7 +507,7 @@ priv fn strip_at(s: str) -> str {
 }
 
 /// What is told with a message about to reach Claude (POST /prompt): the body of the answer, "" for none.
-pub fn on_prompt(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, p: gasho.json.Value) -> str {
+pub fn on_prompt(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, p: gasho.json.Value) -> str needs { gasho.c.C } {
     let body = told_with_prompt(mut d, p)
     flush_notes(mut d)
     body
@@ -474,12 +531,9 @@ pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
             let fresh = match request.get("fresh") { .Some(v) => v.as_bool() == .Some(true), .None => false }
             listed_now(mut d, mut l, id, fresh)
         }
-        _ => {
-            // unported: control session.launch, fork, input, rename, remove, schedule.*, worktree.* (launch.rs)
-            note_unported(mut d, "control $op")
-            .Some(gasho.control.failure("unported: $op"))
-        }
+        _ => control_launch(mut d, mut l, id, request)
     }
+    run_flushes(mut d, mut l)
     flush_notes(mut d)
     answer
 }

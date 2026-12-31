@@ -394,7 +394,7 @@ priv fn drive_work(move job: DriveJob) needs { std.sys.Fs, std.sys.Process, std.
             outcome = drive(task)
         }
     }
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Driven { task: move task, outcome: move outcome }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Driven { task: move task, outcome: move outcome }), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 

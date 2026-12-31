@@ -1,0 +1,511 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Sending the waiting inputs (launch.rs flush_input, flush_next, flush_in, flush_item, InputOutcome). Runs on a thread;
+// the switches typed with an input go through sessions_busy_switch.blood with the service `Pane` given here.
+
+namespace gasho.daemon.sessions
+
+/// How long nothing could be typed, before trying again.
+const RETRY_MS: u64 = 5000u64
+/// …for what gasho-daemon sends on its own, which waits while the prompt box holds text.
+const AUTO_RETRY_MS: u64 = 30000u64
+/// When the box did not let go of a text after Enter, how long to wait before looking at it again.
+const UNSURE_RETRY_MS: u64 = 20000u64
+
+/// Said with an input typed after the question about resuming the conversation was answered.
+pub const RESUMED_FOR_INPUT: str = "次の返答は会話をすべて読み直すので、時間とトークンが多くかかります。"
+/// Said when that question keeps an input waiting, and gasho-daemon could not answer it.
+pub const RESUME_UNANSWERED: str = "会話の再開の確認には Gasho から答えられません。ターミナルで Resume を選んでください。"
+
+/// What happened to an input that was handled (InputOutcome of launch.rs).
+pub struct FlushOutcome {
+    pub id: Option<str> = .None
+    pub out: InputOutcome
+    /// Nothing was typed: the next input asks for the orchestration tools, which the session does not have.
+    pub asks_for_tools: bool = false
+}
+
+/// The result of a try (Result<Option<InputOutcome>, String>).
+pub enum Flushed {
+    Nothing
+    Done(FlushOutcome)
+    Error(str)
+}
+
+priv fn outcome_of(id: Option<str>) -> FlushOutcome {
+    FlushOutcome { id: id.clone(), out: InputOutcome.new() }
+}
+
+/// launch.rs flush_input: types the next waiting input if the session is idle and no dialog is open.
+pub fn flush_flow(c: Ctx, session_id: str) -> Flushed needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let first = flush_next(c, session_id)
+    let asks = match first { .Done(o) => o.asks_for_tools, _ => false }
+    if !asks { return first }
+    // unported: give_orchestration (asleep.rs): the session is started again with the orchestration tools. Said as what
+    // Rust says when that fails; the input stays waiting.
+    say("unported: give_orchestration (asleep.rs)")
+    let out: FlushOutcome = match move first { .Done(o) => move o, _ => outcome_of(.None) }
+    out.asks_for_tools = false
+    out.out.unapplied.push(.Orchestration)
+    out.out.warnings.push("オーケストレーションをオンにできませんでした：unported: give_orchestration".clone())
+    .Done(move out)
+}
+
+priv fn flush_next(c: Ctx, session_id: str) -> Flushed needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let record = match record_of(session_id) { .Some(r) => r, .None => { return .Nothing } }
+    let terminal = record.terminal.clone()
+    if !yes(Ask.Flushing { terminal: terminal.clone(), on: true }) { return .Nothing }
+    let r = flush_in(c, terminal)
+    let _ = yes(Ask.Flushing { terminal: terminal.clone(), on: false })
+    done(Ask.Typed(terminal.clone()))
+    r
+}
+
+priv fn flow_status(c: Ctx, pid: i64) -> Option<gasho.proto.SessionStatus> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if gasho.managed.is_alive(pid) {
+        if gasho.sessions.sessions.read_registry(c.claude_dir, pid) is .Some(reg) {
+            let has = match reg.status { .Some(s) => !s.is_empty(), .None => false }
+            if has { return .Some(gasho.sessions.sessions.session_status(.None, .Some(reg.clone()))) }
+        }
+    }
+    let env: Vec<str> = []
+    let rows = match try gasho.sessions.sessions.list_agents(c.claude_bin, env) {
+        .Ok(r) => move r
+        .Err(_) => { return .None }
+    }
+    for i in 0..rows.len() {
+        if rows[i].pid == .Some(pid) {
+            return .Some(gasho.sessions.sessions.session_status(.Some(rows[i].clone()), gasho.sessions.sessions.read_registry(c.claude_dir, pid)))
+        }
+    }
+    .None
+}
+
+priv fn is_idle_status(s: Option<gasho.proto.SessionStatus>) -> bool {
+    match s { .Some(x) => x is .Idle, .None => false }
+}
+
+priv fn is_busy_status(s: Option<gasho.proto.SessionStatus>) -> bool {
+    match s { .Some(x) => x is .Busy, .None => false }
+}
+
+priv fn is_waiting_status(s: Option<gasho.proto.SessionStatus>) -> bool {
+    match s { .Some(x) => x is .Waiting, .None => false }
+}
+
+priv fn resume_shown(terminal: str) -> bool needs { Tty, gasho.c.C } {
+    match Tty.screen(terminal) { .Some(s) => gasho.screen.resume_question_shown(s.plain), .None => false }
+}
+
+priv fn flush_in(c: Ctx, terminal: str) -> Flushed needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let at = match session_at(terminal) { .Some(a) => a, .None => { return .Nothing } }
+    let id = at.id.clone()
+    let pid = at.pid
+    let name = at.name.clone()
+    let pending = at.pending
+    // A session shown waiting on the question about resuming: shown so no longer once the question is gone or nothing
+    // waits for it, even while the next try waits.
+    if yes(Ask.ResumeBlocked(terminal.clone())) {
+        let gone = at.hibernated || pending == 0 || !resume_shown(terminal)
+        if gone {
+            done(Ask.SetResumeBlocked { terminal: terminal.clone(), on: false })
+            done(Ask.SetSettle { id: id.clone(), ms: 0u64 })
+        }
+    }
+    if at.hibernated || pending == 0 { return .Nothing }
+    let wait = num(Ask.Settle(id.clone())).to_u64()
+    if wait > 0 {
+        done(Ask.ScheduleRefresh(wait + 100u64))
+        return .Nothing
+    }
+    let status = flow_status(c, pid)
+    if is_busy_status(status) { done(Ask.SawWork(id.clone())) }
+    // A panel that a slash command typed from Gasho opened after flush_item stopped waiting for it. Once Claude has
+    // worked since the command, a dialog is no command's panel but one that Claude Code opens as Claude works.
+    let lately = yes(Ask.Lately { terminal: terminal.clone(), id: id.clone() })
+    if is_waiting_status(status) && lately {
+        match close_command_panel(c.claude_dir, terminal, pid) {
+            .Some(true) => {
+                say("$name: closed the panel that a command typed from Gasho opened late")
+                done(Ask.CommandTyped { terminal: terminal.clone(), on: false })
+                status = flow_status(c, pid)
+            }
+            .Some(false) => say("$name: could not close the panel that a command typed from Gasho opened")
+            .None => {}
+        }
+    }
+    // Claude Code's question about resuming an old, long conversation has the keys, and the session waits on it. Its
+    // file then says that a dialog of its own is open, or still says idle; a permission request says otherwise, and Esc
+    // would refuse it.
+    let resumed = false
+    let may_ask = if is_idle_status(status) {
+        true
+    } else if is_waiting_status(status) {
+        match gasho.sessions.sessions.read_registry(c.claude_dir, pid) {
+            .Some(r) => r.waiting_for == .Some(DIALOG_OPEN.clone())
+            .None => false
+        }
+    } else {
+        false
+    }
+    if may_ask && resume_shown(terminal) {
+        let answered = answer_resume_question(terminal)
+        if answered is .Ok(true) {
+            say("$name: answered Claude Code's question about resuming the conversation, to type the waiting input")
+            resumed = true
+            done(Ask.SetResumeBlocked { terminal: terminal.clone(), on: false })
+            // Claude Code writes its file once it has drawn the prompt box again.
+            for _ in 0..10u64 {
+                status = flow_status(c, pid)
+                if !is_waiting_status(status) { break }
+                Tty.sleep(100u64)
+            }
+        } else {
+            match answered {
+                .Err(e) => say("$name: could not answer Claude Code's question about resuming $e")
+                .Ok(_) => say("$name: Claude Code asks about resuming in a form gasho-daemon does not answer")
+            }
+            // Tried again later, not at every look: each try presses keys.
+            done(Ask.SetSettle { id: id.clone(), ms: AUTO_RETRY_MS })
+            done(Ask.ScheduleRefresh(AUTO_RETRY_MS + 100u64))
+            // Shown in Gasho as what the session waits for.
+            done(Ask.SetResumeBlocked { terminal: terminal.clone(), on: true })
+            let waiting = text_of(Ask.NextId(id.clone()))
+            let o = outcome_of(waiting)
+            o.out.warnings.push(RESUME_UNANSWERED.clone())
+            return .Done(move o)
+        }
+    }
+    let busy = is_busy_status(status)
+    let held: Option<u64> = .None
+    if !is_idle_status(status) {
+        // Busy after an Enter that came back "unsure", pressed while the session was idle: Claude Code took it.
+        done(Ask.SeenBusy(id.clone()))
+        // Claude Code's list of background tasks left open is closed first, busy or not.
+        let open = match Tty.screen(terminal) { .Some(s) => gasho.screen.tasks_dialog_open(s.plain), .None => false }
+        if open {
+            say("$name: closing Claude Code's list of background tasks, left open, before typing")
+            close_tasks(terminal)
+            done(Ask.ScheduleRefresh(500u64))
+            return .Nothing
+        }
+        if !busy || !yes(Ask.HasNextWhileBusy(id.clone())) { return .Nothing }
+        // A permission dialog that opens as Enter is pressed takes it as a yes: nothing is typed while one may still
+        // open, and the next tool call waits until the text is in.
+        let h = num(Ask.HoldTools(id.clone()))
+        if h == 0i64 { return .Nothing }
+        held = .Some(h.to_u64())
+    }
+    let hold_until: Option<u64> = match held { .Some(_) => .Some(Tty.now() + TOOL_HOLD_MS), .None => .None }
+    let r = flush_item(c, terminal, id, name, busy, hold_until)
+    if resumed {
+        r = match move r {
+            .Done(o) => {
+                let v = move o
+                let warnings: Vec<str> = [RESUMED_FOR_INPUT.clone()]
+                for w in v.out.warnings { warnings.push(w.clone()) }
+                v.out.warnings = warnings
+                .Done(move v)
+            }
+            other => other
+        }
+    }
+    if held is .Some(h) {
+        let waited = num(Ask.ReleaseTools { id: id.clone(), held: h })
+        if waited > 0i64 { say("$name: $waited tool call(s) waited while a message was typed") }
+    }
+    r
+}
+
+/// The session's terminal and the daemon, as the switches drive and read them.
+layer Pane.Flow(c: Ctx, terminal: str, id: str): Pane needs { Main, Tty, std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    fn screen() -> Option<str> {
+        match Tty.screen(terminal) { .Some(s) => .Some(s.plain.clone()), .None => .None }
+    }
+
+    fn keys(keys: Vec<str>) -> Result<(), str> {
+        Tty.keys(terminal, keys)
+    }
+
+    fn pause(ms: u64) {
+        Tty.sleep(ms)
+    }
+
+    fn type_input(text: str) -> Result<gasho.sessions.models.TypeResult, str> {
+        type_text(terminal, text, false, false, .None, false, c.enter_wait_ms)
+    }
+
+    fn follows_transcript() -> bool {
+        yes(Ask.Follows(id.clone()))
+    }
+
+    fn read_tails_now() {
+        done(Ask.ReadTails)
+    }
+
+    fn session_switches() -> i64 {
+        num(Ask.SessionSwitches(id.clone()))
+    }
+
+    fn fast_record() -> (i64, Option<bool>, Option<str>) {
+        match Main.ask(Ask.FastRecord(id.clone())) {
+            .Fast(n, f, r) => (n, f, r.clone())
+            _ => (0i64, .None, .None)
+        }
+    }
+
+    fn remember_models(screen: str) {
+        done(Ask.RememberModels(screen.clone()))
+    }
+
+    fn note_plan(mode: str) {
+        done(Ask.NotePlan { id: id.clone(), mode: mode.clone() })
+    }
+
+    fn before_plan() -> Option<str> {
+        text_of(Ask.BeforePlan(id.clone()))
+    }
+
+    fn set_before_plan(mode: str) {
+        done(Ask.SetBeforePlan { id: id.clone(), mode: mode.clone() })
+    }
+
+    // The account's settings: "home"'s. unported: the settings of other accounts (accounts).
+    fn remember_fast_setting() {
+        done(Ask.FastSetting { id: id.clone(), put_back: false })
+    }
+
+    fn put_back_fast_setting() {
+        done(Ask.FastSetting { id: id.clone(), put_back: true })
+    }
+
+    fn set_tracked_fast(on: bool) {
+        done(Ask.SetTrackedFast { id: id.clone(), on: on })
+    }
+
+    fn log(line: str) {
+        say(line)
+    }
+}
+
+enum LaunchTyped {
+    Ok(gasho.sessions.models.TypeResult)
+    Stopped(SwitchError)
+}
+
+priv fn switch_and_type(c: Ctx, terminal: str, id: str, item: gasho.managed.QueuedInput, mut out: FlushOutcome, hold_until: Option<u64>) -> LaunchTyped needs { Main, Tty, std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if !item.entered {
+        let needed: Needed = match Main.ask(Ask.Needed { id: id.clone(), item: item.clone() }) { .Needed(n) => move n, _ => Needed {} }
+        if item.simplify is .Some(on) { done(Ask.SetSimplify { id: id.clone(), on: on }) }
+        let failed: Option<SwitchError> = .None
+        provide { Pane.Flow(c, terminal, id) } {
+            if needed.model.is_some() || needed.effort.is_some() {
+                if switch_model(context_of(id), needed.model.clone(), needed.effort, mut out.out) is .Err(e) { failed = .Some(e) }
+            }
+            if failed.is_none() {
+                if needed.ultracode is .Some(on) {
+                    if set_ultracode(on, mut out.out) is .Err(e) { failed = .Some(e) }
+                }
+            }
+            // After the model: whether fast mode can be turned on depends on the model the session uses then.
+            if failed.is_none() {
+                if needed.fast is .Some(on) {
+                    let model_left = out.out.unapplied.find_index(|f| f is .Model).is_some()
+                    let switched: Option<str> = if model_left { .None } else { needed.model.clone() }
+                    if set_fast(context_of(id), on, switched, mut out.out) is .Err(e) { failed = .Some(e) }
+                }
+            }
+            // Last: turning fast mode on can leave the permission mode it was in.
+            if failed.is_none() {
+                if item.plan is .Some(on) {
+                    if set_plan(on, mut out.out) is .Err(e) { failed = .Some(e) }
+                }
+            }
+        }
+        if failed is .Some(e) { return .Stopped(e) }
+    }
+    match type_text(terminal, item.text, item.entered, item.auto, hold_until, item.as_message, c.enter_wait_ms) {
+        .Ok(t) => .Ok(t)
+        .Err(e) => .Stopped(.Failed(e.clone()))
+    }
+}
+
+priv fn context_of(id: str) -> SwitchContext needs { Main } {
+    match Main.ask(Ask.SwitchContext(id.clone())) { .Context(x) => move x, _ => SwitchContext {} }
+}
+
+/// The waits of a retry: settle, refresh later and say why.
+priv fn later(id: str, name: str, ms: u64, why: str) needs { Main } {
+    done(Ask.SetSettle { id: id.clone(), ms: ms })
+    done(Ask.ScheduleRefresh(ms + 100u64))
+    say("$name: $why")
+}
+
+/// The rest of flush_in, once the session can take an input: while Claude works (`busy`), with its tool calls held.
+priv fn flush_item(c: Ctx, terminal: str, id: str, name: str, busy: bool, hold_until: Option<u64>) -> Flushed needs { Main, Tty, std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let screen = match Tty.screen(terminal) { .Some(s) => s.plain.clone(), .None => { return .Error("the screen cannot be read".clone()) } }
+    // A /model picker (or its question) still open: close it first (Esc changes nothing there). Any other dialog is the
+    // person's to answer. While Claude works, Esc would stop it.
+    if !gasho.screen.model_picker_options(screen).is_empty() || gasho.screen.switch_question(screen).is_some() {
+        if busy { return .Nothing }
+        if close_model_picker(terminal) is .Err(e) { return .Error(e.clone()) }
+    } else if gasho.screen.tasks_dialog_open(screen) {
+        say("$name: closing Claude Code's list of background tasks, left open, before typing")
+        close_tasks(terminal)
+    } else if gasho.screen.dialog_open(screen) || (busy && gasho.screen.notice_key(screen) == .Some("Esc".clone())) {
+        return .Nothing
+    }
+    if !busy {
+        if text_of(Ask.WantsOrchestration(id.clone())) is .Some(next) {
+            let o = outcome_of(if next.is_empty() { .None } else { .Some(next.clone()) })
+            o.asks_for_tools = true
+            return .Done(move o)
+        }
+    }
+    let item: gasho.managed.QueuedInput = match Main.ask(Ask.Next { id: id.clone(), busy: busy }) {
+        .Item(i) => match move i { .Some(x) => move x, .None => { return .Nothing } }
+        _ => { return .Nothing }
+    }
+    if item.auto {
+        // Counted as sent from here on: while it is typed, it is on no queue, and a read of the transcript meanwhile
+        // must not ask for the name once more.
+        done(Ask.TitleSent(id.clone()))
+    }
+    let out = outcome_of(item.id.clone())
+    if item.recheck {
+        let typed_before = match text_of(Ask.TranscriptPath(id.clone())) {
+            .Some(file) => typed_before_restart(user_prompts(file), item)
+            .None => false
+        }
+        if typed_before {
+            say("$name: the input kept over the restart had been typed already")
+            done(Ask.Emit)
+            return .Done(move out)
+        }
+        // Not in the transcript: whatever an earlier try did to the prompt box, it is typed from the start.
+        item.recheck = false
+        item.typing_at = .None
+        item.entered = false
+        item.entered_at = .None
+        item.seen_busy = false
+        item.entered_while_busy = false
+        done(Ask.TypingAs { id: id.clone(), item: item.clone() })
+    }
+    if !item.auto && !item.entered {
+        // Saved first: after a restart, only an input marked so can have been typed.
+        item.typing_at = .Some(gasho.time.now_ms())
+        done(Ask.TypingAs { id: id.clone(), item: item.clone() })
+        done(Ask.Save)
+    }
+    if item.entered {
+        // Taken since the Enter: by its transcript when it is followed, or else by the session having been busy.
+        let followed = yes(Ask.Follows(id.clone()))
+        if followed { done(Ask.ReadTails) }
+        let taken = if followed {
+            yes(Ask.Taken { id: id.clone(), text: item.text.clone(), since: item.entered_at ?? 0i64 })
+        } else {
+            item.seen_busy
+        }
+        if taken {
+            say("$name: the input whose Enter was late has been taken")
+            done(Ask.Emit)
+            return .Done(move out)
+        }
+    }
+    let entered_at = gasho.time.now_ms()
+    let typed = switch_and_type(c, terminal, id, item, mut out, hold_until)
+    let typed: gasho.sessions.models.TypeResult = match move typed {
+        .Ok(t) => t
+        .Stopped(e) => {
+            // Its Enter may have been pressed: it is looked for in the transcript before it is typed again.
+            if !item.auto { item.recheck = true }
+            done(Ask.Unshift { id: id.clone(), item: item.clone() })
+            let command = match move e {
+                .Failed(m) => { return .Error(m.clone()) }
+                .EnterNotTaken(command) => command.clone()
+            }
+            let secs = UNSURE_RETRY_MS / 1000u64
+            later(id, name, UNSURE_RETRY_MS, "Claude Code did not take the Enter of $command yet; trying the input again in ${secs}s")
+            out.out.warnings.push("Claude Code がすぐに反応しなかったので、$secs 秒後にやり直します。")
+            done(Ask.Emit)
+            return .Done(move out)
+        }
+    }
+    // Kept on a retry: the item and its Enter stay as they were. What it asked to switch is switched already; only the
+    // text waits for the next try.
+    let base = gasho.managed.QueuedInput {
+        id: item.id.clone(),
+        text: item.text.clone(),
+        auto: item.auto,
+        as_message: item.as_message,
+        while_busy: item.while_busy,
+        kept_at: item.kept_at,
+        saved_at: item.saved_at,
+        typing_at: item.typing_at,
+    }
+    match typed {
+        .NotTyped => {
+            // A text whose Enter was pressed before stays marked so: it must never be pasted again.
+            if item.entered {
+                base.entered = true
+                base.entered_at = .Some(item.entered_at ?? entered_at)
+                base.seen_busy = item.seen_busy
+                base.entered_while_busy = item.entered_while_busy
+            }
+            done(Ask.Unshift { id: id.clone(), item: base.clone() })
+            later(id, name, if item.auto { AUTO_RETRY_MS } else { RETRY_MS }, "could not type the input; trying again later")
+            out.out.warnings.push("入力欄に入れられませんでした。少ししてから送り直します。")
+        }
+        .Unsure => {
+            // Enter was pressed, but the box still held the text: Claude Code may take it late. It is never typed again.
+            base.entered = true
+            base.entered_at = .Some(item.entered_at ?? entered_at)
+            base.entered_while_busy = busy || item.entered_while_busy
+            done(Ask.Unshift { id: id.clone(), item: base.clone() })
+            let secs = UNSURE_RETRY_MS / 1000u64
+            later(id, name, UNSURE_RETRY_MS, "the input was not taken yet; looking again in ${secs}s")
+            out.out.warnings.push("送ったことを画面で確かめられませんでした。$secs 秒後に入力欄を見て、まだ残っていれば送ります。")
+        }
+        .Sent => {
+            // gasho-daemon's own commands (/rename) open no panel.
+            let command: Option<str> = if item.auto { .None } else { first_command(item.text) }
+            let pid = num(Ask.PidOf(id.clone()))
+            if command.is_some() && pid != 0i64 {
+                let command = command ?? "".clone()
+                done(Ask.CommandTyped { terminal: terminal.clone(), on: true })
+                match panel_after_command(c.claude_dir, terminal, pid) {
+                    .Some(true) => {
+                        say("$name: closed the panel that $command opened")
+                        done(Ask.CommandTyped { terminal: terminal.clone(), on: false })
+                        out.out.warnings.push("$command の画面は Gasho から操作できないので、閉じました。")
+                    }
+                    .Some(false) => {
+                        say("$name: could not close the panel that $command opened")
+                        out.out.warnings.push("$command の画面を閉じられませんでした。ターミナルで閉じてください。")
+                    }
+                    .None => {}
+                }
+            } else {
+                done(Ask.CommandTyped { terminal: terminal.clone(), on: false })
+            }
+            done(Ask.ScheduleRefresh(500u64))
+        }
+    }
+    done(Ask.Emit)
+    .Done(move out)
+}
+
+/// The first word of a text that is a slash command.
+priv fn first_command(text: str) -> Option<str> needs { gasho.c.C } {
+    let t = gasho.js.trim_start(text)
+    if !t.starts_with("/") { return .None }
+    let word = ""
+    for ch in t.chars() {
+        let u: u32 = ch
+        if u == 32 || u == 9 || u == 10 || u == 13 { break }
+        word.push(std.text.from_scalar(u))
+    }
+    .Some(word)
+}

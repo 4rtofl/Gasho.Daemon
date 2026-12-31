@@ -61,7 +61,7 @@ priv fn loop_of() -> gasho.rt.Loop<gasho.daemon.Event> needs { std.sys.Signals, 
 }
 
 priv fn end_loop(move l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Signals, std.sys.Poll, std.sys.Net } {
-    gasho.rt.close(move l, { move e => let _ = e })
+    gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
 }
 
 priv fn value(text: str) -> gasho.json.Value {
@@ -1065,7 +1065,7 @@ priv fn spin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         match gasho.rt.next(mut l) {
             .Event(e) => match move e {
                 .Sessions(x) => on_event(mut d, mut l, move x)
-                other => { let _ = other }
+                other => gasho.daemon.drop_event(move other)
             },
             .Timer { name, arg } => {
                 if name == "test.until" { break }
