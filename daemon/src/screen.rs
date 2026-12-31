@@ -667,6 +667,9 @@ pub fn status_line(screen: &str) -> Option<(EffortLevel, bool)> {
     Some((effort, m.get(2).is_some()))
 }
 
+/// Plan mode, by the name `--permission-mode` and the hooks give it.
+pub const PLAN: &str = "plan";
+
 /// The permission mode Claude Code shows under the prompt box ("⏸ manual mode on · ? for shortcuts", "⏵⏵ accept edits
 /// on (shift+tab to cycle)"), by the name `--permission-mode` takes. A status line can be drawn there too. None when the
 /// screen does not show one of these: "bypass permissions" is left out on purpose, as starting in it asks for a
@@ -685,7 +688,7 @@ pub fn mode_shown(screen: &str) -> Option<&'static str> {
         Some(match &m[1] {
             "manual mode" => "manual",
             "accept edits" => "acceptEdits",
-            "plan mode" => "plan",
+            "plan mode" => PLAN,
             "auto mode" => "auto",
             "bypass permissions" => "bypassPermissions",
             _ => "dontAsk",

@@ -19,7 +19,9 @@ use serde_json::{Value, json};
 use super::Daemon;
 use crate::accounts::Agent;
 use crate::antigravity::AgySessions;
+use crate::launch::CHAT_NO_ORCHESTRATION;
 use crate::log;
+use crate::managed::ManagedSession;
 use crate::model_catalog::default_effort;
 use crate::orchestration::limits::reason_of;
 use crate::orchestration::profiles::{Guide, Role};
@@ -168,19 +170,50 @@ impl Daemon {
         self.guide.lock().unwrap().clone()
     }
 
-    /// Whether the session `id` was started with the orchestration tools.
-    fn orchestrates(&self, id: &str) -> bool {
-        self.managed().find(id).is_some_and(|m| m.orchestration)
-            || self.codex.orchestrates(id)
-            || self.acp_of(id).is_some_and(|a| a.orchestrates(id))
+    /// Whether the orchestration tools that the session `id` has answer, or the person has switched them off; None for
+    /// one without them.
+    pub(crate) fn orchestration(&self, id: &str) -> Option<bool> {
+        let own = |m: &ManagedSession| m.orchestration.then_some(!m.switched.off);
+        let of_claude = self.managed().find(id).and_then(own);
+        of_claude
+            .or_else(|| self.codex.orchestration(id))
+            .or_else(|| self.acp_of(id)?.orchestration(id))
+    }
+
+    pub(crate) fn orchestrates(&self, id: &str) -> bool {
+        self.orchestration(id) == Some(true)
+    }
+
+    /// Why the session `id` is not given the orchestration tools with an input, whatever it does now.
+    pub(crate) fn orchestration_refused(&self, id: &str) -> Option<&'static str> {
+        let acp = self.acp_of(id);
+        if acp.as_ref().is_some_and(|a| a.flavor().kind == AgentKind::Qwen) {
+            return Some("Qwen Code のセッションでは、オーケストレーションを使えません。");
+        }
+        let of_claude = self.managed().find(id).map(|m| (m.is_chat(), m.cwd.clone()));
+        let (chat, cwd) = of_claude
+            .or_else(|| Some((self.codex.is_chat(id), self.codex.cwd_of(id)?)))
+            .or_else(|| Some((self.acp_chat(id), acp?.cwd_of(id)?)))?;
+        if chat {
+            Some(CHAT_NO_ORCHESTRATION)
+        } else if self.subtask_of(id).is_some() {
+            Some("ほかのセッションから任された作業のセッションでは、オーケストレーションを使えません。")
+        } else {
+            self.reaction_of_folder(&cwd)
+                .map(|_| "Reaction の会話では、オーケストレーションを使えません。")
+        }
     }
 
     /// A call of an orchestration tool from `gasho-daemon mcp`: the answer to tools/call, as `{ok: true, result}`.
     pub(crate) async fn orchestration_call(self: &Arc<Self>, req: &Value) -> Value {
         let s = |k: &str| req.get(k).and_then(Value::as_str).unwrap_or_default();
-        let answer = match self.session_of_key(s("key")).filter(|id| self.orchestrates(id)) {
+        let me = self
+            .session_of_key(s("key"))
+            .and_then(|id| Some((self.orchestration(&id)?, id)));
+        let answer = match me {
+            Some((false, _)) => Err(tools::OFF.into()),
             None => Err("Gasho が、このセッションを見分けられないか、このセッションはオーケストレーションを使う設定で始まっていません。".into()),
-            Some(me) => match s("tool") {
+            Some((true, me)) => match s("tool") {
                 tools::ROSTER => {
                     let unread = self.read_unknown_models().await;
                     let guide = self.guide();

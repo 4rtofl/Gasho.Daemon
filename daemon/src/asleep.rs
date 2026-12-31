@@ -35,7 +35,7 @@ use crate::log;
 use crate::managed::{
     Hibernated, ManagedSession, QueuedInput, fork_name, is_alive, rename_command, session_name, terminal_name,
 };
-use crate::screen::{permission_mode_shown, resume_question_shown, typed_in_box};
+use crate::screen::{PLAN, permission_mode_shown, resume_question_shown, typed_in_box};
 use crate::sessions::AgentRow;
 use crate::terminal::HostHello;
 use crate::transcript::{ClaudeState, find_transcript};
@@ -81,6 +81,9 @@ pub struct Asleep {
     /// Terminals found still bringing a session back after a restart of gasho-daemon, to be taken over (see
     /// settle_hibernated): the terminal and its Claude Code's PID.
     interrupted: Mutex<HashMap<String, (String, i64)>>,
+    /// The sessions being given the orchestration tools (orchestrate.rs): what is typed once they are back is typed by
+    /// the look at their inputs that gives them.
+    pub(crate) reopening: Mutex<HashSet<String>>,
     sweeping_idle: AtomicBool,
     /// No look at the /model picker just for the model names before this time (ms; models.rs).
     pub(crate) next_models_probe: Mutex<i64>,
@@ -371,6 +374,7 @@ impl Daemon {
         if let Some(f) = h.fast {
             info.fast = Some(f);
         }
+        info.plan = (h.permission_mode.as_deref() == Some(PLAN)).then_some(true);
         info.hibernation = Some(if self.is_waking(id) {
             SessionInfoHibernation::Resuming
         } else {
@@ -936,13 +940,11 @@ impl Daemon {
                 effort: h.effort.clone(),
                 permission_mode: h.permission_mode.clone(),
             };
-            self.start_claude(
-                &m.cwd,
-                &m.name,
-                start(resume_args(session_id, &state)),
-                Some(resuming_in),
-            )
-            .await
+            let mut args = resume_args(session_id, &state);
+            if h.unused == Some(true) {
+                args[0] = "--session-id".into();
+            }
+            self.start_claude(&m.cwd, &m.name, start(args), Some(resuming_in)).await
         };
         let started = match started {
             Ok(s) => s,
@@ -1229,6 +1231,7 @@ impl Daemon {
             copy.reads_attachments = started.reads_attachments;
             copy.account = Some(account);
             copy.set_start_options(source.start_options());
+            copy.switched = source.switched;
             let mut mg = self.managed();
             mg.add(copy);
             if typed != TypeResult::Sent {
@@ -1435,6 +1438,7 @@ fn still_runs(pid: i64, id: &str, rows: &[AgentRow]) -> bool {
             .any(|r| r.pid == Some(Int(pid)) && r.session_id.as_deref() == Some(id))
 }
 
+mod orchestrate;
 mod switch;
 #[cfg(test)]
 mod tests;

@@ -26,7 +26,7 @@ use crate::codex_sessions::Folder;
 use crate::config::DaemonConfig;
 use crate::history::NO_RECORD;
 use crate::hub_client::Hub;
-use crate::launch::{InputFrom, MAX_INPUT, Switches, TOO_LONG, error, result};
+use crate::launch::{InputFrom, Left, MAX_INPUT, Switches, TOO_LONG, error, result, without};
 use crate::log;
 use crate::managed::{own_clean_env, session_name};
 use crate::mcp::StartOptions;
@@ -38,29 +38,30 @@ use crate::util::{js_len, now_ms};
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
 const AGY_DETAILS: Duration = Duration::from_secs(15);
 /// What a session of Antigravity can do from Gasho: switch its thinking level, carry files, offer agy's commands after
-/// "/", and be told to simplify its replies. It has no "!" (agy asks before every command), no work in the background,
-/// and is not forked: ACP's session/fork has not been tried with the real agy.
-const AGY_OPERATIONS: [AgentOperation; 4] = [
+/// "/", be told to simplify its replies, be put in Plan, and be given a goal. It has no "!" (agy asks before every
+/// command), no work in the background, and is not forked: ACP's session/fork has not been tried with the real agy.
+const AGY_OPERATIONS: [AgentOperation; 6] = [
     AgentOperation::Effort,
     AgentOperation::Files,
     AgentOperation::Skills,
     AgentOperation::Simplify,
+    AgentOperation::Plan,
+    AgentOperation::Goal,
 ];
 
 /// What a session of Antigravity can do: AGY_OPERATIONS, switch the model once agy's models are known (a session of it
-/// has run on this working server), and be started as a chat.
+/// has run on this working server), be given the orchestration tools, and be started as a chat.
 pub(super) fn agy_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     let mut ops = AGY_OPERATIONS.to_vec();
     if models.is_some_and(|m| !m.is_empty()) {
         ops.insert(0, AgentOperation::Model);
     }
-    ops.push(AgentOperation::Chat);
+    ops.extend([AgentOperation::Orchestration, AgentOperation::Chat]);
     ops
 }
 
-/// What a session of Qwen Code can do: switch its thinking level, carry files, offer its commands after "/", and switch
-/// the model once its models are known. It is not started as a chat: Qwen Code has no agent of its own with the web
-/// only, as agy has.
+/// What a session of Qwen Code can do: AGY_OPERATIONS, and switch the model once its models are known. It is not started
+/// as a chat, as Qwen Code has no agent of its own with the web only, as agy has, nor given the orchestration tools.
 pub(super) fn qwen_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     let mut ops = AGY_OPERATIONS.to_vec();
     if models.is_some_and(|m| !m.is_empty()) {
@@ -936,9 +937,15 @@ impl Daemon {
         .into_iter()
         .filter_map(|(asked, f)| asked.then_some(f))
         .collect();
+        // codex-acp has no /goal.
+        let goal = switches.goal && !codex;
         let mut input = AgyInput {
             id: (!request_id.is_empty()).then(|| request_id.to_string()),
-            text: body.to_string(),
+            text: if goal {
+                format!("/goal {body}")
+            } else {
+                body.to_string()
+            },
             shell,
             simplify: switches.simplify,
             ..AgyInput::default()
@@ -981,22 +988,38 @@ impl Daemon {
                 .effort
                 .filter(|e| !codex && *e != gasho_protocol::EffortLevel::Unrecognized)
                 .map(|e| e.to_string()),
+            plan: switches.plan,
+            orchestration: switches.orchestration,
         };
         let Some(acp) = self.acp_of(session_id) else {
             return error(crate::antigravity::NO_SESSION);
         };
         let r = acp.input(session_id, input, &switch).await;
-        if r.ok && !unapplied.is_empty() {
-            return CommandResult {
-                unapplied: Some(unapplied),
-                ..r
-            };
+        if !r.ok {
+            return r;
         }
-        r
+        let mut left = Left::new();
+        if switches.goal && !goal {
+            left.push((
+                SwitchField::Goal,
+                "この Codex（codex-acp）はゴールを使えないため、メッセージとして送りました。".into(),
+            ));
+        }
+        if !unapplied.is_empty() {
+            unapplied.extend(r.unapplied.into_iter().flatten());
+            return without(
+                CommandResult {
+                    unapplied: Some(unapplied),
+                    ..r
+                },
+                left,
+            );
+        }
+        without(r, left)
     }
 
     /// Whether the session, of an agent over ACP, is a chat (chat.rs).
-    fn acp_chat(&self, session_id: &str) -> bool {
+    pub(super) fn acp_chat(&self, session_id: &str) -> bool {
         self.acp_of(session_id).is_some_and(|acp| {
             acp.sessions()
                 .iter()
