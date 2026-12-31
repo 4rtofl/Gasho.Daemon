@@ -3993,6 +3993,13 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///        "$ref": "#/definitions/GitHubRefResult"
 ///      }
 ///    },
+///    "gone": {
+///      "description": "worktree.check: the paths asked about whose folder is not there, each as it was asked.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
 ///    "headingId": {
 ///      "description": "heading.add: the id of the heading added.",
 ///      "type": "string"
@@ -4129,6 +4136,9 @@ pub struct CommandResult {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub github_refs: ::std::option::Option<::std::vec::Vec<GitHubRefResult>>,
+    ///worktree.check: the paths asked about whose folder is not there, each as it was asked.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub gone: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///heading.add: the id of the heading added.
     #[serde(
         rename = "headingId",
@@ -4823,6 +4833,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///          "description": "Answers session.cancelInput.",
 ///          "type": "boolean"
 ///        },
+///        "canCheckWorktrees": {
+///          "description": "Answers worktree.check, and sends worktree.removed.",
+///          "type": "boolean"
+///        },
 ///        "canEnd": {
 ///          "description": "Answers session.end.",
 ///          "type": "boolean"
@@ -5035,6 +5049,19 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "repos"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "type"
+///      ],
+///      "properties": {
+///        "type": {
+///          "type": "string",
+///          "const": "worktree.removed"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -6241,6 +6268,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_cancel_input: ::std::option::Option<bool>,
+        ///Answers worktree.check, and sends worktree.removed.
+        #[serde(
+            rename = "canCheckWorktrees",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_check_worktrees: ::std::option::Option<bool>,
         ///Answers session.end.
         #[serde(rename = "canEnd", default, skip_serializing_if = "::std::option::Option::is_none")]
         can_end: ::std::option::Option<bool>,
@@ -6479,6 +6513,8 @@ pub enum DaemonToHub {
     },
     #[serde(rename = "repos")]
     Repos { repos: ::std::vec::Vec<RegisteredRepo> },
+    #[serde(rename = "worktree.removed")]
+    WorktreeRemoved,
     #[serde(rename = "automations")]
     Automations { automations: ::std::vec::Vec<Automation> },
     #[serde(rename = "automationRun")]
@@ -11197,6 +11233,30 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "paths",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "paths": {
+///          "type": "array",
+///          "items": {
+///            "type": "string"
+///          }
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "worktree.check"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "agent",
 ///        "requestId",
 ///        "type"
@@ -13028,6 +13088,12 @@ pub enum HubToDaemon {
         request_id: ::std::string::String,
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         via: ::std::option::Option<::std::string::String>,
+    },
+    #[serde(rename = "worktree.check")]
+    WorktreeCheck {
+        paths: ::std::vec::Vec<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
     },
     #[serde(rename = "account.login.start")]
     AccountLoginStart {

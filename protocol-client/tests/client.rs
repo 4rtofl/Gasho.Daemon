@@ -78,15 +78,20 @@ fn a_snapshot_of_gasho_hub_is_read_and_written_as_it_came() {
 fn the_messages_gasho_hub_sends_are_read_and_written_as_they_came() {
     let run = json!({"id": "r1", "automationId": "a1", "name": "見張り", "at": 1000, "summary": "済み", "finishedAt": 2000,
         "event": {"kind": "review", "at": 900, "repo": "4rtofl/app", "number": 17}, "sessionId": "s1"});
+    let mut machine = snapshot()["machines"][0].clone();
+    machine["canCheckWorktrees"] = json!(true);
     for m in [
         json!({"type": "automationRun", "machine": "m", "run": run}),
         json!({"type": "beta", "beta": {"channel": "beta", "features": [], "concluded": []}}),
-        json!({"type": "machine", "machine": snapshot()["machines"][0]}),
+        json!({"type": "machine", "machine": machine}),
         json!({"type": "server", "server": snapshot()["server"]}),
         json!({"type": "machine.sessions", "machine": "m", "seq": 3, "ids": ["s1"],
             "sessions": snapshot()["machines"][0]["sessions"]}),
         json!({"type": "transcript.append", "machine": "m", "sessionId": "s1", "entries": []}),
         json!({"type": "command.result", "requestId": "r", "machine": "m", "result": {"ok": false, "error": "e"}}),
+        json!({"type": "command.result", "requestId": "r", "machine": "m", "result": {"ok": true, "gone": ["/w/"]}}),
+        json!({"type": "command.result", "requestId": "r", "machine": "m", "result": {"ok": true, "gone": []}}),
+        json!({"type": "worktree.removed", "machine": "m"}),
         json!({"type": "terminal.output", "terminal": "t", "data": "x", "reset": true}),
         json!({"type": "plugin.response", "requestId": "r", "result": null}),
         json!({"type": "browser.closed", "view": "v", "error": "e"}),
@@ -108,6 +113,7 @@ fn the_messages_a_screen_sends_are_read_and_written_as_they_came() {
         json!({"type": "transcript.get", "machine": "m", "sessionId": "s1", "limit": 80}),
         json!({"type": "worktree.place", "requestId": "r", "machine": "m", "path": "/w", "heading": null}),
         json!({"type": "worktree.remove", "requestId": "r", "machine": "m", "path": "/w", "force": true}),
+        json!({"type": "worktree.check", "requestId": "r", "machine": "m", "paths": ["/w/", "/v"]}),
         json!({"type": "session.input", "requestId": "r", "machine": "m", "sessionId": "s1", "text": "続けて"}),
         json!({"type": "ping"}),
     ] {

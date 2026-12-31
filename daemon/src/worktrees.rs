@@ -4,7 +4,8 @@
 
 // Removing a worktree of a repository (worktree.remove; worktrees.ts): which folders may be removed, what would be
 // lost, and the removal itself. The sessions in the worktree are ended by the daemon before `remove_worktree` runs. Also
-// the worktrees made for subtasks (daemon/orchestration), and what was changed in them.
+// which worktrees' folders are gone (worktree.check), and the worktrees made for subtasks (daemon/orchestration), and
+// what was changed in them.
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -105,6 +106,21 @@ pub async fn removable_worktree(dir: &str) -> Result<RemovableWorktree, String> 
         repo: own.repo,
         branch: found.branch,
     })
+}
+
+/// Those of `paths` whose folder is not there (worktree.check), as they were given. One that cannot be looked at for
+/// another reason (no permission, a disk that fails) may be there, and a path that is not absolute names no worktree.
+pub async fn gone_folders(paths: Vec<String>) -> Vec<String> {
+    let mut gone = Vec::new();
+    for path in paths {
+        if Path::new(&path).is_absolute()
+            && let Err(e) = tokio::fs::metadata(&path).await
+            && e.kind() == std::io::ErrorKind::NotFound
+        {
+            gone.push(path);
+        }
+    }
+    gone
 }
 
 fn is_sha(s: &str) -> bool {

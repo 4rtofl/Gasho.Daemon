@@ -243,6 +243,7 @@ pub fn result(ok: bool) -> CommandResult {
         github_error: None,
         github_refs: None,
         resolved_git_hub_refs: None,
+        gone: None,
         conflict: None,
         ended: None,
         error: None,
@@ -3721,6 +3722,8 @@ impl Daemon {
             });
         }
         self.refresh_repos().await;
+        // After the repositories without it: a screen asks worktree.check only about the worktrees no repository has.
+        self.hub.send(DaemonToHub::WorktreeRemoved);
         let d = self.clone();
         tokio::spawn(async move { d.refresh_folders().await });
         Ok(CommandResult {

@@ -5923,6 +5923,34 @@ impl ::std::convert::From<&CatalogPluginWasm> for CatalogPluginWasm {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "machine",
+///        "paths",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "paths": {
+///          "type": "array",
+///          "items": {
+///            "type": "string"
+///          }
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "worktree.check"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "agent",
 ///        "machine",
 ///        "requestId",
@@ -7668,6 +7696,13 @@ pub enum ClientToHub {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         via: ::std::option::Option<::std::string::String>,
     },
+    #[serde(rename = "worktree.check")]
+    WorktreeCheck {
+        machine: ::std::string::String,
+        paths: ::std::vec::Vec<::std::string::String>,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
     #[serde(rename = "account.login.start")]
     AccountLoginStart {
         agent: AgentKind,
@@ -8472,6 +8507,13 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///        "$ref": "#/definitions/GitHubRefResult"
 ///      }
 ///    },
+///    "gone": {
+///      "description": "worktree.check: the paths asked about whose folder is not there, each as it was asked.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
 ///    "headingId": {
 ///      "description": "heading.add: the id of the heading added.",
 ///      "type": "string"
@@ -8607,6 +8649,9 @@ pub struct CommandResult {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub github_refs: ::std::option::Option<::std::vec::Vec<GitHubRefResult>>,
+    ///worktree.check: the paths asked about whose folder is not there, each as it was asked.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub gone: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///heading.add: the id of the heading added.
     #[serde(
         rename = "headingId",
@@ -11937,6 +11982,23 @@ impl ::std::convert::TryFrom<::std::string::String> for GitRefKind {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "machine",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "worktree.removed"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "id",
 ///        "type"
 ///      ],
@@ -12834,6 +12896,8 @@ pub enum HubToClient {
         machine: ::std::string::String,
         run: AutomationRun,
     },
+    #[serde(rename = "worktree.removed")]
+    WorktreeRemoved { machine: ::std::string::String },
     #[serde(rename = "machine.removed")]
     MachineRemoved { id: ::std::string::String },
     #[serde(rename = "transcript.page")]
@@ -13906,6 +13970,10 @@ impl ::std::convert::From<&MachineHookEvent> for MachineHookEvent {
 ///      "description": "Whether gasho-daemon takes back an input waiting (session.cancelInput).",
 ///      "type": "boolean"
 ///    },
+///    "canCheckWorktrees": {
+///      "description": "Whether gasho-daemon says which worktrees' folders are gone (worktree.check), and tells of each worktree it removes (worktree.removed). Absent from an older one.",
+///      "type": "boolean"
+///    },
 ///    "canEnd": {
 ///      "description": "Whether gasho-daemon ends the Claude Codes started outside Gasho (session.end).",
 ///      "type": "boolean"
@@ -14192,6 +14260,13 @@ pub struct MachineInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub can_cancel_input: ::std::option::Option<bool>,
+    ///Whether gasho-daemon says which worktrees' folders are gone (worktree.check), and tells of each worktree it removes (worktree.removed). Absent from an older one.
+    #[serde(
+        rename = "canCheckWorktrees",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub can_check_worktrees: ::std::option::Option<bool>,
     ///Whether gasho-daemon ends the Claude Codes started outside Gasho (session.end).
     #[serde(rename = "canEnd", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub can_end: ::std::option::Option<bool>,

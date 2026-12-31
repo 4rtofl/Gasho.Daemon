@@ -3605,6 +3605,84 @@ fn the_daemon_ends_the_sessions_in_the_worktree_those_outside_gasho_first_then_r
     });
 }
 
+// 4rtofl/Gasho.Epic#1082: a screen asks worktree.check about the worktrees it remembers and no repository has, so it is
+// told of a removal after the repositories without the worktree.
+#[test]
+fn a_worktree_removed_from_a_screen_or_with_the_command_is_told_after_the_repositories_without_it() {
+    use crate::control::{WorktreeCliIo, boxed, control_request, worktree_command};
+    /// Of a message sent: the folders of the first repository's worktrees (repos), worktree.removed as it is, or whether
+    /// a command was done.
+    fn told(m: &str) -> Option<Value> {
+        let v: Value = serde_json::from_str(m).unwrap();
+        match v["type"].as_str()? {
+            "repos" => {
+                let worktrees = v["repos"][0]["worktrees"].as_array().unwrap();
+                Some(worktrees.iter().map(|w| w["path"].clone()).collect())
+            }
+            "worktree.removed" => Some(v),
+            "command.result" => Some(v["result"]["ok"].clone()),
+            _ => None,
+        }
+    }
+    let t = crate::worktrees::tests::setup();
+    rt().block_on(async {
+        let f = fixture();
+        let (d, mut sent) = f.daemon(Arc::new(FakeStart::new(&f)));
+        let path = |p: &Path| p.to_string_lossy().into_owned();
+        let (repo, done, wip) = (path(&t.repo), path(&t.done), path(&t.wip));
+        d.registered.lock().await.register(&t.repo).await.unwrap();
+        d.refresh_repos().await;
+        let told_since = |sent: &mut tokio::sync::mpsc::UnboundedReceiver<String>| {
+            let mut all = Vec::new();
+            while let Ok(m) = sent.try_recv() {
+                all.extend(told(&m));
+            }
+            all
+        };
+        assert_eq!(told_since(&mut sent), [json!([repo, done, wip])]);
+
+        // From a screen. One that is not removed is not told.
+        let mut from_a_screen = async |path: &str| {
+            let m = json!({ "type": "worktree.remove", "requestId": "r", "path": path });
+            d.on_hub_message(serde_json::from_value(m).unwrap());
+            let mut all = Vec::new();
+            while !all.last().is_some_and(Value::is_boolean) {
+                all.extend(told(&sent.recv().await.unwrap()));
+            }
+            all
+        };
+        std::fs::write(t.done.join("new.txt"), "x").unwrap();
+        assert_eq!(from_a_screen(&done).await, [json!(false)]);
+        std::fs::remove_file(t.done.join("new.txt")).unwrap();
+        let removed = json!({ "type": "worktree.removed" });
+        assert_eq!(
+            from_a_screen(&done).await,
+            [json!([repo, wip]), removed.clone(), json!(true)]
+        );
+        assert!(!t.done.exists());
+
+        // With `gasho-daemon worktree remove`, over the control socket.
+        d.start_control().await;
+        let socket = control_socket_of(&f.dir);
+        let io = WorktreeCliIo {
+            request: Box::new(move |req, wait| {
+                let socket = socket.clone();
+                boxed(async move { control_request(&socket, &req, wait).await })
+            }),
+            out: Box::new(|_| {}),
+            resolve: Box::new(|p| p.to_string()),
+        };
+        // Its commit is pushed nowhere, so it takes --force.
+        t.commit(&t.wip, "wip work");
+        let args = ["remove".to_string(), wip.clone()];
+        worktree_command(&args, &io).await.unwrap_err();
+        let forced = [&args[..], &["--force".to_string()]].concat();
+        worktree_command(&forced, &io).await.unwrap();
+        assert!(!t.wip.exists());
+        assert_eq!(told_since(&mut sent), [json!([repo]), removed]);
+    });
+}
+
 // ---- what #3 reads, for the sessions Gasho starts ----
 
 #[test]
