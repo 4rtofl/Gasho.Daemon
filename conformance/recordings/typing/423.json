@@ -1442,29 +1442,6 @@
               "account": "home",
               "cwd": "<dir-1>/work",
               "kind": "interactive",
-              "managed": true,
-              "name": "s",
-              "pid": "<claude-1>",
-              "prLinks": [],
-              "queuedInputs": [],
-              "rcMode": "none",
-              "sessionId": "<uuid-1>",
-              "startedAt": "<time>",
-              "status": "idle",
-              "terminal": "gasho-s-<terminal-1>",
-              "ultracode": false
-            }
-          ],
-          "type": "sessions"
-        }
-      },
-      {
-        "in": {
-          "sessions": [
-            {
-              "account": "home",
-              "cwd": "<dir-1>/work",
-              "kind": "interactive",
               "lastActivityAt": "<epoch-ms>",
               "managed": true,
               "model": "Opus 5.5",

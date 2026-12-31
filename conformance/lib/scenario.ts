@@ -259,21 +259,22 @@ export class Scene {
    * A request to gasho-daemon's hook port (POST /hooks by default, as Claude Code's hooks send them), recorded with its
    * answer under "hooks" unless `record` is false.
    */
-  async hook(d: Daemon, body: unknown, opts: { path?: string; headers?: Record<string, string>; record?: boolean; signal?: AbortSignal; tcp?: boolean } = {}) {
+  async hook(d: Daemon, body: unknown, opts: { path?: string; headers?: Record<string, string>; record?: boolean; signal?: AbortSignal; tcp?: boolean; method?: string } = {}) {
     const headers = { "content-type": "application/json", ...opts.headers };
     const p = opts.path ?? "/hooks";
+    const method = opts.method ?? "POST";
     let res: Response;
     try {
       const data = typeof body === "string" ? body : JSON.stringify(body);
       // As the hooks of sessions gasho-daemon starts send them: to its socket. `tcp`: to the port, which takes only what
       // the sessions an older gasho-daemon started send.
       res = opts.tcp
-        ? await fetch(`http://127.0.0.1:${d.hookPort}${p}`, { method: "POST", headers, body: data, signal: opts.signal })
-        : await socketPost(path.join(d.stateDir, `hooks-${d.hookPort}.sock`), p, headers, data, opts.signal);
+        ? await fetch(`http://127.0.0.1:${d.hookPort}${p}`, { method, headers, body: method === "GET" ? undefined : data, signal: opts.signal })
+        : await socketPost(path.join(d.stateDir, `hooks-${d.hookPort}.sock`), p, headers, data, opts.signal, method);
     } catch (e) {
       // Given up by the scenario, as Claude Code gives up a hook (closes the connection).
       if (!opts.signal?.aborted) throw e;
-      if (opts.record !== false) this.rec.add("hooks", { req: { path: p, headers: opts.headers ?? {}, body }, abandoned: true });
+      if (opts.record !== false) this.rec.add("hooks", { req: { path: p, headers: opts.headers ?? {}, body, ...(opts.method ? { method } : {}) }, abandoned: true });
       return { status: 0, body: undefined };
     }
     const text = await res.text();
@@ -283,7 +284,7 @@ export class Scene {
     } catch {
       // kept as text
     }
-    if (opts.record !== false) this.rec.add("hooks", { req: { path: p, headers: opts.headers ?? {}, body }, res: { status: res.status, body: resBody } });
+    if (opts.record !== false) this.rec.add("hooks", { req: { path: p, headers: opts.headers ?? {}, body, ...(opts.method ? { method } : {}) }, res: { status: res.status, body: resBody } });
     return { status: res.status, body: resBody };
   }
 
@@ -418,7 +419,13 @@ export class Scene {
       // A state taken again (see Connection.snapshot) that differs only in what differs every run (a time, say) is
       // the same state: whether it is taken again depends on when gasho-daemon sent it.
       if (STATE_PARTY.test(party)) v = v.filter((x, i) => i === 0 || canonical(x) !== canonical(v[i - 1]));
-      if (STATE_PARTY.test(party)) v = v.map((x) => without(x, this.unsteady));
+      // What is read from a session's conversation appears once gasho-daemon has read it, and whether a state was taken
+      // before that depends on timing: a state whose next one only adds these is left out.
+      if (STATE_PARTY.test(party)) v = v.filter((x, i) => i === v.length - 1 || !onlyAdds(x, v[i + 1], FROM_CONVERSATION));
+      if (STATE_PARTY.test(party) && this.unsteady.length > 0) {
+        v = v.map((x) => without(x, this.unsteady));
+        v = v.filter((x, i) => i === 0 || canonical(x) !== canonical(v[i - 1]));
+      }
       out[party] = this.condensed ? v.map(condense) : v;
     }
     return out;
@@ -439,16 +446,16 @@ export class Scene {
 }
 
 /** A POST over a unix socket, answered as fetch answers. */
-function socketPost(socketPath: string, p: string, headers: Record<string, string>, body: string, signal?: AbortSignal): Promise<{ status: number; text(): Promise<string> }> {
+function socketPost(socketPath: string, p: string, headers: Record<string, string>, body: string, signal?: AbortSignal, method = "POST"): Promise<{ status: number; text(): Promise<string> }> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ socketPath, path: p, method: "POST", headers, signal, agent: false }, (res) => {
+    const req = http.request({ socketPath, path: p, method, headers, signal, agent: false }, (res) => {
       let text = "";
       res.on("data", (d) => (text += String(d)));
       res.on("end", () => resolve({ status: res.statusCode ?? 0, text: async () => text }));
       res.on("error", reject);
     });
     req.on("error", reject);
-    req.end(body);
+    req.end(method === "GET" ? undefined : body);
   });
 }
 
@@ -493,6 +500,18 @@ const STATE_PARTY = /:(sessions|capabilities|plugin\.status)$/;
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
+const FROM_CONVERSATION = ["lastActivityAt", "model", "tokens", "tokenHours"];
+
+/** Whether `b` is `a` with some of the keys `added` that `a` lacks, and nothing else is different. */
+function onlyAdds(a: unknown, b: unknown, added: string[]): boolean {
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return canonical(a) === canonical(b);
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((x, i) => onlyAdds(x, b[i], added));
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  const keys = new Set([...Object.keys(x), ...Object.keys(y)]);
+  return [...keys].every((k) => (added.includes(k) && !(k in x)) || (k in x && k in y && onlyAdds(x[k], y[k], added)));
+}
+
 /** A value without the keys `left`, wherever they are. */
 function without(v: unknown, left: string[]): unknown {
   if (left.length === 0 || !v || typeof v !== "object") return v;
@@ -536,6 +555,9 @@ function withLogs(scene: Scene, e: unknown): Error {
   return new Error(`${e instanceof Error ? e.stack : String(e)}\n${logs}`);
 }
 
+/** What the gasho-daemons of the last run printed. */
+let printed = "";
+
 async function runOnce(fn: (s: Scene) => Promise<void>): Promise<Record<string, unknown>> {
   const scene = new Scene();
   try {
@@ -552,6 +574,7 @@ async function runOnce(fn: (s: Scene) => Promise<void>): Promise<Record<string, 
     });
     for (const c of scene.gashos.flatMap((g) => g.connections)) c.recordTranscripts();
     scene.recordClaude();
+    printed = scene.daemons.map((d) => d.log).join("\n----\n");
     return scene.normalized();
   } catch (e) {
     throw withLogs(scene, e);
@@ -588,6 +611,10 @@ export interface Outcome {
   /** Where it first differs from the recording, or between two runs when recording. */
   first?: { at: string; expected: string; actual: string };
   error?: string;
+  /** How many times check ran it (run.ts: one that does not pass is run again, at most twice). */
+  attempts?: number;
+  /** What the first run said, of one that passed only when run again. */
+  firstFailure?: { first?: Outcome["first"]; error?: string };
 }
 
 const recordingOf = (id: string) => path.join(ROOT, "recordings", `${id}.json`);
@@ -621,6 +648,7 @@ export async function check(sc: Scenario): Promise<Omit<Outcome, "ms">> {
   const actual = path.join(ROOT, ".out", "check", `${sc.id}.json`);
   fs.mkdirSync(path.dirname(actual), { recursive: true });
   fs.writeFileSync(actual, `${canonical({ id: sc.id, title: sc.title, parties: got })}\n`);
+  fs.writeFileSync(actual.replace(/\.json$/, ".daemon.log"), printed);
   const all = differences(want, got).slice(0, 20).map((x) => `  ${x.at}: expected ${clip(canonical(x.expected))}, got ${clip(canonical(x.actual))}`);
   return { id: sc.id, title: sc.title, pass: false, first: shown(d), error: `differs from the recording (all of it: ${actual}):\n${all.join("\n")}` };
 }

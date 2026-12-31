@@ -11,6 +11,7 @@ scenario("hub-terminals:terminal", "open, type, resize, redraw, close and end a 
   const { d, c } = await s.connected();
   s.condensed = true;
   const id = await s.launched(d, c, "term");
+  await s.settle(5000); // The session's screen is drawn.
   const send = async (m: unknown, ms = 1500) => {
     c.send(m);
     await s.settle(ms);
