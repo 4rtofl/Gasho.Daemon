@@ -5,7 +5,8 @@
 // What the Gasho screen reads of a session (the parts of daemon.ts that #3 moves): a page of its conversation, the
 // git graph of its repository, the folders and files of its folder (and a text file written back), the files Claude
 // sent in it and those the user attached to it, the skills its Claude Code takes, and the plan's usage limits (those of
-// each saved account). And GitHub's issues and pull requests that the numbers in a reply name (github.refs).
+// each saved account). And GitHub's issues and pull requests that the numbers in a reply name (github.refs), and which
+// worktrees' folders are gone (worktree.check).
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -25,6 +26,7 @@ use crate::log;
 use crate::media::{MediaFailed, file_in, mime_of, read_media_part};
 use crate::skills::{SkillPlaces, list_skills};
 use crate::util::{home_dir, now_ms};
+use crate::worktrees::gone_folders;
 
 const NO_SESSION: &str = "このセッションは見つかりません。";
 const NOT_SHOWN: &str = "この会話で Claude が送ったファイルでも、添付したファイルでも、セッションのフォルダーの中のファイルでもありません。";
@@ -216,6 +218,13 @@ impl Daemon {
                         log!("could not resolve GitHub refs from context: {e}");
                         failed(&e)
                     }
+                };
+                d.hub.send(DaemonToHub::CommandResult { request_id, result });
+            }),
+            H::WorktreeCheck { request_id, paths } => spawn(self, move |d| async move {
+                let result = CommandResult {
+                    gone: Some(gone_folders(paths).await),
+                    ..ok()
                 };
                 d.hub.send(DaemonToHub::CommandResult { request_id, result });
             }),

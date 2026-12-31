@@ -2420,6 +2420,13 @@
           },
           "type": "array"
         },
+        "gone": {
+          "description": "worktree.check: the paths asked about whose folder is not there, each as it was asked.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "headingId": {
           "description": "heading.add: the id of the heading added.",
           "type": "string"
@@ -2866,6 +2873,10 @@
               "description": "Answers session.cancelInput.",
               "type": "boolean"
             },
+            "canCheckWorktrees": {
+              "description": "Answers worktree.check, and sends worktree.removed.",
+              "type": "boolean"
+            },
             "canEnd": {
               "description": "Answers session.end.",
               "type": "boolean"
@@ -3084,6 +3095,19 @@
           "required": [
             "type",
             "repos"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "worktree.removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         },
@@ -6118,6 +6142,30 @@
           },
           "required": [
             "path",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "worktree.check",
+              "type": "string"
+            }
+          },
+          "required": [
+            "paths",
             "requestId",
             "type"
           ],

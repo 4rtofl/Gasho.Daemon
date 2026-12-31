@@ -3888,6 +3888,34 @@
         {
           "additionalProperties": false,
           "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "paths": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "worktree.check",
+              "type": "string"
+            }
+          },
+          "required": [
+            "machine",
+            "paths",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "agent": {
               "$ref": "#/definitions/AgentKind"
             },
@@ -5140,6 +5168,13 @@
           "description": "github.refs: what was read of each number asked (each once, in the order asked).",
           "items": {
             "$ref": "#/definitions/GitHubRefResult"
+          },
+          "type": "array"
+        },
+        "gone": {
+          "description": "worktree.check: the paths asked about whose folder is not there, each as it was asked.",
+          "items": {
+            "type": "string"
           },
           "type": "array"
         },
@@ -6475,6 +6510,23 @@
         {
           "additionalProperties": false,
           "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "type": {
+              "const": "worktree.removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "machine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "id": {
               "type": "string"
             },
@@ -7414,6 +7466,10 @@
         },
         "canCancelInput": {
           "description": "Whether gasho-daemon takes back an input waiting (session.cancelInput).",
+          "type": "boolean"
+        },
+        "canCheckWorktrees": {
+          "description": "Whether gasho-daemon says which worktrees' folders are gone (worktree.check), and tells of each worktree it removes (worktree.removed). Absent from an older one.",
           "type": "boolean"
         },
         "canEnd": {

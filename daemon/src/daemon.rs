@@ -216,6 +216,8 @@ pub struct State {
     folders: Vec<String>,
     folder_repos: Vec<FolderRepo>,
     registered_repos: Vec<RegisteredRepo>,
+    /// Which read (repos_read) gave `registered_repos`.
+    registered_repos_read: u64,
     repos_sent: String,
     pub(crate) models: Option<Models>,
     emit_pending: bool,
@@ -435,6 +437,7 @@ fn failed(error: &str) -> CommandResult {
         github_error: None,
         github_refs: None,
         resolved_git_hub_refs: None,
+        gone: None,
         conflict: None,
         ended: None,
         error: Some(error.to_string()),
@@ -1634,10 +1637,16 @@ impl Daemon {
     async fn read_repos(self: &Arc<Self>, fresh: bool) {
         let read = self.repos_read.fetch_add(1, Ordering::SeqCst) + 1;
         let repos = self.registered.lock().await.read(fresh).await;
-        if read != self.repos_read.load(Ordering::SeqCst) {
-            return;
+        {
+            let mut s = self.state.lock().unwrap();
+            // A later read that has ended is newer. One still under way is not waited for by who waits for this one
+            // (the removal of a worktree, before it sends worktree.removed): this one is told all the same.
+            if read < s.registered_repos_read {
+                return;
+            }
+            s.registered_repos_read = read;
+            s.registered_repos = repos;
         }
-        self.state.lock().unwrap().registered_repos = repos;
         self.emit_repos();
     }
 
@@ -1857,6 +1866,7 @@ impl Daemon {
             can_read_usage: Some(true),
             can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
+            can_check_worktrees: Some(true),
             can_resume: Some(true),
             claude_subscription_type: s.claude.as_ref().and_then(|c| c.subscription_type.clone()),
             features: Some(INPUT_FEATURES.to_vec()),
@@ -2016,6 +2026,7 @@ impl Daemon {
             | H::SessionSkills { .. }
             | H::GithubRefs { .. }
             | H::GithubRefsResolve { .. }
+            | H::WorktreeCheck { .. }
             | H::FileWrite { .. } => return,
             // Answered by on_asleep_message.
             H::FolderCreate { .. }

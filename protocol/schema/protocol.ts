@@ -1236,6 +1236,11 @@ export interface MachineInfo {
   canEnd?: boolean;
   /** Whether gasho-daemon removes a worktree with its sessions (worktree.remove). */
   canRemoveWorktree?: boolean;
+  /**
+   * Whether gasho-daemon says which worktrees' folders are gone (worktree.check), and tells of each worktree it removes
+   * (worktree.removed). Absent from an older one.
+   */
+  canCheckWorktrees?: boolean;
   /** Whether gasho-daemon lists the skills and custom commands a session's Claude Code reads (session.skills). */
   canListSkills?: boolean;
   /** Whether gasho-daemon reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get). */
@@ -4206,6 +4211,8 @@ export type DaemonToHub =
       canEnd?: boolean;
       /** Answers worktree.remove. */
       canRemoveWorktree?: boolean;
+      /** Answers worktree.check, and sends worktree.removed. */
+      canCheckWorktrees?: boolean;
       /** Answers session.skills. */
       canListSkills?: boolean;
       /** Answers usage.get. */
@@ -4298,6 +4305,12 @@ export type DaemonToHub =
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
   | { type: "repos"; repos: RegisteredRepo[] }
+  /**
+   * gasho-daemon removed a worktree, whoever asked (a screen, `gasho-daemon worktree remove` or a plugin): sent after
+   * the repositories without it (repos). It does not say which one: it is the time to ask worktree.check, whose answer
+   * alone says that a worktree is gone (4rtofl/Gasho.Epic#1082).
+   */
+  | { type: "worktree.removed" }
   /**
    * The automations (MachineInfo.automations): sent once connected, and whenever they change.
    */
@@ -4661,6 +4674,8 @@ export type HubToClient =
    * id it has.
    */
   | { type: "automationRun"; machine: string; run: AutomationRun }
+  /** The working server `machine` removed a worktree (DaemonToHub's worktree.removed), to every screen. */
+  | { type: "worktree.removed"; machine: string }
   | { type: "machine.removed"; id: string }
   | ({ type: "transcript.page"; machine: string; sessionId: string } & TranscriptPage)
   | { type: "transcript.append"; machine: string; sessionId: string; entries: TranscriptEntry[] }
@@ -5194,6 +5209,13 @@ export type SessionCommand =
    */
   | { type: "worktree.remove"; path: string; branch?: string; force?: boolean; pushed?: string[]; via?: string }
   /**
+   * Which of `paths` (worktrees' top folders, absolute) have no folder any more: the result's `gone`. It only looks. A
+   * folder that cannot be looked at, for any reason but that it is not there, is not said gone, and neither is a path
+   * that is not absolute. The Gasho server takes 100 of them at most. Only to a gasho-daemon that says
+   * canCheckWorktrees.
+   */
+  | { type: "worktree.check"; paths: string[] }
+  /**
    * Starts logging in a new account of `agent` with the agent's own CLI (canManageAccounts): answered once the CLI has
    * given the URL to open (`login`), within 10 seconds. The account is saved, and listed, once the login is over (with
    * capabilities). One login per agent at a time: another one that starts gives the one under way up. At most 20
@@ -5336,6 +5358,8 @@ export interface CommandResult {
   ended?: string[];
   /** worktree.remove without `force`: not removed because of these. */
   changes?: WorktreeChanges;
+  /** worktree.check: the paths asked about whose folder is not there, each as it was asked. */
+  gone?: string[];
   /** session.skills: what can be typed after "/", by name. */
   skills?: SkillInfo[];
   /** repo.cloneable: the repositories, the latest pushed first. */
