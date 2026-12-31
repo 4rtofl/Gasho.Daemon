@@ -78,7 +78,12 @@ export class Daemon {
   static async create(opts: DaemonOptions = {}): Promise<Daemon> {
     const { versions, version } = install();
     // Under the run's folder (CONFORMANCE_TMP), so that whatever a scenario leaves behind can be ended.
-    const dir = fs.mkdtempSync(path.join(process.env.CONFORMANCE_TMP ?? "/tmp", "d-"));
+    // With a capital in it: its name in lowercase (a terminal's name) is then always told apart from the name itself.
+    let dir = fs.mkdtempSync(path.join(process.env.CONFORMANCE_TMP ?? "/tmp", "d-"));
+    while (!/[A-Z]/.test(path.basename(dir))) {
+      fs.rmdirSync(dir);
+      dir = fs.mkdtempSync(path.join(process.env.CONFORMANCE_TMP ?? "/tmp", "d-"));
+    }
     const hookPort = await freePort();
     const home = path.join(dir, "home");
     for (const d of ["home/.claude/sessions", "home/.gasho-e2e", "data", "cache", "config", "claude-tmp", "codex", "layout"]) {

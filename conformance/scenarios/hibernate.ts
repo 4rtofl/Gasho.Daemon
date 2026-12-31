@@ -235,6 +235,8 @@ scenario("hibernate.test.ts:862", "a session that ended before the kept input wa
     m.wokenFrom = wokenFrom(kept("預けた発言"));
     // Its Claude Code has ended meanwhile.
     process.kill(m.pid as number, "SIGKILL");
+    // Until its terminal has seen it end: else the new gasho-daemon finds it still there.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
   });
   await d.typed("預けた発言");
   await s.settle(3000);
