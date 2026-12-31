@@ -1,0 +1,972 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// Makes the Blood types of Gasho's protocol from its JSON Schema:
+/// `blood run gasho.protogen.main -- ../protocol/schema/protocol.schema.json src/proto/generated.blood`.
+/// The same rules as the Rust protogen (../../protogen/src/main.rs), with names as typify gives them. Each type gets
+/// `T.read(move v)` and `T.write(x)` between it and a `gasho.json.Value` (src/proto/runtime.blood holds what they use).
+/// A union with a tag holds one struct per member; a field a newer peer adds or a `type` it does not know is handled as
+/// the Rust version handles it.
+namespace gasho.protogen
+
+/// A type as the generated code names it.
+enum Ty {
+    Str
+    Int
+    Num
+    Bool
+    Any
+    Named(str)
+    List(Box<Ty>)
+    Dict(Box<Ty>)
+    Pair(Vec<Ty>)
+}
+
+struct Field {
+    json: str
+    ty: Ty
+    required: bool
+    nullable: bool
+}
+
+struct Variant {
+    tag: str
+    name: str
+    body: str
+}
+
+enum Decl {
+    Struct { name: str, fields: Vec<Field>, deny: bool }
+    Strings { name: str, values: Vec<str> }
+    Tagged { name: str, tag: str, variants: Vec<Variant>, deny: bool }
+    Untagged { name: str, members: Vec<Ty> }
+}
+
+struct Gen {
+    defs: Map<str, gasho.json.Value>
+    decls: Map<str, Decl>
+    // Definitions that are another type under their own name (strings, arrays): used in place of the name.
+    aliases: Map<str, Ty>
+}
+
+fn str_of(move v: Option<gasho.json.Value>) -> str {
+    match move v {
+        .Some(x) => x.as_str() ?? ""
+        .None => ""
+    }
+}
+
+fn get(v: gasho.json.Value, key: str) -> Option<gasho.json.Value> {
+    v.get(key)
+}
+
+fn items(move v: Option<gasho.json.Value>) -> Vec<gasho.json.Value> {
+    match move v {
+        .Some(x) => match move x {
+            .Arr(a) => move a
+            _ => []
+        }
+        .None => []
+    }
+}
+
+fn members(move v: Option<gasho.json.Value>) -> Map<str, gasho.json.Value> {
+    let out: Map<str, gasho.json.Value> = Map.new()
+    match move v {
+        .Some(x) => match move x {
+            .Obj(m) => {
+                out = move m
+            }
+            _ => {}
+        }
+        .None => {}
+    }
+    out
+}
+
+fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    for c in std.bytes.of_str(s) {
+        if c == '.' || c == '-' || c == '_' || c == ' ' || c == '/' || c == ':' || c == '@' {
+            if !cur.is_empty() {
+                out.push(cur.clone())
+                cur = ""
+            }
+        } else {
+            cur.push_byte(c)
+        }
+    }
+    if !cur.is_empty() { out.push(cur.clone()) }
+    out
+}
+
+/// PascalCase as typify writes names: "transcript.get" -> "TranscriptGet", "requestId" -> "RequestId".
+fn pascal(s: str) -> str {
+    let out = ""
+    for w in words(s) {
+        let b = std.bytes.of_str(w)
+        out.push_byte(std.text.ascii_upper(b[0]))
+        for i in 1..b.len() {
+            out.push_byte(b[i])
+        }
+    }
+    if out.is_empty() { return "Empty".clone() }
+    if std.bytes.of_str(out)[0] >= '0' && std.bytes.of_str(out)[0] <= '9' { return "X$out" }
+    out
+}
+
+/// snake_case of a JSON property name, with a keyword written `r#name`.
+fn field_name(s: str) -> str {
+    let out = ""
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() {
+        let c = b[i]
+        if c >= 'A' && c <= 'Z' {
+            if i > 0 && !(b[i - 1] >= 'A' && b[i - 1] <= 'Z') { out.push_byte('_') }
+            out.push_byte(std.text.ascii_lower(c))
+        } else if c == '.' || c == '-' || c == '@' {
+            out.push_byte('_')
+        } else {
+            out.push_byte(c)
+        }
+    }
+    let keywords: Vec<str> = ["type", "move", "match", "let", "fn", "in", "for", "if", "else", "loop", "while", "return", "break", "continue", "struct", "enum", "impl", "trait", "pub", "priv", "namespace", "service", "layer", "provide", "needs", "fails", "fail", "try", "catch", "defer", "errdefer", "test", "region", "recur", "const", "mut", "view", "true", "false", "is", "where", "linear", "shareable", "extern", "unsafe", "from", "static", "self", "use", "dyn", "as", "do", "yield", "async", "await", "scope", "fork", "all", "race", "requires", "ensures", "assert", "assume", "service"]
+    if keywords.contains(out) {
+        return "r#$out"
+    }
+    out
+}
+
+fn is_const_string(v: gasho.json.Value) -> bool {
+    match get(v, "const") {
+        .Some(c) => c.as_str().is_some()
+        .None => false
+    }
+}
+
+fn ref_name(v: gasho.json.Value) -> Option<str> {
+    let r = v.str_at("$$ref")
+    match move r {
+        .Some(s) => {
+            let p = "#/definitions/"
+            if s.starts_with(p) { .Some(s[p.len()..s.len()].clone()) } else { .None }
+        }
+        .None => .None
+    }
+}
+
+fn is_tagged(v: gasho.json.Value) -> bool {
+    let props = members(get(v, "properties"))
+    for t in ["type", "t"] {
+        if props.get_cloned_str(t) is .Some(p) {
+            if is_const_string(p) { return true }
+        }
+    }
+    false
+}
+
+/// The members of a definition (or an inline one) when all of them end up tagged.
+fn tagged_members(defs: Map<str, gasho.json.Value>, m: gasho.json.Value) -> Option<Vec<gasho.json.Value>> {
+    if is_tagged(m) { return .Some([m.clone()]) }
+    let def = if ref_name(m) is .Some(n) {
+        if defs.get_cloned_str(n) is .Some(d) { move d } else { return .None }
+    } else {
+        m.clone()
+    }
+    if is_tagged(def) { return .Some([def.clone()]) }
+    let any = items(get(def, "anyOf"))
+    if any.is_empty() { return .None }
+    let all: Vec<gasho.json.Value> = []
+    for x in any {
+        match tagged_members(defs, x) {
+            .Some(list) => {
+                for y in list { all.push(y.clone()) }
+            }
+            .None => { return .None }
+        }
+    }
+    .Some(all)
+}
+
+fn flatten_tagged_unions(mut defs: Map<str, gasho.json.Value>) {
+    let names = defs.keys()
+    let taken: Vec<str> = []
+    for name in names {
+        let def = if defs.get_cloned_str(name) is .Some(d) { move d } else { continue }
+        let all = items(get(def, "anyOf"))
+        if all.is_empty() { continue }
+        let named: Vec<str> = []
+        let some_tagged = false
+        for m in all {
+            if ref_name(m) is .Some(n) { named.push(n) }
+            if is_tagged(m) { some_tagged = true }
+        }
+        if named.is_empty() || !some_tagged { continue }
+        if tagged_members(defs, def) is .Some(flat) {
+            let changed = def.clone()
+            changed.set("anyOf", gasho.json.Value.Arr(flat.clone()))
+            let _ = defs.put(name.clone(), move changed)
+            for n in named { taken.push(n.clone()) }
+        }
+    }
+    while true {
+        let text = gasho.json.write(gasho.json.Value.Obj(defs.clone()))
+        let gone: str = ""
+        for t in taken {
+            if defs.contains_str(t) && !text.contains("\"#/definitions/$t\"") {
+                gone = t.clone()
+                break
+            }
+        }
+        if gone.is_empty() { break }
+        let _ = defs.remove(gone)
+    }
+}
+
+/// The strings a schema allows when it is an enum of strings, following a $ref.
+fn strings_of(defs: Map<str, gasho.json.Value>, s: gasho.json.Value) -> Option<Vec<str>> {
+    if ref_name(s) is .Some(n) {
+        if defs.get_cloned_str(n) is .Some(d) { return strings_of(defs, d) }
+        return .None
+    }
+    if (s.str_at("type") ?? "") != "string" { return .None }
+    let values = items(get(s, "enum"))
+    if !values.is_empty() {
+        let out: Vec<str> = []
+        for v in values { out.push(v.as_str() ?? "") }
+        return .Some(out)
+    }
+    match get(s, "const") {
+        .Some(c) => match c.as_str() {
+            .Some(x) => .Some([x.clone()])
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+fn is_any_string(m: gasho.json.Value) -> bool {
+    (m.str_at("type") ?? "") == "string" && get(m, "enum").is_none() && get(m, "const").is_none()
+}
+
+/// `"a" | "b" | (string & {})` is any string; unions of enums of strings become one enum.
+fn merge_string_unions(mut defs: Map<str, gasho.json.Value>) {
+    let names = defs.keys()
+    for name in names {
+        let def = if defs.get_cloned_str(name) is .Some(d) { move d } else { continue }
+        let all = items(get(def, "anyOf"))
+        if all.is_empty() { continue }
+        let any_string = false
+        let all_strings = true
+        for m in all {
+            if is_any_string(m) { any_string = true } else if strings_of(defs, m).is_none() { all_strings = false }
+        }
+        if any_string && all_strings {
+            let n = gasho.json.object_new()
+            n.set_str("type", "string")
+            let _ = defs.put(name.clone(), move n)
+            continue
+        }
+        let values: Vec<str> = []
+        let ok = true
+        for m in all {
+            match strings_of(defs, m) {
+                .Some(list) => {
+                    for v in list {
+                        if !values.contains(v) { values.push(v.clone()) }
+                    }
+                }
+                .None => {
+                    ok = false
+                }
+            }
+        }
+        if ok {
+            let n = gasho.json.object_new()
+            n.set_str("type", "string")
+            let arr: Vec<gasho.json.Value> = []
+            for v in values { arr.push(gasho.json.text(v)) }
+            n.set("enum", gasho.json.Value.Arr(move arr))
+            let _ = defs.put(name.clone(), move n)
+        }
+    }
+}
+
+fn const_strings_to_enums(mut defs: Map<str, gasho.json.Value>) {
+    let names = defs.keys()
+    for name in names {
+        let def = if defs.get_cloned_str(name) is .Some(d) { move d } else { continue }
+        if (def.str_at("type") ?? "") != "string" || get(def, "enum").is_some() { continue }
+        match def.remove("const") {
+            .Some(c) => {
+                def.set("enum", gasho.json.Value.Arr([move c]))
+                let _ = defs.put(name.clone(), move def)
+            }
+            .None => {}
+        }
+    }
+}
+
+/// The property that every member requires as a constant string.
+fn tag_of(list: Vec<gasho.json.Value>) -> Option<str> {
+    if list.is_empty() { return .None }
+    let first = members(get(list[0], "properties"))
+    for key in first.keys() {
+        let all = true
+        for m in list {
+            let required = false
+            for r in items(get(m, "required")) {
+                if (r.as_str() ?? "") == key { required = true }
+            }
+            let props = members(get(m, "properties"))
+            let constant = if props.get_cloned_str(key) is .Some(p) { is_const_string(p) } else { false }
+            if !(required && constant) { all = false }
+        }
+        if all { return .Some(key.clone()) }
+    }
+    .None
+}
+
+fn const_of(m: gasho.json.Value, tag: str) -> str {
+    let props = members(get(m, "properties"))
+    if props.get_cloned_str(tag) is .Some(p) { str_of(p.get("const")) } else { "".clone() }
+}
+
+fn either(a: gasho.json.Value, b: gasho.json.Value) -> gasho.json.Value {
+    if gasho.json.write(a) == gasho.json.write(b) { return a.clone() }
+    if (a.str_at("type") ?? "") == "boolean" && (b.str_at("type") ?? "") == "boolean" {
+        let n = gasho.json.object_new()
+        n.set_str("type", "boolean")
+        return n
+    }
+    let n = gasho.json.object_new()
+    n.set("anyOf", gasho.json.Value.Arr([a.clone(), b.clone()]))
+    n
+}
+
+fn merge_shared_tags(mut defs: Map<str, gasho.json.Value>) {
+    let names = defs.keys()
+    for name in names {
+        let def = if defs.get_cloned_str(name) is .Some(d) { move d } else { continue }
+        let list = items(get(def, "anyOf"))
+        let tag = match tag_of(list) {
+            .Some(t) => move t
+            .None => { continue }
+        }
+        let out: Vec<gasho.json.Value> = []
+        for m in list {
+            let value = const_of(m, tag)
+            let at: Option<u64> = .None
+            for i in 0..out.len() {
+                if const_of(out[i], tag) == value { at = .Some(i) }
+            }
+            let i = match at {
+                .Some(i) => i
+                .None => {
+                    out.push(m.clone())
+                    continue
+                }
+            }
+            let same = out[i].clone()
+            let same_props = members(get(same, "properties"))
+            let props = members(get(m, "properties"))
+            for key in props.keys() {
+                let s = if props.get_cloned_str(key) is .Some(x) { move x } else { continue }
+                let both = if same_props.get_cloned_str(key) is .Some(had) { either(had, s) } else { move s }
+                let _ = same_props.put(key.clone(), move both)
+            }
+            let theirs: Vec<str> = []
+            for r in items(get(m, "required")) { theirs.push(r.as_str() ?? "") }
+            let kept: Vec<gasho.json.Value> = []
+            for r in items(get(same, "required")) {
+                if theirs.contains(r.as_str() ?? "") { kept.push(r.clone()) }
+            }
+            same.set("properties", gasho.json.Value.Obj(move same_props))
+            same.set("required", gasho.json.Value.Arr(move kept))
+            out[i] = move same
+        }
+        def.set("anyOf", gasho.json.Value.Arr(move out))
+        let _ = defs.put(name.clone(), move def)
+    }
+}
+
+/// The type of a schema found at `name` (the name an inline type takes there).
+fn type_of(mut g: Gen, s: gasho.json.Value, name: str) -> Ty {
+    if ref_name(s) is .Some(n) {
+        if n == "Int" { return Ty.Int }
+        if g.aliases.get_cloned_str(n) is .Some(t) { return t }
+        if g.defs.get_cloned_str(n) is .Some(d2) {
+            if is_plain(d2) {
+                let t = type_of(mut g, d2, n)
+                let _ = g.aliases.put(n.clone(), t.clone())
+                return t
+            }
+            declare(mut g, n, d2)
+        }
+        return Ty.Named(n)
+    }
+    let any = items(get(s, "anyOf"))
+    if !any.is_empty() {
+        declare(mut g, name, s)
+        return Ty.Named(name.clone())
+    }
+    let kind = get(s, "type")
+    let t = match move kind {
+        .Some(k) => match move k {
+            .Str(x) => move x
+            .Arr(a) => {
+                let out = "".clone()
+                for x in a {
+                    let v = x.as_str() ?? ""
+                    if v != "null" { out = move v }
+                }
+                out
+            }
+            _ => "".clone()
+        }
+        .None => "".clone()
+    }
+    if t == "string" {
+        if get(s, "enum").is_some() || get(s, "const").is_some() {
+            declare(mut g, name, s)
+            return Ty.Named(name.clone())
+        }
+        return Ty.Str
+    }
+    if t == "boolean" { return Ty.Bool }
+    if t == "number" { return Ty.Num }
+    if t == "integer" { return Ty.Int }
+    if t == "array" {
+        match get(s, "items") {
+            .Some(it) => match move it {
+                .Arr(parts) => {
+                    let tys: Vec<Ty> = []
+                    for i in 0..parts.len() {
+                        let n = "${name}Item$i"
+                        let x = type_of(mut g, parts[i], n)
+                        tys.push(move x)
+                    }
+                    return Ty.Pair(move tys)
+                }
+                other => {
+                    let n = "${name}Item"
+                    let inner = type_of(mut g, other, n)
+                    return Ty.List(Box.new(move inner))
+                }
+            }
+            .None => { return Ty.List(Box.new(Ty.Any)) }
+        }
+    }
+    if t == "object" {
+        if get(s, "properties").is_some() {
+            declare(mut g, name, s)
+            return Ty.Named(name.clone())
+        }
+        match get(s, "additionalProperties") {
+            .Some(a) => match move a {
+                .Obj(m) => {
+                    if m.is_empty() { return Ty.Dict(Box.new(Ty.Any)) }
+                    let n = "${name}Value"
+                    let inner = type_of(mut g, gasho.json.Value.Obj(move m), n)
+                    return Ty.Dict(Box.new(move inner))
+                }
+                _ => { return Ty.Dict(Box.new(Ty.Any)) }
+            }
+            .None => { return Ty.Dict(Box.new(Ty.Any)) }
+        }
+    }
+    Ty.Any
+}
+
+/// A definition that is used under no name of its own: a plain string, number or array.
+fn is_plain(d: gasho.json.Value) -> bool {
+    let t = d.str_at("type") ?? ""
+    if get(d, "anyOf").is_some() || get(d, "enum").is_some() || get(d, "const").is_some() { return false }
+    if get(d, "properties").is_some() { return false }
+    t == "string" || t == "array" || t == "number" || t == "boolean" || t == "integer"
+}
+
+fn fields_of(mut g: Gen, s: gasho.json.Value, owner: str, skip: str) -> Vec<Field> {
+    let props = members(get(s, "properties"))
+    let required: Vec<str> = []
+    for r in items(get(s, "required")) { required.push(r.as_str() ?? "") }
+    let names = props.keys()
+    names.sort()
+    let out: Vec<Field> = []
+    for json in names {
+        if json == skip { continue }
+        let p = if props.get_cloned_str(json) is .Some(x) { move x } else { continue }
+        let nullable = false
+        match get(p, "type") {
+            .Some(k) => match move k {
+                .Arr(a) => {
+                    for x in a {
+                        if (x.as_str() ?? "") == "null" { nullable = true }
+                    }
+                }
+                _ => {}
+            }
+            .None => {}
+        }
+        let ty = type_of(mut g, p, "$owner${pascal(json)}")
+        out.push(Field { json: json.clone(), ty: move ty, required: required.contains(json), nullable: nullable })
+    }
+    out
+}
+
+fn deny_of(s: gasho.json.Value) -> bool {
+    match get(s, "additionalProperties") {
+        .Some(a) => match a.as_bool() {
+            .Some(b) => !b
+            .None => false
+        }
+        .None => false
+    }
+}
+
+fn declare(mut g: Gen, name: str, s: gasho.json.Value) {
+    if g.decls.contains_str(name) { return }
+    // Reserve the name first, so that a type that holds itself ends.
+    let _ = g.decls.put(name.clone(), Decl.Strings { name: name.clone(), values: [] })
+    let list = items(get(s, "anyOf"))
+    if !list.is_empty() {
+        match tag_of(list) {
+            .Some(tag) => {
+                let variants: Vec<Variant> = []
+                let deny = true
+                for m in list {
+                    let value = const_of(m, tag)
+                    let vname = pascal(value)
+                    let fields = fields_of(mut g, m, name, tag)
+                    if !deny_of(m) { deny = false }
+                    let body = if fields.is_empty() {
+                        "".clone()
+                    } else {
+                        let n = "$name$vname"
+                        let _ = g.decls.put(n.clone(), Decl.Struct { name: n.clone(), fields: move fields, deny: false })
+                        move n
+                    }
+                    variants.push(Variant { tag: move value, name: move vname, body: move body })
+                }
+                let _ = g.decls.put(name.clone(), Decl.Tagged { name: name.clone(), tag: tag, variants: move variants, deny: deny })
+            }
+            .None => {
+                let tys: Vec<Ty> = []
+                for i in 0..list.len() {
+                    let m = list[i].clone()
+                    let n = if i == 0 { name.clone() } else { "$name${i + 1}" }
+                    let t = type_of(mut g, m, "${n}Member")
+                    tys.push(move t)
+                }
+                let _ = g.decls.put(name.clone(), Decl.Untagged { name: name.clone(), members: move tys })
+            }
+        }
+        return
+    }
+    if get(s, "enum").is_some() || get(s, "const").is_some() {
+        let values: Vec<str> = []
+        for v in items(get(s, "enum")) { values.push(v.as_str() ?? "") }
+        if values.is_empty() { values.push(str_of(get(s, "const"))) }
+        let _ = g.decls.put(name.clone(), Decl.Strings { name: name.clone(), values: move values })
+        return
+    }
+    let fields = fields_of(mut g, s, name, "")
+    let _ = g.decls.put(name.clone(), Decl.Struct { name: name.clone(), fields: move fields, deny: deny_of(s) })
+}
+
+// ---- Emitting --------------------------------------------------------------------------------------------------------
+
+/// The Blood type, and a name of it that names its helper functions.
+fn blood_type(t: Ty) -> str {
+    match t {
+        .Str => "str".clone()
+        .Int => "i64".clone()
+        .Num => "f64".clone()
+        .Bool => "bool".clone()
+        .Any => "gasho.json.Value".clone()
+        .Named(n) => n.clone()
+        .List(x) => "Vec<${blood_type(x.view())}>"
+        .Dict(x) => "Map<str, ${blood_type(x.view())}>"
+        .Pair(parts) => {
+            let names: Vec<str> = []
+            for p in parts { names.push(blood_type(p.clone())) }
+            "(${std.text.join(names, ", ")})"
+        }
+    }
+}
+
+fn key_of(t: Ty) -> str {
+    match t {
+        .Str => "str".clone()
+        .Int => "int".clone()
+        .Num => "num".clone()
+        .Bool => "bool".clone()
+        .Any => "any".clone()
+        .Named(n) => n.clone()
+        .List(x) => "list_${key_of(x.view())}"
+        .Dict(x) => "dict_${key_of(x.view())}"
+        .Pair(parts) => {
+            let names: Vec<str> = []
+            for p in parts { names.push(key_of(p.clone())) }
+            "pair_${std.text.join(names, "_")}"
+        }
+    }
+}
+
+/// An expression reading `value` (a `gasho.json.Value` to move) into the type.
+fn read_expr(t: Ty, value: str) -> str {
+    match t {
+        .Str => "gasho.proto.str_of(move $value)?"
+        .Int => "gasho.proto.int_of(move $value)?"
+        .Num => "gasho.proto.num_of(move $value)?"
+        .Bool => "gasho.proto.bool_of(move $value)?"
+        .Any => "move $value"
+        .Named(n) => "$n.read(move $value)?"
+        _ => "read_${key_of(t)}(move $value)?"
+    }
+}
+
+/// An expression writing `value` (a borrowed `T`) as a `gasho.json.Value`.
+fn write_expr(t: Ty, value: str) -> str {
+    match t {
+        .Str => "gasho.json.text($value)"
+        .Int => "gasho.json.num($value)"
+        .Num => "gasho.json.Value.Float($value)"
+        .Bool => "gasho.json.Value.Bool($value)"
+        .Any => "$value.clone()"
+        .Named(n) => "$n.write($value)"
+        _ => "write_${key_of(t)}($value)"
+    }
+}
+
+/// The helpers for the composite types a type is made of, once each.
+fn helpers(t: Ty, mut made: Map<str, str>) {
+    match t {
+        .List(x) => {
+            let inner = x.view().clone()
+            helpers(inner, mut made)
+            let key = key_of(t)
+            if made.contains_str(key) { return }
+            let ty = blood_type(t)
+            let elem = blood_type(inner)
+            let code = """
+fn read_$key(move v: gasho.json.Value) -> $ty fails { gasho.proto.Bad } {
+    let items = gasho.proto.array_of(move v)?
+    let out: $ty = Vec.with_capacity<$elem>(items.len())
+    for item in move items {
+        let x = item
+        out.push(${read_expr(inner, "x")})
+    }
+    out
+}
+
+fn write_$key(v: $ty) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = Vec.with_capacity<gasho.json.Value>(v.len())
+    for item in v {
+        out.push(${write_expr(inner, "item")})
+    }
+    gasho.json.Value.Arr(move out)
+}
+"""
+            made.insert(move key, move code)
+        }
+        .Dict(x) => {
+            let inner = x.view().clone()
+            helpers(inner, mut made)
+            let key = key_of(t)
+            if made.contains_str(key) { return }
+            let ty = blood_type(t)
+            let code = """
+fn read_$key(move v: gasho.json.Value) -> $ty fails { gasho.proto.Bad } {
+    let entries = gasho.proto.object_of(move v)?
+    let out: $ty = Map.new()
+    for (k, item) in move entries.into_entries() {
+        let x = item
+        out.insert(move k, ${read_expr(inner, "x")})
+    }
+    out
+}
+
+fn write_$key(v: $ty) -> gasho.json.Value {
+    let out: Map<str, gasho.json.Value> = Map.new()
+    let keys = v.keys_view()
+    let vals = v.values_view()
+    for i in 0..keys.len() {
+        out.insert(keys[i].clone(), ${write_expr(inner, "vals[i]")})
+    }
+    gasho.json.Value.Obj(move out)
+}
+"""
+            made.insert(move key, move code)
+        }
+        .Pair(parts) => {
+            for p in parts { helpers(p.clone(), mut made) }
+            let key = key_of(t)
+            if made.contains_str(key) { return }
+            let ty = blood_type(t)
+            let reads = ""
+            let writes: Vec<str> = []
+            let names: Vec<str> = []
+            for i in 0..parts.len() {
+                reads.push("    let x$i = gasho.proto.shift(mut items)?\n    let p$i = ${read_expr(parts[i], "x$i")}\n")
+                names.push("p$i")
+                writes.push(write_expr(parts[i], "v.$i"))
+            }
+            let code = """
+fn read_$key(move v: gasho.json.Value) -> $ty fails { gasho.proto.Bad } {
+    let items = gasho.proto.array_len(move v, ${parts.len()})?
+$reads    (${std.text.join(names, ", ")})
+}
+
+fn write_$key(v: $ty) -> gasho.json.Value {
+    gasho.json.Value.Arr([${std.text.join(writes, ", ")}])
+}
+"""
+            made.insert(move key, move code)
+        }
+        _ => {}
+    }
+}
+
+fn field_type(f: Field) -> str {
+    let t = blood_type(f.ty)
+    if f.nullable && !f.required {
+        "Option<Option<$t>>"
+    } else if !f.required || f.nullable {
+        "Option<$t>"
+    } else {
+        t
+    }
+}
+
+fn emit_struct(name: str, fields: Vec<Field>, deny: bool, mut out: str) {
+    out.push("pub struct $name {\n")
+    for f in fields {
+        let t = field_type(f)
+        let init = if t.starts_with("Option<") { " = .None" } else { "" }
+        out.push("    pub ${field_name(f.json)}: $t$init\n")
+    }
+    out.push("}\n\n")
+    let known: Vec<str> = []
+    for f in fields { known.push("\"${f.json}\"") }
+    out.push("pub fn $name.read(move v: gasho.json.Value) -> $name fails { gasho.proto.Bad } {\n    let o = gasho.proto.object_of(move v)?\n")
+    let inits: Vec<str> = []
+    for i in 0..fields.len() {
+        let f = fields[i].clone()
+        let n = field_name(f.json)
+        let t = f.ty
+        let read = read_expr(t, "x$i")
+        let is_any = match t { .Any => true, _ => false }
+        let body = if f.required && !f.nullable {
+            "    let f$i = match o.remove(\"${f.json}\") {\n        .Some(x$i) => $read\n        .None => { fail gasho.proto.missing(\"${f.json}\") }\n    }\n"
+        } else if f.required {
+            "    let f$i: Option<${blood_type(t)}> = match o.remove(\"${f.json}\") {\n        .Some(x$i) => if x$i.is_null() { .None } else { .Some($read) }\n        .None => .None\n    }\n"
+        } else if f.nullable {
+            "    let f$i: Option<Option<${blood_type(t)}>> = match o.remove(\"${f.json}\") {\n        .Some(x$i) => .Some(if x$i.is_null() { .None } else { .Some($read) })\n        .None => .None\n    }\n"
+        } else if is_any {
+            "    let f$i: Option<gasho.json.Value> = o.remove(\"${f.json}\")\n"
+        } else {
+            "    let f$i: Option<${blood_type(t)}> = match o.remove(\"${f.json}\") {\n        .Some(x$i) => if x$i.is_null() { .None } else { .Some($read) }\n        .None => .None\n    }\n"
+        }
+        out.push(body)
+        inits.push("$n: f$i")
+    }
+    if deny {
+        out.push("    gasho.proto.no_more(o, [${std.text.join(known, ", ")}])?\n")
+    }
+    if inits.is_empty() {
+        out.push("    $name {}\n}\n\n")
+    } else {
+        out.push("    $name { ${std.text.join(inits, ", ")} }\n}\n\n")
+    }
+    out.push("pub fn $name.write_into(s: $name, mut o: Map<str, gasho.json.Value>) {\n")
+    for f in fields {
+        let n = field_name(f.json)
+        let t = f.ty
+        if f.required && !f.nullable {
+            out.push("    o.insert(\"${f.json}\", ${write_expr(t, "s.$n")})\n")
+        } else if f.required {
+            out.push("    match s.$n {\n        .Some(x) => o.insert(\"${f.json}\", ${write_expr(t, "x")})\n        .None => o.insert(\"${f.json}\", gasho.json.Value.Null)\n    }\n")
+        } else if f.nullable {
+            out.push("    match s.$n {\n        .Some(inner) => match inner {\n            .Some(x) => o.insert(\"${f.json}\", ${write_expr(t, "x")})\n            .None => o.insert(\"${f.json}\", gasho.json.Value.Null)\n        }\n        .None => {}\n    }\n")
+        } else {
+            out.push("    match s.$n {\n        .Some(x) => o.insert(\"${f.json}\", ${write_expr(t, "x")})\n        .None => {}\n    }\n")
+        }
+    }
+    out.push("}\n\n")
+    out.push("pub fn $name.write(s: $name) -> gasho.json.Value {\n    let o: Map<str, gasho.json.Value> = Map.new()\n    $name.write_into(s, mut o)\n    gasho.json.Value.Obj(move o)\n}\n\n")
+}
+
+fn emit(d: Decl, mut out: str) {
+    match d {
+        .Struct { name, fields, deny } => emit_struct(name, fields, deny, mut out)
+        .Strings { name, values } => {
+            out.push("@derive(Copy, Eq)\npub enum $name {\n")
+            for v in values { out.push("    ${pascal(v)}\n") }
+            out.push("    Unrecognized\n}\n\n")
+            out.push("pub fn $name.read(move v: gasho.json.Value) -> $name fails { gasho.proto.Bad } {\n    let s = gasho.proto.str_of(move v)?\n    $name.from_name(s)\n}\n\n")
+            out.push("pub fn $name.from_name(s: str) -> $name {\n    match s {\n")
+            for v in values { out.push("        \"$v\" => .${pascal(v)}\n") }
+            out.push("        _ => .Unrecognized\n    }\n}\n\n")
+            out.push("/// The string of a value; \"<unrecognized>\" for one this version does not know.\n")
+            out.push("pub fn $name.name(x: $name) -> str {\n    match x {\n")
+            for v in values { out.push("        .${pascal(v)} => \"$v\".clone()\n") }
+            out.push("        .Unrecognized => \"<unrecognized>\".clone()\n    }\n}\n\n")
+            out.push("pub fn $name.write(x: $name) -> gasho.json.Value {\n    gasho.json.Value.Str(x.name())\n}\n\n")
+        }
+        .Tagged { name, tag, variants, deny } => {
+            out.push("pub enum $name {\n")
+            for v in variants {
+                if v.body.is_empty() {
+                    out.push("    ${v.name}\n")
+                } else {
+                    out.push("    ${v.name}(${v.body})\n")
+                }
+            }
+            out.push("    Unrecognized\n}\n\n")
+            out.push("pub fn $name.read(move v: gasho.json.Value) -> $name fails { gasho.proto.Bad } {\n    let o = gasho.proto.object_of(move v)?\n    let tag = gasho.proto.take_tag(mut o, \"$tag\")?\n    match tag {\n")
+            for v in variants {
+                if v.body.is_empty() {
+                    out.push("        \"${v.tag}\" => .${v.name}\n")
+                } else {
+                    let check = if deny { "gasho.proto.no_more_but(o, ${v.body}.known())?\n            " } else { "" }
+                    out.push("        \"${v.tag}\" => {\n            $check.${v.name}(${v.body}.read(gasho.json.Value.Obj(move o))?)\n        }\n")
+                }
+            }
+            out.push("        _ => .Unrecognized\n    }\n}\n\n")
+            out.push("/// The `$tag` of a value.\npub fn $name.tag(x: $name) -> str {\n    match x {\n")
+            for v in variants {
+                let pat = if v.body.is_empty() { ".${v.name}" } else { ".${v.name}(_)" }
+                out.push("        $pat => \"${v.tag}\".clone()\n")
+            }
+            out.push("        .Unrecognized => \"\".clone()\n    }\n}\n\n")
+            out.push("pub fn $name.write(x: $name) -> gasho.json.Value {\n    let o: Map<str, gasho.json.Value> = Map.new()\n    match x {\n")
+            for v in variants {
+                if v.body.is_empty() {
+                    out.push("        .${v.name} => o.insert(\"$tag\", gasho.json.text(\"${v.tag}\"))\n")
+                } else {
+                    out.push("        .${v.name}(b) => {\n            o.insert(\"$tag\", gasho.json.text(\"${v.tag}\"))\n            ${v.body}.write_into(b, mut o)\n        }\n")
+                }
+            }
+            out.push("        .Unrecognized => {}\n    }\n    gasho.json.Value.Obj(move o)\n}\n\n")
+        }
+        .Untagged { name, members } => {
+            out.push("pub enum $name {\n")
+            for i in 0..members.len() {
+                out.push("    V$i(${blood_type(members[i])})\n")
+            }
+            out.push("}\n\npub fn $name.read(move v: gasho.json.Value) -> $name fails { gasho.proto.Bad } {\n")
+            for i in 0..members.len() {
+                let call = read_expr(members[i], "c$i")
+                let fallible = call.ends_with("?")
+                let expr = if fallible { call[0..call.len() - 1].clone() } else { call.clone() }
+                out.push("    let c$i = v.clone()\n")
+                if fallible {
+                    out.push("    if (try $expr) is .Ok(x) {\n        return .V$i(move x)\n    }\n")
+                } else {
+                    out.push("    return .V$i($expr)\n")
+                }
+            }
+            out.push("    fail gasho.proto.bad(\"data did not match any variant of untagged enum $name\")\n}\n\n")
+            out.push("pub fn $name.write(x: $name) -> gasho.json.Value {\n    match x {\n")
+            for i in 0..members.len() {
+                out.push("        .V$i(a) => ${write_expr(members[i], "a")}\n")
+            }
+            out.push("    }\n}\n\n")
+        }
+    }
+}
+
+/// The names of a variant struct's fields, for a tagged union that refuses unknown ones.
+fn emit_known(name: str, fields: Vec<Field>, mut out: str) {
+    let known: Vec<str> = []
+    for f in fields { known.push("\"${f.json}\"") }
+    out.push("pub fn $name.known() -> Vec<str> {\n    [${std.text.join(known, ", ")}]\n}\n\n")
+}
+
+fn generate(schema: str) -> str fails { gasho.json.Bad } {
+    let root = gasho.json.parse(schema)?
+    let defs = members(get(root, "definitions"))
+    flatten_tagged_unions(mut defs)
+    merge_string_unions(mut defs)
+    const_strings_to_enums(mut defs)
+    merge_shared_tags(mut defs)
+    let g = Gen { defs: defs.clone(), decls: Map.new(), aliases: Map.new() }
+    let names = defs.keys()
+    names.sort()
+    for n in names {
+        if n == "Int" { continue }
+        let d = if g.defs.get_cloned_str(n) is .Some(x) { move x } else { continue }
+        if is_plain(d) { continue }
+        declare(mut g, n, d)
+    }
+    let out = "// SPDX-FileCopyrightText: 2026 4rtofl\n//\n// SPDX-License-Identifier: MPL-2.0\n\n// @generated by blood/protogen from protocol/schema/protocol.schema.json: do not edit by hand.\n\nnamespace gasho.proto\n\n".clone()
+    let made: Map<str, str> = Map.new()
+    let decl_names = g.decls.keys()
+    decl_names.sort()
+    let variant_bodies: Map<str, bool> = Map.new()
+    for n in decl_names {
+        if g.decls.get_view_str(n) is .Some(d) {
+            match d {
+                .Tagged { variants, .. } => {
+                    for v in variants {
+                        if !v.body.is_empty() { let _ = variant_bodies.put(v.body.clone(), true) }
+                    }
+                }
+                .Struct { fields, .. } => {
+                    for f in fields { helpers(f.ty, mut made) }
+                }
+                .Untagged { members, .. } => {
+                    for t in members { helpers(t, mut made) }
+                }
+                .Strings { .. } => {}
+            }
+        }
+    }
+    for n in decl_names {
+        if g.decls.get_view_str(n) is .Some(d) {
+            emit(d, mut out)
+            if variant_bodies.contains_str(n) {
+                match d {
+                    .Struct { name, fields, .. } => emit_known(name, fields, mut out)
+                    _ => {}
+                }
+            }
+        }
+    }
+    let keys = made.keys()
+    keys.sort()
+    for k in keys {
+        if made.get_view_str(k) is .Some(code) { out.push(code) }
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 2 {
+        std.sys.Stdio.eprintln("usage: protogen <protocol.schema.json> <generated.blood>")
+        return 2
+    }
+    try {
+        let schema = std.sys.Fs.read_text(args[0])?
+        let code = generate(schema)?
+        std.sys.write_text(args[1], code)?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("protogen: could not read or write $path")
+            1
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("protogen: the schema is not UTF-8")
+            1
+        }
+        gasho.json.Bad { message } => {
+            std.sys.Stdio.eprintln("protogen: the schema is not JSON: $message")
+            1
+        }
+    }
+}

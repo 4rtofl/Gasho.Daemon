@@ -564,7 +564,7 @@ pub fn Value.as_f64(v: Value) -> Option<f64> {
 /// The member of an object (a copy); None when `v` is no object or has no such key.
 pub fn Value.get(v: Value, key: str) -> Option<Value> {
     match v {
-        .Obj(m) => if m.get_view_str(key) is .Some(x) { .Some(x.clone()) } else { .None }
+        .Obj(m) => m.get_cloned_str(key)
         _ => .None
     }
 }
@@ -588,6 +588,45 @@ pub fn Value.bool_at(v: Value, key: str) -> Option<bool> {
     match v {
         .Obj(m) => if m.get_view_str(key) is .Some(x) { x.as_bool() } else { .None }
         _ => .None
+    }
+}
+
+/// Equality as serde_json's: the order of an object's keys does not matter; 1 and 1.0 differ.
+pub fn Value.same(a: Value, b: Value) -> bool {
+    match a {
+        .Null => b.is_null()
+        .Bool(x) => match b { .Bool(y) => x == y, _ => false }
+        .Int(x) => match b { .Int(y) => x == y, _ => false }
+        .UInt(x) => match b { .UInt(y) => x == y, .Int(y) => y >= 0 && x == y.to_u64(), _ => false }
+        .Float(x) => match b { .Float(y) => x == y, _ => false }
+        .Str(x) => match b { .Str(y) => x == y, _ => false }
+        .Arr(x) => match b {
+            .Arr(y) => {
+                if x.len() != y.len() { return false }
+                for i in 0..x.len() {
+                    if !x[i].same(y[i]) { return false }
+                }
+                true
+            }
+            _ => false
+        }
+        .Obj(x) => match b {
+            .Obj(y) => {
+                if x.len() != y.len() { return false }
+                let keys = x.keys_view()
+                let vals = x.values_view()
+                for i in 0..keys.len() {
+                    match y.get_cloned_str(keys[i]) {
+                        .Some(other) => {
+                            if !vals[i].same(other) { return false }
+                        }
+                        .None => { return false }
+                    }
+                }
+                true
+            }
+            _ => false
+        }
     }
 }
 

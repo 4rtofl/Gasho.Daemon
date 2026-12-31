@@ -1,0 +1,146 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// What the generated protocol types read values with (generated.blood, made by ../../protogen).
+namespace gasho.proto
+
+/// Why a value does not read as a type of the protocol, in serde's words.
+pub struct Bad {
+    pub message: str
+}
+
+pub fn bad(message: str) -> Bad {
+    Bad { message: message.clone() }
+}
+
+pub fn missing(field: str) -> Bad {
+    Bad { message: "missing field `$field`" }
+}
+
+priv fn kind(v: gasho.json.Value) -> str {
+    match v {
+        .Null => "null".clone()
+        .Bool(b) => "boolean `$b`"
+        .Int(i) => "integer `$i`"
+        .UInt(u) => "integer `$u`"
+        .Float(f) => "floating point `$f`"
+        .Str(s) => "string \"$s\""
+        .Arr(_) => "sequence".clone()
+        .Obj(_) => "map".clone()
+    }
+}
+
+priv fn invalid(v: gasho.json.Value, expected: str) -> Bad {
+    Bad { message: "invalid type: ${kind(v)}, expected $expected" }
+}
+
+pub fn str_of(move v: gasho.json.Value) -> str fails { Bad } {
+    match move v {
+        .Str(s) => move s
+        other => { fail invalid(other, "a string") }
+    }
+}
+
+pub fn bool_of(move v: gasho.json.Value) -> bool fails { Bad } {
+    match move v {
+        .Bool(b) => b
+        other => { fail invalid(other, "a boolean") }
+    }
+}
+
+pub fn num_of(move v: gasho.json.Value) -> f64 fails { Bad } {
+    match v.as_f64() {
+        .Some(f) => f
+        .None => { fail invalid(v, "f64") }
+    }
+}
+
+/// The protocol's integer: an integer as it is; a finite number with a fraction rounded half away from zero; one out of
+/// the range of i64, or no number, does not read.
+pub fn int_of(move v: gasho.json.Value) -> i64 fails { Bad } {
+    match int_from_json(v) {
+        .Some(i) => i
+        .None => { fail invalid(v, "an integer (a finite number is rounded)") }
+    }
+}
+
+pub fn int_from_f64(f: f64) -> Option<i64> {
+    if !f.is_finite() { return .None }
+    let r = f.round()
+    if r >= -9223372036854775808.0 && r < 9223372036854775807.0 { .Some(r.to_i64()) } else { .None }
+}
+
+/// An outside value that the protocol has as an integer.
+pub fn int_from_json(v: gasho.json.Value) -> Option<i64> {
+    match v {
+        .Int(i) => .Some(i)
+        .UInt(u) => if u <= 9223372036854775807u64 { .Some(u.to_i64()) } else { int_from_f64(u.to_f64()) }
+        .Float(f) => int_from_f64(f)
+        _ => .None
+    }
+}
+
+pub fn object_of(move v: gasho.json.Value) -> Map<str, gasho.json.Value> fails { Bad } {
+    match move v {
+        .Obj(m) => move m
+        other => { fail invalid(other, "a map") }
+    }
+}
+
+pub fn array_of(move v: gasho.json.Value) -> Vec<gasho.json.Value> fails { Bad } {
+    match move v {
+        .Arr(a) => move a
+        other => { fail invalid(other, "a sequence") }
+    }
+}
+
+pub fn array_len(move v: gasho.json.Value, len: u64) -> Vec<gasho.json.Value> fails { Bad } {
+    let a = array_of(move v)?
+    if a.len() != len {
+        fail Bad { message: "invalid length ${a.len()}, expected a tuple of size $len" }
+    }
+    a
+}
+
+/// Takes the first element of a tuple's array.
+pub fn shift(mut a: Vec<gasho.json.Value>) -> gasho.json.Value fails { Bad } {
+    if a.is_empty() { fail bad("invalid length 0, expected a tuple") }
+    std.Vec.remove(mut a, 0) catch { _ => { fail bad("invalid length 0, expected a tuple") } }
+}
+
+pub fn take_tag(mut o: Map<str, gasho.json.Value>, tag: str) -> str fails { Bad } {
+    match o.remove(tag.clone()) {
+        .Some(v) => str_of(move v)?
+        .None => { fail missing(tag) }
+    }
+}
+
+/// Refuses keys that are left once the known ones were taken (serde's deny_unknown_fields).
+pub fn no_more(o: Map<str, gasho.json.Value>, known: Vec<str>) fails { Bad } {
+    if o.is_empty() { return }
+    let key = o.keys_view()[0].clone()
+    let names: Vec<str> = []
+    for k in known { names.push("`$k`") }
+    let expected = if names.is_empty() { "there are no fields".clone() } else { "expected one of ${std.text.join(names, ", ")}" }
+    fail Bad { message: "unknown field `$key`, $expected" }
+}
+
+/// Refuses keys that are not among the known ones.
+pub fn no_more_but(o: Map<str, gasho.json.Value>, known: Vec<str>) fails { Bad } {
+    let keys = o.keys_view()
+    for k in keys {
+        if !known.contains(k) {
+            let names: Vec<str> = []
+            for x in known { names.push("`$x`") }
+            fail Bad { message: "unknown field `$k`, expected one of ${std.text.join(names, ", ")}" }
+        }
+    }
+}
+
+/// Reads a JSON text as a value, a fault in the text as Bad too.
+pub fn parse(text: str) -> gasho.json.Value fails { Bad } {
+    try { gasho.json.parse(text)? } catch {
+        gasho.json.Bad { message } => { fail Bad { message: move message } }
+    }
+}

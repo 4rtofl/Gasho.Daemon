@@ -1,0 +1,25 @@
+rules::a_type_not_known_is_unrecognized	ported	blood/src/proto/rules_tests.blood
+rules::a_field_not_known_is_left_out_of_the_settings_of_the_orchestration_and_the_rest_is_read	ported	blood/src/proto/rules_tests.blood
+rules::a_value_not_known_is_unrecognized	ported	blood/src/proto/rules_tests.blood
+rules::absent_and_empty_stay_apart	ported	blood/src/proto/rules_tests.blood
+rules::integers_are_read_rounded_and_written_whole	ported	blood/src/proto/rules_tests.blood
+rules::outside_values_are_rounded_or_dropped	ported	blood/src/proto/rules_tests.blood
+rules::the_messages_of_a_plugins_process_follow_the_rules_too	ported	blood/src/proto/rules_tests.blood
+rules::null_is_a_value_in_an_optional_unknown	ported	blood/src/proto/rules_tests.blood
+rules::null_stays_apart_from_absent_in_a_nullable_field	ported	blood/src/proto/rules_tests.blood
+rules::a_views_tree_is_read_and_written_in_either_revision	ported	blood/src/proto/rules_tests.blood
+rules::the_messages_of_plugin_api_2_2_are_read_and_written	ported	blood/src/proto/rules_tests.blood
+browser::the_messages_of_a_view_are_types_of_their_direction	ported	blood/src/proto/rules_tests.blood
+browser::what_a_newer_peer_adds_to_a_view_is_unrecognized	ported	blood/src/proto/rules_tests.blood
+senju::messages_without_the_new_fields_read_and_are_written_as_they_were	ported	blood/src/proto/rules_tests.blood
+senju::the_new_fields_are_read_and_written	ported	blood/src/proto/rules_tests.blood
+senju::a_screen_call_goes_from_gasho_daemon_to_gasho_senju_and_back	ported	blood/src/proto/rules_tests.blood
+senju::gasho_daemon_is_told_the_senjus_and_the_persons_grants	ported	blood/src/proto/rules_tests.blood
+senju::what_a_newer_peer_adds_is_unrecognized	ported	blood/src/proto/rules_tests.blood
+senju::what_gasho_daemon_reads_holds_none_of_the_types_that_gained_fields	skipped	schema/protocol.ts の形だけを見る試験。型の生成元は Rust 版と共通
+senju_update::the_gasho_server_tells_gasho_senju_to_update	ported	blood/src/proto/rules_tests.blood
+senju_update::gasho_senju_answers_an_update_and_tells_how_far_it_is	ported	blood/src/proto/rules_tests.blood
+senju_update::a_status_and_a_senju_without_update_read_as_before	ported	blood/src/proto/rules_tests.blood
+senju_update::a_senju_with_update_reads	ported	blood/src/proto/rules_tests.blood
+senju_update::the_app_asks_the_gasho_server_to_update_a_senju	skipped	schema/protocol.ts の形だけを見る試験。型の生成元は Rust 版と共通
+senju_update::the_apps_are_told_the_latest_gasho_senju_and_a_senjus_update	skipped	schema/protocol.ts の形だけを見る試験。型の生成元は Rust 版と共通
