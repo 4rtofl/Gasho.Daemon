@@ -1267,6 +1267,18 @@ export interface MachineInfo {
   canLaunchG2rusl?: boolean;
   /** Its gasho-daemon answers browser.open and the messages of its views (IntegratedBrowser). */
   canBrowser?: boolean;
+  /** Whether gasho-daemon takes session.launch's `browser`. Absent from an older one, which refuses a launch with it. */
+  canLaunchBrowser?: boolean;
+  /**
+   * Whether gasho-daemon takes senju and answers screen.result, screen.grant and screen.revoke (the capabilities'
+   * canSenju). Absent from an older one.
+   */
+  canSenju?: boolean;
+  /**
+   * Whether gasho-daemon answers account.cvp.set: only one of before 4rtofl/Gasho.Epic#1442 does, which the Gasho server
+   * still passes on. A newer one reads the state of the Cyber Verification Program itself (AgentAccount.cvp).
+   */
+  canSetAccountCvp?: boolean;
   /**
    * Whether gasho-daemon takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's
    * `model` (4rtofl/Gasho.Daemon#499). Send one only when it is true: an older gasho-daemon starts the session without
@@ -1700,6 +1712,18 @@ export interface ServerInfo {
    */
   agentDefaults?: AgentDefaults;
   /**
+   * The kinds of notification the home lists and counts, and the bells of the sidebar and the tabs ring for, the same
+   * for every browser. Notifications of the other kinds are still made, kept and read as before. Changed with
+   * homeNotificationKinds.set. Absent from an older Gasho server: all.
+   */
+  homeNotificationKinds?: NotificationKind[];
+  /**
+   * Its writes to its database (hub.db) fail (a full disk, an I/O error, no permission): what it relays still goes on,
+   * but the events, notifications, records of operations and working servers as last seen are not kept meanwhile.
+   * Absent while the writes work, and from an older Gasho server.
+   */
+  dbWriteFailed?: DbWriteFailure;
+  /**
    * What the person changed of the orchestration (`{}`: nothing). Absent from an older Gasho server, which keeps none.
    * Changed with orchestration.set.
    */
@@ -1709,8 +1733,38 @@ export interface ServerInfo {
    * every browser. At first "in-progress" and "in-review"; empty when all were removed. Absent from an older Gasho server.
    */
   headings?: WorktreeHeading[];
+  /**
+   * The order of the sidebar's items and the ones in 「その他のツール」 (4rtofl/Gasho.Epic#768), the same for every
+   * browser. Changed with sidebarItems.set. Absent while nobody has changed them, and from an older Gasho server: the
+   * default order, every item shown.
+   */
+  sidebarItems?: SidebarItemsPrefs;
   /** The release channel (absent from an older Gasho server: Beta). Changed with server.channel.set. */
   releaseChannel?: ReleaseChannel;
+}
+
+/** How the writes of the Gasho server to its database fail (ServerInfo.dbWriteFailed). */
+export interface DbWriteFailure {
+  /** When they began to fail (ms since the epoch). */
+  since: Int;
+  /** When one last failed (ms since the epoch); told again a minute after the last time at the earliest. */
+  at: Int;
+  /** Why it failed (the database's error). */
+  error: string;
+}
+
+/**
+ * The order of the items at the top of the sidebar and the ones put away in 「その他のツール」 (ServerInfo.sidebarItems,
+ * 4rtofl/Gasho.Epic#768), the same for every browser and screen. The items' ids are "home", "devices", "plugins",
+ * "automations", and a plugin's "plugin:<plugin id>:<item id>"; 「設定」 (and a phone's 「アカウント」) is never in them
+ * and stays last. An item not in `order` (a plugin installed since) goes right after the item before it in the default
+ * order; an id in `order` that no screen shows now (a plugin removed, an item of one screen only) is kept. Both empty:
+ * the default order, every item shown.
+ */
+export interface SidebarItemsPrefs {
+  order: string[];
+  /** Only plugins' items ("plugin:" first): Gasho's own are always shown. */
+  hidden: string[];
 }
 
 /** The latest published versions, as the Gasho server last looked them up on the package registry. */
@@ -2452,9 +2506,10 @@ export interface PluginInfo {
   /**
    * Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has
    * one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it
-   * (plugin.view.* without `machine`); without it, as before (web.js, or the daemon part).
+   * (plugin.view.* without `machine`); without it, as before (web.js, or the daemon part). `wasm`: always true, as what
+   * runs there is its component.
    */
-  hub?: { state: PluginDaemonState; error?: string };
+  hub?: { state: PluginDaemonState; error?: string; wasm?: boolean };
   /** Its components (plugin API 2), for an app that runs a part itself (Gasho.GPUI, the app part). */
   components?: PluginComponent[];
 }
@@ -4535,9 +4590,16 @@ export type HubToClient =
       /**
        * The Gasho server's records of what it was asked to do (the events named Gasho:…) of the last 48 hours, or the
        * latest ones when fewer, oldest first; `events` holds only the latest of them among the hooks (absent from an
-       * older Gasho server).
+       * older Gasho server). Only the latest 20 to a screen that asked for them (/ws/client?operations=latest) of a
+       * Gasho server that tells `sentAt`.
        */
       operations?: MachineHookEvent[];
+      /**
+       * The times of the instructions sent from Gasho (Gasho:session.input) of the last 48 hours, the latest 2000 at
+       * most, oldest first (ms since the epoch): to a screen that asked for the latest operations only, which counts the
+       * instructions from them (absent from an older Gasho server, whose operations hold them).
+       */
+      sentAt?: Int[];
       /** The installed plugins (absent from a Gasho server without plugins). */
       plugins?: PluginInfo[];
       /** The catalog of plugins that can be added, as last read (absent from a Gasho server without plugins). */
@@ -4558,6 +4620,11 @@ export type HubToClient =
       usage?: Record<string, MachineUsage>;
       /** The Senjus (the Beta feature senju; absent while it is disabled, and from an older Gasho server). */
       senju?: SenjuInfo[];
+      /**
+       * The Beta features as they were when they were taken away (4rtofl/Gasho.Hub#333), for the apps of before that
+       * read them: frozen, and not to be read by a new one (Gasho.Hub's docs/compatibility.md).
+       */
+      beta?: unknown;
     }
   | { type: "machine"; machine: MachineInfo }
   /**
@@ -4586,6 +4653,14 @@ export type HubToClient =
   | { type: "server.result"; requestId: string; result: CommandResult }
   /** The latest published versions, whenever they were looked up again. */
   | { type: "latest"; latest: LatestVersions }
+  /** The snapshot's `beta`, to a page that said the Beta features it knows (features' `beta`): frozen, as it is there. */
+  | { type: "beta"; beta: unknown }
+  /**
+   * A run of an automation of the working server `machine` (DaemonToHub's automationRun, canReactions,
+   * 4rtofl/Gasho.Epic#823): recorded, or its `summary` and `finishedAt` filled in. A screen replaces the one of the same
+   * id it has.
+   */
+  | { type: "automationRun"; machine: string; run: AutomationRun }
   | { type: "machine.removed"; id: string }
   | ({ type: "transcript.page"; machine: string; sessionId: string } & TranscriptPage)
   | { type: "transcript.append"; machine: string; sessionId: string; entries: TranscriptEntry[] }
@@ -4650,6 +4725,12 @@ export type ClientToHub =
     }
   | BrowserViewCommand
   | { type: "transcript.get"; machine: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
+  /**
+   * The conversations the page shows now (up to 100), in place of those it said before: the Gasho server sends it the
+   * transcript.append of these only (gasho-hub 1.12.0 and later; Gasho.Hub's docs/transcripts.md). A page that never
+   * says it is sent every transcript.append, as is one connected again until it says it again.
+   */
+  | { type: "transcript.watch"; sessions: { machine: string; sessionId: string }[] }
   /** `repo`: one of the session's `repos` (its path); omitted for the repository of the session's folder. */
   | { type: "git.graph.get"; machine: string; sessionId: string; repo?: string }
   /**
@@ -4683,6 +4764,14 @@ export type ClientToHub =
   | { type: "defaultEffort.set"; requestId: string; effort?: EffortLevel }
   /** Changes the model a new session of Claude Code starts with; without `model` (or "default"), Claude Code's own default. */
   | { type: "defaultModel.set"; requestId: string; model?: SessionModel }
+  /** Changes the kinds of notification the home shows, for every browser (ServerInfo.homeNotificationKinds; as defaultAgent.set). */
+  | { type: "homeNotificationKinds.set"; requestId: string; kinds: NotificationKind[] }
+  /**
+   * Changes the order of the sidebar's items and the ones in 「その他のツール」 (ServerInfo.sidebarItems): the whole of
+   * both, ids not shown now included. Both empty: back to the default. `hidden` holds "plugin:" ids only. Answered with
+   * server.result; every browser gets the new server. An older Gasho server does not answer this.
+   */
+  | { type: "sidebarItems.set"; requestId: string; order: string[]; hidden: string[] }
   /**
    * Changes the release channel (answered with server.result; every browser gets the new server, and every gasho-daemon
    * release.channel). An older Gasho server does not answer this.
@@ -4763,9 +4852,10 @@ export type ClientToHub =
   | { type: "presence"; visible: boolean }
   /**
    * What this page takes beyond what every page does, said when it connects: "machine.sessions" (only the sessions that
-   * changed, rather than the whole machine). An older Gasho server ignores it.
+   * changed, rather than the whole machine). An older Gasho server ignores it. `beta`: the Beta features an app of
+   * before knows, which the Gasho server answers with beta; a new one does not say it.
    */
-  | { type: "features"; features: "machine.sessions"[] }
+  | { type: "features"; features: "machine.sessions"[]; beta?: string[] }
   /** Sends the working server again with machine (a page that missed a machine.sessions). */
   | { type: "machine.get"; machine: string }
   /** Sends Web Push to this browser's subscription, for `kinds` (answered with push); again to change the kinds. */
