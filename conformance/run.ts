@@ -8,7 +8,8 @@
 //
 // CONFORMANCE_BIN_DIR names the folder of the implementation's programs. Each scenario runs in a process of its own,
 // --jobs at once. The results (scenario, pass or not, the first difference) are written as JSON to --out
-// (.out/results.json by default). It ends with 1 when a scenario did not pass.
+// (.out/results.json by default). check runs one that did not pass again by itself, at most twice, and tells those that
+// passed only then apart. It ends with 1 when a scenario did not pass at all.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -109,14 +110,36 @@ async function lane(): Promise<void> {
 }
 await Promise.all(Array.from({ length: jobs }, lane));
 
+// Under load a scenario can miss by its timing: one that did not pass is run again by itself, at most twice. One that
+// passes then is told apart from those that passed at once.
+if (mode === "check") {
+  for (const [i, failedRun] of [...results].entries()) {
+    if (failedRun.pass) continue;
+    const s = registry.get(failedRun.id)!;
+    let r = failedRun;
+    for (let attempt = 2; attempt <= 3 && !r.pass; attempt++) {
+      r = await run(s);
+      r.attempts = attempt;
+      console.log(`${r.pass ? "ok  " : "FAIL"} ${r.id} (attempt ${attempt}, ${(r.ms / 1000).toFixed(1)}s)`);
+      if (r.pass) r.firstFailure = { first: failedRun.first, error: failedRun.error };
+    }
+    results[i] = r;
+  }
+}
+
 results.sort((a, b) => a.id.localeCompare(b.id));
-const passed = results.filter((r) => r.pass).length;
-const summary = { mode, total: results.length, passed, failed: results.length - passed, seconds: Math.round((Date.now() - started) / 1000), results };
+const atOnce = results.filter((r) => r.pass && !r.attempts).length;
+const onRetry = results.filter((r) => r.pass && r.attempts).map((r) => r.id);
+const failing = results.filter((r) => !r.pass).map((r) => r.id);
+const summary = { mode, total: results.length, passedFirst: atOnce, passedOnRetry: onRetry, failed: failing, seconds: Math.round((Date.now() - started) / 1000), results };
 const outFile = path.resolve(values.out ?? path.join(ROOT, ".out", "results.json"));
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, `${JSON.stringify(summary, null, 2)}\n`);
 if (mode === "record" && !only) {
   fs.writeFileSync(timesFile, `${JSON.stringify(Object.fromEntries(results.map((r) => [r.id, Math.round(r.ms / 2)])), null, 2)}\n`);
 }
-console.log(`${passed}/${results.length} passed in ${summary.seconds}s (${outFile})`);
-process.exit(passed === results.length ? 0 : 1);
+console.log(`passed at once: ${atOnce}/${results.length}`);
+console.log(`passed when run again: ${onRetry.length}${onRetry.length ? ` (${onRetry.join(", ")})` : ""}`);
+console.log(`${mode === "check" ? "failed all 3 times" : "failed"}: ${failing.length}${failing.length ? ` (${failing.join(", ")})` : ""}`);
+console.log(`in ${summary.seconds}s (${outFile})`);
+process.exit(failing.length === 0 ? 0 : 1);

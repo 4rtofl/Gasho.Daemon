@@ -52,7 +52,11 @@ async function host(s: Scene) {
         resolve(m);
       }]);
     });
-  const record = () => s.fact("sent", got);
+  // When the part ends by itself, its status and the answer to the call that ended it come in either order.
+  const record = () => {
+    s.fact("sent", got.filter((m) => m.type !== "plugin.status"));
+    s.fact("statuses", got.filter((m) => m.type === "plugin.status"));
+  };
   return { d, p, send, next, record, sock, got };
 }
 

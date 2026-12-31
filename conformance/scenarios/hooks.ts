@@ -63,3 +63,14 @@ scenario("hooks:tcp", "the hook port takes only what the sessions an older gasho
     await s.hook(d, { hook_event_name: "PreToolUse", session_id: "s1", tool_name: "AskUserQuestion", tool_input: {} }, { path: p });
   }
 });
+
+scenario("hooks:methods", "only a POST is taken, on the socket and on the port", async (s) => {
+  const { d } = await s.connected();
+  const body = { hook_event_name: "Stop", session_id: "s1" };
+  for (const p of ["/hooks", "/statusline", "/prompt", "/other"]) {
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      await s.hook(d, body, { path: p, method });
+      await s.hook(d, body, { path: p, method, tcp: true });
+    }
+  }
+});
