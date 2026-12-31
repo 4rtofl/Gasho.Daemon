@@ -167,9 +167,9 @@ priv fn after(ms: u64) -> u64 needs { std.sys.Clock } {
 }
 
 /// A line of the host's log, on stdout. One that cannot be written (the log is on a full disk) is dropped.
-priv fn say(h: Host, what: str) needs { gasho.tn.T, std.sys.Clock } {
+priv fn say(h: Host, what: str) needs { gasho.c.C, std.sys.Clock } {
     let line = "${gasho.time.iso(gasho.time.now_ms())} [terminal ${h.cfg.name}] $what\n"
-    let _ = gasho.tn.T.fd_write(1i32, std.bytes.of_str(line))
+    let _ = gasho.c.C.fd_write(1i32, std.bytes.of_str(line))
 }
 
 priv fn viewers(h: Host) -> u64 {
@@ -223,7 +223,7 @@ priv fn hello(h: Host) -> gasho.json.Value needs { gasho.c.C } {
 }
 
 /// The size of the newest viewer, or the terminal's own when nobody is attached.
-priv fn resize_to_viewers(h: Host, t: gasho.screenread.Term) needs { gasho.tn.T } {
+priv fn resize_to_viewers(h: Host, t: gasho.screenread.Term) needs { gasho.c.C } {
     let cols = h.cfg.cols
     let rows = h.cfg.rows
     let newest: u64 = 0
@@ -237,7 +237,7 @@ priv fn resize_to_viewers(h: Host, t: gasho.screenread.Term) needs { gasho.tn.T 
     let info = t.info()
     if cols == info.cols && rows == info.rows { return }
     t.resize(cols, rows)
-    if h.exited is .None { gasho.tn.T.pty_resize(h.master, cols, rows) }
+    if h.exited is .None { gasho.c.C.pty_resize(h.master, cols, rows) }
 }
 
 /// A size from a viewer: a whole number from `min` to 1000, or `fallback`. The least that Alacritty takes: 2 columns,
@@ -255,7 +255,7 @@ priv fn size_from(v: Option<gasho.json.Value>, min: u64, fallback: u64) -> u64 {
 }
 
 /// What is on the screen now, with the lines above it and the modes the program set, drawn from a cleared screen.
-priv fn screen_line(t: gasho.screenread.Term, reset: bool) -> str needs { gasho.tn.T } {
+priv fn screen_line(t: gasho.screenread.Term, reset: bool) -> str needs { gasho.c.C } {
     let screen = "\x1b[H\x1b[2J${gasho.screenread.serialize(t, ATTACH_SCROLLBACK)}"
     let o = gasho.json.object_new()
     o.set("out", gasho.json.text(screen))
@@ -303,7 +303,7 @@ priv fn end_viewers(mut h: Host, line: str) {
 }
 
 /// Ends the program (SIGHUP, then SIGKILL) and the host, and removes the socket, the settings and the log.
-priv fn shutdown(mut h: Host, reason: str) needs { gasho.tn.T, std.sys.Clock, std.sys.Fs } {
+priv fn shutdown(mut h: Host, reason: str) needs { gasho.c.C, std.sys.Clock, std.sys.Fs } {
     if h.closing { return }
     h.closing = true
     say(h, "closing: $reason")
@@ -318,12 +318,12 @@ priv fn shutdown(mut h: Host, reason: str) needs { gasho.tn.T, std.sys.Clock, st
         h.end_at = after(LAST_ANSWERS_MS)
         return
     }
-    let _ = gasho.tn.T.kill(h.pid, SIGHUP)
+    let _ = gasho.c.C.kill(h.pid, SIGHUP)
     h.kill_at = after(HANGUP_WAIT_MS)
 }
 
 /// The program exited.
-priv fn exited(mut h: Host, e: gasho.tn.Exit) needs { gasho.tn.T, std.sys.Clock } {
+priv fn exited(mut h: Host, e: gasho.tn.Exit) needs { gasho.c.C, std.sys.Clock } {
     h.exited = .Some(e)
     h.typed.clear()
     h.typed_sent = 0
@@ -347,15 +347,15 @@ priv fn announce(mut h: Host) needs { std.sys.Clock } {
     h.keep_at = after(EXITED_KEEP_MS)
 }
 
-priv fn reap(mut h: Host) needs { gasho.tn.T, std.sys.Clock } {
+priv fn reap(mut h: Host) needs { gasho.c.C, std.sys.Clock } {
     if h.exited is .Some(_) { return }
-    let status = gasho.tn.T.waitpid(h.pid, 0u8)
+    let status = gasho.c.C.waitpid(h.pid, 0u8)
     if status >= 0 { exited(mut h, gasho.tn.exit_of_status(status)) }
 }
 
-priv fn take_signals(mut h: Host) needs { gasho.tn.T, std.sys.Clock, std.sys.Fs } {
+priv fn take_signals(mut h: Host) needs { gasho.c.C, std.sys.Clock, std.sys.Fs } {
     let buf = Vec.filled<u8>(64, 0)
-    let n = gasho.tn.T.fd_read(h.signals, mut buf)
+    let n = gasho.c.C.fd_read(h.signals, mut buf)
     if n <= 0 { return }
     let term = false
     for i in 0..n.to_u64() {
@@ -391,8 +391,8 @@ pub fn decode(mut carry: std.bytes.Bytes, bytes: [u8]) -> str {
     out
 }
 
-priv fn read_program(mut h: Host, t: gasho.screenread.Term, mut buf: Vec<u8>) needs { gasho.tn.T, std.sys.Clock } {
-    let n = gasho.tn.T.fd_read(h.master, mut buf)
+priv fn read_program(mut h: Host, t: gasho.screenread.Term, mut buf: Vec<u8>) needs { gasho.c.C, std.sys.Clock } {
+    let n = gasho.c.C.fd_read(h.master, mut buf)
     if n < 0 && gasho.tn.is_would_block(n) { return }
     // 0 or EIO: the program's side is closed.
     if n <= 0 {
@@ -415,9 +415,9 @@ priv fn read_program(mut h: Host, t: gasho.screenread.Term, mut buf: Vec<u8>) ne
     }
 }
 
-priv fn write_program(mut h: Host) needs { gasho.tn.T } {
+priv fn write_program(mut h: Host) needs { gasho.c.C } {
     let view = h.typed.view_of()
-    let n = gasho.tn.T.fd_write(h.master, view[h.typed_sent..view.len()])
+    let n = gasho.c.C.fd_write(h.master, view[h.typed_sent..view.len()])
     if n < 0 {
         if !gasho.tn.is_would_block(n) {
             h.typed.clear()
@@ -432,7 +432,7 @@ priv fn write_program(mut h: Host) needs { gasho.tn.T } {
     }
 }
 
-priv fn attach(mut h: Host, i: u64, t: gasho.screenread.Term, m: gasho.json.Value) needs { gasho.tn.T } {
+priv fn attach(mut h: Host, i: u64, t: gasho.screenread.Term, m: gasho.json.Value) needs { gasho.c.C } {
     h.next_viewer += 1
     h.conns[i].viewer = h.next_viewer
     h.conns[i].cols = size_from(m.get("cols"), MIN_COLS, h.cfg.cols)
@@ -449,7 +449,7 @@ priv fn attach(mut h: Host, i: u64, t: gasho.screenread.Term, m: gasho.json.Valu
     }
 }
 
-priv fn viewer_input(mut h: Host, i: u64, t: gasho.screenread.Term, m: gasho.json.Value) needs { gasho.tn.T } {
+priv fn viewer_input(mut h: Host, i: u64, t: gasho.screenread.Term, m: gasho.json.Value) needs { gasho.c.C } {
     // The viewer dropped output it could not pass on (gasho-daemon, for a slow browser): the screen again, marked
     // `reset`, after what was sent before it. Its size stays where it is among the viewers, unlike attaching again.
     if m.bool_at("redraw") == .Some(true) {
@@ -489,7 +489,7 @@ priv fn keys_of(m: gasho.json.Value) -> Vec<str> {
 }
 
 /// One request of a connection that is no viewer.
-priv fn handle(mut h: Host, i: u64, t: gasho.screenread.Term, m: gasho.json.Value) needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs } {
+priv fn handle(mut h: Host, i: u64, t: gasho.screenread.Term, m: gasho.json.Value) needs { gasho.c.C, std.sys.Clock, std.sys.Fs } {
     let op = m.str_at("op") ?? "".clone()
     let has_op = m.str_at("op").is_some()
     if has_op && op == "hello" {
@@ -564,7 +564,7 @@ priv fn take_line(mut c: Conn) -> Option<str> {
 }
 
 /// One request at a time per connection, in order.
-priv fn process(mut h: Host, i: u64, t: gasho.screenread.Term) needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs } {
+priv fn process(mut h: Host, i: u64, t: gasho.screenread.Term) needs { gasho.c.C, std.sys.Clock, std.sys.Fs } {
     while !h.conns[i].typing {
         let text = match take_line(mut h.conns[i]) { .Some(l) => l, .None => { return } }
         if gasho.js.trim(text.clone()).is_empty() { continue }
@@ -587,7 +587,7 @@ priv fn process(mut h: Host, i: u64, t: gasho.screenread.Term) needs { gasho.tn.
 }
 
 /// Presses the key that is due of connection `i`.
-priv fn press(mut h: Host, i: u64, t: gasho.screenread.Term) needs { gasho.tn.T, std.sys.Clock } {
+priv fn press(mut h: Host, i: u64, t: gasho.screenread.Term) needs { gasho.c.C, std.sys.Clock } {
     if !h.conns[i].typing || h.conns[i].keys_due > now() { return }
     match try h.conns[i].keys.pop() {
         .Ok(k) => {
@@ -605,11 +605,11 @@ priv fn press(mut h: Host, i: u64, t: gasho.screenread.Term) needs { gasho.tn.T,
     }
 }
 
-priv fn flush_conn(mut c: Conn) needs { gasho.tn.T } {
+priv fn flush_conn(mut c: Conn) needs { gasho.c.C } {
     loop {
         if c.broken || c.sent >= c.out.len() { break }
         let view = c.out.view_of()
-        let n = gasho.tn.T.fd_write(c.fd, view[c.sent..view.len()])
+        let n = gasho.c.C.fd_write(c.fd, view[c.sent..view.len()])
         if n < 0 {
             if !gasho.tn.is_would_block(n) { c.broken = true }
             break
@@ -620,15 +620,15 @@ priv fn flush_conn(mut c: Conn) needs { gasho.tn.T } {
         c.out.clear()
         c.sent = 0
         if c.last && !c.shut && !c.broken {
-            gasho.tn.T.shutdown_write(c.fd)
+            gasho.c.C.shutdown_write(c.fd)
             c.shut = true
         }
     }
 }
 
-priv fn read_conn(mut c: Conn) needs { gasho.tn.T } {
+priv fn read_conn(mut c: Conn) needs { gasho.c.C } {
     let buf = Vec.filled<u8>(65536, 0)
-    let n = gasho.tn.T.fd_read(c.fd, mut buf)
+    let n = gasho.c.C.fd_read(c.fd, mut buf)
     if n < 0 {
         if !gasho.tn.is_would_block(n) { c.eof = true }
         return
@@ -640,16 +640,16 @@ priv fn read_conn(mut c: Conn) needs { gasho.tn.T } {
     c.inbuf.push_bytes(buf[0..n.to_u64()])
 }
 
-priv fn accept(mut h: Host) needs { gasho.tn.T } {
-    let fd = gasho.tn.T.unix_accept(h.listener)
+priv fn accept(mut h: Host) needs { gasho.c.C } {
+    let fd = gasho.c.C.unix_accept(h.listener)
     if fd < 0 { return }
     let fd32 = fd.to_i32()
-    gasho.tn.T.fd_nonblock(fd32, 1u8)
+    gasho.c.C.fd_nonblock(fd32, 1u8)
     h.conns.push(Conn { fd: fd32, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), sent: 0u64, viewer: 0u64, cols: 0u64, rows: 0u64, eof: false, broken: false, last: false, shut: false, keys: Vec.new(), keys_due: 0u64, typing: false })
 }
 
 /// Closes what has ended: once everything it was owed has gone.
-priv fn sweep(mut h: Host, t: gasho.screenread.Term) needs { gasho.tn.T } {
+priv fn sweep(mut h: Host, t: gasho.screenread.Term) needs { gasho.c.C } {
     let i: u64 = 0
     while i < h.conns.len() {
         if h.conns[i].eof && h.conns[i].viewer != 0 {
@@ -658,7 +658,7 @@ priv fn sweep(mut h: Host, t: gasho.screenread.Term) needs { gasho.tn.T } {
         }
         let done = h.conns[i].eof && !h.conns[i].typing && h.conns[i].inbuf.is_empty() && (h.conns[i].broken || h.conns[i].out.is_empty())
         if done {
-            gasho.tn.T.fd_close(h.conns[i].fd)
+            gasho.c.C.fd_close(h.conns[i].fd)
             let _ = try h.conns.remove(i)
         } else {
             i += 1
@@ -666,10 +666,10 @@ priv fn sweep(mut h: Host, t: gasho.screenread.Term) needs { gasho.tn.T } {
     }
 }
 
-priv fn listen(mut h: Host) needs { gasho.tn.T, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+priv fn listen(mut h: Host) needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.mem.Arena } {
     // A socket left behind by a host that died: gasho-daemon starts no terminal under a name that a host listens on.
     std.sys.Fs.remove(h.cfg.socket) catch { _ => {} }
-    let fd = gasho.tn.T.unix_listen(std.bytes.of_str(h.cfg.socket))
+    let fd = gasho.c.C.unix_listen(std.bytes.of_str(h.cfg.socket))
     if fd < 0 {
         say(h, "cannot listen: ${gasho.tn.os_error(fd)}")
         shutdown(mut h, "cannot listen")
@@ -681,7 +681,7 @@ priv fn listen(mut h: Host) needs { gasho.tn.T, std.sys.Clock, std.sys.Fs, gasho
 }
 
 /// Runs until the host ends.
-priv fn run_loop(mut h: Host, t: gasho.screenread.Term) needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+priv fn run_loop(mut h: Host, t: gasho.screenread.Term) needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let buf = Vec.filled<u8>(65536, 0)
     loop {
         sweep(mut h, t)
@@ -718,7 +718,7 @@ priv fn run_loop(mut h: Host, t: gasho.screenread.Term) needs { gasho.tn.T, gash
             let n = now()
             timeout = if deadline <= n { 0i64 } else { ((deadline - n + 999999u64) / 1000000u64).to_i64() }
         }
-        let _ = gasho.tn.T.poll(fds, mut events, timeout)
+        let _ = gasho.c.C.poll(fds, mut events, timeout)
 
         // The viewers' order of fds does not change while the events are handled.
         let count = h.conns.len()
@@ -742,7 +742,7 @@ priv fn run_loop(mut h: Host, t: gasho.screenread.Term) needs { gasho.tn.T, gash
         }
         let at = now()
         if h.kill_at != 0 && at >= h.kill_at {
-            let _ = gasho.tn.T.kill(h.pid, SIGKILL)
+            let _ = gasho.c.C.kill(h.pid, SIGKILL)
             for i in 0..h.conns.len() {
                 flush_conn(mut h.conns[i])
             }
@@ -771,7 +771,7 @@ priv fn fail_with(message: str) needs { std.sys.Stdio, std.sys.Process } {
 }
 
 /// `gasho-terminal-host <config.json>`: runs the program of the settings and serves its terminal.
-pub fn run_terminal(config_file: str) needs { gasho.tn.T, gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } {
+pub fn run_terminal(config_file: str) needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } {
     let cfg = match try read_config(config_file) {
         .Ok(c) => c
         .Err(e) => {
@@ -781,7 +781,7 @@ pub fn run_terminal(config_file: str) needs { gasho.tn.T, gasho.c.C, std.sys.Clo
     }
     let started_at = gasho.time.now_ms()
     // Before the program starts, so that its end is not missed. SIGTERM, SIGHUP, SIGCHLD.
-    let signals = gasho.tn.T.signal_pipe((1u64 << 15) | (1u64 << 1) | (1u64 << 17))
+    let signals = gasho.c.C.signal_pipe((1u64 << 15) | (1u64 << 1) | (1u64 << 17))
     let env: Vec<str> = []
     for e in cfg.env {
         if !e.starts_with("PWD=") && !e.starts_with("TERM=") { env.push(e.clone()) }
@@ -808,13 +808,13 @@ pub fn run_terminal(config_file: str) needs { gasho.tn.T, gasho.c.C, std.sys.Clo
         }
     }
     let pid: i32 = 0i32
-    let master = gasho.tn.T.pty_spawn(bytes, cfg.cols, cfg.rows, mut pid)
+    let master = gasho.c.C.pty_spawn(bytes, cfg.cols, cfg.rows, mut pid)
     if master < 0 {
         fail_with("cannot start ${cfg.file}: ${gasho.tn.os_error(master)}")
         return
     }
     let master32 = master.to_i32()
-    gasho.tn.T.fd_nonblock(master32, 1u8)
+    gasho.c.C.fd_nonblock(master32, 1u8)
     let t = gasho.screenread.open(cfg.cols, cfg.rows, SCROLLBACK)
     let h = Host {
         config_file: config_file.clone()

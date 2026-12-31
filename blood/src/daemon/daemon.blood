@@ -141,6 +141,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
             .Ready(token) => {
                 gasho.daemon.on_hook_socket(mut hooks, mut l, mut state.daemon, token)
                 gasho.daemon.on_control_socket(mut control, mut l, mut state.daemon, token)
+                gasho.daemon.shells.on_fd(mut state.daemon, mut l, token)
             }
         }
         gasho.daemon.flush_replies(mut hooks, mut control, mut l, mut state.daemon)
@@ -173,7 +174,7 @@ priv fn on_hub_event(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, e:
     false
 }
 
-priv fn on_ready(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {
+priv fn on_ready(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     // unported: what is sent on each connection (sessions, capabilities, automations, schedules, repos, token days,
     // memory, plugin status)
     d.hub.notes.push("unported: the state that is sent on connection (sessions, capabilities and the rest)")

@@ -69,3 +69,10 @@ pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
     d.hub.notes.push("unported: control $op")
     .Some(gasho.control.failure("unported: $op"))
 }
+
+/// The folder of the session `session_id`; None when there is no such session.
+pub fn folder_of(mut d: gasho.daemon.Daemon, session_id: str) -> Option<str> {
+    // unported: the folder of a session (the sessions of daemon.rs), which its shell is opened in
+    d.hub.notes.push("unported: the folder of a session")
+    .None
+}

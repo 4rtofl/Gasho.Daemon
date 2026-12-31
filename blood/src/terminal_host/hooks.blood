@@ -44,7 +44,7 @@ priv fn left(deadline: u64) -> Option<u64> needs { std.sys.Clock } {
 
 /// Connects to the hook server on `socket` and sends `body` as a JSON POST to `path` with its secret; the connection to
 /// read the answer from. With a `deadline`, connecting, writing and reading time out then.
-priv fn send_request(socket: str, path: str, body: str, secret: Option<str>, deadline: Option<u64>) -> Option<i32> needs { gasho.tn.T, std.sys.Clock } {
+priv fn send_request(socket: str, path: str, body: str, secret: Option<str>, deadline: Option<u64>) -> Option<i32> needs { gasho.c.C, std.sys.Clock } {
     // A relative one would be looked for in the session's folder.
     if !socket.starts_with("/") { return .None }
     if secret is .Some(s) {
@@ -60,22 +60,22 @@ priv fn send_request(socket: str, path: str, body: str, secret: Option<str>, dea
             .None => { return .None }
         }
     }
-    let fd = gasho.tn.T.unix_connect(std.bytes.of_str(socket), wait)
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), wait)
     if fd < 0 { return .None }
     let fd32 = fd.to_i32()
     let header = match secret { .Some(s) => "X-Gasho-Secret: $s\r\n", .None => "".clone() }
     let request = "POST $path HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n${header}Connection: close\r\n\r\n$body"
-    gasho.tn.T.fd_nonblock(fd32, 1u8)
+    gasho.c.C.fd_nonblock(fd32, 1u8)
     let data = std.bytes.of_str(request)
     let at: u64 = 0
     while at < data.len() {
-        let n = gasho.tn.T.fd_write(fd32, data[at..data.len()])
+        let n = gasho.c.C.fd_write(fd32, data[at..data.len()])
         if n > 0 {
             at += n.to_u64()
         } else if n < 0 && gasho.tn.is_would_block(n) && wait_for(fd32, gasho.tn.WRITE, deadline) {
             continue
         } else {
-            gasho.tn.T.fd_close(fd32)
+            gasho.c.C.fd_close(fd32)
             return .None
         }
     }
@@ -83,7 +83,7 @@ priv fn send_request(socket: str, path: str, body: str, secret: Option<str>, dea
 }
 
 /// Whether `fd` became ready before `deadline`.
-priv fn wait_for(fd: i32, what: i32, deadline: Option<u64>) -> bool needs { gasho.tn.T, std.sys.Clock } {
+priv fn wait_for(fd: i32, what: i32, deadline: Option<u64>) -> bool needs { gasho.c.C, std.sys.Clock } {
     let timeout: i64 = -1
     if deadline is .Some(d) {
         match left(d) {
@@ -93,15 +93,15 @@ priv fn wait_for(fd: i32, what: i32, deadline: Option<u64>) -> bool needs { gash
     }
     let fds: Vec<i32> = [fd]
     let events: Vec<i32> = [what]
-    gasho.tn.T.poll(fds, mut events, timeout) > 0
+    gasho.c.C.poll(fds, mut events, timeout) > 0
 }
 
 /// Reads until the end; false when it was not reached before `deadline`.
-priv fn read_all(fd: i32, deadline: Option<u64>, mut into: std.bytes.Bytes) -> bool needs { gasho.tn.T, std.sys.Clock } {
+priv fn read_all(fd: i32, deadline: Option<u64>, mut into: std.bytes.Bytes) -> bool needs { gasho.c.C, std.sys.Clock } {
     let buf = Vec.filled<u8>(65536, 0)
     loop {
         if !wait_for(fd, gasho.tn.READ, deadline) { return false }
-        let n = gasho.tn.T.fd_read(fd, mut buf)
+        let n = gasho.c.C.fd_read(fd, mut buf)
         if n == 0 { return true }
         if n < 0 {
             if gasho.tn.is_would_block(n) { continue }
@@ -113,11 +113,11 @@ priv fn read_all(fd: i32, deadline: Option<u64>, mut into: std.bytes.Bytes) -> b
 
 /// The body of the hook server's answer to `body` at `path` when it is a 200, else None. With no `deadline`, it waits
 /// until Claude Code ends the hook at its timeout.
-priv fn ask(socket: str, path: str, body: str, secret: Option<str>, deadline: Option<u64>) -> Option<str> needs { gasho.tn.T, std.sys.Clock } {
+priv fn ask(socket: str, path: str, body: str, secret: Option<str>, deadline: Option<u64>) -> Option<str> needs { gasho.c.C, std.sys.Clock } {
     let fd = match send_request(socket, path, body, secret, deadline) { .Some(f) => f, .None => { return .None } }
     let answer = std.bytes.Bytes.new()
     let whole = read_all(fd, deadline, mut answer)
-    gasho.tn.T.fd_close(fd)
+    gasho.c.C.fd_close(fd)
     if !whole { return .None }
     body_of(answer.view_of())
 }
@@ -155,16 +155,16 @@ priv fn body_of(answer: [u8]) -> Option<str> {
 /// sends the session's id, its context window and the plan's usage limits to gasho-daemon, and runs the status line
 /// command the user set up (if any) with the same JSON, passing on what that prints and its exit code. It never fails
 /// the status line: gasho-daemon being away only means that nothing is sent.
-pub fn statusline_relay() -> u8 needs { std.sys.Stdio, std.sys.Clock, gasho.tn.T, gasho.c.C } {
+pub fn statusline_relay() -> u8 needs { std.sys.Stdio, std.sys.Clock, gasho.c.C } {
     let input = read_stdin()
     let user = gasho.c.env_non_empty("GASHO_STATUSLINE_COMMAND")
     // Ignores SIGPIPE: a command that reads none of the input ends the pipe, which is no failure.
-    let _ = gasho.tn.T.signal_pipe(0u64)
+    let _ = gasho.c.C.signal_pipe(0u64)
     let child: Option<i32> = match user { .Some(c) => start_user_command(c, input.view_of()), .None => .None }
     send_update(input.view_of())
     match child {
         .Some(pid) => {
-            let status = gasho.tn.T.waitpid(pid, 1u8)
+            let status = gasho.c.C.waitpid(pid, 1u8)
             if status < 0 || status >= 65536 { 1u8 } else { status.to_u8() }
         }
         .None => 0u8
@@ -173,7 +173,7 @@ pub fn statusline_relay() -> u8 needs { std.sys.Stdio, std.sys.Clock, gasho.tn.T
 
 /// Runs the user's status line command as Claude Code would (bash, else sh), with the JSON on its stdin and the relay's
 /// stdout and stderr. None when it could not be started.
-priv fn start_user_command(command: str, input: [u8]) -> Option<i32> needs { gasho.tn.T, gasho.c.C } {
+priv fn start_user_command(command: str, input: [u8]) -> Option<i32> needs { gasho.c.C } {
     let env: Vec<str> = []
     for e in gasho.c.environment() {
         let keep = true
@@ -185,26 +185,26 @@ priv fn start_user_command(command: str, input: [u8]) -> Option<i32> needs { gas
     for shell in ["bash", "/bin/sh"] {
         let spec = gasho.tn.Spec { cwd: "".clone(), failed: "".clone(), paths: gasho.tn.candidates(shell, env), args: [shell.clone(), "-c".clone(), command.clone()], env: env.clone() }
         let bytes = match try spec.encode() { .Ok(b) => b, .Err(_) => { return .None } }
-        let ends = gasho.tn.T.pipe()
+        let ends = gasho.c.C.pipe()
         if ends < 0 { return .None }
         let rd = (ends & 0xffffffff).to_i32()
         let wr = (ends >> 32).to_i32()
-        let pid = gasho.tn.T.spawn(bytes, rd, -2i32, -2i32, 0u8)
-        gasho.tn.T.fd_close(rd)
+        let pid = gasho.c.C.spawn(bytes, rd, -2i32, -2i32, 0u8)
+        gasho.c.C.fd_close(rd)
         if pid < 0 {
-            gasho.tn.T.fd_close(wr)
+            gasho.c.C.fd_close(wr)
             // ENOENT: bash is not there.
             if pid == -2 && shell == "bash" { continue }
             return .None
         }
         let _ = gasho.tn.write_all(wr, input)
-        gasho.tn.T.fd_close(wr)
+        gasho.c.C.fd_close(wr)
         return .Some(pid.to_i32())
     }
     .None
 }
 
-priv fn send_update(input: [u8]) needs { gasho.tn.T, gasho.c.C, std.sys.Clock } {
+priv fn send_update(input: [u8]) needs { gasho.c.C, std.sys.Clock } {
     let socket = match gasho.c.env("GASHO_HOOK_SOCKET") { .Some(s) => s, .None => { return } }
     let p = match parse_json(input) { .Some(v) => v, .None => { return } }
     if !gasho.json.is_object(p) { return }
@@ -225,9 +225,9 @@ priv fn send_update(input: [u8]) needs { gasho.tn.T, gasho.c.C, std.sys.Clock } 
     // The hook server answers once it has read the whole update.
     if wait_for(fd, gasho.tn.READ, .Some(deadline)) {
         let buf = Vec.filled<u8>(256, 0)
-        let _ = gasho.tn.T.fd_read(fd, mut buf)
+        let _ = gasho.c.C.fd_read(fd, mut buf)
     }
-    gasho.tn.T.fd_close(fd)
+    gasho.c.C.fd_close(fd)
 }
 
 // ---- The worktree guard ------------------------------------------------------------------------------------------------
@@ -268,7 +268,7 @@ pub fn worktree_guard() needs { std.sys.Stdio } {
 /// The PermissionRequest hook for Claude's questions: it passes the question to gasho-daemon's hook server on `socket`,
 /// waits until it is answered in Gasho, and prints the answer to that question, and nothing else of the reply. It
 /// prints nothing when gasho-daemon is away or gives no decision: Claude Code's own dialog then stays.
-pub fn question_hook(socket: str) needs { std.sys.Stdio, std.sys.Clock, gasho.tn.T, gasho.c.C } {
+pub fn question_hook(socket: str) needs { std.sys.Stdio, std.sys.Clock, gasho.c.C } {
     let input = read_stdin()
     let question = match parse_json(input.view_of()) { .Some(v) => v, .None => { return } }
     let body = std.text.from_utf8_lossy(input.view_of())
@@ -342,7 +342,7 @@ priv fn answers_fit(input: gasho.json.Value, answers: gasho.json.Value) -> bool 
 /// The UserPromptSubmit hook: asks gasho-daemon's hook server on `socket` what is to be told to Claude with the message,
 /// and prints that, and nothing else of the reply: Claude Code tells Claude whatever this hook prints, and a decision to
 /// block would keep the message from it.
-pub fn prompt_hook(socket: str) needs { std.sys.Stdio, std.sys.Clock, gasho.tn.T, gasho.c.C } {
+pub fn prompt_hook(socket: str) needs { std.sys.Stdio, std.sys.Clock, gasho.c.C } {
     let input = read_stdin()
     let body = std.text.from_utf8_lossy(input.view_of())
     let until = std.sys.Clock.now() + PROMPT_WAIT_MS * 1000000u64

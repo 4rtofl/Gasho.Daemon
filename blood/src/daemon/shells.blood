@@ -2,42 +2,694 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The login shells of the sessions’ folders (shells.rs) over the terminal host.
-// Owned by the task "端末ホスト": write what is unported here.
+// The shells of the sessions' folders, in terminals of browsers' panels (shells.rs; 4rtofl/Gasho.Epic#84, #100): one
+// login shell per folder, run by gasho-terminal-host as the sessions' terminals are (gasho.terminals), so that it
+// outlives the panels, the browsers and restarts of gasho-daemon. Their sockets are in the state folder's shells/, apart
+// from the sessions' terminals/: the list of sessions, `gasho-daemon attach` and the clean-ups of sessions never see
+// them.
+//
+// The Gasho server names each terminal (one browser's panel) that it opens; the daemon attaches each to the shell of its
+// session's folder with a connection of its own (`attach`), so two browsers on one folder are two viewers of one shell,
+// and the shell takes the size of the one opened last. A terminal's output goes to the Gasho server gathered
+// (OUTPUT_GATHER, at most OUTPUT_CHUNK a message). While the Gasho server's connection has much waiting to be written
+// (PENDING_LIMIT), output is dropped, and the screen sent again (`reset`) once it has gone; the Gasho server asks the
+// same for a slow browser (terminal.redraw). Keys are never logged: only that a terminal opened, closed or ended.
+//
+// The connections to the shells' hosts are read by the main loop; a thread of its own only starts a shell (which waits).
 
 namespace gasho.daemon.shells
 
-pub struct State {}
+/// The shells that may run on one working server at a time (those that exited and still show their end are not counted).
+pub const MAX_SHELLS: u64 = 8
+/// How long output is gathered before it is sent.
+const OUTPUT_GATHER_MS: u64 = 20
+/// The most text one terminal.output carries.
+const OUTPUT_CHUNK: u64 = 65536
+/// The most keys one terminal.input carries.
+const INPUT_LIMIT: u64 = 65536
+/// Output is dropped while this much waits to be written to the Gasho server, and drawn again once half of it has gone.
+pub const PENDING_LIMIT: u64 = 4194304
+/// How often a terminal whose output was dropped looks whether it may draw again.
+const PENDING_CHECK_MS: u64 = 100
+/// How long the shell's host may take to take a terminal: with the 5 s of the `hello` before it, less than the 15 s the
+/// Gasho server waits for terminal.opened.
+const ATTACH_WAIT_MS: u64 = 8000
+/// When what could not be written to a host is tried again.
+const WRITE_AGAIN_MS: u64 = 10
+
+const NO_SESSION: str = "セッションが見つかりません。"
+const LOST: str = "シェルの端末との接続が切れました。"
+const NO_ANSWER: str = "シェルが応答していません。少し待って、もう一度開いてください。"
+
+priv fn not_attached(e: str) -> str {
+    "シェルの端末につなげませんでした: $e"
+}
+
+priv fn too_many() -> str {
+    "この working server で開けるシェルは $MAX_SHELLS つまでです。ほかのフォルダーのシェルを終了してください。"
+}
+
+/// The sizes the Gasho server lets through: 2 to 500 columns, 1 to 200 rows.
+pub fn clamp_size(cols: i64, rows: i64) -> (u64, u64) {
+    let c = if cols < 2 { 2i64 } else if cols > 500 { 500i64 } else { cols }
+    let r = if rows < 1 { 1i64 } else if rows > 200 { 200i64 } else { rows }
+    (c.to_u64(), r.to_u64())
+}
+
+/// The name of the shell of `cwd`: its terminal's socket and systemd scope.
+pub fn shell_name(cwd: str) -> str {
+    let hash = std.crypto.sha256(std.bytes.of_str(cwd))
+    let digits = std.bytes.of_str("0123456789abcdef")
+    let hex = std.bytes.Bytes.new()
+    for i in 0..8u64 {
+        let b = hash[i].to_u64()
+        hex.push_byte(digits[b >> 4])
+        hex.push_byte(digits[b & 15u64])
+    }
+    "gasho-shell-${std.text.from_utf8_lossy(hex.view_of())}"
+}
+
+/// The user's login shell: SHELL, else the one the user database names, else /bin/sh.
+pub fn login_shell(env: Vec<str>) -> str needs { gasho.c.C } {
+    if gasho.tn.env_get(env, "SHELL") is .Some(s) {
+        if s.starts_with("/") { return s.clone() }
+    }
+    let named = gasho.tn.result_text(gasho.c.C.login_shell())
+    if named.starts_with("/") { return named }
+    "/bin/sh".clone()
+}
+
+/// What starting a shell needs.
+pub struct Settings {
+    pub terminals: gasho.terminals.Terminals
+    /// What the shells run with: the sessions' terminals' (clean_env), nothing of gasho-daemon's settings.
+    pub env: Vec<str>
+    /// Held while a shell is started: two opens of one folder start one shell, and the limit is not passed.
+    pub starting: u64
+}
+
+pub fn settings(dir: str, env: Vec<str>, host: str, scopes: bool) -> Settings needs { gasho.c.C } {
+    Settings { terminals: gasho.terminals.Terminals.in_dir(dir, env, host, scopes), env: env.clone(), starting: gasho.c.C.lock_new() }
+}
+
+/// A terminal attached to a shell.
+struct Conn {
+    terminal: str
+    shell: str
+    cwd: str
+    fd: i32
+    token: u64
+    /// The host answered the attach; false while it is waited for (the terminal is still in `opening`).
+    attached: bool
+    /// What the host sent and is not yet a whole line.
+    rx: std.bytes.Bytes
+    /// What could not be written to it yet.
+    tx: std.bytes.Bytes
+    /// The output gathered for the Gasho server.
+    buf: std.bytes.Bytes
+    /// The first output is the screen as it is.
+    reset: bool
+    /// Output is not passed on until the screen comes again: after a redraw, or while too much waits.
+    waiting_reset: bool
+    dropped: bool
+    gathering: bool
+    /// The opening it is of, while `attached` is false.
+    opening: u64
+}
+
+pub struct State {
+    pub settings: Option<Settings>
+    /// The terminals attached, or being attached.
+    conns: Vec<Conn>
+    /// Those being opened, by the Gasho server's ids: one closed meanwhile is taken out, and then not attached.
+    opening: Map<str, u64>
+    next_opening: u64
+}
 
 pub fn new() -> State {
-    State {}
+    State { settings: .None, conns: Vec.new(), opening: Map.new(), next_opening: 0u64 }
+}
+
+/// A terminal that a thread readied the shell of.
+pub struct Ensured {
+    terminal: str
+    opening: u64
+    name: str
+    cwd: str
+    cols: u64
+    rows: u64
+    error: Option<str>
+}
+
+/// What this part's threads post back to the main loop (gasho.daemon.Event.Shells).
+pub enum Event {
+    Ensured(Ensured)
+}
+
+struct Job {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    terminals: gasho.terminals.Terminals
+    env: Vec<str>
+    starting: u64
+    what: Ensured
+}
+
+struct Ending {
+    terminals: gasho.terminals.Terminals
+    shell: str
+}
+
+priv fn index_of(s: State, terminal: str) -> Option<u64> {
+    s.conns.find_index(|c| c.terminal == terminal)
+}
+
+priv fn opened(mut out: Vec<gasho.proto.DaemonToHub>, terminal: str, error: Option<str>) {
+    out.push(gasho.proto.DaemonToHub.TerminalOpened(gasho.proto.DaemonToHubTerminalOpened { error: error.clone(), terminal: terminal.clone() }))
+}
+
+/// Ends the opening: whether the terminal was still to be opened. Only then is terminal.open answered.
+priv fn end_opening(mut s: State, terminal: str, opening: u64) -> bool {
+    if s.opening.get_cloned(terminal) != .Some(opening) { return false }
+    let _ = s.opening.remove(terminal)
+    true
+}
+
+priv fn refuse(mut s: State, mut out: Vec<gasho.proto.DaemonToHub>, terminal: str, opening: u64, error: str) {
+    if end_opening(mut s, terminal, opening) { opened(mut out, terminal, .Some(error.clone())) }
+}
+
+// ---- Opening -----------------------------------------------------------------------------------------------------------
+
+/// What the host of the shell `name` says about itself; None when there is none.
+priv fn ask(t: gasho.terminals.Terminals, name: str) -> Result<Option<gasho.terminals.HostHello>, str> needs { gasho.c.C, std.sys.Clock } {
+    match try t.hello(name) {
+        .Ok(h) => .Ok(.Some(move h))
+        .Err(e) => if e.gone { .Ok(.None) } else { .Err(NO_ANSWER.clone()) }
+    }
+}
+
+/// Closes the host of the shell `name`, and waits for its socket to go (a host that closes removes it).
+priv fn close_host(t: gasho.terminals.Terminals, name: str) needs { gasho.c.C, std.sys.Clock, std.sys.Fs } {
+    t.kill_terminal(name)
+    let socket = t.socket_of(name)
+    let end = std.sys.Clock.now() + 2000000000u64
+    while (std.sys.Fs.exists(socket) catch { _ => { false } }) && std.sys.Clock.now() < end {
+        let fds: Vec<i32> = []
+        let events: Vec<i32> = []
+        let _ = gasho.c.C.poll(fds, mut events, 20i64)
+    }
+}
+
+/// The shell `name` runs: one that answers is kept, one that exited is closed and started again. One that does not answer
+/// may run on (4rtofl/Gasho.Epic#1366): it is kept too, and the terminal refused. None when it runs, else why not.
+priv fn ensure_shell(job: Job) -> Option<str> needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } {
+    let name = job.what.name.clone()
+    // Asked before `starting` is taken: the wait for a slow host holds up no other terminal.
+    match ask(job.terminals, name) {
+        .Ok(h) => if h is .Some(x) {
+            if x.exited is .None { return .None }
+        },
+        .Err(e) => { return .Some(e.clone()) }
+    }
+    gasho.c.C.lock(job.starting)
+    let error = start_shell(job)
+    gasho.c.C.unlock(job.starting)
+    error
+}
+
+priv fn start_shell(job: Job) -> Option<str> needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.mem.Arena } {
+    let name = job.what.name.clone()
+    let cwd = job.what.cwd.clone()
+    // Another terminal may have started it meanwhile.
+    match ask(job.terminals, name) {
+        .Ok(h) => if h is .Some(x) {
+            if x.exited is .None { return .None }
+            close_host(job.terminals, name)
+        },
+        .Err(e) => { return .Some(e.clone()) }
+    }
+    if job.terminals.running() >= MAX_SHELLS { return .Some(too_many()) }
+    let folder = match try std.sys.Fs.list(cwd) { .Ok(_) => true, .Err(e) => e.kind == .Denied }
+    if !folder { return .Some("セッションのフォルダーがありません: $cwd") }
+    let start = gasho.terminals.TerminalStart { name: name.clone(), cwd: cwd.clone(), file: login_shell(job.env), args: ["-l".clone()], env: job.env.clone() }
+    match try job.terminals.start_sized(start, job.what.cols, job.what.rows) {
+        .Ok(_) => .None
+        .Err(e) => .Some("シェルを起動できませんでした: ${e.message}")
+    }
+}
+
+priv fn run_job(move job: Job) needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let error: Option<str> = .None
+    // A thread has its own arena: the main one cannot be taken into it.
+    provide { std.mem.Arena } {
+        error = ensure_shell(job)
+    }
+    let Job { post, terminals: _, env: _, starting: _, what } = move job
+    let done = Ensured { terminal: what.terminal.clone(), opening: what.opening, name: what.name.clone(), cwd: what.cwd.clone(), cols: what.cols, rows: what.rows, error: move error }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Shells(Event.Ensured(move done)), { move x => let _ = x })
+    gasho.rt.done(move post)
+}
+
+priv fn lost_job(move job: Job) {
+    let Job { post, terminals: _, env: _, starting: _, what: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// terminal.open: attaches the terminal to the shell of `cwd` (the folder of the session it names; None when there is no
+/// such session), starting the shell if there is none. Answered with terminal.opened, then the screen; one closed
+/// meanwhile is not attached, and gets no answer.
+pub fn open(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut out: Vec<gasho.proto.DaemonToHub>, terminal: str, cwd: Option<str>, cols: i64, rows: i64) needs { std.sys.Poll, std.sys.Clock, std.sys.Threads, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } {
+    // The same id again: the terminal before it is detached first.
+    let _ = close_quietly(mut s, mut l, terminal)
+    s.next_opening += 1
+    let opening = s.next_opening
+    let _ = s.opening.put(terminal.clone(), opening)
+    let folder = match cwd {
+        .Some(c) => c.clone()
+        .None => {
+            refuse(mut s, mut out, terminal, opening, NO_SESSION.clone())
+            return
+        }
+    }
+    let size = clamp_size(cols, rows)
+    let what = Ensured { terminal: terminal.clone(), opening: opening, name: shell_name(folder), cwd: folder.clone(), cols: size.0, rows: size.1, error: .None }
+    match s.settings {
+        .Some(set) => {
+            let job = Job { post: gasho.rt.post(l), terminals: set.terminals.clone(), env: set.env.clone(), starting: set.starting, what: move what }
+            if !gasho.rt.spawn(mut l, move job, run_job, lost_job) {
+                refuse(mut s, mut out, terminal, opening, "シェルを起動できませんでした: no thread can be started")
+            }
+        }
+        .None => refuse(mut s, mut out, terminal, opening, "シェルを起動できませんでした: the shells are not set up"),
+    }
+}
+
+/// The shell is there: attaches the terminal to it, unless it was closed meanwhile (attached, it would give the shell
+/// its size).
+pub fn on_ensured(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut out: Vec<gasho.proto.DaemonToHub>, move e: Event) needs { gasho.c.C, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    let done = match move e { .Ensured(d) => d }
+    if done.error is .Some(why) {
+        gasho.util.log("terminal ${done.terminal}: could not open the shell of ${done.cwd}: $why")
+        refuse(mut s, mut out, done.terminal, done.opening, why)
+        return
+    }
+    if s.opening.get_cloned(done.terminal) != .Some(done.opening) { return }
+    let socket = match s.settings {
+        .Some(set) => set.terminals.socket_of(done.name)
+        .None => { return }
+    }
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), 1000u64)
+    if fd < 0 {
+        could_not_attach(mut s, mut out, done.terminal, done.opening, done.cwd, not_attached(gasho.tn.os_error(fd)))
+        return
+    }
+    let fd32 = fd.to_i32()
+    let token = gasho.rt.token(mut l)
+    watch(mut l, token, fd32)
+    let conn = Conn { terminal: done.terminal.clone(), shell: done.name.clone(), cwd: done.cwd.clone(), fd: fd32, token: token, attached: false, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), buf: std.bytes.Bytes.new(), reset: true, waiting_reset: false, dropped: false, gathering: false, opening: done.opening }
+    s.conns.push(move conn)
+    let at = s.conns.len() - 1
+    let attach = gasho.json.object_new()
+    attach.set("op", gasho.json.text("attach"))
+    attach.set("cols", gasho.json.Value.UInt(done.cols))
+    attach.set("rows", gasho.json.Value.UInt(done.rows))
+    let line = "${gasho.json.write(attach)}\n"
+    s.conns[at].tx.push_str(line)
+    flush_tx(mut s, mut l, at)
+    gasho.rt.after(mut l, "shells.attach", done.terminal, ATTACH_WAIT_MS, 0u64)
+}
+
+priv fn could_not_attach(mut s: State, mut out: Vec<gasho.proto.DaemonToHub>, terminal: str, opening: u64, cwd: str, why: str) needs { std.sys.Stdio, std.sys.Clock } {
+    gasho.util.log("terminal $terminal: could not attach to the shell of $cwd: $why")
+    refuse(mut s, mut out, terminal, opening, why)
+}
+
+priv fn watch(mut l: gasho.rt.Loop<gasho.daemon.Event>, token: u64, raw: i32) needs { std.sys.Poll } {
+    let fd = std.os.from_raw(raw)
+    let _ = gasho.rt.watch(mut l, token, fd.borrow())
+    let _ = std.os.into_raw(move fd)
+}
+
+priv fn unwatch(mut l: gasho.rt.Loop<gasho.daemon.Event>, raw: i32) needs { std.sys.Poll } {
+    let fd = std.os.from_raw(raw)
+    gasho.rt.unwatch(mut l, fd.borrow())
+    let _ = std.os.into_raw(move fd)
+}
+
+/// Closes connection `i` and forgets it.
+priv fn drop_conn(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, i: u64) needs { gasho.c.C, std.sys.Poll } {
+    let terminal = s.conns[i].terminal.clone()
+    for name in ["shells.attach", "shells.flush", "shells.check", "shells.write"] {
+        gasho.rt.cancel(mut l, name, terminal)
+    }
+    unwatch(mut l, s.conns[i].fd)
+    gasho.c.C.shutdown_write(s.conns[i].fd)
+    gasho.c.C.fd_close(s.conns[i].fd)
+    let _ = try s.conns.remove(i)
+}
+
+// ---- What passes -------------------------------------------------------------------------------------------------------
+
+/// Sends the output gathered.
+priv fn flush_output(mut s: State, mut out: Vec<gasho.proto.DaemonToHub>, i: u64) {
+    let text = std.text.from_utf8_lossy(s.conns[i].buf.view_of())
+    s.conns[i].buf.clear()
+    let at: u64 = 0
+    while at < text.len() {
+        let end = if text.len() - at > OUTPUT_CHUNK { at + OUTPUT_CHUNK } else { text.len() }
+        while !text.is_char_boundary(end) { end -= 1 }
+        let reset: Option<bool> = if s.conns[i].reset { .Some(true) } else { .None }
+        out.push(gasho.proto.DaemonToHub.TerminalOutput(gasho.proto.DaemonToHubTerminalOutput { data: text[at..end].clone(), reset: reset, terminal: s.conns[i].terminal.clone() }))
+        s.conns[i].reset = false
+        at = end
+    }
+}
+
+priv fn flush_tx(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, i: u64) needs { gasho.c.C, std.sys.Clock } {
+    let view = s.conns[i].tx.view_of()
+    if view.len() == 0 { return }
+    let n = gasho.c.C.fd_write(s.conns[i].fd, view)
+    // A connection that is gone is told by its reading side.
+    let written = if n > 0 { n.to_u64() } else if gasho.tn.is_would_block(n) { 0u64 } else { view.len() }
+    let rest = std.slice.to_vec(view[written..view.len()])
+    s.conns[i].tx.clear()
+    s.conns[i].tx.push_bytes(rest)
+    if !rest.is_empty() { gasho.rt.after(mut l, "shells.write", s.conns[i].terminal, WRITE_AGAIN_MS, 0u64) }
+}
+
+priv fn send_line(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, i: u64, v: gasho.json.Value) needs { gasho.c.C, std.sys.Clock } {
+    let line = "${gasho.json.write(v)}\n"
+    s.conns[i].tx.push_str(line)
+    flush_tx(mut s, mut l, i)
+}
+
+priv fn redraw_order() -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("redraw", gasho.json.Value.Bool(true))
+    o
+}
+
+/// The end the host tells: the shell's code (128 + the signal that ended it, as shells tell it), none when it was ended
+/// (terminal.end: the host tells -1).
+priv fn exit_code_of(exit: gasho.json.Value) -> Option<i64> {
+    match exit.i64_at("signal") {
+        .Some(sig) => {
+            if sig != 0 { return .Some(128i64 + sig) }
+        }
+        .None => {}
+    }
+    match exit.i64_at("code") {
+        .Some(c) => if c >= 0 { .Some(c) } else { .None }
+        .None => .None
+    }
+}
+
+/// The shell's end, or the loss of its host: the terminal hears it and is gone.
+priv fn ended(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut out: Vec<gasho.proto.DaemonToHub>, i: u64, code: Option<i64>, error: Option<str>) needs { gasho.c.C, std.sys.Poll } {
+    flush_output(mut s, mut out, i)
+    let terminal = s.conns[i].terminal.clone()
+    drop_conn(mut s, mut l, i)
+    out.push(gasho.proto.DaemonToHub.TerminalExit(gasho.proto.DaemonToHubTerminalExit { code: code, error: error.clone(), terminal: terminal }))
+}
+
+/// The host's answer to the attach. False when the terminal is gone (refused, or closed meanwhile).
+priv fn first_line(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut out: Vec<gasho.proto.DaemonToHub>, i: u64, line: [u8]) -> bool needs { gasho.c.C, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+    let terminal = s.conns[i].terminal.clone()
+    let cwd = s.conns[i].cwd.clone()
+    let opening = s.conns[i].opening
+    let why: Option<str> = .None
+    match try gasho.json.parse_bytes(line) {
+        .Ok(m) => {
+            if m.bool_at("ok") != .Some(true) {
+                let said = m.str_at("error") ?? "refused".clone()
+                why = .Some(not_attached(said))
+            }
+        }
+        .Err(_) => why = .Some(not_attached("a bad answer")),
+    }
+    gasho.rt.cancel(mut l, "shells.attach", terminal)
+    if why is .Some(w) {
+        drop_conn(mut s, mut l, i)
+        could_not_attach(mut s, mut out, terminal, opening, cwd, w)
+        return false
+    }
+    if !end_opening(mut s, terminal, opening) {
+        drop_conn(mut s, mut l, i)
+        return false
+    }
+    s.conns[i].attached = true
+    opened(mut out, terminal, .None)
+    gasho.util.log("terminal $terminal: opened the shell of $cwd")
+    true
+}
+
+/// A line of the host after its first. False when it was the end.
+priv fn passed_line(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut out: Vec<gasho.proto.DaemonToHub>, i: u64, line: [u8], pending: u64) -> bool needs { gasho.c.C, std.sys.Poll, std.sys.Clock } {
+    let m = match try gasho.json.parse_bytes(line) { .Ok(m) => m, .Err(_) => { return true } }
+    if m.str_at("out") is .Some(text) {
+        if m.bool_at("reset") == .Some(true) {
+            s.conns[i].waiting_reset = false
+            s.conns[i].dropped = false
+            gasho.rt.cancel(mut l, "shells.check", s.conns[i].terminal)
+            s.conns[i].buf.clear()
+            s.conns[i].reset = true
+        }
+        if s.conns[i].waiting_reset || s.conns[i].dropped { return true }
+        if pending > PENDING_LIMIT {
+            s.conns[i].dropped = true
+            s.conns[i].buf.clear()
+            s.conns[i].gathering = false
+            gasho.rt.cancel(mut l, "shells.flush", s.conns[i].terminal)
+            gasho.rt.after(mut l, "shells.check", s.conns[i].terminal, PENDING_CHECK_MS, PENDING_CHECK_MS)
+            return true
+        }
+        s.conns[i].buf.push_str(text)
+        if s.conns[i].buf.len() >= OUTPUT_CHUNK {
+            flush_output(mut s, mut out, i)
+            s.conns[i].gathering = false
+            gasho.rt.cancel(mut l, "shells.flush", s.conns[i].terminal)
+        } else if !s.conns[i].gathering {
+            s.conns[i].gathering = true
+            gasho.rt.after(mut l, "shells.flush", s.conns[i].terminal, OUTPUT_GATHER_MS, 0u64)
+        }
+    }
+    if m.get("exit") is .Some(exit) {
+        ended(mut s, mut l, mut out, i, exit_code_of(exit), .None)
+        return false
+    }
+    true
+}
+
+/// Ready(token) of the loop: whether it was one of the connections to the hosts. `pending`: the bytes waiting to be
+/// written to the Gasho server.
+pub fn on_readable(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut out: Vec<gasho.proto.DaemonToHub>, token: u64, pending: u64) -> bool needs { gasho.c.C, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+    let i = match s.conns.find_index(|c| c.token == token) { .Some(i) => i, .None => { return false } }
+    let chunk = Vec.filled<u8>(65536, 0)
+    let n = gasho.c.C.fd_read(s.conns[i].fd, mut chunk)
+    if n < 0 && gasho.tn.is_would_block(n) { return true }
+    if n <= 0 {
+        if s.conns[i].attached {
+            ended(mut s, mut l, mut out, i, .None, .Some(LOST.clone()))
+        } else {
+            let terminal = s.conns[i].terminal.clone()
+            let cwd = s.conns[i].cwd.clone()
+            let opening = s.conns[i].opening
+            drop_conn(mut s, mut l, i)
+            could_not_attach(mut s, mut out, terminal, opening, cwd, not_attached("the shell's terminal closed the connection"))
+        }
+        return true
+    }
+    s.conns[i].rx.push_bytes(chunk[0..n.to_u64()])
+    let all = std.slice.to_vec(s.conns[i].rx.view_of())
+    let from: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(all, from, all.len(), '\n')
+        if end == all.len() { break }
+        let alive = if s.conns[i].attached {
+            passed_line(mut s, mut l, mut out, i, all[from..end], pending)
+        } else {
+            first_line(mut s, mut l, mut out, i, all[from..end])
+        }
+        if !alive { return true }
+        from = end + 1
+    }
+    s.conns[i].rx.clear()
+    s.conns[i].rx.push_bytes(all[from..all.len()])
+    true
+}
+
+/// A timer of a terminal (`name` starts with "shells.", `terminal` is its argument).
+pub fn timer(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut out: Vec<gasho.proto.DaemonToHub>, name: str, terminal: str, pending: u64) needs { gasho.c.C, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+    let i = match index_of(s, terminal) { .Some(i) => i, .None => { return } }
+    if name == "shells.flush" {
+        s.conns[i].gathering = false
+        flush_output(mut s, mut out, i)
+    } else if name == "shells.write" {
+        flush_tx(mut s, mut l, i)
+    } else if name == "shells.check" {
+        if s.conns[i].dropped && !s.conns[i].waiting_reset && pending <= PENDING_LIMIT / 2 {
+            s.conns[i].waiting_reset = true
+            send_line(mut s, mut l, i, redraw_order())
+        }
+    } else if name == "shells.attach" && !s.conns[i].attached {
+        let cwd = s.conns[i].cwd.clone()
+        let opening = s.conns[i].opening
+        drop_conn(mut s, mut l, i)
+        could_not_attach(mut s, mut out, terminal, opening, cwd, NO_ANSWER.clone())
+    }
+}
+
+/// The attached connection of `terminal`.
+priv fn attached(s: State, terminal: str) -> Option<u64> {
+    match index_of(s, terminal) {
+        .Some(i) => if s.conns[i].attached { .Some(i) } else { .None }
+        .None => .None
+    }
+}
+
+/// terminal.input: keys typed into the terminal, passed on as they are (never logged).
+pub fn input(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str, data: str) needs { gasho.c.C, std.sys.Clock } {
+    if data.len() > INPUT_LIMIT { return }
+    let i = match attached(s, terminal) { .Some(i) => i, .None => { return } }
+    let o = gasho.json.object_new()
+    o.set("in", gasho.json.text(data))
+    send_line(mut s, mut l, i, o)
+}
+
+/// terminal.resize: the terminal's size, which the shell takes while it is the one opened last.
+pub fn resize(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str, cols: i64, rows: i64) needs { gasho.c.C, std.sys.Clock } {
+    let size = clamp_size(cols, rows)
+    let i = match attached(s, terminal) { .Some(i) => i, .None => { return } }
+    let pair: Vec<gasho.json.Value> = [gasho.json.Value.UInt(size.0), gasho.json.Value.UInt(size.1)]
+    let o = gasho.json.object_new()
+    o.set("resize", gasho.json.Value.Arr(move pair))
+    send_line(mut s, mut l, i, o)
+}
+
+/// terminal.redraw: the screen again, `reset`.
+pub fn redraw(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str) needs { gasho.c.C, std.sys.Clock } {
+    let i = match attached(s, terminal) { .Some(i) => i, .None => { return } }
+    s.conns[i].buf.clear()
+    s.conns[i].gathering = false
+    gasho.rt.cancel(mut l, "shells.flush", terminal)
+    s.conns[i].waiting_reset = true
+    send_line(mut s, mut l, i, redraw_order())
+}
+
+priv fn close_quietly(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str) -> bool needs { gasho.c.C, std.sys.Poll } {
+    let was_opening = s.opening.get_cloned(terminal).is_some()
+    if was_opening { let _ = s.opening.remove(terminal) }
+    match index_of(s, terminal) {
+        .Some(i) => {
+            drop_conn(mut s, mut l, i)
+            true
+        }
+        .None => was_opening
+    }
+}
+
+/// terminal.close: detaches the terminal; the shell runs on.
+pub fn close(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str) needs { gasho.c.C, std.sys.Poll, std.sys.Stdio, std.sys.Clock } {
+    if close_quietly(mut s, mut l, terminal) { gasho.util.log("terminal $terminal: closed") }
+}
+
+priv fn run_ending(move e: Ending) needs { gasho.c.C, std.sys.Clock } {
+    e.terminals.kill_terminal(e.shell)
+}
+
+priv fn lost_ending(move e: Ending) {
+    let Ending { terminals: _, shell: _ } = move e
+}
+
+/// terminal.end: ends the terminal's shell. Every terminal attached to it hears the end from its host, and gets
+/// terminal.exit.
+pub fn end(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>, terminal: str) needs { std.sys.Stdio, std.sys.Clock, std.sys.Threads, gasho.c.C } {
+    let i = match attached(s, terminal) { .Some(i) => i, .None => { return } }
+    let shell = s.conns[i].shell.clone()
+    gasho.util.log("terminal $terminal: ended its shell")
+    match s.settings {
+        .Some(set) => {
+            let _ = gasho.rt.spawn(mut l, Ending { terminals: set.terminals.clone(), shell: shell }, run_ending, lost_ending)
+        }
+        .None => {}
+    }
+}
+
+/// The connection to the Gasho server is new: the terminals of the one before are gone (the browsers open them again).
+pub fn close_all(mut s: State, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { gasho.c.C, std.sys.Poll } {
+    s.opening = Map.new()
+    while s.conns.len() > 0 {
+        drop_conn(mut s, mut l, s.conns.len() - 1)
+    }
+}
+
+// ---- The part's entries ------------------------------------------------------------------------------------------------
+
+priv fn set_up(mut d: gasho.daemon.Daemon) needs { gasho.c.C, std.sys.Fs, std.mem.Arena } {
+    if d.shells.settings is .None {
+        let dir = gasho.util.join(d.cfg.state_dir, "shells")
+        d.shells.settings = .Some(settings(dir, gasho.terminals.own_clean_env(), gasho.terminals.native_host(), true))
+    }
+}
+
+priv fn send_all(mut d: gasho.daemon.Daemon, messages: Vec<gasho.proto.DaemonToHub>) {
+    for m in messages {
+        d.hub.send(m.clone())
+    }
 }
 
 /// The messages of the Gasho server that this part answers; the others are given back.
-pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
     match m {
         .TerminalOpen(_) | .TerminalInput(_) | .TerminalResize(_) | .TerminalClose(_) | .TerminalEnd(_) | .TerminalRedraw(_) => {
-            // unported: the login shells of the sessions’ folders (shells.rs) over the terminal host.
-            gasho.daemon.unported(mut d, m)
+            on_terminal(mut d, mut l, m)
             .None
         }
         _ => .Some(move m)
     }
 }
 
-/// What this part's threads post back to the main loop (gasho.daemon.Event.Shells). Add variants here.
-pub enum Event {
-    Nothing
+priv fn on_terminal(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, m: gasho.proto.HubToDaemon) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    set_up(mut d)
+    let out: Vec<gasho.proto.DaemonToHub> = []
+    match m {
+        .TerminalOpen(o) => {
+            let cwd = gasho.daemon.sessions.folder_of(mut d, o.session_id)
+            open(mut d.shells, mut l, mut out, o.terminal, cwd, o.cols, o.rows)
+        }
+        .TerminalInput(x) => input(mut d.shells, mut l, x.terminal, x.data),
+        .TerminalResize(x) => resize(mut d.shells, mut l, x.terminal, x.cols, x.rows),
+        .TerminalClose(x) => close(mut d.shells, mut l, x.terminal),
+        .TerminalEnd(x) => end(mut d.shells, mut l, x.terminal),
+        .TerminalRedraw(x) => redraw(mut d.shells, mut l, x.terminal),
+        _ => {}
+    }
+    send_all(mut d, out)
 }
 
-pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) {
-    match move e {
-        .Nothing => {}
-    }
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let out: Vec<gasho.proto.DaemonToHub> = []
+    on_ensured(mut d.shells, mut l, mut out, move e)
+    send_all(mut d, out)
 }
 
 /// A timer of this part: one whose name starts with "shells." (gasho.rt.after).
-pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) {}
+pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let out: Vec<gasho.proto.DaemonToHub> = []
+    let pending = d.hub.pending()
+    timer(mut d.shells, mut l, mut out, name, arg, pending)
+    send_all(mut d, out)
+}
+
+/// A watched descriptor of the loop has something to read: one of this part's, or nothing is done.
+pub fn on_fd(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, token: u64) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let out: Vec<gasho.proto.DaemonToHub> = []
+    let pending = d.hub.pending()
+    let _ = on_readable(mut d.shells, mut l, mut out, token, pending)
+    send_all(mut d, out)
+}
 
 /// The connection to the Gasho server was made.
-pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {}
+pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    close_all(mut d.shells, mut l)
+}

@@ -12,12 +12,12 @@ const VERSION: str = "0.1.0"
 const USAGE: str = "usage: gasho-terminal-host <config.json> | statusline-relay | worktree-guard-hook | question-hook <socket> | prompt-hook <socket> | chat-read-hook <attachments>"
 
 pub fn main() needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    provide { gasho.tn.T, gasho.c.C, std.mem.Arena } {
+    provide { gasho.c.C, std.mem.Arena } {
         command()
     }
 }
 
-priv fn command() needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, gasho.tn.T, gasho.c.C, std.mem.Arena } {
+priv fn command() needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let args = std.os.args()
     let arg = if args.len() > 0 { args[0].clone() } else { "".clone() }
     let second = if args.len() > 1 { args[1].clone() } else { "".clone() }

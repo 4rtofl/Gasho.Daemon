@@ -62,21 +62,21 @@ pub struct Info {
     pub cursor_col: u64
 }
 
-pub fn open(cols: u64, rows: u64, scrollback: u64) -> Term needs { gasho.tn.T } {
-    Term { h: gasho.tn.T.term_new(cols, rows, scrollback) }
+pub fn open(cols: u64, rows: u64, scrollback: u64) -> Term needs { gasho.c.C } {
+    Term { h: gasho.c.C.term_new(cols, rows, scrollback) }
 }
 
-pub fn free(move t: Term) needs { gasho.tn.T } {
+pub fn free(move t: Term) needs { gasho.c.C } {
     let Term { h } = move t
-    gasho.tn.T.term_free(h)
+    gasho.c.C.term_free(h)
 }
 
-pub fn Term.feed(t: Term, data: [u8]) needs { gasho.tn.T } {
-    gasho.tn.T.term_feed(t.h, data)
+pub fn Term.feed(t: Term, data: [u8]) needs { gasho.c.C } {
+    gasho.c.C.term_feed(t.h, data)
 }
 
-pub fn Term.resize(t: Term, cols: u64, rows: u64) needs { gasho.tn.T } {
-    gasho.tn.T.term_resize(t.h, cols, rows)
+pub fn Term.resize(t: Term, cols: u64, rows: u64) needs { gasho.c.C } {
+    gasho.c.C.term_resize(t.h, cols, rows)
 }
 
 priv fn u32_at(b: Vec<u8>, at: u64) -> u64 {
@@ -87,16 +87,16 @@ priv fn u64_at(b: Vec<u8>, at: u64) -> u64 {
     u32_at(b, at) | (u32_at(b, at + 4) << 32)
 }
 
-pub fn Term.info(t: Term) -> Info needs { gasho.tn.T } {
-    let b = gasho.tn.result(gasho.tn.T.term_info(t.h))
+pub fn Term.info(t: Term) -> Info needs { gasho.c.C } {
+    let b = gasho.tn.result(gasho.c.C.term_info(t.h))
     Info { mode: u64_at(b, 0), cols: u64_at(b, 8), rows: u64_at(b, 16), history: u64_at(b, 24), cursor_line: u64_at(b, 32), cursor_col: u64_at(b, 40) }
 }
 
 /// What the terminal answered the program since the last call, each as it was (answers are xterm.js's where Alacritty's
 /// differ: a program that tells terminals apart by them sees the same one on both hosts).
-pub fn Term.answers(t: Term) -> Vec<str> needs { gasho.tn.T } {
+pub fn Term.answers(t: Term) -> Vec<str> needs { gasho.c.C } {
     let out: Vec<str> = []
-    let len = gasho.tn.T.term_answers(t.h)
+    let len = gasho.c.C.term_answers(t.h)
     if len == 0 { return out }
     let b = gasho.tn.result(len)
     let at: u64 = 0
@@ -134,8 +134,8 @@ pub struct Row {
 }
 
 /// Line `y` of the screen (negative: above it).
-pub fn Term.row(t: Term, y: i64) -> Row needs { gasho.tn.T } {
-    let raw = gasho.tn.result(gasho.tn.T.term_row(t.h, y))
+pub fn Term.row(t: Term, y: i64) -> Row needs { gasho.c.C } {
+    let raw = gasho.tn.result(gasho.c.C.term_row(t.h, y))
     let cells: Vec<Cell> = []
     let at: u64 = 0
     while at + 15 <= raw.len() {
@@ -171,7 +171,7 @@ priv fn to_text(b: std.bytes.Bytes) -> str {
 }
 
 /// The screen with only dim and reverse video marked (dumpScreen in terminal.ts).
-pub fn dump(t: Term) -> str needs { gasho.tn.T } {
+pub fn dump(t: Term) -> str needs { gasho.c.C } {
     let rows = t.info().rows
     let out = std.bytes.Bytes.new()
     for y in 0..rows {
@@ -264,7 +264,7 @@ priv fn blank(c: Cell) -> bool {
 /// What draws the terminal again in another one of the same size (`attach`): up to `scrollback` lines above the
 /// screen, the screen with its colors and styles, the cursor and the modes that change what keys and the mouse send.
 /// It is what xterm.js's SerializeAddon gave the Node.js host.
-pub fn serialize(t: Term, scrollback: u64) -> str needs { gasho.tn.T } {
+pub fn serialize(t: Term, scrollback: u64) -> str needs { gasho.c.C } {
     let info = t.info()
     let mode = info.mode
     let s = std.bytes.Bytes.new()
