@@ -47,8 +47,8 @@ pub fn osError(arena: std.mem.Allocator, err: anyerror) std.mem.Allocator.Error!
         else => null,
     };
     if (e) |code| {
-        const text = std.mem.span(strerror(@intFromEnum(code)));
-        return std.fmt.allocPrint(arena, "{s} (os error {d})", .{ text, @intFromEnum(code) });
+        const text = std.mem.span(strerror(@backingInt(code)));
+        return std.fmt.allocPrint(arena, "{s} (os error {d})", .{ text, @backingInt(code) });
     }
     return std.fmt.allocPrint(arena, "{t}", .{err});
 }

@@ -75,6 +75,6 @@ pub fn onControl(d: *Daemon, arena: Allocator, op: []const u8, req: json.Value) 
     _ = d;
     _ = arena;
     _ = req;
-    for ([_][]const u8{ "worktree.remove" }) |known| if (std.mem.eql(u8, op, known)) @panic("unported: control " ++ "repo");
+    for ([_][]const u8{"worktree.remove"}) |known| if (std.mem.eql(u8, op, known)) @panic("unported: control " ++ "repo");
     return null;
 }

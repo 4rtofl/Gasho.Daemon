@@ -320,7 +320,11 @@ const Network = struct {
         }) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.BodyTooLarge => return why.fail(n.arena, "{s}", .{try http.errorText(n.arena, e)}),
-            else => return why.fail(n.arena, "fetch failed: {s}", .{try http.errorText(n.arena, e)}),
+            else => {
+                // Not an answer of the server's: the task stays canceled, or the hub's loop would go on for ever.
+                if (e == error.Canceled) n.io.recancel();
+                return why.fail(n.arena, "fetch failed: {s}", .{try http.errorText(n.arena, e)});
+            },
         };
         return .{
             .status = res.status,

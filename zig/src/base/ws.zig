@@ -216,7 +216,7 @@ pub const Connection = struct {
         defer c.write_lock.unlock(c.io);
         var header: [14]u8 = undefined;
         var n: usize = 2;
-        header[0] = 0x80 | @as(u8, @intFromEnum(opcode));
+        header[0] = 0x80 | @as(u8, @backingInt(opcode));
         if (payload.len < 126) {
             header[1] = 0x80 | @as(u8, @intCast(payload.len));
         } else if (payload.len <= 0xffff) {
@@ -254,14 +254,14 @@ pub const Connection = struct {
         while (true) {
             const head = r.takeArray(2) catch return c.readError();
             const fin = head[0] & 0x80 != 0;
-            const opcode: Opcode = @enumFromInt(@as(u4, @truncate(head[0])));
+            const opcode: Opcode = @fromBackingInt(@intCast(@as(u4, @truncate(head[0]))));
             const masked = head[1] & 0x80 != 0;
             if (head[0] & 0x70 != 0 or masked) return error.Protocol;
             var len: u64 = head[1] & 0x7f;
             if (len == 126) len = r.takeInt(u16, .big) catch return c.readError();
             if (len == 127) len = r.takeInt(u64, .big) catch return c.readError();
             if (len > max_frame or assembled.items.len + len > max_message) return error.Protocol;
-            const control = @intFromEnum(opcode) >= 8;
+            const control = @backingInt(opcode) >= 8;
             if (control and (len > 125 or !fin)) return error.Protocol;
             const start = assembled.items.len;
             const into = if (control) try arena.alloc(u8, @intCast(len)) else blk: {

@@ -260,11 +260,14 @@ pub const Hub = struct {
     pub fn flushQueued(h: *Hub) void {
         h.mutex.lockUncancelable(h.io);
         defer h.mutex.unlock(h.io);
+        // Not connected any more: what was gained is dropped, and the hook events stay (the next welcome drops `out`).
+        const connected_now = h.connected();
         if (h.gained) |*kept| {
-            h.queueOut(kept);
-            kept.deinit(h.gpa);
+            if (connected_now) h.queueOut(kept);
+            freeAll(h.gpa, kept);
             h.gained = null;
         }
+        if (!connected_now) return;
         h.queueOut(&h.hooks);
         h.out_more.signal(h.io);
     }
@@ -272,6 +275,12 @@ pub const Hub = struct {
     /// Moves `from` to the end of `out` (the lock is held).
     fn queueOut(h: *Hub, from: *std.ArrayList(Text)) void {
         for (from.items) |t| {
+            // A hook event kept while disconnected was not measured when it was kept.
+            if (t.len > max_message) {
+                log("hub: a message ({s}) of {d} bytes is too large for the Gasho server: it is dropped", .{ kindOf(t), t.len });
+                h.gpa.free(t);
+                continue;
+            }
             h.out.append(h.gpa, t) catch {
                 h.gpa.free(t);
                 continue;
@@ -291,6 +300,7 @@ pub const Hub = struct {
         ca: *std.crypto.Certificate.Bundle,
         /// For the tests: shorter times.
         silent_for: Io.Duration = silent_for,
+        open_within: Io.Duration = open_within,
     };
 
     /// Connects and keeps connecting until canceled (run it with `group.concurrent`). The options' texts live as long.
@@ -346,7 +356,7 @@ pub const Hub = struct {
             var close_code: u16 = close_abnormal;
             var close_reason: []const u8 = "";
 
-            if (task.withTimeout(io, open_within, openConnection, .{ h, target, o.ca })) |socket| {
+            if (task.withTimeout(io, o.open_within, openConnection, .{ h, target, o.ca })) |socket| {
                 opened = true;
                 defer socket.close();
                 var c: Conn = .{
@@ -523,6 +533,14 @@ pub const Hub = struct {
         }
     }
 };
+
+/// The type of a message, from its JSON (which starts with it).
+fn kindOf(text: []const u8) []const u8 {
+    const head = "{\"type\":\"";
+    if (!std.mem.startsWith(u8, text, head)) return "?";
+    const rest = text[head.len..];
+    return rest[0 .. std.mem.findScalar(u8, rest, '"') orelse return "?"];
+}
 
 /// A message of the Gasho server's. One that is no JSON, or not one of the protocol's, is left alone (null); but
 /// orchestration.settings that cannot be read stand for none, not to go on by those sent before. All of it is in

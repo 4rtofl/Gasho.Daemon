@@ -15,3 +15,6 @@ comptime {
 comptime {
     _ = @import("control.zig");
 }
+comptime {
+    _ = @import("hub_test.zig");
+}

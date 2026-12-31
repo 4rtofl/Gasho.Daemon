@@ -77,7 +77,7 @@ pub fn onControl(d: *Daemon, arena: Allocator, op: []const u8, req: json.Value) 
     _ = d;
     _ = arena;
     _ = req;
-    for ([_][]const u8{ "daemon.update" }) |known| if (std.mem.eql(u8, op, known)) @panic("unported: control daemon.update");
+    for ([_][]const u8{"daemon.update"}) |known| if (std.mem.eql(u8, op, known)) @panic("unported: control daemon.update");
     if (std.mem.startsWith(u8, op, "account.")) @panic("unported: control account.*");
     if (std.mem.startsWith(u8, op, "automation.")) @panic("unported: control automation.*");
     return null;
