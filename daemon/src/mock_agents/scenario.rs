@@ -52,6 +52,9 @@ const QUOTED: &str = "{quoted}";
 const WORDS: &str = "{words}";
 const ANSWER: &str = "{answer}";
 
+/// What a text has replaced, as the mock runs, with what is switched on in the session (Switches).
+const SWITCHES: &str = "{switches}";
+
 /// What a text after a step "card" has replaced, as the file is read, with the line that places the card before it.
 const CARD: &str = "{card}";
 
@@ -108,6 +111,8 @@ pub enum Step {
     /// message, once (only Claude Code's scenarios): the mock leaves a mark that gasho-daemon, with the mocks on, takes
     /// (mock_agents::fail_older_page). Not shown.
     OlderPageError(String),
+    /// The agent puts the session in Plan, or leaves it, by itself.
+    PlanMode(bool),
     /// The usage limit of the model is marked as nearly used up, or the turn stops at it as the agent's do, unless
     /// another's is used up already (mock_agents/limits.rs).
     Limit(Limit),
@@ -161,7 +166,7 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 18] = [
+const KINDS: [(&str, &[&str]); 19] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
@@ -178,6 +183,7 @@ const KINDS: [(&str, &[&str]); 18] = [
     ("subagent", &["type", "prompt", "result", "in_background"]),
     ("image", &[]),
     ("older_page_error", &[]),
+    ("plan_mode", &[]),
     ("limit", &[]),
     ("fail", &[]),
 ];
@@ -230,6 +236,37 @@ pub fn answered(text: &str, answer: Option<&str>) -> String {
         Some(a) => text.replace(ANSWER, a),
         None => text.to_string(),
     }
+}
+
+/// What is switched on in a session of a mock, by the inputs or by itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Switches {
+    pub plan: bool,
+    /// None in an agent without Fast.
+    pub fast: Option<bool>,
+    /// The goal it was given last.
+    pub goal: Option<String>,
+    /// It was given the orchestration tools.
+    pub orchestration: bool,
+}
+
+impl Switches {
+    /// A text of a scenario, with SWITCHES replaced with these, a line each.
+    pub fn told(&self, text: &str) -> String {
+        let on = |b: bool| if b { "オン" } else { "オフ" };
+        let mut lines = vec![format!("- Plan：{}", on(self.plan))];
+        lines.extend(self.fast.map(|f| format!("- Fast：{}", on(f))));
+        lines.push(format!("- ゴール：{}", self.goal.as_deref().unwrap_or("なし")));
+        let tools = if self.orchestration { "あり" } else { "なし" };
+        lines.push(format!("- オーケストレーションの道具：{tools}"));
+        text.replace(SWITCHES, &lines.join("\n"))
+    }
+}
+
+/// The goal that `prompt` gives by the command /goal, as Claude Code, Antigravity and Qwen Code take it.
+pub fn goal_of(prompt: &str) -> Option<String> {
+    let goal = prompt.strip_prefix("/goal ")?.trim();
+    (!goal.is_empty()).then(|| goal.to_string())
 }
 
 /// The PNG that a step Image writes: bars of four colours in a checked frame, 192 × 120.
@@ -515,6 +552,7 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
             Step::Image(rel)
         }
         "older_page_error" => Step::OlderPageError(needed("older_page_error")?),
+        "plan_mode" => Step::PlanMode(flag("plan_mode")?),
         "limit" => match text("limit")?.as_str() {
             "near" => Step::Limit(Limit::Near),
             "reached" => Step::Limit(Limit::Reached),
@@ -542,6 +580,7 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Subagent(_) => "subagent",
         Step::Image(_) => "image",
         Step::OlderPageError(_) => "older_page_error",
+        Step::PlanMode(_) => "plan_mode",
         Step::Limit(_) => "limit",
         Step::Fail(_) => "fail",
     })
@@ -647,12 +686,13 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
                 | Step::Image(_)
                 | Step::Call { .. }
                 | Step::OlderPageError(_)
+                | Step::PlanMode(_)
                 | Step::Limit(_)
-        )
+        ) || matches!(s, Step::Text(t) if t.contains(SWITCHES))
     };
     if f.sample.is_some() && steps.iter().any(live) {
         return Err(
-            "wait・automation・question・plan・send_file・background・subagent・image・screen・orchestration・older_page_error・limit の歩みは、動いているところを見るものなので、sample に入れません"
+            "wait・automation・question・plan・send_file・background・subagent・image・screen・orchestration・older_page_error・plan_mode・limit の歩みと、{switches} のある text は、動いているところを見るものなので、sample に入れません"
                 .into(),
         );
     }
@@ -1061,6 +1101,7 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
             | Step::Call { .. }
             | Step::Automation(_)
             | Step::OlderPageError(_)
+            | Step::PlanMode(_)
             | Step::Limit(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
                 id,
@@ -1323,9 +1364,9 @@ mod tests {
         assert_eq!(ids, IDS);
         // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
         // in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 37);
-        assert_eq!(all().offered(Agent::Codex).count(), 32);
-        assert_eq!(all().offered(Agent::Antigravity).count(), 31);
+        assert_eq!(all().offered(Agent::Claude).count(), 39);
+        assert_eq!(all().offered(Agent::Codex).count(), 34);
+        assert_eq!(all().offered(Agent::Antigravity).count(), 33);
         for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
@@ -1376,6 +1417,15 @@ mod tests {
                 "sample",
             ),
             (one("x", r#", "steps": [{ "plan": "" }]"#), "plan"),
+            (one("x", r#", "steps": [{ "plan_mode": "off" }]"#), "plan_mode"),
+            (
+                one("x", r#", "sample": { "order": 9, "prompt": "p" }, "steps": [{ "plan_mode": true }]"#),
+                "sample",
+            ),
+            (
+                one("x", r#", "sample": { "order": 9, "prompt": "p" }, "steps": [{ "text": "{switches}" }]"#),
+                "sample",
+            ),
             (one("x", r#", "steps": [{ "automation": "--on" }]"#), "引数"),
             (one("x", r#", "steps": [{ "automation": [] }]"#), "引数"),
             (one("x", r#", "steps": [{ "automation": ["--on", ""] }]"#), "引数"),
@@ -1613,6 +1663,7 @@ mod tests {
             Step::Subagent(a) => json!({ "subagent": a.description, "type": a.kind, "prompt": a.prompt,
                                          "result": a.result, "in_background": a.background }),
             Step::OlderPageError(m) => json!({ "older_page_error": m }),
+            Step::PlanMode(on) => json!({ "plan_mode": on }),
             Step::Limit(l) => json!({ "limit": l }),
             Step::Fail(m) => json!({ "fail": m }),
         }

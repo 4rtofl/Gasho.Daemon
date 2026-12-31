@@ -192,6 +192,25 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#647）に、Gasho の M
 - Codex（app-server）：`turn/start` の前に `thread/inject_items` で、developer の発言として渡す
 - ACP（Antigravity・Qwen Code・codex-acp）：発言の後ろに、目印（`<gasho-note kind="simplify">`）で囲んだ block を足す。会話を読み直すと発言に混ざるので、目印で外す。`/` で始まる発言（エージェントのコマンド）には足さない
 
+### 入力からの Plan・Fast・ゴール・オーケストレーションの切り替え（#585）
+
+`session.input` の `plan`・`fast`・`goal`・`orchestration` で、エージェントのモードと道具を、会話の途中で切り替えます（4rtofl/Gasho.Epic#2100）。画面は、`inputFeatures`（gasho-daemon が受けるもの）と `agents.*.operations`（そのエージェントで使えるもの）の両方にあるものだけを送ります。付けない入力では、何も変えません。いまの値は `SessionInfo` の `plan`・`fast`・`orchestration` で、エージェントが自分で変えたときも合わせます。
+
+切り替えてからメッセージを送ります。切り替えられなかったときも、メッセージは送り、`command.result` の `unapplied` と理由で伝えます。待たせた入力をあとで送ったときの失敗は、ログにだけ残ります。
+
+| | Claude Code | Codex（app-server） | Antigravity・Qwen Code |
+|---|---|---|---|
+| `plan` | オンは `/plan`。オフは、Shift+Tab を 1 回押すたびに画面のモードを読み、オンにする前のモードで止める。着かなければ、Plan に戻して失敗とする | `thread/settings/update` の `collaborationMode` | `session/set_config_option` の `mode`。オフは、オンにする前のモード |
+| `fast` | `/fast` | `thread/settings/update` の `serviceTier`（`priority`）。`model/list` の `serviceTiers` に無いモデルでは切り替えない | — |
+| `goal` | `/goal <文>` | `turn/start` のあとに `thread/goal/set` | `/goal <文>` |
+| `orchestration` | 道具の無いセッションは、休止と同じ手順で終え、`--mcp-config` を足して `--resume` で開き直す。決まりの文は、UserPromptSubmit の hook の `additionalContext` で渡す | 道具の無いスレッドは、`thread/unsubscribe` のあと、道具を足して `thread/resume` で読み直す。決まりの文は `thread/inject_items` で渡す | 道具の無いセッションは、道具と決まりの文を足して `session/resume`（`session/load`）で開き直す。Qwen Code には渡さない |
+
+- ゴールは、その文だけに効く。空の文、`/`・`!` で始まる文、4,000 文字を超える文は、ゴールにせずにメッセージとして送る。codex-acp のセッションでは、ゴールと Fast を使えない
+- オーケストレーションを一度渡したセッションは、道具を持ったまま、オン・オフだけを替える（`orchestration.rs` の `Switched`）。オフのあいだは、`orchestration_*` の呼び出しを「利用者がオフにした」と断る。動いている子は止めない。オン・オフは記録に持ち、休止・gasho-daemon の起動し直し・フォークのあとも同じ
+- 途中から渡せないとき：チャット、任された子、Reaction の会話、Qwen Code、バックグラウンドの作業が動いているセッション（開き直すと止まるため）、許可のモードを画面から読めない Claude Code（`bypassPermissions` など。開き直すとモードが変わるため）
+- Claude Code と Codex に途中で渡した決まりの文は、会話が要約されると消えることがある。道具は残る
+- 前の版の gasho-daemon が起動したままの端末は、Shift+Tab を受けないので、Plan をオフにできない。休止して再開したあとは、できる
+
 ### 作業の工程の道具 set_steps（#211）
 
 Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP のサーバーを道具 `set_steps` つきでつなぎ、決まりの文に段落（`steps.rs` の `RULE_TEXT`）を足します。図の道具と段落も一緒です。サーバーを渡すのは、それを動かす gasho-daemon のプログラムが分かるとき。Claude Code（Just Chat を含む）・Codex（チャットを含む）・Antigravity（チャットを除く）の渡し方は、上の図と同じです。
@@ -203,7 +222,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 
 ### ほかのエージェントとモデルに任せる道具 orchestration_*（#500）
 
-セッションが、作業の一部をほかのエージェントやモデルのセッション（子）に並列で任せる道具です（4rtofl/Gasho.Epic#1735）。画面からの `session.launch` が `orchestration: true` を付けたセッション（と、その作業を引き継いだセッション）にだけ、同じ MCP のサーバーを `--tools …,orchestration` でつなぎ、決まりの文に段落（`orchestration.rs` の `RULE_TEXT`）を足します。capabilities に `canLaunchOrchestration: true` を言います。渡したかどうかはセッションの記録に持ち、休止からの再開・開き直し・フォークでも同じにします。`gasho-daemon session launch` と自動処理が起動するセッション、チャット、Qwen Code のセッションには渡しません。
+セッションが、作業の一部をほかのエージェントやモデルのセッション（子）に並列で任せる道具です（4rtofl/Gasho.Epic#1735）。画面からの `session.launch` か `session.input` が `orchestration: true` を付けたセッション（と、その作業を引き継いだセッション）にだけ、同じ MCP のサーバーを `--tools …,orchestration` でつなぎ、決まりの文に段落（`orchestration.rs` の `RULE_TEXT`）を足します。capabilities に `canLaunchOrchestration: true` を言います。渡したかどうかはセッションの記録に持ち、休止からの再開・開き直し・フォークでも同じにします。`gasho-daemon session launch` と自動処理が起動するセッション、チャット、Qwen Code のセッションには渡しません。
 
 - `orchestration_roster`：いま使えるモデル（未導入・未ログインのエージェントのものは入らない）と、その特徴・Effort・役割、役割ごとの候補を返す。モデルの一覧をまだ読んでいないエージェント（gasho-daemon を入れてから一度も動かしていないなど）には、その場で聞く。Antigravity と Qwen Code は、会話を開くまで一覧を言わないので、何も送らない会話を gasho-daemon 自身のフォルダーで 1 つ開いて閉じる。30 秒で読めなかったものは、理由とともに `unread` に入れる。`orchestration_delegate` も同じように読み、同じ `unread` を返す。特徴と候補の既定は `orchestration/profiles.rs` の表にあり、特徴は各社の公式の説明にあるものだけを書く。役割は、実装を伴う作業の流れの 5 つ（コード調査・設計・設計レビュー・実装・コードレビュー）と、UI・フロントエンド、軽量作業。役割には `effort`（`recommended` か、利用者が固定した段階）が付く。流れの 5 つには、`recommended` のときに使う段階（`recommended.effort`）と、実装には難しい作業のときの段階（`recommended.hard`）も付く。候補だけに決めた段階があれば、その候補にも `effort` が付く
 - `orchestration_delegate`：サブタスク（1 回に 8 つまで）ごとに子を起動し、指示文を送って、すぐ返す。`isolation: "read"` は司令塔と同じフォルダー、`"worktree"` は今のコミットから `<リポジトリ>-worktrees/<名前>` に作る worktree とブランチで動く。コミットしていない変更は worktree に入らないので、あれば、その子の答えの `warning` で知らせ、`notIncluded` に `git status --porcelain` の行を 20 件まで入れる（残りは数だけ。調べられなくても子は起動し、そのことを `warning` に書く。#569）。`includeUncommitted: true` を渡すと、その変更も含めて worktree を作る（#570。下の「コミットしていない変更を含めて任せる」）。`folder` に別のフォルダーの絶対パスを渡すと、司令塔のフォルダーの代わりに、そのフォルダーか、そのリポジトリの worktree で動く（#551。渡せる司令塔は下の「別のフォルダー」）。起動できなかったものは、理由つきで返す。Effort は、候補の設定、役割の設定、司令塔の渡した `effort`、役割の推奨の段階、モデルの既定の順に決め、モデルに無い段階は、近い段階にする。答えの `effort` は起動した段階で、利用者が固定した段階で起動したときは、`fixedEffort` にその段階が入る。子には、画面の新しいセッションの既定（`agent.defaults`）も、利用者が Codex の config や Claude Code に保存した段階も使わない。Claude Code は既定の段階を一覧で言わないので、公式の文書の段階（`model_catalog.rs` の `default_effort`）を `--effort` で渡す。API 接続と、その文書に無いモデルには渡せず、利用者が Claude Code に保存した段階があれば、それで動く

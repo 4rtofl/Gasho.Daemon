@@ -131,7 +131,10 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `/mock:limit-near` | 利用枠が残りわずか | （「/」からだけ） | いま動いているモデルの利用枠を、5 分のあいだ、96% まで使ったことにする（下の「利用枠の上限」） |
 | `/mock:older-page-error` | 古いページの失敗 | （「/」からだけ。Claude Code だけ） | コマンド（`cat notes/01.md` など）を 40 回実行して、最新のページ（80 件）に入りきらない長さの記録を書き、このセッションの次の古いページの読み込みを、一度だけ失敗させる（下の「古いページの失敗」） |
 
-待つあいだ・質問・完了で終わるやりとり・確認で終わるやりとり・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つ・オーケストレーションの 7 つ・利用枠が残りわずか・古いページの失敗は、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
+| `/mock:switches` | いまの切り替え | （「/」からだけ） | このセッションの Plan・Fast・ゴールと、オーケストレーションの道具の有無を、モックに届いているとおりに答える（下の「入力からの切り替え」） |
+| `/mock:leave-plan` | Plan を自分で抜ける | （「/」からだけ） | エージェントが自分で Plan を抜けて続け、いまの切り替えを答える（下の「入力からの切り替え」） |
+
+待つあいだ・質問・完了で終わるやりとり・確認で終わるやりとり・計画の承認・ファイルを送る・バックグラウンドの作業・サブエージェント・Reaction を決める・画面の 3 つ・オーケストレーションの 7 つ・利用枠が残りわずか・古いページの失敗・いまの切り替え・Plan を自分で抜けるは、そのときに動いているところを見るものなので、言葉を持たず、ふつうの返事の言葉の一覧にも出しません。見本の会話にも入れません。
 
 「/」の一覧は、エージェントごとに、本物と同じ口で出します。gasho-daemon は、本物のときと同じに読みます。
 
@@ -180,7 +183,7 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 
 | 種類の鍵 | ほかの鍵 | すること |
 |---|---|---|
-| `text` | | 文を少しずつ書く。`{quoted}` は送った文（40 字まで）、`{words}` はそのエージェントで選べる言葉の一覧になる |
+| `text` | | 文を少しずつ書く。`{quoted}` は送った文（40 字まで）、`{words}` はそのエージェントで選べる言葉の一覧、`{switches}` はそのセッションのいまの切り替え（Plan・Fast・ゴール・オーケストレーションの道具。1 つ 1 行）になる |
 | `text_file` | | `scenarios/` のファイル（`.md` など）の中身を、`text` と同じに書く。長い文はこちらに置く |
 | `command` | `output`・`ask` | コマンドを実行したことにして、`output` を出力として返す。`ask` が `true` なら、先に実行の許可を求め、拒否されたら止める |
 | `tool` | `input` | Gasho の MCP の道具（今は `set_steps`）を、`input` で呼んだことにする。答えは、Gasho の MCP のサーバーと同じ |
@@ -196,10 +199,11 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 | `subagent` | `type`・`prompt`・`result`・`in_background` | サブエージェント（説明は `subagent`、種類は `type`。既定は `general-purpose`）に `prompt` を渡し、`result` を答えさせる。ターンは、終わるまで待つ。`in_background` が `true` なら、待たずに進み、`background` と同じく、ターンが終わってから少しして終わる。`agents` が `["claude"]` のシナリオにだけ置ける |
 | `image` | | モックの PNG（`daemon/src/mock_agents/mock-image.png`）を、セッションのフォルダーの中のこの相対パス（`.png`）に、フォルダーも作って書く。画面には何も出さない。書けなくても、ターンは続ける |
 | `older_page_error` | | このセッションの次の古いページの読み込みを、この文の失敗にする印を、モックのフォルダーに置く（下の「古いページの失敗」）。画面には何も出さない。空でない文。`agents` が `["claude"]` のシナリオにだけ置ける |
+| `plan_mode` | | `true` なら Plan のモードに入り、`false` なら抜ける。エージェントが自分で変えたときと同じ口で伝える（下の「入力からの切り替え」） |
 | `limit` | | `near` なら、いま動いているモデルの利用枠を残りわずかにする。`reached` なら、使い切ったことにして、そのエージェントの本物と同じ形でターンを止める。ほかのモデルの利用枠を使い切った印があれば、止めずに続ける（下の「利用枠の上限」） |
 | `fail` | | ターンを、この文のエラーで止める。最後の歩みにだけ置ける |
 
-`{answer}` は `question` より後の、`{card}` は `card` より後の、`{subtasks}` は `orchestration` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`orchestration`・`older_page_error`・`limit` は、`sample` のあるシナリオには置けません。
+`{answer}` は `question` より後の、`{card}` は `card` より後の、`{subtasks}` は `orchestration` より後の `text` にだけ書けます。`wait`・`automation`・`question`・`plan`・`send_file`・`background`・`subagent`・`image`・`screen`・`orchestration`・`older_page_error`・`plan_mode`・`limit` と、`{switches}` のある `text` は、`sample` のあるシナリオには置けません。
 
 `send_file` で送れるのは、`daemon/src/mock_agents/samples/` のファイルです。ビルドのときに、このフォルダーのファイルをすべて gasho-daemon に埋め込みます（`daemon/build.rs`）。今は、画像（`gasho-mock-sample.png`）、動画（`gasho-mock-sample.mp4`。2 秒）、表（`gasho-mock-sample.csv`）、文（`gasho-mock-notes.txt`）です。画像と動画は、モックのために描いたものです。
 
@@ -253,6 +257,28 @@ Reactions の画面（Beta 機能 `reactions`。4rtofl/Gasho.Epic#823）を確�
 - Bash で `gasho-daemon automation edit <ID> …` を実行したことにして、本物の `gasho-daemon automation` と同じ処理（`daemon/src/automation_cli.rs`）で、control socket に `automation.list` と `automation.update` を送ります。送る先は `wait` と同じです。Reaction の会話では、このコマンドを許可を聞かずに実行できるので（`daemon/src/session_args.rs`）、モックも聞きません
 - コマンドの出力は、本物と同じく、決めた Reaction の JSON です。断られたら（ID が無い、名前が重なるなど）、その理由を書いてターンを終えます
 - Reaction の会話でない（フォルダーが `mock-agents/reactions/` の中でない）ときは、「この会話は Reaction の会話ではないので、…」と書いてターンを終えます。コマンドは実行しません
+
+### 入力からの切り替え
+
+入力（`session.input`）の `plan`・`fast`・`goal`・`orchestration`（4rtofl/Gasho.Epic#2100）は、本物のときと同じ処理でモックに届きます。モックは、本物と同じ口で受けて、変わったことを同じ口で伝えます。
+
+| 切り替え | Claude Code | Codex | Antigravity・Qwen Code |
+|---|---|---|---|
+| Plan | `/plan` と Shift+Tab。入力欄の下のモードの行と、hook の `permission_mode` に出る | `thread/settings/update` の `collaborationMode`。`thread/settings/updated` で伝える | `session/set_config_option` の `mode` |
+| Fast | `/fast on`・`/fast off` | `thread/settings/update` の `serviceTier`。モックのモデルは Fast（`serviceTiers`）を持つ | — |
+| ゴール | `/goal <文>`。その文でターンを始める | `turn/start` のあとの `thread/goal/set` | `/goal <文>`。その文でターンを始める |
+| オーケストレーションの道具 | `--resume`（発言の無いセッションは `--session-id`）で起動し直すときの `--mcp-config` | `thread/unsubscribe` のあとの `thread/resume` の `mcp_servers.gasho` | `session/resume`・`session/load` の `mcpServers`（Qwen Code には渡さない） |
+
+モックは、ゴールに向けて続けて動くことはせず、覚えるだけです。ゴールの覚えと、Codex の Fast・Plan は、モックのプロセスが動いているあいだだけ残ります。
+
+#### 確かめる手順
+
+1. オーケストレーションを On にせずに、新しいセッションを起動し、`/mock:switches` を送る。Plan はオフ、ゴールは「なし」、オーケストレーションの道具は「なし」と答える
+2. 入力欄で Plan（Claude Code と Codex では Fast も）をオンにして、もう一度 `/mock:switches` を送る。オンになったと答える
+3. ゴールをオンにして「試験をすべて通す」を送り、続けて `/mock:switches` を送る。ゴールは「試験をすべて通す」と答える。`/` で始まる文はゴールにならないので、`/mock:switches` をゴールにして送ると、切り替えられなかった理由が出る
+4. Plan をオンにしたまま `/mock:leave-plan` を送る。エージェントが自分で Plan を抜け、入力欄の Plan がオフになる。Claude Code では、`/mock:plan` の計画を許可したときも抜ける
+5. オーケストレーションをオンにして `/mock:orchestrate-read` を送る。会話を保ったまま道具が渡り、セッションが 3 つ増える
+6. オーケストレーションをオフにして、もう一度 `/mock:orchestrate-read` を送る。道具の呼び出しが断られ、断られた文を道具の答えとして見せて止まる
 
 ### hook
 
@@ -380,7 +406,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 
 #### 確かめる手順
 
-1. 新しいセッション（Claude Code・Codex・Antigravity のどれか）を、オーケストレーションを On にして起動する
+1. 新しいセッション（Claude Code・Codex・Antigravity のどれか）を、オーケストレーションを On にして起動する（起動したあとに、入力から On にしてもよい）
 2. 入力欄の「/」から、次のどれかを選んで送る
 
 | 送る文 | 見えるもの |
@@ -395,7 +421,7 @@ gasho-daemon の本物向けの処理は、モックのために変えていま�
 - `/mock:orchestrate-worktree` は、コミットのある git のリポジトリのフォルダーで起動したセッションで送ります。リポジトリでないと、2 つとも起動せず、司令塔がその理由を答えます
 - `/mock:orchestrate-mixed` の 4 つは、使えるエージェントに、Claude Code・Codex・Antigravity・Qwen Code の順で 1 つずつ割り当てます（足りなければ、はじめに戻ります）。4 種とも使えれば「上限で止まる作業」は Antigravity です
 - `/mock:orchestrate-mixed` の「上限で止まる作業」は、使い切った印を 5 分残します（下の「利用枠の上限」）。印のあるあいだにもう一度送ると、同じ利用枠では起動せず、ほかの利用枠では止まらずに終わるので、失敗は見えません。司令塔のモデルが同じ利用枠なら、引き継ぎの確認も出ます（下の「司令塔の引き継ぎ」）
-- オーケストレーションを On にせずに起動したセッションに同じ文を送ると、「このセッションには、オーケストレーションの道具がありません。…」と書いて止まり、セッションは増えません
+- オーケストレーションを On にしていないセッションに同じ文を送ると、「このセッションには、オーケストレーションの道具がありません。…」と書いて止まり、セッションは増えません
 - 増えたセッションと worktree は残ります。要らなくなったら、本物のときと同じに、画面から消します
 
 #### 利用枠の上限
