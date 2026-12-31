@@ -864,7 +864,7 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         assert!(u.on_trial());
         // Started, with its hook server answering: confirmed once it has been up for the trial.
         let (d, _sent) = make(dir.path());
-        d.start_hooks(d.listen_for_hooks().await.unwrap()).await;
+        d.start_hooks().await.unwrap();
         trial.started(u.clone(), d.hook_socket());
         assert!(confirmed(&u).await);
         assert!(ended.try_recv().is_err());
@@ -933,7 +933,7 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         assert!(d.updater.set(u.clone()).is_ok());
         let (end, mut ended) = ending();
         let trial = watch_trial(u.clone(), TRIAL_START_LIMIT, end);
-        d.start_hooks(d.listen_for_hooks().await.unwrap()).await;
+        assert_eq!(d.start_hooks().await, Ok(()));
         let status = d.on_control(json!({ "op": "daemon.status" })).await;
         assert!(status["hookPortError"].is_string(), "{status}");
         assert_eq!(status["hookSocketError"], Value::Null);
@@ -957,7 +957,7 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         assert!(d.updater.set(u.clone()).is_ok());
         let (end, mut ended) = ending();
         let trial = watch_trial(u.clone(), TRIAL_START_LIMIT, end);
-        d.start_hooks(d.listen_for_hooks().await.unwrap()).await;
+        assert_eq!(d.start_hooks().await, Ok(()));
         let status = d.on_control(json!({ "op": "daemon.status" })).await;
         assert!(status["hookSocketError"].is_string(), "{status}");
         d.trial_started(Some(trial));
@@ -990,7 +990,7 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         let before = json!({ "model": "opus", "hooks": http_hooks_config(port, Some("s3")) });
         std::fs::write(&file, before.to_string()).unwrap();
 
-        d.start_hooks(d.listen_for_hooks().await.unwrap()).await;
+        assert_eq!(d.start_hooks().await, Ok(()));
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(installed_hook_events(&text, port, HookForm::Command).len(), 9, "{text}");
         assert!(installed_hook_events(&text, port, HookForm::Http).is_empty(), "{text}");
