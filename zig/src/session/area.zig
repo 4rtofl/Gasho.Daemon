@@ -170,7 +170,7 @@ pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonTo
     c.can_read_usage = true;
     c.can_launch = d.can_launch;
     c.can_terminal = d.can_launch;
-    c.can_senju = true;
+    // Not canSenju: what a Senju may be used for (visual/senju.zig, the visual area's) is not ported.
     c.can_end = true;
     c.can_cancel_input = true;
     c.can_schedule_messages = true;
@@ -260,7 +260,10 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
         },
         .@"screen.result", .senju, .@"screen.grant", .@"screen.revoke" => {
             const l = d.session.launched.?;
-            if (l.screens) |screens| _ = screens.onHubMessage(in.msg) catch |e| log("a task failed: {t}", .{e});
+            if (l.screens) |screens| {
+                _ = screens.onHubMessage(in.msg) catch |e| log("a task failed: {t}", .{e});
+                l.screen_ready.store(screens.ready(), .seq_cst);
+            }
             in.deinit();
             return true;
         },

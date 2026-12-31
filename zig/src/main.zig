@@ -204,8 +204,7 @@ fn hooksCommand(c: *Command) !u8 {
         return 0;
     }
     const port = try config.hookPort(c.arena, &c.why);
-    // unported: the program of an installed version is `current`'s (install.rs's lasting_program).
-    const program = try c.program();
+    const program = try @import("system/install.zig").lastingProgram(c.arena, c.io);
     if (std.mem.eql(u8, action, "print")) {
         const value = try json.from(c.arena, .{ .hooks = try hooks.hooksConfig(c.arena, program, port) });
         try c.print("{s}\n", .{try js.stringifyPretty(c.arena, value)});
