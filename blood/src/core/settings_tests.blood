@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.settings
+
+priv fn cmd(dir: str, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    try { command(dir, words)? } catch { Bad { message } => message }
+}
+
+test "where nothing was set the relay is on and codex acp is off and a change is kept" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-set-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        assert read(dir) == defaults()
+        assert cmd(dir, ["list"]).contains("codex-acp\toff")
+        assert cmd(dir, ["list"]).contains("acp-relay\ton")
+        assert !std.sys.Fs.exists("$dir/$FILE")?
+        assert cmd(dir, ["on", "acp-relay"]).contains("すでに On")
+        assert cmd(dir, ["off", "acp-relay"]).contains("Off にしました")
+        assert cmd(dir, ["on", "codex-acp"]).contains("On にしました")
+        assert read(dir) == Settings { codex_acp: true, acp_relay: false }
+        assert std.sys.Fs.read_text("$dir/$FILE")? == "{\n  \"acp-relay\": false,\n  \"codex-acp\": true\n}\n"
+        assert std.sys.Fs.stat("$dir/$FILE")?.mode.to_u32() & 0o777u32 == 0o600u32
+        assert !std.sys.Fs.exists("$dir/settings.json.tmp")?
+        assert cmd(dir, ["off", "nothing"]).contains("その設定はありません：nothing")
+        assert cmd(dir, ["on"]).starts_with("usage:")
+        assert cmd(dir, ["flip"]).starts_with("usage:")
+        std.sys.write_text("$dir/$FILE", "[1]")?
+        assert cmd(dir, ["on", "codex-acp"]).contains("JSON のオブジェクトではありません")
+        assert read(dir) == defaults()
+    }
+}

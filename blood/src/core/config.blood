@@ -1,0 +1,477 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The working server's registration with the Gasho server, stored in ~/.config/gasho/daemon.json (mode 0600), and the
+/// daemon's settings from the environment (config.rs). Same files and same variables as the Rust version.
+namespace gasho.config
+
+pub struct Credentials {
+    /// Base URL of the Gasho server, e.g. http://192.168.1.10:7742
+    pub server: str
+    pub machine_id: str
+    pub token: str
+    pub name: str
+}
+
+pub struct Bad {
+    pub message: str
+}
+
+pub fn lower(s: str) -> str {
+    let out = ""
+    for c in std.bytes.of_str(s) {
+        out.push_byte(std.text.ascii_lower(c))
+    }
+    out
+}
+
+pub fn credentials_path() -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+    match gasho.c.env("GASHO_DAEMON_CONFIG") {
+        .Some(p) => p
+        .None => gasho.util.join(gasho.util.home_dir(), ".config/gasho/daemon.json")
+    }
+}
+
+pub fn load_credentials(file: str) -> Credentials needs { std.sys.Fs } fails { Bad } {
+    let raw = match gasho.fsx.read_text(file) {
+        .Some(t) => t
+        .None => {
+            fail Bad { message: "$file not found. Register this machine first: gasho-daemon register --server <url> --code <code>" }
+        }
+    }
+    let v = try { gasho.json.parse(raw)? } catch {
+        gasho.json.Bad { message } => { fail Bad { message: "$file: $message" } }
+    }
+    let incomplete = "$file is incomplete; register this machine again"
+    let server = match gasho.util.non_empty(v, "server") { .Some(s) => s, .None => { fail Bad { message: incomplete } } }
+    let machine_id = match gasho.util.non_empty(v, "machineId") { .Some(s) => s, .None => { fail Bad { message: incomplete } } }
+    let token = match gasho.util.non_empty(v, "token") { .Some(s) => s, .None => { fail Bad { message: incomplete } } }
+    Credentials { server: server, machine_id: machine_id, token: token, name: v.str_at("name") ?? "".clone() }
+}
+
+/// Writes the registration beside `file` and renames it over, so that a save that fails leaves the one before. Through a
+/// link, the file it links to is replaced.
+pub fn save_credentials(file: str, c: Credentials) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    gasho.fsx.make_dirs(gasho.util.parent(file), 0o700u32)?
+    let o = gasho.json.object_new()
+    o.set_str("server", c.server)
+    o.set_str("machineId", c.machine_id)
+    o.set_str("token", c.token)
+    o.set_str("name", c.name)
+    let text = "${gasho.json.write_pretty(o)}\n"
+    let file = gasho.fsx.target(file)
+    // A name of this process: `gasho-daemon register` may save while the running gasho-daemon does (move_server).
+    let tmp = "$file.${gasho.c.C.getpid()}.tmp"
+    gasho.fsx.replace(file, tmp, std.bytes.of_str(text), 0o600u32)?
+}
+
+struct Url {
+    scheme: str
+    host: str
+}
+
+/// The scheme and the host (and port) of a URL, as `new URL` splits it.
+priv fn split_url(url: str) -> Url fails { Bad } {
+    let at: Option<u64> = try url.find("://")
+    if at.is_none() { fail Bad { message: "Invalid URL: $url" } }
+    let at = at ?? 0
+    let rest = std.bytes.of_str(url)
+    let end = at + 3
+    while end < url.len() && rest[end] != '/' && rest[end] != '?' && rest[end] != '#' { end += 1 }
+    let host = url[(at + 3)..end].clone()
+    if host.is_empty() { fail Bad { message: "Invalid URL: $url" } }
+    Url { scheme: lower(url[0..at].clone()), host: lower(host) }
+}
+
+/// `URL.origin`: http(s)://host[:port], without the default port.
+pub fn origin(url: str) -> str fails { Bad } {
+    let u = split_url(url)?
+    let host = u.host.clone()
+    let colon = std.bytes.rfind_byte(std.bytes.of_str(host), ':')
+    if colon is .Some(i) {
+        let port = host[(i + 1)..host.len()].clone()
+        if (u.scheme == "http" && port == "80") || (u.scheme == "https" && port == "443") {
+            host = host[0..i].clone()
+        }
+    }
+    "${u.scheme}://$host"
+}
+
+/// http(s)://host:port -> ws(s)://host:port/ws/daemon
+pub fn daemon_url(server: str) -> str fails { Bad } {
+    let base = origin(server)?
+    let u = split_url(base)?
+    let scheme = if u.scheme == "https" { "wss" } else { "ws" }
+    "$scheme://${u.host}/ws/daemon"
+}
+
+/// ws(s)://host:port/ws/daemon -> http(s)://host:port, the reverse of `daemon_url`.
+pub fn server_url(hub_url: str) -> str fails { Bad } {
+    let u = split_url(hub_url)?
+    let scheme = if u.scheme == "ws" { "http".clone() } else if u.scheme == "wss" { "https".clone() } else { u.scheme.clone() }
+    origin("$scheme://${u.host}")?
+}
+
+/// The host of `host[:port]`, an IPv6 address with its brackets and without a user name; None when the port is none.
+priv fn host_of(authority: str) -> Option<str> {
+    let a = authority.clone()
+    if std.bytes.rfind_byte(std.bytes.of_str(a), '@') is .Some(i) { a = a[(i + 1)..a.len()].clone() }
+    let end: u64 = 0
+    if a.starts_with("[") {
+        let close: Option<u64> = try a.find("]")
+        if close.is_none() { return .None }
+        end = (close ?? 0) + 1
+    } else {
+        end = a.find(":") ?? a.len()
+    }
+    let host = a[0..end].clone()
+    let port = a[end..a.len()].clone()
+    let port_ok = if port.is_empty() {
+        true
+    } else if port.starts_with(":") {
+        let digits = port[1..port.len()].clone()
+        let all = !digits.is_empty()
+        for c in std.bytes.of_str(digits) {
+            if !(c >= '0' && c <= '9') { all = false }
+        }
+        if all {
+            let n: Option<u64> = try std.num.parse_u64(digits)
+            (n ?? 65536) <= 65535
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+    if port_ok && !host.is_empty() { .Some(host) } else { .None }
+}
+
+/// Why a URL does not take the place of the Gasho server's by itself (`may_follow`).
+@derive(Copy, Eq)
+pub enum NotFollowed {
+    Invalid
+    UserName
+    OtherHost
+    Http
+}
+
+pub fn why(n: NotFollowed) -> str {
+    match n {
+        .Invalid => "not an http(s) URL".clone()
+        .UserName => "it has a user name in it".clone()
+        .OtherHost => "it is on another host".clone()
+        .Http => "it is http in place of https".clone()
+    }
+}
+
+priv fn web_url(url: str) -> Option<Url> {
+    let u = try split_url(url)
+    match u {
+        .Ok(u) => if u.scheme == "http" || u.scheme == "https" { .Some(move u) } else { .None }
+        .Err(_) => .None
+    }
+}
+
+/// Whether the Gasho server's URL is changed from `from` to `to` without registering again: on the same host only, to any
+/// port, and from http to https but not back. None when it may.
+pub fn may_follow(from: str, to: str) -> Option<NotFollowed> {
+    let f = match web_url(from) { .Some(u) => u, .None => { return .Some(.Invalid) } }
+    let t = match web_url(to) { .Some(u) => u, .None => { return .Some(.Invalid) } }
+    if t.host.contains("@") { return .Some(.UserName) }
+    let fh = match host_of(f.host) { .Some(h) => h, .None => { return .Some(.Invalid) } }
+    let th = match host_of(t.host) { .Some(h) => h, .None => { return .Some(.Invalid) } }
+    if fh != th { return .Some(.OtherHost) }
+    if f.scheme == "https" && t.scheme == "http" { return .Some(.Http) }
+    .None
+}
+
+/// Where an http URL goes.
+@derive(Copy, Eq)
+enum HttpTo {
+    /// This machine, or a Tailscale address: it stays on this machine, or Tailscale encrypts it.
+    Kept
+    /// A private or link-local address, or a name, which does not say where it goes.
+    Network
+    PublicAddress
+}
+
+priv fn v4_to(a: [u8; 4]) -> HttpTo {
+    if a[0] == 127 { return .Kept }
+    // Tailscale's 100.64.0.0/10.
+    if a[0] == 100 && (a[1] & 0xc0u8) == 64 { return .Kept }
+    let private = a[0] == 10 || (a[0] == 172 && (a[1] & 0xf0u8) == 16) || (a[0] == 192 && a[1] == 168)
+    let link_local = a[0] == 169 && a[1] == 254
+    let unspecified = a[0] == 0 && a[1] == 0 && a[2] == 0 && a[3] == 0
+    if private || link_local || unspecified { return .Network }
+    .PublicAddress
+}
+
+priv fn v6_to(a: [u8; 16]) -> HttpTo {
+    let zero_to_10 = true
+    for i in 0..10 {
+        if a[i] != 0 { zero_to_10 = false }
+    }
+    // ::ffff:a.b.c.d is the IPv4 address it maps.
+    if zero_to_10 && a[10] == 0xff && a[11] == 0xff { return v4_to([a[12], a[13], a[14], a[15]]) }
+    let zero_to_15 = zero_to_10 && a[10] == 0 && a[11] == 0 && a[12] == 0 && a[13] == 0 && a[14] == 0
+    if zero_to_15 && a[15] == 1 { return .Kept }
+    // Tailscale's fd7a:115c:a1e0::/48.
+    if a[0] == 0xfd && a[1] == 0x7a && a[2] == 0x11 && a[3] == 0x5c && a[4] == 0xa1 && a[5] == 0xe0 { return .Kept }
+    let unique_local = (a[0] & 0xfeu8) == 0xfc
+    let link_local = a[0] == 0xfe && (a[1] & 0xc0u8) == 0x80
+    if unique_local || link_local || (zero_to_15 && a[15] == 0) { return .Network }
+    .PublicAddress
+}
+
+/// None when `server` is not http.
+priv fn http_to(server: str) -> Option<HttpTo> {
+    let u = match try split_url(server) {
+        .Ok(u) => u
+        .Err(_) => { return .None }
+    }
+    if u.scheme != "http" { return .None }
+    let host = host_of(u.host) ?? u.host.clone()
+    let bare = host.clone()
+    while bare.starts_with("[") { bare = bare[1..bare.len()].clone() }
+    while bare.ends_with("]") { bare = bare[0..bare.len() - 1].clone() }
+    match try std.sys.Ipv4Addr.parse(bare) {
+        .Ok(a) => { return .Some(v4_to(a.octets())) }
+        .Err(_) => {}
+    }
+    match try std.sys.Ipv6Addr.parse(bare) {
+        .Ok(a) => { return .Some(v6_to(a.octets())) }
+        .Err(_) => {}
+    }
+    let kept = host == "localhost" || host.ends_with(".localhost") || host.ends_with(".ts.net")
+    .Some(if kept { HttpTo.Kept } else { HttpTo.Network })
+}
+
+/// What `register` and the log tell of a Gasho server at an http URL; None for https, this machine and Tailscale.
+pub fn http_notice(server: str) -> Option<str> {
+    match http_to(server) {
+        .Some(to) => {
+            if to == .Kept { return .None }
+            .Some("$server is http: what goes between this machine and the Gasho server is not encrypted. Use it on a network you trust only; register a machine you take elsewhere with a Tailscale address or an https URL")
+        }
+        .None => .None
+    }
+}
+
+/// Whether a machine is newly registered with `server`: http to a public IP address only with `allow_http`.
+pub fn may_register(server: str, allow_http: bool) fails { Bad } {
+    if allow_http { return }
+    if http_to(server) is .Some(to) {
+        if to == .PublicAddress {
+            fail Bad { message: "not registered: $server is http to a public IP address, so the connection is not encrypted. Use an https URL or a Tailscale address, or add --allow-http to register with it as it is" }
+        }
+    }
+}
+
+/// Writes `server` into the registration in `file`, keeping the rest. Only when the registration there is still the one
+/// for `machine_id`.
+pub fn move_server(file: str, machine_id: str, server: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Bad } {
+    let c = load_credentials(file)?
+    if c.machine_id != machine_id { fail Bad { message: "$file now holds another registration" } }
+    c.server = server.clone()
+    try { save_credentials(file, c)? } catch {
+        std.sys.IoError { path, .. } => { fail Bad { message: "$file: could not write $path" } }
+    }
+}
+
+/// The registration code for `install` and `register`, when there is no --code.
+pub const CODE_ENV: str = "GASHO_CODE"
+
+/// Takes the registration code out of this process's environment, so that nothing it starts gets it. An empty one is
+/// none. Only at the start of main.
+pub fn take_code() -> Option<str> needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+    let code = gasho.c.env_non_empty("GASHO_CODE")
+    gasho.c.remove_env("GASHO_CODE")
+    code
+}
+
+/// What the daemon needs from the environment (config.ts).
+pub struct DaemonConfig {
+    pub hub_url: str
+    /// The Gasho server in daemon.json, where the daemon asks where it went when `hub_url` does not answer as one;
+    /// None when GASHO_HUB_URL names the connection.
+    pub server: Option<str>
+    pub machine_id: str
+    pub token: str
+    pub hook_port: u16
+    pub hook_secret: Option<str>
+    pub claude_dir: str
+    pub claude_bin: str
+    pub codex_bin: str
+    pub agy_bin: str
+    pub qwen_bin: str
+    pub codex_acp_bin: str
+    /// agy's hooks file: GASHO_AGY_HOOKS_FILE, or ~/.gemini/config/hooks.json.
+    pub agy_hooks_file: str
+    /// The home folder whose ~/.gemini holds agy's login and conversations.
+    pub agy_home: str
+    /// The CODEX_HOME gasho-daemon was given, if any.
+    pub codex_home: Option<str>
+    /// Where the saved accounts are kept: the state folder when None.
+    pub accounts_dir: Option<str>
+    /// Where the automations and their runs are kept: the state folder when None.
+    pub automations_dir: Option<str>
+    pub reactions_dir: str
+    pub poll_interval_ms: u64
+    /// Where the daemon keeps its own files; next to the registration.
+    pub state_dir: str
+    pub plugin_data_dir: str
+    pub plugin_cache_dir: str
+    /// False when GASHO_PLUGINS=none.
+    pub run_plugins: bool
+    pub gh_bin: str
+    pub attachments_dir: str
+    pub claude_tmp_dir: str
+    /// After how long without activity the sessions are hibernated (ms); None when turned off.
+    pub hibernate_after_ms: Option<i64>
+    /// The mocks' folder while the mock agents are on; None with the real agents.
+    pub mock_home: Option<str>
+}
+
+pub fn DaemonConfig.accounts_state_dir(c: DaemonConfig) -> str {
+    match c.accounts_dir {
+        .Some(d) => d.clone()
+        .None => c.state_dir.clone()
+    }
+}
+
+pub fn DaemonConfig.automations_state_dir(c: DaemonConfig) -> str {
+    match c.automations_dir {
+        .Some(d) => d.clone()
+        .None => c.state_dir.clone()
+    }
+}
+
+/// Where the folders of the automations' conversations were kept before reactions_dir.
+pub fn DaemonConfig.old_reactions_dir(c: DaemonConfig) -> str {
+    gasho.util.join(c.automations_state_dir(), "reactions")
+}
+
+/// A port given in the environment, else 7741.
+pub fn hook_port() -> u16 needs { gasho.c.C, std.mem.Arena, std.Unsafe } fails { Bad } {
+    match gasho.c.env("GASHO_HOOK_PORT") {
+        .Some(p) => {
+            let n: Option<u64> = try std.num.parse_u64(gasho.js.trim(p))
+            let n = n ?? 65536
+            if n > 65535 { fail Bad { message: "GASHO_HOOK_PORT is not a port: $p" } }
+            n.to_u16()
+        }
+        .None => 7741u16
+    }
+}
+
+priv fn env_or(name: str, fallback: str) -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+    gasho.c.env(name) ?? fallback.clone()
+}
+
+priv fn bin_of(name: str, fallback: str) -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+    gasho.c.env_non_empty(name) ?? fallback.clone()
+}
+
+priv fn xdg(name: str, fallback: str) -> str needs { gasho.c.C, std.mem.Arena, std.Unsafe } {
+    match gasho.c.env_non_empty(name) {
+        .Some(v) => v
+        .None => gasho.util.join(gasho.util.home_dir(), fallback)
+    }
+}
+
+/// The folder given to Claude Code as CLAUDE_CODE_TMPDIR (claude_tmp.rs): under the cache, one per state folder.
+pub fn claude_tmp_root(state_dir: str, home: str, chosen: Option<str>, cache_home: Option<str>, cwd: str) -> str {
+    let base = match chosen {
+        .Some(c) => if c.starts_with("/") { c.clone() } else { "".clone() }
+        .None => "".clone()
+    }
+    if base.is_empty() {
+        let cache = match cache_home {
+            .Some(c) => if c.is_empty() { gasho.util.join(home, ".cache") } else { c.clone() }
+            .None => gasho.util.join(home, ".cache")
+        }
+        base = gasho.util.join(cache, "gasho/claude-tmp")
+    }
+    let digest = std.crypto.sha256(std.bytes.of_str(gasho.util.resolve_in(cwd, state_dir)))
+    let hex = std.enc.hex_str(digest)
+    gasho.util.join(base, hex[0..12].clone())
+}
+
+/// After how long without activity (ms) sessions are hibernated; None when turned off (`GASHO_HIBERNATE=off`). Minutes
+/// below 60 count as 60; text that is no number is ignored.
+pub fn hibernate_after_ms(hibernate: Option<str>, after_minutes: Option<str>) -> Option<i64> {
+    if hibernate is .Some(h) {
+        if lower(gasho.js.trim(h)) == "off" { return .None }
+    }
+    let minutes = 90.0
+    if after_minutes is .Some(r) {
+        let t = gasho.js.trim(r)
+        if !t.is_empty() {
+            match try std.num.parse_f64(t) {
+                .Ok(n) => {
+                    if n.is_finite() { minutes = if n < 60.0 { 60.0 } else { n } }
+                }
+                .Err(_) => {}
+            }
+        }
+    }
+    .Some((minutes * 60000.0).round().to_i64())
+}
+
+pub fn load_config(creds: Credentials) -> DaemonConfig needs { std.sys.Fs, gasho.c.C, std.mem.Arena, std.Unsafe } fails { Bad } {
+    let state_dir = gasho.util.parent(credentials_path())
+    let hub_url = ""
+    let server: Option<str> = .None
+    match gasho.c.env("GASHO_HUB_URL") {
+        .Some(u) => {
+            hub_url = u
+        }
+        .None => {
+            hub_url = daemon_url(creds.server)?
+            server = .Some(creds.server.clone())
+        }
+    }
+    let poll: u64 = 3000
+    if gasho.c.env("GASHO_POLL_MS") is .Some(v) {
+        let n: Option<u64> = try std.num.parse_u64(gasho.js.trim(v))
+        if (n ?? 0) > 0 { poll = n ?? 0 }
+    }
+    let home = gasho.util.home_dir()
+    let data = xdg("XDG_DATA_HOME", ".local/share")
+    let agy_hooks_file = match gasho.c.env_non_empty("GASHO_AGY_HOOKS_FILE") {
+        .Some(f) => f
+        .None => gasho.util.join(home, ".gemini/config/hooks.json")
+    }
+    let claude_tmp_dir = claude_tmp_root(state_dir, home, gasho.c.env("GASHO_CLAUDE_TMPDIR"), gasho.c.env("XDG_CACHE_HOME"), gasho.util.current_dir())
+    DaemonConfig {
+        hub_url: hub_url,
+        server: server,
+        machine_id: creds.machine_id.clone(),
+        token: creds.token.clone(),
+        hook_port: hook_port()?,
+        hook_secret: gasho.c.env_non_empty("GASHO_HOOK_SECRET"),
+        claude_dir: gasho.c.env("GASHO_CLAUDE_DIR") ?? gasho.util.join(home, ".claude"),
+        claude_bin: env_or("GASHO_CLAUDE_BIN", "claude"),
+        codex_bin: bin_of("GASHO_CODEX_BIN", "codex"),
+        agy_bin: bin_of("GASHO_AGY_BIN", "agy"),
+        qwen_bin: bin_of("GASHO_QWEN_BIN", "qwen"),
+        codex_acp_bin: bin_of("GASHO_CODEX_ACP_BIN", "codex-acp"),
+        agy_hooks_file: agy_hooks_file,
+        agy_home: home.clone(),
+        codex_home: gasho.c.env_non_empty("CODEX_HOME"),
+        accounts_dir: .None,
+        automations_dir: .None,
+        reactions_dir: gasho.util.join(data, "gasho/reactions"),
+        poll_interval_ms: poll,
+        state_dir: state_dir,
+        plugin_data_dir: gasho.util.join(data, "gasho/plugin-data"),
+        plugin_cache_dir: gasho.util.join(xdg("XDG_CACHE_HOME", ".cache"), "gasho/daemon-plugins"),
+        run_plugins: (gasho.c.env("GASHO_PLUGINS") ?? "".clone()) != "none",
+        gh_bin: env_or("GASHO_GH_BIN", "gh"),
+        attachments_dir: gasho.util.join(data, "gasho/attachments"),
+        claude_tmp_dir: claude_tmp_dir,
+        hibernate_after_ms: hibernate_after_ms(gasho.c.env("GASHO_HIBERNATE"), gasho.c.env("GASHO_HIBERNATE_AFTER_MINUTES")),
+        mock_home: .None,
+    }
+}

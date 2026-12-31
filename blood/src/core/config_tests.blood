@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.config
+
+priv fn d(s: str) -> str {
+    try { daemon_url(s)? } catch { Bad { .. } => "error".clone() }
+}
+
+priv fn o(s: str) -> str {
+    try { origin(s)? } catch { Bad { .. } => "error".clone() }
+}
+
+priv fn su(s: str) -> str {
+    try { server_url(s)? } catch { Bad { .. } => "error".clone() }
+}
+
+test "urls as credentials ts" {
+    assert d("http://192.168.1.10:7740") == "ws://192.168.1.10:7740/ws/daemon"
+    assert d("https://gasho.example/x?y#z") == "wss://gasho.example/ws/daemon"
+    assert o("HTTP://Host:80/a") == "http://host"
+    assert o("https://h:443") == "https://h"
+    assert o("https://h:8443/") == "https://h:8443"
+    assert o("nonsense") == "error"
+}
+
+test "the server of a websocket is at the http url of the same host" {
+    assert su("ws://192.168.1.10:7742/ws/daemon") == "http://192.168.1.10:7742"
+    assert su("wss://gasho.example/ws/daemon") == "https://gasho.example"
+    assert su("nonsense") == "error"
+}
+
+priv fn follows(from: str, to: str) -> bool {
+    may_follow(from, to).is_none()
+}
+
+priv fn refused(from: str, to: str, n: NotFollowed) -> bool {
+    may_follow(from, to) == .Some(n)
+}
+
+test "a url is changed by itself on the same host only and from http to https but not back" {
+    assert follows("http://box:7740", "http://box:7740")
+    assert follows("http://box:7740", "http://box:7742")
+    assert follows("http://box:7740", "HTTP://Box:7742/x")
+    assert follows("http://box", "http://box:7742")
+    assert follows("http://box:7740", "https://box")
+    assert follows("http://box:7740", "https://box:8443/")
+    assert follows("https://box", "https://box:8443")
+    assert follows("http://192.168.1.10:7740", "http://192.168.1.10:7742")
+    assert follows("http://[fd00::1]:7740", "http://[fd00::1]:7742")
+    assert refused("https://box", "http://box", .Http)
+    assert refused("https://box", "http://box:7742", .Http)
+    assert refused("http://box:7740", "http://elsewhere:7742", .OtherHost)
+    assert refused("http://box:7740", "https://box.elsewhere.test", .OtherHost)
+    assert refused("http://192.168.1.10:7740", "https://box.tail1234.ts.net", .OtherHost)
+    assert refused("http://127.0.0.1:7740", "http://localhost:7742", .OtherHost)
+    assert refused("http://[fd00::1]:7740", "http://[fd00::2]:7742", .OtherHost)
+    assert refused("https://box", "http://elsewhere", .OtherHost)
+    assert refused("http://box:7740", "http://me@box:7742", .UserName)
+    assert refused("http://box:7740", "https://me:word@box", .UserName)
+    assert refused("http://box:7740", "http://box@elsewhere", .UserName)
+    assert refused("http://box:7740", "http://box:7742@elsewhere", .UserName)
+    assert refused("http://box:7740", "ftp://box", .Invalid)
+    assert refused("http://box:7740", "ws://box", .Invalid)
+    assert refused("http://box:7740", "http://box:7742x", .Invalid)
+    assert refused("http://box:7740", "http://box:+80", .Invalid)
+    assert refused("http://box:7740", "http://", .Invalid)
+    assert refused("http://box:7740", "box:7742", .Invalid)
+}
+
+test "http is told of but for this machine and tailscale" {
+    let quiet: Vec<str> = ["https://gasho.example", "https://203.0.113.5:7742", "http://localhost:7742", "http://127.0.0.1:7742", "http://127.1.2.3", "http://[::1]:7742", "http://[::ffff:127.0.0.1]:7742", "http://100.64.0.1:7742", "http://100.127.255.255:7742", "http://[fd7a:115c:a1e0::1]:7742", "http://box.tail1234.ts.net:7742"]
+    for q in quiet {
+        assert http_notice(q).is_none()
+    }
+    let told: Vec<str> = ["http://box:7742", "http://box.local:7742", "http://192.168.1.10:7742", "http://10.0.0.1", "http://172.16.0.1:7742", "http://169.254.1.1:7742", "http://100.128.0.1:7742", "http://[fd00::1]:7742", "http://[fe80::1]:7742", "http://203.0.113.5:7742", "http://localhost.elsewhere.test:7742", "http://127.0.0.1@box:7742"]
+    for t in told {
+        assert (http_notice(t) ?? "".clone()).contains("not encrypted")
+    }
+}
+
+priv fn may(server: str, allow: bool) -> str {
+    try {
+        may_register(server, allow)?
+        "ok".clone()
+    } catch {
+        Bad { message } => message
+    }
+}
+
+test "http to a public ip address is registered with only when allowed" {
+    let public: Vec<str> = ["http://203.0.113.5:7742", "HTTP://203.0.113.5/x", "http://box@203.0.113.5:7742", "http://100.128.0.1:7742", "http://[2001:db8::1]:7742", "http://[::ffff:203.0.113.5]:7742"]
+    for p in public {
+        assert may(p, false).contains("--allow-http")
+        assert may(p, true) == "ok"
+    }
+    let fine: Vec<str> = ["https://203.0.113.5:7742", "http://127.0.0.1:7742", "http://192.168.1.10:7742", "http://100.64.0.1:7742", "http://169.254.1.1:7742", "http://[::1]:7742", "http://[fd00::1]:7742", "http://[fe80::1]:7742", "http://gasho.example:7742"]
+    for f in fine {
+        assert may(f, false) == "ok"
+    }
+}
+
+priv fn creds(token: str) -> Credentials {
+    Credentials { server: "http://hub:7740", machine_id: "m1", token: token.clone(), name: "ubuntu" }
+}
+
+priv fn load_of(file: str) -> str needs { std.sys.Fs } {
+    try {
+        let c = load_credentials(file)?
+        "${c.server}|${c.machine_id}|${c.token}|${c.name}"
+    } catch {
+        Bad { message } => "error: $message"
+    }
+}
+
+priv fn mode_of(p: str) -> u32 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.stat(p)?.mode.to_u32() & 0o777u32
+}
+
+test "the registration is saved for this user only and read back" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cfg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/gasho/daemon.json"
+        assert load_of(file).starts_with("error: $file not found. Register this machine first")
+        save_credentials(file, creds("secret"))?
+        assert mode_of(file)? == 0o600u32
+        assert mode_of("${dir.path()}/gasho")? == 0o700u32
+        assert load_of(file) == "http://hub:7740|m1|secret|ubuntu"
+        // Saved over a file that others could read, it is made private again.
+        let c = std.ffi.CStr.from_str(file)?
+        let _ = gasho.c.C.chmod(c, 0o644u32)
+        save_credentials(file, creds("secret2"))?
+        assert mode_of(file)? == 0o600u32
+        assert std.sys.Fs.read_text(file)? == "{\n  \"server\": \"http://hub:7740\",\n  \"machineId\": \"m1\",\n  \"token\": \"secret2\",\n  \"name\": \"ubuntu\"\n}\n"
+        std.sys.write_text(file, r#"{"server":"http://hub:7740","machineId":"m1"}"#)?
+        assert load_of(file).ends_with("is incomplete; register this machine again")
+        std.sys.write_text(file, r#"{"server":"http://hub:7740","machineId":"m1","token":"t"}"#)?
+        assert load_of(file) == "http://hub:7740|m1|t|"
+        move_server(file, "m1", "http://box:7742")?
+        assert load_of(file) == "http://box:7742|m1|t|"
+        let moved = try move_server(file, "m0", "http://elsewhere:7742")
+        assert (moved is .Err(_))
+    }
+}
+
+test "a registration that is a link is saved in the file it links to" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-cfg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/daemon.json"
+        let kept = "${dir.path()}/kept.json"
+        std.sys.Fs.symlink("kept.json", file)?
+        // Once to a file not there yet, once over it.
+        let tokens: Vec<str> = ["one", "two"]
+        for t in tokens {
+            save_credentials(file, creds(t))?
+            assert std.sys.Fs.read_link(file)? == "kept.json"
+            assert load_of(kept) == "http://hub:7740|m1|$t|ubuntu"
+        }
+    }
+}

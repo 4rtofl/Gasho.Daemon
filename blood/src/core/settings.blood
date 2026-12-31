@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The settings of this working server that change what gasho-daemon does on its own (settings.rs), turned on and off
+/// with `gasho-daemon setting on|off <name>`. Kept in the state folder's settings.json, read again at each session start.
+namespace gasho.settings
+
+pub const CODEX_ACP: str = "codex-acp"
+pub const ACP_RELAY: str = "acp-relay"
+pub const FILE: str = "settings.json"
+
+pub const USAGE: str = "  setting list                                     list the settings of this working server and whether each is on\n  setting on NAME | setting off NAME               turn a setting on or off (codex-acp, acp-relay); kept in the\n                                                   state folder, it holds from the next session started"
+
+pub struct Bad {
+    pub message: str
+}
+
+@derive(Copy, Eq)
+pub struct Settings {
+    pub codex_acp: bool
+    pub acp_relay: bool
+}
+
+/// The settings where nothing was set.
+pub fn defaults() -> Settings {
+    Settings { codex_acp: false, acp_relay: true }
+}
+
+pub fn Settings.get(s: Settings, name: str) -> Option<bool> {
+    if name == CODEX_ACP {
+        .Some(s.codex_acp)
+    } else if name == ACP_RELAY {
+        .Some(s.acp_relay)
+    } else {
+        .None
+    }
+}
+
+priv fn about(name: str) -> str {
+    if name == CODEX_ACP {
+        "Codex のセッションを、app-server ではなく codex-acp（ACP）で動かす".clone()
+    } else {
+        "ACP のセッション（Antigravity・Qwen Code と、codex-acp で動かす Codex）を、gasho-daemon とは別の中継のプロセスで動かし、gasho-daemon を起動し直してもターンを続ける".clone()
+    }
+}
+
+priv fn file_of(state_dir: str) -> str {
+    gasho.util.join(state_dir, FILE)
+}
+
+/// What the file holds: an object (empty when there is none).
+priv fn read_object(file: str) -> gasho.json.Value needs { std.sys.Fs } fails { Bad } {
+    let text = try { std.sys.Fs.read_text(file)? } catch {
+        std.sys.IoError { kind, path } => {
+            if kind == .NotFound { return gasho.json.object_new() }
+            fail Bad { message: "$file: could not be read" }
+        }
+        std.Malformed { .. } => { fail Bad { message: "$file: stream did not contain valid UTF-8" } }
+    }
+    let v = try { gasho.json.parse(text)? } catch {
+        gasho.json.Bad { message } => { fail Bad { message: "$file: $message" } }
+    }
+    match v {
+        .Obj(_) => v.clone()
+        _ => { fail Bad { message: "$file: JSON のオブジェクトではありません" } }
+    }
+}
+
+priv fn is_on(o: gasho.json.Value, name: str) -> bool {
+    o.bool_at(name) ?? defaults().get(name) ?? false
+}
+
+/// The settings kept in `state_dir`. A file that cannot be read leaves each as where nothing was set (and is logged).
+pub fn read(state_dir: str) -> Settings needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let file = file_of(state_dir)
+    let o = try { read_object(file)? } catch {
+        Bad { message } => {
+            gasho.util.log("could not read $message; every setting is as where nothing was set")
+            gasho.json.object_new()
+        }
+    }
+    Settings { codex_acp: is_on(o, CODEX_ACP), acp_relay: is_on(o, ACP_RELAY) }
+}
+
+priv fn unknown(name: str) -> str {
+    "その設定はありません：$name（$CODEX_ACP・$ACP_RELAY のどれか）"
+}
+
+/// Turns the setting `name` on or off, keeping what else the file has; says whether it changed.
+pub fn set(state_dir: str, name: str, on: bool) -> bool needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Bad } {
+    if name != CODEX_ACP && name != ACP_RELAY { fail Bad { message: unknown(name) } }
+    let file = file_of(state_dir)
+    let o = read_object(file)?
+    let before = is_on(o, name)
+    if before == on && o.get(name).is_some() { return false }
+    o.set(name, gasho.json.Value.Bool(on))
+    let text = "${gasho.js.stringify_pretty(o)}\n"
+    try {
+        gasho.fsx.make_dirs(gasho.util.parent(file), 0o777u32)?
+        let tmp = "${file[0..file.len() - 5]}.json.tmp"
+        gasho.fsx.replace(file, tmp, std.bytes.of_str(text), 0o600u32)?
+        let c = std.ffi.CStr.from_str(file)?
+        let _ = gasho.c.C.chmod(c, 0o600u32)
+    } catch {
+        std.sys.IoError { path, .. } => { fail Bad { message: "$file: could not write $path" } }
+        std.Malformed { .. } => { fail Bad { message: "$file: not a path" } }
+    }
+    before != on
+}
+
+/// `gasho-daemon setting …`: what to print, or why not.
+pub fn command(state_dir: str, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Bad } {
+    let usage = "usage:\n$USAGE"
+    let word = if args.is_empty() { "list".clone() } else { args[0].clone() }
+    if word == "list" {
+        let now = read(state_dir)
+        let names: Vec<str> = [CODEX_ACP.clone(), ACP_RELAY.clone()]
+        let lines: Vec<str> = []
+        for n in names {
+            let on = if now.get(n) == .Some(true) { "on" } else { "off" }
+            lines.push("$n\t$on\t${about(n)}")
+        }
+        return std.text.join(lines, "\n")
+    }
+    if word != "on" && word != "off" { fail Bad { message: usage } }
+    if args.len() < 2 { fail Bad { message: usage } }
+    let name = args[1].clone()
+    let on = word == "on"
+    let changed = set(state_dir, name, on)?
+    if changed && on {
+        "$name を On にしました。次に始めるセッションから効きます。"
+    } else if changed {
+        "$name を Off にしました。次に始めるセッションから効きます。"
+    } else if on {
+        "$name は、すでに On です。"
+    } else {
+        "$name は、すでに Off です。"
+    }
+}
