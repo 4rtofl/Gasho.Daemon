@@ -270,6 +270,21 @@ pub fn error(e: impl Into<String>) -> CommandResult {
     }
 }
 
+/// What an input asked to switch that was not, each with why.
+pub type Left = Vec<(SwitchField, String)>;
+
+/// `r`, of an input that went without the switches `left`.
+pub fn without(mut r: CommandResult, left: Left) -> CommandResult {
+    for (field, why) in left {
+        r.unapplied.get_or_insert_default().push(field);
+        r.warning = Some(match r.warning {
+            Some(w) => format!("{w} {why}"),
+            None => why,
+        });
+    }
+    r
+}
+
 /// The parent a session remembers, by the id it has now (a parent Gasho started gets a new one at /clear).
 pub fn parent_now(mg: &ManagedSessions, lb: &SessionParent) -> SessionParent {
     SessionParent {

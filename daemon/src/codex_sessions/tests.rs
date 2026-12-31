@@ -4775,9 +4775,19 @@ async fn a_hibernated_thread_is_loaded_again_with_the_orchestration_tools_an_inp
     let r = t.sessions.input(THREAD, orchestration("任せて", true)).await;
     assert!(r.ok && r.queued == Some(true), "{r:?}");
     until("the message", 5000, || t.server.called("turn/start").len() == 2).await;
-    assert_eq!(loaded_with(&t), ["orchestration"]);
+    // First as it was, as any input wakes it: what then keeps the tools from it is told as for one that was not asleep.
+    assert_eq!(loaded_with(&t), [Value::Null, json!("orchestration")]);
     assert_eq!(told(&t).len(), 1);
-    assert_eq!(t.server.order(&SWITCHING)[4..], ["thread/inject_items", "turn/start"]);
+    assert_eq!(
+        t.server.order(&SWITCHING)[4..],
+        [
+            "thread/unsubscribe",
+            "thread/resume",
+            "thread/inject_items",
+            "turn/start"
+        ]
+    );
+    assert!(t.sessions.orchestrates(THREAD));
 }
 
 #[tokio::test]

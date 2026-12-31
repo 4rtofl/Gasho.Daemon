@@ -6,7 +6,8 @@
 // with which a session gives parts of its work to other agents and models: how they are listed, what their calls take,
 // and the rule on them. A call goes to gasho-daemon over the control socket (op orchestration.call), naming its session
 // by the key it was started with, as a screen tool's does (senju/tools.rs); gasho-daemon answers it
-// (daemon/orchestration.rs). Only a session whose start asked for them (session.launch's `orchestration`) has them.
+// (daemon/orchestration.rs). Only a session whose start asked for them (session.launch's `orchestration`), or an input
+// to it since (session.input's; 4rtofl/Gasho.Daemon#585), has them.
 use gasho_protocol::AgentKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -62,6 +63,77 @@ pub const RULE_TEXT: &str = "\n\n\
 ## 直したあとと、終わったあと\n\n\
 コードレビューの重大な指摘（High など）を直したら、直した差分だけを、もう一度コードレビューに任せてから完了とする。指示文には、元の指摘と、直した差分の見方（ブランチ名や、直す前のコミットなど）を入れる。軽い指摘だけなら、再レビューを省いてよい。\n\n\
 結果をすべて受け取り、取り込みを終えたら、取り込んだもの・取り込んでいないものと、残っている worktree・ブランチ・子のセッションを利用者に示し、片付けるかを聞く。返事があるまで片付けない。取り込んでいない変更のあるものは、そう伝えて残す。片付けるときは、orchestration_delegate の結果の値を使い、worktree の子は gasho-daemon worktree remove <folder>（中のセッションも終わり、ブランチは残る）、read の子は gasho-daemon session remove <session> を実行する。コミットしていない変更や、リモートに無いコミットのある worktree は、断られて消えない。すべて取り込んだと確かめたものだけ、--force を付ける（コミットしていない変更も消えるので、聞くときにそう伝える）。このセッションが Codex なら、自分では実行せず、コマンドを示して利用者に頼む。";
+
+/// What a session is told of its orchestration tools with its next message, once the person has switched them on in it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tell {
+    /// It was started without them, and so without the rule.
+    Rule,
+    /// It has the rule, and they refused since.
+    Again,
+}
+
+impl Tell {
+    pub fn text(self) -> String {
+        match self {
+            Tell::Rule => format!(
+                "利用者が、このセッションの途中でオーケストレーションをオンにしました。ここから先の作業では、次の規則に従ってください。{RULE_TEXT}"
+            ),
+            Tell::Again => "利用者が、このセッションのオーケストレーションをもう一度オンにしました。orchestration_* の道具をまた使えます。はじめに渡したオーケストレーションの規則に、また従ってください。".into(),
+        }
+    }
+}
+
+/// How the person has switched the orchestration tools of a session that has them.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Switched {
+    /// Its calls are refused (OFF).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tell: Option<Tell>,
+}
+
+impl Switched {
+    /// As it is right after a session started without the tools was given them.
+    pub const GIVEN: Switched = Switched {
+        off: false,
+        tell: Some(Tell::Rule),
+    };
+
+    pub fn is_default(&self) -> bool {
+        *self == Switched::default()
+    }
+
+    pub fn on(&mut self) {
+        if std::mem::take(&mut self.off) {
+            self.tell.get_or_insert(Tell::Again);
+        }
+    }
+
+    pub fn off(&mut self) {
+        self.off = true;
+        // Not told yet: nothing to take back. The rule is still to be told, once they are on.
+        if self.tell == Some(Tell::Again) {
+            self.tell = None;
+        }
+    }
+
+    pub fn set(&mut self, on: bool) {
+        if on { self.on() } else { self.off() }
+    }
+
+    /// What is to be told with the next message.
+    pub fn due(&self) -> Option<Tell> {
+        self.tell.filter(|_| !self.off)
+    }
+}
+
+/// The answer to a call while the person has the tools switched off. It says who did and not to call again: a refusal
+/// alone reads as a failure to try again on.
+pub const OFF: &str = "利用者が、このセッションのオーケストレーションをオフにしました。orchestration_* の道具は、利用者がもう一度オンにするまで使えません。同じ呼び出しを繰り返さず、この作業は自分で進めてください。すでに任せた子のセッションは、そのまま動いています。";
 
 /// How a subtask is kept apart from the session that gives it.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

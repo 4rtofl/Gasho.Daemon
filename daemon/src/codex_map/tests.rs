@@ -875,6 +875,7 @@ fn the_models_codex_offers_leave_out_the_hidden_ones_and_tell_its_default() {
                 efforts: vec!["low".into(), "medium".into()],
                 default_effort: Some("medium".into()),
                 is_default: true,
+                fast: false,
             },
             CodexModel {
                 id: "gpt-b".into(),
@@ -882,6 +883,7 @@ fn the_models_codex_offers_leave_out_the_hidden_ones_and_tell_its_default() {
                 efforts: vec![],
                 default_effort: None,
                 is_default: false,
+                fast: false,
             },
         ]
     );
