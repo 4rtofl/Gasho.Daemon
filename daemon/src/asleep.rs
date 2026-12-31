@@ -901,7 +901,6 @@ impl Daemon {
                 let id = id.clone();
                 Arc::new(move |s: &str| s == id)
             }),
-            ..ClaudeStart::default()
         };
         let running = self.asleep().interrupted.lock().unwrap().remove(session_id);
         let started = if let Some((terminal, pid)) = running {
@@ -1198,7 +1197,6 @@ impl Daemon {
                     resuming: true,
                     account: Some(account.clone()),
                     options: source.start_options(),
-                    ..ClaudeStart::default()
                 },
                 None,
             )
