@@ -24,6 +24,7 @@ const Launched = @import("launched.zig").Launched;
 const answering = @import("answering.zig");
 const stopping = @import("stopping.zig");
 const stopped = @import("stopped.zig");
+const scheduled = @import("scheduled.zig");
 const scheduled_run = @import("scheduled_run.zig");
 const input = @import("input.zig");
 const launch = @import("launch.zig");
@@ -1064,6 +1065,93 @@ test "a scheduled message whose time was changed is typed then and a cancelled o
     try testing.expectEqual(@as(usize, 0), c.submitted.items.len);
     try until(&c, "あとで");
     try testing.expectEqual(@as(usize, 0), (try scheduled_run.scheduledMessages(f.l, a)).len);
+}
+
+/// The last list of scheduled messages sent since the last look (null if none was).
+fn toldList(f: *Fixture) !?[]const u8 {
+    const h = f.d.hub;
+    h.mutex.lockUncancelable(io);
+    defer h.mutex.unlock(io);
+    var last: ?[]const u8 = null;
+    for (h.out.items) |text| {
+        defer gpa.free(text);
+        if (std.mem.find(u8, text, "\"type\":\"scheduledMessages\"") != null) last = try f.a_().dupe(u8, text);
+    }
+    h.out.clearRetainingCapacity();
+    return last;
+}
+
+fn toldHas(text: ?[]const u8, part: []const u8) !void {
+    try testing.expect(std.mem.find(u8, text orelse return error.NothingSent, part) != null);
+}
+
+test "a screen makes, changes and cancels a message and is told the list at each change" {
+    var c: Asking = .{ .question = false };
+    defer c.deinit();
+    var f: Fixture = undefined;
+    try f.init(c.fake(), "idle");
+    defer f.deinit();
+    f.d.hub.ready.store(true, .seq_cst);
+    const a = f.a_();
+    const past = try scheduled_run.scheduleCreate(f.l, a, SID, "続けて", util.nowMs() - 1);
+    try testing.expectEqualStrings(scheduled.PAST, past.@"error".?);
+    try testing.expect(!(try scheduled_run.scheduleCreate(f.l, a, "nope", "続けて", util.nowMs() + 60_000)).ok);
+
+    const at = util.nowMs() + 60_000;
+    const made = try scheduled_run.scheduleCreate(f.l, a, SID, "続けて", at);
+    try testing.expect(made.ok);
+    const id = made.scheduled_id.?;
+    const list = try toldList(&f);
+    try toldHas(list, id);
+    try toldHas(list, "\"text\":\"続けて\"");
+    try toldHas(list, "\"state\":\"waiting\"");
+    try toldHas(list, try std.fmt.allocPrint(a, "\"sendAt\":{d}", .{at}));
+
+    const earlier = try scheduled_run.scheduleEdit(f.l, a, id, util.nowMs() - 1);
+    try testing.expectEqualStrings(scheduled.PAST, earlier.@"error".?);
+    try testing.expect((try scheduled_run.scheduleEdit(f.l, a, id, at + 900_000)).ok);
+    try toldHas(try toldList(&f), try std.fmt.allocPrint(a, "\"sendAt\":{d}", .{at + 900_000}));
+
+    try testing.expect((try scheduled_run.scheduleCancel(f.l, a, id)).ok);
+    try toldHas(try toldList(&f), "\"messages\":[]");
+    const again = try scheduled_run.scheduleCancel(f.l, a, id);
+    try testing.expectEqualStrings(scheduled.UNKNOWN, again.@"error".?);
+    // The list did not change: it is not sent again.
+    try scheduled_run.emitScheduled(f.l, a);
+    try testing.expectEqual(null, try toldList(&f));
+}
+
+test "a message whose session is not there at its time fails with why and is kept after a restart" {
+    var c: Asking = .{ .question = false };
+    defer c.deinit();
+    var f: Fixture = undefined;
+    try f.init(c.fake(), "idle");
+    defer f.deinit();
+    f.d.hub.ready.store(true, .seq_cst);
+    const a = f.a_();
+    try testing.expect((try scheduled_run.scheduleCreate(f.l, a, SID, "続けて", util.nowMs() + 100)).ok);
+    {
+        f.l.lock();
+        defer f.l.unlock();
+        f.l.managed.remove(SID);
+    }
+    try scheduled_run.start(f.l);
+    const end = util.nowMs() + 10_000;
+    var failed: []const u8 = "";
+    while (std.mem.find(u8, failed, "\"state\":\"failed\"") == null) {
+        if (util.nowMs() > end) return error.TestTimedOut;
+        try io.sleep(.fromMilliseconds(20), .awake);
+        if (try toldList(&f)) |t| failed = t;
+    }
+    try toldHas(failed, scheduled.NO_SESSION);
+
+    // Started again, it lists it as it was, and says it once connected.
+    f.d.tasks.cancel(io);
+    f.l.destroy();
+    f.l = try Launched.create(f.c, f.term.interface(), "gasho-terminal-host");
+    scheduled_run.onReady(f.l);
+    try scheduled_run.emitScheduled(f.l, a);
+    try testing.expectEqualStrings(failed, (try toldList(&f)).?);
 }
 
 // ---- sessions that stopped ----
