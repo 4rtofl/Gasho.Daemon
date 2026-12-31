@@ -1,0 +1,204 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// One copy from its turn to its clean-up, and the clean-up of the copies left before (ask_copy.rs ask_copy's task and
+// sweep_copies).
+
+namespace gasho.ask_copy
+
+/// A copy to ask, with all it takes from the daemon.
+pub struct CopyJob {
+    pub agent: gasho.proto.AgentKind
+    pub account: str
+    pub session_id: str
+    pub cwd: str
+    pub prompt: str
+    pub model: Option<str>
+    pub effort: str
+    pub spec: gasho.session_run.RunSpec
+    /// The homes whose ~/.gemini may hold the conversations of an agy of `account`.
+    pub homes: Vec<str>
+    pub claude_dir: str
+    pub root: str
+    /// The time of the copy: its seconds, and how long one is.
+    pub seconds: u64
+    pub second_ms: u64
+    pub stops: Vec<str>
+}
+
+struct Folder {
+    dir: str
+    lock: std.sys.Fs.Lock
+}
+
+/// Makes the folder of a copy: its real path, and its lock, held until the copy is cleaned up.
+priv fn make_folder(root: str) -> Folder needs { std.sys.Fs, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let made = try {
+        gasho.fsx.make_dirs(root, 448u32)?
+        std.sys.Fs.resolve(root)?
+    }
+    let root = match move made {
+        .Ok(r) => r
+        .Err(e) => { fail Failed.Log("could not make the folder of a copy: ${io_words(e)}") }
+    }
+    let dir = gasho.util.join(root, gasho.managed.random_uuid())
+    let written = try {
+        gasho.fsx.make_dirs(dir, 448u32)?
+        std.sys.Fs.write(gasho.util.join(dir, LOCK), Vec.new())?
+    }
+    let lock: Option<std.sys.Fs.Lock> = match move written {
+        .Ok(_) => lock_of(gasho.util.join(dir, LOCK))
+        .Err(e) => Option<std.sys.Fs.Lock>.None
+    }
+    match move lock {
+        .Some(l) => Folder { dir: move dir, lock: move l }
+        .None => {
+            let _ = try std.sys.Fs.remove_tree(dir)
+            fail Failed.Log("could not make the folder of a copy".clone())
+        }
+    }
+}
+
+/// The lock of `file`, when no one else holds it.
+priv fn lock_of(file: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } {
+    let locked: Option<Option<std.sys.Fs.Lock>> = try std.sys.Fs.try_lock_path(file)
+    match move locked {
+        .Some(l) => move l
+        .None => .None
+    }
+}
+
+/// Waits for a slot (at most MAX_COPIES run at once): its lock.
+priv fn take_slot(root: str, halt: Halt) -> std.sys.Fs.Lock needs { std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Failed } {
+    gasho.fsx.make_dirs(root, 448u32) catch { _ => {} }
+    loop {
+        if halt.why() is .Some(why) { fail Failed.Halted(why.clone()) }
+        for i in 0i64..MAX_COPIES {
+            let locked: Option<Option<std.sys.Fs.Lock>> = try std.sys.Fs.try_lock_path("$root.slot-$i.lock")
+            if move locked is .Some(l) {
+                if move l is .Some(lock) { return lock }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(5i64))
+    }
+}
+
+priv fn run_slot(mut c: CopyJob, move halt: Halt) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let made = make_folder(c.root)?
+    let Folder { dir, lock } = move made
+    let job = Job {
+        session_id: c.session_id.clone(),
+        cwd: c.cwd.clone(),
+        dir: dir.clone(),
+        prompt: c.prompt.clone(),
+        model: c.model.clone(),
+        effort: c.effort.clone(),
+        account: c.account.clone(),
+        spec: gasho.session_run.RunSpec { program: c.spec.program.clone(), env: c.spec.env.clone() },
+        claude_dir: c.claude_dir.clone(),
+        halt: move halt,
+        left: Left {},
+    }
+    let answer: Option<str> = .None
+    let failed: Option<Failed> = .None
+    let asked = try {
+        match c.agent {
+            .Codex => ask_codex(job)?
+            .Antigravity => ask_agy(mut job)?
+            _ => ask_claude(mut job)?
+        }
+    }
+    match move asked {
+        .Ok(t) => { answer = .Some(move t) }
+        .Err(e) => { failed = .Some(move e) }
+    }
+    let agy = AgyClean { spec: gasho.session_run.RunSpec { program: c.spec.program.clone(), env: c.spec.env.clone() }, homes: c.homes.clone() }
+    clean_up(job.dir, job.left, job.claude_dir, .Some(move agy), true)
+    // The lock goes last, once the folder is gone.
+    lock.release()
+    if failed is .Some(e) { fail e.clone() }
+    answer ?? "".clone()
+}
+
+pub enum CopyAnswer {
+    Answer(str)
+    No(AskCopyError)
+}
+
+/// Asks the copy and gives its answer. It returns, however it ends, once what the copy made is removed.
+pub fn run_copy(move c: CopyJob) -> CopyAnswer needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let halt = Halt { until: std.sys.Clock.now() + c.second_ms * c.seconds * 1000000u64, stops: c.stops.clone() }
+    let seconds = c.seconds
+    let answer: Option<str> = .None
+    let failed: Option<Failed> = .None
+    match try { take_slot(c.root, halt)? } {
+        .Ok(slot) => {
+            match try { run_slot(mut c, move halt)? } {
+                .Ok(t) => { answer = .Some(move t) }
+                .Err(e) => { failed = .Some(move e) }
+            }
+            slot.release()
+        }
+        .Err(e) => { failed = .Some(move e) }
+    }
+    match move failed {
+        .None => .Answer(answer ?? "".clone())
+        .Some(e) => .No(match move e {
+            .Say(s) => .Say(move s)
+            .Log(s) => .Log(move s)
+            .Halted(why) => match why {
+                .Asked => .Say(STOPPED.clone())
+                .TimeIsUp => .Say("$seconds 秒のうちに答えが返らなかったので、止めました。")
+            }
+        })
+    }
+}
+
+/// A copy's folder left before that is to be cleaned up.
+pub struct SweepJob {
+    pub root: str
+    pub claude_dir: str
+    /// The agy of "home" (the conversations agy's copies left are removed with it).
+    pub agy: gasho.session_run.RunSpec
+    pub agy_home: str
+    /// The sessions of ACP agents: never removed.
+    pub sessions: Vec<str>
+}
+
+/// Removes what the copies left that a gasho-daemon ended in the middle of (when this one starts). A folder that is not
+/// of a copy's shape, or whose copy runs, is left as it is.
+pub fn sweep(move s: SweepJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let root = match try { std.sys.Fs.resolve(s.root)? } { .Ok(r) => r, .Err(_) => { return } }
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(root)
+    let entries = match move listed { .Some(l) => l, .None => { return } }
+    let dirs: Vec<str> = []
+    for e in entries {
+        if e.kind == .Dir && gasho.sessions.claude_tmp.is_session_id(e.name) { dirs.push(gasho.util.join(root, e.name)) }
+    }
+    for dir in dirs {
+        let file = gasho.util.join(dir, LOCK)
+        if !gasho.fsx.exists(file) {
+            // The lock is the first thing in it: without one, it is empty (or not ours).
+            std.sys.Fs.remove(dir) catch { _ => {} }
+            continue
+        }
+        let lock = match lock_of(file) { .Some(l) => move l, .None => { continue } }
+        let left = read_left(dir)
+        // Never a session's own conversation.
+        if left.agy_conversation is .Some(c) {
+            if !is_copy_id(c) || s.sessions.contains(c) { left.agy_conversation = .None }
+        }
+        gasho.util.log("cleaning up the copy $dir left before")
+        // unported: the account of the fork (accounts): that of "home".
+        let agy: Option<AgyClean> = if left.agy_conversation.is_some() {
+            let homes: Vec<str> = []
+            homes.push(s.agy_home.clone())
+            .Some(AgyClean { spec: gasho.session_run.RunSpec { program: s.agy.program.clone(), env: s.agy.env.clone() }, homes: move homes })
+        } else {
+            .None
+        }
+        clean_up(dir, left, s.claude_dir, agy, false)
+        lock.release()
+    }
+}

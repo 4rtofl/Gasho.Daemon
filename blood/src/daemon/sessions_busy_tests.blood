@@ -329,7 +329,7 @@ test "answering closes the dialog with esc then sends the answers as one message
         assert keys_of_asking(state) == "Esc"
         state.with { mut s => assert !s.question }
         // It waits for Claude Code to settle after the Esc, as after a stop.
-        assert d.sessions.busy.settle_until.contains_str(SID)
+        assert d.sessions.launch.settle_until.contains_str(SID)
         assert waiting_texts(d) == ["さきほどの質問への答えです（Gasho から答えたため、質問の画面は閉じました）。\n- 「$QUESTION」→ PR #9 を 0.11.0 で出す (Recommended)".clone()]
         end_loop(move l)
         let _ = std.sync.Mutex.into_inner(move state)

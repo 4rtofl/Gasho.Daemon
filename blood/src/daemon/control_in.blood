@@ -84,7 +84,9 @@ pub fn on_control(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u
         .Err(e) => { return .Some(gasho.control.failure(e.message)) }
     }
     let op = request.str_at("op") ?? "".clone()
-    if op.starts_with("session.") || op.starts_with("worktree.") {
+    if op == gasho.control.SCREEN_CALL_OP {
+        gasho.daemon.screen.on_control(mut d, mut l, id, request)
+    } else if op.starts_with("session.") || op.starts_with("worktree.") || op.starts_with("schedule.") {
         gasho.daemon.sessions.on_control(mut d, mut l, id, op, request)
     } else {
         gasho.daemon.accounts.on_control(mut d, mut l, id, op, request)

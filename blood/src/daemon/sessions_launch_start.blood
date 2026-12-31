@@ -27,6 +27,8 @@ pub struct ClaudeStart {
     pub chat: bool = false
     /// Session ids it is not taken as started with (a fork never takes the session it was forked from).
     pub not_ids: Vec<str> = Vec.new()
+    /// The only session id it is taken as started with (bringing a hibernated session back).
+    pub only_id: Option<str> = .None
     /// The account of Claude Code it runs with; "home" when None.
     pub account: Option<str> = .None
     pub options: gasho.managed.StartOptions = gasho.managed.StartOptions {}
@@ -127,16 +129,33 @@ pub fn start_claude(c: Ctx, dir: str, rc_name: str, o: ClaudeStart, terminal: Op
     let args: Vec<str> = ["--remote-control=$rc_name"]
     for a in claude_args { args.push(a.clone()) }
     for a in status.args { args.push(a.clone()) }
-    // Gasho's MCP server and the rule on its tools. The screen tools and the orchestration tools need the keys of the
-    // screen part (daemon/screen.rs), which is unported: none is given to a session that does not ask for orchestration.
-    let tools = gasho.mcp.Tools.all()
-    let tools = tools.asked(o.options.no_screen, o.options.tables, o.options.g2rusl, o.options.orchestration)
-    if o.options.orchestration { return start_failed("unported: the orchestration tools' keys (daemon/screen.rs)") }
-    let tools = tools.without_screen()
+    // Gasho's MCP server and the rule on its tools: the session keeps them. The screen tools are given as they are now
+    // (unless it was started without them), and neither they nor the orchestration tools to a chat (or a Reaction's
+    // conversation); their key is made for this start, and bound to the session once its id is known.
+    let all = gasho.mcp.Tools.all()
+    all.screen = match Main.ask(Ask.ScreenReady) { .Yes(y) => y, _ => false }
+    let tools = all.asked(o.options.no_screen, o.options.tables, o.options.g2rusl, o.options.orchestration)
+    if o.chat {
+        tools = tools.without_screen()
+        tools.orchestration = false
+    }
+    if tools.orchestration { return start_failed("unported: the orchestration tools (daemon/orchestration)") }
+    let screen_key: Option<str> = .None
     let mcp: Option<gasho.session_args.GashoMcp> = match c.mcp_program {
         .Some(p) => {
             let base = gasho.session_args.GashoMcp { program: p.clone(), tools: tools }
-            base.for_start(tools, .None)
+            let env: Option<gasho.session_args.ScreenEnv> = if tools.needs_key() {
+                match Main.ask(Ask.ScreenKey) {
+                    .Texts(t) => {
+                        screen_key = .Some(t[0].clone())
+                        .Some(gasho.session_args.ScreenEnv { key: t[0].clone(), socket: t[1].clone() })
+                    }
+                    _ => .None
+                }
+            } else {
+                .None
+            }
+            base.for_start(tools, move env)
         }
         .None => .None
     }
@@ -166,6 +185,7 @@ pub fn start_claude(c: Ctx, dir: str, rc_name: str, o: ClaudeStart, terminal: Op
         .Ok(s) => {
             let started = move s
             started.reads_attachments = reads
+            if screen_key is .Some(key) { done(Ask.BindScreenKey { key: key.clone(), id: started.session_id.clone() }) }
             .Ok(move started)
         }
         .Failed(f) => .Failed(move f)
@@ -262,7 +282,7 @@ pub fn claude_listed(c: Ctx, terminal: str, pid: i64, dir: str, rc_name: str, o:
         }
         let from_file: Option<str> = match reg {
             .Some(r) => match r.session_id {
-                .Some(s) => if !s.is_empty() && !o.not_ids.contains(s.clone()) { .Some(s.clone()) } else { .None }
+                .Some(s) => if !s.is_empty() && !o.not_ids.contains(s.clone()) && (o.only_id.is_none() || o.only_id == .Some(s.clone())) { .Some(s.clone()) } else { .None }
                 .None => .None
             }
             .None => .None
@@ -279,7 +299,7 @@ pub fn claude_listed(c: Ctx, terminal: str, pid: i64, dir: str, rc_name: str, o:
                         for i in 0..r.len() {
                             if r[i].pid == .Some(pid) {
                                 if r[i].session_id is .Some(s) {
-                                    if !s.is_empty() && !o.not_ids.contains(s.clone()) {
+                                    if !s.is_empty() && !o.not_ids.contains(s.clone()) && (o.only_id.is_none() || o.only_id == .Some(s.clone())) {
                                         found = .Some(s.clone())
                                         break
                                     }

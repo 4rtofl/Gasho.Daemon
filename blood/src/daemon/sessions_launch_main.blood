@@ -40,8 +40,8 @@ pub fn switch_orchestration(mut d: gasho.daemon.Daemon, id: str, on: bool) -> bo
         note_unported(mut d, "switching the orchestration tools a session has (orchestration)")
     } else if !on {
         d.sessions.managed.ask_no_orchestration(id)
-    } else if d.sessions.managed.list[k].hibernated.is_some() {
-        note_unported(mut d, "giving a hibernated session the orchestration tools (asleep.rs)")
+    } else if d.sessions.managed.list[k].hibernated.is_some() && !is_waking(d, id) {
+        give_orchestration_record(mut d, k)
     } else {
         return true
     }
@@ -70,7 +70,7 @@ pub fn claude_tmp_needed(mut d: gasho.daemon.Daemon, id: str) -> bool needs { st
 
 /// Sessions started from Gasho whose Claude Code `claude agents` lists under another id: /clear (or /resume) made it go
 /// on in the same process with another conversation. The session stays Gasho's under the new id.
-pub fn follow_new_ids(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessions.AgentRow>) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+pub fn follow_new_ids(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessions.AgentRow>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, gasho.c.C } {
     let from: Vec<str> = []
     let to: Vec<str> = []
     let names: Vec<str> = []
@@ -97,7 +97,8 @@ pub fn follow_new_ids(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessi
         if tracked_index(d, from[i]).is_none() { read_left_behind(mut d, from[i], names[i]) }
         if !d.sessions.managed.rekey(from[i], to[i]) { continue }
         d.sessions.pins.rekey(from[i], to[i])
-        // unported: the browsers' and the scheduled inputs' rekey.
+        scheduled_rekey(mut d, from[i], to[i])
+        // unported: the browsers' rekey.
         d.sessions.launch.following_new_ids = true
         if d.sessions.launch.settle_until.remove(from[i].clone()) is .Some(v) { let _ = d.sessions.launch.settle_until.put(to[i].clone(), v) }
         let name = names[i].clone()
@@ -179,8 +180,8 @@ pub fn after_refresh(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessio
         if m.woken_from.is_some() && (flushing || d.sessions.managed.has_kept(m.session_id)) {
             // Once typing has stopped, what it was typing is back on the queue.
             if flushing { continue }
-            // unported: back_to_hibernation (asleep.rs track_hibernated).
-            note_unported(mut d, "back_to_hibernation (asleep.rs)")
+            back_to_hibernation(mut d, m.session_id)
+            changed = true
             continue
         }
         d.sessions.managed.remove(m.session_id)
@@ -286,8 +287,8 @@ priv fn view_managed(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.S
     sessions[i].account = match m.account { .Some(a) => .Some(a.clone()), .None => .None }
     sessions[i].reaction_id = match m.reaction_id { .Some(r) => .Some(r.clone()), .None => .None }
     // unported: cvp (accounts), automation_id (automations).
-    if m.hibernated.is_some() {
-        note_unported(mut d, "hibernated_info (asleep.rs)")
+    if m.hibernated is .Some(h) {
+        hibernated_info(d, id, h, mut sessions, i)
     } else if pending > 0u64 && d.sessions.launch.resume_blocked.contains(m.terminal) {
         // Claude Code's file may say idle meanwhile (see flush_in).
         sessions[i].status = .Waiting
@@ -533,8 +534,16 @@ pub fn control_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
             spawn_flow(mut d, mut l, Flow.ControlNameWorktree { dir: req.str_at("path") ?? "".clone(), name: req.str_at("name"), id: id })
             .None
         }
+        "session.fork" => {
+            let chrome = request_flag(req, "chrome")
+            let with = if chrome { " with Claude in Chrome" } else { "" }
+            gasho.util.log("session.fork of $session_id$with from the control socket")
+            let chrome: Option<bool> = if chrome { .Some(true) } else { .None }
+            fork_asked(mut d, mut l, session_id, req.str_at("name"), chrome, .None, .Control(id))
+            .None
+        }
+        "schedule.create" | "schedule.list" | "schedule.cancel" => .Some(schedule_control(mut d, mut l, op, req))
         _ => {
-            // unported: session.fork (asleep.rs) and schedule.*.
             note_unported(mut d, "control $op")
             .Some(gasho.control.failure("unported: $op"))
         }

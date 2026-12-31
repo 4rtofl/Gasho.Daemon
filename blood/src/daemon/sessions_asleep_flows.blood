@@ -1,0 +1,701 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Hibernating, waking, forking, opening again and switching the account of a session started from Gasho (asleep.rs,
+// asleep/switch.rs, asleep/orchestrate.rs). Runs on a thread.
+
+namespace gasho.daemon.sessions
+
+pub enum AsleepFlow {
+    HibernateIdle { after_ms: i64 }
+    Wake { id: str, run: u64 }
+    Kill { terminal: str }
+    Fork { id: str, name: Option<str>, chrome: Option<bool>, account: Option<str>, to: ReplyTo }
+    Resume { id: str, account: Option<str>, open: bool, to: ReplyTo }
+    Switch { id: str, had: Option<str>, account: str, to: ReplyTo }
+    Interrupt { id: str, to: ReplyTo }
+    StopTasks { id: str, task_id: Option<str>, to: ReplyTo }
+}
+
+pub fn run_asleep_flow(c: Ctx, move flow: AsleepFlow) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    match move flow {
+        .HibernateIdle { after_ms } => hibernate_idle(c, after_ms)
+        .Wake { id, run } => { let _ = run_wake(c, id, run) }
+        .Kill { terminal } => Tty.kill(terminal)
+        .Fork { id, name, chrome, account, to } => {
+            let result = fork_flow(c, id, move name, chrome, move account)
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .Resume { id, account, open, to } => {
+            let result = resume_flow(c, id, move account, open)
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .Switch { id, had, account, to } => {
+            let result = switch_flow(c, id, move had, account)
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .Interrupt { id, to } => {
+            let result = interrupt_flow(c, id)
+            done(Ask.Reply { to: to, result: move result })
+        }
+        .StopTasks { id, task_id, to } => {
+            let result = stop_tasks_flow(c, id, move task_id, false)
+            done(Ask.Reply { to: to, result: move result })
+        }
+    }
+}
+
+priv fn asleep_ask(move a: AsleepAsk) -> Answer needs { Main } { Main.ask(Ask.Asleep(move a)) }
+
+priv fn asleep_done(move a: AsleepAsk) needs { Main } { let _ = Main.ask(Ask.Asleep(move a)) }
+
+priv fn asleep_yes(move a: AsleepAsk) -> bool needs { Main } {
+    match asleep_ask(move a) { .Yes(b) => b, _ => false }
+}
+
+priv fn asleep_text(move a: AsleepAsk) -> Option<str> needs { Main } {
+    match asleep_ask(move a) { .Text(t) => move t, _ => .None }
+}
+
+priv fn account_of(id: str) -> str needs { Main } { asleep_text(.AccountOf(id.clone())) ?? "home".clone() }
+
+priv fn conversation_of(id: str) -> Option<ConversationState> needs { Main } {
+    match asleep_ask(.Conversation(id.clone())) { .Asleep(.Conversation(c)) => move c, _ => .None }
+}
+
+priv fn label_of(id: str) -> str needs { Main } { text_of(Ask.Label(id.clone())) ?? id.clone() }
+
+priv fn dir_exists(p: str) -> bool needs { std.sys.Fs } {
+    match try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))? } {
+        .Ok(st) => st.kind == .Dir
+        .Err(_) => false
+    }
+}
+
+/// `claude agents --json` of the account, with the reason it cannot be read.
+priv fn list_of(c: Ctx) -> Result<Vec<gasho.sessions.sessions.AgentRow>, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    // unported: the environment of the account (accounts claude_list_env); every account's folder lists the sessions.
+    let env: Vec<str> = []
+    match try gasho.sessions.sessions.list_agents(c.claude_bin, env) {
+        .Ok(r) => .Ok(move r)
+        .Err(e) => .Err("${e.message}")
+    }
+}
+
+// ---- hibernating ----------------------------------------------------------------------------------------------
+
+priv fn base_of(id: str) -> Option<FactsBase> needs { Main } {
+    match asleep_ask(.FactsBase(id.clone())) { .Asleep(.Base(b)) => move b, _ => .None }
+}
+
+priv fn facts_of(id: str, base: FactsBase, typed: Option<str>, attached: bool, mode: Option<str>) -> Option<gasho.hibernate.HibernateFacts> needs { Main } {
+    match asleep_ask(.Facts { id: id.clone(), base: base.clone(), typed: match typed { .Some(t) => .Some(t.clone()), .None => .None }, attached: attached, mode: match mode { .Some(t) => .Some(t.clone()), .None => .None } }) {
+        .Asleep(.Facts(f)) => .Some(move f)
+        _ => .None
+    }
+}
+
+priv fn may_now(move f: Option<gasho.hibernate.HibernateFacts>, now: i64, after_ms: i64) -> bool {
+    match move f { .Some(f) => gasho.hibernate.may_hibernate(f, now, after_ms), .None => false }
+}
+
+/// Whether a session started from Gasho has been left alone long enough, and can be stopped without losing anything:
+/// the permission mode to bring it back in if so, and None if not.
+pub fn ready_to_hibernate(c: Ctx, id: str, after_ms: i64) -> Option<str> needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let b = match base_of(id) { .Some(b) => move b, .None => { return .None } }
+    let now = gasho.time.now_ms()
+    // The terminal is asked only about a session that all the rest allows.
+    if !may_now(facts_of(id, b, .Some("".clone()), false, .Some("auto".clone())), now, after_ms) { return .None }
+    if !dir_exists(b.cwd) { return .None }
+    if flow_status(c, b.pid) != .Some(gasho.proto.SessionStatus.Idle) { return .None }
+    let screen = match Tty.screen(b.terminal) { .Some(s) => move s, .None => { return .None } }
+    let viewers = match Tty.viewers(b.terminal) { .Some(v) => v, .None => { return .None } }
+    let mode: Option<str> = match gasho.screen.permission_mode_shown(screen.plain) { .Some(m) => .Some(m.clone()), .None => .None }
+    let attached = viewers > 0i64
+    let typed = gasho.screen.typed_in_box(screen)
+    if !may_now(facts_of(id, b, typed, attached, mode.clone()), now, after_ms) { return .None }
+    mode
+}
+
+/// Hibernates the sessions that nobody uses, one at a time.
+pub fn hibernate_idle(c: Ctx, after_ms: i64) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let ids: Vec<str> = match asleep_ask(.SweepStart) {
+        .Maybe(m) => match move m { .Some(v) => move v, .None => { return } }
+        _ => { return }
+    }
+    for id in ids {
+        if ready_to_hibernate(c, id, after_ms) is .Some(mode) { hibernate(c, id, mode, .Plain) }
+    }
+    // unported: hibernate_idle of codex, antigravity, qwen and codex_acp (no session of theirs is kept yet).
+    asleep_done(.SweepDone)
+}
+
+/// Ends a session's Claude Code and terminal as a removal does, and keeps the session: what it goes on with is saved
+/// first. If that cannot be saved, it is not hibernated. `given`: what else it comes back with, set as it is hibernated:
+/// an input can wake it from then on, while its Claude Code still ends.
+pub fn hibernate(c: Ctx, id: str, permission_mode: str, move given: Given) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let begun: Option<(gasho.managed.Hibernated, gasho.managed.ManagedSession)> = match asleep_ask(.Begin { id: id.clone(), mode: permission_mode.clone(), given: given }) {
+        .Asleep(.Begun(b)) => move b
+        _ => .None
+    }
+    let (h, m) = match move begun { .Some(x) => move x, .None => { return } }
+    if asleep_yes(.SaveHibernation { id: id.clone(), h: h.clone() }) {
+        end_claude(c, m, id)
+        asleep_done(.Ended(id.clone()))
+    }
+    asleep_done(.Over(id.clone()))
+}
+
+/// Waits until a Claude Code that is being ended to hibernate its session has ended.
+pub fn wait_hibernating(id: str) needs { Main, Tty } {
+    while asleep_yes(.IsHibernating(id.clone())) { Tty.sleep(50u64) }
+}
+
+/// A session going to sleep or coming back has done so (remove waits for it, to remove what it turns out to be).
+pub fn settled_asleep(id: str) needs { Main, Tty } {
+    wait_hibernating(id)
+    let waking: Option<u64> = match asleep_ask(.BeginWakeIfWaking(id.clone())) { .Asleep(.Wake(run, true)) => Option.Some(run), _ => Option.None }
+    if waking is .Some(run) { let _ = wait_wake(id, run) }
+}
+
+// ---- waking ----------------------------------------------------------------------------------------------------
+
+priv fn wait_wake(id: str, run: u64) -> gasho.proto.CommandResult needs { Main, Tty } {
+    loop {
+        if asleep_ask(.WakeResult { id: id.clone(), run: run }) is .Result(r) {
+            if r is .Some(done_with) { return done_with.clone() }
+        }
+        Tty.sleep(20u64)
+    }
+    failed("")
+}
+
+priv fn run_wake(c: Ctx, id: str, run: u64) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let result = start_hibernated(c, id)
+    asleep_done(.EndWake { id: id.clone(), run: run, result: result.clone() })
+    result
+}
+
+/// Brings a hibernated session back and waits for it; one that is coming back already is waited for.
+pub fn wake_and_wait(c: Ctx, id: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let (run, mine) = match asleep_ask(.BeginWake(id.clone())) {
+        .Asleep(.Wake(run, mine)) => (run, mine)
+        _ => { return failed("") }
+    }
+    if mine { run_wake(c, id, run) } else { wait_wake(id, run) }
+}
+
+/// The session stays hibernated and keeps the inputs sent to it; the screen says why, and can try again. The terminal
+/// tried in is closed, so that the next try is the only Claude Code on the conversation.
+priv fn wake_failed(id: str, why: str) -> gasho.proto.CommandResult needs { Main, Tty } {
+    let failing: Option<Option<str>> = match asleep_ask(.WakeFailed { id: id.clone(), why: why.clone() }) {
+        .Asleep(.Failing(f)) => move f
+        _ => .None
+    }
+    if failing is .Some(resuming_in) {
+        if resuming_in is .Some(t) { Tty.kill(t) }
+        asleep_done(.SaveWakeFailed(id.clone()))
+    }
+    say("could not bring $id back: $why")
+    failed(why)
+}
+
+/// Waits for Claude Code's prompt box, answering the question about resuming an old, long session on the way.
+priv fn prompt_shown(terminal: str) -> bool needs { Main, Tty, gasho.c.C } {
+    let waited: u64 = 0
+    while waited < FORK_READY_MS {
+        Tty.sleep(300u64)
+        waited += 300u64
+        let s = match Tty.screen(terminal) { .Some(s) => move s, .None => { continue } }
+        if gasho.screen.resume_question_shown(s.plain) {
+            if answer_resume_question(terminal) is .Err(e) { say("$terminal: could not answer the question about resuming $e") }
+            continue
+        }
+        if gasho.screen.typed_in_box(s).is_some() { return true }
+    }
+    false
+}
+
+priv fn switch_why(e: SwitchError) -> str {
+    match e {
+        .EnterNotTaken(c) => "Claude Code did not take the Enter of $c yet"
+        .Failed(e) => e.clone()
+    }
+}
+
+/// `claude --remote-control=<name> --resume <id>` with the model and effort level the session had, in a new terminal.
+/// Once its prompt box is shown, ultracode and fast mode are turned on again and the session is Gasho's to type into.
+/// A terminal that a restart left bringing it back is gone on with instead.
+priv fn start_hibernated(c: Ctx, id: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let m: gasho.managed.ManagedSession = match record_of(id) { .Some(m) => move m, .None => { return asleep_result(id) } }
+    if m.hibernated.is_none() { return asleep_result(id) }
+    // Also from when it is no longer shown as coming back until it is listed.
+    let ticket = num(Ask.TakeStarting(m.cwd.clone()))
+    let result = bring_back(c, id, m)
+    done(Ask.DoneStarting(ticket.to_u64()))
+    result
+}
+
+priv fn start_of(m: gasho.managed.ManagedSession, id: str, move claude_args: Vec<str>) -> ClaudeStart {
+    ClaudeStart {
+        claude_args: move claude_args,
+        resuming: true,
+        chrome: m.chrome,
+        chat: m.is_chat(),
+        options: m.start_options(),
+        account: match m.account { .Some(a) => .Some(a.clone()), .None => .None },
+        only_id: .Some(id.clone()),
+    }
+}
+
+priv fn bring_back(c: Ctx, id: str, m: gasho.managed.ManagedSession) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    asleep_done(.ClearResumeError(id.clone()))
+    // An input can come in while its Claude Code is still ending: two must never have the conversation open.
+    wait_hibernating(id)
+    // Its hibernation was called off meanwhile (see hibernate): the Claude Code it has still runs.
+    let now: gasho.managed.ManagedSession = match record_of(id) { .Some(r) => move r, .None => { return asleep_result(id) } }
+    let h: gasho.managed.Hibernated = match now.hibernated { .Some(h) => h.clone(), .None => { return asleep_result(id) } }
+    // unported: ACCOUNT_GONE (accounts has): an account besides "home" is refused by start_claude.
+    let account = now.account
+    let running: Option<(str, i64)> = match asleep_ask(.TakeInterrupted(id.clone())) { .Asleep(.Running(r)) => move r, _ => .None }
+    let start = ClaudeStart {
+        claude_args: Vec.new(),
+        resuming: true,
+        chrome: m.chrome,
+        chat: m.is_chat(),
+        options: m.start_options(),
+        account: match account { .Some(a) => .Some(a.clone()), .None => .None },
+        only_id: .Some(id.clone()),
+    }
+    let started: Started = if running is .Some(r) {
+        say("going on with bringing ${m.name} ($id) back in ${r.0}")
+        claude_listed(c, r.0, r.1, m.cwd, m.name, start)
+    } else {
+        let rows = match list_of(c) {
+            .Ok(r) => move r
+            .Err(e) => {
+                say("could not bring $id back $e")
+                return wake_failed(id, "Claude Code を再開できませんでした。")
+            }
+        }
+        // A restart cut its end short, and it was not listed then: it goes on, and takes what waits for it.
+        if still_runs(m.pid, id, rows) && !ends_in_time(c, m.pid) {
+            say("${m.name} ($id) still runs in ${m.terminal}; it is not hibernated")
+            asleep_done(.StayAwake(id.clone()))
+            wait_refresh()
+            asleep_done(.FlushWaiting)
+            return asleep_result(id)
+        }
+        if !yes(Ask.CanLaunch) { return wake_failed(id, NO_TERMINAL) }
+        if !dir_exists(m.cwd) { return wake_failed(id, "会話のフォルダーがありません：${m.cwd}") }
+        match open_outside(c, id, m.pid) {
+            .Ok(true) => { return wake_failed(id, gasho.managed.OPEN_OUTSIDE) }
+            .Ok(false) => {}
+            .Err(e) => {
+                say("could not bring $id back $e")
+                return wake_failed(id, "Claude Code を再開できませんでした。")
+            }
+        }
+        let resuming_in = gasho.managed.terminal_name(m.name, .None)
+        asleep_done(.SetResumingIn { id: id.clone(), terminal: resuming_in.clone() })
+        let args = gasho.hibernate.resume_args(id, gasho.hibernate.ResumeState {
+            model: match h.model { .Some(x) => .Some(x.clone()), .None => .None },
+            effort: match h.effort { .Some(x) => .Some(x.clone()), .None => .None },
+            permission_mode: match h.permission_mode { .Some(x) => .Some(x.clone()), .None => .None },
+        })
+        if h.unused == .Some(true) { args[0] = "--session-id".clone() }
+        start_claude(c, m.cwd, m.name, start_of(m, id, move args), .Some(resuming_in))
+    }
+    let s: ClaudeStarted = match move started {
+        .Ok(s) => move s
+        .Failed(f) => {
+            let why = if f.needs_trust.is_some() {
+                "このフォルダーは、もう Claude Code に信頼されていません。「新しいセッション」でこのフォルダーを選んで信頼してから、もう一度再開してください。".clone()
+            } else {
+                f.error.clone()
+            }
+            return wake_failed(id, why)
+        }
+    }
+    let terminal = s.terminal.clone()
+    let pid = s.pid
+    if !prompt_shown(terminal) { return wake_failed(id, "Claude Code を再開できませんでした（入力欄が時間内に出ませんでした）。") }
+    if h.ultracode == .Some(true) {
+        let out = InputOutcome.new()
+        provide { Pane.Flow(c, terminal, id) } {
+            if set_ultracode(true, mut out) is .Err(e) { say("${m.name}: could not turn ultracode on again ${switch_why(e)}") }
+        }
+        for w in out.warnings { say("${m.name}: $w") }
+    }
+    // Gasho's sessions start with fast mode off (fastModePerSessionOptIn): one that slept with it on gets it back.
+    // Started in auto mode, it leaves auto mode then, as it had while it was on before it slept.
+    if h.fast == .Some(true) {
+        let out = InputOutcome.new()
+        provide { Pane.Flow(c, terminal, id) } {
+            if set_fast(context_of(id), true, .None, mut out) is .Err(e) { say("${m.name}: could not turn fast mode on again ${switch_why(e)}") }
+        }
+        // The input that woke it has had its answer already: what came of this is only logged.
+        for w in out.warnings { say("${m.name}: $w") }
+    }
+    asleep_done(.WokenUp { id: id.clone(), terminal: terminal, pid: pid, reads: s.reads_attachments, h: h })
+    wait_refresh()
+    asleep_done(.FlushWaiting)
+    asleep_result(id)
+}
+
+/// Gives a Claude Code that was being ended the time an end takes, and tells whether it has ended.
+priv fn ends_in_time(c: Ctx, pid: i64) -> bool needs { Tty, gasho.c.C } {
+    let waited: u64 = 0
+    while waited < c.end_wait_ms && gasho.managed.is_alive(pid) {
+        Tty.sleep(250u64)
+        waited += 250u64
+    }
+    !gasho.managed.is_alive(pid)
+}
+
+/// Whether a Claude Code that is not Gasho's has this hibernated session's conversation open.
+priv fn open_outside(c: Ctx, id: str, pid: i64) -> Result<bool, str> needs { Main, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let rows = match list_of(c) { .Ok(r) => move r, .Err(e) => { return .Err(e) } }
+    let own = ask_texts(Ask.OwnPids)
+    for r in 0..rows.len() {
+        if rows[r].session_id != .Some(id.clone()) { continue }
+        if rows[r].pid is .Some(p) {
+            if p != pid && !own.contains("$p") && gasho.managed.is_alive(p) { return .Ok(true) }
+        }
+    }
+    .Ok(false)
+}
+
+// ---- forks and conversations opened again ----------------------------------------------------------------------
+
+/// Forks a session started from Gasho: `claude --remote-control=<name> --resume <id> --fork-session` in its folder, in a
+/// new terminal. Claude Code writes a fork's transcript only once something is recorded, so the copy is named with
+/// /rename right away.
+pub fn fork_flow(c: Ctx, session_id: str, move name: Option<str>, chrome: Option<bool>, move account: Option<str>) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let source: gasho.managed.ManagedSession = match record_of(session_id) { .Some(s) => move s, .None => { return failed(CANNOT_FORK) } }
+    let ticket = num(Ask.TakeStarting(source.cwd.clone()))
+    let result = fork_source(c, session_id, source, move name, chrome, move account)
+    done(Ask.DoneStarting(ticket.to_u64()))
+    result
+}
+
+priv fn fork_source(c: Ctx, session_id: str, source: gasho.managed.ManagedSession, move name: Option<str>, chrome: Option<bool>, move account: Option<str>) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    if !yes(Ask.CanLaunch) { return failed(NO_TERMINAL) }
+    let asked = match move name {
+        .Some(n) => if gasho.js.trim(n).is_empty() { gasho.managed.fork_name(source.name) } else { n }
+        .None => gasho.managed.fork_name(source.name)
+    }
+    let checked = match gasho.managed.session_name(asked) {
+        .Ok(n) => n.clone()
+        .Err(e) => { return failed(e) }
+    }
+    // The source's account when none is asked for.
+    let picked = match account_to_start(.None, account, .Some(account_of(session_id))) {
+        .Ok(a) => a.clone()
+        .Err(e) => { return failed(e) }
+    }
+    let followed = match conversation_of(session_id) { .Some(x) => x.transcript.is_some(), .None => false }
+    if !followed && gasho.sessions.transcript.find_transcript(c.claude_dir, session_id).is_none() { return failed(NOTHING_SAID) }
+    let forked_at = gasho.time.now_ms()
+    let with_chrome = chrome ?? source.chrome
+    // A copy of a chat is a chat too.
+    let chat = source.is_chat()
+    if chat && with_chrome { return failed("チャットのセッションは、Claude in Chrome つきではフォークできません。") }
+    let args: Vec<str> = ["--resume".clone(), session_id.clone(), "--fork-session".clone()]
+    let not_ids: Vec<str> = [session_id.clone()]
+    let started = start_claude(c, source.cwd, checked, ClaudeStart {
+        claude_args: move args,
+        chrome: with_chrome,
+        chat: chat,
+        // The copy gets its own id; never take the session it was forked from for it.
+        not_ids: move not_ids,
+        resuming: true,
+        account: .Some(picked.clone()),
+        options: source.start_options(),
+    }, .None)
+    let s: ClaudeStarted = match move started {
+        .Ok(s) => move s
+        // Only the launcher asks whether to trust a folder; a fork does not.
+        .Failed(f) => {
+            if f.needs_trust.is_some() {
+                return failed("このフォルダーは、もう Claude Code に信頼されていません。「新しいセッション」でこのフォルダーを選んで信頼してから、もう一度フォークしてください。")
+            }
+            return failed(f.error)
+        }
+    }
+    let fork_id = s.session_id.clone()
+    let terminal = s.terminal.clone()
+    let pid = s.pid
+    asleep_done(.RememberFork { id: fork_id.clone(), at: forked_at })
+    let warnings: Vec<str> = []
+    if s.mcp_declined { warnings.push(MCP_DECLINED.clone()) }
+    let resume_asked = s.resume_asked
+    // Claude Code shows the prompt box once it has loaded the conversation (the question about an old session may come
+    // first). Nothing else types into the copy yet: Gasho takes it on only below.
+    let ready = false
+    let waited: u64 = 0
+    while waited < FORK_READY_MS && !ready {
+        Tty.sleep(300u64)
+        waited += 300u64
+        let screen = match Tty.screen(terminal) { .Some(x) => move x, .None => { continue } }
+        if gasho.screen.resume_question_shown(screen.plain) {
+            match answer_resume_question(terminal) {
+                .Ok(answered) => resume_asked = resume_asked || answered
+                .Err(e) => say("$checked: could not answer the question about resuming $e")
+            }
+            continue
+        }
+        ready = gasho.screen.typed_in_box(screen).is_some()
+    }
+    let rename = gasho.managed.rename_command(checked)
+    let typed: gasho.sessions.models.TypeResult = if ready {
+        match type_text(terminal, rename, false, false, .None, false, c.enter_wait_ms) {
+            .Ok(t) => t
+            .Err(_) => .NotTyped
+        }
+    } else {
+        .NotTyped
+    }
+    if typed is .Sent {
+        let waited: u64 = 0
+        while waited < FORK_TRANSCRIPT_MS {
+            if gasho.sessions.transcript.find_transcript(c.claude_dir, fork_id).is_some() { break }
+            Tty.sleep(250u64)
+            waited += 250u64
+        }
+        asleep_done(.ReadWhole(fork_id.clone()))
+    }
+    let copy = gasho.managed.ManagedSession.new(fork_id, terminal, pid, source.cwd, checked)
+    copy.fork_of = .Some(session_id.clone())
+    let _ = copy.rest.put("forkedAt".clone(), gasho.json.num(forked_at))
+    copy.chrome = with_chrome
+    copy.profile = match source.profile { .Some(p) => .Some(p.clone()), .None => .None }
+    copy.reads_attachments = s.reads_attachments
+    copy.account = .Some(picked)
+    copy.set_start_options(source.start_options())
+    copy.switched = source.switched.clone()
+    done(Ask.Add(move copy))
+    if !(typed is .Sent) {
+        // Until Claude Code records something, the copy shows no conversation in Gasho.
+        let unsure = typed is .Unsure
+        done(Ask.Enqueue { id: fork_id.clone(), input: gasho.managed.QueuedInput {
+            text: rename,
+            entered: unsure,
+            entered_at: if unsure { .Some(gasho.time.now_ms()) } else { .None },
+        } })
+        warnings.push("フォークした会話は、Claude Code が書き出すまで Gasho に出ません。書き出させるための /rename を待たせてあり、送れたら出ます。".clone())
+    }
+    done(Ask.Save)
+    say("forked ${source.name} ($session_id) as \"$checked\" ($fork_id)")
+    if resume_asked { warnings.push(FORK_RESUME_ASKED.clone()) }
+    wait_refresh()
+    with_warnings(asleep_result(fork_id), warnings)
+}
+
+/// Opens a conversation that no Claude Code has open again, in its folder, as a session started from Gasho.
+pub fn resume_flow(c: Ctx, session_id: str, move account: Option<str>, open: bool) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let file = gasho.sessions.transcript.find_transcript(c.claude_dir, session_id)
+    if file.is_none() && !open {
+        // unported: resume_antigravity and resume_codex: a conversation Claude Code has no transcript for is theirs.
+        return failed("${gasho.sessions.history.NO_RECORD}（unported: Codex と Antigravity の会話は開き直せません）")
+    }
+    if !yes(Ask.CanLaunch) { return failed(NO_TERMINAL) }
+    // Open in two processes, the conversation would be written by both.
+    if open { return failed("この会話は、いま別の Claude Code が開いています。") }
+    let facts: Option<gasho.sessions.history.ConversationFacts> = match file {
+        .Some(f) => match try gasho.sessions.history.conversation_facts(f) { .Ok(x) => move x, .Err(_) => .None }
+        .None => .None
+    }
+    let facts = match move facts { .Some(f) => move f, .None => { return failed(gasho.sessions.history.NO_RECORD) } }
+    let ticket = num(Ask.TakeStarting(facts.cwd.clone()))
+    let result = resume_facts(c, session_id, facts, move account)
+    done(Ask.DoneStarting(ticket.to_u64()))
+    result
+}
+
+priv fn resume_facts(c: Ctx, session_id: str, facts: gasho.sessions.history.ConversationFacts, move account: Option<str>) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    if !dir_exists(facts.cwd) { return failed("会話のフォルダーがありません：${facts.cwd}") }
+    let titled: Option<str> = match facts.title { .Some(t) => gasho.dialogs.title_name(t), .None => .None }
+    let name = match titled {
+        .Some(t) => t.clone()
+        .None => "${last_part(facts.cwd)}-gasho"
+    }
+    // A chat's conversation is opened again as a chat, also once its record is gone.
+    let chat = yes(Ask.IsChatFolder(facts.cwd.clone()))
+    // The account it last ran with, when a session of Gasho's had it.
+    let picked = match account_to_start(.None, account, .Some(account_of(session_id))) {
+        .Ok(a) => a.clone()
+        .Err(e) => { return failed(e) }
+    }
+    let args: Vec<str> = ["--resume".clone(), session_id.clone()]
+    let started = start_claude(c, facts.cwd, name, ClaudeStart { claude_args: move args, resuming: true, chat: chat, account: .Some(picked.clone()) }, .None)
+    let s: ClaudeStarted = match move started {
+        .Ok(s) => move s
+        // Only the launcher asks whether to trust a folder.
+        .Failed(f) => {
+            if f.needs_trust.is_some() {
+                return failed("このフォルダーは、もう Claude Code に信頼されていません。「新しいセッション」でこのフォルダーを選んで信頼してから、もう一度開いてください。")
+            }
+            return failed(f.error)
+        }
+    }
+    let id = s.session_id.clone()
+    let m = gasho.managed.ManagedSession.new(id, s.terminal, s.pid, facts.cwd, name)
+    m.auto_name = titled.is_none()
+    m.account = .Some(picked)
+    // A conversation a Reaction started stays its, opened again.
+    m.reaction_id = asleep_text(.ReactionOf(session_id.clone()))
+    if chat {
+        m.profile = .Some("chat".clone())
+        m.reads_attachments = s.reads_attachments
+    }
+    done(Ask.Add(move m))
+    done(Ask.Save)
+    say("resumed $session_id as \"$name\" ($id)")
+    let warnings: Vec<str> = []
+    if s.mcp_declined { warnings.push(MCP_DECLINED.clone()) }
+    if s.resume_asked { warnings.push(RESUME_ASKED.clone()) }
+    wait_refresh()
+    // Also when that refresh failed: a session /clear took away from this conversation has it among its earlier ids no
+    // longer, and a page still told it does goes on to that session instead.
+    done(Ask.Emit)
+    with_warnings(asleep_result(id), warnings)
+}
+
+// ---- switching the account, and giving the orchestration tools -------------------------------------------------
+
+priv fn copy_opt(v: Option<str>) -> Option<str> { match v { .Some(x) => .Some(x.clone()), .None => .None } }
+
+/// session.switchAccount once nothing refuses it (see switch_checked): hibernated, and brought back with `account`, or
+/// with the account it had if it cannot.
+pub fn switch_flow(c: Ctx, id: str, move had: Option<str>, account: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let mode = match ready_to_switch(c, id, .None) {
+        .Ok(mode) => mode.clone()
+        .Err(why) => { return failed(why) }
+    }
+    // Between the two, it would show as one that sleeps.
+    let ticket: Option<i64> = match record_of(id) {
+        .Some(m) => Option.Some(num(Ask.TakeStarting(m.cwd.clone())))
+        .None => Option.None
+    }
+    let result = switch_hibernated(c, id, move had, account, mode)
+    if ticket is .Some(t) { done(Ask.DoneStarting(t.to_u64())) }
+    result
+}
+
+priv fn is_hibernated(id: str) -> bool needs { Main } {
+    match record_of(id) { .Some(m) => m.hibernated.is_some(), .None => false }
+}
+
+priv fn switch_hibernated(c: Ctx, id: str, move had: Option<str>, account: str, mode: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    hibernate(c, id, mode, .Plain)
+    if !is_hibernated(id) { return failed(NOT_SWITCH_HIBERNATED) }
+    asleep_done(.SetAccount { id: id.clone(), account: .Some(account.clone()) })
+    let woken = wake_and_wait(c, id)
+    if woken.ok {
+        say("${label_of(id)} goes on with another account")
+        return woken
+    }
+    let why: str = match woken.error { .Some(e) => e.clone(), .None => "".clone() }
+    say("${label_of(id)} could not go on with another account: $why")
+    asleep_done(.SetAccount { id: id.clone(), account: move had })
+    let back = wake_and_wait(c, id)
+    if back.ok { return failed("$NOT_SWITCHED$why") }
+    let again: str = match back.error { .Some(e) => e.clone(), .None => "".clone() }
+    failed("アカウントを切り替えられませんでした。$why 元のアカウントでも再開できませんでした：$again")
+}
+
+/// What switch_refused is asked with: a switch of account takes the facts as they are; the orchestration tools take
+/// the session's own state, its turn and the inputs that wait aside (`claude_status`).
+priv fn refused_of(f: gasho.hibernate.HibernateFacts, orchestration: Option<Option<str>>) -> Option<str> {
+    match orchestration {
+        .None => gasho.hibernate.switch_refused(f)
+        .Some(claude_status) => {
+            let changed = f.clone()
+            changed.resumable = true
+            changed.status = "idle".clone()
+            changed.claude_status = copy_opt(claude_status)
+            changed.pending_inputs = 0u64
+            gasho.hibernate.switch_refused(changed)
+        }
+    }
+}
+
+/// The permission mode to bring the session back in, or why it cannot be hibernated now.
+pub fn ready_to_switch(c: Ctx, id: str, orchestration: Option<Option<str>>) -> Result<str, str> needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if !yes(Ask.CanLaunch) { return .Err(NO_TERMINAL.clone()) }
+    let b = match base_of(id) { .Some(b) => move b, .None => { return .Err(gasho.hibernate.SWITCH_IN_TURN.clone()) } }
+    // Checked before the terminal is asked, with a mode that passes: the terminal says the session's own.
+    if facts_of(id, b, .None, false, .Some("auto".clone())) is .Some(f) {
+        if refused_of(f, orchestration) is .Some(why) { return .Err(why.clone()) }
+    }
+    if flow_status(c, b.pid) != .Some(gasho.proto.SessionStatus.Idle) { return .Err(gasho.hibernate.SWITCH_IN_TURN.clone()) }
+    let screen = match Tty.screen(b.terminal) { .Some(s) => move s, .None => { return .Err(gasho.hibernate.SWITCH_IN_TURN.clone()) } }
+    // Read again: an input may have come in meanwhile.
+    let mode: Option<str> = match gasho.screen.permission_mode_shown(screen.plain) { .Some(m) => .Some(m.clone()), .None => .None }
+    if facts_of(id, b, .None, false, copy_opt(mode)) is .Some(f) {
+        if refused_of(f, orchestration) is .Some(why) { return .Err(why.clone()) }
+    }
+    match move mode {
+        .Some(m) => .Ok(m)
+        .None => .Err(gasho.hibernate.SWITCH_NO_MODE.clone())
+    }
+}
+
+const NOT_REOPENED: str = "セッションを休止できなかったため、開き直していません。"
+
+/// What switch_refused says of a switch of account, said of the tools.
+priv fn reopen_why(refused: str) -> str {
+    if refused == gasho.hibernate.SWITCH_IN_TURN {
+        "作業中か、確認を待っています。待ち状態になってから、もう一度オンにしてください。".clone()
+    } else if refused == gasho.hibernate.SWITCH_OLD_TERMINAL {
+        "古い gasho-daemon が zellij で起動したセッションは、開き直せません。".clone()
+    } else if refused == gasho.hibernate.SWITCH_NO_MODE {
+        "Claude Code の画面から許可のモードを読めないため、開き直せません。".clone()
+    } else {
+        refused.clone()
+    }
+}
+
+/// Gives the session the orchestration tools that its next input asks for: why not, if it cannot be, with the session as
+/// it was (hibernated, when it does not come back even so) and nothing asking for them any more.
+pub fn give_orchestration(c: Ctx, id: str) -> Result<(), str> needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let given = come_back_with_orchestration(c, id)
+    if given is .Err(why) {
+        say("${label_of(id)} goes on without the orchestration tools: $why")
+        asleep_done(.GiveUpOrchestration(id.clone()))
+    }
+    given
+}
+
+priv fn come_back_with_orchestration(c: Ctx, id: str) -> Result<(), str> needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let record: gasho.managed.ManagedSession = match record_of(id) { .Some(m) => move m, .None => { return .Err(NOT_REOPENED.clone()) } }
+    // Its own state is read now: the list may not have heard yet that its turn ended. The inputs that wait are typed
+    // once it is back.
+    let claude_status: Option<str> = match gasho.sessions.sessions.read_registry(c.claude_dir, record.pid) {
+        .Some(r) => match r.status { .Some(s) => .Some(s.clone()), .None => .None }
+        .None => .None
+    }
+    let mode = match ready_to_switch(c, id, .Some(move claude_status)) {
+        .Ok(m) => m.clone()
+        .Err(why) => { return .Err(reopen_why(why)) }
+    }
+    let followed = match conversation_of(id) { .Some(x) => x.transcript.is_some(), .None => false }
+    let unused = !followed && gasho.sessions.transcript.find_transcript(c.claude_dir, id).is_none()
+    // Between the two, it would show as one that sleeps.
+    let ticket = num(Ask.TakeStarting(record.cwd.clone()))
+    hibernate(c, id, mode, .Orchestration { unused: unused })
+    let woken = if is_hibernated(id) { wake_and_wait(c, id) } else { failed(NOT_REOPENED) }
+    let out: Result<(), str> = if woken.ok {
+        say("${label_of(id)} goes on with the orchestration tools")
+        .Ok(())
+    } else {
+        asleep_done(.TakeOrchestration(id.clone()))
+        // Its `resumeError` says why not, when it does not.
+        let _ = wake_and_wait(c, id)
+        .Err(match woken.error { .Some(e) => e.clone(), .None => "".clone() })
+    }
+    done(Ask.DoneStarting(ticket.to_u64()))
+    out
+}

@@ -81,6 +81,8 @@ pub struct State {
     pub busy: Busy
     // ---- starting, typing and removing (sessions_launch*.blood) ----
     pub launch: Launch
+    // ---- scheduled messages, stops and copies (sessions_run.blood) ----
+    pub run: RunState
     pub unported: Set<str>
 }
 
@@ -198,6 +200,7 @@ pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.
         managed: gasho.managed.ManagedSessions.new(gasho.util.join(cfg.state_dir, "managed.json")),
         busy: new_busy(),
         launch: new_launch(),
+        run: new_run(cfg),
         unported: std.Set.new(),
     }
 }
@@ -247,11 +250,19 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
             .None
         }
         other => {
+            let other = match on_schedule_message(mut d, mut l, move other) { .Some(m) => m, .None => { return .None } }
+            let other: gasho.proto.HubToDaemon = match on_hub_asleep(mut d, mut l, move other) {
+                .Some(m) => move m
+                .None => {
+                    run_flushes(mut d, mut l)
+                    return .None
+                }
+            }
             let rest = on_hub_launch(mut d, mut l, move other)
             run_flushes(mut d, mut l)
             match move rest {
                 .Some(m) => if moves_a_session(m) {
-                    // unported: handoff, interrupt, stop_task, fork, resume, wake, switch_account, schedule.* and
+                    // unported: handoff and
                     // worktree.* (the other parts of this task).
                     gasho.daemon.unported(mut d, m)
                     .None
@@ -266,7 +277,7 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
 
 priv fn moves_a_session(m: gasho.proto.HubToDaemon) -> bool {
     match m {
-        .SessionHandoff(_) | .SessionInterrupt(_) | .SessionStopTask(_) | .SessionFork(_) | .SessionResume(_) | .SessionWake(_) | .SessionSwitchAccount(_) | .ScheduleCreate(_) | .ScheduleEdit(_) | .ScheduleCancel(_) | .WorktreeRemove(_) | .WorktreeNameResult(_) => true
+        .SessionHandoff(_) | .WorktreeRemove(_) | .WorktreeNameResult(_) => true
         _ => false
     }
 }
@@ -353,7 +364,9 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     let gasho.sessions.chat.Loaded { folders, warning } = move chats
     if warning is .Some(w) { gasho.util.log(w) }
     d.sessions.launch.chat_folders = .Some(move folders)
-    note_unported(mut d, "start_scheduled, automations, hibernation, the browsers' sweep and prune_attachments (the other agents' sessions are not loaded yet) of daemon.rs's run")
+    note_unported(mut d, "automations, the browsers' sweep and prune_attachments (the other agents' sessions are not loaded yet) of daemon.rs's run")
+    start_scheduled(mut d, mut l)
+    provide { std.mem.Arena } { start_copies(mut d, mut l) }
     refresh_folders(mut d)
     refresh_repos(mut d, true)
     refresh_claude(mut d, mut l)
@@ -369,12 +382,19 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     gasho.rt.after(mut l, "sessions.claude", "", AGENTS_REFRESH_MS, AGENTS_REFRESH_MS)
     gasho.rt.after(mut l, "sessions.memory", "", MEMORY_REFRESH_MS, MEMORY_REFRESH_MS)
     start_refresh(mut d, mut l)
+    if d.cfg.hibernate_after_ms.is_some() {
+        gasho.rt.after(mut l, "sessions.hibernate", "", HIBERNATE_CHECK_MS, HIBERNATE_CHECK_MS)
+    }
+    wake_interrupted(mut d)
+    run_asleep(mut d, mut l)
     flush_notes(mut d)
 }
 
 /// A timer of this part: one whose name starts with "sessions." (gasho.rt.after).
 pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match name {
+        "sessions.hibernate" => hibernate_timer(mut d, mut l)
+        "sessions.scheduled" => scheduled_due(mut d, mut l)
         "sessions.emit" => {
             d.sessions.emit_pending = false
             emit_sessions(mut d)
@@ -405,12 +425,14 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 
 /// The connection to the Gasho server was made.
 pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-    note_unported(mut d, "automations_on_ready, scheduled_on_ready, the browsers' views and the plugins' status on connection")
+    note_unported(mut d, "automations_on_ready, the browsers' views and the plugins' status on connection")
     launch_on_ready(mut d)
+    scheduled_on_ready(mut d)
     d.sessions.sent.forget()
     d.sessions.repos_sent = "".clone()
     emit_sessions(mut d)
     emit_capabilities(mut d)
+    emit_scheduled(mut d)
     emit_repos(mut d)
     emit_all_token_days(mut d)
     emit_memory(mut d)

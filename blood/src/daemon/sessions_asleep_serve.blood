@@ -1,0 +1,432 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the main thread does for the flows of sessions_asleep_flows.blood and sessions_stopping.blood.
+
+namespace gasho.daemon.sessions
+
+/// What is read once of a running session started from Gasho to decide whether it can be hibernated.
+pub struct FactsBase {
+    pub info: gasho.proto.SessionInfo
+    pub c: ConversationState
+    pub zellij: bool
+    pub terminal: str
+    pub pid: i64
+    pub cwd: str
+    pub launched_at: i64
+    pub scheduled_at: i64
+    pub can_launch: bool
+}
+
+/// What a session comes back with besides what it has, set as it is hibernated.
+pub enum Given {
+    Plain
+    /// With the orchestration tools; `unused`: nothing was said in it.
+    Orchestration { unused: bool }
+}
+
+pub enum AsleepAsk {
+    FactsBase(str)
+    Facts { id: str, base: FactsBase, typed: Option<str>, attached: bool, mode: Option<str> }
+    Begin { id: str, mode: str, given: Given }
+    SaveHibernation { id: str, h: gasho.managed.Hibernated }
+    Ended(str)
+    Over(str)
+    IsHibernating(str)
+    SweepStart
+    SweepDone
+    BeginWake(str)
+    /// The number of the run that brings the session back, if one does.
+    BeginWakeIfWaking(str)
+    WakeResult { id: str, run: u64 }
+    EndWake { id: str, run: u64, result: gasho.proto.CommandResult }
+    ClearResumeError(str)
+    TakeInterrupted(str)
+    StayAwake(str)
+    FlushWaiting
+    SetResumingIn { id: str, terminal: str }
+    WakeFailed { id: str, why: str }
+    SaveWakeFailed(str)
+    WokenUp { id: str, terminal: str, pid: i64, reads: bool, h: gasho.managed.Hibernated }
+    Conversation(str)
+    RememberFork { id: str, at: i64 }
+    ReadWhole(str)
+    ReactionOf(str)
+    AccountOf(str)
+    SetAccount { id: str, account: Option<str> }
+    GiveUpOrchestration(str)
+    TakeOrchestration(str)
+    // Stopping (sessions_stopping.blood).
+    LastStop(str)
+    SetLastStop { id: str, at: u64 }
+    ForgetStop { id: str, at: u64 }
+    Background(str)
+    HandedOnLook(str)
+    Awaiting(str)
+}
+
+pub enum AsleepAnswer {
+    Base(Option<FactsBase>)
+    Facts(gasho.hibernate.HibernateFacts)
+    Begun(Option<(gasho.managed.Hibernated, gasho.managed.ManagedSession)>)
+    Wake(u64, bool)
+    Running(Option<(str, i64)>)
+    Failing(Option<Option<str>>)
+    Conversation(Option<ConversationState>)
+    Background(Vec<gasho.proto.BackgroundTask>)
+    Look { status: Option<gasho.proto.SessionStatus>, claude: Option<i64>, waits: bool, asleep: bool }
+}
+
+priv fn copy_tasks(v: Vec<gasho.proto.BackgroundTask>) -> Vec<gasho.proto.BackgroundTask> {
+    let out: Vec<gasho.proto.BackgroundTask> = []
+    for t in v { out.push(t.clone()) }
+    out
+}
+
+priv fn facts_base_of(d: gasho.daemon.Daemon, id: str) -> Option<FactsBase> {
+    let t = match tracked_index(d, id) { .Some(t) => t, .None => { return .None } }
+    let k = match d.sessions.managed.index_of(id) { .Some(k) => k, .None => { return .None } }
+    if d.sessions.managed.list[k].hibernated.is_some() { return .None }
+    let zellij = d.sessions.managed.list[k].zellij
+    let terminal = d.sessions.managed.list[k].terminal.clone()
+    let pid = d.sessions.managed.list[k].pid
+    let cwd = d.sessions.managed.list[k].cwd.clone()
+    let launched_at = d.sessions.managed.list[k].launched_at
+    let kept = d.sessions.managed.list[k].scheduled_at() ?? 0i64
+    if is_waking(d, id) { return .None }
+    let c = match conversation_state(d, id) { .Some(c) => move c, .None => { return .None } }
+    let at = c.scheduled_at ?? 0i64
+    .Some(FactsBase {
+        info: d.sessions.tracked[t].clone(),
+        c: move c,
+        zellij: zellij,
+        terminal: terminal,
+        pid: pid,
+        cwd: cwd,
+        launched_at: launched_at,
+        scheduled_at: if at > kept { at } else { kept },
+        can_launch: d.sessions.can_launch,
+    })
+}
+
+/// What is known of the session now, with what its terminal shows.
+pub fn hibernate_facts(mut d: gasho.daemon.Daemon, id: str, b: FactsBase, typed: Option<str>, attached: bool, mode: Option<str>) -> gasho.hibernate.HibernateFacts needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let info = match tracked_index(d, id) { .Some(t) => d.sessions.tracked[t].clone(), .None => b.info.clone() }
+    let status = status_word(info.status)
+    let pending_inputs = d.sessions.managed.pending(id)
+    let one: Vec<gasho.proto.SessionInfo> = [info.clone()]
+    with_permission_requests(mut d, mut one)
+    let permission_requests: u64 = match one[0].permission_requests { .Some(r) => r.len(), .None => 0u64 }
+    let now = gasho.time.now_ms().to_u64()
+    let settling = match d.sessions.launch.settle_until.get_cloned_str(id) { .Some(u) => u > now, .None => false }
+    let operating = d.sessions.launch.flushing.contains(b.terminal) || settling || d.sessions.launch.probing.has_late_picker(id)
+    let background: u64 = match info.background { .Some(x) => x.len(), .None => 0u64 }
+    let started = info.started_at ?? 0i64
+    let claude_at: Option<i64> = match b.c.claude_at { .Some(a) => .Some(a.to_i64()), .None => .None }
+    let activity: Vec<Option<i64>> = []
+    activity.push(info.last_activity_at)
+    activity.push(info.started_at)
+    activity.push(.Some(b.launched_at))
+    activity.push(claude_at)
+    gasho.hibernate.HibernateFacts {
+        zellij: b.zellij,
+        resumable: b.can_launch && b.c.has_transcript,
+        status: status,
+        claude_status: match b.c.claude_status { .Some(s) => .Some(s.clone()), .None => .None },
+        background: background,
+        pending_inputs: pending_inputs,
+        permission_requests: permission_requests,
+        question: b.c.question,
+        // settle_until keeps its time until the next input: only a time still to come means anything.
+        operating: operating,
+        scheduled: b.scheduled_at > 0i64 && b.scheduled_at >= started,
+        typed: match typed { .Some(t) => .Some(t.clone()), .None => .None },
+        attached: attached,
+        permission_mode: match mode { .Some(t) => .Some(t.clone()), .None => .None },
+        activity: move activity,
+    }
+}
+
+priv fn give(mut d: gasho.daemon.Daemon, k: u64, given: Given) {
+    match given {
+        .Plain => {}
+        .Orchestration { unused } => {
+            if d.sessions.managed.list[k].hibernated is .Some(h) {
+                let changed = h.clone()
+                changed.unused = if unused { .Some(true) } else { .None }
+                d.sessions.managed.list[k].hibernated = .Some(move changed)
+            }
+            give_orchestration_record(mut d, k)
+        }
+    }
+}
+
+/// The session, hibernated, comes back with the orchestration tools. One gone on with keeps the instructions of its
+/// start, so the rule on them is told with its next message; one started anew has it in them.
+pub fn give_orchestration_record(mut d: gasho.daemon.Daemon, k: u64) {
+    let anew = match d.sessions.managed.list[k].hibernated { .Some(h) => h.unused == .Some(true), .None => false }
+    d.sessions.managed.list[k].orchestration = true
+    d.sessions.managed.list[k].switched = if anew { gasho.managed.Switched {} } else { gasho.managed.Switched { off: false, tell: .Some(.Rule) } }
+}
+
+priv fn begin_hibernation(mut d: gasho.daemon.Daemon, id: str, mode: str, given: Given) -> Option<(gasho.managed.Hibernated, gasho.managed.ManagedSession)> needs { std.sys.Clock } {
+    let t = match tracked_index(d, id) { .Some(t) => t, .None => { return .None } }
+    let named: Option<str> = .None
+    let banner: Option<str> = .None
+    if conversation_state(d, id) is .Some(c) {
+        named = match c.named_model { .Some(x) => .Some(x.clone()), .None => .None }
+        banner = match c.banner_model { .Some(x) => .Some(x.clone()), .None => .None }
+    }
+    // From here on inputs wait for it to come back, and nothing is typed into it.
+    let current: Option<str> = match d.sessions.tracked[t].model { .Some(m) => .Some(m.clone()), .None => .None }
+    let names: Vec<Option<str>> = []
+    names.push(move named)
+    names.push(move banner)
+    let model = gasho.hibernate.resume_model(current, names)
+    let k = match d.sessions.managed.index_of(id) { .Some(k) => k, .None => { return .None } }
+    let shown: Option<str> = match d.sessions.tracked[t].effort { .Some(e) => asleep_effort_word(e), .None => .None }
+    let effort = match shown { .Some(e) => Option.Some(e.clone()), .None => d.sessions.managed.list[k].effort() }
+    let ultracode: Option<bool> = if d.sessions.tracked[t].ultracode == .Some(true) { .Some(true) } else { .None }
+    let fast: Option<bool> = if d.sessions.tracked[t].fast == .Some(true) { .Some(true) } else { .None }
+    d.sessions.managed.list[k].hibernated = .Some(gasho.managed.Hibernated {
+        at: gasho.time.now_ms(),
+        model: move model,
+        effort: move effort,
+        ultracode: ultracode,
+        fast: fast,
+        permission_mode: .Some(mode.clone()),
+    })
+    give(mut d, k, given)
+    let _ = d.sessions.launch.asleep.hibernating.insert(id.clone())
+    let record = d.sessions.managed.list[k].clone()
+    match record.hibernated { .Some(h) => .Some((h.clone(), record.clone())), .None => .None }
+}
+
+priv fn same_hibernation(a: gasho.managed.Hibernated, b: gasho.managed.Hibernated) -> bool {
+    a.at == b.at && a.model == b.model && a.effort == b.effort && a.ultracode == b.ultracode && a.fast == b.fast
+        && a.permission_mode == b.permission_mode && a.unused == b.unused && a.renamed == b.renamed
+        && a.resume_error == b.resume_error && a.answered_question == b.answered_question && a.resuming_in == b.resuming_in
+}
+
+priv fn woken_up(mut d: gasho.daemon.Daemon, id: str, terminal: str, pid: i64, reads: bool, h: gasho.managed.Hibernated) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let kept = d.sessions.managed.keep_waiting(id)
+    let renamed = h.renamed == .Some(true)
+    let name = "".clone()
+    if d.sessions.managed.index_of(id) is .Some(k) {
+        name = d.sessions.managed.list[k].name.clone()
+        d.sessions.managed.list[k].terminal = terminal.clone()
+        d.sessions.managed.list[k].pid = pid
+        d.sessions.managed.list[k].launched_at = gasho.time.now_ms()
+        d.sessions.managed.list[k].reads_attachments = reads
+        d.sessions.managed.list[k].prompt_hook = true
+        // What was scheduled ended with the Claude Code before this one.
+        d.sessions.managed.list[k].set_scheduled_at(.None)
+        d.sessions.managed.list[k].hibernated = .None
+        if kept {
+            let from = h.clone()
+            from.resuming_in = .None
+            from.resume_error = .None
+            d.sessions.managed.list[k].woken_from = .Some(move from)
+        }
+    }
+    if renamed {
+        d.sessions.managed.unshift(id, gasho.managed.QueuedInput { text: gasho.managed.rename_command(name), auto: true })
+    }
+    save_managed(mut d)
+    gasho.util.log("brought $name ($id) back")
+    // Brought back with --effort: after /clear, its transcript says no effort level, nor does the screen for long.
+    let effort: Option<gasho.proto.EffortLevel> = match h.effort { .Some(w) => effort_level_of(w), .None => Option.None }
+    if started_with_effort(mut d, id, effort) { emit_sessions(mut d) }
+}
+
+pub fn serve_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move ask: AsleepAsk) -> Answer needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move ask {
+        .FactsBase(id) => .Asleep(.Base(facts_base_of(d, id)))
+        .Facts { id, base, typed, attached, mode } => {
+            let facts = hibernate_facts(mut d, id, base, typed, attached, mode)
+            .Asleep(.Facts(move facts))
+        }
+        .Begin { id, mode, given } => .Asleep(.Begun(begin_hibernation(mut d, id, mode, given)))
+        .SaveHibernation { id, h } => {
+            match try try_save_managed(mut d) {
+                .Ok(_) => {
+                    emit_sessions(mut d)
+                    .Yes(true)
+                }
+                .Err(e) => {
+                    let name = match d.sessions.managed.index_of(id) { .Some(k) => d.sessions.managed.list[k].name.clone(), .None => "".clone() }
+                    gasho.util.log("could not save that $name ($id) is hibernated; it goes on running ${e.message}")
+                    // Only this hibernation is called off: what it saved meanwhile is the session's.
+                    if d.sessions.managed.index_of(id) is .Some(k) {
+                        let same = match d.sessions.managed.list[k].hibernated { .Some(now) => same_hibernation(now, h), .None => false }
+                        if same { stay_awake(mut d, id) }
+                    }
+                    .Yes(false)
+                }
+            }
+        }
+        .Ended(id) => {
+            let _ = d.sessions.launch.settle_until.remove(id.clone())
+            d.sessions.launch.probing.forget_late_picker(id)
+            if tracked_index(d, id) is .Some(t) { d.sessions.tracked[t].pid = .None }
+            let name = match d.sessions.managed.index_of(id) { .Some(k) => d.sessions.managed.list[k].name.clone(), .None => "".clone() }
+            gasho.util.log("hibernated $name ($id)")
+            .Unit
+        }
+        .Over(id) => {
+            let _ = d.sessions.launch.asleep.hibernating.remove(id)
+            emit_sessions(mut d)
+            // Inputs that came in meanwhile, if it went on running after all.
+            let asleep = match d.sessions.managed.index_of(id) { .Some(k) => d.sessions.managed.list[k].hibernated.is_some(), .None => false }
+            if !asleep { d.sessions.launch.flush_wanted = true }
+            .Unit
+        }
+        .IsHibernating(id) => .Yes(is_hibernating(d, id))
+        .SweepStart => {
+            if d.sessions.launch.asleep.sweeping_idle { return .Maybe(.None) }
+            d.sessions.launch.asleep.sweeping_idle = true
+            let ids: Vec<str> = []
+            for m in d.sessions.managed.list { ids.push(m.session_id.clone()) }
+            .Maybe(.Some(move ids))
+        }
+        .SweepDone => {
+            d.sessions.launch.asleep.sweeping_idle = false
+            .Unit
+        }
+        .BeginWake(id) => {
+            let (run, mine) = begin_wake(mut d, id)
+            .Asleep(.Wake(run, mine))
+        }
+        .BeginWakeIfWaking(id) => match d.sessions.launch.asleep.waking.get_cloned_str(id) {
+            .Some(run) => .Asleep(.Wake(run, true))
+            .None => .Unit
+        }
+        .WakeResult { id, run } => {
+            if d.sessions.launch.asleep.waking.get_cloned_str(id) == .Some(run) { return .Result(.None) }
+            .Result(d.sessions.launch.asleep.woken.get_cloned_str("$run"))
+        }
+        .EndWake { id, run, result } => {
+            end_wake(mut d, id, run, move result)
+            .Unit
+        }
+        .ClearResumeError(id) => {
+            if d.sessions.managed.index_of(id) is .Some(k) {
+                if d.sessions.managed.list[k].hibernated is .Some(h) {
+                    let changed = h.clone()
+                    changed.resume_error = .None
+                    d.sessions.managed.list[k].hibernated = .Some(move changed)
+                }
+            }
+            .Unit
+        }
+        .TakeInterrupted(id) => .Asleep(.Running(d.sessions.launch.asleep.interrupted.remove(id.clone())))
+        .StayAwake(id) => {
+            stay_awake(mut d, id)
+            save_managed(mut d)
+            .Unit
+        }
+        .FlushWaiting => {
+            d.sessions.launch.flush_wanted = true
+            .Unit
+        }
+        .SetResumingIn { id, terminal } => {
+            if d.sessions.managed.index_of(id) is .Some(k) {
+                if d.sessions.managed.list[k].hibernated is .Some(h) {
+                    let changed = h.clone()
+                    changed.resuming_in = .Some(terminal.clone())
+                    d.sessions.managed.list[k].hibernated = .Some(move changed)
+                }
+            }
+            save_managed(mut d)
+            .Unit
+        }
+        .WakeFailed { id, why } => {
+            let found: Option<Option<str>> = .None
+            if d.sessions.managed.index_of(id) is .Some(k) {
+                if d.sessions.managed.list[k].hibernated is .Some(h) {
+                    let changed = h.clone()
+                    changed.resume_error = .Some(why.clone())
+                    let taken: Option<str> = match changed.resuming_in { .Some(t) => .Some(t.clone()), .None => .None }
+                    changed.resuming_in = .None
+                    d.sessions.managed.list[k].hibernated = .Some(move changed)
+                    found = .Some(move taken)
+                }
+            }
+            .Asleep(.Failing(move found))
+        }
+        .SaveWakeFailed(id) => {
+            match try try_save_managed(mut d) {
+                .Ok(_) => {}
+                .Err(e) => gasho.util.log("could not save why $id did not come back ${e.message}")
+            }
+            .Unit
+        }
+        .WokenUp { id, terminal, pid, reads, h } => {
+            woken_up(mut d, id, terminal, pid, reads, h)
+            .Unit
+        }
+        .Conversation(id) => .Asleep(.Conversation(conversation_state(d, id)))
+        .RememberFork { id, at } => {
+            remember_fork(mut d, id, at)
+            save_token_days(mut d)
+            .Unit
+        }
+        .ReadWhole(id) => {
+            read_whole_when_written(mut d, id)
+            .Unit
+        }
+        .ReactionOf(id) => .Text(reaction_that_started(mut d, id))
+        .AccountOf(id) => .Text(.Some(claude_account_of(d, id)))
+        .SetAccount { id, account } => {
+            set_session_account(mut d, id, account)
+            .Unit
+        }
+        .GiveUpOrchestration(id) => {
+            d.sessions.managed.ask_no_orchestration(id)
+            save_managed(mut d)
+            .Unit
+        }
+        .TakeOrchestration(id) => {
+            if d.sessions.managed.index_of(id) is .Some(k) {
+                d.sessions.managed.list[k].orchestration = false
+                d.sessions.managed.list[k].switched = gasho.managed.Switched {}
+            }
+            .Unit
+        }
+        .LastStop(id) => .Num(match d.sessions.launch.asleep.last_stop.get_cloned_str(id) { .Some(at) => at.to_i64(), .None => -1i64 })
+        .SetLastStop { id, at } => {
+            let _ = d.sessions.launch.asleep.last_stop.put(id.clone(), at)
+            .Unit
+        }
+        .ForgetStop { id, at } => {
+            // Unless another was recorded meanwhile.
+            if d.sessions.launch.asleep.last_stop.get_cloned_str(id) == .Some(at) {
+                let _ = d.sessions.launch.asleep.last_stop.remove(id.clone())
+            }
+            .Unit
+        }
+        .Background(id) => {
+            let tasks: Vec<gasho.proto.BackgroundTask> = []
+            if tracked_index(d, id) is .Some(t) {
+                if d.sessions.tracked[t].background is .Some(b) { tasks = copy_tasks(b) }
+            }
+            .Asleep(.Background(move tasks))
+        }
+        .HandedOnLook(id) => {
+            let status: Option<gasho.proto.SessionStatus> = .None
+            if tracked_index(d, id) is .Some(t) { status = .Some(d.sessions.tracked[t].status) }
+            let claude: Option<i64> = .None
+            let asleep = true
+            if d.sessions.managed.index_of(id) is .Some(k) {
+                if d.sessions.managed.list[k].hibernated.is_none() {
+                    claude = .Some(d.sessions.managed.list[k].pid)
+                    asleep = false
+                }
+            }
+            let waits = tracked_index(d, id).is_some() && d.sessions.managed.pending_inputs(id) > 0
+            .Asleep(.Look { status: status, claude: claude, waits: waits, asleep: asleep })
+        }
+        .Awaiting(id) => .Text(match awaiting_of(d, id) { .Some(a) => .Some(a.r#for.clone()), .None => .None })
+    }
+}

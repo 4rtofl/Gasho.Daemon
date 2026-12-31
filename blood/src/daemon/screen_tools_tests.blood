@@ -1,0 +1,408 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/screen/tests.rs.
+
+namespace gasho.daemon.screen
+
+const SC_SID: str = "s-1"
+
+priv fn sc_senju(policy: str, more: str) -> str {
+    "{\"type\":\"senju\",\"devices\":[{\"id\":\"dev-1\",\"name\":\"pc\",\"connected\":true,\"policy\":\"$policy\",\"screens\":[]$more}]}"
+}
+
+priv fn sc_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    gasho.daemon.sessions.lt_message(mut d, mut l, json)
+}
+
+/// A daemon with a Senju, and the session SC_SID of Claude Code with the key "k".
+priv fn sc_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, policy: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    sc_message(mut d, mut l, sc_senju(policy, ""))
+    gasho.daemon.sessions.lt_add(mut d, SC_SID, "t-1", 1i64, "/work", "作業")
+    d.sessions.tracked.push(gasho.daemon.sessions.new_session(SC_SID, "/work"))
+    bind_screen_key(mut d, "k", SC_SID)
+}
+
+/// A call of a screen tool: its control connection.
+priv fn sc_call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, conn: u64, tool: str, args: str) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    gasho.daemon.on_control(mut d, mut l, conn, "{\"op\":\"screen.call\",\"key\":\"k\",\"tool\":\"$tool\",\"arguments\":$args}")
+}
+
+/// The answer of the call of `conn`, Null while there is none.
+priv fn sc_reply(d: gasho.daemon.Daemon, conn: u64) -> gasho.json.Value {
+    for r in d.control_replies {
+        if r.id == conn { return gasho.daemon.sessions.lt_value(r.body) }
+    }
+    gasho.json.Value.Null
+}
+
+priv fn sc_is_error(v: gasho.json.Value) -> str { gasho.daemon.sessions.lt_at(v, "result.isError") }
+
+priv fn sc_text(v: gasho.json.Value) -> str { gasho.daemon.sessions.lt_at(v, "result.content.0.text") }
+
+/// The question the session shows.
+priv fn sc_question(d: gasho.daemon.Daemon) -> str {
+    let q = screen_questions(d, SC_SID)
+    if q.is_empty() { return "".clone() }
+    q[0].id.clone()
+}
+
+priv fn sc_level(d: gasho.daemon.Daemon) -> gasho.proto.ScreenLevel {
+    let q = screen_questions(d, SC_SID)
+    if !q.is_empty() {
+        if q[0].screen is .Some(s) { return s.level }
+    }
+    .Unrecognized
+}
+
+priv fn sc_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, decision: str, message: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let m = if message == "" { "".clone() } else { ",\"message\":\"$message\"" }
+    sc_message(mut d, mut l, "{\"type\":\"permission.answer\",\"requestId\":\"r-$id\",\"sessionId\":\"$SC_SID\",\"permissionId\":\"$id\",\"decision\":\"$decision\"$m}")
+}
+
+/// The last message of a kind since `from`, Null if none.
+priv fn sc_sent(d: gasho.daemon.Daemon, from: u64, kind: str) -> gasho.json.Value {
+    let all = gasho.daemon.sessions.lt_since(d, from, kind)
+    if all.is_empty() { return gasho.json.Value.Null }
+    all[all.len() - 1u64].clone()
+}
+
+priv fn sc_shot() -> str {
+    "{\"image\":{\"data\":\"iVBOR\",\"height\":900,\"mime\":\"image/png\",\"width\":1440}}"
+}
+
+priv fn sc_result(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, request: gasho.json.Value, result: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let id = request.str_at("requestId") ?? "".clone()
+    assert id != ""
+    sc_message(mut d, mut l, "{\"type\":\"screen.result\",\"requestId\":\"$id\",\"result\":$result}")
+}
+
+priv fn sc_granted(d: gasho.daemon.Daemon) -> Option<gasho.proto.ScreenLevel> {
+    d.screen.access.granted(SC_SID, "dev-1")
+}
+
+/// The first session as the control socket lists it.
+priv fn sc_first(mut d: gasho.daemon.Daemon) -> gasho.json.Value needs { std.sys.Fs } {
+    let all = gasho.daemon.sessions.control_sessions_with(mut d, Map.new())
+    if all.is_empty() { return gasho.json.Value.Null }
+    all[0].clone()
+}
+
+/// A call that is answered at once.
+priv fn sc_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, conn: u64, tool: str, args: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match sc_call(mut d, mut l, conn, tool, args) {
+        .Some(s) => gasho.daemon.sessions.lt_value(s)
+        .None => sc_reply(d, conn)
+    }
+}
+
+/// Why the control socket refuses a line ("": it does not).
+priv fn sc_refused(line: str) -> str {
+    match try gasho.control.parse_request(gasho.daemon.sessions.lt_value(line)) {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "session list has the permission to use a screen that a session waits for" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        sc_ready(mut d, mut l, "ask")
+        assert sc_first(mut d).get("asks").is_none()
+        assert sc_call(mut d, mut l, 2u64, "screen_screenshot", "{}").is_none()
+        let id = sc_question(d)
+        assert id != ""
+        let listed = sc_first(mut d)
+        assert gasho.daemon.sessions.lt_at(listed, "asks.0.kind") == "\"permission\""
+        assert gasho.daemon.sessions.lt_at(listed, "asks.0.summary").starts_with("\"pcの画面を")
+        sc_answer(mut d, mut l, id, "deny", "")
+        assert sc_reply(d, 2u64).get("ok").is_some()
+        assert sc_first(mut d).get("asks").is_none()
+    }
+}
+
+test "allow sends this call with the questions id and the answer has the screenshot" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        sc_ready(mut d, mut l, "ask")
+        assert sc_call(mut d, mut l, 1u64, "screen_screenshot", "{}").is_none()
+        let id = sc_question(d)
+        assert sc_level(d) == .View
+        let from = gasho.daemon.sessions.lt_mark(d)
+        sc_answer(mut d, mut l, id, "allow", "")
+        assert gasho.daemon.sessions.lt_at(sc_sent(d, from, "command.result"), "result.ok") == "true"
+        let req = sc_sent(d, from, "screen.request")
+        assert req.str_at("sessionId") == .Some(SC_SID.clone())
+        assert req.str_at("device") == .Some("dev-1".clone())
+        assert gasho.daemon.sessions.lt_at(req, "command") == "{\"type\":\"screenshot\"}"
+        assert req.str_at("permissionId") == .Some(id.clone())
+        let from = gasho.daemon.sessions.lt_mark(d)
+        sc_result(mut d, mut l, req, sc_shot())
+        let r = sc_reply(d, 1u64)
+        assert gasho.daemon.sessions.lt_ok(r)
+        assert sc_is_error(r) == "false"
+        assert gasho.daemon.sessions.lt_at(r, "result.content.0.type") == "\"image\""
+        // Recorded as an operation, as Gasho shows them.
+        let hook = sc_sent(d, from, "hook")
+        assert gasho.daemon.sessions.lt_at(hook, "event.event") == "\"Gasho:screen.screenshot\""
+        assert gasho.daemon.sessions.lt_at(hook, "event.sessionId") == "\"$SC_SID\""
+        assert gasho.daemon.sessions.lt_at(hook, "event.summary").contains("pc: 撮る → 済み")
+        // Once only: the next call is asked again.
+        assert sc_call(mut d, mut l, 2u64, "screen_screenshot", "{}").is_none()
+        assert sc_question(d) != ""
+    }
+}
+
+test "always lets the rest of the session go and deny tells the agent and is not asked again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        sc_ready(mut d, mut l, "ask")
+        assert sc_call(mut d, mut l, 1u64, "screen_click", "{\"x\":10,\"y\":20}").is_none()
+        let id = sc_question(d)
+        assert sc_level(d) == .Operate
+        let from = gasho.daemon.sessions.lt_mark(d)
+        sc_answer(mut d, mut l, id, "always", "")
+        let req = sc_sent(d, from, "screen.request")
+        assert req.get("permissionId").is_none()
+        // The session's card shows the grant.
+        let sessions: Vec<gasho.proto.SessionInfo> = [gasho.daemon.sessions.new_session(SC_SID, "/work")]
+        with_screen(mut d, mut sessions)
+        let g = match sessions[0].screen_grants { .Some(g) => g.clone(), .None => Vec.new() }
+        assert g.len() == 1u64 && g[0].device == "dev-1" && g[0].level == .Operate
+        sc_result(mut d, mut l, req, sc_shot())
+        assert sc_is_error(sc_reply(d, 1u64)) == "false"
+        // Viewing too, without a question.
+        let from = gasho.daemon.sessions.lt_mark(d)
+        assert sc_call(mut d, mut l, 2u64, "screen_screenshot", "{}").is_none()
+        sc_result(mut d, mut l, sc_sent(d, from, "screen.request"), sc_shot())
+        assert sc_is_error(sc_reply(d, 2u64)) == "false"
+
+        // Revoked from the session's card: asked again; refused, the agent is told what the person wrote.
+        let from = gasho.daemon.sessions.lt_mark(d)
+        sc_message(mut d, mut l, "{\"type\":\"screen.revoke\",\"requestId\":\"rv\",\"sessionId\":\"$SC_SID\",\"device\":\"dev-1\"}")
+        assert gasho.daemon.sessions.lt_at(sc_sent(d, from, "command.result"), "result.ok") == "true"
+        assert sc_call(mut d, mut l, 3u64, "screen_screenshot", "{}").is_none()
+        sc_answer(mut d, mut l, sc_question(d), "deny", "今はだめ")
+        let r = sc_reply(d, 3u64)
+        assert sc_is_error(r) == "true" && sc_text(r).contains("今はだめ")
+        let line = sc_call(mut d, mut l, 4u64, "screen_screenshot", "{}")
+        let r = match line { .Some(s) => gasho.daemon.sessions.lt_value(s), .None => sc_reply(d, 4u64) }
+        assert sc_is_error(r) == "true"
+        assert screen_questions(d, SC_SID).is_empty()
+        // A grant from the session's card lets it go again.
+        sc_message(mut d, mut l, "{\"type\":\"screen.grant\",\"requestId\":\"g\",\"sessionId\":\"$SC_SID\",\"device\":\"dev-1\",\"level\":\"view\"}")
+        assert sc_granted(d) == .Some(.View)
+    }
+}
+
+priv const SC_HELD: str = ",\"operator\":{\"machine\":\"m\",\"sessionId\":\"s-other\",\"name\":\"ほか\"}"
+
+test "with another session operating the question moves it and allow is refused" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        sc_ready(mut d, mut l, "ask")
+        sc_message(mut d, mut l, sc_senju("ask", SC_HELD))
+        assert sc_call(mut d, mut l, 1u64, "screen_type_text", "{\"text\":\"こんにちは\"}").is_none()
+        let id = sc_question(d)
+        let q = screen_questions(d, SC_SID)
+        assert q[0].screen is .Some(s) && s.holder is .Some(h) && h.session_id == "s-other"
+        let from = gasho.daemon.sessions.lt_mark(d)
+        sc_answer(mut d, mut l, id, "allow", "")
+        assert gasho.daemon.sessions.lt_at(sc_sent(d, from, "command.result"), "result.ok") == "false"
+        sc_answer(mut d, mut l, id, "always", "")
+        assert gasho.daemon.sessions.lt_at(sc_sent(d, from, "screen.request"), "command") == "{\"type\":\"type_text\",\"text\":\"こんにちは\"}"
+    }
+}
+
+test "not allowed from the gasho server drops the grant and asks again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        sc_ready(mut d, mut l, "ask")
+        d.screen.access.grant(SC_SID, "dev-1", .Operate)
+        let from = gasho.daemon.sessions.lt_mark(d)
+        assert sc_call(mut d, mut l, 1u64, "screen_key", "{\"keys\":\"Return\"}").is_none()
+        // The Gasho server connected again meanwhile: it has no record of the person's leave.
+        sc_result(mut d, mut l, sc_sent(d, from, "screen.request"), "{\"refused\":{\"kind\":\"notAllowed\",\"reason\":\"no record\"}}")
+        let id = sc_question(d)
+        assert id != "" && sc_granted(d).is_none()
+        let from = gasho.daemon.sessions.lt_mark(d)
+        sc_answer(mut d, mut l, id, "always", "")
+        sc_result(mut d, mut l, sc_sent(d, from, "screen.request"), "{}")
+        assert sc_is_error(sc_reply(d, 1u64)) == "false"
+    }
+}
+
+test "a call that waits too long says so and a late answer is kept for the next call" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        sc_ready(mut d, mut l, "ask")
+        d.screen.answer_wait_ms = 100u64
+        assert sc_call(mut d, mut l, 1u64, "screen_screenshot", "{}").is_none()
+        let id = sc_question(d)
+        let screens = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(screens))
+        for _ in 0..1000u64 {
+            if !d.control_replies.is_empty() { break }
+            gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 5u64)
+        }
+        let r = sc_reply(d, 1u64)
+        assert sc_is_error(r) == "true" && sc_text(r).contains("答えがありません")
+        assert d.screen.late.contains(id)
+        // The question stays for the person to answer; when they do, the next call goes on it once.
+        assert screen_questions(d, SC_SID).len() == 1u64
+        let from = gasho.daemon.sessions.lt_mark(d)
+        sc_answer(mut d, mut l, id, "allow", "")
+        assert gasho.daemon.sessions.lt_at(sc_sent(d, from, "command.result"), "result.ok") == "true"
+        assert !d.screen.late.contains(id)
+        let from = gasho.daemon.sessions.lt_mark(d)
+        assert sc_call(mut d, mut l, 2u64, "screen_screenshot", "{}").is_none()
+        assert sc_sent(d, from, "screen.request").str_at("permissionId") == .Some(id.clone())
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move screens)
+    }
+}
+
+test "the policy and the senjus state decide before anything is asked" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        // "operate": nothing asked.
+        sc_ready(mut d, mut l, "operate")
+        let from = gasho.daemon.sessions.lt_mark(d)
+        assert sc_call(mut d, mut l, 1u64, "screen_drag", "{\"x\":1,\"y\":2,\"toX\":3,\"toY\":4}").is_none()
+        assert !gasho.daemon.sessions.lt_since(d, from, "screen.request").is_empty()
+        assert screen_questions(d, SC_SID).is_empty()
+        // Stopped: refused, and its grants are gone.
+        d.screen.access.grant(SC_SID, "dev-1", .View)
+        sc_message(mut d, mut l, sc_senju("ask", ",\"stopped\":true"))
+        assert sc_granted(d).is_none()
+        let r = sc_done(mut d, mut l, 2u64, "screen_screenshot", "{}")
+        assert sc_is_error(r) == "true" && sc_text(r).contains("止める")
+        // The list and wait need no leave.
+        let r = sc_done(mut d, mut l, 3u64, "screen_devices", "{}")
+        assert sc_is_error(r) == "false" && sc_text(r).contains("pc（device: dev-1）：止められている")
+        assert sc_call(mut d, mut l, 4u64, "screen_wait", "{\"seconds\":0}").is_none()
+        let screens = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(screens))
+        for _ in 0..1000u64 {
+            if sc_reply(d, 4u64).get("ok").is_some() { break }
+            gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 5u64)
+        }
+        assert sc_is_error(sc_reply(d, 4u64)) == "false"
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move screens)
+    }
+}
+
+test "a key gasho daemon did not make names no session and an ended session loses its grants" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        sc_ready(mut d, mut l, "ask")
+        let line = gasho.daemon.on_control(mut d, mut l, 1u64, "{\"op\":\"screen.call\",\"key\":\"other\",\"tool\":\"screen_screenshot\"}") ?? "".clone()
+        assert sc_is_error(gasho.daemon.sessions.lt_value(line)) == "true"
+        // The keys outlast a restart of gasho-daemon (an update): the sessions' servers keep theirs.
+        assert gasho.daemon.sessions.lt_read("${f.dir}/screen-keys.json") == "{\"k\":\"$SC_SID\"}"
+        let again = gasho.daemon.sessions.lt_daemon(f)
+        gasho.daemon.sessions.lt_add(mut again, SC_SID, "t-1", 1i64, "/work", "作業")
+        assert session_of_key(mut again, "k") == .Some(SC_SID.clone())
+        // A grant is in memory only: none after a restart.
+        assert again.screen.access.grants_of(SC_SID).is_none()
+
+        // The session is no longer listed: its grants go.
+        d.screen.access.grant(SC_SID, "dev-1", .Operate)
+        let none: Vec<gasho.proto.SessionInfo> = Vec.new()
+        with_screen(mut d, mut none)
+        assert d.screen.access.grants_of(SC_SID).is_none()
+    }
+}
+
+test "the screen tools are there once the gasho server tells of a senju" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        let from = gasho.daemon.sessions.lt_mark(d)
+        gasho.daemon.sessions.on_ready(mut d, mut l)
+        let caps = sc_sent(d, from, "capabilities")
+        assert gasho.daemon.sessions.lt_at(caps, "canSenju") == "true"
+        assert caps.get("betaFeatures").is_none()
+        // No Senju yet: no tools.
+        assert !screen_ready(d)
+        sc_message(mut d, mut l, sc_senju("ask", ""))
+        assert screen_ready(d)
+        gasho.daemon.sessions.lt_add(mut d, SC_SID, "t-1", 1i64, "/work", "作業")
+        d.sessions.tracked.push(gasho.daemon.sessions.new_session(SC_SID, "/work"))
+        bind_screen_key(mut d, "k", SC_SID)
+        assert sc_call(mut d, mut l, 1u64, "screen_screenshot", "{}").is_none()
+        assert sc_question(d) != ""
+        // What an older Gasho server sends of the Beta features takes nothing away.
+        sc_message(mut d, mut l, "{\"type\":\"beta\",\"enabled\":[]}")
+        assert screen_ready(d)
+        let from = gasho.daemon.sessions.lt_mark(d)
+        sc_message(mut d, mut l, "{\"type\":\"screen.grant\",\"requestId\":\"g\",\"sessionId\":\"$SC_SID\",\"device\":\"dev-1\",\"level\":\"view\"}")
+        assert gasho.daemon.sessions.lt_at(sc_sent(d, from, "command.result"), "result.ok") == "true"
+    }
+}
+
+test "the control socket calls the screen tools only and cannot make a grant or set a policy" {
+    let ok = gasho.control.parse_request(gasho.json.parse("{\"op\":\"screen.call\",\"key\":\"k\",\"tool\":\"screen_click\",\"arguments\":{\"x\":1,\"y\":2},\"level\":\"operate\"}")?)?
+    // Only its own fields go on.
+    assert gasho.json.write(ok) == "{\"op\":\"screen.call\",\"key\":\"k\",\"tool\":\"screen_click\",\"arguments\":{\"x\":1,\"y\":2}}"
+    assert sc_refused("{\"op\":\"screen.call\",\"key\":\"k\",\"tool\":\"grant\"}") != ""
+    assert sc_refused("{\"op\":\"screen.call\",\"tool\":\"screen_click\"}") != ""
+    assert sc_refused("{\"op\":\"screen.call\",\"key\":\"k\",\"tool\":\"screen_click\",\"arguments\":[1]}") != ""
+    for op in ["screen.grant", "screen.revoke", "screen.allow", "senju.policy.set", "permission.answer", "screen.request"] {
+        assert sc_refused("{\"op\":\"$op\",\"sessionId\":\"$SC_SID\",\"device\":\"dev-1\",\"level\":\"operate\",\"policy\":\"operate\"}").starts_with("unknown op")
+    }
+}
+
+test "a call through the control socket with another sessions answer does not answer a question" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        sc_ready(mut d, mut l, "ask")
+        let line = sc_call(mut d, mut l, 1u64, "screen_screenshot", "{\"decision\":\"always\"}")
+        let r = match line { .Some(s) => gasho.daemon.sessions.lt_value(s), .None => sc_reply(d, 1u64) }
+        // `decision` is not a field of the command: refused as such, and nothing was granted.
+        assert sc_is_error(r) == "true"
+        assert d.screen.access.grants_of(SC_SID).is_none()
+    }
+}

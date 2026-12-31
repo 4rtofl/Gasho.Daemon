@@ -1,0 +1,466 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Stopping Claude (session.interrupt) and the work it runs in the background (session.stopTask) in a session started
+// from Gasho, by the keys of Claude Code's terminal (daemon/stopping.rs): Esc for Claude's turn, and Claude Code's list of
+// background tasks (/tasks) for the rest. A key is pressed only when the screen shows what it is for: an Esc on the
+// prompt box stops Claude (two in a row open its rewind dialog), and an Enter there can send Claude Code's suggestion for
+// the next message. Runs on a thread.
+
+namespace gasho.daemon.sessions
+
+/// How long input waits after an interrupt, so Claude Code has put the stopped prompt back first.
+const INTERRUPT_SETTLE: u64 = 1500u64
+/// A stop asked for again this soon after one is not sent: a second Esc right after the first opens Claude Code's rewind
+/// dialog, which takes the keys. One that failed is not counted.
+const INTERRUPT_REPEAT_MS: i64 = 3000i64
+/// How many tasks one stop goes through at most, and how many keys move the cursor to one.
+const MAX_TASK_STOPS: u64 = 20u64
+const MAX_TASK_MOVES: u64 = 30u64
+/// How long a session whose work is handed on has to stop, and how often it is looked at.
+const HANDED_ON_WAIT: u64 = 5000u64
+const HANDED_ON_STEP: u64 = 200u64
+pub const ONLY_BACKGROUND: str = "Claude の作業は終わっています。バックグラウンドで動いているものは、その一覧の「止める」で止めてください。"
+pub const UNSURE_STOPPED: str = "前のセッションが止まっているかを、確かめられませんでした。同じフォルダーで作業を続けていないか、前のセッションを見てください。"
+pub const STOP_BUSY_TYPING: str = "いま端末に入力しているため、止められませんでした。少し待ってから、もう一度押してください。"
+const NO_KEYS: str = "端末を操作できなかったため、止められませんでした。"
+
+priv fn stop_ask(move a: AsleepAsk) -> Answer needs { Main } { Main.ask(Ask.Asleep(move a)) }
+
+priv fn stop_done(move a: AsleepAsk) needs { Main } { let _ = Main.ask(Ask.Asleep(move a)) }
+
+priv fn last_stop(id: str) -> i64 needs { Main } {
+    match stop_ask(.LastStop(id.clone())) { .Num(n) => n, _ => -1i64 }
+}
+
+priv fn tasks_of(id: str) -> Vec<gasho.proto.BackgroundTask> needs { Main } {
+    match stop_ask(.Background(id.clone())) { .Asleep(.Background(t)) => move t, _ => Vec.new() }
+}
+
+/// Stops Claude (session.interrupt): its turn with Esc, as in the terminal. Once the turn has ended, Claude Code still
+/// reports the session as busy while subagents or workflows that Claude started run on in the background; Esc would stop
+/// nothing then, so those are stopped instead. Shells and monitors are not: they are stopped from the list of its
+/// background work.
+pub fn interrupt_flow(c: Ctx, session_id: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let m: gasho.managed.ManagedSession = match record_of(session_id) {
+        .Some(m) => move m
+        .None => { return failed("このセッションは Gasho から止められません。公式アプリで止めてください。") }
+    }
+    if m.hibernated.is_some() { return failed(NOT_WORKING) }
+    let last = last_stop(session_id)
+    if last >= 0i64 && Tty.now().to_i64() - last < INTERRUPT_REPEAT_MS { return ok_result() }
+    let status = flow_status(c, m.pid)
+    if status != .Some(gasho.proto.SessionStatus.Busy) {
+        let why: str = match status { .Some(s) => status_word(s), .None => "out of Claude Code's list".clone() }
+        say("${m.name}: not stopped, for being $why")
+        let running = !tasks_of(session_id).is_empty()
+        return failed(if running { ONLY_BACKGROUND } else { NOT_WORKING })
+    }
+    let at = Tty.now()
+    stop_done(.SetLastStop { id: session_id.clone(), at: at })
+    let waiting = match Tty.screen(m.terminal) { .Some(s) => gasho.dialogs.waiting_for_background(s.plain), .None => false }
+    if waiting {
+        say("${m.name}: Claude waits for work in the background; stopping its subagents and workflows")
+        let r = stop_tasks_flow(c, session_id, .None, true)
+        // Whatever failed, no Esc went to the prompt box: one only closes the list of background tasks.
+        if !r.ok || r.warning.is_some() { stop_done(.ForgetStop { id: session_id.clone(), at: at }) }
+        return r
+    }
+    // An input whose Enter came back "unsure" has been taken if the session is busy: it must not be sent again when
+    // Claude Code puts the stopped text back into the box.
+    done(Ask.SeenBusy(session_id.clone()))
+    if Tty.keys(m.terminal, ["Esc".clone()]) is .Err(e) {
+        say("${m.name}: could not press Esc $e")
+        stop_done(.ForgetStop { id: session_id.clone(), at: at })
+        return failed(NO_KEYS)
+    }
+    stop_done(.SetLastStop { id: session_id.clone(), at: Tty.now() })
+    done(Ask.SetSettle { id: session_id.clone(), ms: INTERRUPT_SETTLE })
+    done(Ask.ScheduleRefresh(500u64))
+    ok_result()
+}
+
+priv fn handed_on_look(id: str) -> (Option<gasho.proto.SessionStatus>, Option<i64>, bool, bool) needs { Main } {
+    match stop_ask(.HandedOnLook(id.clone())) {
+        .Asleep(.Look { status, claude, waits, asleep }) => (status, claude, waits, asleep)
+        _ => (.None, .None, false, true)
+    }
+}
+
+/// Stops the session `id`, whose work another one is to go on with in the same folder: its turn, or Claude Code's wait to
+/// go on by itself once its usage limit is reset. One that does nothing is left as it is. What may have it go on later all
+/// the same, for the person; or why it may still work. (Called by the orchestration's handoff, which others port.)
+pub fn stop_handed_on(c: Ctx, id: str) -> Result<Option<str>, str> needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    // unported: codex.interrupt and acp.interrupt (the sessions of Codex and the agents over ACP).
+    let r = interrupt_flow(c, id)
+    let error: str = match r.error { .Some(e) => e.clone(), .None => "".clone() }
+    let background = error == ONLY_BACKGROUND
+    if r.error.is_some() && error != NOT_WORKING && error != ONLY_BACKGROUND { return .Err(error) }
+    if r.warning is .Some(w) { return .Err(w.clone()) }
+    // An interrupt is only asked for: the turn ends later, and an input that waits starts another.
+    let until = Tty.now() + HANDED_ON_WAIT
+    let status: Option<gasho.proto.SessionStatus> = .None
+    loop {
+        let (tracked, claude, waits, _) = handed_on_look(id)
+        status = match claude { .Some(pid) => flow_status(c, pid), .None => tracked }
+        if status != .Some(gasho.proto.SessionStatus.Busy) && !waits { break }
+        if Tty.now() >= until { return .Err("止めようとしましたが、まだ作業中か、待っている入力があります。".clone()) }
+        Tty.sleep(HANDED_ON_STEP)
+    }
+    let (_, _, _, asleep) = handed_on_look(id)
+    if !asleep {
+        match stop_waiting_for_reset(id) {
+            .Ok(true) => {}
+            .Ok(false) => { return .Ok(.Some(UNSURE_STOPPED.clone())) }
+            .Err(e) => { return .Err(e.clone()) }
+        }
+    }
+    let awaits: Option<str> = match stop_ask(.Awaiting(id.clone())) { .Text(t) => move t, _ => .None }
+    if awaits is .Some(what) {
+        return .Ok(.Some("前のセッションは「$what」を待っていて、終わると自分で作業を続けます。続けさせないときは、前のセッションを削除してください。"))
+    }
+    if status == .Some(gasho.proto.SessionStatus.Waiting) {
+        .Ok(.Some("前のセッションは、確認を待ったまま残っています。答えると作業を続けるので、答えないでください。".clone()))
+    } else if background {
+        .Ok(.Some("前のセッションがバックグラウンドで動かしているものは、止めていません。終わると、前のセッションが作業を続けることがあります。".clone()))
+    } else if status == .Some(gasho.proto.SessionStatus.Idle) || asleep {
+        .Ok(.None)
+    } else {
+        .Ok(.Some(UNSURE_STOPPED.clone()))
+    }
+}
+
+priv fn reset_waits(terminal: str) -> Option<bool> needs { Tty, gasho.c.C } {
+    match Tty.screen(terminal) { .Some(s) => .Some(gasho.dialogs.waits_for_reset(s.plain)), .None => .None }
+}
+
+/// Has the Claude Code of the session `id` no longer wait for its usage limit to be reset, if it does. False: its screen
+/// could not be read.
+priv fn stop_waiting_for_reset(id: str) -> Result<bool, str> needs { Main, Tty, gasho.c.C } {
+    let left = "利用枠がリセットされると、自分で作業を続けます。"
+    let terminal: str = match record_of(id) { .Some(m) => m.terminal.clone(), .None => { return .Ok(true) } }
+    match reset_waits(terminal) {
+        .Some(true) => {}
+        .Some(false) => { return .Ok(true) }
+        .None => {
+            say("$id: could not read whether it goes on once its usage limit is reset")
+            return .Ok(false)
+        }
+    }
+    if Tty.keys(terminal, ["Esc".clone()]) is .Err(e) {
+        say("$id goes on once its usage limit is reset: could not press Esc $e")
+        return .Err(left.clone())
+    }
+    let until = Tty.now() + HANDED_ON_WAIT
+    while Tty.now() < until {
+        if reset_waits(terminal) == .Some(false) { return .Ok(true) }
+        Tty.sleep(HANDED_ON_STEP)
+    }
+    .Err(left.clone())
+}
+
+priv fn copy_target(tasks: Vec<gasho.proto.BackgroundTask>, id: str) -> Option<gasho.proto.BackgroundTask> {
+    for t in tasks {
+        if t.id == id { return .Some(t.clone()) }
+    }
+    .None
+}
+
+/// Stops work running in the background (session.stopTask): the task `task_id` of the session's `background`, or else all
+/// of it (with `agents_only`, all its subagents and workflows). Done as by hand in Claude Code's list of background
+/// tasks; nothing else is typed into the session meanwhile.
+pub fn stop_tasks_flow(c: Ctx, session_id: str, move task_id: Option<str>, agents_only: bool) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let m: gasho.managed.ManagedSession = match record_of(session_id) {
+        .Some(m) => move m
+        .None => { return failed("このセッションは Gasho から起動したものではないため、止められません。") }
+    }
+    if m.hibernated.is_some() { return failed("このタスクは、もう終わっています。") }
+    let known = tasks_of(session_id)
+    let target: Option<gasho.proto.BackgroundTask> = match task_id { .Some(id) => copy_target(known, id), .None => .None }
+    if task_id.is_some() && target.is_none() { return failed("このタスクは、もう終わっています。") }
+    if !yes(Ask.Flushing { terminal: m.terminal.clone(), on: true }) { return failed(STOP_BUSY_TYPING) }
+    let r = stop_tasks_in(c, m.terminal, m.pid, m.name, target, known, agents_only)
+    let _ = yes(Ask.Flushing { terminal: m.terminal.clone(), on: false })
+    done(Ask.ScheduleRefresh(500u64))
+    r
+}
+
+priv fn task_keys(terminal: str, key: str) -> Result<(), str> needs { Tty } {
+    Tty.keys(terminal, [key.clone()])
+}
+
+priv fn read_tasks(terminal: str) -> Option<gasho.dialogs.TasksDialog> needs { Tty, gasho.c.C } {
+    match Tty.screen(terminal) { .Some(s) => gasho.dialogs.tasks_dialog(s.plain), .None => .None }
+}
+
+/// Waits until the list of background tasks (None: none open) is as `ok` says. None: it did not come in time.
+priv fn wait_tasks(terminal: str, ok: Option<gasho.dialogs.TasksDialog> -> bool, ms: u64) -> Option<Option<gasho.dialogs.TasksDialog>> needs { Tty, gasho.c.C } {
+    let waited: u64 = 0
+    while waited < ms {
+        Tty.sleep(150u64)
+        waited += 150u64
+        let s = match Tty.screen(terminal) { .Some(s) => move s, .None => { continue } }
+        let d = gasho.dialogs.tasks_dialog(s.plain)
+        if ok(d) { return .Some(move d) }
+    }
+    .None
+}
+
+priv fn active_rows(rows: Vec<gasho.dialogs.TaskRow>) -> Vec<gasho.dialogs.TaskRow> needs { gasho.c.C } {
+    let out: Vec<gasho.dialogs.TaskRow> = []
+    for r in rows {
+        if gasho.dialogs.task_row_active(r) { out.push(r.clone()) }
+    }
+    out
+}
+
+priv fn task_texts(t: gasho.proto.BackgroundTask) -> Vec<Option<str>> {
+    let texts: Vec<Option<str>> = []
+    texts.push(match t.command { .Some(x) => .Some(x.clone()), .None => .None })
+    texts.push(.Some(t.title.clone()))
+    texts
+}
+
+/// What kind of task a row is: by the list's heading, else by the task it shows.
+priv fn kind_of_row(row: gasho.dialogs.TaskRow, known: Vec<gasho.proto.BackgroundTask>) -> Option<gasho.proto.BackgroundTaskKind> needs { gasho.c.C } {
+    if gasho.dialogs.task_row_kind(row) is .Some(k) { return .Some(k) }
+    for x in known {
+        let texts = task_texts(x)
+        if gasho.dialogs.task_row_shows(row, texts) { return .Some(x.kind) }
+    }
+    .None
+}
+
+priv fn agent_work(k: Option<gasho.proto.BackgroundTaskKind>) -> bool {
+    match k {
+        .Some(k) => k is .Agent || k is .Workflow
+        .None => false
+    }
+}
+
+/// The row of the list of background tasks that shows `task`, or why none can be told.
+priv fn row_of_task(active: Vec<gasho.dialogs.TaskRow>, task: gasho.proto.BackgroundTask, known: Vec<gasho.proto.BackgroundTask>) -> Result<gasho.dialogs.TaskRow, str> needs { gasho.c.C } {
+    let texts = task_texts(task)
+    let rows: Vec<gasho.dialogs.TaskRow> = []
+    for r in active {
+        if gasho.dialogs.task_row_shows(r, texts) { rows.push(r.clone()) }
+    }
+    // A label that is not the task's own text: the only task of its kind on both sides is the same task.
+    if rows.is_empty() {
+        let of_kind: Vec<gasho.dialogs.TaskRow> = []
+        for r in active {
+            if gasho.dialogs.task_row_kind(r) == .Some(task.kind) { of_kind.push(r.clone()) }
+        }
+        let same: u64 = 0
+        for x in known {
+            if x.kind == task.kind { same += 1 }
+        }
+        if of_kind.len() == 1 && same == 1 { rows = move of_kind }
+    }
+    if rows.is_empty() {
+        .Err("Claude Code のタスクの一覧に、このタスクが見つかりませんでした。もう終わっているかもしれません。".clone())
+    } else if rows.len() == 1 {
+        .Ok(rows[0].clone())
+    } else {
+        .Err("Claude Code のタスクの一覧で、このタスクをほかと見分けられませんでした。端末で /tasks から止めてください。".clone())
+    }
+}
+
+/// Moves the cursor of the list of background tasks to `row`, one key at a time, looking after each. `moved`: x has
+/// stopped a task in this list already. The list then shows the cursor on the next row, but x goes to the stopped task
+/// until the cursor moves (Claude Code 2.1.325), so a cursor already on the row is moved off it and back.
+priv fn select_task_row(terminal: str, row: gasho.dialogs.TaskRow, moved: bool) -> Result<bool, str> needs { Tty, gasho.c.C } {
+    let keyed = false
+    for _ in 0..MAX_TASK_MOVES {
+        let rows: Vec<gasho.dialogs.TaskRow> = match read_tasks(terminal) {
+            .Some(d) => match move d {
+                .List { summary: _, rows, cursor_away: _ } => move rows
+                .Details => { return .Ok(false) }
+            }
+            .None => { return .Ok(false) }
+        }
+        let to: Option<u64> = .None
+        let at: Option<u64> = .None
+        for i in 0..rows.len() {
+            if to.is_none() && rows[i].label == row.label && rows[i].group == row.group && rows[i].state == row.state { to = .Some(i) }
+            if at.is_none() && rows[i].selected { at = .Some(i) }
+        }
+        let to = match to { .Some(x) => x, .None => { return .Ok(false) } }
+        if rows[to].selected && (keyed || !moved) { return .Ok(true) }
+        // No row has the cursor: it is on "Earlier in this session", under the tasks.
+        let key = match at {
+            .Some(at) => if at <= to { "Down" } else { "Up" }
+            .None => "Up"
+        }
+        match task_keys(terminal, key) {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(e.clone()) }
+        }
+        keyed = true
+        Tty.sleep(150u64)
+    }
+    .Ok(false)
+}
+
+/// Opens Claude Code's list of background tasks in a session's terminal, from its prompt box: with /tasks once Claude's
+/// turn has ended; while it runs, with ↓, which gives the keys to the item for the background tasks under the prompt box,
+/// and Enter. Enter only once that item shows it has the keys: on the prompt box, Enter could send Claude Code's
+/// suggestion for the next message. Returns why it was not opened; Err when the terminal could not be used.
+priv fn open_tasks(c: Ctx, terminal: str, pid: i64) -> Result<Option<str>, str> needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let status = flow_status(c, pid)
+    if status == .Some(gasho.proto.SessionStatus.Waiting) {
+        return .Ok(.Some("Claude Code が確認を待っているため、止められませんでした。確認に答えてから、もう一度押してください。".clone()))
+    }
+    let screen = match Tty.screen(terminal) { .Some(s) => move s, .None => { return .Err("the screen could not be read".clone()) } }
+    if gasho.dialogs.tasks_dialog(screen.plain).is_some() { return .Ok(.None) }
+    match gasho.screen.typed_in_box(screen) {
+        .None => { return .Ok(.Some("端末にほかの画面が開いているため、止められませんでした。".clone())) }
+        .Some(typed) => if !typed.is_empty() {
+            return .Ok(.Some("端末の入力欄に書きかけの文があるため、止められませんでした。".clone()))
+        }
+    }
+    if status == .Some(gasho.proto.SessionStatus.Busy) && !gasho.dialogs.waiting_for_background(screen.plain) {
+        match task_keys(terminal, "Down") {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(e.clone()) }
+        }
+        let focused = wait_screen_tty(terminal, |s: gasho.screen.Screen| gasho.dialogs.tasks_item_focused(s) || gasho.dialogs.agent_row_focused(s.plain), 1500u64, 150u64)
+        let on_item = match focused { .Some(s) => gasho.dialogs.tasks_item_focused(s), .None => false }
+        if !on_item {
+            // ↓ went to the row of subagents under the footer (when only they run): ↑ gives the keys back to the box.
+            if focused.is_some() {
+                match task_keys(terminal, "Up") {
+                    .Ok(_) => {}
+                    .Err(e) => { return .Err(e.clone()) }
+                }
+            }
+            return .Ok(.Some("Claude の作業中は、これを止められませんでした。作業が終わってから、もう一度押してください。".clone()))
+        }
+        match task_keys(terminal, "Enter") {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(e.clone()) }
+        }
+    } else {
+        match type_text(terminal, "/tasks", false, true, .None, false, c.enter_wait_ms) {
+            .Ok(t) => if t is .NotTyped { return .Ok(.Some("端末に /tasks を入力できなかったため、止められませんでした。".clone())) }
+            .Err(e) => { return .Err(e.clone()) }
+        }
+    }
+    if wait_tasks(terminal, |d: Option<gasho.dialogs.TasksDialog>| d.is_some(), 3000u64).is_some() {
+        .Ok(.None)
+    } else {
+        .Ok(.Some("Claude Code のタスクの一覧が開かなかったため、止められませんでした。".clone()))
+    }
+}
+
+priv fn fewer_active(x: Option<gasho.dialogs.TasksDialog>, count: u64) -> bool needs { gasho.c.C } {
+    match x {
+        .Some(d) => match d {
+            .List { summary: _, rows, cursor_away: _ } => active_rows(rows).len() < count
+            .Details => true
+        }
+        .None => true
+    }
+}
+
+priv fn listed(x: Option<gasho.dialogs.TasksDialog>) -> bool {
+    match x {
+        .Some(d) => match d { .List { summary: _, rows: _, cursor_away: _ } => true, .Details => false }
+        .None => false
+    }
+}
+
+priv struct Stopped {
+    stopped: u64
+    error: Option<str>
+}
+
+/// The keys of the stops; Err when the terminal could not be used.
+priv fn stop_keyed(terminal: str, target: Option<gasho.proto.BackgroundTask>, known: Vec<gasho.proto.BackgroundTask>, agents_only: bool, mut out: Stopped) -> Result<(), str> needs { Tty, gasho.c.C } {
+    for _ in 0..MAX_TASK_STOPS {
+        if out.error.is_some() { break }
+        // The view of one task closes once it is stopped.
+        let d = match read_tasks(terminal) { .Some(d) => move d, .None => { break } }
+        let rows: Vec<gasho.dialogs.TaskRow> = match move d {
+            .Details => {
+                match task_keys(terminal, "Left") {
+                    .Ok(_) => {}
+                    .Err(e) => { return .Err(e.clone()) }
+                }
+                if wait_tasks(terminal, |x: Option<gasho.dialogs.TasksDialog>| listed(x), 2000u64).is_none() {
+                    out.error = .Some("Claude Code のタスクの一覧を開けませんでした。".clone())
+                }
+                continue
+            }
+            .List { summary: _, rows, cursor_away: _ } => move rows
+        }
+        let active = active_rows(rows)
+        let row: Option<gasho.dialogs.TaskRow> = match target {
+            .Some(task) => match row_of_task(active, task, known) {
+                .Ok(r) => .Some(r.clone())
+                .Err(why) => {
+                    out.error = .Some(why.clone())
+                    .None
+                }
+            }
+            .None => {
+                let found: Option<gasho.dialogs.TaskRow> = .None
+                for r in active {
+                    if !agents_only || agent_work(kind_of_row(r, known)) {
+                        found = .Some(r.clone())
+                        break
+                    }
+                }
+                found
+            }
+        }
+        let row = match move row { .Some(r) => move r, .None => { break } }
+        match select_task_row(terminal, row, out.stopped > 0) {
+            .Ok(true) => {}
+            .Ok(false) => {
+                out.error = .Some("Claude Code のタスクの一覧で、止めるタスクを選べませんでした。".clone())
+                break
+            }
+            .Err(e) => { return .Err(e.clone()) }
+        }
+        match task_keys(terminal, "x") {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(e.clone()) }
+        }
+        let count = active.len()
+        if wait_tasks(terminal, |x: Option<gasho.dialogs.TasksDialog>| fewer_active(x, count), 2000u64).is_none() {
+            out.error = .Some("タスクが止まったかどうか、確かめられませんでした。".clone())
+            break
+        }
+        out.stopped += 1
+        if target.is_some() { break }
+    }
+    .Ok(())
+}
+
+priv fn stop_tasks_in(c: Ctx, terminal: str, pid: i64, name: str, target: Option<gasho.proto.BackgroundTask>, known: Vec<gasho.proto.BackgroundTask>, agents_only: bool) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    match open_tasks(c, terminal, pid) {
+        .Ok(.None) => {}
+        .Ok(.Some(why)) => { return failed(why) }
+        .Err(e) => {
+            say("$name: could not stop background work $e")
+            return failed(NO_KEYS)
+        }
+    }
+    let out = Stopped { stopped: 0u64, error: .None }
+    if stop_keyed(terminal, target, known, agents_only, mut out) is .Err(e) {
+        say("$name: could not stop background work $e")
+        // Left open, the list hides that Claude waits: a stop asked for again would only close it.
+        close_tasks(terminal)
+        return failed(NO_KEYS)
+    }
+    close_tasks(terminal)
+    let stopped = out.stopped
+    let tail = match out.error { .Some(e) => " ($e)", .None => "".clone() }
+    say("$name: stopped $stopped background task(s)$tail")
+    match out.error {
+        .Some(e) => if stopped == 0 { failed(e) } else { warned("$stopped 件は止めましたが、$e") }
+        .None => if stopped == 0 { warned("止めるものは動いていませんでした。") } else { ok_result() }
+    }
+}

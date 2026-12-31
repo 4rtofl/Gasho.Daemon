@@ -637,7 +637,7 @@ priv fn answer_dialog(mut d: gasho.daemon.Daemon, move who: Answerer, move given
 /// After a dialog was answered by its keys: input waits until Claude Code has settled, a message given goes as the next
 /// message, and the session is read again soon.
 priv fn settle_after_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, request_id: str, message: Option<str>) needs { std.sys.Fs, gasho.c.C, std.sys.Clock } {
-    let _ = d.sessions.busy.settle_until.put(session_id.clone(), std.sys.Clock.now() + INTERRUPT_SETTLE_MS * 1000000u64)
+    let _ = d.sessions.launch.settle_until.put(session_id.clone(), gasho.time.now_ms().to_u64() + INTERRUPT_SETTLE_MS)
     if message is .Some(text) {
         enqueue(mut d, session_id, gasho.managed.QueuedInput { id: .Some(request_id.clone()), text: text.clone() })
         save_managed(mut d)

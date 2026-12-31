@@ -57,6 +57,11 @@ pub fn load_managed(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Cloc
     let built_in = gasho.terminals.Terminals.new(d.cfg.state_dir, own, gasho.terminals.native_host(), true)
     let terminals = gasho.terminals.SessionTerminals.new(move built_in, gasho.terminals.Zellij.new(zellij_env))
     let live = terminals.live()
+    load_saved(mut d, saved, mut terminals, live)
+}
+
+/// load_managed with what the terminals answered.
+pub fn load_saved(mut d: gasho.daemon.Daemon, move saved: Vec<gasho.managed.ManagedSession>, mut terminals: gasho.terminals.SessionTerminals, live: Vec<(str, gasho.terminals.HostHello)>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     // claude agents --json and zellij's sessions, read once and only when needed.
     let listed: Option<Option<Vec<gasho.sessions.sessions.AgentRow>>> = .None
     let in_zellij: Option<Vec<str>> = .None
@@ -110,7 +115,8 @@ pub fn load_managed(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Cloc
             d.hub.notes.push("${m.name} (${m.session_id}) no longer runs; dropping the ${m.inputs_read()} input(s) that waited for it")
         }
     }
-    for id in hibernated_list(d) { settle_hibernated(mut d, id) }
+    let hibernated_listed: Vec<Option<Vec<gasho.sessions.sessions.AgentRow>>> = []
+    for id in hibernated_list(d) { settle_hibernated(mut d, id, terminals, live, mut hibernated_listed) }
     save_managed(mut d)
     let old: u64 = 0
     let kept: Vec<str> = []
@@ -179,11 +185,12 @@ pub fn hibernated_ids(d: gasho.daemon.Daemon) -> Set<str> {
 /// asleep.rs sleeping: the hibernated sessions whose Claude Code has ended (not those opened outside Gasho and kept for
 /// the inputs waiting for them: that Claude Code writes their transcripts).
 pub fn sleeping(d: gasho.daemon.Daemon) -> Set<str> {
-    // unported: those whose end has not finished (asleep.hibernating) are to be left out by the part that hibernates.
     let out: Set<str> = std.Set.new()
     for i in 0..d.sessions.managed.list.len() {
         if d.sessions.managed.list[i].hibernated is .Some(h) {
-            if h.resume_error != .Some(gasho.managed.OPEN_OUTSIDE.clone()) { out.insert(d.sessions.managed.list[i].session_id.clone()) }
+            let id = d.sessions.managed.list[i].session_id.clone()
+            let running = match tracked_index(d, id) { .Some(t) => d.sessions.tracked[t].pid.is_some(), .None => false }
+            if h.resume_error != .Some(gasho.managed.OPEN_OUTSIDE.clone()) && !is_hibernating(d, id) && !running { out.insert(id) }
         }
     }
     out

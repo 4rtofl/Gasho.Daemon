@@ -644,6 +644,8 @@ pub layer Tty.LtStarting(state: view std.sync.Shared<std.sync.Mutex<LtStart>>): 
         out
     }
 
+    fn viewers(terminal: str) -> Option<i64> { .Some(0i64) }
+
     fn keys(terminal: str, keys: Vec<str>) -> Result<(), str> {
         std.sync.Shared.with_mutex(state, { mut s =>
             for k in keys {
@@ -723,6 +725,8 @@ pub layer Tty.LtTyping(state: view std.sync.Shared<std.sync.Mutex<LtClaude>>): T
         for n in names { out.push(lt_screen_of_lttyping(state)) }
         out
     }
+
+    fn viewers(terminal: str) -> Option<i64> { .Some(0i64) }
 
     fn keys(terminal: str, keys: Vec<str>) -> Result<(), str> {
         let now = lt_now()
@@ -807,6 +811,8 @@ pub layer Tty.LtScreened(state: view std.sync.Shared<std.sync.Mutex<LtScreens>>)
         out
     }
 
+    fn viewers(terminal: str) -> Option<i64> { .Some(0i64) }
+
     fn keys(terminal: str, keys: Vec<str>) -> Result<(), str> { .Ok(()) }
     fn paste(terminal: str, text: str) -> Result<(), str> { .Ok(()) }
     fn start_terminal(o: gasho.terminals.TerminalStart) -> Result<i64, str> { .Err("no".clone()) }
@@ -819,6 +825,10 @@ pub enum LtFake {
     Starting(std.sync.Shared<std.sync.Mutex<LtStart>>)
     Typing(std.sync.Shared<std.sync.Mutex<LtClaude>>)
     Screens(std.sync.Shared<std.sync.Mutex<LtScreens>>)
+    /// sessions_asleep_tests.blood
+    Term(std.sync.Shared<std.sync.Mutex<AsTerm>>)
+    /// sessions_stopping_tests.blood
+    Bg(std.sync.Shared<std.sync.Mutex<BgTerm>>)
 }
 
 priv fn lt_share(f: LtFake) -> LtFake {
@@ -826,6 +836,8 @@ priv fn lt_share(f: LtFake) -> LtFake {
         .Starting(s) => LtFake.Starting(std.sync.Shared.share(s))
         .Typing(s) => LtFake.Typing(std.sync.Shared.share(s))
         .Screens(s) => LtFake.Screens(std.sync.Shared.share(s))
+        .Term(s) => LtFake.Term(std.sync.Shared.share(s))
+        .Bg(s) => LtFake.Bg(std.sync.Shared.share(s))
     }
 }
 
@@ -902,6 +914,22 @@ priv fn lt_work(move job: LtJob) needs { std.sys.Fs, std.sys.Process, std.sys.Cl
                 let _ = said.send(out)
                 std.sync.Shared.release_mutex(move s)
             }
+            .Bg(s) => {
+                let out = ""
+                provide { Tty.BgTermed(s) } {
+                    provide { Main.Thread(post) } { out = lt_run_task(c, move task) }
+                }
+                let _ = said.send(out)
+                std.sync.Shared.release_mutex(move s)
+            }
+            .Term(s) => {
+                let out = ""
+                provide { Tty.AsTermed(s) } {
+                    provide { Main.Thread(post) } { out = lt_run_task(c, move task) }
+                }
+                let _ = said.send(out)
+                std.sync.Shared.release_mutex(move s)
+            }
         }
     }
     said.release()
@@ -920,6 +948,8 @@ pub fn lt_release(move f: LtFake) {
         .Starting(s) => std.sync.Shared.release_mutex(move s)
         .Typing(s) => std.sync.Shared.release_mutex(move s)
         .Screens(s) => std.sync.Shared.release_mutex(move s)
+        .Term(s) => std.sync.Shared.release_mutex(move s)
+        .Bg(s) => std.sync.Shared.release_mutex(move s)
     }
 }
 

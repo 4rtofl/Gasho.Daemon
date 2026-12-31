@@ -19,10 +19,13 @@ pub enum Flow {
     PutBack { before: gasho.sessions.fast_setting.Remembered }
     Screens { all: bool, ids: Set<str> }
     Sweep
+    /// The copies of sessions left before are removed (ask_copy/).
+    SweepCopies { job: gasho.ask_copy.SweepJob }
     NameWorktree { top: str, name: Option<str>, to: ReplyTo }
     RemoveWorktree { r: RemoveWorktreeRequest, to: ReplyTo }
     ControlRemoveWorktree { dir: str, force: bool, id: u64 }
     ControlNameWorktree { dir: str, name: Option<str>, id: u64 }
+    Asleep(AsleepFlow)
 }
 
 struct FlowJob {
@@ -63,6 +66,7 @@ pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.
             done(Ask.ScreensDone)
         }
         .Sweep => sweep_flow(c)
+        .SweepCopies { job } => gasho.ask_copy.sweep(move job)
         .NameWorktree { top, name, to } => {
             let result = name_worktree_flow(top, name)
             done(Ask.Reply { to: to, result: move result })
@@ -79,6 +83,7 @@ pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.
             let line = control_remove_worktree_flow(c, dir, force)
             done(Ask.ControlLine { id: id, line: line })
         }
+        .Asleep(f) => run_asleep_flow(c, move f)
         .ControlNameWorktree { dir, name, id } => {
             let line = control_name_worktree_flow(dir, name)
             done(Ask.ControlLine { id: id, line: line })
@@ -119,6 +124,7 @@ pub fn spawn_flow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
 
 /// The inputs a hook, a refresh or an answer asked to be typed since this was last called.
 pub fn run_flushes(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    run_asleep(mut d, mut l)
     if d.sessions.launch.flush_wanted {
         d.sessions.launch.flush_wanted = false
         let ids: Vec<str> = []
@@ -206,6 +212,18 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
         }
         .Emit => {
             emit_sessions(mut d)
+            .Unit
+        }
+        .ScreenReady => .Yes(gasho.daemon.screen.screen_ready(d))
+        .ScreenKey => {
+            let env = gasho.daemon.screen.make_screen_key(mut d, .None)
+            let out: Vec<str> = []
+            out.push(env.key.clone())
+            out.push(env.socket.clone())
+            .Texts(move out)
+        }
+        .BindScreenKey { key, id } => {
+            gasho.daemon.screen.bind_screen_key(mut d, key, id)
             .Unit
         }
         .Save => {
@@ -522,6 +540,12 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
             let _ = d.sessions.managed.enqueue(id, input.clone())
             .Unit
         }
+        .Asleep(a) => serve_asleep(mut d, mut l, move a)
+        .Reopening { id, on } => .Yes(if on {
+            d.sessions.launch.reopening.insert(id.clone())
+        } else {
+            d.sessions.launch.reopening.remove(id)
+        })
         .Wake(id) => {
             wake(mut d, id)
             .Unit
@@ -615,10 +639,14 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
 }
 
 /// Answers who asked.
-pub fn answer_request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move to: ReplyTo, move result: gasho.proto.CommandResult) {
+pub fn answer_request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move to: ReplyTo, move result: gasho.proto.CommandResult) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Stdio } {
     match move to {
         .Hub(request_id) => d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: request_id.clone(), result: move result }))
         .Control(id) => d.answer_control(id, gasho.json.write(gasho.proto.CommandResult.write(result)))
+        .Scheduled { m, session_id } => scheduled_sent(mut d, mut l, move m, session_id, move result)
+        .ScreenLate { session_id } => {
+            if !result.ok { d.hub.notes.push("could not tell $session_id the answer about the screens: ${result.error ?? "".clone()}") }
+        }
         .Nobody => {}
     }
 }

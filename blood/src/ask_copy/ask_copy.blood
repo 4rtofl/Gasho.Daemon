@@ -1,0 +1,314 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A question asked once of a copy (a fork) of a session, while the session works on (daemon/ask_copy.rs,
+// 4rtofl/Gasho.Daemon#461): the session's agent, with its account and connection, forks the conversation, answers
+// without tools (claude.blood, codex.blood, agy.blood), and leaves nothing.
+//
+// Each copy runs in a folder of its own, <the plugins' data folder>/_copies/<a UUID>/, where a Claude Code is no session
+// of Gasho's. What it makes outside that folder is written down there first (copy.json), so that the next gasho-daemon
+// removes it when this one ends in the middle (sweep). A copy holds the lock of its folder (`lock`), which goes with its
+// gasho-daemon: a folder still locked is another gasho-daemon's, at work.
+//
+// run_copy and sweep touch nothing of the daemon's state: they run on a thread of their own.
+
+namespace gasho.ask_copy
+
+/// The copies that run at once, of all the plugins together: the others wait for their turn, within their time.
+pub const MAX_COPIES: i64 = 8
+/// How long a copy may take, its wait for its turn included, in seconds.
+pub const TIMEOUT_SECONDS: u64 = 90u64
+pub const MIN_SECONDS: u64 = 10u64
+pub const MAX_SECONDS: u64 = 110u64
+/// The effort Claude Code answers with when none is asked for.
+pub const EFFORT: str = "low"
+
+pub const STOPPED: str = "覗くのを止めました。"
+pub const BAD_ID: str = "セッションの ID が正しくありません。"
+pub const BAD_MODEL: str = "セッションのモデルが正しくありません。"
+pub const BAD_EFFORT: str = "Effort が正しくありません。"
+
+/// The folder of the copies in the plugins' data folder: no plugin's id begins with "_".
+pub const FOLDER: str = "_copies"
+/// In a copy's folder: its lock, and what it leaves outside the folder.
+pub const LOCK: str = "lock"
+pub const LEFT: str = "copy.json"
+
+/// Why a copy gave no answer.
+pub enum AskCopyError {
+    /// For the person.
+    Say(str)
+    /// For the log.
+    Log(str)
+}
+
+/// What stopped a copy.
+pub enum Why {
+    TimeIsUp
+    Asked
+}
+
+/// How asking a copy failed, inside this module.
+pub enum Failed {
+    Say(str)
+    Log(str)
+    Halted(Why)
+}
+
+/// When a copy is to stop: its time is up, or one of `stops` says so. A stop is a file that is there (put_flag): the
+/// copies run on threads of their own, and the daemon's state holds nothing shared with them.
+pub struct Halt {
+    /// std.sys.Clock.now().
+    pub until: u64
+    pub stops: Vec<str>
+}
+
+pub fn Halt.why(h: Halt) -> Option<Why> needs { std.sys.Clock, std.sys.Fs } {
+    for s in h.stops {
+        if gasho.fsx.exists(s) { return .Some(.Asked) }
+    }
+    if std.sys.Clock.now() >= h.until { return .Some(.TimeIsUp) }
+    .None
+}
+
+/// Makes a stop say so.
+pub fn put_flag(path: str) needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    gasho.fsx.make_dirs(gasho.util.parent(path), 448u32) catch { _ => {} }
+    std.sys.Fs.write(path, Vec.new()) catch { _ => { gasho.util.log("could not stop the copies ($path)") } }
+}
+
+/// The copies of this gasho-daemon.
+pub struct AskCopies {
+    pub root: str
+    /// `root` without links, once there: the agents name the folder they run in so.
+    pub real_root: Option<str>
+    /// Stops every copy: put when gasho-daemon ends.
+    pub closing: str
+    /// The length of a second of a copy's time, in ms: the tests shorten it.
+    pub second_ms: u64
+}
+
+pub fn new_copies(plugin_data_dir: str) -> AskCopies {
+    AskCopies { root: gasho.util.join(plugin_data_dir, FOLDER), real_root: .None, closing: gasho.util.join(plugin_data_dir, "_copies.closing"), second_ms: 1000u64 }
+}
+
+/// Whether `cwd` is a copy's folder.
+pub fn AskCopies.holds(c: AskCopies, cwd: str) -> bool {
+    if gasho.util.is_inside(cwd, c.root) { return true }
+    match c.real_root {
+        .Some(r) => gasho.util.is_inside(cwd, r)
+        .None => false
+    }
+}
+
+/// The path of the copies' folder without links, kept (`holds`).
+pub fn AskCopies.note_root(mut c: AskCopies) needs { std.sys.Fs } {
+    if c.real_root.is_some() { return }
+    match try { std.sys.Fs.resolve(c.root)? } {
+        .Ok(r) => { c.real_root = .Some(move r) }
+        .Err(_) => {}
+    }
+}
+
+/// The lock of the slot `i`: held by the copy that runs in it. std.sys.Fs locks a file beside the path it is given
+/// (".<name>.lock"), so nothing is at this path itself.
+priv fn slot_file(root: str, i: i64) -> str {
+    "$root.slot-$i.lock"
+}
+
+/// gasho-daemon ends: every copy stops, and none starts after. Waits (at most STOP three times) until each has been
+/// cleaned up.
+pub fn AskCopies.stop_all(c: AskCopies) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    put_flag(c.closing)
+    let until = std.sys.Clock.now() + STOP_NS * 3u64
+    while any_running(c.root) && std.sys.Clock.now() < until {
+        std.sys.Clock.sleep(std.time.millis(10i64))
+    }
+}
+
+priv fn any_running(root: str) -> bool needs { std.sys.Fs } {
+    for i in 0i64..MAX_COPIES {
+        let locked: Option<Option<std.sys.Fs.Lock>> = try std.sys.Fs.try_lock_path(slot_file(root, i))
+        match move locked {
+            .Some(l) => match move l {
+                .Some(lock) => lock.release()
+                .None => { return true }
+            }
+            .None => {}
+        }
+    }
+    false
+}
+
+/// What a copy leaves outside its folder until it is cleaned up, kept in the folder (LEFT).
+pub struct Left {
+    /// Claude Code's folder in ~/.claude/projects/ for the copy's, with the link to the transcript.
+    pub claude_project: Option<str> = .None
+    /// The conversation of agy's fork, and the account it was made with.
+    pub agy_conversation: Option<str> = .None
+    pub agy_account: Option<str> = .None
+}
+
+priv fn left_json(l: Left) -> str {
+    let o = gasho.json.object_new()
+    if l.claude_project is .Some(p) { o.set_str("claudeProject", p) }
+    if l.agy_conversation is .Some(p) { o.set_str("agyConversation", p) }
+    if l.agy_account is .Some(p) { o.set_str("agyAccount", p) }
+    gasho.json.write(o)
+}
+
+/// What the copy's folder says it left (nothing when it says nothing readable).
+pub fn read_left(dir: str) -> Left needs { std.sys.Fs } {
+    let text = match gasho.fsx.read_text(gasho.util.join(dir, LEFT)) { .Some(t) => t, .None => { return Left {} } }
+    match try gasho.json.parse(text) {
+        .Ok(v) => Left { claude_project: v.str_at("claudeProject"), agy_conversation: v.str_at("agyConversation"), agy_account: v.str_at("agyAccount") }
+        .Err(_) => Left {}
+    }
+}
+
+/// One question, as each agent's way of asking gets it.
+pub struct Job {
+    pub session_id: str
+    /// The session's folder.
+    pub cwd: str
+    /// The copy's own folder (its real path), where the agent runs.
+    pub dir: str
+    pub prompt: str
+    /// Claude Code: the one asked for, None for that of the transcript. Codex and Antigravity: the session's, None to
+    /// leave it to the agent.
+    pub model: Option<str>
+    pub effort: str
+    pub account: str
+    pub spec: gasho.session_run.RunSpec
+    /// ~/.claude, whose projects/ every account's folder links to.
+    pub claude_dir: str
+    pub halt: Halt
+    pub left: Left
+}
+
+/// Writes down what the copy leaves, before it is made (agy's conversation: as soon as its id is known).
+pub fn Job.mark(j: Job) needs { std.sys.Fs } fails { Failed } {
+    let tmp = gasho.util.join(j.dir, "$LEFT.tmp")
+    let written = try {
+        let text = left_json(j.left)
+        std.sys.Fs.write(tmp, std.bytes.of_str(text).clone())?
+        std.sys.Fs.rename(tmp, gasho.util.join(j.dir, LEFT))?
+    }
+    match written {
+        .Ok(_) => {}
+        .Err(e) => { fail Failed.Log("could not write down what a copy leaves: ${io_words(e)}") }
+    }
+}
+
+/// An id of a session or a conversation that may go into a path and among a command's arguments.
+pub fn is_copy_id(id: str) -> bool {
+    if id.len() == 0u64 || id.len() > 128u64 || id.starts_with("-") { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(is_word(c) || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+priv fn is_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+/// A model's name, as an agent takes it.
+pub fn is_model(model: str) -> bool {
+    if model.len() == 0u64 || model.len() > 100u64 || model.starts_with("-") { return false }
+    for i in 0..model.len() {
+        let c = model.byte(i)
+        if !(is_word(c) || c == '_' || c == '.' || c == ':' || c == '[' || c == ']' || c == '/' || c == '-') { return false }
+    }
+    true
+}
+
+/// The question as an argument of its own: one that begins with "-" would be read as an option.
+pub fn as_argument(prompt: str) -> str {
+    if prompt.starts_with("-") { "\n$prompt" } else { prompt.clone() }
+}
+
+/// The first `n` characters of `s`.
+pub fn first_chars(s: str, n: u64) -> str {
+    let seen: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.len() {
+        // A byte that is not the continuation of a character begins one.
+        if (s.byte(i) & 192u8) != 128u8 {
+            if seen == n { return s[0..i].clone() }
+            seen += 1u64
+        }
+        i += 1u64
+    }
+    s.clone()
+}
+
+/// The first line of `text` that says something, cut to 200 characters.
+pub fn first_line(text: str) -> Option<str> {
+    for l in text.split("\n") {
+        let t = "${l.trim()}"
+        if t != "" { return .Some(first_chars(t, 200u64)) }
+    }
+    .None
+}
+
+/// "覗けませんでした", with why when it is known.
+pub fn not_answered(why: Option<str>) -> Failed {
+    match why {
+        .Some(why) => .Say("覗けませんでした（$why）。")
+        .None => .Say("覗けませんでした。".clone())
+    }
+}
+
+/// Removes what a copy left outside `dir`, then `dir`. `agy`: how to run agy with the account of its fork, and the homes
+/// that hold its conversations. With `keep`, `dir` stays when agy could not remove the fork's conversation: the next
+/// gasho-daemon tries once more.
+pub fn clean_up(dir: str, left: Left, claude_dir: str, agy: Option<AgyClean>, keep: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let done = true
+    if left.claude_project is .Some(project) {
+        // Read back from a file after a crash: only the folder Claude Code would make for this one.
+        if project == project_of(dir, claude_dir) {
+            if !remove_folder(project) { done = false }
+        } else {
+            gasho.util.log("not removing $project: it is not a copy's")
+        }
+    }
+    if left.agy_conversation is .Some(conversation) {
+        if agy is .Some(a) {
+            match agy_clean(conversation, a.spec, a.homes, dir) {
+                .Cleaned => {}
+                .NotCleaned(e) => {
+                    gasho.util.log("could not remove the conversation $conversation of a copy $e")
+                    done = false
+                }
+            }
+        }
+    }
+    if done || !keep {
+        let _ = remove_folder(dir)
+    }
+}
+
+pub struct AgyClean {
+    pub spec: gasho.session_run.RunSpec
+    pub homes: Vec<str>
+}
+
+/// The folder of ~/.claude/projects/ named after the copy's folder `dir`.
+pub fn project_of(dir: str, claude_dir: str) -> str {
+    gasho.util.join(gasho.util.join(claude_dir, "projects"), gasho.sessions.history.project_dir_name(dir))
+}
+
+/// Removes a folder, without following links: whether it is gone.
+pub fn remove_folder(dir: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    match try { std.sys.Fs.remove_tree(dir)? } {
+        .Ok(_) => true
+        .Err(e) => {
+            if e.kind == .NotFound { return true }
+            gasho.util.log("could not remove $dir ${io_words(e)}")
+            false
+        }
+    }
+}

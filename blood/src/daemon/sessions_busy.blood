@@ -64,7 +64,6 @@ pub struct Busy {
     /// When Claude was last seen working in a session (busy, or a tool call), ns.
     pub worked_at: Map<str, u64>
     /// Until when input waits for Claude Code to settle after its dialog was answered, ns.
-    pub settle_until: Map<str, u64>
     /// The clock of the tool hold, when a test has stopped it (ns).
     pub clock: Option<u64>
 }
@@ -77,7 +76,6 @@ pub fn new_busy() -> Busy {
         title_sent: std.Set.new(),
         asked: Map.new(),
         worked_at: Map.new(),
-        settle_until: Map.new(),
         clock: .None,
     }
 }

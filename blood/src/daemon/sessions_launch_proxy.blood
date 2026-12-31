@@ -64,6 +64,8 @@ pub struct Launch {
     pub probing: gasho.sessions.models.Probing
     /// `fastMode` as it was before /fast, per session.
     pub fast_before: Map<str, gasho.sessions.fast_setting.Remembered>
+    /// The sessions that sleep and come back (sessions_asleep.blood).
+    pub asleep: Asleep
 }
 
 pub fn new_launch() -> Launch {
@@ -105,6 +107,7 @@ pub fn new_launch() -> Launch {
         queued: Vec.new(),
         probing: gasho.sessions.models.Probing.new(),
         fast_before: Map.new(),
+        asleep: new_asleep(),
     }
 }
 
@@ -154,6 +157,10 @@ pub struct SessionAt {
 pub enum ReplyTo {
     Hub(str)
     Control(u64)
+    /// A message sent at its time (sessions_scheduled.blood).
+    Scheduled { m: gasho.proto.ScheduledMessage, session_id: str }
+    /// The line that tells a session of a late answer about the screens (screen_tools.blood).
+    ScreenLate { session_id: str }
     Nobody
 }
 
@@ -166,6 +173,8 @@ pub enum Ask {
     /// The session of a terminal.
     SessionIn(str)
     Flushing { terminal: str, on: bool }
+    /// Marks a session being given its tools (asleep.reopening); false when it is marked already.
+    Reopening { id: str, on: bool }
     /// flush_next's end: the session in the terminal typed; saved when it was.
     Typed(str)
     ResumeBlocked(str)
@@ -209,6 +218,10 @@ pub enum Ask {
     DoneStarting(u64)
     PidOf(str)
     Record(str)
+    /// screen_ready, make_screen_key and bind_screen_key (screen_tools.blood).
+    ScreenReady
+    ScreenKey
+    BindScreenKey { key: str, id: str }
     Commands
     SetCommands(gasho.session_args.SessionCommands)
     Opening { id: str, ms: u64 }
@@ -262,6 +275,7 @@ pub enum Ask {
     NamingTake(str)
     NamingDrop(str)
     ControlLine { id: u64, line: str }
+    Asleep(AsleepAsk)
 }
 
 /// The answer to an Ask.
@@ -285,6 +299,7 @@ pub enum Answer {
     Maybe(Option<Vec<str>>)
     Pairs(Vec<(str, str)>)
     Result(Option<gasho.proto.CommandResult>)
+    Asleep(AsleepAnswer)
 }
 
 /// The main thread, as a flow asks it.
@@ -298,6 +313,8 @@ pub service Tty {
     /// The screens of several terminals, read all at once: each is waited for REFRESH_SCREEN_WAIT_MS at most.
     fn screens(names: Vec<str>) -> Vec<Option<gasho.screen.Screen>>
     fn keys(terminal: str, keys: Vec<str>) -> Result<(), str>
+    /// How many have the terminal open (`gasho-daemon attach`); None when its host does not answer.
+    fn viewers(terminal: str) -> Option<i64>
     fn paste(terminal: str, text: str) -> Result<(), str>
     fn start_terminal(o: gasho.terminals.TerminalStart) -> Result<i64, str>
     fn kill(terminal: str)
@@ -334,6 +351,10 @@ pub layer Tty.Real(terminals: gasho.terminals.SessionTerminals): Tty needs { std
             out.push(match s { .Some(text) => .Some(gasho.screen.read_screen(text.clone())), .None => .None })
         }
         out
+    }
+
+    fn viewers(terminal: str) -> Option<i64> {
+        match terminals.hello(terminal) { .Some(h) => .Some(h.viewers ?? 0i64), .None => .None }
     }
 
     fn keys(terminal: str, keys: Vec<str>) -> Result<(), str> {

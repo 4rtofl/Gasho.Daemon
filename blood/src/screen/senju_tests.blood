@@ -1,0 +1,419 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// senju/tests.rs and the parts of senju/tools/tests.rs that are gasho-daemon's.
+
+namespace gasho.senju
+
+const MACHINE: str = "m1"
+
+priv fn st_me(session: str) -> gasho.proto.ScreenSession {
+    gasho.proto.ScreenSession { machine: MACHINE.clone(), session_id: session.clone(), name: .Some("$session の名前") }
+}
+
+priv fn st_senju(id: str, policy: gasho.proto.SenjuPolicy) -> gasho.proto.SenjuInfo {
+    gasho.proto.SenjuInfo { connected: true, id: id.clone(), name: "$id-pc", policy: policy, screens: Vec.new() }
+}
+
+priv fn st_with(move devices: Vec<gasho.proto.SenjuInfo>) -> Access {
+    let a = new()
+    let _ = a.set_devices(move devices, MACHINE)
+    a
+}
+
+priv fn st_refused(move d: Decision) -> gasho.proto.ScreenRefusalKind {
+    match move d {
+        .Refused(r) => r.kind
+        _ => {
+            assert false
+            gasho.proto.ScreenRefusalKind.Unrecognized
+        }
+    }
+}
+
+struct StAsked {
+    id: str
+    new: bool
+    waiter: u64
+}
+
+priv fn st_asked(move d: Decision) -> StAsked {
+    match move d {
+        .Ask { id, new, waiter } => StAsked { id: move id, new: new, waiter: waiter }
+        _ => {
+            assert false
+            StAsked { id: "".clone(), new: false, waiter: 0u64 }
+        }
+    }
+}
+
+priv fn st_goes(move d: Decision) -> Option<str> {
+    match move d {
+        .Go(p) => move p
+        _ => {
+            assert false
+            .None
+        }
+    }
+}
+
+/// What the waiter `w` was told, in words; "" when nothing.
+priv fn st_told(a: Access, w: u64) -> str {
+    for t in a.told {
+        if t.waiter == w {
+            return match t.answer {
+                .Once(id) => "once $id"
+                .Always => "always".clone()
+                .Denied(m) => "denied ${m ?? "".clone()}"
+                .Gone(r) => match r.kind { .Stopped => "gone stopped".clone(), _ => "gone".clone() }
+            }
+        }
+    }
+    "".clone()
+}
+
+priv fn st_answer(mut a: Access, session: str, id: str, decision: gasho.proto.PermissionDecision, message: Option<str>) -> str {
+    match a.answer(session, id, decision, message) {
+        .Taken(w) => if w { "waited".clone() } else { "not waited".clone() }
+        .Not(_) => "refused".clone()
+    }
+}
+
+test "screenshot and zoom view and the rest operate" {
+    for c in ["{\"type\":\"screenshot\"}", "{\"type\":\"zoom\",\"x\":0,\"y\":0,\"width\":10,\"height\":10}"] {
+        assert level_of(gasho.proto.ScreenCommand.read(gasho.json.parse(c)?)?) == .View
+    }
+    for c in ["{\"type\":\"click\",\"x\":1,\"y\":2}", "{\"type\":\"type_text\",\"text\":\"日本語\"}", "{\"type\":\"key\",\"keys\":\"ctrl+s\"}", "{\"type\":\"scroll\",\"x\":1,\"y\":2,\"dx\":0,\"dy\":3}", "{\"type\":\"move\",\"x\":1,\"y\":2}", "{\"type\":\"drag\",\"x\":1,\"y\":2,\"toX\":3,\"toY\":4}"] {
+        assert level_of(gasho.proto.ScreenCommand.read(gasho.json.parse(c)?)?) == .Operate
+    }
+}
+
+test "decide refuses a senju that is stopped waits for the person or is not connected before anything else" {
+    provide { std.sys.Host } {
+        // Even with the policy that asks nothing, and a grant.
+        let stopped = st_senju("a", .Operate)
+        stopped.stopped = .Some(true)
+        let human = st_senju("b", .Operate)
+        human.needs_human = .Some("UAC の確認に答えてください".clone())
+        let away = st_senju("c", .Operate)
+        away.connected = false
+        let a = st_with([move stopped, move human, move away])
+        a.grant("s1", "b", .Operate)
+        a.grant("s1", "c", .Operate)
+        assert st_refused(a.decide(st_me("s1"), "a", .View, 1i64)) == .Stopped
+        assert st_refused(a.decide(st_me("s1"), "b", .View, 1i64)) == .NeedsHuman
+        assert st_refused(a.decide(st_me("s1"), "c", .View, 1i64)) == .Offline
+        // One not registered.
+        assert st_refused(a.decide(st_me("s1"), "z", .View, 1i64)) == .Offline
+    }
+}
+
+test "decide refuses with the policy off and lets through what the policy asks nothing for" {
+    provide { std.sys.Host } {
+        let a = st_with([st_senju("off", .Off), st_senju("ask", .Ask), st_senju("view", .View), st_senju("operate", .Operate)])
+        // "off": refused, not even asked (and a grant does not let it through).
+        a.grant("s1", "off", .Operate)
+        assert st_refused(a.decide(st_me("s1"), "off", .View, 1i64)) == .Policy
+        // "view": viewing goes, operating is asked for.
+        assert st_goes(a.decide(st_me("s1"), "view", .View, 1i64)).is_none()
+        let _ = st_asked(a.decide(st_me("s1"), "view", .Operate, 1i64))
+        // "operate": both go.
+        assert st_goes(a.decide(st_me("s1"), "operate", .View, 1i64)).is_none()
+        assert st_goes(a.decide(st_me("s1"), "operate", .Operate, 1i64)).is_none()
+        // "ask": both are asked for.
+        let _ = st_asked(a.decide(st_me("s1"), "ask", .View, 1i64))
+    }
+}
+
+test "a grant lets its level through and operating has viewing in it" {
+    provide { std.sys.Host } {
+        let a = st_with([st_senju("a", .Ask)])
+        a.grant("s1", "a", .View)
+        assert st_goes(a.decide(st_me("s1"), "a", .View, 1i64)).is_none()
+        let _ = st_asked(a.decide(st_me("s1"), "a", .Operate, 1i64))
+        a.grant("s1", "a", .Operate)
+        assert st_goes(a.decide(st_me("s1"), "a", .Operate, 1i64)).is_none()
+        assert st_goes(a.decide(st_me("s1"), "a", .View, 1i64)).is_none()
+        // A grant does not fall by a lower one; another session has none.
+        a.grant("s1", "a", .View)
+        assert a.granted("s1", "a") == .Some(.Operate)
+        let _ = st_asked(a.decide(st_me("s2"), "a", .View, 1i64))
+        let g = match a.grants_of("s1") { .Some(g) => g, .None => Vec.new() }
+        assert g[0].device == "a" && g[0].device_name == "a-pc" && g[0].level == .Operate
+    }
+}
+
+test "allow lets this call go once with the questions id" {
+    provide { std.sys.Host } {
+        let a = st_with([st_senju("a", .Ask)])
+        let q = st_asked(a.decide(st_me("s1"), "a", .View, 5i64))
+        assert q.new
+        // The question, as the session's permissionRequests show it.
+        let asks = a.questions_of("s1")
+        assert asks.len() == 1u64
+        let s = match asks[0].screen { .Some(s) => s.clone(), .None => gasho.proto.ScreenAsk { device: "".clone(), device_name: "".clone(), level: .Unrecognized } }
+        assert s.device == "a" && s.device_name == "a-pc" && s.level == .View
+        assert s.holder.is_none()
+        assert asks[0].always == .Some("このセッションのあいだ、画面を見る".clone())
+        assert q.id.starts_with(QUESTION_PREFIX)
+
+        assert st_answer(mut a, "s1", q.id, .Allow, .None) == "waited"
+        assert st_told(a, q.waiter) == "once ${q.id}"
+        // Once only: the next call is asked again.
+        assert a.questions_of("s1").is_empty()
+        assert a.granted("s1", "a").is_none()
+        let _ = st_asked(a.decide(st_me("s1"), "a", .View, 6i64))
+        // An answer to it again is refused.
+        assert st_answer(mut a, "s1", q.id, .Allow, .None) == "refused"
+    }
+}
+
+test "always grants the level for the session and deny refuses without asking again" {
+    provide { std.sys.Host } {
+        let a = st_with([st_senju("a", .Ask)])
+        let q = st_asked(a.decide(st_me("s1"), "a", .Operate, 1i64))
+        // The same question while it is open: waited on, not asked twice.
+        let same = st_asked(a.decide(st_me("s1"), "a", .Operate, 2i64))
+        assert same.id == q.id && !same.new
+        assert a.questions_of("s1").len() == 1u64
+        assert st_answer(mut a, "s2", q.id, .Always, .None) == "refused"
+        assert st_answer(mut a, "s1", q.id, .Always, .None) == "waited"
+        assert st_told(a, q.waiter) == "always"
+        assert st_told(a, same.waiter) == "always"
+        assert st_goes(a.decide(st_me("s1"), "a", .Operate, 3i64)).is_none()
+
+        let r = st_asked(a.decide(st_me("s2"), "a", .View, 1i64))
+        assert st_answer(mut a, "s2", r.id, .Deny, .Some("いまは触らないで".clone())) == "waited"
+        assert st_told(a, r.waiter) == "denied いまは触らないで"
+        // Not asked again in this session: viewing, nor operating (which views).
+        assert st_refused(a.decide(st_me("s2"), "a", .View, 2i64)) == .Denied
+        assert st_refused(a.decide(st_me("s2"), "a", .Operate, 2i64)) == .Denied
+        assert a.questions_of("s2").is_empty()
+        // A grant from the session's card (screen.grant) lifts the refusal.
+        a.grant("s2", "a", .View)
+        assert st_goes(a.decide(st_me("s2"), "a", .View, 3i64)).is_none()
+    }
+}
+
+test "a refusal to operate still lets viewing be asked" {
+    provide { std.sys.Host } {
+        let a = st_with([st_senju("a", .Ask)])
+        let q = st_asked(a.decide(st_me("s1"), "a", .Operate, 1i64))
+        assert st_answer(mut a, "s1", q.id, .Deny, .None) == "waited"
+        assert st_refused(a.decide(st_me("s1"), "a", .Operate, 2i64)) == .Denied
+        let _ = st_asked(a.decide(st_me("s1"), "a", .View, 2i64))
+    }
+}
+
+test "with another session operating allow is not offered and always moves the grant" {
+    provide { std.sys.Host } {
+        let held = st_senju("a", .Ask)
+        held.operator = .Some(st_me("s1"))
+        let a = st_with([held.clone()])
+        a.grant("s1", "a", .Operate)
+        // The holder itself goes as granted.
+        assert st_goes(a.decide(st_me("s1"), "a", .Operate, 1i64)).is_none()
+        // Another session is asked whether to move it.
+        let q = st_asked(a.decide(st_me("s2"), "a", .Operate, 1i64))
+        let asks = a.questions_of("s2")
+        assert asks[0].screen is .Some(s) && s.holder is .Some(h) && h.session_id == "s1"
+        assert asks[0].always == .Some("このセッションのあいだ、画面を操作する（ほかのセッションから移す）".clone())
+        // "allow" is not taken; the question stays.
+        assert st_answer(mut a, "s2", q.id, .Allow, .None) == "refused"
+        assert a.questions_of("s2").len() == 1u64
+        // Viewing is not held.
+        for x in a.questions_of("s2") { assert x.screen is .Some(s) && s.level == .Operate }
+        assert st_answer(mut a, "s2", q.id, .Always, .None) == "waited"
+        assert st_told(a, q.waiter) == "always"
+        assert a.granted("s2", "a") == .Some(.Operate)
+        // The Gasho server tells the new operator: the session that had it keeps viewing only.
+        held.operator = .Some(st_me("s2"))
+        let changed = a.set_devices([held.clone()], MACHINE)
+        assert changed.len() == 1u64 && changed[0] == "s1"
+        assert a.granted("s1", "a") == .Some(.View)
+        assert a.granted("s2", "a") == .Some(.Operate)
+        // A session of another machine with the same id is another session.
+        let other = st_senju("b", .Ask)
+        other.operator = .Some(gasho.proto.ScreenSession { machine: "m2".clone(), session_id: "s2".clone() })
+        let b = st_with([move other])
+        let _ = st_asked(b.decide(st_me("s2"), "b", .Operate, 1i64))
+        let asks = b.questions_of("s2")
+        assert asks[0].screen is .Some(s) && s.holder.is_some()
+    }
+}
+
+test "an allow that comes after its call stopped waiting lets the next call go once" {
+    provide { std.sys.Host } {
+        let a = st_with([st_senju("a", .Ask)])
+        let q = st_asked(a.decide(st_me("s1"), "a", .View, 1i64))
+        a.stop_waiting(q.waiter)
+        assert st_answer(mut a, "s1", q.id, .Allow, .None) == "not waited"
+        assert st_goes(a.decide(st_me("s1"), "a", .View, 2i64)) == .Some(q.id.clone())
+        let _ = st_asked(a.decide(st_me("s1"), "a", .View, 3i64))
+    }
+}
+
+priv fn st_two() -> Vec<gasho.proto.SenjuInfo> {
+    [st_senju("a", .Ask), st_senju("b", .Ask)]
+}
+
+priv fn st_both(mut a: Access, s: str) {
+    a.grant(s, "a", .Operate)
+    a.grant(s, "b", .View)
+}
+
+test "grants go when the session ends at revoke when the senju stops and when it is off or removed" {
+    provide { std.sys.Host } {
+        // 1. The session ends: its grants, refusals and questions go; its waiting calls are told.
+        let a = st_with(st_two())
+        st_both(mut a, "s1")
+        let q = st_asked(a.decide(st_me("s9"), "a", .View, 1i64))
+        assert a.end_session("s1")
+        assert a.grants_of("s1").is_none()
+        assert a.end_session("s9")
+        assert st_told(a, q.waiter) == "gone"
+        assert a.sessions().is_empty()
+
+        // 2. screen.revoke: that Senju's only; the next call is asked again.
+        let b = st_with(st_two())
+        st_both(mut b, "s1")
+        assert b.revoke("s1", "a")
+        assert b.granted("s1", "a").is_none()
+        assert b.granted("s1", "b") == .Some(.View)
+        let _ = st_asked(b.decide(st_me("s1"), "a", .View, 1i64))
+        assert !b.revoke("s1", "a")
+
+        // 3. The Senju stops: every grant of it goes, and its questions.
+        let c = st_with(st_two())
+        st_both(mut c, "s1")
+        st_both(mut c, "s2")
+        let r = st_asked(c.decide(st_me("s3"), "a", .View, 1i64))
+        let stopped = st_two()
+        stopped[0].stopped = .Some(true)
+        let changed = c.set_devices(move stopped, MACHINE)
+        assert std.text.join(changed, ",") == "s1,s2,s3"
+        assert c.granted("s1", "a").is_none()
+        assert c.granted("s2", "a").is_none()
+        assert c.granted("s1", "b") == .Some(.View)
+        assert st_told(c, r.waiter) == "gone stopped"
+        // Back again: asked again, not let through.
+        let _ = c.set_devices(st_two(), MACHINE)
+        let _ = st_asked(c.decide(st_me("s1"), "a", .View, 2i64))
+
+        // Its policy "off", or it is no longer registered: the same.
+        let d = st_with(st_two())
+        st_both(mut d, "s1")
+        let off = st_two()
+        off[1].policy = .Off
+        let _ = d.set_devices(move off, MACHINE)
+        assert d.granted("s1", "b").is_none()
+        let _ = d.set_devices([st_senju("b", .Ask)], MACHINE)
+        assert d.grants_of("s1").is_none()
+        // Only disconnected: kept (the Gasho server keeps its record too).
+        let e = st_with(st_two())
+        st_both(mut e, "s1")
+        let away = st_two()
+        away[0].connected = false
+        assert e.set_devices(move away, MACHINE).is_empty()
+        assert e.granted("s1", "a") == .Some(.Operate)
+
+        // notAllowed from the Gasho server (it connected again): the grant goes and the person is asked again.
+        let f = st_with(st_two())
+        st_both(mut f, "s1")
+        f.forget_device("s1", "a")
+        let _ = st_asked(f.decide(st_me("s1"), "a", .Operate, 1i64))
+    }
+}
+
+priv fn st_picked(a: Access, device: Option<str>) -> str {
+    match a.pick(device) {
+        .Device(d) => d.id.clone()
+        .Why(w) => if w.contains("screen_devices") { "?".clone() } else { "!".clone() }
+    }
+}
+
+test "pick takes the only senju or the one named" {
+    assert st_picked(st_with([]), .None) == "!"
+    assert st_picked(st_with([st_senju("a", .Ask)]), .None) == "a"
+    let a = st_with([st_senju("a", .Ask), st_senju("b", .Ask)])
+    assert st_picked(a, .None) == "?"
+    assert st_picked(a, .Some("b".clone())) == "b"
+    assert st_picked(a, .Some("b-pc".clone())) == "b"
+    assert st_picked(a, .Some("c".clone())) != "b"
+}
+
+priv fn st_parsed(name: str, args: str) -> Parsed {
+    let v = if args == "null" { gasho.json.Value.Null } else {
+        match try gasho.json.parse(args) { .Ok(v) => v, .Err(_) => gasho.json.Value.Null }
+    }
+    command_of(name, move v)
+}
+
+priv fn st_wrong(name: str, args: str) -> bool {
+    st_parsed(name, args) is .Wrong(_)
+}
+
+/// The command read back as written: "device|json".
+priv fn st_command(name: str, args: str) -> str {
+    match st_parsed(name, args) {
+        .Command { device, command } => "${device ?? "".clone()}|${gasho.json.write(gasho.proto.ScreenCommand.write(command.clone()))}"
+        .Wrong(w) => "wrong $w"
+    }
+}
+
+test "a call becomes the command of its tool and names its senju" {
+    assert st_parsed("screen_click", "{\"device\":\"pc\",\"x\":10,\"y\":20,\"count\":2}") is .Command { device, command }
+        && device == .Some("pc".clone()) && command is .Click(c) && c.count == .Some(2i64) && c.x == 10i64 && c.y == 20i64 && c.button.is_none()
+    assert st_parsed("screen_type_text", "{\"text\":\"こんにちは\"}") is .Command { device, command }
+        && device.is_none() && command is .TypeText(t) && t.text == "こんにちは"
+    assert st_command("screen_screenshot", "null") == "|{\"type\":\"screenshot\"}"
+    assert st_parsed("screen_drag", "{\"x\":1,\"y\":2,\"toX\":3,\"toY\":4}") is .Command { command, .. }
+        && command is .Drag(g) && g.to_x == 3i64 && g.to_y == 4i64
+
+    // What is wrong is said: a field missing, one not known, a value of another kind, a tool that sends nothing.
+    assert st_wrong("screen_click", "{\"x\":1}")
+    assert st_wrong("screen_click", "{\"x\":1,\"y\":2,\"z\":3}")
+    assert st_wrong("screen_key", "{\"keys\":1}")
+    assert st_wrong("screen_click", "{\"device\":1,\"x\":1,\"y\":2}")
+    assert st_wrong("screen_devices", "{}")
+    assert st_wrong("screen_wait", "{}")
+    assert st_wrong("click", "{\"x\":1,\"y\":2}")
+    assert st_wrong("screen_click", "[1]")
+}
+
+priv fn st_image(w: i64, h: i64) -> gasho.proto.ScreenImage {
+    gasho.proto.ScreenImage { data: "iVBOR".clone(), height: h, mime: "image/png".clone(), screen: .Some("0".clone()), width: w }
+}
+
+priv fn st_content(a: gasho.json.Value, i: u64) -> gasho.json.Value {
+    if a.get("content") is .Some(c) {
+        if c.clone() is .Arr(list) { return list[i].clone() }
+    }
+    gasho.json.Value.Null
+}
+
+priv fn st_error(a: gasho.json.Value) -> bool {
+    match a.get("isError") { .Some(v) => v.as_bool() == .Some(true), .None => false }
+}
+
+test "the answer has the image and says what its pixels are" {
+    let shot = gasho.proto.ScreenCommand.read(gasho.json.parse("{\"type\":\"screenshot\"}")?)?
+    let a = answer_of(shot, "pc", gasho.proto.ScreenResult { image: .Some(st_image(1440i64, 900i64)), text: .Some("落ち着くまで 300 ms 待った".clone()) })
+    assert !st_error(a)
+    assert gasho.json.write(st_content(a, 0u64)) == "{\"type\":\"image\",\"data\":\"iVBOR\",\"mimeType\":\"image/png\"}"
+    let text = st_content(a, 1u64).str_at("text") ?? "".clone()
+    assert text.contains("1440x900") && text.contains("画素のまま") && text.contains("300 ms")
+
+    // A zoom's image is not of the screen's pixels: how to turn them into the screen's is said.
+    let zoom = gasho.proto.ScreenCommand.read(gasho.json.parse("{\"type\":\"zoom\",\"x\":100,\"y\":50,\"width\":200,\"height\":100}")?)?
+    let a = answer_of(zoom, "pc", gasho.proto.ScreenResult { image: .Some(st_image(800i64, 400i64)) })
+    let text = st_content(a, 1u64).str_at("text") ?? "".clone()
+    assert text.contains("画面の画素ではない")
+    assert text.contains("(100 + px×200/800, 50 + py×100/400)")
+
+    // Refused: an error, with its reason.
+    let a = answer_of(shot, "pc", gasho.proto.ScreenResult { refused: .Some(refusal(.Stopped, "止められています")) })
+    assert st_error(a)
+    assert st_content(a, 0u64).str_at("text") == .Some("止められています".clone())
+}

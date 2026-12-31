@@ -39,17 +39,24 @@ priv fn outcome_of(id: Option<str>) -> FlushOutcome {
 }
 
 /// launch.rs flush_input: types the next waiting input if the session is idle and no dialog is open.
-pub fn flush_flow(c: Ctx, session_id: str) -> Flushed needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+pub fn flush_flow(c: Ctx, session_id: str) -> Flushed needs { std.sys.Stdio, std.sys.Random, Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let first = flush_next(c, session_id)
     let asks = match first { .Done(o) => o.asks_for_tools, _ => false }
     if !asks { return first }
-    // unported: give_orchestration (asleep.rs): the session is started again with the orchestration tools. Said as what
-    // Rust says when that fails; the input stays waiting.
-    say("unported: give_orchestration (asleep.rs)")
-    let out: FlushOutcome = match move first { .Done(o) => move o, _ => outcome_of(.None) }
+    if !yes(Ask.Reopening { id: session_id.clone(), on: true }) { return .Nothing }
+    let given = give_orchestration(c, session_id)
+    let _ = yes(Ask.Reopening { id: session_id.clone(), on: false })
+    // In the terminal it runs in now, if it runs.
+    let typed = flush_next(c, session_id)
+    let why = match given { .Ok(_) => { return typed }, .Err(w) => w.clone() }
+    let out: FlushOutcome = match move typed {
+        .Done(o) => move o
+        .Error(e) => { return .Error(e.clone()) }
+        .Nothing => match move first { .Done(o) => move o, _ => outcome_of(.None) }
+    }
     out.asks_for_tools = false
     out.out.unapplied.push(.Orchestration)
-    out.out.warnings.push("オーケストレーションをオンにできませんでした：unported: give_orchestration".clone())
+    out.out.warnings.push(not_given(why))
     .Done(move out)
 }
 
@@ -63,7 +70,7 @@ priv fn flush_next(c: Ctx, session_id: str) -> Flushed needs { Main, Tty, std.sy
     r
 }
 
-priv fn flow_status(c: Ctx, pid: i64) -> Option<gasho.proto.SessionStatus> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+pub fn flow_status(c: Ctx, pid: i64) -> Option<gasho.proto.SessionStatus> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     if gasho.managed.is_alive(pid) {
         if gasho.sessions.sessions.read_registry(c.claude_dir, pid) is .Some(reg) {
             let has = match reg.status { .Some(s) => !s.is_empty(), .None => false }

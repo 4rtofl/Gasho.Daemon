@@ -1,0 +1,392 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Antigravity's copy (ask_copy/agy.rs): an `agy acp` of its own, spoken to over its stdin and stdout (ACP: JSON-RPC, a
+// message a line), forks the session's saved conversation with session/fork and asks once with session/prompt. agy asks
+// before every command (session/request_permission): every request is refused, which fails the tool. The fork is a saved
+// conversation from session/fork on, also when it is stopped, so its conversation and its brain/<id>/ are removed
+// afterwards (agy_clean).
+
+namespace gasho.ask_copy
+
+const AGY_MISSING: str = "Antigravity (agy) が見つかりません（gasho-daemon の GASHO_AGY_BIN）。"
+const AGY_NO_LOGIN: str = "このマシンの Antigravity にログインしてから、もう一度覗いてください（agy login）。"
+const NO_FORK: str = "Antigravity がフォークの ID を返しませんでした。"
+const CANCELLED: str = "Antigravity が答えるのを止めました。"
+const AGY_NOTHING: str = "Antigravity が何も答えませんでした。"
+
+/// ACP's code of an agent that is not logged in.
+const AUTH_REQUIRED: i64 = -32000
+/// How long `agy conversations clean` may take.
+const CLEAN_NS: u64 = 30000000000u64
+/// stderr kept.
+const STDERR_KEPT: u64 = 16384u64
+
+/// The client side of ACP with one `agy acp`: one request at a time.
+struct Acp {
+    proc: Proc
+    next: i64
+    /// What it wrote that is not handled yet, and what it wrote to stderr.
+    out: std.bytes.Bytes
+    err: std.bytes.Bytes
+    /// The answer to the request waited for.
+    waiting: i64
+    answer: Option<gasho.json.Value>
+    refused: Option<str>
+    /// It has ended.
+    over: bool
+    /// The session whose answer is kept, once it is asked.
+    answering: Option<str>
+    said: std.bytes.Bytes
+}
+
+priv fn send(mut a: Acp, method: str, move params: gasho.json.Value) -> i64 {
+    let id = a.next
+    a.next += 1i64
+    let m = gasho.json.object_new()
+    m.set_str("jsonrpc", "2.0")
+    m.set("id", gasho.json.num(id))
+    m.set_str("method", method)
+    m.set("params", move params)
+    a.proc.write("${gasho.json.write(m)}\n")
+    a.waiting = id
+    a.answer = .None
+    a.refused = .None
+    id
+}
+
+priv fn receive(mut a: Acp, line: str) {
+    let m = match try gasho.json.parse(line) { .Ok(v) => v, .Err(_) => { return } }
+    let id: Option<gasho.json.Value> = match m.get("id") { .Some(i) => .Some(i.clone()), .None => .None }
+    let method = m.str_at("method")
+    let params: gasho.json.Value = match m.get("params") { .Some(p) => p.clone(), .None => gasho.json.object_new() }
+    match move id {
+        .Some(id) => match move method {
+            .None => {
+                if id.as_i64() != .Some(a.waiting) { return }
+                let error: Option<gasho.json.Value> = match m.get("error") {
+                    .Some(e) => if gasho.json.is_object(e) { .Some(e.clone()) } else { .None }
+                    .None => .None
+                }
+                match move error {
+                    .None => {
+                        let result: gasho.json.Value = match m.get("result") { .Some(r) => r.clone(), .None => gasho.json.Value.Null }
+                        a.answer = .Some(move result)
+                    }
+                    .Some(e) => {
+                        if e.i64_at("code") == .Some(AUTH_REQUIRED) {
+                            a.refused = .Some(AGY_NO_LOGIN.clone())
+                        } else {
+                            let why = first_line(e.str_at("message") ?? "".clone())
+                            a.refused = match not_answered(why) { .Say(s) => .Some(move s), _ => .None }
+                        }
+                    }
+                }
+            }
+            .Some(method) => {
+                let reply = gasho.json.object_new()
+                reply.set_str("jsonrpc", "2.0")
+                reply.set("id", move id)
+                if method == "session/request_permission" {
+                    let reject: Option<str> = rejected_option(params)
+                    let outcome = gasho.json.object_new()
+                    match move reject {
+                        .Some(option) => {
+                            outcome.set_str("outcome", "selected")
+                            outcome.set_str("optionId", option)
+                        }
+                        .None => outcome.set_str("outcome", "cancelled")
+                    }
+                    let result = gasho.json.object_new()
+                    result.set("outcome", move outcome)
+                    reply.set("result", move result)
+                } else if method == "elicitation/create" {
+                    let result = gasho.json.object_new()
+                    result.set_str("action", "decline")
+                    reply.set("result", move result)
+                } else {
+                    let error = gasho.json.object_new()
+                    error.set("code", gasho.json.num(-32601i64))
+                    error.set_str("message", "Method not found")
+                    reply.set("error", move error)
+                }
+                a.proc.write("${gasho.json.write(reply)}\n")
+            }
+        }
+        .None => {
+            if method != .Some("session/update".clone()) { return }
+            if a.answering.is_none() || params.str_at("sessionId") != a.answering { return }
+            if params.get("update") is .Some(update) {
+                if update.str_at("sessionUpdate") != .Some("agent_message_chunk".clone()) { return }
+                if update.get("content") is .Some(content) {
+                    if content.str_at("text") is .Some(text) {
+                        if a.said.len() < MAX_OUTPUT { a.said.push_str(text) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn rejected_option(params: gasho.json.Value) -> Option<str> {
+    let options: Vec<gasho.json.Value> = match params.get("options") {
+        .Some(o) => match o.clone() {
+            .Arr(list) => move list
+            _ => Vec.new()
+        }
+        .None => Vec.new()
+    }
+    for o in options {
+        if o.str_at("kind") == .Some("reject_once".clone()) { return o.str_at("optionId") }
+    }
+    .None
+}
+
+/// Reads once and handles the whole lines.
+priv fn pump(mut a: Acp) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let err = std.bytes.Bytes.new()
+    if a.proc.step(mut a.out, mut err) { a.over = true }
+    if a.err.len() < STDERR_KEPT { a.err.push_bytes(err.view_of()) }
+    loop {
+        let text = std.text.from_utf8_lossy(a.out.view_of())
+        let at = match try text.find("\n") { .Ok(at) => at, .Err(_) => { break } }
+        let line = text[0..at].clone()
+        let rest = text[at + 1u64..text.len()].clone()
+        a.out.clear()
+        a.out.push_str(rest)
+        receive(mut a, line)
+    }
+}
+
+/// Waits for the answer of the request sent last, until `halt` says to stop.
+priv fn answer_within(mut a: Acp, halt: Halt) -> gasho.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Failed } {
+    loop {
+        if halt.why() is .Some(why) { fail Failed.Halted(why.clone()) }
+        if a.answer is .Some(v) { return v.clone() }
+        if a.refused is .Some(said) { fail Failed.Say(said.clone()) }
+        if a.over {
+            let why = match first_line(std.text.from_utf8_lossy(a.err.view_of())) {
+                .Some(w) => w
+                .None => {
+                    let code = match a.proc.exit_code() { .Some(c) => "$c", .None => "null".clone() }
+                    "終了コード $code"
+                }
+            }
+            fail Failed.Say("Antigravity が答える前に終わりました（$why）。")
+        }
+        pump(mut a)
+    }
+}
+
+priv fn request(mut a: Acp, method: str, move params: gasho.json.Value, halt: Halt) -> gasho.json.Value needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Failed } {
+    let _ = send(mut a, method, move params)
+    answer_within(mut a, halt)?
+}
+
+priv fn parsed_value(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v
+        .Err(_) => gasho.json.object_new()
+    }
+}
+
+/// The id of the config option that sets the fork's model, when agy offers `model` and the fork is on another.
+pub fn model_to_set(forked: gasho.json.Value, model: str) -> Option<str> {
+    let options: Vec<gasho.json.Value> = match forked.get("configOptions") {
+        .Some(o) => match o.clone() {
+            .Arr(list) => move list
+            _ => Vec.new()
+        }
+        .None => Vec.new()
+    }
+    for option in options {
+        if option.str_at("category") != .Some("model".clone()) { continue }
+        // A list of choices, or of groups of them.
+        let choices: Vec<gasho.json.Value> = match option.get("options") {
+            .Some(o) => match o.clone() {
+                .Arr(list) => move list
+                _ => { return .None }
+            }
+            .None => { return .None }
+        }
+        let offered = false
+        for item in choices {
+            let group: Option<Vec<gasho.json.Value>> = match item.get("options") {
+                .Some(g) => match g.clone() {
+                    .Arr(list) => .Some(move list)
+                    _ => .None
+                }
+                .None => .None
+            }
+            match move group {
+                .Some(g) => {
+                    for x in g {
+                        if x.str_at("value") == .Some(model.clone()) { offered = true }
+                    }
+                }
+                .None => { if item.str_at("value") == .Some(model.clone()) { offered = true } }
+            }
+        }
+        if offered && option.str_at("currentValue") != .Some(model.clone()) { return .Some(option.str_at("id") ?? "model".clone()) }
+        return .None
+    }
+    .None
+}
+
+/// Forks the session and asks the fork.
+priv fn talk(mut a: Acp, mut j: Job) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Failed } {
+    let _ = request(mut a, "initialize", parsed_value("{\"protocolVersion\":1,\"clientInfo\":{\"name\":\"gasho-kaimami\",\"title\":\"KAIMAMI\",\"version\":\"1.0.0\"},\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false}}"), j.halt)?
+
+    let params = gasho.json.object_new()
+    params.set_str("sessionId", j.session_id)
+    params.set_str("cwd", j.dir)
+    params.set("mcpServers", gasho.json.Value.Arr(Vec.new()))
+    let _ = send(mut a, "session/fork", move params)
+    let halted: Option<Why> = .None
+    let waiting = Halt { until: j.halt.until, stops: j.halt.stops.clone() }
+    let forked: Option<gasho.json.Value> = .None
+    let why_not: Option<Failed> = .None
+    loop {
+        if halted.is_none() {
+            if j.halt.why() is .Some(why) {
+                // agy may have saved the fork already: its id is waited for a little longer, to remove it.
+                halted = .Some(why.clone())
+                waiting = Halt { until: std.sys.Clock.now() + STOP_NS, stops: Vec.new() }
+            }
+        }
+        if a.answer is .Some(v) {
+            forked = .Some(v.clone())
+            break
+        }
+        if a.refused.is_some() || a.over || (halted.is_some() && waiting.why().is_some()) {
+            match try { answer_within(mut a, waiting)? } {
+                .Ok(v) => { forked = .Some(move v) }
+                .Err(e) => { why_not = .Some(move e) }
+            }
+            break
+        }
+        pump(mut a)
+    }
+    let forked = match move forked {
+        .Some(v) => v
+        .None => {
+            if halted is .Some(why) { fail Failed.Halted(why.clone()) }
+            match move why_not {
+                .Some(e) => { fail e }
+                .None => { fail Failed.Say(NO_FORK.clone()) }
+            }
+        }
+    }
+    // Never the session itself: what is marked is removed.
+    let fork: Option<str> = match forked.str_at("sessionId") {
+        .Some(f) => if is_copy_id(f) && f != j.session_id { .Some(move f) } else { .None }
+        .None => .None
+    }
+    let fork = match move fork {
+        .Some(f) => f
+        .None => {
+            if halted is .Some(why) { fail Failed.Halted(why.clone()) }
+            fail Failed.Say(NO_FORK.clone())
+        }
+    }
+    j.left.agy_conversation = .Some(fork.clone())
+    j.left.agy_account = .Some(j.account.clone())
+    j.mark()?
+    if halted is .Some(why) { fail Failed.Halted(why.clone()) }
+
+    if j.model is .Some(model) {
+        if model_to_set(forked, model) is .Some(config_id) {
+            let p = gasho.json.object_new()
+            p.set_str("sessionId", fork)
+            p.set_str("configId", config_id)
+            p.set_str("value", model)
+            let _ = request(mut a, "session/set_config_option", move p, j.halt)?
+        }
+    }
+    a.answering = .Some(fork.clone())
+    let p = gasho.json.object_new()
+    p.set_str("sessionId", fork)
+    let part = gasho.json.object_new()
+    part.set_str("type", "text")
+    part.set_str("text", j.prompt)
+    let parts: Vec<gasho.json.Value> = Vec.new()
+    parts.push(move part)
+    p.set("prompt", gasho.json.Value.Arr(move parts))
+    let answered = request(mut a, "session/prompt", move p, j.halt)?
+    if answered.str_at("stopReason") == .Some("cancelled".clone()) { fail Failed.Say(CANCELLED.clone()) }
+    let said = std.text.from_utf8_lossy(a.said.view_of())
+    let text = "${said.trim()}"
+    if text == "" { fail Failed.Say(AGY_NOTHING.clone()) }
+    text
+}
+
+/// Asks a copy of the session with an `agy acp` in the copy's folder, and gives its answer.
+pub fn ask_agy(mut j: Job) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Failed } {
+    let args: Vec<str> = ["acp"]
+    let proc = match start(j.spec, args, j.dir, true) {
+        .Running(p) => move p
+        .NotFound => { fail Failed.Say(AGY_MISSING.clone()) }
+        .NotStarted(e) => { fail Failed.Log(move e) }
+    }
+    let a = Acp { proc: move proc, next: 1i64, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new(), waiting: 0i64, answer: .None, refused: .None, over: false, answering: .None, said: std.bytes.Bytes.new() }
+    let answer: Option<str> = .None
+    let failed: Option<Failed> = .None
+    match try { talk(mut a, mut j)? } {
+        .Ok(t) => { answer = .Some(move t) }
+        .Err(e) => { failed = .Some(move e) }
+    }
+    // The conversation is removed after the process ends, so that it does not write it again.
+    end_acp(move a)
+    if failed is .Some(e) { fail e.clone() }
+    answer ?? "".clone()
+}
+
+priv fn end_acp(move a: Acp) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let Acp { proc, .. } = move a
+    let p = move proc
+    p.stop()
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    while !p.step(mut out, mut err) {
+        out.clear()
+        err.clear()
+    }
+    let _ = p.close()
+}
+
+pub enum Cleaned {
+    Cleaned
+    NotCleaned(str)
+}
+
+/// Removes the conversation of a fork, and its brain/<id>/ in each of `homes`, which `agy conversations clean` leaves.
+pub fn agy_clean(conversation: str, spec: gasho.session_run.RunSpec, homes: Vec<str>, dir: str) -> Cleaned needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    if !is_copy_id(conversation) { return .NotCleaned("not an id".clone()) }
+    let args: Vec<str> = ["conversations", "clean", "--yes"]
+    args.push(conversation.clone())
+    let halt = Halt { until: std.sys.Clock.now() + CLEAN_NS, stops: Vec.new() }
+    match try { collect(spec, args, dir, halt, AGY_MISSING)? } {
+        .Ok(ended) => {
+            if ended.code != .Some(0i64) {
+                let code = match ended.code { .Some(c) => "Some($c)", .None => "None".clone() }
+                return .NotCleaned(first_line(ended.stderr) ?? "exit $code")
+            }
+        }
+        .Err(e) => {
+            return .NotCleaned(match e {
+                .Say(s) => s.clone()
+                .Log(s) => s.clone()
+                .Halted(_) => "it was stopped".clone()
+            })
+        }
+    }
+    for home in homes {
+        let brain = gasho.util.join(gasho.util.join(home, ".gemini/antigravity-cli/brain"), conversation)
+        match try { std.sys.Fs.remove_tree(brain)? } {
+            .Ok(_) => {}
+            .Err(e) => { if e.kind != .NotFound { return .NotCleaned(io_words(e)) } }
+        }
+    }
+    .Cleaned
+}

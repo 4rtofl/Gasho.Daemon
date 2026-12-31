@@ -9,31 +9,9 @@ namespace gasho.daemon.sessions
 
 // ---- launch.rs, managed.rs, asleep.rs (the sessions Gasho starts) -----------------------------------------------
 
-/// asleep.rs hibernated_row: whether the row is of a hibernated session.
-pub fn hibernated_row(mut d: gasho.daemon.Daemon, row: gasho.sessions.sessions.AgentRow) -> bool {
-    note_unported(mut d, "hibernated_row (asleep.rs)")
-    false
-}
-
-/// asleep.rs settle_hibernated: a hibernated session read from managed.json is settled (its terminal, if any).
-pub fn settle_hibernated(mut d: gasho.daemon.Daemon, session_id: str) {
-    note_unported(mut d, "settle_hibernated (asleep.rs)")
-}
-
-/// asleep.rs track_hibernated: a hibernated session is listed from its record.
-pub fn track_hibernated(mut d: gasho.daemon.Daemon, session_id: str) {
-    note_unported(mut d, "track_hibernated (asleep.rs)")
-}
-
-/// launch.rs wake: a hibernated session is brought back.
-pub fn wake(mut d: gasho.daemon.Daemon, session_id: str) {
-    note_unported(mut d, "wake (launch.rs)")
-}
-
-/// daemon/screen.rs screen_questions: the questions of the session's screen tools. unported: the screen tools.
+/// daemon/screen.rs screen_questions: the questions of the session's screen tools.
 pub fn screen_questions(mut d: gasho.daemon.Daemon, session_id: str) -> Vec<gasho.proto.PermissionRequestInfo> {
-    note_unported(mut d, "screen_questions (daemon/screen.rs)")
-    Vec.new()
+    gasho.daemon.screen.screen_questions(d, session_id)
 }
 
 /// orchestration reroutes.refused: a permission was denied. unported: orchestration.
@@ -104,7 +82,9 @@ pub fn with_orchestration(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.pr
 }
 
 pub fn with_screen_and_browsers(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
-    note_unported(mut d, "with_screen and with_browsers")
+    gasho.daemon.screen.with_screen(mut d, mut sessions)
+    // unported: with_browsers (browser.rs).
+    note_unported(mut d, "with_browsers")
 }
 
 pub fn see_subtasks(mut d: gasho.daemon.Daemon, sessions: Vec<gasho.proto.SessionInfo>) {
@@ -127,12 +107,12 @@ pub fn automation_turn_ended(mut d: gasho.daemon.Daemon, session_id: str, payloa
     note_unported(mut d, "automation_turn_ended (daemon/automations)")
 }
 
-pub fn note_ended_turn(mut d: gasho.daemon.Daemon, session_id: str, payload: gasho.json.Value) {
-    note_unported(mut d, "note_ended_turn (daemon/stopped.rs)")
+pub fn note_ended_turn(mut d: gasho.daemon.Daemon, session_id: str, payload: gasho.json.Value) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Stdio } {
+    note_stop(mut d, session_id, payload)
 }
 
-pub fn forget_stopped_turn(mut d: gasho.daemon.Daemon, session_id: str) {
-    note_unported(mut d, "forget_stopped_turn (daemon/stopped.rs)")
+pub fn forget_stopped_turn(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Stdio } {
+    forget_turn(mut d, session_id)
 }
 
 pub fn plugins_folders_changed(mut d: gasho.daemon.Daemon) {
@@ -174,9 +154,9 @@ pub fn read_registered(mut d: gasho.daemon.Daemon, fresh: bool) -> Vec<gasho.pro
 // ---- which sessions are a plugin's --------------------------------------------------------------------------------
 
 /// daemon.rs runs_for_plugin: whether the Claude Code running `session_id` in `cwd` is one that a plugin's daemon part
-/// runs in its own folder. unported: the copies of sessions that are asked (ask_copy.rs).
+/// runs in its own folder. A copy of a session that is asked (ask_copy/) never is one of Gasho's, whatever its id.
 pub fn runs_for_plugin(d: gasho.daemon.Daemon, cwd: str, session_id: str) -> bool {
-    gasho.util.is_inside(cwd, d.cfg.plugin_data_dir) && !managed_has(d, session_id)
+    d.sessions.run.copies.holds(cwd) || (gasho.util.is_inside(cwd, d.cfg.plugin_data_dir) && !managed_has(d, session_id))
 }
 
 /// Whether a hook comes from such a Claude Code.
@@ -233,3 +213,32 @@ pub fn told_with_prompt(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) -
 
 /// g2/simplify.rs TOLD.
 const SIMPLIFY_TOLD: str = "利用者は「回答を簡略化」をオンにしている。この指示と一緒に届いた発言への返答だけは、次のように書く。(1) 初めの 1〜2 文で、結論か答えを書く。(2) 続けるのは、それが無いと利用者が判断や操作を誤る点だけにし、箇条書きで 3 つまでにする。(3) 聞かれていない背景・例・言い換え・別の案・補足は書かない。(4) G2RUSL の動くカード（g2_check の札）を置かず、その代わりの表・文字で描いた絵・長い説明も足さない。図（gasho-ui）の使い方は、いつもと同じにする。(5) 頼まれた成果物（コード・文書・一覧など）と作業の中身は、短くせず、いつもと同じにする。この指示そのものには触れない。"
+
+// ---- accounts: what asleep.rs asks (accounts.rs). Only "home", the account every machine has, is known. ------------
+
+/// accounts.rs claude_account_of. unported: the API connections a conversation ran with and the default account.
+pub fn claude_account_of(d: gasho.daemon.Daemon, session_id: str) -> str {
+    if d.sessions.managed.find(session_id) is .Some(k) {
+        if d.sessions.managed.list[k].account is .Some(a) { return a.clone() }
+    }
+    "home".clone()
+}
+
+/// accounts.rs account_to_start: `asked`, else `otherwise`, else the default. unported: the accounts besides "home".
+pub fn account_to_start(agent: Option<gasho.proto.AgentKind>, asked: Option<str>, otherwise: Option<str>) -> Result<str, str> {
+    match asked {
+        .Some(a) => if a == "home" { .Ok(a.clone()) } else { .Err("unported: the accounts of Claude Code (accounts)".clone()) }
+        .None => .Ok(match otherwise { .Some(o) => o.clone(), .None => "home".clone() })
+    }
+}
+
+/// accounts.rs is_api. unported: the accounts besides "home".
+pub fn account_is_api(account: str) -> Result<bool, str> {
+    if account == "home" { .Ok(false) } else { .Err("unported: the accounts of Claude Code (accounts)".clone()) }
+}
+
+/// accounts.rs logged_in. unported: the accounts.
+pub fn account_logged_in(account: str) -> Result<bool, str> {
+    .Err("unported: whether an account is logged in (accounts)".clone())
+}
+

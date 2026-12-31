@@ -1,0 +1,481 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Sessions that sleep and come back (asleep.rs): what is kept of them, what the main thread does for the flows that
+// hibernate, wake, fork, open again and switch them (sessions_asleep_flows.blood), and the sessions as they are listed
+// while they sleep.
+
+namespace gasho.daemon.sessions
+
+/// How often the sessions are looked at for one to hibernate.
+pub const HIBERNATE_CHECK_MS: u64 = 60000u64
+/// How long Claude Code has to show its prompt box after it was started to go on with a conversation.
+pub const FORK_READY_MS: u64 = 15000u64
+/// How long a fork's transcript is waited for after /rename.
+pub const FORK_TRANSCRIPT_MS: u64 = 5000u64
+pub const ACCOUNT_GONE: str = "このセッションのアカウントは、ログアウトされて、もう保存されていません。アカウントを選んで再開するか、フォークしてください。"
+pub const RESUME_ASKED: str = "前の発言から時間がたっていて会話も長いため、Claude Code が再開のしかたを尋ねました。会話はそのまま引き継いでいます。次の返答では、会話をすべて読み直します（時間とトークンが多くかかります）。"
+pub const FORK_RESUME_ASKED: str = "前の発言から時間がたっていて会話も長いため、Claude Code が再開のしかたを尋ねました。フォークなので、会話はそのまま引き継いでいます。次の返答では、会話をすべて読み直します（時間とトークンが多くかかります）。"
+pub const NOTHING_SAID: str = "このセッションには、まだ会話がありません。最初の発言のあとでフォークしてください。"
+pub const CANNOT_FORK: str = "このセッションはフォークできません。フォークできるのは、Gasho が起動したセッションだけです。"
+pub const NOT_WORKING: str = "作業中ではありません。"
+
+/// What the daemon keeps for the sessions that sleep and come back.
+pub struct Asleep {
+    /// The hibernated sessions being brought back, by id: the number of that run.
+    pub waking: Map<str, u64>
+    /// How the runs ended, by number.
+    pub woken: Map<str, gasho.proto.CommandResult>
+    pub runs: u64
+    /// The sessions whose Claude Code is being ended to hibernate them.
+    pub hibernating: Set<str>
+    /// Terminals found still bringing a session back after a restart, to be taken over: the terminal and the PID.
+    pub interrupted: Map<str, (str, i64)>
+    pub sweeping_idle: bool
+    /// What is started after what is being handled (run_flushes).
+    pub wake_wanted: Vec<(str, u64)>
+    pub follow_wanted: Vec<str>
+    pub kill_wanted: Vec<str>
+    /// When a stop of each session was last sent (ms of the flows' clock).
+    pub last_stop: Map<str, u64>
+}
+
+pub fn new_asleep() -> Asleep {
+    Asleep {
+        waking: Map.new(),
+        woken: Map.new(),
+        runs: 0u64,
+        hibernating: std.Set.new(),
+        interrupted: Map.new(),
+        sweeping_idle: false,
+        wake_wanted: Vec.new(),
+        follow_wanted: Vec.new(),
+        kill_wanted: Vec.new(),
+        last_stop: Map.new(),
+    }
+}
+
+pub fn is_waking(d: gasho.daemon.Daemon, id: str) -> bool { d.sessions.launch.asleep.waking.contains(id) }
+
+pub fn is_hibernating(d: gasho.daemon.Daemon, id: str) -> bool { d.sessions.launch.asleep.hibernating.contains(id) }
+
+pub fn asleep_result(session_id: str) -> gasho.proto.CommandResult {
+    let r = ok_result()
+    r.session_id = .Some(session_id.clone())
+    r
+}
+
+pub fn with_warnings(move r: gasho.proto.CommandResult, warnings: Vec<str>) -> gasho.proto.CommandResult {
+    r.warning = if warnings.is_empty() { .None } else { .Some(std.text.join(warnings, " ")) }
+    r
+}
+
+pub fn effort_level_of(word: str) -> Option<gasho.proto.EffortLevel> {
+    match try gasho.proto.EffortLevel.read(gasho.json.text(word)) {
+        .Ok(e) => if gasho.proto.EffortLevel.write(e).as_str() == .Some(word.clone()) { .Some(e) } else { .None }
+        .Err(_) => .None
+    }
+}
+
+/// The word a level is written as ("high"); None for one this version does not know.
+pub fn asleep_effort_word(e: gasho.proto.EffortLevel) -> Option<str> {
+    let w = gasho.proto.EffortLevel.write(e).as_str()
+    match w {
+        .Some(s) => if effort_level_of(s).is_some() { .Some(s.clone()) } else { .None }
+        .None => .None
+    }
+}
+
+pub fn status_word(s: gasho.proto.SessionStatus) -> str {
+    gasho.proto.SessionStatus.write(s).as_str() ?? ""
+}
+
+// ---- what a sleeping session shows ------------------------------------------------------------------------------
+
+/// What a hibernated session shows, over what was last known of it while it ran (hibernatedInfo).
+pub fn hibernated_info(d: gasho.daemon.Daemon, id: str, h: gasho.managed.Hibernated, mut sessions: Vec<gasho.proto.SessionInfo>, i: u64) {
+    sessions[i].status = .Idle
+    sessions[i].waiting_for = .None
+    sessions[i].pid = .None
+    sessions[i].rc_mode = .None
+    if h.model is .Some(m) { sessions[i].model = .Some(m.clone()) }
+    if h.effort is .Some(w) {
+        if effort_level_of(w) is .Some(e) { sessions[i].effort = .Some(e) }
+    }
+    if h.ultracode is .Some(u) { sessions[i].ultracode = .Some(u) }
+    if h.fast is .Some(f) { sessions[i].fast = .Some(f) }
+    sessions[i].plan = if h.permission_mode == .Some(gasho.screen.PLAN.clone()) { .Some(true) } else { .None }
+    sessions[i].hibernation = .Some(if is_waking(d, id) { gasho.proto.SessionInfoHibernation.Resuming } else { gasho.proto.SessionInfoHibernation.Hibernated })
+    if h.resume_error is .Some(e) { sessions[i].resume_error = .Some(e.clone()) }
+}
+
+// ---- after a restart ----------------------------------------------------------------------------------------------
+
+priv fn set_record_resuming(mut d: gasho.daemon.Daemon, id: str, terminal: Option<str>) {
+    let k = match d.sessions.managed.index_of(id) { .Some(k) => k, .None => { return } }
+    if d.sessions.managed.list[k].hibernated is .Some(h) {
+        let changed = h.clone()
+        changed.resuming_in = match terminal { .Some(t) => .Some(t.clone()), .None => .None }
+        d.sessions.managed.list[k].hibernated = .Some(move changed)
+    }
+}
+
+priv fn host_of(live: Vec<(str, gasho.terminals.HostHello)>, name: str) -> Option<(i64, bool)> {
+    for i in 0..live.len() {
+        if live[i].0 == name { return .Some((live[i].1.pid, live[i].1.exited.is_some())) }
+    }
+    .None
+}
+
+/// Gives a Claude Code that was being ended the time an end takes, and tells whether it has ended.
+priv fn ends_in_time_now(pid: i64, exited: bool, end_wait_ms: u64) -> bool needs { std.sys.Clock, gasho.c.C } {
+    let waited: u64 = 0
+    while waited < end_wait_ms && !exited && gasho.managed.is_alive(pid) {
+        std.sys.Clock.sleep(std.time.millis(250i64))
+        waited += 250u64
+    }
+    exited || !gasho.managed.is_alive(pid)
+}
+
+pub fn still_runs(pid: i64, id: str, rows: Vec<gasho.sessions.sessions.AgentRow>) -> bool needs { gasho.c.C } {
+    if !gasho.managed.is_alive(pid) { return false }
+    for r in 0..rows.len() {
+        if rows[r].pid == .Some(pid) && rows[r].session_id == .Some(id.clone()) { return true }
+    }
+    false
+}
+
+/// The session turns out not to be hibernated: its Claude Code runs on, and a new name given meanwhile is sent to it.
+pub fn stay_awake(mut d: gasho.daemon.Daemon, id: str) {
+    let k = match d.sessions.managed.index_of(id) { .Some(k) => k, .None => { return } }
+    let renamed = match d.sessions.managed.list[k].hibernated { .Some(h) => h.renamed == .Some(true), .None => false }
+    d.sessions.managed.list[k].hibernated = .None
+    let name = d.sessions.managed.list[k].name.clone()
+    if renamed {
+        d.sessions.managed.unshift(id, gasho.managed.QueuedInput { text: gasho.managed.rename_command(name), auto: true })
+    }
+}
+
+/// asleep.rs settle_hibernated: a session saved as hibernated may still have a Claude Code running, as a restart can come
+/// while it is being ended or brought back. Two must never have the conversation open. `listed`: what `claude agents`
+/// printed, read once and only when needed.
+pub fn settle_hibernated(
+    mut d: gasho.daemon.Daemon,
+    id: str,
+    terminals: gasho.terminals.SessionTerminals,
+    live: Vec<(str, gasho.terminals.HostHello)>,
+    mut listed: Vec<Option<Vec<gasho.sessions.sessions.AgentRow>>>,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let k = match d.sessions.managed.index_of(id) { .Some(k) => k, .None => { return } }
+    let terminal = d.sessions.managed.list[k].terminal.clone()
+    let pid = d.sessions.managed.list[k].pid
+    let name = d.sessions.managed.list[k].name.clone()
+    let resuming_in: Option<str> = match d.sessions.managed.list[k].hibernated { .Some(h) => h.resuming_in.clone(), .None => { return } }
+    if resuming_in is .Some(r) {
+        if host_of(live, r) is .Some(host) {
+            if !host.1 && gasho.managed.is_alive(host.0) {
+                let _ = d.sessions.launch.own_pids.insert(host.0)
+                let _ = d.sessions.launch.asleep.interrupted.put(id.clone(), (r.clone(), host.0))
+                return
+            }
+        }
+        // Also one that was too slow to answer just now.
+        terminals.kill(r)
+        set_record_resuming(mut d, id, .None)
+    }
+    let host = host_of(live, terminal)
+    if match host { .Some(h) => h.0 != pid, .None => true } {
+        if listed.is_empty() {
+            let env = claude_list_env(mut d)
+            listed.push(match try gasho.sessions.sessions.list_agents(d.cfg.claude_bin, env) {
+                .Ok(r) => .Some(move r)
+                .Err(_) => .None
+            })
+        }
+        let runs = match listed[0] {
+            .Some(rows) => still_runs(pid, id, rows)
+            .None => false
+        }
+        if !runs { return }
+    }
+    let exited = match host { .Some(h) => h.1, .None => false }
+    if ends_in_time_now(pid, exited, d.sessions.launch.end_wait_ms) {
+        terminals.kill(terminal)
+        return
+    }
+    d.hub.notes.push("$name ($id) still runs in $terminal; it is not hibernated")
+    stay_awake(mut d, id)
+}
+
+/// A hibernated session is followed again, from its transcript (after a restart, or once it is hibernated again). The
+/// transcript is followed after what is being handled (run_flushes).
+pub fn track_hibernated(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sys.Clock } {
+    let k = match d.sessions.managed.index_of(session_id) { .Some(k) => k, .None => { return } }
+    let cwd = d.sessions.managed.list[k].cwd.clone()
+    let name = d.sessions.managed.list[k].name.clone()
+    let info = new_session(session_id, cwd)
+    info.name = .Some(name)
+    info.status = .Idle
+    info.github = github_of(mut d, cwd)
+    info.repos = repos_of(mut d, cwd)
+    info.worktree = worktree_of(mut d, cwd)
+    match tracked_index(d, session_id) {
+        .Some(t) => d.sessions.tracked[t] = move info
+        .None => d.sessions.tracked.push(move info)
+    }
+    d.sessions.launch.asleep.follow_wanted.push(session_id.clone())
+}
+
+// ---- rows of `claude agents` -----------------------------------------------------------------------------------
+
+priv fn is_own_pid(d: gasho.daemon.Daemon, pid: i64) -> bool { d.sessions.launch.own_pids.contains(pid) }
+
+/// A line of `claude agents` with the id of a hibernated session: the ended Claude Code still listed, one coming back,
+/// or the conversation opened outside Gasho, which Gasho then lets go of (while inputs wait, it stays and says why).
+/// Returns whether the line is to be passed over.
+pub fn hibernated_row(mut d: gasho.daemon.Daemon, row: gasho.sessions.sessions.AgentRow) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let id: str = match row.session_id { .Some(x) => x.clone(), .None => "".clone() }
+    let k = match d.sessions.managed.index_of(id) { .Some(k) => k, .None => { return false } }
+    let resume_error: Option<str> = match d.sessions.managed.list[k].hibernated { .Some(h) => h.resume_error.clone(), .None => { return false } }
+    let pid = d.sessions.managed.list[k].pid
+    let name = d.sessions.managed.list[k].name.clone()
+    if is_hibernating(d, id) || row.pid == .Some(pid) { return true }
+    if is_waking(d, id) { return false }
+    // One that failed to come back, or has ended since the list was read.
+    match row.pid {
+        .Some(p) => if is_own_pid(d, p) || !gasho.managed.is_alive(p) { return true }
+        .None => { return true }
+    }
+    if d.sessions.managed.pending_inputs(id) > 0 {
+        if resume_error != .Some(gasho.managed.OPEN_OUTSIDE.clone()) {
+            gasho.util.log("hibernated session $name ($id) was opened outside Gasho; the inputs waiting for it are kept")
+            if d.sessions.managed.list[k].hibernated is .Some(h) {
+                let changed = h.clone()
+                changed.resume_error = .Some(gasho.managed.OPEN_OUTSIDE.clone())
+                d.sessions.managed.list[k].hibernated = .Some(move changed)
+            }
+            save_managed(mut d)
+        }
+        return true
+    }
+    gasho.util.log("hibernated session $name ($id) was opened outside Gasho; it is no longer one of Gasho's sessions")
+    d.sessions.managed.remove(id)
+    save_managed(mut d)
+    false
+}
+
+// ---- waking ------------------------------------------------------------------------------------------------------
+
+/// Marks `id` as coming back, once however often it is asked for: the number of the run, and whether this call began it.
+pub fn begin_wake(mut d: gasho.daemon.Daemon, id: str) -> (u64, bool) needs { std.sys.Clock } {
+    if d.sessions.launch.asleep.waking.get_cloned_str(id) is .Some(run) { return (run, false) }
+    d.sessions.launch.asleep.runs += 1
+    let run = d.sessions.launch.asleep.runs
+    let _ = d.sessions.launch.asleep.waking.put(id.clone(), run)
+    emit_sessions(mut d)
+    (run, true)
+}
+
+pub fn end_wake(mut d: gasho.daemon.Daemon, id: str, run: u64, move result: gasho.proto.CommandResult) needs { std.sys.Clock } {
+    let _ = d.sessions.launch.asleep.woken.put("$run", move result)
+    if d.sessions.launch.asleep.waking.get_cloned_str(id) == .Some(run) {
+        let _ = d.sessions.launch.asleep.waking.remove(id.clone())
+    }
+    emit_sessions(mut d)
+}
+
+/// Brings a hibernated session back; it goes on on a thread.
+pub fn wake(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sys.Clock } {
+    let (run, mine) = begin_wake(mut d, session_id)
+    if mine { d.sessions.launch.asleep.wake_wanted.push((session_id.clone(), run)) }
+}
+
+/// After a restart: goes on with the sessions that were coming back, and those with inputs not tried yet.
+pub fn wake_interrupted(mut d: gasho.daemon.Daemon) needs { std.sys.Clock } {
+    let ids: Vec<str> = []
+    for i in 0..d.sessions.managed.list.len() {
+        let id = d.sessions.managed.list[i].session_id.clone()
+        if d.sessions.managed.list[i].hibernated is .Some(h) {
+            if d.sessions.launch.asleep.interrupted.contains(id) || (h.resume_error.is_none() && d.sessions.managed.pending(id) > 0) {
+                ids.push(id.clone())
+            }
+        }
+    }
+    for id in ids { wake(mut d, id) }
+}
+
+/// `session.wake` (also by an id the session had before /clear).
+pub fn wake_asked(mut d: gasho.daemon.Daemon, session_id: str) -> gasho.proto.CommandResult needs { std.sys.Clock } {
+    let k = match d.sessions.managed.find(session_id) { .Some(k) => k, .None => { return failed("このセッションは見つかりません。") } }
+    let id = d.sessions.managed.list[k].session_id.clone()
+    if d.sessions.managed.list[k].hibernated.is_some() { wake(mut d, id) }
+    asleep_result(id)
+}
+
+/// What the sessions that sleep or come back asked to be started since this was last called.
+pub fn run_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    let follows = std.mem.replace(mut d.sessions.launch.asleep.follow_wanted, [])
+    for id in follows { follow(mut d, mut l, id, gasho.sessions.transcript.ClaudeState {}) }
+    let wakes = std.mem.replace(mut d.sessions.launch.asleep.wake_wanted, [])
+    for w in wakes { spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.Wake { id: w.0.clone(), run: w.1 })) }
+    let kills = std.mem.replace(mut d.sessions.launch.asleep.kill_wanted, [])
+    for t in kills { spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.Kill { terminal: t.clone() })) }
+}
+
+/// The periodic look for sessions to hibernate (timer "sessions.hibernate").
+pub fn hibernate_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    let after_ms = match d.cfg.hibernate_after_ms { .Some(x) => x, .None => { return } }
+    spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.HibernateIdle { after_ms: after_ms }))
+}
+
+/// A session started from Gasho whose Claude Code ended before what waited for it was typed is hibernated again.
+pub fn back_to_hibernation(mut d: gasho.daemon.Daemon, id: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let k = match d.sessions.managed.index_of(id) { .Some(k) => k, .None => { return } }
+    let name = d.sessions.managed.list[k].name.clone()
+    let terminal = d.sessions.managed.list[k].terminal.clone()
+    let h: gasho.managed.Hibernated = match d.sessions.managed.list[k].woken_from { .Some(h) => h.clone(), .None => gasho.managed.Hibernated {} }
+    h.resume_error = .Some(ENDED_WITH_INPUTS.clone())
+    d.sessions.managed.list[k].woken_from = .None
+    d.sessions.managed.list[k].hibernated = .Some(move h)
+    d.sessions.managed.recheck_typed(id)
+    let _ = d.sessions.launch.settle_until.remove(id.clone())
+    d.sessions.launch.probing.forget_late_picker(id)
+    d.sessions.launch.asleep.kill_wanted.push(terminal)
+    track_hibernated(mut d, id)
+    gasho.util.log("$name ($id) ended before the inputs kept for it were typed; it is hibernated again")
+}
+
+// ---- the messages of the Gasho server --------------------------------------------------------------------------
+
+/// The requests that stop Claude or move a session between sleep and waking. Others are given back.
+pub fn on_hub_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    match move m {
+        .SessionInterrupt(r) => spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.Interrupt { id: r.session_id.clone(), to: .Hub(r.request_id.clone()) }))
+        .SessionStopTask(r) => {
+            let task_id: Option<str> = match r.task_id { .Some(t) => .Some(t.clone()), .None => .None }
+            spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.StopTasks { id: r.session_id.clone(), task_id: task_id, to: .Hub(r.request_id.clone()) }))
+        }
+        .SessionFork(r) => {
+            let name: Option<str> = match r.name { .Some(t) => .Some(t.clone()), .None => .None }
+            let account: Option<str> = match r.account { .Some(t) => .Some(t.clone()), .None => .None }
+            fork_asked(mut d, mut l, r.session_id, name, .None, account, .Hub(r.request_id.clone()))
+        }
+        .SessionResume(r) => {
+            let account: Option<str> = match r.account { .Some(t) => .Some(t.clone()), .None => .None }
+            resume_asked(mut d, mut l, r.session_id, account, .Hub(r.request_id.clone()))
+        }
+        .SessionWake(r) => {
+            let result = wake_asked(mut d, r.session_id)
+            answer_request(mut d, mut l, .Hub(r.request_id.clone()), move result)
+        }
+        .SessionSwitchAccount(r) => switch_asked(mut d, mut l, r.session_id, r.account, .Hub(r.request_id.clone()))
+        other => { return .Some(move other) }
+    }
+    .None
+}
+
+/// session.fork: of the sessions of the other agents, the others' parts answer.
+pub fn fork_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, move name: Option<str>, chrome: Option<bool>, move account: Option<str>, move to: ReplyTo) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    if codex_has(d, session_id) || acp_has(d, session_id) {
+        answer_request(mut d, mut l, move to, failed("unported: the sessions of Codex and the agents over ACP cannot be forked"))
+        return
+    }
+    spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.Fork { id: session_id.clone(), name: move name, chrome: chrome, account: move account, to: move to }))
+}
+
+/// session.resume. A hibernated session is woken, with the account asked for if one is.
+pub fn resume_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, move account: Option<str>, move to: ReplyTo) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    // Not by an id it had before /clear: that is another conversation, which is opened here.
+    let k = d.sessions.managed.index_of(session_id)
+    if k is .Some(k) {
+        if d.sessions.managed.list[k].hibernated.is_some() {
+            if account.is_some() {
+                match account_to_start(.None, account, .None) {
+                    .Ok(picked) => d.sessions.managed.list[k].account = .Some(picked.clone())
+                    .Err(e) => {
+                        answer_request(mut d, mut l, move to, failed(e))
+                        return
+                    }
+                }
+                save_managed(mut d)
+            }
+            let result = wake_asked(mut d, session_id)
+            answer_request(mut d, mut l, move to, move result)
+            return
+        }
+    }
+    if codex_has(d, session_id) || acp_has(d, session_id) {
+        answer_request(mut d, mut l, move to, failed("unported: the sessions of Codex and the agents over ACP cannot be resumed"))
+        return
+    }
+    let open = tracked_index(d, session_id).is_some()
+    spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.Resume { id: session_id.clone(), account: move account, open: open, to: move to }))
+}
+
+/// session.switchAccount: what is refused is refused before the session is touched.
+pub fn switch_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, account: str, move to: ReplyTo) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    match switch_checked(mut d, session_id, account) {
+        .Answer(result) => answer_request(mut d, mut l, move to, move result)
+        .Go { id, had } => spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.Switch { id: id.clone(), had: had.clone(), account: account.clone(), to: move to }))
+    }
+}
+
+pub enum SwitchChecked {
+    Answer(gasho.proto.CommandResult)
+    Go { id: str, had: Option<str> }
+}
+
+pub const NOT_CLAUDE: str = "アカウントを切り替えられるのは、Claude Code のセッションだけです。"
+pub const NOT_GASHOS: str = "アカウントを切り替えられるのは、Gasho から起動したセッションだけです。"
+pub const SAME_ACCOUNT: str = "このセッションは、すでにそのアカウントで動いています。"
+/// The rule of claude_account_of: what runs for a conversation of an API connection never sends it elsewhere.
+pub const API_STAYS: str = "API 接続で動いている会話は、ほかのアカウントへ切り替えられません（会話の中身を、別の接続先へ送らないため）。"
+pub const NOT_LOGGED_IN: str = "そのアカウントはログインしていません。ログインしてから切り替えてください。"
+pub const NOT_SWITCH_HIBERNATED: str = "セッションを休止できなかったため、アカウントを切り替えていません。"
+pub const NOT_SWITCHED: str = "アカウントを切り替えられなかったため、元のアカウントで再開しました。"
+
+pub fn switch_checked(mut d: gasho.daemon.Daemon, session_id: str, account: str) -> SwitchChecked needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    if codex_has(d, session_id) || acp_has(d, session_id) { return .Answer(failed(NOT_CLAUDE)) }
+    // Also by an id it had before /clear.
+    let k = match d.sessions.managed.find(session_id) { .Some(k) => k, .None => { return .Answer(failed(NOT_GASHOS)) } }
+    let id = d.sessions.managed.list[k].session_id.clone()
+    let had: Option<str> = match d.sessions.managed.list[k].account { .Some(a) => .Some(a.clone()), .None => .None }
+    let asleep = d.sessions.managed.list[k].hibernated.is_some()
+    let from = claude_account_of(d, id)
+    if from == account { return .Answer(failed(SAME_ACCOUNT)) }
+    match account_is_api(from) {
+        .Ok(true) => { return .Answer(failed(API_STAYS)) }
+        .Ok(false) => {}
+        .Err(e) => { return .Answer(failed(e)) }
+    }
+    if account_to_start(.None, .Some(account.clone()), .None) is .Err(e) { return .Answer(failed(e)) }
+    match account_logged_in(account) {
+        .Ok(true) => {}
+        .Ok(false) => { return .Answer(failed(NOT_LOGGED_IN)) }
+        .Err(e) => { return .Answer(failed(e)) }
+    }
+    // Coming back already, it comes back with the account it read.
+    if is_waking(d, id) || is_hibernating(d, id) { return .Answer(failed(gasho.hibernate.SWITCH_IN_TURN)) }
+    // Hibernated, it takes the account, and wakes with it the next time.
+    if asleep {
+        set_session_account(mut d, id, .Some(account.clone()))
+        gasho.util.log("${session_label(d, id)} goes on with another account when it wakes")
+        return .Answer(asleep_result(id))
+    }
+    .Go { id: id, had: had }
+}
+
+/// The account a session runs with from now on, saved.
+pub fn set_session_account(mut d: gasho.daemon.Daemon, id: str, account: Option<str>) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    if d.sessions.managed.index_of(id) is .Some(k) {
+        d.sessions.managed.list[k].account = match account { .Some(a) => .Some(a.clone()), .None => .None }
+    }
+    save_managed(mut d)
+    emit_sessions(mut d)
+}
+
+/// orchestration.rs not_given.
+pub fn not_given(why: str) -> str {
+    "オーケストレーションをオンにできませんでした：$why"
+}

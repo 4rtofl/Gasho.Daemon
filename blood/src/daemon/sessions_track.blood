@@ -402,7 +402,7 @@ pub fn repos_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<Vec<gasho.proto.
     found
 }
 
-priv fn worktree_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.SessionWorktree> needs { std.sys.Clock } {
+pub fn worktree_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.SessionWorktree> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     if d.sessions.worktrees.get_view(cwd) is .Some(c) {
         if now - c.at < REPOS_CACHE_NS { return match c.value { .Some(v) => Option.Some(v.clone()), .None => Option.None } }

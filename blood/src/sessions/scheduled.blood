@@ -124,6 +124,11 @@ priv fn scheduled_save(s: Scheduled) needs { std.sys.Fs, std.sys.Stdio, std.sys.
     }
 }
 
+/// A list with nothing read yet (`load` reads the file once the daemon starts).
+pub fn empty(file: str) -> Scheduled {
+    Scheduled { file: file.clone(), messages: Vec.new() }
+}
+
 /// Reads `file` (none when there is none, or when it cannot be read: logged). Those whose time is before `now` were due
 /// while gasho-daemon was stopped: they fail (STOPPED).
 pub fn load(file: str, now: i64) -> Scheduled needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {

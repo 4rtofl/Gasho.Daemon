@@ -2489,10 +2489,16 @@ test "a command for the shell from a screen from session send and scheduled stil
         let fake = LtFake.Typing(std.sync.Shared.share(st))
         lt_typing_setup(mut d, f)
         assert lt_ok(lt_send(mut d, mut l, fake, "!git status"))
-        // `gasho-daemon session send`, as the control socket has it. (The scheduled one is not ported.)
+        // `gasho-daemon session send`, as the control socket has it, and a scheduled one.
         let r = lt_control(mut d, mut l, fake, "{\"op\":\"session.input\",\"sessionId\":\"$LT_SID\",\"text\":\"!git log\"}")
         assert lt_ok(r)
-        assert lt_ran(st) == "git status|git log"
+        start_scheduled(mut d, mut l)
+        assert schedule_create(mut d, mut l, LT_SID, "!git diff", gasho.time.now_ms() + 200i64).ok
+        for _ in 0..1000u64 {
+            if lt_ran(st) == "git status|git log|git diff" { break }
+            lt_pump(mut d, mut l, fake, 5u64)
+        }
+        assert lt_ran(st) == "git status|git log|git diff"
         assert lt_submitted(st) == ""
         lt_release(move fake)
         std.sync.Shared.release_mutex(move st)

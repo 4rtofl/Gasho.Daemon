@@ -18,9 +18,9 @@ const MAX_GOAL: u64 = 4000u64
 
 const UNKNOWN_PROFILE: str = "この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。"
 const CHAT_NO_ORCHESTRATION: str = "チャットのセッションでは、オーケストレーションを使えません。"
-const NO_TERMINAL: str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。"
+pub const NO_TERMINAL: str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。"
 const NOT_TOLD: str = "このセッションは前の gasho-daemon が起動したため、「回答を簡略化」をまだ Claude に伝えられません。休止から再開すると効きます。"
-const MCP_DECLINED: str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。"
+pub const MCP_DECLINED: str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。"
 const CODEX_NO_CHROME: str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。"
 
 pub struct LaunchRequest {
@@ -427,7 +427,7 @@ pub fn save_attachments(c: Ctx, session_id: str, files: Vec<gasho.proto.InputFil
 
 // ---- renaming, ending and removing -------------------------------------------------------------------------------
 
-pub fn rename_flow(c: Ctx, move r: SentRename) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+pub fn rename_flow(c: Ctx, move r: SentRename) -> gasho.proto.CommandResult needs { std.sys.Random, std.sys.Stdio, Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     // unported: rename_codex and rename_antigravity.
     let m: gasho.managed.ManagedSession = match find_record(r.session_id) {
         .Some(m) => move m
@@ -491,7 +491,10 @@ pub fn rename_flow(c: Ctx, move r: SentRename) -> gasho.proto.CommandResult need
 
 /// Removes a session started from Gasho.
 pub fn remove_flow(c: Ctx, session_id: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    // unported: the sessions of Codex and the agents over ACP, and settled_asleep (asleep.rs).
+    // unported: the sessions of Codex and the agents over ACP.
+    if record_of(session_id).is_none() { return failed("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。") }
+    // One going to sleep or coming back is removed as what it turns out to be.
+    settled_asleep(session_id)
     let m: gasho.managed.ManagedSession = match record_of(session_id) {
         .Some(m) => move m
         .None => { return failed("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。") }

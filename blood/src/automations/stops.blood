@@ -1,0 +1,444 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What of automations.rs the sessions that stopped need (daemon/stopped.rs): the event, whether a trigger starts on it,
+// and what is kept of the events done with (automation-events.json) beside the automations and their runs. The rest of
+// automations.rs (checking a definition, filling a prompt, writing the automations and runs, GitHub and schedules) is
+// unported; the automations' part adds it here or beside this.
+
+namespace gasho.automations
+
+/// How far back from the last read a read of GitHub looks again.
+pub const OVERLAP_MS: i64 = 5 * 60 * 1000
+/// How far back the events done with are kept, at least.
+pub const KEPT_MS: i64 = 8 * 24 * 3600 * 1000
+/// The login "@me" stands for: the one gh is logged in as.
+pub const ME: str = "@me"
+
+const AUTOMATIONS_FILE: str = "automations.json"
+const RUNS_FILE: str = "automation-runs.json"
+const EVENTS_FILE: str = "automation-events.json"
+
+@derive(Copy, std.Eq)
+pub enum Kind {
+    Review
+    Checks
+    Comment
+    Schedule
+    ReviewRequest
+    /// A session of Claude Code that Gasho started stopped.
+    Session
+    /// Run from a screen (automation.run).
+    Manual
+}
+
+/// An event, as read from GitHub or a schedule, or of a session that stopped.
+pub struct Event {
+    /// The same event has the same key, read again or not.
+    pub key: str
+    pub kind: Kind
+    pub at: i64
+    pub repo: Option<str> = .None
+    pub number: Option<i64> = .None
+    pub title: Option<str> = .None
+    pub url: Option<str> = .None
+    pub author: Option<str> = .None
+    pub reviewer: Option<str> = .None
+    pub viewer: Option<str> = .None
+    pub state: Option<str> = .None
+    pub branch: Option<str> = .None
+    pub body: Option<str> = .None
+    pub session_id: Option<str> = .None
+    pub cwd: Option<str> = .None
+    pub pr: bool = false
+    pub fork: bool = false
+}
+
+pub fn session_state_word(s: gasho.proto.AutomationSessionState) -> str {
+    match s {
+        .Question => "question".clone()
+        .Ended => "ended".clone()
+        .Unrecognized => "".clone()
+    }
+}
+
+pub fn review_state_word(s: gasho.proto.AutomationReviewState) -> str {
+    match s {
+        .Approved => "approved".clone()
+        .ChangesRequested => "changes_requested".clone()
+        .Commented => "commented".clone()
+        .Unrecognized => "".clone()
+    }
+}
+
+pub fn conclusion_word(c: gasho.proto.AutomationChecksConclusion) -> str {
+    match c {
+        .Success => "success".clone()
+        .Failure => "failure".clone()
+        .Unrecognized => "".clone()
+    }
+}
+
+priv fn lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+priv fn stops_same(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if lower(a.byte(i)) != lower(b.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn real(p: str) -> str needs { std.sys.Fs } {
+    match try { std.sys.Fs.resolve(p)? } {
+        .Ok(r) => move r
+        .Err(_) => p.clone()
+    }
+}
+
+/// Whether the folder `dir` is `root` or one below it, as they are written or as their symbolic links lead.
+priv fn in_folder(dir: str, root: str) -> bool needs { std.sys.Fs } {
+    gasho.util.is_inside(dir, root) || gasho.util.is_inside(real(dir), real(root))
+}
+
+priv fn stops_repo(e: Event, r: str) -> bool {
+    match e.repo {
+        .Some(x) => stops_same(x, r)
+        .None => false
+    }
+}
+
+priv fn stops_author(e: Event, a: Option<str>) -> bool {
+    match a {
+        .Some(a) => match e.author {
+            .Some(x) => stops_same(x, a)
+            .None => false
+        }
+        .None => true
+    }
+}
+
+priv fn stops_body(e: Event, b: Option<str>) -> bool {
+    match b {
+        .Some(b) => match e.body {
+            .Some(x) => x.contains(b)
+            .None => false
+        }
+        .None => true
+    }
+}
+
+priv fn stops_state(e: Event, word: str) -> bool {
+    match e.state {
+        .Some(s) => s == word
+        .None => false
+    }
+}
+
+/// Whether the event is one the trigger starts on (its time left aside).
+pub fn matches(t: gasho.proto.AutomationTrigger, e: Event) -> bool needs { std.sys.Fs } {
+    match t {
+        .Review(r) => {
+            e.kind == .Review && stops_repo(e, r.repo) && stops_author(e, r.author) && stops_body(e, r.body)
+                && (match r.state { .Some(s) => stops_state(e, review_state_word(s)), .None => true })
+        }
+        .Checks(c) => {
+            e.kind == .Checks && stops_repo(e, c.repo)
+                && (match c.conclusion { .Some(s) => stops_state(e, conclusion_word(s)), .None => true })
+        }
+        .Comment(c) => {
+            e.kind == .Comment && stops_repo(e, c.repo) && stops_author(e, c.author) && stops_body(e, c.body)
+                && (match c.on { .Some(on) => (on == .Pr) == e.pr, .None => true })
+        }
+        .ReviewRequest(q) => {
+            let reviewer = match q.reviewer {
+                .Some(who) => {
+                    let who: Option<str> = if stops_same(who, ME) { e.viewer.clone() } else { .Some(who.clone()) }
+                    match who {
+                        .Some(who) => match e.reviewer { .Some(x) => stops_same(x, who), .None => false }
+                        .None => false
+                    }
+                }
+                .None => true
+            }
+            e.kind == .ReviewRequest && stops_repo(e, q.repo) && stops_author(e, q.author) && reviewer
+        }
+        .Session(s) => {
+            e.kind == .Session
+                && (match s.state { .Some(x) => stops_state(e, session_state_word(x)), .None => true })
+                && stops_body(e, s.body)
+                && (match e.cwd { .Some(c) => in_folder(c, s.r#in), .None => false })
+        }
+        .Schedule(_) | .Unrecognized => false
+    }
+}
+
+/// An automation's definition: its trigger. None for a draft, which has none.
+pub fn definition(a: gasho.proto.Automation) -> Option<gasho.proto.AutomationTrigger> {
+    if a.draft == .Some(true) { return .None }
+    if a.folder.is_none() || a.prompt.is_none() { return .None }
+    a.trigger.clone()
+}
+
+/// A turn of a session that ended, kept until its next one starts.
+pub struct EndedTurn {
+    pub at: i64
+    /// The automations that start on it: told as it ends, as the reply is not kept.
+    pub automations: Vec<str>
+}
+
+/// A question a session asks, as it was first seen, and what tells it from the session's next one.
+pub struct OpenQuestion {
+    pub at: i64
+    pub text: str
+    /// The request of its hook, while gasho-daemon holds one.
+    pub request: Option<str> = .None
+    /// The tool call in the session's transcript, which may have it only later.
+    pub call: Option<str> = .None
+}
+
+priv fn differ(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x != y, .None => false }
+        .None => false
+    }
+}
+
+/// Whether `other` is this question seen again: it asks the same, and no id that both have differs.
+pub fn OpenQuestion.same(q: OpenQuestion, other: OpenQuestion) -> bool {
+    q.text == other.text && !differ(q.request, other.request) && !differ(q.call, other.call)
+}
+
+/// The events done with, and how the sessions stopped.
+pub struct Events {
+    /// "<automation id> <event key>" → the event's time.
+    pub done: Map<str, i64>
+    /// The repository → when its last read began (ms).
+    pub read: Map<str, i64>
+    /// The session → its last turn, ended.
+    pub ended: Map<str, EndedTurn>
+    /// The session → the question it asked last.
+    pub asked: Map<str, OpenQuestion>
+}
+
+pub fn Events.key(automation: str, event: str) -> str {
+    "$automation $event"
+}
+
+/// The automations, their runs and the events done with, as kept in the state folder.
+pub struct Store {
+    pub dir: str
+    /// In the order they were added.
+    pub automations: Vec<gasho.proto.Automation>
+    /// The latest last.
+    pub runs: Vec<gasho.proto.AutomationRun>
+    pub events: Events
+}
+
+priv fn no_events() -> Events {
+    Events { done: Map.new(), read: Map.new(), ended: Map.new(), asked: Map.new() }
+}
+
+/// A store with nothing read yet.
+pub fn empty_store(dir: str) -> Store {
+    Store { dir: dir.clone(), automations: Vec.new(), runs: Vec.new(), events: no_events() }
+}
+
+/// The JSON of `file`; None (and logged when it is there but broken) otherwise.
+priv fn stops_json(file: str) -> Option<gasho.json.Value> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let text = match gasho.fsx.read_text(file) { .Some(t) => t, .None => { return .None } }
+    match try gasho.json.parse(text) {
+        .Ok(v) => .Some(move v)
+        .Err(e) => {
+            gasho.util.log("$file: cannot read it (${e.message}); starting without it")
+            .None
+        }
+    }
+}
+
+priv fn object_keys(v: gasho.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.clone() is .Obj(m) {
+        for k in m.keys_view() { out.push(k.clone()) }
+    }
+    out
+}
+
+priv fn array_items(v: Option<gasho.json.Value>) -> Vec<gasho.json.Value> {
+    match v {
+        .Some(x) => match x.clone() {
+            .Arr(list) => move list
+            _ => Vec.new()
+        }
+        .None => Vec.new()
+    }
+}
+
+priv fn read_times(v: gasho.json.Value, key: str) -> Map<str, i64> {
+    let out: Map<str, i64> = Map.new()
+    if v.get(key) is .Some(m) {
+        for k in object_keys(m) {
+            if m.i64_at(k) is .Some(at) { let _ = out.insert(k.clone(), at) }
+        }
+    }
+    out
+}
+
+priv fn read_events(v: gasho.json.Value) -> Events {
+    let ended: Map<str, EndedTurn> = Map.new()
+    if v.get("ended") is .Some(m) {
+        for k in object_keys(m) {
+            if m.get(k) is .Some(t) {
+                let automations: Vec<str> = []
+                for x in array_items(t.get("automations")) {
+                    if x.as_str() is .Some(s) { automations.push(s.clone()) }
+                }
+                let _ = ended.insert(k.clone(), EndedTurn { at: t.i64_at("at") ?? 0i64, automations: move automations })
+            }
+        }
+    }
+    let asked: Map<str, OpenQuestion> = Map.new()
+    if v.get("asked") is .Some(m) {
+        for k in object_keys(m) {
+            if m.get(k) is .Some(q) {
+                let _ = asked.insert(k.clone(), OpenQuestion { at: q.i64_at("at") ?? 0i64, text: q.str_at("text") ?? "".clone(), request: q.str_at("request"), call: q.str_at("call") })
+            }
+        }
+    }
+    Events { done: read_times(v, "done"), read: read_times(v, "read"), ended: move ended, asked: move asked }
+}
+
+/// The automations and their runs as written in `dir`; one this version cannot read is left out. unported: the check of
+/// an automation's definition (check), by which the Rust version also leaves out one it cannot run.
+pub fn load_store(dir: str) -> Store needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let automations: Vec<gasho.proto.Automation> = Vec.new()
+    if stops_json(gasho.util.join(dir, AUTOMATIONS_FILE)) is .Some(v) {
+        for x in array_items(v.get("automations")) {
+            let read = try { gasho.proto.Automation.read(x.clone())? }
+            if move read is .Ok(a) {
+                if a.draft == .Some(false) { a.draft = .None }
+                automations.push(move a)
+            }
+        }
+    }
+    let runs: Vec<gasho.proto.AutomationRun> = Vec.new()
+    if stops_json(gasho.util.join(dir, RUNS_FILE)) is .Some(v) {
+        for x in array_items(v.get("runs")) {
+            let read = try { gasho.proto.AutomationRun.read(x.clone())? }
+            if move read is .Ok(r) { runs.push(move r) }
+        }
+    }
+    let events = match stops_json(gasho.util.join(dir, EVENTS_FILE)) {
+        .Some(v) => read_events(v)
+        .None => no_events()
+    }
+    Store { dir: dir.clone(), automations: move automations, runs: move runs, events: move events }
+}
+
+priv fn sorted_keys(keys: Vec<str>) -> Vec<str> {
+    let out = keys.clone()
+    out.sort()
+    out
+}
+
+priv fn times_value(m: Map<str, i64>) -> gasho.json.Value {
+    let keys: Vec<str> = []
+    for k in m.keys_view() { keys.push(k.clone()) }
+    let o = gasho.json.object_new()
+    for k in sorted_keys(keys) { o.set(k, gasho.json.num(m.get_cloned_str(k) ?? 0i64)) }
+    o
+}
+
+priv fn events_value(e: Events) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("done", times_value(e.done))
+    o.set("read", times_value(e.read))
+    if !e.ended.is_empty() {
+        let keys: Vec<str> = []
+        for k in e.ended.keys_view() { keys.push(k.clone()) }
+        let m = gasho.json.object_new()
+        for k in sorted_keys(keys) {
+            if e.ended.get_view(k) is .Some(t) {
+                let v = gasho.json.object_new()
+                v.set("at", gasho.json.num(t.at))
+                let list: Vec<gasho.json.Value> = Vec.new()
+                for a in t.automations { list.push(gasho.json.Value.Str(a.clone())) }
+                v.set("automations", gasho.json.Value.Arr(move list))
+                m.set(k, move v)
+            }
+        }
+        o.set("ended", move m)
+    }
+    if !e.asked.is_empty() {
+        let keys: Vec<str> = []
+        for k in e.asked.keys_view() { keys.push(k.clone()) }
+        let m = gasho.json.object_new()
+        for k in sorted_keys(keys) {
+            if e.asked.get_view(k) is .Some(q) {
+                let v = gasho.json.object_new()
+                v.set("at", gasho.json.num(q.at))
+                v.set_str("text", q.text)
+                if q.request is .Some(r) { v.set_str("request", r) }
+                if q.call is .Some(c) { v.set_str("call", c) }
+                m.set(k, move v)
+            }
+        }
+        o.set("asked", move m)
+    }
+    o
+}
+
+/// Written beside the file and renamed over it, only its owner can read it: an exit while writing leaves the last one.
+pub fn Store.save_events(s: Store) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    let file = gasho.util.join(s.dir, EVENTS_FILE)
+    provide { std.mem.Arena } { gasho.fsx.make_dirs(s.dir, 448u32) catch { _ => {} } }
+    let tmp = "$file.${gasho.c.C.getpid()}.tmp"
+    let text = "${gasho.json.write_pretty(events_value(s.events))}\n"
+    match try { gasho.terminals.write_private(tmp, text)? } {
+        .Ok(_) => std.sys.Fs.rename(tmp, file) catch { _ => { gasho.util.log("could not save $file") } }
+        .Err(e) => gasho.util.log("could not save $file ${e.message}")
+    }
+}
+
+/// The automation whose run started the session `session_id` (as it was then), while that run is kept.
+pub fn Store.started_by(s: Store, session_id: str) -> Option<str> {
+    let i = s.runs.len()
+    while i > 0u64 {
+        i -= 1u64
+        if s.runs[i].session_id == .Some(session_id.clone()) { return .Some(s.runs[i].automation_id.clone()) }
+    }
+    .None
+}
+
+/// reactions.rs is_id: whether a folder's name can be an automation's id.
+priv fn is_automation_id(s: str) -> bool {
+    if s.is_empty() || s.len() > 100u64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if !letter && b != '-' { return false }
+    }
+    true
+}
+
+/// The automation whose conversation's folder `dir` is (reactions/<id>, or one kept where they were before), whether or
+/// not the automation is there (daemon/reactions.rs reaction_of_folder).
+pub fn reaction_of_folder(cfg: gasho.config.DaemonConfig, dir: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = gasho.util.resolve(dir)
+    let parts = gasho.util.components(dir)
+    if parts.is_empty() { return .None }
+    let id = parts[parts.len() - 1u64].clone()
+    let parent = gasho.util.parent(dir)
+    let inside = false
+    for root in [cfg.reactions_dir.clone(), cfg.old_reactions_dir()] {
+        if parent == gasho.util.resolve(root) { inside = true }
+        match try { std.sys.Fs.resolve(root)? } {
+            .Ok(r) => { if r == parent { inside = true } }
+            .Err(_) => {}
+        }
+    }
+    if inside && is_automation_id(id) { .Some(move id) } else { .None }
+}
