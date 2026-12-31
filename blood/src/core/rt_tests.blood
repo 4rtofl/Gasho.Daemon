@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.rt
+
+struct Job {
+    post: Post<str>
+    n: u64
+}
+
+priv fn work(move job: Job) needs { gasho.c.C } {
+    let Job { post, n } = move job
+    let _ = send(post, "done $n", { move e => let _ = e })
+    done(move post)
+}
+
+priv fn lost(move job: Job) {
+    let Job { post, n: _ } = move job
+    done(move post)
+}
+
+test "threads post to the loop, and timers fire in their order" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C } {
+        let l: Loop<str> = open([std.sys.Signal.Usr1])?
+        after(mut l, "late", "", 60, 0)
+        after(mut l, "tick", "x", 10, 10)
+        for n in 0..3u64 {
+            assert spawn(mut l, Job { post: post(l), n: n }, work, lost)
+        }
+        let events: u64 = 0
+        let ticks: u64 = 0
+        loop {
+            match next(mut l) {
+                .Event(e) => {
+                    assert e.starts_with("done ")
+                    events += 1
+                }
+                .Timer { name, arg } => if name == "late" {
+                    break
+                } else {
+                    assert arg == "x"
+                    ticks += 1
+                },
+                .Signal(_) => assert false,
+            }
+        }
+        assert events == 3
+        assert ticks >= 3
+        close(move l, { move e => let _ = e })
+    }
+}

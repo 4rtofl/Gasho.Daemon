@@ -18,6 +18,7 @@ pub shareable extern service C {
     fn umask(mask: u32) -> u32 = "umask"
     fn isatty(fd: i32) -> i32 = "isatty"
     fn gethostname(mut name: [u8]) -> i32 = "gethostname"
+    fn write_fd(fd: i32, buf: [u8]) -> i64 = "write"
     fn posix_openpt(flags: i32) -> i32 = "posix_openpt"
     fn close(fd: i32) -> i32 = "close"
     fn getrlimit(resource: i32, mut limit: [u64]) -> i32 = "getrlimit"

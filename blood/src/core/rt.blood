@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The daemon's runtime, where the Rust version has tokio's current-thread runtime: the main thread owns the state and
+// handles one thing at a time. Threads do what waits (a connection, a child process, a request) and post what they got
+// back to it, so no state needs a lock.
+
+namespace gasho.rt
+
+/// The sending end of the main loop, one per thread that posts. Released by `done`.
+pub linear struct Post<E: std.Portable> {
+    sink: std.sync.Sink<E>
+    wake: i32
+}
+
+/// Another one, for another thread.
+pub fn another<E: ?Discard + std.Portable>(p: Post<E>) -> Post<E> {
+    Post { sink: p.sink.share(), wake: p.wake }
+}
+
+/// Hands `event` to the main loop. Once the loop has ended it goes to `lost`, which releases what it holds.
+pub fn send<E: ?Discard + std.Portable>(p: Post<E>, move event: E, lost: (move E) -> ()) -> bool needs { gasho.c.C } {
+    match p.sink.try_send(move event) {
+        .Ok(_) => {
+            let byte: Vec<u8> = [1]
+            let _ = gasho.c.C.write_fd(p.wake, byte)
+            true
+        }
+        .Err(e) => {
+            match move e {
+                .Full { item } => lost(move item)
+                .Closed { item } => lost(move item)
+            }
+            false
+        }
+    }
+}
+
+pub fn done<E: ?Discard + std.Portable>(move p: Post<E>) {
+    let Post { sink, wake: _ } = move p
+    sink.release()
+}
+
+struct Timer {
+    name: str
+    arg: str
+    /// std.sys.Clock.now(), in nanoseconds.
+    due: u64
+    /// 0: once.
+    every: u64
+}
+
+pub enum Next<E> {
+    Event(E)
+    Timer { name: str, arg: str }
+    Signal(std.sys.Signal)
+    /// A watched descriptor (see `watch`) has something to read, or was closed by the other side.
+    Ready(u64)
+}
+
+pub linear struct Loop<E: std.Portable> {
+    ch: std.sync.Channel<E>
+    sink: std.sync.Sink<E>
+    wake_rx: std.os.Fd
+    wake_tx: std.os.Fd
+    poller: std.sys.Poller
+    signals: std.sys.SignalWatcher
+    timers: Vec<Timer>
+    threads: Vec<std.sys.Thread<()>>
+    /// Tokens of watched descriptors that are ready and not yet handed out.
+    ready: Vec<u64>
+}
+
+const WAKE: u64 = 1
+const SIGNAL: u64 = 2
+pub const FIRST_WATCH: u64 = 16
+
+/// The loop, watching `signals`. Only the main thread makes one, and before any thread: they inherit its signal mask.
+pub fn open<E: ?Discard + std.Portable>(move signals: Vec<std.sys.Signal>) -> Loop<E> needs { std.sys.Signals, std.sys.Poll, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let (rx, tx) = std.sys.Unix.pair_nonblocking()?
+    errdefer std.sys.Net.close_quiet(move rx)
+    errdefer std.sys.Net.close_quiet(move tx)
+    let poller = std.sys.Poll.open()?
+    errdefer try std.sys.Poll.close(mut poller)
+    std.sys.Poll.register_fd(mut poller, rx.borrow(), std.sys.Token { raw: WAKE }, std.sys.Interest.of(.Readable))?
+    // The watcher comes last: nothing after it can leave it unconsumed.
+    let watcher = std.sys.Signals.open(signals)?
+    let ch = std.sync.Channel.unbounded<E>()
+    let sink = ch.sink()
+    if std.sys.Signals.poll_fd(watcher) is .Some(fd) {
+        // Without it the signals are still seen, at the next wake-up.
+        try std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: SIGNAL }, std.sys.Interest.of(.Readable))
+    }
+    Loop { ch: ch, sink: sink, wake_rx: rx, wake_tx: tx, poller: poller, signals: watcher, timers: Vec.new(), threads: Vec.new(), ready: Vec.new() }
+}
+
+pub fn post<E: ?Discard + std.Portable>(l: Loop<E>) -> Post<E> {
+    Post { sink: l.sink.share(), wake: l.wake_tx.borrow().raw_fd() }
+}
+
+/// Runs `entry` on a thread of its own. It is joined when it has ended.
+pub fn spawn<E: ?Discard + std.Portable, A: ?Discard + std.Portable>(mut l: Loop<E>, move arg: A, entry: (move A) -> (), lost: (move A) -> ()) -> bool needs { std.sys.Threads } {
+    reap(mut l)
+    match std.sys.Thread.spawn(move arg, std.sys.Thread.Options {}, entry) {
+        .Ok(t) => {
+            l.threads.push(move t)
+            true
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            lost(move arg)
+            false
+        }
+    }
+}
+
+priv fn drop_threads(move v: Vec<std.sys.Thread<()>>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
+}
+
+priv fn reap<E: ?Discard + std.Portable>(mut l: Loop<E>) {
+    let keep: Vec<std.sys.Thread<()>> = Vec.new()
+    while l.threads.try_pop() is .Some(t) {
+        if t.is_finished() {
+            std.sys.Thread.join(move t)
+        } else {
+            keep.push(move t)
+        }
+    }
+    while keep.try_pop() is .Some(t) {
+        l.threads.push(move t)
+    }
+    drop_threads(move keep)
+}
+
+/// A timer: `next` gives Timer { name, arg } after `ms`, and then every `every_ms` (0: once). One of the same name and
+/// arg is replaced.
+pub fn after<E: ?Discard + std.Portable>(mut l: Loop<E>, name: str, arg: str, ms: u64, every_ms: u64) needs { std.sys.Clock } {
+    cancel(mut l, name, arg)
+    l.timers.push(Timer { name: name.clone(), arg: arg.clone(), due: std.sys.Clock.now() + ms * 1000000, every: every_ms * 1000000 })
+}
+
+pub fn cancel<E: ?Discard + std.Portable>(mut l: Loop<E>, name: str, arg: str) {
+    let i: u64 = 0
+    while i < l.timers.len() {
+        if l.timers[i].name == name && l.timers[i].arg == arg {
+            let _ = try l.timers.swap_remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// Waits for the next thing to handle.
+pub fn next<E: ?Discard + std.Portable>(mut l: Loop<E>) -> Next<E> needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net } {
+    loop {
+        match l.ch.try_recv() {
+            .Ok(e) => { return .Event(e) }
+            .Err(_) => {}
+        }
+        let now = std.sys.Clock.now()
+        let first: Option<u64> = .None
+        for i in 0..l.timers.len() {
+            if first is .Some(f) {
+                if l.timers[i].due < l.timers[f].due { first = .Some(i) }
+            } else {
+                first = .Some(i)
+            }
+        }
+        let wait: Option<u64> = .None
+        if first is .Some(i) {
+            if l.timers[i].due <= now {
+                let name = l.timers[i].name.clone()
+                let arg = l.timers[i].arg.clone()
+                if l.timers[i].every == 0 {
+                    let _ = try l.timers.swap_remove(i)
+                } else {
+                    l.timers[i].due = now + l.timers[i].every
+                }
+                return .Timer { name: name, arg: arg }
+            }
+            wait = .Some(l.timers[i].due - now)
+        }
+        match try std.sys.Signals.try_recv(l.signals) {
+            .Ok(s) => if s is .Some(sig) { return .Signal(sig) },
+            .Err(_) => {}
+        }
+        if l.ready.try_pop() is .Some(token) { return .Ready(token) }
+        let events: Vec<std.sys.PollEvent> = Vec.new()
+        try std.sys.Poll.wait(mut l.poller, mut events, wait)
+        let waiting = std.bytes.Bytes.new()
+        loop {
+            match try std.sys.Net.recv_upto(l.wake_rx, mut waiting, 256) {
+                .Ok(n) => if n < 256 { break },
+                .Err(_) => break,
+            }
+            waiting.clear()
+        }
+        for e in events {
+            if e.token.raw >= FIRST_WATCH { l.ready.push(e.token.raw) }
+        }
+    }
+}
+
+/// `next` gives Ready(token) while `fd` can be read; `token` is at least FIRST_WATCH. Unwatch it before closing it.
+pub fn watch<E: ?Discard + std.Portable>(mut l: Loop<E>, token: u64, fd: std.os.BorrowedFd) -> bool needs { std.sys.Poll } {
+    let done = try std.sys.Poll.register_fd(mut l.poller, fd, std.sys.Token { raw: token }, std.sys.Interest.of(.Readable))
+    done.is_ok()
+}
+
+pub fn unwatch<E: ?Discard + std.Portable>(mut l: Loop<E>, fd: std.os.BorrowedFd) needs { std.sys.Poll } {
+    try std.sys.Poll.deregister_fd(mut l.poller, fd)
+}
+
+/// Ends the loop. Threads still running are waited for: end what they wait on first.
+pub fn close<E: ?Discard + std.Portable>(move l: Loop<E>, lost: (move E) -> () from { lost }) needs { std.sys.Signals, std.sys.Poll, std.sys.Net } {
+    let Loop { ch, sink, wake_rx, wake_tx, poller, signals, timers: _, threads, ready: _ } = move l
+    while threads.try_pop() is .Some(t) {
+        std.sys.Thread.join(move t)
+    }
+    drop_threads(move threads)
+    try std.sys.Poll.close(mut poller)
+    try std.sys.Signals.close(move signals)
+    std.sys.Net.close_quiet(move wake_rx)
+    std.sys.Net.close_quiet(move wake_tx)
+    sink.release()
+    ch.close_drain(lost)
+}
