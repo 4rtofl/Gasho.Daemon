@@ -4631,7 +4631,7 @@ fn keyed(t: &Setup) -> Arc<CodexSessions> {
 }
 
 /// What the thread was told as the developer's.
-fn told(t: &Setup) -> Vec<String> {
+fn rules_told(t: &Setup) -> Vec<String> {
     let all = t.server.called("thread/inject_items");
     all.iter()
         .map(|c| c["items"][0]["content"][0]["text"].as_str().unwrap().to_string())
@@ -4676,7 +4676,7 @@ async fn a_thread_started_without_the_orchestration_tools_has_them_and_the_rule_
     );
     assert_eq!(t.server.called("thread/resume")[0]["threadId"], THREAD);
     assert_eq!(loaded_with(&t), ["orchestration"]);
-    assert!(told(&t).len() == 1 && told(&t)[0].ends_with(crate::orchestration::RULE_TEXT));
+    assert!(rules_told(&t).len() == 1 && rules_told(&t)[0].ends_with(crate::orchestration::RULE_TEXT));
     assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "任せて");
     assert_eq!(
         (t.sessions.orchestrates(THREAD), t.info().orchestration),
@@ -4685,7 +4685,7 @@ async fn a_thread_started_without_the_orchestration_tools_has_them_and_the_rule_
     finish_turn(&t, "turn-2").await;
     // Told once.
     went(&t.sessions.input(THREAD, orchestration("続けて", true)).await);
-    assert_eq!((told(&t).len(), t.server.called("thread/resume").len()), (1, 1));
+    assert_eq!((rules_told(&t).len(), t.server.called("thread/resume").len()), (1, 1));
 }
 
 #[tokio::test]
@@ -4704,7 +4704,7 @@ async fn a_thread_nothing_was_said_in_is_told_the_rule_first_for_codex_to_have_o
             "turn/start"
         ]
     );
-    assert_eq!(told(&t).len(), 1);
+    assert_eq!(rules_told(&t).len(), 1);
     assert!(t.sessions.orchestrates(THREAD));
 }
 
@@ -4731,7 +4731,7 @@ async fn orchestration_switched_off_and_on_again_stays_so_over_hibernation_a_res
         of == (Some(false), false) && Setup::info_of(s).orchestration.is_none()
     };
     assert!(off(&t.sessions));
-    assert!(told(&t).is_empty() && t.server.called("thread/resume").is_empty());
+    assert!(rules_told(&t).is_empty() && t.server.called("thread/resume").is_empty());
 
     t.sessions.hibernate_idle(0).await;
     t.server.drop_clients();
@@ -4756,7 +4756,7 @@ async fn orchestration_switched_off_and_on_again_stays_so_over_hibernation_a_res
     went(&again.input(THREAD, orchestration("また任せて", true)).await);
     assert!(again.orchestrates(THREAD));
     // It has the rule already: only that they answer again is told.
-    let told = told(&t);
+    let told = rules_told(&t);
     assert!(
         told.len() == 1 && !told[0].contains(crate::orchestration::RULE_TEXT),
         "{told:?}"
@@ -4777,7 +4777,7 @@ async fn a_hibernated_thread_is_loaded_again_with_the_orchestration_tools_an_inp
     until("the message", 5000, || t.server.called("turn/start").len() == 2).await;
     // First as it was, as any input wakes it: what then keeps the tools from it is told as for one that was not asleep.
     assert_eq!(loaded_with(&t), [Value::Null, json!("orchestration")]);
-    assert_eq!(told(&t).len(), 1);
+    assert_eq!(rules_told(&t).len(), 1);
     assert_eq!(
         t.server.order(&SWITCHING)[4..],
         [
@@ -4807,7 +4807,11 @@ async fn a_thread_that_cannot_be_loaded_again_with_the_orchestration_tools_goes_
     went_without(&r, SwitchField::Orchestration, "cannot start the server");
     assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "任せて");
     assert_eq!(
-        (t.sessions.orchestration(THREAD), t.info().orchestration, told(&t).len()),
+        (
+            t.sessions.orchestration(THREAD),
+            t.info().orchestration,
+            rules_told(&t).len()
+        ),
         (None, None, 0)
     );
     finish_turn(&t, "turn-2").await;
