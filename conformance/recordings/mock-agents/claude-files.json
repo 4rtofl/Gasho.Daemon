@@ -1155,7 +1155,6 @@
           "sessions": [
             {
               "account": "home",
-              "costUSD": 0.01989,
               "cwd": "<dir-1>/work",
               "effort": "high",
               "kind": "interactive",

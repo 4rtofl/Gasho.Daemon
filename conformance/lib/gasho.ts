@@ -62,6 +62,9 @@ export class Connection {
     this.party = party;
     this.ws = ws;
     this.ignored = ignore;
+    // The Gasho server pings every 30 seconds: gasho-daemon leaves a connection that brings nothing for 90.
+    const pings = setInterval(() => ws.ping(), 30_000);
+    ws.once("close", () => clearInterval(pings));
     this.closed = new Promise((resolve) => ws.once("close", (code, reason) => {
       // A close the fake made is recorded where it made it.
       if (!this.closing) rec.add(party, { closed: code, reason: String(reason) });

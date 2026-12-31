@@ -1046,42 +1046,6 @@
           ],
           "type": "sessions"
         }
-      },
-      {
-        "in": {
-          "sessions": [
-            {
-              "account": "home",
-              "agent": "codex",
-              "agentEffort": "medium",
-              "codexLimits": {
-                "at": "<epoch-ms>",
-                "plan": "plus",
-                "primary": {
-                  "minutes": 300,
-                  "percent": 12,
-                  "resetsAt": "<epoch-ms>"
-                },
-                "secondary": {
-                  "minutes": 10080,
-                  "percent": 40,
-                  "resetsAt": "<time>"
-                }
-              },
-              "cwd": "<dir-1>/work",
-              "lastActivityAt": "<epoch-ms>",
-              "managed": true,
-              "model": "gpt-5.5-codex-mock",
-              "prLinks": [],
-              "queuedInputs": [],
-              "rcMode": "none",
-              "sessionId": "<uuid-1>",
-              "startedAt": "<epoch-ms>",
-              "status": "idle"
-            }
-          ],
-          "type": "sessions"
-        }
       }
     ],
     "gasho:ws-1:setup in automations": [

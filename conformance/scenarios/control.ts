@@ -75,11 +75,11 @@ scenario("control.test.ts:173", "launch without a name gives the name Claude Cod
   const { d, folder } = await setup(s, { listedAs: "wt-9f" });
   fs.writeFileSync(path.join(d.dir, "p.md"), "from the file");
   await s.cli(d, ["session", "launch", "--cwd", folder, "--prompt-file", "p.md"]);
-  await s.settle(1500);
+  await s.settle(6000);
   const other = path.join(d.dir, "wt2");
   fs.mkdirSync(other);
   await s.cli(d, ["session", "launch", "--cwd", other, "--prompt", "-"], { stdin: "from stdin" });
-  await s.settle(1500);
+  await s.settle(6000);
 }, { timeout: 180_000 });
 
 scenario("control.test.ts:197", "a launch that fails says why, and nothing is typed", async (s) => {

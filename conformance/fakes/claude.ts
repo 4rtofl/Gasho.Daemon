@@ -78,6 +78,8 @@ interface Ask {
   times?: number;
   /** Asked only once this file of $HOME/.gasho-e2e exists (the scene makes it): until then, the session works. */
   after?: string;
+  /** The hook is run before the dialog is shown. */
+  hookFirst?: boolean;
 }
 const RULE_ = "─".repeat(50);
 function trustScreen(onYes: boolean, warnings: string[]): string {
@@ -438,6 +440,18 @@ function session(table: Table): Promise<number> {
       while (!fs.existsSync(file)) await new Promise((r) => setTimeout(r, 50));
     }
     if (ask) {
+      const first = ask.calls[0];
+      const hooks = () => {
+        if (!ask.hook || !first) return undefined;
+        const payload = JSON.stringify({ hook_event_name: "PermissionRequest", session_id: row.sessionId, cwd, tool_name: first.name, tool_input: first.input });
+        return Promise.all(
+          hookCommands("PermissionRequest", first.name).flatMap((command) => Array.from({ length: ask.times ?? 1 }, () => runHook(command, payload))),
+        );
+      };
+      // gasho-daemon that sees the dialog before the hook has come leaves the question to the terminal: with
+      // `hookFirst`, the hook is given the time to reach it, whatever the load.
+      const early = ask.hookFirst ? hooks() : undefined;
+      if (ask.hookFirst) await new Promise((r) => setTimeout(r, 3000));
       const ids = ask.calls.map(() => `toolu_${++calls}`);
       if (ask.transcript !== false) write("assistant", ask.calls.map((c, i) => ({ type: "tool_use", id: ids[i], name: c.name, input: c.input })));
       dialog = { ask, ids: ask.transcript !== false ? ids : [] };
@@ -445,12 +459,9 @@ function session(table: Table): Promise<number> {
       row.waitingFor = ask.waitingFor;
       saveRow();
       draw();
-      const first = ask.calls[0];
-      if (!ask.hook || !first) return;
-      const payload = JSON.stringify({ hook_event_name: "PermissionRequest", session_id: row.sessionId, cwd, tool_name: first.name, tool_input: first.input });
-      const outs = await Promise.all(
-        hookCommands("PermissionRequest", first.name).flatMap((command) => Array.from({ length: ask.times ?? 1 }, () => runHook(command, payload))),
-      );
+      const running = early ?? hooks();
+      if (!running) return;
+      const outs = await running;
       for (const stdout of outs) record({ hook: "PermissionRequest", stdout });
       const decided = outs.map((o) => {
         try {
