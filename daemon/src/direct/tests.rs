@@ -163,7 +163,7 @@ fn the_monitor_is_read_while_a_screen_shows_it_and_is_sent_to_those_that_do() {
     let sample = json!({ "at": 1, "cpu": { "usage": 12.5 }, "later": "x" });
     r.says(json!({ "type": "monitor", "sample": sample }));
     for to in [&mut to_a, &mut to_b] {
-        assert_eq!(sent(to), [sample.clone()]);
+        assert_eq!(sent(to), std::slice::from_ref(&sample));
     }
     assert_eq!(sent(&mut to_c), Vec::<Value>::new(), "it shows none");
 
