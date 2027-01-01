@@ -39,13 +39,5 @@ SPDX-License-Identifier: MPL-2.0
 
 ## unported
 
-- `orchestration_known.zig`：Antigravity の使用量の上限（呼ばれると panic。Antigravity のモデルは今は候補に出ない）
-- `update_area.zig`：Antigravity・Qwen・codex-acp の待ち入力の数は数えません
-- codex-acp のアカウントの接続と、そのセッションの停止・移し替え（`agents/codex_acp_sessions.zig`）
-- `canPickAntigravityAccount`・`canReadAntigravityUsage` は名乗りません。`accounts_area.State.antigravity` に入れれば、ログアウトの移し替えが動きます
-
-## 次の作業が知ること
-
-- agents が Antigravity を移したら、`orchestration_call.zig` の `offered`・`readUnknownModels`・`agentsAvailable` に足してください
-- `codex/sessions.zig` に相当する口（`has`・`access`・`subtask`・`stoppedAtLimit`・`setParent`）を持てば、
-  `orchestration_*.zig` の Codex の分岐と同じ形で足せます
+ありません。Antigravity・Qwen・codex-acp との結合と、上の突き合わせの残りのうち `register` の文・`session.skills`・`antigravity-hooks` は、
+その後の結合の仕上げで移しました（`zig-agents.md`）。`permissions/73` と `hibernate/1199` は調べていません。

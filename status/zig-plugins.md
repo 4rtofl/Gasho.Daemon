@@ -25,10 +25,10 @@ SPDX-License-Identifier: MPL-2.0
   - `claude auth status` の確認、`automations`・`scheduledMessages` の知らせ
   - `plugins/191` の MCP の起動パス（インストールの作業）
 
-## ほかの作業の部分がまだ無いために、違うところ
+## 違うところ
 
-- accounts が無いので、どのセッションもこの機械のログインで動くものとして扱う。プラグインが指定したモデルが「一覧に無い」という警告は出ない
-- Antigravity・Qwen のセッションは daemon に無いので、プラグインには見えない。それらを起動しようとすると、セッションの起動の `unported` で止まる。Codex のセッションは見え、起動できる
+accounts と Antigravity・Qwen のセッションは、結合の仕上げでつなぎました（`zig-agents.md`）。
+
 - `gh_args` の `--jq` の語の分け方は、ASCII でない文字を Rust 版より厳しく扱う（断る側に倒れる）
 
 ## ほかの担当の所を直したもの

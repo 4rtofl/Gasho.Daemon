@@ -12,13 +12,9 @@ SPDX-License-Identifier: MPL-2.0
 - daemon 側（`daemon.zig`・`area.zig`）：起動・fork・過去の会話・再開・入力・改名・モデル・使用量・プラグインから見えるセッション・画像・定期の読み直しと休止
 - 配線：session・plugins・visual・core の Codex の接続点
 
-## unported（呼ばれると panic）
+## unported
 
-- 設定 codex-acp が on で codex-acp が見つかったときの道のうち、agents の daemon 側が `agents.State.codex_acp`（`agy.CODEX` の AgySessions）を作る所と、accounts の codex-acp で使用量を読む所（`agents/codex_acp_sessions.zig`。呼ぶ側の関数と AgySessions は移した）
-
-## まだ無いために違うところ
-
-- アカウントと orchestration の Codex の分は、`system` の移植で配線しました（`zig-system.md`）。codex-acp のアカウントの接続と、そのセッションの停止・移し替えは agents の範囲です
+ありません。codex-acp の道（`agents.State.codex_acp`、アカウントの読み取りとログイン）と、`system` との結合は移しました（`zig-agents.md`）。
 
 ## 試験
 
@@ -33,10 +29,6 @@ SPDX-License-Identifier: MPL-2.0
 - 接続直後の裏の読み込み（使用量・モデル）は、呼び出し側の要求のあとに送る（`Rpc.awaitSent`、最長 20 ms 待つ）
 
 上を除くと、`codex` の 6 場面と `codex-sessions` の 17 場面は記録と一致する。
-
-## codex-acp を on にするときの注意
-
-codex-acp が見つかる機械でこの設定を on にすると、起動時のモデル読みが panic して gasho-daemon が落ちる。agents の daemon 側が `agents.State.codex_acp` を作るまで on にしない。
 
 ## 確かめた結果
 
