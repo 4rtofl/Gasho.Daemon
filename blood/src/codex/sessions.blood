@@ -745,8 +745,8 @@ pub linear enum Work {
     RetryConnect { account: str, timer: u64, ms: u64 }
     RetryResume { rpc: gasho.codex.rpc.Rpc, id: str, serial: u64, timer: u64, ms: u64 }
     CheckUntold { rpc: gasho.codex.rpc.Rpc, id: str, serial: u64, started: u64, ms: u64 }
-    ReadModels { rpc: gasho.codex.rpc.Rpc }
-    ReadLimits { rpc: gasho.codex.rpc.Rpc, connection: u64 }
+    ReadModels { rpc: gasho.codex.rpc.Rpc, asked: gasho.codex.rpc.Asked }
+    ReadLimits { rpc: gasho.codex.rpc.Rpc, connection: u64, asked: gasho.codex.rpc.Asked }
     TellName { rpc: gasho.codex.rpc.Rpc, id: str, name: str }
     List { folder: str, subfolders: bool, limit: u64 }
 }
@@ -814,8 +814,14 @@ priv fn drop_work(move work: Work) {
         .RetryConnect { account: _, timer: _, ms: _ } => {}
         .RetryResume { rpc, id: _, serial: _, timer: _, ms: _ } => rpc.release()
         .CheckUntold { rpc, id: _, serial: _, started: _, ms: _ } => rpc.release()
-        .ReadModels { rpc } => rpc.release()
-        .ReadLimits { rpc, connection: _ } => rpc.release()
+        .ReadModels { rpc, asked } => {
+            asked.forget()
+            rpc.release()
+        }
+        .ReadLimits { rpc, connection: _, asked } => {
+            asked.forget()
+            rpc.release()
+        }
         .TellName { rpc, id: _, name: _ } => rpc.release()
         .List { folder: _, subfolders: _, limit: _ } => {}
     }
@@ -855,12 +861,12 @@ priv fn run_job(move job: Job) needs { std.sys.Fs, std.sys.Threads, std.sys.Net,
             if pause(s, ms) { s.check_untold(rpc, id, serial, started) }
             rpc.release()
         }
-        .ReadModels { rpc } => {
-            s.read_models(rpc)
+        .ReadModels { rpc, asked } => {
+            s.read_models(rpc, .Some(move asked))
             rpc.release()
         }
-        .ReadLimits { rpc, connection } => {
-            s.read_limits(rpc, connection)
+        .ReadLimits { rpc, connection, asked } => {
+            s.read_limits(connection, move asked)
             rpc.release()
         }
         .TellName { rpc, id, name } => {

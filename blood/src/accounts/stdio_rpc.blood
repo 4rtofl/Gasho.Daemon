@@ -9,14 +9,6 @@ namespace gasho.accounts
 
 const START_TIMEOUT_MS: u64 = 20000u64
 
-priv fn rpc_io_text(k: std.sys.IoKind) -> str {
-    match k {
-        .NotFound => "No such file or directory (os error 2)".clone()
-        .Denied => "Permission denied (os error 13)".clone()
-        _ => "could not be started".clone()
-    }
-}
-
 pub struct Notification {
     pub method: str
     pub params: gasho.json.Value
@@ -40,15 +32,16 @@ priv fn would_block(e: std.sys.IoError) -> bool {
     }
 }
 
-/// Starts `<bin> app-server` with `env` alone, and initializes it.
-pub fn start_rpc(bin: str, env: Vec<str>) -> Rpc needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
+/// Starts `<bin> app-server` with `env` alone, and initializes it. `experimental`: this client says it takes the
+/// experimental API (account/read's userId and workspaceRouting), else it tells no capabilities (StdioRpc::spawn_with).
+pub fn start_rpc(bin: str, env: Vec<str>, experimental: bool) -> Rpc needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
     let command = std.sys.command(bin)
     std.sys.arg(mut command, "app-server")
     command.env = .Some(env.clone())
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
     let child = match try { std.sys.spawn_io(command, options)? } {
         .Ok(c) => c
-        .Err(e) => { fail Refused { message: "$bin app-server: ${rpc_io_text(e.kind)}" } }
+        .Err(e) => { fail Refused { message: "$bin app-server: ${gasho.fsx.rust_error(e.kind)}" } }
     }
     let pid = child.pid()
     let rpc = Rpc { child: move child, pid: pid, bin: bin.clone(), buf: std.bytes.Bytes.new(), next: 0u64, notifications: Vec.new(), ended: false }
@@ -58,10 +51,13 @@ pub fn start_rpc(bin: str, env: Vec<str>) -> Rpc needs { std.sys.Process, std.sy
     client.set_str("version", gasho.daemon.DAEMON_VERSION)
     let params = gasho.json.object_new()
     params.set("clientInfo", move client)
-    // Experimental: account/read's userId and workspaceRouting (again.blood).
-    let capabilities = gasho.json.object_new()
-    capabilities.set("experimentalApi", gasho.json.Value.Bool(true))
-    params.set("capabilities", move capabilities)
+    if experimental {
+        let capabilities = gasho.json.object_new()
+        capabilities.set("experimentalApi", gasho.json.Value.Bool(true))
+        params.set("capabilities", move capabilities)
+    } else {
+        params.set("capabilities", gasho.json.Value.Null)
+    }
     match try { rpc.request("initialize", move params, START_TIMEOUT_MS)? } {
         .Ok(_) => {}
         .Err(e) => {
@@ -71,11 +67,16 @@ pub fn start_rpc(bin: str, env: Vec<str>) -> Rpc needs { std.sys.Process, std.sy
     }
     let ready = gasho.json.object_new()
     ready.set_str("method", "initialized")
-    rpc.send(ready)
+    if rpc.send(ready) is .Some(why) {
+        let why = why.clone()
+        rpc.close()
+        fail Refused { message: why }
+    }
     rpc
 }
 
-priv fn Rpc.send(mut r: Rpc, move message: gasho.json.Value) needs { std.sys.Process, std.sys.Clock } {
+/// Writes a message; why when it could not be.
+priv fn Rpc.send(mut r: Rpc, move message: gasho.json.Value) -> Option<str> needs { std.sys.Process, std.sys.Clock } {
     let line = "${gasho.json.write(message)}\n"
     let bytes = std.bytes.of_str(line)
     let sent: u64 = 0
@@ -83,9 +84,10 @@ priv fn Rpc.send(mut r: Rpc, move message: gasho.json.Value) needs { std.sys.Pro
     while sent < bytes.len() && std.sys.Clock.now() < deadline {
         match try { r.child.write_some(bytes[sent..bytes.len()])? } {
             .Ok(n) => sent += n
-            .Err(e) => { if !would_block(e) { return } }
+            .Err(e) => { if !would_block(e) { return .Some("Codex's app-server: ${gasho.fsx.rust_error(e.kind)}") } }
         }
     }
+    .None
 }
 
 /// The next whole line, read for at most `ms`.
@@ -129,7 +131,7 @@ priv fn Rpc.take(mut r: Rpc, line: str, waiting: u64) -> Option<Result<gasho.jso
                 let answer = gasho.json.object_new()
                 answer.set("id", i.clone())
                 answer.set("error", move error)
-                r.send(move answer)
+                let _ = r.send(move answer)
             }
             .None => {
                 let params: gasho.json.Value = match v.get("params") { .Some(p) => p.clone(), .None => .Null }
@@ -158,7 +160,7 @@ pub fn Rpc.request(mut r: Rpc, method: str, move params: gasho.json.Value, ms: u
     m.set("id", gasho.json.Value.Int(id.to_i64()))
     m.set_str("method", method)
     m.set("params", move params)
-    r.send(move m)
+    if r.send(move m) is .Some(why) { fail Refused { message: why.clone() } }
     let deadline = std.sys.Clock.now() + ms * 1000000u64
     loop {
         let now = std.sys.Clock.now()

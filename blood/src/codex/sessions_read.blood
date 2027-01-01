@@ -662,12 +662,28 @@ pub fn Sessions.catch_up(s: Sessions, rpc: gasho.codex.rpc.Rpc, id: str, serial:
 
 /// The models Codex offers (model/list, as its own picker lists them), up to MODEL_PAGES pages.
 pub fn list_models(rpc: gasho.codex.rpc.Rpc) -> Vec<gasho.codex.map.CodexModel> needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    list_models_from(rpc, .None)?
+}
+
+pub fn first_page() -> gasho.json.Value {
+    let p = gasho.json.object_new()
+    p.set("cursor", gasho.json.Value.Null)
+    move p
+}
+
+/// list_models, with the answer to the first page when it was asked for already.
+pub fn list_models_from(rpc: gasho.codex.rpc.Rpc, move first: Option<gasho.json.Value>) -> Vec<gasho.codex.map.CodexModel> needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
     let models: Vec<gasho.codex.map.CodexModel> = Vec.new()
     let cursor: Option<str> = .None
     for _ in 0..MODEL_PAGES {
-        let p = gasho.json.object_new()
-        p.set("cursor", match cursor { .Some(c) => gasho.json.text(c), .None => gasho.json.Value.Null })
-        let r = rpc.request("model/list", move p)?
+        let r = match std.mem.replace(mut first, .None) {
+            .Some(v) => move v
+            .None => {
+                let p = gasho.json.object_new()
+                p.set("cursor", match cursor { .Some(c) => gasho.json.text(c), .None => gasho.json.Value.Null })
+                rpc.request("model/list", move p)?
+            }
+        }
         for m in gasho.codex.map.models_of(r) { models.push(m.clone()) }
         cursor = next_cursor(r)
         if cursor.is_none() { break }

@@ -1,0 +1,247 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Codex's sessions over ACP (codex_acp.rs; 4rtofl/Gasho.Daemon#346): run by codex-acp in place of Codex's app-server
+// while the setting codex-acp is on and codex-acp is found. What they show is what a session of Codex shows over the
+// app-server: its tools named as gasho.codex.map names them. Only what does not need the sessions of the agents over
+// ACP is here.
+namespace gasho.codex.acp
+
+const MAX_TOOL: u64 = 2000
+const MAX_SUMMARY: u64 = 200
+
+/// What a session tells when Codex is not logged in (session/new's -32000 "Authentication required").
+pub const LOGIN: str = "Codex にログインしていません。working server の端末で codex login を実行して、ログインしてください。"
+
+/// Codex's reasoning efforts, lowest first.
+pub fn levels() -> Vec<str> {
+    ["none".clone(), "minimal".clone(), "low".clone(), "medium".clone(), "high".clone(), "xhigh".clone()]
+}
+
+pub fn flavor() -> gasho.antigravity.Flavor {
+    gasho.antigravity.Flavor {
+        kind: .Codex,
+        name: "Codex".clone(),
+        levels: levels(),
+        login: LOGIN.clone(),
+        prompt_in_meta: false,
+        // Codex keeps the sandbox and approvals it chose for the folder (its config), as over the app-server.
+        mode: .None,
+        shared: true,
+        system_prompt: true,
+        always: true,
+        load: true,
+        options: true,
+        shell: true,
+        as_codex: true,
+        mcp_server_in: .Some("server".clone()),
+    }
+}
+
+/// The version on `codex-acp --version`'s line ("@agentclientprotocol/codex-acp 2.16.1").
+pub fn codex_acp_version_of(output: str) -> Option<str> {
+    gasho.antigravity.agy_version_of(output)
+}
+
+// unported: the sessions of codex-acp (AgySessions of antigravity.rs with this flavor: the next work).
+pub fn sessions_unported() -> Result<(), str> {
+    .Err("unported: codex-acp sessions (AgySessions)".clone())
+}
+
+priv fn str_at(v: gasho.json.Value, key: str) -> Option<str> {
+    match v.str_at(key) {
+        .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+        .None => .None
+    }
+}
+
+priv fn raw_input(update: gasho.json.Value) -> Option<gasho.json.Value> {
+    match update.get("rawInput") {
+        .Some(r) => if gasho.json.is_object(r) { .Some(r.clone()) } else { .None }
+        .None => .None
+    }
+}
+
+priv fn raw_str(raw: Option<gasho.json.Value>, key: str) -> Option<str> {
+    match raw {
+        .Some(r) => str_at(r, key)
+        .None => .None
+    }
+}
+
+priv fn paths_of(update: gasho.json.Value) -> str {
+    let out: Vec<str> = []
+    if update.get("locations") is .Some(.Arr(items)) {
+        for l in items {
+            if str_at(l, "path") is .Some(p) { out.push(p.clone()) }
+        }
+    }
+    std.text.join(out, ", ")
+}
+
+/// A tool call as a session of Codex names it.
+pub struct Call {
+    pub name: str
+    pub input: gasho.json.Value
+    /// What it is about.
+    pub summary: str
+}
+
+priv fn call_of(name: str, move input: gasho.json.Value, summary: str) -> Option<Call> {
+    .Some(Call { name: name.clone(), input: move input, summary: summary.clone() })
+}
+
+priv fn object_with(key: str, value: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str(key, value)
+    o
+}
+
+/// A tool call of codex-acp as a session of Codex names it (codex_map::tool_of). A command is Bash, as the agent wrote
+/// it; a file change is apply_patch; an MCP tool is mcp__<server>__<tool>; a web search is WebSearch; looking at an
+/// image is Read. Others keep codex-acp's title.
+pub fn tool_call(update: gasho.json.Value) -> Option<Call> {
+    if str_at(update, "toolCallId").is_none() { return .None }
+    let title = str_at(update, "title") ?? "".clone()
+    let raw = raw_input(update)
+    if str_at(update, "name") == .Some("view_image".clone()) {
+        if raw_str(raw, "path") is .Some(path) {
+            return call_of("Read", object_with("file_path", path), path)
+        }
+    }
+    if raw_str(raw, "server") is .Some(server) {
+        if raw_str(raw, "tool") is .Some(tool) {
+            let input: gasho.json.Value = match raw {
+                .Some(r) => match r.get("arguments") {
+                    .Some(a) => if gasho.json.is_object(a) { a.clone() } else { gasho.json.object_new() }
+                    .None => gasho.json.object_new()
+                }
+                .None => gasho.json.object_new()
+            }
+            return call_of("mcp__${server}__$tool", move input, title)
+        }
+    }
+    // A web search, as the app-server's session shows one: what it searches for and its action's fields, once known.
+    if is_web_search(update) {
+        let query = raw_str(raw, "query")
+        let input = gasho.json.object_new()
+        if query is .Some(q) { input.set_str("query", q) }
+        let action: Option<gasho.json.Value> = match raw {
+            .Some(r) => match r.get("action") { .Some(a) => .Some(a.clone()), .None => .None }
+            .None => .None
+        }
+        if action is .Some(.Obj(m)) {
+            let keys = m.keys_view()
+            let values = m.values_view()
+            for i in 0..keys.len() {
+                if keys[i] != "type" && !values[i].is_null() && input.get(keys[i]).is_none() {
+                    input.set(keys[i], values[i].clone())
+                }
+            }
+        }
+        let summary = query ?? title.clone()
+        return call_of("WebSearch", move input, summary)
+    }
+    let kind = str_at(update, "kind") ?? "".clone()
+    if kind == "execute" {
+        let command = match raw_str(raw, "command") {
+            .Some(c) => gasho.codex.map.unwrapped(c) ?? c.clone()
+            .None => title.clone()
+        }
+        call_of("Bash", object_with("command", command), command)
+    } else if kind == "read" || kind == "search" || kind == "list" {
+        // A command Codex read as reading, searching or listing files.
+        call_of("Bash", object_with("command", title), title)
+    } else if kind == "edit" || kind == "delete" || kind == "move" {
+        let files = paths_of(update)
+        let input: gasho.json.Value = match raw {
+            .Some(r) => r.clone()
+            .None => gasho.json.object_new()
+        }
+        input.set_str("files", files)
+        call_of("apply_patch", move input, files)
+    } else {
+        let input: gasho.json.Value = match raw {
+            .Some(r) => r.clone()
+            .None => gasho.json.object_new()
+        }
+        let name = if title.is_empty() { "tool".clone() } else { title.clone() }
+        call_of(name, move input, title)
+    }
+}
+
+/// Whether a tool call is a web search of Codex: told as it runs, its rawInput names the item's type; replayed, it is a
+/// search with an action. Its start does not know yet what it searches for.
+pub fn is_web_search(update: gasho.json.Value) -> bool {
+    let raw = raw_input(update)
+    raw_str(raw, "type") == .Some("webSearch".clone()) || (str_at(update, "kind") == .Some("search".clone()) && (match raw {
+        .Some(r) => r.get("action").is_some()
+        .None => false
+    }))
+}
+
+/// A tool call as the conversation shows it.
+pub fn tool_use(update: gasho.json.Value) -> Option<gasho.proto.TranscriptBlock> {
+    let call = match tool_call(update) {
+        .Some(c) => c.clone()
+        .None => { return .None }
+    }
+    .Some(gasho.proto.TranscriptBlock.ToolUse(gasho.proto.TranscriptBlockToolUse {
+        id: str_at(update, "toolCallId"),
+        input: gasho.util.clip(gasho.js.stringify_pretty(call.input), MAX_TOOL),
+        name: gasho.util.clip(call.name, MAX_SUMMARY),
+        sent: .None,
+        summary: if call.summary.is_empty() { .None } else { .Some(gasho.util.clip(call.summary, MAX_SUMMARY)) },
+    }))
+}
+
+/// The name codex-acp makes of a model's id when the model has no display name of its own (its formatModelDisplayName):
+/// "gpt-5.2-codex" is "5.2 Codex". Only ASCII letters are made capital: the ids are ASCII.
+priv fn display_name_of(id: str) -> str {
+    let rest = if id.starts_with("gpt-") { id[4..id.len()].clone() } else { id.clone() }
+    let parts: Vec<str> = []
+    let split: Vec<str> = rest.replace("/", "-").split("-")
+    for p in split {
+        if p.is_empty() { continue }
+        let bytes = std.bytes.of_str(p)
+        let out = std.bytes.Bytes.new()
+        for i in 0..bytes.len() {
+            let b = bytes[i]
+            out.push_byte(if i == 0 && b >= 'a' && b <= 'z' { b - 32 } else { b })
+        }
+        parts.push(std.text.from_utf8_lossy(out.view_of()))
+    }
+    std.text.join(parts, " ")
+}
+
+/// The models of Codex a working server offers while its sessions run over codex-acp: codex-acp's, by its ids, named as
+/// the app-server names them where it lists the same id. One the app-server does not list keeps codex-acp's name, unless
+/// codex-acp made it from the id: then the id. Without codex-acp's list, the app-server's.
+pub fn merge_models(move acp: Option<Vec<gasho.proto.AgentModel>>, move server: Option<Vec<gasho.proto.AgentModel>>) -> Option<Vec<gasho.proto.AgentModel>> {
+    let list: Vec<gasho.proto.AgentModel> = match acp {
+        .Some(a) => a.clone()
+        .None => Vec.new()
+    }
+    if list.len() == 0 { return move server }
+    let known: Vec<gasho.proto.AgentModel> = match server {
+        .Some(s) => s.clone()
+        .None => Vec.new()
+    }
+    let out: Vec<gasho.proto.AgentModel> = Vec.new()
+    for m in list {
+        let found: Option<gasho.proto.AgentModel> = .None
+        for s in known {
+            if s.id == m.id && found.is_none() { found = .Some(s.clone()) }
+        }
+        match found {
+            .Some(s) => out.push(s.clone())
+            .None => {
+                let named = m.clone()
+                if named.name == display_name_of(named.id) { named.name = named.id.clone() }
+                out.push(move named)
+            }
+        }
+    }
+    .Some(move out)
+}

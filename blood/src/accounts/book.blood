@@ -234,7 +234,7 @@ pub fn Book.note_conversations(mut b: Book, ran: Vec<Ran>) -> Option<str> needs 
     match try { gasho.terminals.write_private(tmp, "${gasho.json.write(o)}\n")? } {
         .Ok(_) => match try { std.sys.Fs.rename(tmp, file)? } {
             .Ok(_) => .None
-            .Err(e) => .Some("could not save $file ${e.kind}")
+            .Err(e) => .Some("could not save $file ${gasho.fsx.rust_error(e.kind)}")
         }
         .Err(e) => .Some("could not save $file ${e.message}")
     }
@@ -279,7 +279,7 @@ pub fn Book.link_names(b: Book) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock
                 if !there(link) {
                     match try { std.sys.Fs.symlink(id, link)? } {
                         .Ok(_) => {}
-                        .Err(e) => gasho.util.log("cannot link $link to $id ${e.kind}")
+                        .Err(e) => gasho.util.log("cannot link $link to $id ${gasho.fsx.rust_error(e.kind)}")
                     }
                 }
             }
@@ -342,13 +342,13 @@ pub fn Book.prepare(b: Book, agent: Agent, id: str) -> Vec<str> needs { std.sys.
                 let shared = gasho.util.join(b.home_dir(agent), name)
                 match try { gasho.fsx.make_dirs(shared, 448u32)? } {
                     .Ok(_) => {}
-                    .Err(e) => gasho.util.log("cannot make $shared ${e.kind}")
+                    .Err(e) => gasho.util.log("cannot make $shared ${gasho.fsx.rust_error(e.kind)}")
                 }
             }
         }
         match try { b.link_home(agent, dir)? } {
             .Ok(_) => {}
-            .Err(e) => gasho.util.log("cannot link ${b.home_dir(agent)} into $dir ${e.kind}")
+            .Err(e) => gasho.util.log("cannot link ${b.home_dir(agent)} into $dir ${gasho.fsx.rust_error(e.kind)}")
         }
         if agent == Agent.Claude { b.answer_first_start(dir) }
     }
@@ -532,7 +532,7 @@ pub fn Book.save(b: Book) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails {
     }
     match try { std.sys.Fs.rename(tmp, file)? } {
         .Ok(_) => {}
-        .Err(e) => { fail Refused { message: "cannot write $file ${e.kind}" } }
+        .Err(e) => { fail Refused { message: "cannot write $file ${gasho.fsx.rust_error(e.kind)}" } }
     }
 }
 
@@ -623,7 +623,7 @@ pub fn Book.add_api(mut b: Book, conn: ApiConn, key: str) -> str needs { std.sys
 
 /// The folder and key of a new API connection; Some(why) when they cannot be made.
 priv fn Book.make_api_folder(b: Book, dir: str, key_file: str, key: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
-    match try { gasho.fsx.make_dirs(dir, 448u32)? } { .Ok(_) => {}, .Err(e) => { return .Some("${e.kind}") } }
+    match try { gasho.fsx.make_dirs(dir, 448u32)? } { .Ok(_) => {}, .Err(e) => { return .Some("${gasho.fsx.rust_error(e.kind)}") } }
     // Claude Code asks a folder without it to go through its first start (the theme, the login): also where "home"
     // never did.
     match try { gasho.terminals.write_private(gasho.util.join(dir, ".claude.json"), "{\"hasCompletedOnboarding\":true}\n")? } {
@@ -631,8 +631,8 @@ priv fn Book.make_api_folder(b: Book, dir: str, key_file: str, key: str) -> Opti
         .Err(e) => { return .Some(e.message.clone()) }
     }
     b.answer_first_start(dir)
-    match try { link_shared(b.home_dir(.Claude), dir, claude_own())? } { .Ok(_) => {}, .Err(e) => { return .Some("${e.kind}") } }
-    match try { write_key(key_file, key)? } { .Ok(_) => {}, .Err(e) => { return .Some("${e.kind}") } }
+    match try { link_shared(b.home_dir(.Claude), dir, claude_own())? } { .Ok(_) => {}, .Err(e) => { return .Some("${gasho.fsx.rust_error(e.kind)}") } }
+    match try { write_key(key_file, key)? } { .Ok(_) => {}, .Err(e) => { return .Some("${gasho.fsx.rust_error(e.kind)}") } }
     .None
 }
 
@@ -650,9 +650,9 @@ pub fn Book.remove_api(mut b: Book, id: str) needs { std.sys.Fs, std.sys.Stdio, 
         }
     }
     let dir = b.dir(.Claude, id)
-    match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $dir ${e.kind}") }
+    match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $dir ${gasho.fsx.rust_error(e.kind)}") }
     let key_file = b.key_file(id)
-    match try { std.sys.Fs.remove(key_file)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $key_file ${e.kind}") }
+    match try { std.sys.Fs.remove(key_file)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $key_file ${gasho.fsx.rust_error(e.kind)}") }
     gasho.util.log("removed the API connection $id")
     b.changed = true
 }

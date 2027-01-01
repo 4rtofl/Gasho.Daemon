@@ -8,7 +8,7 @@
 namespace gasho.accounts
 
 priv fn say_cannot_remove(dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $dir ${e.kind}") }
+    match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $dir ${gasho.fsx.rust_error(e.kind)}") }
 }
 
 /// The first part of starting a login: gives up the one under way, and makes the folder of the account to be.
@@ -21,7 +21,7 @@ pub fn Book.login_begin(mut b: Book, agent: Agent) -> LoginJob needs { std.sys.F
     match try { gasho.fsx.make_dirs(dir, 448u32)? } {
         .Ok(_) => {}
         .Err(e) => {
-            gasho.util.log("cannot make $dir ${e.kind}")
+            gasho.util.log("cannot make $dir ${gasho.fsx.rust_error(e.kind)}")
             fail Refused { message: NO_ACCOUNT_FOLDER.clone() }
         }
     }
@@ -276,9 +276,9 @@ pub fn Book.keep_login(mut b: Book, probed: Probed) needs { std.sys.Fs, std.sys.
 priv fn Book.clean_login_folder(b: Book, agent: Agent, dir: str) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
     for level in agent.levels() {
         let here = if level.dir.is_empty() { dir.clone() } else { gasho.util.join(dir, level.dir) }
-        match try { keep_only(here, level.own)? } { .Ok(_) => {}, .Err(e) => { return .Some("${e.kind}") } }
+        match try { keep_only(here, level.own)? } { .Ok(_) => {}, .Err(e) => { return .Some("${gasho.fsx.rust_error(e.kind)}") } }
     }
-    match try { b.link_home(agent, dir)? } { .Ok(_) => {}, .Err(e) => { return .Some("${e.kind}") } }
+    match try { b.link_home(agent, dir)? } { .Ok(_) => {}, .Err(e) => { return .Some("${gasho.fsx.rust_error(e.kind)}") } }
     .None
 }
 
@@ -326,8 +326,8 @@ pub fn Book.renew(mut b: Book, agent: Agent, id: str, dir: str, identity: Vec<st
     if in_file {
         let why: Option<str> = .None
         match try { gasho.fsx.make_dirs(gasho.util.parent(to), 448u32)? } {
-            .Ok(_) => match try { std.sys.Fs.rename(from, to)? } { .Ok(_) => {}, .Err(e) => why = .Some("${e.kind}") }
-            .Err(e) => why = .Some("${e.kind}")
+            .Ok(_) => match try { std.sys.Fs.rename(from, to)? } { .Ok(_) => {}, .Err(e) => why = .Some("${gasho.fsx.rust_error(e.kind)}") }
+            .Err(e) => why = .Some("${gasho.fsx.rust_error(e.kind)}")
         }
         if why is .Some(e) {
             gasho.util.log("cannot renew the login of $id $e")
@@ -368,8 +368,8 @@ priv fn Book.name_folder(mut b: Book, id: str, dir: str, identity: Vec<str>) nee
     let parts = gasho.util.components(dir)
     if parts.is_empty() { fail Refused { message: "no name" } }
     let name = parts[parts.len() - 1].clone()
-    match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => { fail Refused { message: "${e.kind}" } } }
-    match try { std.sys.Fs.symlink(id, dir)? } { .Ok(_) => {}, .Err(e) => { fail Refused { message: "${e.kind}" } } }
+    match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => { fail Refused { message: "${gasho.fsx.rust_error(e.kind)}" } } }
+    match try { std.sys.Fs.symlink(id, dir)? } { .Ok(_) => {}, .Err(e) => { fail Refused { message: "${gasho.fsx.rust_error(e.kind)}" } } }
     let before = b.agent_saved(.Claude)
     let a = b.agent_saved(.Claude)
     let names = a.names.get_cloned_str(id) ?? Vec.new()

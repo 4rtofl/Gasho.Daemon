@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the sessions of an agent over ACP differ in (antigravity.rs's Flavor), and how a version is read. The sessions
+// themselves are not ported yet.
+namespace gasho.antigravity
+
+pub struct Flavor {
+    pub kind: gasho.proto.AgentKind
+    /// Its name for people, as the messages say it.
+    pub name: str
+    /// Its thinking levels, lowest first.
+    pub levels: Vec<str>
+    /// What a session tells when the agent is not logged in (or, for Qwen Code, has no model): session/new's -32000.
+    pub login: str
+    /// The rule a conversation is started with goes in session/new's `_meta.antigravity.systemPrompt.append`, which agy
+    /// keeps after session/resume; else it is given each time the agent starts.
+    pub prompt_in_meta: bool
+    /// The mode a session that is not a chat is put in once its conversation opens. None: the agent's own.
+    pub mode: Option<str>
+    /// One process of the agent runs every session of an account (codex-acp).
+    pub shared: bool
+    /// The rule goes in session/new's and session/load's `systemPrompt`.
+    pub system_prompt: bool
+    /// The agent offers "allow from now on".
+    pub always: bool
+    /// A conversation is opened again with session/load only, never session/resume.
+    pub load: bool
+    /// The models are read before a conversation opens, and the model and thinking level a session starts on are given
+    /// to session/new's `configOptions`.
+    pub options: bool
+    /// A text typed after "!" in Gasho's screen is run by gasho-daemon in the session's folder.
+    pub shell: bool
+    /// Tools, subagents and compactions show as a session of Codex's shows them.
+    pub as_codex: bool
+    /// The field of the rawInput of a permission it asks for that names the MCP server the tool is of.
+    pub mcp_server_in: Option<str>
+}
+
+priv fn all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for b in std.bytes.of_str(s) {
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+/// The first word of at least three numbers joined by "." ("@agentclientprotocol/codex-acp 2.16.1").
+pub fn agy_version_of(output: str) -> Option<str> {
+    let words: Vec<str> = output.replace("\t", " ").replace("\r", " ").replace("\n", " ").split(" ")
+    for w in words {
+        let parts: Vec<str> = w.split(".")
+        if parts.len() < 3 { continue }
+        let ok = true
+        for p in parts {
+            if !all_digits(p) { ok = false }
+        }
+        if ok { return .Some(w.clone()) }
+    }
+    .None
+}

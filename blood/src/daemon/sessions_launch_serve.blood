@@ -124,12 +124,48 @@ priv fn flow_lost(move job: FlowJob) {
     gasho.rt.done(move post)
 }
 
+priv fn to_codex(mut d: gasho.daemon.Daemon, move flow: Flow) -> Option<Flow> {
+    match move flow {
+        .Launch { r, to } => {
+            if r.agent is .Some(.Codex) {
+                d.codex.asked.push(.Launch { r: move r, to: move to })
+                return .None
+            }
+            .Some(Flow.Launch { r: move r, to: move to })
+        }
+        .Input { r, to } => {
+            if codex_has(d, r.session_id) {
+                d.codex.asked.push(.Input { r: move r, to: move to })
+                return .None
+            }
+            .Some(Flow.Input { r: move r, to: move to })
+        }
+        .Rename { r, to } => {
+            if codex_has(d, r.session_id) {
+                d.codex.asked.push(.Rename { r: move r, to: move to })
+                return .None
+            }
+            .Some(Flow.Rename { r: move r, to: move to })
+        }
+        .Remove { id, to } => {
+            if codex_has(d, id) {
+                d.codex.asked.push(.Remove { id: id.clone(), to: move to })
+                return .None
+            }
+            .Some(Flow.Remove { id: id, to: move to })
+        }
+        other => .Some(move other)
+    }
+}
+
 pub fn spawn_flow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move flow: Flow) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
     let flow = match gasho.daemon.antigravity.intercept(mut d, move flow) { .Some(f) => move f, .None => { return } }
     if d.sessions.launch.manual {
         d.sessions.launch.queued.push(move flow)
         return
     }
+    // A session of Codex's is not run by a flow: the part that holds its threads answers (gasho.daemon.codex).
+    let flow = match to_codex(mut d, move flow) { .Some(f) => move f, .None => { return } }
     let c = ctx_of(d)
     let job = FlowJob { post: gasho.rt.post(l), c: move c, flow: move flow }
     if !gasho.rt.spawn(mut l, move job, flow_work, flow_lost) { d.hub.notes.push("could not start a thread for a session") }

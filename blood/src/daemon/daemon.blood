@@ -138,9 +138,9 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
     gasho.daemon.updates.begin_trial(mut state.daemon, mut l)
     gasho.daemon.accounts.start(mut state.daemon)
     gasho.daemon.sessions.start(mut state.daemon, mut l)
-    gasho.daemon.updates.trial_started(mut state.daemon, mut l)
     let codex = provide { std.mem.Arena } { gasho.daemon.codex.open(mut state.daemon, mut l) }
     let acps = provide { std.mem.Arena } { gasho.daemon.antigravity.open(mut state.daemon, mut l) }
+    gasho.daemon.updates.trial_started(mut state.daemon, mut l)
     let code: u8 = 0
     let updated = false
     loop {

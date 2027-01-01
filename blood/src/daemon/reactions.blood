@@ -240,7 +240,7 @@ priv fn rx_remove_next(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.da
     let RemoveJob { ticket: _, automation, sessions: _, to } = move job
     for folder in [gasho.util.join(d.cfg.reactions_dir, automation.id), gasho.util.join(d.cfg.old_reactions_dir(), automation.id)] {
         if gasho.fsx.is_dir(folder) {
-            if (try std.sys.Fs.remove_tree(folder)) is .Err(e) { gasho.util.log("could not remove $folder: $e") }
+            if (try std.sys.Fs.remove_tree(folder)) is .Err(e) { gasho.util.log("could not remove $folder: ${gasho.fsx.rust_error(e.kind)}") }
         }
     }
     match move to {
@@ -388,7 +388,7 @@ priv fn rx_start_chat(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
         if resume_from.is_none() && old != dir && gasho.fsx.is_dir(old) {
             match try std.sys.Fs.rename(old, dir) {
                 .Ok(_) => gasho.util.log("moved $old to $dir")
-                .Err(e) => gasho.util.log("could not move $old to $dir: $e")
+                .Err(e) => gasho.util.log("could not move $old to $dir: ${gasho.fsx.rust_error(e.kind)}")
             }
         }
         made = rx_make(dir)
@@ -418,7 +418,7 @@ priv fn rx_start_chat(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
 priv fn rx_make(dir: str) -> Result<(), str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
     match try { gasho.fsx.make_dirs(dir, 448u32)? } {
         .Ok(_) => .Ok(())
-        .Err(e) => .Err("会話のフォルダーを作れませんでした（$dir）：$e")
+        .Err(e) => .Err("会話のフォルダーを作れませんでした（$dir）：${gasho.fsx.rust_error(e.kind)}")
     }
 }
 

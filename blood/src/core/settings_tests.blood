@@ -53,3 +53,15 @@ test "a setting it does not know is refused and what else the file has is kept" 
         assert std.sys.Fs.read_text("$dir/$FILE")? == "not json"
     }
 }
+
+test "a settings file that cannot be read or written says why as the Rust version does" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-set-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        std.sys.write_text("$dir/state", "not a folder")?
+        assert cmd("$dir/state", ["on", "codex-acp"]) == "$dir/state/$FILE: Not a directory (os error 20)"
+        std.sys.Fs.create_dir_mode("$dir/$FILE", 0o700u32)?
+        assert cmd(dir, ["on", "codex-acp"]) == "$dir/$FILE: Is a directory (os error 21)"
+    }
+}

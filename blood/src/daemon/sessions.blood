@@ -396,8 +396,10 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     let poll = d.cfg.poll_interval_ms
     let list_every = if d.sessions.watching && poll < LIST_WHILE_WATCHED_MS { LIST_WHILE_WATCHED_MS } else { poll }
     gasho.rt.after(mut l, "sessions.list", "", list_every, list_every)
-    if list_every > poll { gasho.rt.after(mut l, "sessions.states_every", "", poll, poll) }
+    // The transcripts before the states, as when both are due in the Rust build (its states are read by another task):
+    // a list whose only change is the tokens is held back, so which comes first shows in what is sent.
     gasho.rt.after(mut l, "sessions.tails", "", 1000u64, 1000u64)
+    if list_every > poll { gasho.rt.after(mut l, "sessions.states_every", "", poll, poll) }
     gasho.rt.after(mut l, "sessions.sweep", "", gasho.sessions.claude_tmp.CLAUDE_TMP_SWEEP_MS, gasho.sessions.claude_tmp.CLAUDE_TMP_SWEEP_MS)
     gasho.rt.after(mut l, "sessions.folders", "", FOLDERS_REFRESH_MS, FOLDERS_REFRESH_MS)
     gasho.rt.after(mut l, "sessions.registered", "", REGISTERED_REFRESH_MS, REGISTERED_REFRESH_MS)

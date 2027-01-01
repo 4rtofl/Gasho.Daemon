@@ -1,0 +1,1324 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The relay of an agent over ACP (acp_relay.rs; docs/acp-relay.md): with the setting acp-relay, an agent of ACP runs as
+// the child of a relay, a process apart from gasho-daemon (`gasho-daemon acp-relay <config.json>`), which gasho-daemon
+// reaches over a Unix socket in the state folder. gasho-daemon restarts, and the agent and its turn go on: what the
+// agent says meanwhile is kept by the relay, and given to the gasho-daemon that attaches next.
+//
+// What goes over the socket: lines of JSON. gasho-daemon's first line is `{"relay":{"op":"attach","protocol":…,
+// "version":…}}` (or `{"relay":{"op":"close"}}`, to stop the relay); the relay answers with its Hello, then gives what it
+// kept, and from then on the lines of JSON-RPC go both ways as they are. `detach` lets the relay go on without
+// gasho-daemon, and `close` ends the agent and the relay. A connection that ends without a word is taken as a detach.
+//
+// The relay keeps for the next gasho-daemon: the answer to initialize; the requests gasho-daemon sent that are not
+// answered yet; the agent's requests not answered yet; what the agent said while nobody was attached (the answers in
+// memory, the updates in a file of its own up to `keep` bytes, past which updates are left out and the Hello says so).
+//
+// Where the Rust version runs tasks, one thread serves the relay with poll(2).
+
+namespace gasho.acp.relay
+
+/// The protocol a relay speaks, and the oldest one this gasho-daemon speaks to.
+pub const PROTOCOL: u64 = 1
+const OLDEST: u64 = 1
+/// How many bytes of updates a relay keeps in its file while nobody is attached: more than a turn says.
+pub const KEEP: u64 = 268435456
+/// How long a new relay may take to answer, and an attach to be answered.
+const RELAY_START_WAIT_MS: u64 = 10000
+const ATTACH_WAIT_MS: u64 = 10000
+/// How long the agent may take to end once its input is closed, before it is killed.
+const AGENT_END_WAIT_MS: u64 = 3000
+/// How long a relay told to close may take to end, its agent with it (AGENT_END_WAIT_MS), before both are killed.
+const CLOSE_WAIT_MS: u64 = 5000
+/// How long what is to be sent to the gasho-daemon attached may take once the agent has ended.
+const LAST_WAIT_MS: u64 = 1000
+
+// ---- settings, and what is said first ----
+
+/// A relay's settings, written by gasho-daemon beside its socket (`<name>.json`, 0600).
+pub struct RelayConfig {
+    pub name: str
+    pub socket: str
+    /// Where it keeps the updates said while nobody is attached.
+    pub kept: str
+    /// The agent: its program, words, folder and environment (nothing else, "NAME=value" each).
+    pub bin: str
+    pub args: Vec<str>
+    pub cwd: str
+    pub env: Vec<str>
+    /// How many bytes of updates it keeps (KEEP).
+    pub keep: u64
+}
+
+/// `path` with the extension of its file name replaced (Path::with_extension).
+priv fn with_extension(path: str, ext: str) -> str {
+    let bytes = std.bytes.of_str(path)
+    let slash: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == '/' { slash = i + 1 }
+    }
+    let dot = bytes.len()
+    for i in slash..bytes.len() {
+        // A name that only begins with a dot has no extension.
+        if bytes[i] == '.' && i > slash { dot = i }
+    }
+    "${path[0..dot]}.$ext"
+}
+
+pub fn RelayConfig.file(c: RelayConfig) -> str { with_extension(c.socket, "json") }
+
+pub fn RelayConfig.log_file(c: RelayConfig) -> str { with_extension(c.socket, "log") }
+
+pub fn RelayConfig.write(c: RelayConfig) -> str {
+    let o = gasho.json.object_new()
+    o.set_str("name", c.name)
+    o.set_str("socket", c.socket)
+    o.set_str("kept", c.kept)
+    o.set_str("bin", c.bin)
+    let args: Vec<gasho.json.Value> = []
+    for a in c.args { args.push(gasho.json.text(a)) }
+    o.set("args", gasho.json.Value.Arr(move args))
+    o.set_str("cwd", c.cwd)
+    let env = gasho.json.object_new()
+    for e in c.env {
+        let cut = e.find("=") ?? e.len()
+        if cut == e.len() { continue }
+        env.set_str(e[0..cut].clone(), e[(cut + 1)..e.len()].clone())
+    }
+    o.set("env", move env)
+    o.set("keep", gasho.json.Value.UInt(c.keep))
+    gasho.json.write(o)
+}
+
+priv fn string_field(v: gasho.json.Value, key: str) -> Result<str, str> {
+    match v.str_at(key) {
+        .Some(s) => .Ok(s.clone())
+        .None => .Err("missing field `$key`")
+    }
+}
+
+/// The settings a relay reads.
+pub fn read_config(text: str) -> Result<RelayConfig, str> {
+    let v: gasho.json.Value = match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(e) => { return .Err(e.message) }
+    }
+    let name = match string_field(v, "name") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let socket = match string_field(v, "socket") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let kept = match string_field(v, "kept") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let bin = match string_field(v, "bin") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let args: Vec<str> = []
+    if v.get("args") is .Some(a) {
+        match a {
+            .Arr(items) => {
+                for x in items {
+                    match x.as_str() {
+                        .Some(s) => args.push(s.clone())
+                        .None => { return .Err("invalid type in `args`") }
+                    }
+                }
+            }
+            _ => { return .Err("invalid type in `args`") }
+        }
+    }
+    let cwd = match string_field(v, "cwd") { .Ok(s) => s.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let env: Vec<str> = []
+    if v.get("env") is .Some(o) {
+        match o {
+            .Obj(m) => {
+                let keys = m.keys_view()
+                let values = m.values_view()
+                for i in 0..keys.len() {
+                    match values[i].as_str() {
+                        .Some(x) => env.push("${keys[i]}=$x")
+                        .None => { return .Err("invalid type in `env`") }
+                    }
+                }
+            }
+            _ => { return .Err("invalid type in `env`") }
+        }
+    }
+    let keep: u64 = match v.get("keep") {
+        .Some(k) => match k.as_u64() { .Some(n) => n, .None => { return .Err("invalid type in `keep`") } }
+        .None => { return .Err("missing field `keep`") }
+    }
+    .Ok(RelayConfig { name: name, socket: socket, kept: kept, bin: bin, args: args, cwd: cwd, env: env, keep: keep })
+}
+
+/// The agent a relay runs.
+pub struct AgentCommand {
+    pub bin: str
+    pub args: Vec<str>
+    pub cwd: str
+    /// "NAME=value" each.
+    pub env: Vec<str>
+}
+
+/// What a relay says it speaks: its protocol, and the version of gasho-daemon it runs as.
+pub struct Speaks {
+    pub protocol: u64
+    pub version: str
+}
+
+pub fn Speaks.this() -> Speaks {
+    Speaks { protocol: PROTOCOL, version: gasho.daemon.DAEMON_VERSION.clone() }
+}
+
+/// What a relay says first to the gasho-daemon that attaches.
+pub struct Hello {
+    pub protocol: u64
+    pub version: str
+    /// The agent's process.
+    pub pid: i64
+    /// The agent's answer to initialize, once it has given one.
+    pub initialize: Option<gasho.json.Value>
+    /// The number to give the next request: after every number used.
+    pub next_id: u64
+    /// The requests sent before (the messages), whose answers have not reached a gasho-daemon.
+    pub inflight: Vec<gasho.json.Value>
+    /// Updates were left out since a gasho-daemon was last attached.
+    pub lost: bool
+}
+
+/// The Hello of the value of "relay"; None when it cannot be read.
+priv fn hello_of(v: gasho.json.Value) -> Option<Hello> {
+    let protocol: u64 = match v.get("protocol") {
+        .Some(p) => match p.as_u64() { .Some(n) => n, .None => { return .None } }
+        .None => { return .None }
+    }
+    let inflight: Vec<gasho.json.Value> = []
+    if v.get("inflight") is .Some(a) {
+        match a {
+            .Arr(items) => {
+                for x in items { inflight.push(x.clone()) }
+            }
+            _ => { return .None }
+        }
+    }
+    let initialize: Option<gasho.json.Value> = match v.get("initialize") {
+        .Some(x) => if x.is_null() { .None } else { .Some(x.clone()) }
+        .None => .None
+    }
+    .Some(Hello {
+        protocol: protocol,
+        version: v.str_at("version") ?? "".clone(),
+        pid: v.i64_at("pid") ?? 0i64,
+        initialize: initialize,
+        next_id: match v.get("nextId") { .Some(n) => n.as_u64() ?? 0u64, .None => 0u64 },
+        inflight: inflight,
+        lost: v.bool_at("lost") ?? false,
+    })
+}
+
+/// The words that start a relay: this release's gasho-daemon, as its version's folder has it.
+pub fn relay_command(program: str, config: str) -> Vec<str> {
+    [program.clone(), "acp-relay".clone(), config.clone()]
+}
+
+// ---- the relay ----
+
+priv fn private_dir(dir: str) -> Result<(), str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try { gasho.fsx.make_dirs(dir, 0o700u32)? } {
+        .Ok(_) => {}
+        .Err(e) => { return .Err(relay_io_text(e)) }
+    }
+    let c = match try std.ffi.CStr.from_str(dir) { .Ok(c) => c, .Err(_) => { return .Err("invalid path".clone()) } }
+    if gasho.c.C.chmod(c, 0o700u32) != 0 { return .Err("$dir: the permissions cannot be set") }
+    .Ok(())
+}
+
+priv fn relay_io_text(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "No such file or directory (os error 2)".clone()
+        .Denied => "Permission denied (os error 13)".clone()
+        _ => "the folder of the relays cannot be made".clone()
+    }
+}
+
+/// Listens on `socket`, which only its user may open (0600, in a folder that is 0700): the descriptor.
+pub fn listen(socket: str) -> Result<i32, str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match private_dir(gasho.util.parent(socket)) {
+        .Ok(_) => {}
+        .Err(e) => { return .Err(e.clone()) }
+    }
+    // A socket left behind by a relay that died: the name is new to each relay, so nobody else answers on it.
+    remove_quietly(socket)
+    let fd = gasho.c.C.unix_listen(std.bytes.of_str(socket))
+    if fd < 0 { return .Err(gasho.tn.os_error(fd)) }
+    let c = match try std.ffi.CStr.from_str(socket) { .Ok(c) => c, .Err(_) => { return .Err("invalid path".clone()) } }
+    if gasho.c.C.chmod(c, 0o600u32) != 0 {
+        gasho.c.C.fd_close(fd.to_i32())
+        return .Err("$socket: the permissions cannot be set")
+    }
+    .Ok(fd.to_i32())
+}
+
+priv fn remove_quietly(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { _ => {} }
+}
+
+/// Removes what a relay leaves: its socket, settings, what it kept and its log.
+pub fn remove_files(cfg: RelayConfig) needs { std.sys.Fs } {
+    remove_quietly(cfg.socket)
+    remove_quietly(cfg.file())
+    remove_quietly(cfg.kept)
+    remove_quietly(cfg.log_file())
+}
+
+/// How a relay ended.
+@derive(Copy, Eq)
+pub enum End {
+    /// The agent ended (its output closed).
+    AgentEnded
+    /// Told to close: the agent's input is closed.
+    Closed
+}
+
+struct Line {
+    seq: u64
+    text: str
+}
+
+/// The updates kept in a file while nobody is attached: `<seq>\t<line>` each.
+struct Kept {
+    file: str
+    limit: u64
+    bytes: u64
+    /// -1 while the file is not open.
+    out: i32
+}
+
+/// Keeps an update; false when it does not fit.
+priv fn Kept.put(mut k: Kept, seq: u64, line: str) -> bool needs { std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let text = "$seq\t$line\n"
+    if k.bytes + text.len() > k.limit { return false }
+    if k.out < 0 {
+        let fd = gasho.c.C.open_write(std.bytes.of_str(k.file), 1u8, 0o600u32)
+        if fd < 0 {
+            gasho.util.log("could not keep what the agent said in ${k.file}: ${gasho.tn.os_error(fd)}")
+            return false
+        }
+        k.out = fd.to_i32()
+    }
+    let written = gasho.tn.write_all(k.out, std.bytes.of_str(text))
+    if written { k.bytes += text.len() }
+    written
+}
+
+/// What was kept, in order; the file is emptied.
+priv fn Kept.take(mut k: Kept) -> Vec<Line> needs { std.sys.Fs, gasho.c.C } {
+    let out: Vec<Line> = Vec.new()
+    if k.out >= 0 {
+        gasho.c.C.fd_close(k.out)
+        k.out = -1i32
+        if gasho.fsx.read_text(k.file) is .Some(text) {
+            let lines: Vec<str> = text.split("\n")
+            for line in lines {
+                let at = line.find("\t") ?? line.len()
+                if at < line.len() {
+                    let seq: Option<u64> = try std.num.parse_u64(line[0..at].clone())
+                    if seq is .Some(n) {
+                        out.push(Line { seq: n, text: line[(at + 1)..line.len()].clone() })
+                    }
+                }
+            }
+        }
+    }
+    remove_quietly(k.file)
+    k.bytes = 0
+    out
+}
+
+/// What is read from a descriptor and not yet taken as lines, and what is to be written to it.
+struct Buffers {
+    rx: std.bytes.Bytes
+    out: std.bytes.Bytes
+    sent: u64
+}
+
+priv fn buffers() -> Buffers {
+    Buffers { rx: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), sent: 0 }
+}
+
+priv fn pending_out(b: Buffers) -> bool { b.sent < b.out.len() }
+
+/// Writes what it can without waiting; false when the other side takes nothing more.
+priv fn write_some(mut b: Buffers, fd: i32) -> bool needs { gasho.c.C } {
+    while b.sent < b.out.len() {
+        let n = gasho.c.C.fd_write(fd, b.out.view_of()[b.sent..b.out.len()])
+        if n > 0 {
+            b.sent += n.to_u64()
+        } else if gasho.tn.is_would_block(n) {
+            return true
+        } else {
+            return false
+        }
+    }
+    b.out.clear()
+    b.sent = 0
+    true
+}
+
+/// The next whole line of `rx` (with `rest`, also what is left without a newline); None when there is none, or when it
+/// is not UTF-8 (`bad`).
+priv fn next_line(mut rx: std.bytes.Bytes, rest: bool, mut bad: bool) -> Option<str> {
+    let view = rx.view_of()
+    let end = std.bytes.find_byte(view, 0, view.len(), '\n')
+    if end >= view.len() && !(rest && view.len() > 0) { return .None }
+    let stop = if end < view.len() { end } else { view.len() }
+    let cut = if stop > 0 && view[stop - 1] == '\r' { stop - 1 } else { stop }
+    let line = match try std.text.from_utf8(std.slice.to_vec(view[0..cut])) {
+        .Ok(t) => t
+        .Err(_) => {
+            bad = true
+            return .None
+        }
+    }
+    let after = if end < view.len() { end + 1 } else { view.len() }
+    let left = std.bytes.Bytes.new()
+    left.push_bytes(view[after..view.len()])
+    rx = move left
+    .Some(move line)
+}
+
+/// A connection of a gasho-daemon.
+struct Peer {
+    fd: i32
+    io: Buffers
+    /// 0: before its first line. Else the number of its attach.
+    serial: u64
+    /// Its lines are still read.
+    reading: bool
+    /// Nothing more is to be written to it: its write side is closed once what waits is written.
+    shut: bool
+    /// Its write side is closed (or failed).
+    mute: bool
+}
+
+struct Request {
+    key: str
+    message: gasho.json.Value
+}
+
+struct Ask {
+    key: str
+    line: Line
+}
+
+struct RelayState {
+    peers: Vec<Peer>
+    serials: u64
+    /// The serial of the gasho-daemon attached, 0 when none.
+    attached: u64
+    /// The number of the initialize sent on, and the agent's answer to it.
+    init_id: Option<gasho.json.Value>
+    init: Option<gasho.json.Value>
+    next_id: u64
+    /// The requests sent on whose answers have reached no gasho-daemon (by their ids, as JSON).
+    requests: Vec<Request>
+    /// The agent's requests not answered yet.
+    asks: Vec<Ask>
+    /// The answers said while nobody was attached.
+    answers: Vec<Ask>
+    kept: Kept
+    lost: bool
+    seq: u64
+    /// To the agent's input.
+    agent: Buffers
+    agent_in: i32
+    end: Option<End>
+}
+
+priv fn key_of(id: gasho.json.Value) -> str { gasho.json.write(id) }
+
+priv fn remove_request(mut v: Vec<Request>, key: str) {
+    let i: u64 = 0
+    while i < v.len() {
+        if v[i].key == key {
+            let _ = try v.remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn remove_ask(mut v: Vec<Ask>, key: str) {
+    let i: u64 = 0
+    while i < v.len() {
+        if v[i].key == key {
+            let _ = try v.remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn put_ask(mut v: Vec<Ask>, move a: Ask) {
+    for i in 0..v.len() {
+        if v[i].key == a.key {
+            v[i] = move a
+            return
+        }
+    }
+    v.push(move a)
+}
+
+/// Queues a line for the gasho-daemon attached.
+priv fn to_client(mut s: RelayState, text: str) {
+    for i in 0..s.peers.len() {
+        if s.peers[i].serial == s.attached && s.attached != 0 && !s.peers[i].mute {
+            s.peers[i].io.out.push_str(text)
+            s.peers[i].io.out.push_byte('\n')
+        }
+    }
+}
+
+priv fn to_agent(mut s: RelayState, line: str) {
+    if s.agent_in < 0 { return }
+    s.agent.out.push_str(line)
+    s.agent.out.push_byte('\n')
+}
+
+priv fn finish(mut s: RelayState, end: End) {
+    if s.end is .None { s.end = .Some(end) }
+}
+
+/// Ends the agent (its input closes) and the relay.
+priv fn close_relay(mut s: RelayState) {
+    for i in 0..s.peers.len() {
+        if s.peers[i].serial == s.attached { s.peers[i].shut = true }
+    }
+    s.attached = 0
+    finish(mut s, .Closed)
+}
+
+priv fn object_of_line(line: str) -> Option<gasho.json.Value> {
+    match try gasho.json.parse(line) {
+        .Ok(v) => if gasho.json.is_object(v) { .Some(v.clone()) } else { .None }
+        .Err(_) => .None
+    }
+}
+
+priv fn id_of(m: gasho.json.Value) -> Option<gasho.json.Value> {
+    match m.get("id") {
+        .Some(id) => if id.is_null() { .None } else { .Some(id.clone()) }
+        .None => .None
+    }
+}
+
+/// A line the agent wrote: to the gasho-daemon attached, else kept for the next one.
+priv fn from_agent(mut s: RelayState, line: str) needs { std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let m = match object_of_line(line) { .Some(m) => m.clone(), .None => { return } }
+    s.seq += 1
+    let seq = s.seq
+    let has_method = m.get("method").is_some()
+    let id = id_of(m)
+    let attached = s.attached != 0
+    match id {
+        .Some(id) => {
+            let k = key_of(id)
+            if has_method {
+                // The agent asks: kept until it is answered, given again to each gasho-daemon that attaches meanwhile.
+                put_ask(mut s.asks, Ask { key: k, line: Line { seq: seq, text: line.clone() } })
+                to_client(mut s, line)
+            } else {
+                let is_init = match s.init_id { .Some(i) => i.same(id), .None => false }
+                if is_init {
+                    if m.get("result") is .Some(result) { s.init = .Some(result.clone()) }
+                }
+                if attached {
+                    remove_request(mut s.requests, k)
+                    to_client(mut s, line)
+                } else {
+                    s.answers.push(Ask { key: k, line: Line { seq: seq, text: line.clone() } })
+                }
+            }
+        }
+        .None => {
+            if has_method {
+                if attached {
+                    to_client(mut s, line)
+                } else if !s.kept.put(seq, line) {
+                    s.lost = true
+                }
+            }
+        }
+    }
+}
+
+priv fn hello_message(s: RelayState, speaks: Speaks, pid: i64) -> str {
+    let h = gasho.json.object_new()
+    h.set("protocol", gasho.json.Value.UInt(speaks.protocol))
+    h.set_str("version", speaks.version)
+    h.set("pid", gasho.json.num(pid))
+    h.set("initialize", match s.init { .Some(v) => v.clone(), .None => gasho.json.Value.Null })
+    h.set("nextId", gasho.json.Value.UInt(s.next_id))
+    let inflight: Vec<gasho.json.Value> = []
+    for r in s.requests { inflight.push(r.message.clone()) }
+    h.set("inflight", gasho.json.Value.Arr(move inflight))
+    h.set("lost", gasho.json.Value.Bool(s.lost))
+    let o = gasho.json.object_new()
+    o.set("relay", move h)
+    gasho.json.write(o)
+}
+
+/// The first line of peer `at`: it attaches (or closes the relay), or it is dropped.
+priv fn first_line(mut s: RelayState, at: u64, line: str, speaks: Speaks, pid: i64) needs { std.sys.Fs, gasho.c.C } {
+    let first: gasho.json.Value = match try gasho.json.parse(line) {
+        .Ok(v) => v.clone()
+        .Err(_) => gasho.json.Value.Null
+    }
+    let op: str = match first.get("relay") {
+        .Some(r) => r.str_at("op") ?? "".clone()
+        .None => "".clone()
+    }
+    if op == "close" {
+        close_relay(mut s)
+        return
+    }
+    if op != "attach" {
+        s.peers[at].reading = false
+        s.peers[at].shut = true
+        return
+    }
+    s.serials += 1
+    let serial = s.serials
+    let hello = hello_message(s, speaks, pid)
+    s.lost = false
+    // What it kept, in the order the agent said it.
+    let given: Vec<Line> = Vec.new()
+    for a in s.asks { given.push(a.line.clone()) }
+    let kept = s.kept.take()
+    for l in kept { given.push(l.clone()) }
+    while s.answers.try_pop() is .Some(a) {
+        remove_request(mut s.requests, a.key)
+        given.push(a.line.clone())
+    }
+    given.sort_by({ a, b => a.seq.cmp(b.seq) })
+    // Another gasho-daemon attached before is let go.
+    for i in 0..s.peers.len() {
+        if s.attached != 0 && s.peers[i].serial == s.attached { s.peers[i].shut = true }
+    }
+    s.peers[at].serial = serial
+    s.attached = serial
+    s.peers[at].io.out.push_str(hello)
+    s.peers[at].io.out.push_byte('\n')
+    for l in given {
+        s.peers[at].io.out.push_str(l.text)
+        s.peers[at].io.out.push_byte('\n')
+    }
+}
+
+/// A line of the gasho-daemon that attached on peer `at`.
+priv fn from_client(mut s: RelayState, at: u64, line: str) {
+    let m = match object_of_line(line) { .Some(m) => m.clone(), .None => { return } }
+    let mine = s.peers[at].serial == s.attached
+    let op: Option<str> = match m.get("relay") {
+        .Some(r) => r.str_at("op")
+        .None => .None
+    }
+    if op is .Some(op) {
+        // Only the gasho-daemon attached closes the relay so: one let go of is not.
+        if op == "close" && mine {
+            close_relay(mut s)
+        } else if op == "detach" {
+            s.peers[at].reading = false
+            s.peers[at].shut = true
+            if mine { s.attached = 0 }
+        }
+        return
+    }
+    let id = id_of(m)
+    let method: Option<str> = m.str_at("method")
+    match id {
+        .Some(id) => {
+            match method {
+                .Some(method) => {
+                    // Answered by the relay once the agent has: an agent is initialized once.
+                    if method == "initialize" {
+                        if s.init is .Some(init) {
+                            if mine {
+                                let o = gasho.json.object_new()
+                                o.set_str("jsonrpc", "2.0")
+                                o.set("id", id.clone())
+                                o.set("result", init.clone())
+                                to_client(mut s, gasho.json.write(o))
+                            }
+                            return
+                        }
+                        s.init_id = .Some(id.clone())
+                    }
+                    if id.as_u64() is .Some(n) {
+                        if n + 1 > s.next_id { s.next_id = n + 1 }
+                    }
+                    let k = key_of(id)
+                    let found = false
+                    for i in 0..s.requests.len() {
+                        if s.requests[i].key == k {
+                            s.requests[i].message = m.clone()
+                            found = true
+                        }
+                    }
+                    if !found { s.requests.push(Request { key: k, message: m.clone() }) }
+                }
+                .None => remove_ask(mut s.asks, key_of(id))
+            }
+        }
+        .None => {}
+    }
+    to_agent(mut s, line)
+}
+
+priv fn accept_peers(mut s: RelayState, listener: i32) needs { std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    loop {
+        let fd = gasho.c.C.unix_accept(listener)
+        if fd < 0 {
+            if !gasho.tn.is_would_block(fd) {
+                gasho.util.log("the relay could not take a connection: ${gasho.tn.os_error(fd)}")
+                wait_ms(100)
+            }
+            return
+        }
+        let fd32 = fd.to_i32()
+        gasho.c.C.fd_nonblock(fd32, 1)
+        s.peers.push(Peer { fd: fd32, io: buffers(), serial: 0, reading: true, shut: false, mute: false })
+    }
+}
+
+priv fn wait_ms(ms: i64) needs { gasho.c.C } {
+    let none: Vec<i32> = []
+    let events: Vec<i32> = []
+    let _ = gasho.c.C.poll(none, mut events, ms)
+}
+
+priv fn now_millis() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+
+/// What peer `at` sent: its lines, and its end.
+priv fn read_peer(mut s: RelayState, at: u64, speaks: Speaks, pid: i64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let buf = Vec.filled<u8>(65536, 0)
+    let n = gasho.c.C.fd_read(s.peers[at].fd, mut buf)
+    if n < 0 && gasho.tn.is_would_block(n) { return }
+    let ended = n <= 0
+    if !ended { s.peers[at].io.rx.push_bytes(buf[0..n.to_u64()]) }
+    let bad = false
+    while s.peers[at].reading && s.end is .None {
+        let line = match next_line(mut s.peers[at].io.rx, ended, mut bad) {
+            .Some(l) => l
+            .None => { break }
+        }
+        if s.peers[at].serial == 0 {
+            first_line(mut s, at, line, speaks, pid)
+        } else {
+            from_client(mut s, at, line)
+        }
+    }
+    if ended || bad {
+        // Detached, or the connection ended: what the agent says from now on is kept.
+        s.peers[at].reading = false
+        s.peers[at].shut = true
+        if s.peers[at].serial == s.attached { s.attached = 0 }
+    }
+}
+
+/// Writes what waits for the peers, and closes those that are done.
+priv fn flush_peers(mut s: RelayState) needs { gasho.c.C } {
+    let i: u64 = 0
+    while i < s.peers.len() {
+        if !s.peers[i].mute && !write_some(mut s.peers[i].io, s.peers[i].fd) {
+            s.peers[i].mute = true
+            s.peers[i].io.out.clear()
+            s.peers[i].io.sent = 0
+        }
+        if s.peers[i].shut && !s.peers[i].mute && !pending_out(s.peers[i].io) {
+            gasho.c.C.shutdown_write(s.peers[i].fd)
+            s.peers[i].mute = true
+        }
+        if !s.peers[i].reading && s.peers[i].mute {
+            gasho.c.C.fd_close(s.peers[i].fd)
+            let _ = try s.peers.remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn flush_agent(mut s: RelayState) needs { gasho.c.C } {
+    if s.agent_in < 0 { return }
+    if !write_some(mut s.agent, s.agent_in) {
+        gasho.c.C.fd_close(s.agent_in)
+        s.agent_in = -1i32
+    }
+}
+
+/// Relays the agent whose output and input these are to the gasho-daemons that attach on `listener`, until the agent
+/// ends or the relay is told to close. Closes `agent_in` and `listener`; `agent_out` is the caller's.
+pub fn serve(agent_out: i32, agent_in: i32, listener: i32, cfg: RelayConfig, speaks: Speaks, pid: i64) -> End needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    gasho.c.C.fd_nonblock(agent_out, 1)
+    gasho.c.C.fd_nonblock(agent_in, 1)
+    let s = RelayState {
+        peers: Vec.new(),
+        serials: 0,
+        attached: 0,
+        init_id: .None,
+        init: .None,
+        next_id: 1,
+        requests: Vec.new(),
+        asks: Vec.new(),
+        answers: Vec.new(),
+        kept: Kept { file: cfg.kept.clone(), limit: cfg.keep, bytes: 0, out: -1i32 },
+        lost: false,
+        seq: 0,
+        agent: buffers(),
+        agent_in: agent_in,
+        end: .None,
+    }
+    let agent_rx = std.bytes.Bytes.new()
+    let buf = Vec.filled<u8>(65536, 0)
+    while s.end is .None {
+        flush_agent(mut s)
+        flush_peers(mut s)
+        let fds: Vec<i32> = [listener, agent_out, if s.agent_in >= 0 && pending_out(s.agent) { s.agent_in } else { -1i32 }]
+        let events: Vec<i32> = [gasho.tn.READ, gasho.tn.READ, gasho.tn.WRITE]
+        for p in s.peers {
+            let want = (if p.reading { gasho.tn.READ } else { 0i32 }) | (if !p.mute && pending_out(p.io) { gasho.tn.WRITE } else { 0i32 })
+            fds.push(if want == 0 { -1i32 } else { p.fd })
+            events.push(want)
+        }
+        let watched = s.peers.len()
+        if gasho.c.C.poll(fds, mut events, -1i64) < 0 {
+            wait_ms(100)
+            continue
+        }
+        // The peers first: what a gasho-daemon said before it went is heard before what the agent says after.
+        for i in 0..watched {
+            if s.end is .None && s.peers[i].reading && events[i + 3] != 0 && events[i + 3] != gasho.tn.WRITE {
+                read_peer(mut s, i, speaks, pid)
+            }
+        }
+        if events[0] != 0 { accept_peers(mut s, listener) }
+        if events[1] != 0 && s.end is .None {
+            let n = gasho.c.C.fd_read(agent_out, mut buf)
+            let ended = n <= 0 && !(n < 0 && gasho.tn.is_would_block(n))
+            if n > 0 { agent_rx.push_bytes(buf[0..n.to_u64()]) }
+            let bad = false
+            loop {
+                let line = match next_line(mut agent_rx, ended, mut bad) {
+                    .Some(l) => l
+                    .None => { break }
+                }
+                from_agent(mut s, line)
+            }
+            if ended || bad {
+                for i in 0..s.peers.len() {
+                    if s.peers[i].serial == s.attached { s.peers[i].shut = true }
+                }
+                s.attached = 0
+                finish(mut s, .AgentEnded)
+            }
+        }
+    }
+    // What is still to be sent to the gasho-daemons (and, told to close, to the agent) goes, then the connections close.
+    let until = now_millis() + LAST_WAIT_MS
+    loop {
+        flush_agent(mut s)
+        flush_peers(mut s)
+        let waiting = s.agent_in >= 0 && pending_out(s.agent)
+        for p in s.peers {
+            if !p.mute && pending_out(p.io) { waiting = true }
+        }
+        if !waiting || now_millis() >= until { break }
+        wait_ms(5)
+    }
+    if s.agent_in >= 0 { gasho.c.C.fd_close(s.agent_in) }
+    for p in s.peers { gasho.c.C.fd_close(p.fd) }
+    if s.kept.out >= 0 { gasho.c.C.fd_close(s.kept.out) }
+    gasho.c.C.fd_close(listener)
+    s.end ?? End.Closed
+}
+
+/// Waits `ms` at most for the agent to end, reading (and dropping) what it still writes; whether it did.
+priv fn agent_ended(pid: i32, agent_out: i32, ms: u64) -> bool needs { std.sys.Clock, gasho.c.C } {
+    let until = now_millis() + ms
+    let buf = Vec.filled<u8>(65536, 0)
+    loop {
+        if gasho.c.C.waitpid(pid, 0u8) != -2 { return true }
+        if now_millis() >= until { return false }
+        while gasho.c.C.fd_read(agent_out, mut buf) > 0 {}
+        wait_ms(10)
+    }
+    false
+}
+
+/// `gasho-daemon acp-relay <config.json>`: runs the agent of the settings and relays it, until it ends.
+pub fn main(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if args.len() == 0 {
+        std.sys.Stdio.eprintln("usage: gasho-daemon acp-relay <config.json>")
+        return 2u8
+    }
+    let file = args[0].clone()
+    let text: Result<str, str> = match gasho.fsx.read_text(file) {
+        .Some(t) => .Ok(t.clone())
+        .None => .Err(if gasho.fsx.exists(file) { "the file cannot be read".clone() } else { "No such file or directory (os error 2)".clone() })
+    }
+    let read: Result<RelayConfig, str> = match text {
+        .Ok(t) => read_config(t)
+        .Err(e) => .Err(e.clone())
+    }
+    let cfg = match read {
+        .Ok(c) => c.clone()
+        .Err(e) => {
+            std.sys.Stdio.eprintln("cannot read $file: $e")
+            return 1u8
+        }
+    }
+    let code = run_relay(cfg)
+    remove_files(cfg)
+    code
+}
+
+priv fn run_relay(cfg: RelayConfig) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let listener = match listen(cfg.socket) {
+        .Ok(fd) => fd
+        .Err(e) => {
+            gasho.util.log("the relay cannot listen on ${cfg.socket}: $e")
+            return 1u8
+        }
+    }
+    let child = match gasho.acp.rpc.spawn_piped(cfg.bin, cfg.args, cfg.cwd, cfg.env) {
+        .Ok(c) => c.clone()
+        .Err(e) => {
+            gasho.util.log("the relay cannot start ${cfg.bin}: ${gasho.tn.os_error(e)}")
+            gasho.c.C.fd_close(listener)
+            return 1u8
+        }
+    }
+    let words = std.text.join(cfg.args, " ")
+    gasho.util.log("the relay ${cfg.name} runs ${cfg.bin} $words (pid ${child.pid})")
+    let end = serve(child.stdout, child.stdin, listener, cfg, Speaks.this(), child.pid.to_i64())
+    let ended = if end == End.Closed {
+        agent_ended(child.pid, child.stdout, AGENT_END_WAIT_MS)
+    } else {
+        false
+    }
+    if !ended {
+        if end == End.Closed {
+            gasho.util.log("the agent did not end once its input was closed; killing it")
+            let _ = gasho.c.C.kill(child.pid, 9i32)
+        }
+        let _ = gasho.c.C.waitpid(child.pid, 1u8)
+    }
+    gasho.c.C.fd_close(child.stdout)
+    let how = match end { .AgentEnded => "AgentEnded".clone(), .Closed => "Closed".clone() }
+    gasho.util.log("the relay ${cfg.name} ends ($how)")
+    0u8
+}
+
+// ---- gasho-daemon's side ----
+
+/// How a command is put in a systemd user scope of its own.
+pub enum Scope {
+    /// Where the terminals get one (gasho.terminals).
+    Own(gasho.terminals.Terminals)
+    /// As it is.
+    Same
+    /// These words in its place (the tests').
+    Words(Vec<str>)
+}
+
+/// Starts a relay of given settings (written beside its socket).
+pub linear enum Launch {
+    /// As a process of its own: `program acp-relay <config.json>` with `env` ("NAME=value"), in a session of its own
+    /// (setsid) and in a scope of its own, writing its log beside its socket.
+    Process { program: str, env: Vec<str>, scope: Scope }
+    /// Told to one who starts the relay in its place and answers with its process (-1 for one run in this process): the
+    /// tests'.
+    Hosted(std.sync.Sink<Hosting>)
+}
+
+/// A relay to start, and where to answer.
+pub linear struct Hosting {
+    pub cfg: RelayConfig
+    pub reply: std.sync.Sink<i64>
+}
+
+pub fn process_launch(program: str, env: Vec<str>, move scope: Scope) -> Launch {
+    Launch.Process { program: program.clone(), env: env.clone(), scope: move scope }
+}
+
+priv fn launch_release(move l: Launch) {
+    match move l {
+        .Process { program: _, env: _, scope: _ } => {}
+        .Hosted(sink) => sink.release()
+    }
+}
+
+/// Starts it: the relay's process, -1 when it is none of this one's.
+pub fn launch_relay(l: Launch, cfg: RelayConfig) -> Result<i32, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Process, gasho.c.C } {
+    match l {
+        .Process { program, env, scope } => {
+            let words = relay_command(program, cfg.file())
+            let command: Vec<str> = match scope {
+                .Own(t) => t.in_own_scope("gasho-acp-relay-${cfg.name}", words)
+                .Same => words.clone()
+                .Words(w) => w.clone()
+            }
+            let spec = gasho.tn.Spec { cwd: "".clone(), failed: "".clone(), paths: gasho.tn.candidates(command[0], env), args: command.clone(), env: env.clone() }
+            let bytes = match try spec.encode() { .Ok(b) => b, .Err(e) => { return .Err(e.message) } }
+            let log = gasho.c.C.open_write(std.bytes.of_str(cfg.log_file()), 1u8, 0o600u32)
+            if log < 0 { return .Err(gasho.tn.os_error(log)) }
+            let fd = log.to_i32()
+            let pid = gasho.c.C.spawn(bytes, -1i32, fd, fd, 1u8)
+            gasho.c.C.fd_close(fd)
+            if pid < 0 { return .Err(gasho.tn.os_error(pid)) }
+            .Ok(pid.to_i32())
+        }
+        .Hosted(sink) => {
+            let ch = std.sync.Channel.unbounded<i64>()
+            let reply = ch.sink()
+            match sink.try_send(Hosting { cfg: cfg.clone(), reply: move reply }) {
+                .Ok(_) => {}
+                .Err(e) => {
+                    match move e {
+                        .Full { item } => release_hosting(move item)
+                        .Closed { item } => release_hosting(move item)
+                    }
+                }
+            }
+            let got = try ch.recv()
+            ch.close_drain({ move p => let _ = p })
+            match got {
+                .Ok(pid) => .Ok(pid.to_i32())
+                .Err(_) => .Err("nobody hosts the relay".clone())
+            }
+        }
+    }
+}
+
+priv fn release_hosting(move h: Hosting) {
+    let Hosting { cfg: _, reply } = move h
+    reply.release()
+}
+
+/// Why gasho-daemon could not attach to a relay.
+pub enum AttachError {
+    /// Nobody listens on its socket: the relay ended (what it left is removed).
+    Gone
+    /// It speaks a protocol this gasho-daemon does not: stop it (Relays.stop).
+    Unsupported(Hello)
+    Failed(str)
+}
+
+/// A connection to a relay just attached to: what it said, and the answers taken over by their numbers. What the relay
+/// gives again is read once `reading` goes.
+pub linear struct Attached {
+    pub conn: gasho.acp.rpc.Conn
+    pub hello: Hello
+    pub adopted: Vec<gasho.acp.rpc.Adopted>
+    pub reading: gasho.acp.rpc.Reading
+}
+
+pub fn Attached.split(move a: Attached) -> (gasho.acp.rpc.Conn, Hello, Vec<gasho.acp.rpc.Adopted>, gasho.acp.rpc.Reading) {
+    let Attached { conn, hello, adopted, reading } = move a
+    (move conn, move hello, move adopted, move reading)
+}
+
+/// A relay just started, and the connection to it.
+pub linear struct Started {
+    pub name: str
+    pub conn: gasho.acp.rpc.Conn
+}
+
+pub fn Started.split(move s: Started) -> (str, gasho.acp.rpc.Conn) {
+    let Started { name, conn } = move s
+    (move name, move conn)
+}
+
+/// The relays of one kind of agent, in a folder of their own of the state folder.
+pub linear struct Relays {
+    dir: str
+    launch: Launch
+    keep: u64
+    start_wait_ms: u64
+    attach_wait_ms: u64
+    close_wait_ms: u64
+}
+
+pub fn Relays.new(dir: str, move launch: Launch) -> Relays {
+    Relays { dir: dir.clone(), launch: move launch, keep: KEEP, start_wait_ms: RELAY_START_WAIT_MS, attach_wait_ms: ATTACH_WAIT_MS, close_wait_ms: CLOSE_WAIT_MS }
+}
+
+/// Relays that keep `keep` bytes of updates while nobody is attached (the tests' small one).
+pub fn Relays.keeping(mut r: Relays, keep: u64) {
+    r.keep = keep
+}
+
+/// Shorter waits (the tests').
+pub fn Relays.waiting(mut r: Relays, start_ms: u64, attach_ms: u64, close_ms: u64) {
+    r.start_wait_ms = start_ms
+    r.attach_wait_ms = attach_ms
+    r.close_wait_ms = close_ms
+}
+
+pub fn Relays.release(move r: Relays) {
+    let Relays { dir: _, launch, keep: _, start_wait_ms: _, attach_wait_ms: _, close_wait_ms: _ } = move r
+    launch_release(move launch)
+}
+
+priv fn Relays.socket_of(r: Relays, name: str) -> str { gasho.util.join(r.dir, "$name.sock") }
+
+priv fn Relays.config_of(r: Relays, name: str) -> RelayConfig {
+    RelayConfig { name: name.clone(), socket: r.socket_of(name), kept: gasho.util.join(r.dir, "$name.kept"), bin: "".clone(), args: Vec.new(), cwd: "".clone(), env: Vec.new(), keep: r.keep }
+}
+
+/// The relays whose sockets are here.
+pub fn Relays.names(r: Relays) -> Vec<str> needs { std.sys.Fs } {
+    let entries = match try { std.sys.Fs.list(r.dir)? } { .Ok(e) => e, .Err(_) => { return Vec.new() } }
+    let names: Vec<str> = Vec.new()
+    for e in entries {
+        if e.name.ends_with(".sock") { names.push(e.name[0..(e.name.len() - 5)].clone()) }
+    }
+    names.sort_by({ a, b => a.cmp(b) })
+    names
+}
+
+priv fn random_name() -> str needs { std.sys.Random, gasho.c.C } {
+    let bytes = match try { std.sys.Random.bytes(4u64)? } {
+        .Ok(b) => b
+        .Err(_) => {
+            let pid = gasho.c.C.getpid()
+            return "r$pid"
+        }
+    }
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    out.push_byte('r')
+    let view = std.bytes.of_str(digits)
+    for b in bytes {
+        out.push_byte(view[(b >> 4).to_u64()])
+        out.push_byte(view[(b & 15).to_u64()])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Starts `command` in a new relay, and attaches to it: its name, and the connection.
+pub fn Relays.start(r: Relays, agent: str, command: AgentCommand, move hear: std.sync.Sink<gasho.acp.rpc.Incoming>) -> Result<Started, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    match private_dir(r.dir) {
+        .Ok(_) => {}
+        .Err(e) => {
+            hear.release()
+            return .Err("中継のフォルダーを作れませんでした：$e")
+        }
+    }
+    // Short, for the path of its socket: few relays run at once.
+    let name = random_name()
+    let cfg = r.config_of(name)
+    // Unix sockets take a path of about 100 bytes at most (104 on macOS).
+    if cfg.socket.len() > 100 {
+        hear.release()
+        return .Err("中継のソケットのパスが長すぎます：${cfg.socket}")
+    }
+    cfg.bin = command.bin.clone()
+    cfg.args = command.args.clone()
+    cfg.cwd = command.cwd.clone()
+    cfg.env = command.env.clone()
+    match try { gasho.terminals.write_private(cfg.file(), "${cfg.write()}\n")? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            hear.release()
+            return .Err(e.message)
+        }
+    }
+    let relay = match launch_relay(r.launch, cfg) {
+        .Ok(pid) => pid
+        .Err(e) => {
+            hear.release()
+            remove_files(cfg)
+            return .Err("中継を起動できませんでした：$e")
+        }
+    }
+    let deadline = now_millis() + r.start_wait_ms
+    loop {
+        let fd = gasho.c.C.unix_connect(std.bytes.of_str(cfg.socket), 5000u64)
+        if fd >= 0 {
+            // A relay this gasho-daemon starts is of its own version.
+            let why: str = match attach_over(agent, fd.to_i32(), move hear, false, r.attach_wait_ms) {
+                .Ok(a) => {
+                    let (conn, _, adopted, reading) = a.split()
+                    reading.go()
+                    drop_adopted_relay(move adopted)
+                    if relay >= 0 { gasho.c.C.reap_later(relay) }
+                    return .Ok(Started { name: name.clone(), conn: move conn })
+                }
+                .Err(.Failed(e)) => e.clone()
+                .Err(_) => "中継が答えませんでした。".clone()
+            }
+            r.give_up(cfg, relay)
+            return .Err(why)
+        }
+        if now_millis() >= deadline { break }
+        wait_ms(50)
+    }
+    hear.release()
+    // The end of its log tells why (read before it is removed).
+    let text = gasho.js.trim(gasho.fsx.read_text(cfg.log_file()) ?? "".clone())
+    let lines: Vec<str> = text.split("\n")
+    let from = if lines.len() > 5 { lines.len() - 5 } else { 0u64 }
+    let last: Vec<str> = []
+    for i in from..lines.len() { last.push(lines[i].clone()) }
+    let tail = std.text.join(last, "\n")
+    r.give_up(cfg, relay)
+    let why = if tail.is_empty() { "".clone() } else { "：\n$tail" }
+    .Err("中継が起動しませんでした$why")
+}
+
+priv fn drop_adopted_relay(move v: Vec<gasho.acp.rpc.Adopted>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move a =>
+            let (_, w) = a.split()
+            w.forget()
+        })
+    }
+}
+
+/// Ends a relay just started that is not used, and its agent, which gasho-daemon runs as its own child instead: told to
+/// close, and killed when it does not end by that.
+priv fn Relays.give_up(r: Relays, cfg: RelayConfig, relay: i32) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    r.stop(cfg.name)
+    if relay >= 0 {
+        let until = now_millis() + r.close_wait_ms
+        while gasho.c.C.waitpid(relay, 0u8) == -2 {
+            if now_millis() >= until {
+                gasho.util.log("the relay ${cfg.name} did not close; killing it and its agent")
+                // To the relay's process group, which its agent is in: the relay leads a session of its own, and is
+                // not reaped yet, so the number is still its.
+                let _ = gasho.c.C.kill(-relay, 9i32)
+                let _ = gasho.c.C.waitpid(relay, 1u8)
+                break
+            }
+            wait_ms(10)
+        }
+    }
+    remove_files(cfg)
+}
+
+/// Attaches again to the relay `name`.
+pub fn Relays.attach(r: Relays, agent: str, name: str, move hear: std.sync.Sink<gasho.acp.rpc.Incoming>) -> Result<Attached, AttachError> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C } {
+    let socket = r.socket_of(name)
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), 5000u64)
+    if fd < 0 {
+        hear.release()
+        if gasho.tn.is_gone(fd) {
+            remove_files(r.config_of(name))
+            return .Err(.Gone)
+        }
+        return .Err(.Failed("$socket: ${gasho.tn.os_error(fd)}"))
+    }
+    attach_over(agent, fd.to_i32(), move hear, true, r.attach_wait_ms)
+}
+
+/// Stops the relay `name`, and its agent: every version of the relay takes `close`.
+pub fn Relays.stop(r: Relays, name: str) needs { std.sys.Fs, gasho.c.C } {
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(r.socket_of(name)), 5000u64)
+    if fd >= 0 {
+        let c = fd.to_i32()
+        let _ = gasho.tn.write_all(c, std.bytes.of_str(gasho.acp.rpc.RELAY_CLOSE))
+        gasho.c.C.shutdown_write(c)
+        gasho.c.C.fd_close(c)
+    } else if gasho.tn.is_gone(fd) {
+        remove_files(r.config_of(name))
+    }
+}
+
+/// The relay's first line, and what was read past it.
+priv struct FirstLine {
+    line: str
+    leftover: Vec<u8>
+}
+
+priv fn read_first(fd: i32, wait: u64) -> Result<FirstLine, AttachError> needs { std.sys.Clock, gasho.c.C } {
+    let got = std.bytes.Bytes.new()
+    let buf = Vec.filled<u8>(65536, 0)
+    let until = now_millis() + wait
+    loop {
+        let view = got.view_of()
+        let end = std.bytes.find_byte(view, 0, view.len(), '\n')
+        if end < view.len() {
+            return .Ok(FirstLine { line: std.text.from_utf8_lossy(view[0..end]), leftover: std.slice.to_vec(view[(end + 1)..view.len()]) })
+        }
+        let now = now_millis()
+        if now >= until { break }
+        let fds: Vec<i32> = [fd]
+        let events: Vec<i32> = [gasho.tn.READ]
+        let _ = gasho.c.C.poll(fds, mut events, (until - now).to_i64())
+        if events[0] == 0 { continue }
+        let n = gasho.c.C.fd_read(fd, mut buf)
+        if n > 0 {
+            got.push_bytes(buf[0..n.to_u64()])
+        } else if n == 0 {
+            if got.len() == 0 { return .Err(.Gone) }
+            return .Ok(FirstLine { line: std.text.from_utf8_lossy(got.view_of()), leftover: Vec.new() })
+        } else if !gasho.tn.is_would_block(n) {
+            return .Err(.Failed(gasho.tn.os_error(n)))
+        }
+    }
+    .Err(.Failed("中継が答えませんでした。".clone()))
+}
+
+/// Attaches over a connection to a relay: says this gasho-daemon's protocol and version, and reads the relay's Hello.
+/// `check`: refused when the relay speaks a protocol this one does not.
+priv fn attach_over(agent: str, fd: i32, move hear: std.sync.Sink<gasho.acp.rpc.Incoming>, check: bool, wait: u64) -> Result<Attached, AttachError> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C } {
+    let relay = gasho.json.object_new()
+    relay.set_str("op", "attach")
+    relay.set("protocol", gasho.json.Value.UInt(PROTOCOL))
+    relay.set_str("version", gasho.daemon.DAEMON_VERSION)
+    let first = gasho.json.object_new()
+    first.set("relay", move relay)
+    if !gasho.tn.write_all(fd, std.bytes.of_str("${gasho.json.write(first)}\n")) {
+        hear.release()
+        gasho.c.C.fd_close(fd)
+        return .Err(.Failed("中継に書けませんでした。".clone()))
+    }
+    let read = match read_first(fd, wait) {
+        .Ok(f) => f.clone()
+        .Err(e) => {
+            hear.release()
+            gasho.c.C.fd_close(fd)
+            return .Err(e.clone())
+        }
+    }
+    let hello: Option<Hello> = match try gasho.json.parse(read.line) {
+        .Ok(v) => match v.get("relay") { .Some(h) => hello_of(h), .None => .None }
+        .Err(_) => .None
+    }
+    let hello = match hello {
+        .Some(h) => h.clone()
+        .None => {
+            hear.release()
+            gasho.c.C.fd_close(fd)
+            return .Err(.Failed("中継の答えが読めませんでした。".clone()))
+        }
+    }
+    if check && (hello.protocol < OLDEST || hello.protocol > PROTOCOL) {
+        hear.release()
+        gasho.c.C.fd_close(fd)
+        return .Err(.Unsupported(hello.clone()))
+    }
+    let inflight: Vec<u64> = []
+    for m in hello.inflight {
+        if m.get("id") is .Some(id) {
+            if id.as_u64() is .Some(n) { inflight.push(n) }
+        }
+    }
+    let leftover = std.bytes.Bytes.new()
+    leftover.push_bytes(read.leftover)
+    match try gasho.acp.rpc.over_relay(agent, fd, move leftover, move hear, hello.next_id, inflight) {
+        .Ok(r) => {
+            let (conn, adopted, reading) = r.split()
+            .Ok(Attached { conn: move conn, hello: hello.clone(), adopted: move adopted, reading: move reading })
+        }
+        .Err(e) => .Err(.Failed(e.message))
+    }
+}

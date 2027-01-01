@@ -158,7 +158,7 @@ pub fn discover_hub(server: str) -> Result<str, NoNewUrl> needs { std.sys.Net, s
         let got = try gasho.http.request(gasho.http.Request { method: "GET", url: url.clone(), headers: headers, body: Vec.new(), timeout_ms: left, max_redirects: 0u64, max_body: 65536u64 })
         let answer = match got {
             .Ok(r) => Answer { status: r.status, location: r.header("location"), body: r.text() }
-            .Err(e) => { return .Err(.NoAnswer("fetch failed: ${e.message}")) }
+            .Err(e) => { return .Err(.NoAnswer("fetch failed: ${fetch_error(e.message)}")) }
         }
         match discover_step(server, url, hops, answer) {
             .Ask(next) => {
@@ -169,6 +169,21 @@ pub fn discover_hub(server: str) -> Result<str, NoNewUrl> needs { std.sys.Net, s
             .No(no) => { return .Err(move no) }
         }
     }
+}
+
+/// A failed request in the words of the Rust build's HTTP client (ureq).
+priv fn fetch_error(message: str) -> str {
+    if message.starts_with("unsupported URL scheme: ") { return "bad uri: unknown scheme: ${message[24..message.len()]}" }
+    if !message.starts_with("os error ") { return message.clone() }
+    let said = match message[9..message.len()].clone() {
+        "101" => "Network is unreachable"
+        "104" => "Connection reset by peer"
+        "110" => "Connection timed out"
+        "111" => "Connection refused"
+        "113" => "No route to host"
+        _ => { return message.clone() }
+    }
+    "io: $said ($message)"
 }
 
 /// Registers this machine with the Gasho server at `server`, with the code its screen gave.
@@ -186,7 +201,7 @@ pub fn register(server: str, code: str, name: str, allow_http: bool) -> Credenti
     let got = try gasho.http.request(gasho.http.Request { method: "POST", url: "$base/api/pair", headers: headers, body: std.slice.to_vec(body.view_of()) })
     let res = match got {
         .Ok(r) => r
-        .Err(e) => { fail Bad { message: "fetch failed: ${e.message}" } }
+        .Err(e) => { fail Bad { message: "fetch failed: ${fetch_error(e.message)}" } }
     }
     let data = match try gasho.json.parse(res.text()) {
         .Ok(v) => v

@@ -54,7 +54,7 @@ priv fn read_object(file: str) -> gasho.json.Value needs { std.sys.Fs } fails { 
     let text = try { std.sys.Fs.read_text(file)? } catch {
         std.sys.IoError { kind, path } => {
             if kind == .NotFound { return gasho.json.object_new() }
-            fail Bad { message: "$file: could not be read" }
+            fail Bad { message: "$file: ${gasho.fsx.rust_error(kind)}" }
         }
         std.Malformed { .. } => { fail Bad { message: "$file: stream did not contain valid UTF-8" } }
     }
@@ -103,7 +103,7 @@ pub fn set(state_dir: str, name: str, on: bool) -> bool needs { std.sys.Fs, gash
         let c = std.ffi.CStr.from_str(file)?
         let _ = gasho.c.C.chmod(c, 0o600u32)
     } catch {
-        std.sys.IoError { path, .. } => { fail Bad { message: "$file: could not write $path" } }
+        std.sys.IoError { kind, .. } => { fail Bad { message: "$file: ${gasho.fsx.rust_error(kind)}" } }
         std.Malformed { .. } => { fail Bad { message: "$file: not a path" } }
     }
     before != on

@@ -680,31 +680,42 @@ test "what the person pasted is handed on without the tags claude code puts arou
 }
 
 // Rust: asleep::tests::the_work_goes_on_in_the_mode_noted_last_when_the_screen_tells_of_the_limit_instead
+// In two halves: each case starts a session (about 6 s), and together they pass the limit of one test.
+priv fn ao_noted_modes(from: u64, to: u64) needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let noteds: Vec<str> = ["auto".clone(), "default".clone(), "auto".clone(), "".clone(), "auto".clone(), "".clone()]
+    let tolds: Vec<str> = ["".clone(), "".clone(), "default".clone(), "auto".clone(), "a new mode".clone(), "".clone()]
+    let modes: Vec<str> = ["auto".clone(), "manual".clone(), "manual".clone(), "auto".clone(), "plan".clone(), "plan".clone()]
+    for i in from..to {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        ao_footer(x, AO_AT_LIMIT)
+        if noteds[i] != "" { ao_transcript(f, AS_SID, [ao_permission_mode(noteds[i])]) }
+        if tolds[i] != "" { ao_hook(mut d, mut l, f, tolds[i], "") }
+        let h = ao_asked_at_opus(mut d, mut l, f, fake)
+        ao_listed(x, AS_FORK)
+        assert lt_ok(ao_answer(mut d, mut l, fake, h, "h1"))
+        assert ao_after(as_args(x.term, 0u64), "--permission-mode") == modes[i]
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
 test "the work goes on in the mode noted last when the screen tells of the limit instead" {
     provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
-        let noteds: Vec<str> = ["auto".clone(), "default".clone(), "auto".clone(), "".clone(), "auto".clone(), "".clone()]
-        let tolds: Vec<str> = ["".clone(), "".clone(), "default".clone(), "auto".clone(), "a new mode".clone(), "".clone()]
-        let modes: Vec<str> = ["auto".clone(), "manual".clone(), "manual".clone(), "auto".clone(), "plan".clone(), "plan".clone()]
-        for i in 0..6u64 {
-            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
-            defer tmp.close() catch { _ => {} }
-            let l = lt_loop()?
-            defer lt_close(move l)
-            let f = lt_fix(tmp.path().clone())
-            let d = as_daemon(f)
-            let x = as_setup(mut d, f)
-            let fake = as_fake(x)
-            as_refresh(mut d, mut l, fake)
-            ao_footer(x, AO_AT_LIMIT)
-            if noteds[i] != "" { ao_transcript(f, AS_SID, [ao_permission_mode(noteds[i])]) }
-            if tolds[i] != "" { ao_hook(mut d, mut l, f, tolds[i], "") }
-            let h = ao_asked_at_opus(mut d, mut l, f, fake)
-            ao_listed(x, AS_FORK)
-            assert lt_ok(ao_answer(mut d, mut l, fake, h, "h1"))
-            assert ao_after(as_args(x.term, 0u64), "--permission-mode") == modes[i]
-            lt_release(move fake)
-            as_end(move x)
-        }
+        ao_noted_modes(0u64, 3u64)?
+    }
+}
+
+test "the work goes on in the mode noted last when the screen tells of the limit instead (a plan and a mode not known)" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        ao_noted_modes(3u64, 6u64)?
     }
 }
 

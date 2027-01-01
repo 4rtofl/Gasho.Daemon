@@ -383,7 +383,7 @@ pub fn fork_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
         return
     }
     if codex_has(d, session_id) {
-        answer_request(mut d, mut l, move to, failed("unported: the sessions of Codex and the agents over ACP cannot be forked"))
+        d.codex.asked.push(.Fork { id: session_id.clone(), name: move name, chrome: chrome == .Some(true), account: move account, to: move to })
         return
     }
     spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.Fork { id: session_id.clone(), name: move name, chrome: chrome, account: move account, to: move to }))
@@ -415,7 +415,7 @@ pub fn resume_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
         return
     }
     if codex_has(d, session_id) {
-        answer_request(mut d, mut l, move to, failed("unported: the sessions of Codex cannot be resumed"))
+        d.codex.asked.push(.Resume { id: session_id.clone(), account: move account, to: move to })
         return
     }
     let open = tracked_index(d, session_id).is_some()
