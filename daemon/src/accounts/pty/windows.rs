@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::sync::Arc;
 
@@ -39,14 +40,10 @@ impl Terminal {
         env: &[(String, String)],
         (rows, cols): (u16, u16),
     ) -> std::io::Result<Started> {
-        let pty = Arc::new(Pty::spawn(
-            file,
-            args,
-            &crate::util::home_dir(),
-            env.iter().map(|(k, v)| (k.as_str(), v.as_str())),
-            cols,
-            rows,
-        )?);
+        let path = env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH"));
+        let program = gasho_os::process::find_program(file, path.map(|(_, v)| OsStr::new(v)))
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("{file} is not there")))?;
+        let pty = Arc::new(Pty::spawn(&program, args, &crate::util::home_dir(), env, cols, rows)?);
         Ok(Started {
             input: pty.input()?,
             output: pty.output()?,
