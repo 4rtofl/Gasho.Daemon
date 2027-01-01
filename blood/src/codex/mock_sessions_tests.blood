@@ -14,7 +14,7 @@ priv struct MockServe {
 priv fn mock_serve(move a: MockServe) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C } {
     provide { std.mem.Arena } {
         let app = gasho.mock.cx_app_new(gasho.mock.codex_store_of(a.dir), a.listener)
-        app.server.background_floor = 500
+        app.server.background_floor = 2000
         let stop = "${a.dir}/stop"
         let until = gasho.time.now_ms() + 60000
         while !gasho.fsx.exists(stop) && gasho.time.now_ms() < until { app.poll(10) }
@@ -53,7 +53,11 @@ test "the mock of Codex's commands in the background are listed until they end" 
         assert s.input(thread, CodexInput { text: "/mock:background".clone() }).ok
 
         assert mock_listed(s, heard, 2) == "shell:npm test,shell:npm run build"
+        // The turn's end is told after its background commands.
+        let until = gasho.time.now_ms() + 5000
+        while s.sessions()[0].status != .Idle && gasho.time.now_ms() < until { std.sys.Clock.sleep(std.time.millis(5i64)) }
         assert s.sessions()[0].status == .Idle
+        assert mock_listed(s, heard, 2) == "shell:npm test,shell:npm run build"
         assert mock_listed(s, heard, 1) == "shell:npm run build"
         assert mock_listed(s, heard, 0) == ""
 
