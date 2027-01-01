@@ -4040,6 +4040,13 @@
         "handedOver": {
           "type": "boolean"
         },
+        "machine": {
+          "description": "Once `handedOver`: the working server's ID at the Gasho server, and the one it had on the direct way, for a screen to find again what it keeps by it.",
+          "type": "string"
+        },
+        "machineBefore": {
+          "type": "string"
+        },
         "registered": {
           "type": "boolean"
         }

@@ -275,6 +275,8 @@ impl Direct {
             handed_over: done.is_ok(),
             error: done.err(),
             registered,
+            machine: None,
+            machine_before: None,
         };
         let (found, server) = match (config::registered(&self.credentials), config::origin(&asked.server)) {
             (Ok(found), Ok(server)) => (found, server),
@@ -291,11 +293,17 @@ impl Direct {
         let done = self.hand_over(&c).await;
         if done.is_ok() {
             let d = self.clone();
+            let machine = c.machine_id.clone();
             tokio::spawn(async move {
                 // Once the answer is on its way.
                 tokio::time::sleep(LAST_WORDS).await;
                 d.run_anew(&c.server).await;
             });
+            return DirectRegisterResponse {
+                machine: Some(machine),
+                machine_before: Some(self.relay.lock().unwrap().record.machine_id.clone()),
+                ..answer(true, done)
+            };
         }
         answer(true, done)
     }

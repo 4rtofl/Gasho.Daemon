@@ -1883,6 +1883,12 @@ export interface DirectRegisterResponse {
   registered: boolean;
   handedOver: boolean;
   error?: string;
+  /**
+   * Once `handedOver`: the working server's ID at the Gasho server, and the one it had on the direct way, for a screen to
+   * find again what it keeps by it.
+   */
+  machine?: string;
+  machineBefore?: string;
 }
 
 /** A branch or tag that points at a commit. */

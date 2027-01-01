@@ -669,7 +669,10 @@ fn a_registration_hands_over_what_is_kept_and_only_then_closes_the_direct_way() 
     );
     assert_eq!(
         (status, answer),
-        (200, json!({ "registered": true, "handedOver": true }))
+        (
+            200,
+            json!({ "registered": true, "handedOver": true, "machine": "m1", "machineBefore": machine })
+        )
     );
     assert_eq!(hub.asked("/api/pair").len(), 1);
     let handed = hub.asked("/api/handover");

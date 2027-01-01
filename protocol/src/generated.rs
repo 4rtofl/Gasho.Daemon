@@ -7658,6 +7658,13 @@ impl ::std::convert::From<&DirectRegisterRequest> for DirectRegisterRequest {
 ///    "handedOver": {
 ///      "type": "boolean"
 ///    },
+///    "machine": {
+///      "description": "Once `handedOver`: the working server's ID at the Gasho server, and the one it had on the direct way, for a screen to find again what it keeps by it.",
+///      "type": "string"
+///    },
+///    "machineBefore": {
+///      "type": "string"
+///    },
 ///    "registered": {
 ///      "type": "boolean"
 ///    }
@@ -7673,6 +7680,15 @@ pub struct DirectRegisterResponse {
     pub error: ::std::option::Option<::std::string::String>,
     #[serde(rename = "handedOver")]
     pub handed_over: bool,
+    ///Once `handedOver`: the working server's ID at the Gasho server, and the one it had on the direct way, for a screen to find again what it keeps by it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub machine: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "machineBefore",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub machine_before: ::std::option::Option<::std::string::String>,
     pub registered: bool,
 }
 impl ::std::convert::From<&DirectRegisterResponse> for DirectRegisterResponse {
