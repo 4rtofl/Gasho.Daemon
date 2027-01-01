@@ -1601,7 +1601,7 @@ pub fn sendWaiting(s: *AgySessions, id: []const u8) Io.Cancelable!void {
 fn readImages(s: *AgySessions, a: Allocator, images: []session_mod.AgyImage) Io.Cancelable!?[]const u8 {
     for (images) |*image| {
         if (image.data.len > 0) continue;
-        const bytes = fs.readText(a, s.io, image.path) catch |e| switch (e) {
+        const bytes = fs.readFile(a, s.io, image.path) catch |e| switch (e) {
             error.Canceled => return error.Canceled,
             else => return image.path,
         };

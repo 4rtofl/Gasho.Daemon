@@ -398,13 +398,12 @@ pub fn check(arena: Allocator, io: Io, file: []const u8, state_dir: []const u8, 
 /// it did, with a backup of the file it was beside it first.
 fn change(arena: Allocator, io: Io, file: []const u8, edit: anytype, why: *Why) Error!Changed {
     const original: ?[]const u8 = original: {
-        const text = fs.readText(arena, io, file) catch |e| switch (e) {
+        break :original fs.readText(arena, io, file) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.FileNotFound => break :original null,
+            error.InvalidUtf8 => return why.fail(arena, "{s}: stream did not contain valid UTF-8", .{file}),
             else => return why.fail(arena, "{s}: {s}", .{ file, try osError(arena, e) }),
         };
-        if (!std.unicode.utf8ValidateSlice(text)) return why.fail(arena, "{s}: stream did not contain valid UTF-8", .{file});
-        break :original text;
     };
     var hooks: json.Object = .empty;
     if (original) |t| if (js.trim(t).len > 0) {
@@ -800,4 +799,14 @@ test "the_hook_of_a_chat_allows_searching_and_reading_the_web_and_denies_every_o
     for ([_]?Value{ null, try t.parse("{\"toolCall\":{\"name\":3}}"), try t.parse("\"search_web\"") }) |input| {
         try testing.expectEqualStrings("deny", Value.asString((try decideChat(a, input)).get("decision")).?);
     }
+}
+
+test "a hooks file that is not UTF-8 is said in Rust's words" {
+    var t: Test = try .init();
+    defer t.deinit();
+    const file = t.path("hooks.json");
+    try t.write(file, "\xff\xfe");
+    var why: Why = .{};
+    try testing.expectError(error.Failed, uninstall(t.a(), testing.io, file, &why));
+    try testing.expect(std.mem.endsWith(u8, why.text, ": stream did not contain valid UTF-8"));
 }

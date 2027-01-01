@@ -718,6 +718,8 @@ test "levels versions and times are read as agy gives them" {
     try testing.expectEqual(@as(?i64, 1_796_697_175_000), pure.msOfIso("2026-12-08T02:32:55Z"));
     try testing.expectEqual(@as(?i64, 1500), pure.msOfIso("1970-01-01T00:00:01.5Z"));
     try testing.expectEqual(@as(?i64, 0), pure.msOfIso("1970-01-01T09:00:00+09:00"));
+    // A time far out of range, as an agent may give it, does not stop the daemon.
+    _ = pure.msOfIso("9000000000000000000-01-01T00:00:00+9000000000000000000:00");
 }
 
 const Listing = struct {
@@ -902,6 +904,21 @@ test "an image that cannot be read any more is not sent and the conversation say
 fn saysOfTheImage(s: *Setup, id: []const u8) bool {
     for (s.textsOf(id, .system)) |t| if (contains(t, "/nonexistent/shot.png")) return true;
     return false;
+}
+
+test "an image kept as its file is read as the bytes it is and sent" {
+    const s = try Setup.create();
+    defer s.destroy();
+    const id = try s.launch();
+    var dir = try fs.TempDir.init(testing.io, testing.allocator, "agy-img");
+    defer dir.deinit();
+    const path = try dir.join(s.a(), "shot.png");
+    // The PNG signature: not UTF-8.
+    try fs.write(testing.io, path, "\x89PNG\r\n\x1a\n", .{});
+    const r = try s.input(id, .{ .text = "見て", .images = &.{.{ .mime_type = "image/png", .path = path }} }, .{});
+    try testing.expect(r.ok);
+    try s.idle(id);
+    try testing.expectEqualStrings("iVBORw0KGgo=", strAt(at(s.received("session/prompt")[0], &.{ "params", "prompt" }).?.array.items[0], &.{"data"}));
 }
 
 test "a permission without a choice to reject once cannot be denied" {

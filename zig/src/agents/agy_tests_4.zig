@@ -115,7 +115,12 @@ test "a subtask is put in the mode it is kept to when it starts and when it is o
     try testing.expect(got.foreign == kept.foreign and got.elsewhere == kept.elsewhere and got.commander == kept.commander);
     s.s.wake(id);
     try s.awake(id);
-    try testing.expectEqualStrings("accept-edits", modeOf(s, id));
+    // Shown awake before the mode is set again (as in Rust): waited for, as this runs on several threads.
+    try s.until(inMode, .{ id, "accept-edits" });
+}
+
+fn inMode(s: *Setup, id: []const u8, mode: []const u8) bool {
+    return std.mem.eql(u8, modeOf(s, id), mode);
 }
 
 test "a subtask whose mode cannot be set works only in one that asks" {

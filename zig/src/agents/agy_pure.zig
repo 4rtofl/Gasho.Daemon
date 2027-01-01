@@ -350,18 +350,19 @@ pub fn msOfIso(s: []const u8) ?i64 {
         var parts = std.mem.splitScalar(u8, offset[1..], ':');
         const oh = parseInt(parts.next() orelse return null) orelse return null;
         const om = parseInt(parts.next() orelse "0") orelse return null;
-        off = sign * (oh *| 60 +| om);
+        off = sign *% (oh *% 60 +% om);
     }
-    // Howard Hinnant's days_from_civil.
-    const y = if (m <= 2) year - 1 else year;
+    // Howard Hinnant's days_from_civil. The numbers come from the agent: as Rust's release build, they wrap.
+    const y = if (m <= 2) year -% 1 else year;
     const era = @divFloor(y, 400);
     const yoe = y - era * 400;
-    const mp = @mod(m + 9, 12);
-    const doy = @divTrunc(153 * mp + 2, 5) + day - 1;
-    const doe = yoe * 365 + @divTrunc(yoe, 4) - @divTrunc(yoe, 100) + doy;
-    const days = era * 146_097 + doe - 719_468;
+    const mp = @mod(m +% 9, 12);
+    const doy = @divTrunc(153 * mp + 2, 5) +% day -% 1;
+    const doe = yoe * 365 + @divTrunc(yoe, 4) - @divTrunc(yoe, 100) +% doy;
+    const days = era *% 146_097 +% doe -% 719_468;
     const frac: i64 = std.math.lossyCast(i64, @round(sec * 1000.0));
-    return (days * 86_400 + h * 3600 + min * 60 - off * 60) * 1000 + frac;
+    const seconds = days *% 86_400 +% h *% 3600 +% min *% 60 -% off *% 60;
+    return seconds *% 1000 +% frac;
 }
 
 // ---- tools ----------------------------------------------------------------------------------------------------------
