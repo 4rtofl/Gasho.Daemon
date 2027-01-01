@@ -171,3 +171,6 @@ fn bytes(statistics: &CFDictionary, key: &str) -> Option<u64> {
     };
     u64::try_from(value.downcast_ref::<CFNumber>()?.as_i64()?).ok()
 }
+
+#[cfg(test)]
+mod tests;

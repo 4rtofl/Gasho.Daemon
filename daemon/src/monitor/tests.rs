@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -61,6 +62,36 @@ async fn an_answer_nobody_waits_for_does_not_stop_the_next() {
     assert_eq!(tokio::time::timeout(Duration::from_secs(10), again).await.unwrap(), 2);
 }
 
+// Turned off and on while a read has not ended: what it compared with is not used by who looks now.
+#[tokio::test]
+async fn who_looks_anew_is_told_nothing_of_the_time_before() {
+    let (go, wait) = mpsc::channel::<u64>();
+    let mut kept = Since::<Meter>::default();
+    let lane = Lane::new("test", move |number| {
+        let received = wait.recv().unwrap();
+        let rates = kept
+            .of(number)
+            .per_second(Instant::now(), counted(&[("eth0", received, 0)]));
+        rates.map(|r| r[0].first)
+    });
+    let first = lane.ask(1);
+    go.send(1000).unwrap();
+    assert_eq!(first.await, Some(None), "nothing to compare with");
+
+    let first = lane.ask(1);
+    assert_eq!(lane.ask(2).await, None, "the one before is being read");
+    go.send(2000).unwrap();
+    assert!(first.await.unwrap().unwrap() > 0);
+
+    // Much was received while nobody looked.
+    let second = lane.ask(2);
+    go.send(1_000_000_000_000).unwrap();
+    assert_eq!(second.await, Some(None), "it begins anew, though it was refused before");
+    let second = lane.ask(2);
+    go.send(1_000_000_000_000).unwrap();
+    assert_eq!(second.await, Some(Some(0)));
+}
+
 #[test]
 fn a_rate_is_what_was_gained_since_the_last_time_per_second() {
     let mut meter = Meter::default();
@@ -86,14 +117,91 @@ fn a_rate_is_what_was_gained_since_the_last_time_per_second() {
             so_far: 5051
         }]
     );
+}
+
+#[test]
+fn counters_that_began_again_are_compared_anew() {
+    let mut meter = Meter::default();
+    let t = Instant::now();
+    let mut read = |seconds, a, b| {
+        let rates = meter.per_second(t + Duration::from_secs(seconds), counted(&[("a", a, 50), ("b", b, 50)]));
+        let rates = rates.unwrap_or_default();
+        rates.into_iter().map(|r| (r.name, r.first)).collect::<Vec<_>>()
+    };
+    assert!(read(0, 5000, 100).is_empty());
+    // What a gained since it began again is not known.
+    assert_eq!(read(1, 10, 400), [("b".to_string(), 300)]);
+    assert_eq!(read(2, 30, 400), [("a".to_string(), 20), ("b".to_string(), 0)]);
+    // All of them at once: no rate, and not one of 0.
+    assert_eq!(
+        meter.per_second(t + Duration::from_secs(3), counted(&[("a", 0, 0)])),
+        None
+    );
+}
+
+#[test]
+fn rates_together_are_at_most_what_a_number_holds() {
+    let mut meter = Meter::default();
+    let t = Instant::now();
+    meter.per_second(t, counted(&[("a", 0, 0), ("b", 0, 0)]));
+    let all = (u64::MAX, u64::MAX);
     let rates = meter
         .per_second(
-            t + Duration::from_secs(3),
-            counted(&[("a", 10, 51), ("c", 9_000_300, 9_000_000)]),
+            t + Duration::from_nanos(1),
+            counted(&[("a", all.0, all.1), ("b", all.0, all.1)]),
         )
         .unwrap();
-    assert_eq!((rates[0].first, rates[0].second), (0, 0), "a counter that began again");
-    assert_eq!((rates[1].first, rates[1].second), (300, 0));
+    let io = disk_io_of(&rates);
+    assert_eq!(
+        (io.read_bytes_per_sec, io.write_bytes_per_sec),
+        (Int(i64::MAX), Int(i64::MAX))
+    );
+    let net = net_of(rates);
+    assert_eq!(
+        (net.rx_bytes_per_sec, net.tx_bytes_per_sec),
+        (Int(i64::MAX), Int(i64::MAX))
+    );
+}
+
+fn interface(net: &Path, name: &str, physical: bool, received: &str) {
+    let dir = net.join(name);
+    std::fs::create_dir_all(dir.join("statistics")).unwrap();
+    if physical {
+        std::fs::create_dir_all(dir.join("device")).unwrap();
+    }
+    std::fs::write(dir.join("statistics/rx_bytes"), received).unwrap();
+    std::fs::write(dir.join("statistics/tx_bytes"), "7\n").unwrap();
+}
+
+#[test]
+fn an_interface_whose_counters_cannot_be_read_once_is_compared_anew() {
+    let sys = tempfile::tempdir().unwrap();
+    let net = sys.path();
+    interface(net, "eth0", true, "1000000000000\n");
+    interface(net, "wlan0", true, "100\n");
+    interface(net, "docker0", false, "100\n");
+    interface(net, "lo", false, "100\n");
+    let mut meter = Meter::default();
+    let t = Instant::now();
+    let mut read = |seconds| {
+        let rates = meter.per_second(t + Duration::from_secs(seconds), interfaces(net));
+        let rates = rates.unwrap_or_default();
+        rates.into_iter().map(|r| (r.name, r.first)).collect::<Vec<_>>()
+    };
+    assert!(read(0).is_empty());
+    std::fs::remove_file(net.join("eth0/statistics/rx_bytes")).unwrap();
+    assert_eq!(read(2), [("wlan0".to_string(), 0)], "not a 0 of eth0's");
+    interface(net, "eth0", true, "1000000002000\n");
+    assert_eq!(read(4), [("wlan0".to_string(), 0)], "not all that eth0 ever received");
+    interface(net, "eth0", true, "1000000004000\n");
+    assert_eq!(read(6), [("eth0".to_string(), 1000), ("wlan0".to_string(), 0)]);
+
+    // While those of the physical ones cannot be read, the others are not told in their place.
+    for name in ["eth0", "wlan0"] {
+        interface(net, name, true, "");
+    }
+    assert!(read(8).is_empty());
+    assert_eq!(interfaces(&net.join("none")), Counters::new());
 }
 
 #[test]
@@ -191,9 +299,17 @@ fn the_largest_sample_fits() {
 #[test]
 fn this_machine_is_read() {
     let mut reader = LoadReader::default();
-    assert_eq!(reader.read(true).net, None, "no rate yet");
+    let first = reader.read();
+    assert_eq!(first.cpu, None, "no share yet");
+    assert!(first.memory.is_some());
+    let mut net = NetReader::default();
+    assert_eq!(net.read(), None, "no rate yet");
     std::thread::sleep(Duration::from_millis(300));
-    let load = reader.read(false);
+    let load = reader.read();
+    // It may have no network, but what it has is told.
+    if let Some(net) = net.read() {
+        assert!(net.rx_bytes_per_sec >= Int(0) && !net.interfaces.unwrap().is_empty());
+    }
     let cpu = load.cpu.expect("the CPU");
     assert!((0.0..=100.0).contains(&cpu.usage), "{cpu:?}");
     let cores = cpu.cores.unwrap();

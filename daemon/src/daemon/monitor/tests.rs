@@ -18,7 +18,9 @@ use tokio::time::{Instant, sleep};
 
 use super::super::trial::tests::{last_of, make, make_with};
 use super::*;
-use crate::monitor::{Answer, Lane, Load, Probe};
+use crate::monitor::smi::Smi;
+use crate::monitor::smi::tests::{ROWS, pids, program, there, until};
+use crate::monitor::{Answer, Load, Machine, Probe};
 
 fn gpu(id: &str, usage: Option<f64>, unreadable: Option<MonitorGpuUnreadable>) -> MonitorGpu {
     MonitorGpu {
@@ -47,19 +49,25 @@ fn load() -> Load {
             swap_total: Some(Int(0)),
             swap_used: Some(Int(0)),
         }),
-        disk_io: Some(MonitorSampleDiskIo {
-            read_bytes_per_sec: Int(10),
-            write_bytes_per_sec: Int(20),
-        }),
-        net: Some(MonitorSampleNet {
+    }
+}
+
+fn disk_io() -> MonitorSampleDiskIo {
+    MonitorSampleDiskIo {
+        read_bytes_per_sec: Int(10),
+        write_bytes_per_sec: Int(20),
+    }
+}
+
+fn net() -> MonitorSampleNet {
+    MonitorSampleNet {
+        rx_bytes_per_sec: Int(1),
+        tx_bytes_per_sec: Int(2),
+        interfaces: Some(vec![MonitorNet {
+            name: "eth0".into(),
             rx_bytes_per_sec: Int(1),
             tx_bytes_per_sec: Int(2),
-            interfaces: Some(vec![MonitorNet {
-                name: "eth0".into(),
-                rx_bytes_per_sec: Int(1),
-                tx_bytes_per_sec: Int(2),
-            }]),
-        }),
+        }]),
     }
 }
 
@@ -75,6 +83,8 @@ fn disks() -> Vec<MonitorDisk> {
 /// A machine that counts how often each part of it is read.
 struct Fake {
     loads: AtomicUsize,
+    /// What the disks and the network did.
+    flows: AtomicUsize,
     gpus: AtomicUsize,
     disks: AtomicUsize,
     /// How long a read of the load takes.
@@ -85,7 +95,7 @@ struct Fake {
 
 impl Fake {
     fn reads(&self) -> usize {
-        [&self.loads, &self.gpus, &self.disks]
+        [&self.loads, &self.flows, &self.gpus, &self.disks]
             .iter()
             .map(|n| n.load(Ordering::SeqCst))
             .sum()
@@ -93,13 +103,23 @@ impl Fake {
 }
 
 impl Probe for Fake {
-    fn load(&self, _: bool) -> Answer<Load> {
+    fn load(&self, _: u64) -> Answer<Load> {
         self.loads.fetch_add(1, Ordering::SeqCst);
         let takes = self.takes;
         Box::pin(async move {
             sleep(takes).await;
             Some(load())
         })
+    }
+
+    fn disk_io(&self, _: u64) -> Answer<MonitorSampleDiskIo> {
+        self.flows.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Some(disk_io())))
+    }
+
+    fn net(&self, _: u64) -> Answer<MonitorSampleNet> {
+        self.flows.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(Some(net())))
     }
 
     fn gpus(&self) -> Answer<Vec<MonitorGpu>> {
@@ -127,10 +147,20 @@ impl Trial {
 
     /// One whose reads of the load take `takes`.
     fn taking(takes: Duration) -> Trial {
+        Trial::with(takes, None)
+    }
+
+    /// One with this nvidia-smi.
+    fn with_smi(smi: Smi) -> Trial {
+        Trial::with(Duration::ZERO, Some(smi))
+    }
+
+    fn with(takes: Duration, smi: Option<Smi>) -> Trial {
         let dir = tempfile::tempdir().unwrap();
         let (d, sent) = make(dir.path());
         let fake = Arc::new(Fake {
             loads: AtomicUsize::new(0),
+            flows: AtomicUsize::new(0),
             gpus: AtomicUsize::new(0),
             disks: AtomicUsize::new(0),
             takes,
@@ -138,7 +168,7 @@ impl Trial {
         });
         d.monitor.read_with(Source {
             probe: fake.clone(),
-            smi: None,
+            smi,
         });
         Trial {
             d,
@@ -371,52 +401,20 @@ async fn each_gpu_is_sent_with_its_values() {
     );
 }
 
-/// The threads that read this machine, with a read of the GPUs that does not end.
-struct Stuck {
-    load: Lane<bool, Load>,
-    gpus: Lane<(), Vec<MonitorGpu>>,
-}
-
-impl Probe for Stuck {
-    fn load(&self, first: bool) -> Answer<Load> {
-        self.load.ask(first)
-    }
-
-    fn gpus(&self) -> Answer<Vec<MonitorGpu>> {
-        self.gpus.ask(())
-    }
-
-    fn disks(&self) -> Answer<Vec<MonitorDisk>> {
-        Box::pin(std::future::ready(Some(disks())))
-    }
-}
-
-// 7.
-#[tokio::test]
-async fn a_read_that_hangs_holds_back_neither_the_messages_nor_the_other_parts() {
+/// A daemon that reads with `probe`.
+fn reading(probe: Machine) -> (Arc<Daemon>, UnboundedReceiver<String>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let (d, mut sent) = make(dir.path());
-    d.state.lock().unwrap().refreshed = true;
-    let (release, held) = mpsc::channel::<()>();
-    let asked = Arc::new(AtomicUsize::new(0));
-    let counted = asked.clone();
+    let (d, sent) = make(dir.path());
     d.monitor.read_with(Source {
-        probe: Arc::new(Stuck {
-            load: Lane::new("test", |_| load()),
-            gpus: Lane::new("test", move |()| {
-                counted.fetch_add(1, Ordering::SeqCst);
-                held.recv().ok();
-                vec![]
-            }),
-        }),
+        probe: Arc::new(probe),
         smi: None,
     });
-    d.on_hub_message(HubToDaemon::MonitorSet { on: true });
-    while asked.load(Ordering::SeqCst) == 0 {
-        sleep(Duration::from_millis(5)).await;
-    }
+    (d, sent, dir)
+}
 
-    // While it hangs, another message is answered before the sample is.
+/// Asks for a conversation, which is answered with transcript.page.
+fn ask_another(d: &Arc<Daemon>) {
+    d.state.lock().unwrap().refreshed = true;
     d.on_hub_message(HubToDaemon::TranscriptGet {
         request_id: "r1".into(),
         session_id: "s1".into(),
@@ -424,6 +422,30 @@ async fn a_read_that_hangs_holds_back_neither_the_messages_nor_the_other_parts()
         limit: Int(80),
         turns: None,
     });
+}
+
+// 7.
+#[tokio::test]
+async fn a_read_that_hangs_holds_back_neither_the_messages_nor_the_other_parts() {
+    let (release, held) = mpsc::channel::<()>();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let (d, mut sent, _dir) = reading(Machine::of(
+        |_| load(),
+        |_| Some(disk_io()),
+        |_| Some(net()),
+        move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            held.recv().ok();
+            Some(vec![])
+        },
+        || Some(disks()),
+    ));
+    d.on_hub_message(HubToDaemon::MonitorSet { on: true });
+    until("the GPUs to be read", || asked.load(Ordering::SeqCst) > 0).await;
+
+    // While it hangs, another message is answered before the sample is.
+    ask_another(&d);
     let first: Value = loop {
         let m: Value = serde_json::from_str(&sent.recv().await.unwrap()).unwrap();
         if m["type"] == "transcript.page" || m["type"] == "monitor" {
@@ -453,24 +475,190 @@ async fn a_read_that_hangs_holds_back_neither_the_messages_nor_the_other_parts()
     panic!("the GPUs did not come back");
 }
 
+/// What the disks (or, without `disks`, the network) did is read without end.
+async fn a_flow_that_hangs_holds_back_only_itself(disks_hang: bool) {
+    let ((release_disks, held_disks), (release_net, held_net)) = (mpsc::channel::<()>(), mpsc::channel::<()>());
+    // Without who would release it, a read does not wait.
+    let _held = if disks_hang {
+        drop(release_net);
+        release_disks
+    } else {
+        drop(release_disks);
+        release_net
+    };
+    let (d, mut sent, _dir) = reading(Machine::of(
+        |_| load(),
+        move |_| {
+            held_disks.recv().ok();
+            Some(disk_io())
+        },
+        move |_| {
+            held_net.recv().ok();
+            Some(net())
+        },
+        || Some(vec![]),
+        || Some(disks()),
+    ));
+    d.on_hub_message(HubToDaemon::MonitorSet { on: true });
+    let (gone, stays) = if disks_hang {
+        ("diskIo", "net")
+    } else {
+        ("net", "diskIo")
+    };
+    for _ in 0..2 {
+        let sample = next(&mut sent, "monitor").await["sample"].clone();
+        assert_eq!(sample.get(gone), None, "{sample}");
+        for part in ["cpu", "memory", "gpus", "disks", stays] {
+            assert!(sample.get(part).is_some(), "{part} in {sample}");
+        }
+    }
+}
+
+// 7.
+#[tokio::test]
+async fn disks_or_a_network_that_hang_hold_back_neither_the_cpu_nor_the_memory() {
+    tokio::join!(
+        a_flow_that_hangs_holds_back_only_itself(true),
+        a_flow_that_hangs_holds_back_only_itself(false),
+    );
+}
+
+// 7.
+#[tokio::test]
+async fn a_path_that_hangs_as_nvidia_smi_is_looked_for_holds_back_nothing() {
+    let (release, held) = mpsc::channel::<()>();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let mut t = Trial::with_smi(Smi::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        held.recv().ok();
+        None
+    }));
+    t.set(true);
+    until("it to be looked for", || asked.load(Ordering::SeqCst) > 0).await;
+    ask_another(&t.d);
+    next(&mut t.sent, "transcript.page").await;
+    for _ in 0..2 {
+        let sample = next(&mut t.sent, "monitor").await["sample"].clone();
+        for part in ["cpu", "memory", "gpus", "disks", "diskIo", "net"] {
+            assert!(sample.get(part).is_some(), "{part} in {sample}");
+        }
+        t.set(false);
+        t.set(true);
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "one at a time");
+    drop(release);
+}
+
+// 2. What a read before it was turned off is compared with is not for who looks now (monitor/tests.rs).
+#[tokio::test]
+async fn off_and_on_while_it_reads_what_is_read_is_of_who_looks_now() {
+    let (reads, mut asked) = tokio::sync::mpsc::unbounded_channel();
+    let (go, held) = mpsc::channel::<()>();
+    let (d, mut sent, _dir) = reading(Machine::of(
+        move |number| {
+            reads.send(number).ok();
+            held.recv().ok();
+            load()
+        },
+        |_| Some(disk_io()),
+        |_| Some(net()),
+        || Some(vec![]),
+        || Some(disks()),
+    ));
+    d.on_hub_message(HubToDaemon::MonitorSet { on: true });
+    let first = asked.recv().await.unwrap();
+    d.on_hub_message(HubToDaemon::MonitorSet { on: false });
+    d.on_hub_message(HubToDaemon::MonitorSet { on: true });
+    let sample = next(&mut sent, "monitor").await["sample"].clone();
+    assert_eq!(sample.get("cpu"), None, "the read before has not ended");
+    go.send(()).unwrap();
+    let second = asked.recv().await.unwrap();
+    assert_ne!(first, second);
+    drop(go);
+    assert_eq!(asked.recv().await.unwrap(), second);
+}
+
+/// A program that tells of two GPUs until it is ended, in `dir`.
+fn nvidia_smi(dir: &std::path::Path) -> Smi {
+    let bin = program(dir, ROWS);
+    Smi::new(move || Some(bin.clone()))
+}
+
+// 3.
+#[tokio::test]
+async fn a_lost_connection_ends_nvidia_smi_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::with_smi(nvidia_smi(dir.path()));
+    t.set(true);
+    until("nvidia-smi to start", || !pids(dir.path()).is_empty()).await;
+    t.d.hub.set_connected_for_tests(None);
+    until("it to end", || !there(pids(dir.path())[0])).await;
+    assert_eq!(pids(dir.path()).len(), 1);
+}
+
+// 3. The messages that come while gasho-daemon ends, until the process is gone, turn nothing on.
+#[tokio::test]
+async fn it_is_not_turned_on_again_once_gasho_daemon_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = Trial::with_smi(nvidia_smi(dir.path()));
+    t.set(true);
+    until("nvidia-smi to start", || !pids(dir.path()).is_empty()).await;
+    {
+        let ends = t.d.exit();
+        tokio::pin!(ends);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut ends => break,
+                () = tokio::task::yield_now() => t.set(true),
+            }
+        }
+    }
+    assert!(!there(pids(dir.path())[0]), "it was ended, and waited for");
+    let reads = t.fake.reads();
+    t.set(true);
+    t.d.on_ready();
+    t.set(true);
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(t.fake.reads(), reads);
+    assert_eq!(pids(dir.path()).len(), 1);
+}
+
 // 8.
-#[tokio::test(start_paused = true)]
-async fn the_memory_told_every_15_s_is_as_before() {
-    assert_eq!(super::super::MEMORY_REFRESH, Duration::from_secs(15));
+#[tokio::test]
+async fn the_memory_told_is_as_before() {
     let mut t = Trial::new();
     t.d.emit_memory().await;
     let m = last_of(&mut t.sent, "memory");
     let keys: Vec<&String> = m["memory"].as_object().unwrap().keys().collect();
     assert_eq!(keys, ["total", "used"]);
     assert_eq!(t.fake.reads(), 0, "it does not read what the monitor reads");
+}
 
+// 8.
+#[tokio::test(start_paused = true)]
+async fn the_memory_is_told_every_15_s_whether_someone_looks_or_not() {
+    let mut t = Trial::new();
+    let told = |t: &mut Trial| {
+        let mut n = 0;
+        while let Ok(m) = t.sent.try_recv() {
+            n += usize::from(serde_json::from_str::<Value>(&m).unwrap()["type"] == "memory");
+        }
+        n
+    };
+    // As start does.
+    t.d.tell_memory();
+    // At 15, 30 and 45 s, and so on. Counted well after: on macOS a program is run to read it, which this clock does
+    // not wait for.
+    sleep(Duration::from_secs(58)).await;
+    assert_eq!(told(&mut t), 3);
     t.set(true);
-    sleep(Duration::from_secs(60)).await;
-    assert_eq!(
-        last_of(&mut t.sent, "memory"),
-        Value::Null,
-        "the monitor sends none of them"
-    );
+    sleep(Duration::from_secs(45)).await;
+    assert_eq!(told(&mut t), 3, "while it is read for the monitor");
+    t.set(false);
+    sleep(Duration::from_secs(45)).await;
+    assert_eq!(told(&mut t), 3);
 }
 
 #[tokio::test]

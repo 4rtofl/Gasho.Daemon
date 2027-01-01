@@ -50,6 +50,32 @@ fn the_disks_are_those_of_this_machine() {
     assert_eq!(at(container), ["/"]);
 }
 
+/// By its kind, whatever it says it is mounted from: asking one of another machine how full it is may never end.
+#[test]
+fn what_is_in_memory_or_of_another_machine_is_not_told_whatever_its_source() {
+    let kinds = [
+        "tmpfs",
+        "devtmpfs",
+        "ramfs",
+        "nfs",
+        "nfs4",
+        "cifs",
+        "smb3",
+        "9p",
+        "drvfs",
+        "virtiofs",
+        "ceph",
+        "fuse.sshfs",
+        "fuse.rclone",
+    ];
+    for kind in kinds {
+        let line = format!("80 31 0:70 / /mnt/x rw,relatime shared:9 - {kind} /dev/shm rw\n");
+        assert_eq!(at(&line), Vec::<String>::new(), "{kind}");
+    }
+    // NTFS, on a disk of this machine.
+    assert_eq!(at("81 31 8:33 / /mnt/win rw - fuseblk /dev/sdc1 rw\n"), ["/mnt/win"]);
+}
+
 #[test]
 fn a_disk_mounted_more_than_once_is_told_once_at_its_shortest_place() {
     let btrfs = "\

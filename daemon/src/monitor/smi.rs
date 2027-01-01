@@ -173,4 +173,4 @@ async fn run(program: &Path, want: &mut watch::Receiver<bool>, tell: &watch::Sen
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
