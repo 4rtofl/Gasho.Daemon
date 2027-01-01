@@ -774,7 +774,7 @@ mod tests {
     /// Of the gate it can be told, and of the segment after it not.
     fn every_other_fails(file: &File) -> io::Result<Locked> {
         ASKED.set(ASKED.get() + 1);
-        if ASKED.get() % 2 == 0 {
+        if ASKED.get().is_multiple_of(2) {
             return Err(io::ErrorKind::Other.into());
         }
         (OS.try_lock)(file)

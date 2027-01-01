@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use crate::lock::try_lock;
-use crate::step::{alone, at, forget, tempdir};
+use crate::step::{at, forget, tempdir};
 use crate::sweep::sweep;
 use crate::{Clock, Level, Limits, Log, Options, Query, Reader, Sweep, SweepReport};
 
@@ -268,7 +268,7 @@ fn a_child_that_was_forked_writes_nothing_and_waits_for_nothing() {
     let log = open(tmp.path(), &clock);
     log.write(Level::Info, "x", "one");
     let writes = log.hold();
-    let alone = alone();
+    let alone = crate::step::alone();
     // SAFETY: the child calls only what must return at once, and ends.
     let child = unsafe { fork() };
     if child == 0 {
