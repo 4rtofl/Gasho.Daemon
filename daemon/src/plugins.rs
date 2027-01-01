@@ -32,7 +32,7 @@ use crate::github::GitHubProxy;
 use crate::log;
 use crate::plugin_host::{Answer, HostEvent, HostProcess, Init, NOT_RUNNING};
 use crate::plugin_runs::RunOf;
-use crate::util::js_len;
+use crate::util::{aside, js_len};
 use crate::wasm_plugins::WasmPlugins;
 
 /// The plugin API this gasho-daemon runs plugins of: PLUGIN_API of the plugin SDK (packages/plugin-sdk/src/exports.js
@@ -384,7 +384,7 @@ impl PluginRunner {
             Answer::Ok(data) => reply(data, None),
             Answer::Err { error, user } => {
                 if !user {
-                    log!("plugin {plugin}: {method} failed: {error}");
+                    log!("plugin {plugin}: {method} failed: {}", aside(&error));
                 }
                 reply(None, Some(if user { error } else { FAILED.into() }))
             }
@@ -453,7 +453,7 @@ impl PluginRunner {
                 let data = match a {
                     Answer::Ok(data) => data,
                     Answer::Err { error, .. } => {
-                        log!("plugin {id}: onSessionStop failed: {error}");
+                        log!("plugin {id}: onSessionStop failed: {}", aside(&error));
                         return None;
                     }
                 };
@@ -764,7 +764,7 @@ impl PluginRunner {
             }
             if slot.entry.hash == hash {
                 let error = cut(&error);
-                log!("plugin {id}: version {hash} did not start: {error}");
+                log!("plugin {id}: version {hash} did not start: {}", aside(error));
                 slot.failed = Some(Failed {
                     hash: hash.clone(),
                     error: error.into(),

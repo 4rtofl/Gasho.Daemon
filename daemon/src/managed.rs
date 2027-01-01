@@ -492,8 +492,8 @@ impl ManagedSessions {
                 .partition(|i| i.saved_at.is_some_and(|at| now - at.0 > INPUT_EXPIRY_MS));
             if !old.is_empty() {
                 log!(
-                    "{} ({id}): dropping {} input(s) saved more than a day ago, not typed",
-                    m.name,
+                    "{}: dropping {} input(s) saved more than a day ago, not typed",
+                    crate::util::named(&m.name, &id),
                     old.len()
                 );
                 self.expired.insert(id.clone(), old);

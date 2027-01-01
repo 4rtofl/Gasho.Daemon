@@ -62,10 +62,11 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::GitHubProxy;
-use crate::log;
 use crate::media::MediaFailed;
 use crate::plugin_host::DRAIN;
 use crate::plugins::NO_ANSWER;
+use crate::util::aside;
+use crate::{log, log_local};
 pub use assets::Assets;
 pub use attachments::Attachments;
 use commands::Commands;
@@ -891,7 +892,7 @@ impl WasmPlugins {
         let id = entry.id.clone();
         let wasi = gasho_wasm_host::sandbox::wasi(
             &data_dir,
-            Arc::new(move |stream, line| log!("plugin {id} ({stream}): {line}")),
+            Arc::new(move |stream, line| log_local!("plugin {id} ({stream}): {line}")),
         )
         .map_err(|e| format!("{e:#}"))?;
         let mut store = Store::new(
@@ -1229,7 +1230,7 @@ impl WasmPlugins {
                 }
                 Ok(None) => None,
                 Err(e) => {
-                    log!("plugin {id}: session-stopped failed: {}", e.error);
+                    log!("plugin {id}: session-stopped failed: {}", aside(&e.error));
                     None
                 }
             }
@@ -1497,7 +1498,7 @@ fn visible(f: &Fail) -> String {
     if f.user {
         f.error.clone()
     } else {
-        log!("plugin: {}", f.error);
+        log!("plugin: {}", aside(&f.error));
         FAILED.into()
     }
 }
@@ -1566,7 +1567,10 @@ impl Serve {
                                 let _ = ready.send(Ok(()));
                             }
                             Ok(Err(e)) => {
-                                let _ = ready.send(Err(Fail::of(e).error.into()));
+                                // What the plugin says itself is not for the files of the log.
+                                let said = Fail::of(e).error;
+                                let logged = aside(&said);
+                                let _ = ready.send(Err(Why { said, logged }));
                                 return Ok(STOPPED.into());
                             }
                             Err(e) => {
@@ -1580,7 +1584,7 @@ impl Serve {
                     let mut run = std::pin::pin!(async {
                         match lifecycle.call_run(a).await? {
                             Ok(()) => {}
-                            Err(e) => log!("plugin: run failed: {}", Fail::of(e).error),
+                            Err(e) => log!("plugin: run failed: {}", aside(Fail::of(e).error)),
                         }
                         Ok::<_, wasmtime::Error>(())
                     });
@@ -1763,7 +1767,7 @@ impl Serve {
 /// What a part asked of a screen, as the protocol has it; none (and a line of the log) when it is not that.
 fn screen_actions(actions: Vec<Value>) -> Option<Vec<PluginScreenAction>> {
     serde_json::from_value(Value::Array(actions))
-        .map_err(|e| log!("plugin: what it asks of a screen cannot be told: {e}"))
+        .map_err(|e| log!("plugin: what it asks of a screen cannot be told: {}", aside(e)))
         .ok()
 }
 

@@ -433,7 +433,10 @@ impl Daemon {
                 log!("account.remove of {id} from the control socket");
                 let in_use = self.sessions_with_account(id);
                 if !in_use.is_empty() {
-                    let named: Vec<String> = in_use.iter().map(|i| format!("  {}", self.session_label(i))).collect();
+                    let named: Vec<String> = in_use
+                        .iter()
+                        .map(|i| format!("  {}", crate::util::shown(&self.session_label(i))))
+                        .collect();
                     let sessions: Vec<Value> = in_use
                         .iter()
                         .map(|i| {

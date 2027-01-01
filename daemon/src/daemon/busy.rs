@@ -265,7 +265,7 @@ impl Daemon {
                     log!(
                         "{name}: the hook of Claude's question «{}» ended before an answer (Claude Code's timeout); \
                          Claude Code asks it in the terminal now{}",
-                        clip(&gone.summary, 80),
+                        crate::util::aside(clip(&gone.summary, 80)),
                         if reachable {
                             ", where Gasho answers it"
                         } else {
@@ -284,7 +284,7 @@ impl Daemon {
         Some(Hold { reply, dropped })
     }
 
-    /// A session's name for the log, with its id; its id alone when it has none.
+    /// A session's name for the log (util::named), with its id; its id alone when it has none.
     pub(crate) fn session_label(&self, session_id: &str) -> String {
         let name = self
             .managed()
@@ -300,7 +300,7 @@ impl Daemon {
                     .and_then(|i| i.name.clone())
             });
         match name {
-            Some(n) => format!("{n} ({session_id})"),
+            Some(n) => crate::util::named(&n, session_id),
             None => session_id.to_string(),
         }
     }
@@ -566,7 +566,10 @@ impl Daemon {
                 return false;
             }
             if renamed {
-                log!("{session_id} is now named \"{name}\" (recorded by Claude Code)");
+                log!(
+                    "{session_id} is now named \"{}\" (recorded by Claude Code)",
+                    crate::util::aside(&name)
+                );
             }
         }
         self.save_managed().await;
@@ -621,7 +624,10 @@ impl Daemon {
             renamed
         };
         if renamed {
-            log!("{session_id} is named \"{name}\" after its first message");
+            log!(
+                "{session_id} is named \"{}\" after its first message",
+                crate::util::aside(&name)
+            );
             self.save_managed().await;
         }
         // Usually still busy with the first message: then a refresh once it is done sends the /rename.

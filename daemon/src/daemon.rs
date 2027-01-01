@@ -838,6 +838,7 @@ impl Daemon {
             // nothing else may start meanwhile (runtime() in main.rs).
             crate::hooks::fit_hooks_to_current(u.layout(), &|s| log!("{s}"));
         }
+        crate::runlog::stopped(code);
         std::process::exit(code);
     }
 

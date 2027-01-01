@@ -30,7 +30,7 @@ use crate::control::failure;
 use crate::launch::{InputFrom, Switches, error, result};
 use crate::log;
 use crate::managed::random_hex;
-use crate::util::now_ms;
+use crate::util::{named, now_ms};
 
 /// How often GitHub and the times are looked at.
 pub(super) const AUTOMATIONS_EVERY: Duration = Duration::from_secs(60);
@@ -199,7 +199,10 @@ impl Daemon {
             run
         };
         if let Some(run) = run {
-            log!("automation {}: its session {session_id} replied", run.name);
+            log!(
+                "automation {}: its session {session_id} replied",
+                named(&run.name, &run.automation_id)
+            );
             self.emit_run(run);
         }
     }
@@ -233,7 +236,10 @@ impl Daemon {
             ended
         };
         for run in ended.into_iter().filter(|r| r.at.0 >= now - TELL_ENDED_MS) {
-            log!("automation {}: its session ended before it replied", run.name);
+            log!(
+                "automation {}: its session ended before it replied",
+                named(&run.name, &run.automation_id)
+            );
             self.emit_run(run);
         }
     }
@@ -471,7 +477,7 @@ impl Daemon {
         }
         log!(
             "automation {} on {}: {}",
-            automation.name,
+            named(&automation.name, &automation.id),
             e.key,
             match (&run.session_id, &run.error) {
                 (Some(id), _) => format!("started session {id}"),
@@ -628,7 +634,11 @@ impl Daemon {
                 if enabled {
                     a.active_since = Int(now_ms());
                 }
-                log!("automation {} {}", a.name, if enabled { "resumed" } else { "paused" });
+                log!(
+                    "automation {} {}",
+                    named(&a.name, &a.id),
+                    if enabled { "resumed" } else { "paused" }
+                );
             }
             let a = a.clone();
             s.save_automations();
@@ -759,7 +769,7 @@ impl Daemon {
             s.automations.push(a.clone());
             s.save_automations();
         }
-        log!("automation {} added", a.name);
+        log!("automation {} added", named(&a.name, &a.id));
         self.emit_automations();
         Ok(json!({ "automation": a }))
     }
@@ -811,7 +821,7 @@ impl Daemon {
             s.save_automations();
             a
         };
-        log!("automation {} changed", a.name);
+        log!("automation {} changed", named(&a.name, &a.id));
         self.emit_automations();
         Ok(json!({ "automation": a }))
     }

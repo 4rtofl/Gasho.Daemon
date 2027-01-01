@@ -769,7 +769,11 @@ impl Daemon {
                 return Err(e);
             }
         };
-        log!("{} gave the subtask {id} ({name})", giver.at.session_id);
+        log!(
+            "{} gave the subtask {id} ({})",
+            giver.at.session_id,
+            crate::util::aside(&name)
+        );
         let Pick {
             offer,
             effort,

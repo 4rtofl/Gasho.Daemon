@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::imports::{PartCtx, SUMMARY_MAX, in_short};
 use crate::log;
+use crate::util::aside;
 
 /// The plugin API whose parts' changes are told.
 const SINCE: &str = "2.2";
@@ -56,7 +57,7 @@ pub async fn changed(
             && r.as_ref().is_ok_and(|r| r["ok"] == json!(true))
         {
             // Also here: what is done while the Gasho server cannot be reached is not told later.
-            log!("plugin {id}: {summary}");
+            log!("plugin {id}: {}", logged(&summary));
             send(m);
         }
         r
@@ -86,9 +87,44 @@ pub fn worktree_removed(ctx: &PartCtx, path: &str, branch: Option<&str>) -> Stri
     }
 }
 
+/// `summary` in the log: a session is told by its name, which the files of the log do not keep, and its folder.
+fn logged(summary: &str) -> String {
+    if summary.starts_with("worktree ") {
+        return summary.into();
+    }
+    let (what, who) = summary.split_once('：').unwrap_or(("", summary));
+    match who.rsplit_once('（') {
+        Some((name, cwd)) => format!("{what}：{}（{cwd}", aside(name)),
+        None => format!("{what}：{}", aside(who)),
+    }
+}
+
 fn named(name: Option<&str>, cwd: &str) -> String {
     match name.map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => format!("{n}（{cwd}）"),
         None => cwd.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_has_what_was_done_and_where_and_its_files_not_the_name_of_the_session() {
+        let of = |s: &str| {
+            let line = logged(s);
+            assert_eq!(crate::util::shown(&line), s);
+            crate::util::kept(&line)
+        };
+        assert_eq!(
+            of("セッションを起動：#7 を（急いで）レビュー（/src/app）"),
+            "セッションを起動：…（/src/app）"
+        );
+        assert_eq!(of("セッションに送信：/src/app"), "セッションに送信：…");
+        assert_eq!(
+            of("worktree を削除：/w（feat/7-login）"),
+            "worktree を削除：/w（feat/7-login）"
+        );
     }
 }

@@ -74,7 +74,7 @@ impl Daemon {
             then: clipped(then),
             at: Int(now_ms()),
         };
-        log!("{session_id} waits for: {}", awaiting.for_);
+        log!("{session_id} waits for: {}", crate::util::aside(&awaiting.for_));
         self.awaiting.0.lock().unwrap().insert(session_id.into(), awaiting);
         self.emit_sessions();
         Ok(())

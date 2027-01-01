@@ -530,7 +530,10 @@ impl Daemon {
         };
         match self.codex.fork(session_id, &checked, account).await {
             Ok(fork_id) => {
-                log!("forked Codex's thread {session_id} as \"{checked}\" ({fork_id})");
+                log!(
+                    "forked Codex's thread {session_id} as {}",
+                    crate::util::named(&checked, &fork_id)
+                );
                 CommandResult {
                     session_id: Some(fork_id),
                     ..result(true)
@@ -570,7 +573,10 @@ impl Daemon {
         };
         match self.codex_acp.fork(session_id, &checked, account).await {
             Ok(fork_id) => {
-                log!("forked Codex's session {session_id} over codex-acp as \"{checked}\" ({fork_id})");
+                log!(
+                    "forked Codex's session {session_id} over codex-acp as {}",
+                    crate::util::named(&checked, &fork_id)
+                );
                 spawn(self, |d| async move { d.refresh_folders().await });
                 CommandResult {
                     session_id: Some(fork_id),

@@ -339,7 +339,7 @@ jobs:
         name: the launchd agent and its log (install.sh)
         run: |
           launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
-          tail -n 50 ~/Library/Logs/gasho-daemon.log || true
+          tail -n 50 ~/Library/Logs/gasho-daemon.log ~/Library/Logs/gasho/gasho-daemon/*.jsonl || true
       # The update wants a machine without gasho-daemon, as install.sh does.
       - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         name: a machine without gasho-daemon again
@@ -368,7 +368,7 @@ jobs:
         name: the launchd agent and its log (update)
         run: |
           launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
-          tail -n 80 ~/Library/Logs/gasho-daemon.log || true
+          tail -n 80 ~/Library/Logs/gasho-daemon.log ~/Library/Logs/gasho/gasho-daemon/*.jsonl || true
 
   # The files of a release, as the release builds them: gasho-daemon and gasho-terminal-host for each machine, built on
   # a runner of its own (scripts/native.ts; for darwin-arm64, in the job darwin), then packed into a tarball each with

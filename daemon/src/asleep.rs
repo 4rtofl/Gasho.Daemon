@@ -39,7 +39,7 @@ use crate::screen::{PLAN, permission_mode_shown, resume_question_shown, typed_in
 use crate::sessions::AgentRow;
 use crate::terminal::HostHello;
 use crate::transcript::{ClaudeState, find_transcript};
-use crate::util::{now_ms, resolve};
+use crate::util::{named, now_ms, resolve, terminal_label};
 
 /// How often the sessions are looked at for one to hibernate (see hibernate_idle).
 pub const HIBERNATE_CHECK: Duration = Duration::from_secs(60);
@@ -352,7 +352,7 @@ impl Daemon {
             return;
         };
         if tokio::fs::metadata(&found).await.is_err() {
-            log!("{name}: cannot read {}", found.display());
+            log!("{}: cannot read {}", named(name, from), found.display());
             return;
         }
         let meta = self.meta_of(found).await;
@@ -449,7 +449,11 @@ impl Daemon {
             self.launched.terminals.kill(&terminal).await;
             return;
         }
-        log!("{name} ({id}) still runs in {terminal}; it is not hibernated");
+        log!(
+            "{} still runs in {}; it is not hibernated",
+            named(&name, id),
+            terminal_label(&terminal)
+        );
         self.stay_awake(id);
     }
 
@@ -542,7 +546,10 @@ impl Daemon {
         }
         if self.managed().pending_inputs(&id) > 0 {
             if error.as_deref() != Some(OPEN_OUTSIDE) {
-                log!("hibernated session {name} ({id}) was opened outside Gasho; the inputs waiting for it are kept");
+                log!(
+                    "hibernated session {} was opened outside Gasho; the inputs waiting for it are kept",
+                    named(&name, &id)
+                );
                 if let Some(h) = self.managed().get_mut(&id).and_then(|m| m.hibernated.as_mut()) {
                     h.resume_error = Some(OPEN_OUTSIDE.into());
                 }
@@ -550,7 +557,10 @@ impl Daemon {
             }
             return true;
         }
-        log!("hibernated session {name} ({id}) was opened outside Gasho; it is no longer one of Gasho's sessions");
+        log!(
+            "hibernated session {} was opened outside Gasho; it is no longer one of Gasho's sessions",
+            named(&name, &id)
+        );
         self.managed().remove(&id);
         self.save_managed().await;
         false
@@ -768,8 +778,8 @@ impl Daemon {
         };
         if let Err(e) = self.try_save_managed().await {
             log!(
-                "could not save that {} ({id}) is hibernated; it goes on running {e}",
-                m.name
+                "could not save that {} is hibernated; it goes on running {e}",
+                named(&m.name, id)
             );
             // Only this hibernation is called off: what it saved meanwhile is the session's.
             if self.managed().get(id).and_then(|m| m.hibernated.as_ref()) == Some(h) {
@@ -784,7 +794,7 @@ impl Daemon {
         if let Some(info) = self.state.lock().unwrap().tracked.get_mut(id) {
             info.pid = None;
         }
-        log!("hibernated {} ({id})", m.name);
+        log!("hibernated {}", named(&m.name, id));
     }
 
     /// `session.wake`: brings a hibernated session back; the screen follows how that goes with the session's state.
@@ -904,7 +914,11 @@ impl Daemon {
         };
         let running = self.asleep().interrupted.lock().unwrap().remove(session_id);
         let started = if let Some((terminal, pid)) = running {
-            log!("going on with bringing {} ({session_id}) back in {terminal}", m.name);
+            log!(
+                "going on with bringing {} back in {}",
+                named(&m.name, session_id),
+                terminal_label(&terminal)
+            );
             self.claude_listed(
                 &terminal,
                 pid,
@@ -926,9 +940,9 @@ impl Daemon {
             // A restart cut its end short, and it was not listed then: it goes on, and takes what waits for it.
             if still_runs(m.pid.0, session_id, &rows) && !self.ends_in_time(m.pid.0, None).await {
                 log!(
-                    "{} ({session_id}) still runs in {}; it is not hibernated",
-                    m.name,
-                    m.terminal
+                    "{} still runs in {}; it is not hibernated",
+                    named(&m.name, session_id),
+                    terminal_label(&m.terminal)
                 );
                 self.stay_awake(session_id);
                 self.save_managed().await;
@@ -1002,10 +1016,13 @@ impl Daemon {
                     SwitchError::EnterNotTaken(c) => format!("Claude Code did not take the Enter of {c} yet"),
                     SwitchError::Failed(e) => e,
                 };
-                log!("{}: could not turn ultracode on again {why}", m.name);
+                log!(
+                    "{}: could not turn ultracode on again {why}",
+                    named(&m.name, session_id)
+                );
             }
             for w in out.warnings {
-                log!("{}: {w}", m.name);
+                log!("{}: {w}", named(&m.name, session_id));
             }
         }
         // Gasho's sessions start with fast mode off (fastModePerSessionOptIn): one that slept with it on gets it back.
@@ -1017,11 +1034,14 @@ impl Daemon {
                     SwitchError::EnterNotTaken(c) => format!("Claude Code did not take the Enter of {c} yet"),
                     SwitchError::Failed(e) => e,
                 };
-                log!("{}: could not turn fast mode on again {why}", m.name);
+                log!(
+                    "{}: could not turn fast mode on again {why}",
+                    named(&m.name, session_id)
+                );
             }
             // The input that woke it has had its answer already: what came of this is only logged.
             for w in out.warnings {
-                log!("{}: {w}", m.name);
+                log!("{}: {w}", named(&m.name, session_id));
             }
         }
         {
@@ -1057,7 +1077,7 @@ impl Daemon {
             }
         }
         self.save_managed().await;
-        log!("brought {} ({session_id}) back", m.name);
+        log!("brought {} back", named(&m.name, session_id));
         // Brought back with --effort: after /clear, its transcript says no effort level, nor does the screen for long.
         self.started_with_effort(session_id, h.effort.as_deref().and_then(effort_of))
             .await;
@@ -1097,7 +1117,10 @@ impl Daemon {
             };
             if resume_question_shown(&s.plain) {
                 if let Err(e) = self.answer_resume_question(terminal).await {
-                    log!("{terminal}: could not answer the question about resuming {e}");
+                    log!(
+                        "{}: could not answer the question about resuming {e}",
+                        terminal_label(terminal)
+                    );
                 }
                 continue;
             }
@@ -1232,7 +1255,10 @@ impl Daemon {
             if resume_question_shown(&s.plain) {
                 match self.answer_resume_question(&terminal).await {
                     Ok(answered) => resume_asked |= answered,
-                    Err(e) => log!("{checked}: could not answer the question about resuming {e}"),
+                    Err(e) => log!(
+                        "{}: could not answer the question about resuming {e}",
+                        terminal_label(&terminal)
+                    ),
                 }
                 continue;
             }
@@ -1285,7 +1311,11 @@ impl Daemon {
             }
         }
         self.save_managed().await;
-        log!("forked {} ({session_id}) as \"{checked}\" ({fork_id})", source.name);
+        log!(
+            "forked {} as {}",
+            named(&source.name, session_id),
+            named(&checked, &fork_id)
+        );
         if resume_asked {
             warnings.push(FORK_RESUME_ASKED.into());
         }
@@ -1446,7 +1476,7 @@ impl Daemon {
         }
         self.managed().add(m);
         self.save_managed().await;
-        log!("resumed {session_id} as \"{name}\" ({id})");
+        log!("resumed {session_id} as {}", named(&name, &id));
         let mut warnings: Vec<String> = Vec::new();
         if started.mcp_declined {
             warnings.push(MCP_DECLINED.into());

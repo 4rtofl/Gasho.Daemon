@@ -32,7 +32,7 @@ daemon.js と同じく、用意しているあいだに来たものは待たせ�
 ## 囲いと限り
 
 - ファイル：プラグインの data-dir（daemon.js と同じフォルダー）だけを、host と同じパスで開けます
-- 環境変数・引数なし、ネットワークなし（アドレスも名前の引きも断る）。stdout と stderr は gasho-daemon のログに、プラグインの id を付けて書きます
+- 環境変数・引数なし、ネットワークなし（アドレスも名前の引きも断る）。stdout と stderr は gasho-daemon の標準出力に、プラグインの id を付けて書きます。`host.log` も同じです。[実行ログ](logs.md)のファイルには残しません
 - プラグインの中のエラー（wasm の trap。Rust の panic もこれになる）で落ちたら、`plugin.status` の `error`・メソッドの答え・画面には、1 行の「プラグインの中でエラーが起きたので、止まりました（wasm trap: …）。」を出す。落ちた所（関数の番号の並び）まで入った全文は、ログにだけ書く。始めるときに落ちた場合も同じ
 - メモリーは、プラグインが持つ linear memory をすべて足して 512 MB まで。超えると、そのプラグインだけが `failed`（「メモリーを 512MB より多く使おうとしたので止めました。」）になり、ほかは動き続けます
   - 数えるのは、memory を作るときの大きさと、伸ばすときに増える分です。伸ばすのに失敗したとき（memory が自分で決めた最大を超える、OS がメモリーをくれない）は数えません
@@ -145,7 +145,7 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 - どの呼び出しから来たかは、wasmtime の task group で見分ける。許しは、メソッドが答えたとき（成功でも誤りでも）か `timeoutSeconds` が過ぎたとき、画面の操作では `handle`・`contribution-event` が答えたときか 60 秒が過ぎたときに終わり、残った task からは断る。その前に始めた書き込みは、終わるまで続けて結果を返す
 - 操作の記録のために `plugin.operation` を送る。画面の操作からの書き込みは、そのすべて。kind が write のメソッドからは `write-noted` だけ（呼び出しそのものは、Gasho サーバーが記録する）。gh を動かす直前に送るので、失敗した書き込みも残る。`requestId` は、元の `plugin.view.event` か `plugin.request` のもの
 - `summary` は、`write-noted` の文か、gh のコマンドを 1 行にしたもの（引数は 60 文字ずつ、全部で 200 文字まで）
-- gasho-daemon のログにも書く。Gasho サーバーにつながっていないあいだのものは、ログにだけ残る。書くのは `write-noted` の文で、文が無ければ、どの操作をどのリポジトリにしたか（`gh issue edit（o/r）`）だけ。題やコメントの文は書かない
+- gasho-daemon のログにも書く。Gasho サーバーにつながっていないあいだのものは、ログにだけ残る。書くのは、どの操作をどのリポジトリにしたか（`gh issue edit（o/r）`）と、その前に `write-noted` の文。題やコメントの文は書かない。`write-noted` の文は標準出力にだけ出て、[実行ログ](logs.md)のファイルでは「…」になる
 
 ### 操作の記録（`plugin.operation`、2.2）
 
@@ -154,7 +154,7 @@ gh に渡す引数は、gh を起動する前に `daemon/src/wasm_plugins/gh_arg
 - 送るのは、できたあとだけ。断ったものと失敗したものは送らない。部分が答えを待つのをやめても、部分が終わっても、できれば送る
 - `requestId` は、画面の操作（`handle`・`contribution-event`）の中からのものだけに付ける
 - `summary` は gasho-daemon が作る（「セッションを起動：#7 をレビュー（/src/app）」「worktree を削除：/w（feat/7-login）」）。送った文は入れない
-- 同じ文を gasho-daemon のログにも書く。Gasho サーバーにつながっていないあいだのものは、ログにだけ残る
+- 同じ文を gasho-daemon のログにも書く。Gasho サーバーにつながっていないあいだのものは、ログにだけ残る。セッションの名前は、[実行ログ](logs.md)のファイルでは「…」になる
 
 ### GitHub に付けた画像（`github.read-attachment`）
 

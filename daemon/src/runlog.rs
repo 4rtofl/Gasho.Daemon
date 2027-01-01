@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2027 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The files of the log of `gasho-daemon run` (docs/logs.md, 4rtofl/Gasho.Epic#2232), written by the crate gasho-log: what
+// `log!` says (util.rs), with the secrets that gasho-daemon knows hidden, the start, the stop, and a panic. Every other
+// command, and the relays of ACP, only print.
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use gasho_log::{Log, Mirror, Options};
+
+use crate::daemon::DAEMON_VERSION;
+use crate::install::Install;
+use crate::log;
+
+/// The folder of the files, or `off` for none.
+pub const ENV: &str = "GASHO_DAEMON_RUNLOG";
+const APP: &str = "gasho-daemon";
+
+/// Where the files go: as `given` (ENV) says; else beside the registration, when that was put elsewhere (`config`,
+/// GASHO_DAEMON_CONFIG), so that a gasho-daemon of a test does not write among the files of the machine's own; else where
+/// the system keeps logs.
+fn folder(given: Option<OsString>, config: Option<OsString>, default: Option<PathBuf>) -> Option<PathBuf> {
+    let set = |v: Option<OsString>| v.filter(|v| !v.is_empty());
+    match set(given) {
+        Some(off) if off == "off" => None,
+        Some(dir) => Some(dir.into()),
+        None => match set(config) {
+            Some(file) => Some(Path::new(&file).parent()?.join("logs").join(APP)),
+            None => default,
+        },
+    }
+}
+
+/// Opens the log of this process. It starts a thread (which starts no process), so it is called once nothing changes the
+/// environment any more. On a stdout that is a file (launchd's), which nothing ever cuts, only the start and the failures
+/// are shown from then on.
+pub fn open() {
+    let dir = folder(
+        std::env::var_os(ENV),
+        std::env::var_os("GASHO_DAEMON_CONFIG"),
+        gasho_log::default_dir(APP),
+    );
+    let Some(dir) = dir else { return };
+    let log = Log::open(Options {
+        mirror: Mirror::Stdout {
+            prefix: "[gasho-daemon]",
+            all: !gasho_log::stdout_is_file(),
+        },
+        ..Options::new(dir)
+    });
+    gasho_log::set_global(log);
+    gasho_log::install_panic_hook();
+}
+
+/// The line of the start, with the version.
+pub fn started(install: &Install) {
+    let how = match install {
+        Install::Repo { .. } => "built from a clone",
+        Install::Managed { .. } => "installed",
+    };
+    let line = format!(
+        "gasho-daemon {DAEMON_VERSION} started (pid {}, {}, {how})",
+        std::process::id(),
+        crate::install::machine()
+    );
+    match gasho_log::global() {
+        Some(log) => log.start(&line),
+        None => crate::util::print_log(&line),
+    }
+}
+
+/// The line of the stop, right before the process ends with `code`.
+pub fn stopped(code: i32) {
+    log!("gasho-daemon {DAEMON_VERSION} stopped (exit code {code})");
+}
+
+/// Hides `secret` from here on, wherever a line has it.
+pub fn hide(secret: &str) {
+    if let Some(log) = gasho_log::global() {
+        log.redactor().add_secret(secret);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_is_the_one_given_or_beside_a_registration_put_elsewhere_or_the_system_s() {
+        let of = |given: &str, config: &str| folder(Some(given.into()), Some(config.into()), Some("/logs".into()));
+        assert_eq!(of("", ""), Some("/logs".into()));
+        assert_eq!(folder(None, None, Some("/logs".into())), Some("/logs".into()));
+        assert_eq!(of("", "/t/daemon.json"), Some("/t/logs/gasho-daemon".into()));
+        assert_eq!(of("/given", "/t/daemon.json"), Some("/given".into()));
+        assert_eq!(of("off", "/t/daemon.json"), None);
+        assert_eq!(folder(None, None, None), None);
+    }
+}

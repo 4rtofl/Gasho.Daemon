@@ -2613,7 +2613,10 @@ impl CodexSessions {
 
     /// Tells Codex the name a thread took from its first message, so that its own lists show it too.
     fn tell_name(self: &Arc<Self>, rpc: &Arc<CodexRpc>, id: &str, name: &str) {
-        log!("Codex's thread {id} is named \"{name}\" after its first message");
+        log!(
+            "Codex's thread {id} is named \"{}\" after its first message",
+            crate::util::aside(name)
+        );
         let (rpc, id, name) = (rpc.clone(), id.to_string(), name.to_string());
         let me = self.clone();
         tokio::spawn(async move {

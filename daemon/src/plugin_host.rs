@@ -20,7 +20,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
-use crate::log;
+use crate::log_local;
 use crate::plugin_runs::{RunAsk, RunOf, Runs};
 use crate::util::js_len;
 
@@ -141,7 +141,7 @@ fn log_lines<R: tokio::io::AsyncRead + Unpin + Send + 'static>(stream: Option<R>
                     let line = String::from_utf8_lossy(&buf);
                     let line = line.trim_end_matches('\n');
                     if !line.trim().is_empty() {
-                        log!("{prefix}{line}");
+                        log_local!("{prefix}{line}");
                     }
                 }
             }

@@ -18,6 +18,8 @@ encoding_rs = "0.8"
 # Unpacks a release downloaded by an update (self_update.rs): its tarball is gzipped.
 flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# The files of the log (util.rs, runlog.rs; docs/logs.md).
+gasho-log = { path = "../log" }
 gasho-protocol = { path = "../protocol" }
 # The daemon parts of plugins of plugin API 2 (WebAssembly components): wasmtime and what every host shares.
 gasho-wasm-host = { path = "../wasm-host" }

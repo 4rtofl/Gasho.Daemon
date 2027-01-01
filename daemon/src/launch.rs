@@ -55,7 +55,7 @@ use crate::session_args::{
 use crate::sessions::{AgentRow, list_agents, read_registry, session_status};
 use crate::terminal::{BoxFuture, SessionTerminal, TerminalStart};
 use crate::tool_hold::HeldTools;
-use crate::util::{is_inside, js_len, now_ms};
+use crate::util::{aside, is_inside, js_len, named, now_ms, terminal_label};
 use crate::worktrees::{changes_problem, removable_worktree, remove_worktree, worktree_changes};
 
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -520,9 +520,8 @@ impl Daemon {
             } else if m.inputs_read() > 0 {
                 // As when a session ends while gasho-daemon runs: what waited for it goes with it.
                 log!(
-                    "{} ({}) no longer runs; dropping the {} input(s) that waited for it",
-                    m.name,
-                    m.session_id,
+                    "{} no longer runs; dropping the {} input(s) that waited for it",
+                    named(&m.name, &m.session_id),
                     m.inputs_read()
                 );
             }
@@ -552,7 +551,8 @@ impl Daemon {
         for (name, h) in &live {
             if !kept.contains(name) {
                 log!(
-                    "terminal {name} (pid {}, {}) is not one of the sessions Gasho keeps; it is left as it is",
+                    "terminal {} (pid {}, {}) is not one of the sessions Gasho keeps; it is left as it is",
+                    terminal_label(name),
                     h.pid,
                     h.cwd
                 );
@@ -1371,7 +1371,10 @@ impl Daemon {
         {
             Ok(pid) => pid,
             Err(e) => {
-                log!("could not start a terminal for \"{rc_name}\" {e}");
+                log!(
+                    "could not start a terminal for {} {e}",
+                    named(rc_name, &terminal_label(&terminal))
+                );
                 return Err("Claude Code を起動できませんでした（端末を用意できませんでした）。"
                     .to_string()
                     .into());
@@ -1379,7 +1382,9 @@ impl Daemon {
         };
         self.l().own_pids.lock().unwrap().insert(pid);
         log!(
-            "launching \"{rc_name}\" in {dir} (terminal {terminal}){}{}",
+            "launching \"{}\" in {dir} (terminal {}){}{}",
+            aside(rc_name),
+            terminal_label(&terminal),
             if o.chat { " as a chat" } else { "" },
             if claude_args.is_empty() {
                 String::new()
@@ -1405,6 +1410,7 @@ impl Daemon {
         o: &ClaudeStart,
     ) -> Result<ClaudeStarted, StartFailed> {
         let terminals = &self.l().terminals;
+        let label = named(rc_name, &terminal_label(terminal));
         let begun = Instant::now();
         let deadline = begun + LAUNCH_TIMEOUT;
         let mut mcp_declined = false;
@@ -1450,7 +1456,7 @@ impl Daemon {
                 }
                 if home.is_some() {
                     terminals.kill(terminal).await;
-                    log!("\"{rc_name}\": did not trust {dir}, as Claude Code asked to trust the home folder with it");
+                    log!("{label}: did not trust {dir}, as Claude Code asked to trust the home folder with it");
                     return Err(fail(
                         "Claude Code が、このリポジトリと一緒にホームのフォルダーも信頼するかを尋ねました。頼まれたフォルダーより広く信頼することになるので、答えずに終わりました。端末で一度 claude を起動し、自分で答えてから、もう一度試してください。",
                     ));
@@ -1461,7 +1467,7 @@ impl Daemon {
                         "Claude Code の「このフォルダーを信頼するか」の確認に答えられませんでした。端末で一度 claude を起動して信頼してから、もう一度試してください。",
                     ));
                 }
-                log!("\"{rc_name}\": trusted {dir} in Claude Code, as asked from Gasho");
+                log!("{label}: trusted {dir} in Claude Code, as asked from Gasho");
                 continue;
             }
             if mcp_question_open(&screen) {
@@ -1476,7 +1482,7 @@ impl Daemon {
                     ));
                 }
                 mcp_declined = true;
-                log!("\"{rc_name}\": started without the new MCP servers of {dir}");
+                log!("{label}: started without the new MCP servers of {dir}");
                 continue;
             }
             if o.chrome && chrome_onboarding_open(&screen) {
@@ -1490,7 +1496,7 @@ impl Daemon {
                         "Claude Code が Claude in Chrome の説明を出したまま、Enter を受け付けませんでした。",
                     ));
                 }
-                log!("\"{rc_name}\": closed the explanation of Claude in Chrome");
+                log!("{label}: closed the explanation of Claude in Chrome");
                 continue;
             }
             if o.resuming && resume_question_shown(&screen) {
@@ -1555,14 +1561,14 @@ impl Daemon {
                     list_failed.clone(),
                 );
                 let env = self.claude_list_env(o.account.as_deref());
-                let rc = rc_name.to_string();
+                let label = label.clone();
                 tokio::spawn(async move {
                     match list_agents(&bin, &env).await {
                         Ok(rows) => *listed.lock().unwrap() = rows,
                         Err(e) => {
                             if !list_failed.swap(true, Ordering::SeqCst) {
                                 log!(
-                                    "\"{rc}\": could not read Claude Code's list of sessions, reading its file only {e}"
+                                    "{label}: could not read Claude Code's list of sessions, reading its file only {e}"
                                 );
                             }
                         }
@@ -1573,8 +1579,8 @@ impl Daemon {
         }
         if let Ok(last) = terminals.screen(terminal).await {
             log!(
-                "\"{rc_name}\" did not start; the end of its screen:\n{}",
-                bottom_lines(&last.plain, 8).join("\n")
+                "{label} did not start; the end of its screen:\n{}",
+                aside(bottom_lines(&last.plain, 8).join("\n"))
             );
         }
         terminals.kill(terminal).await;
@@ -2109,7 +2115,7 @@ impl Daemon {
             let d = self.clone();
             tokio::spawn(async move {
                 if let Err(e) = d.flush_input(&id).await {
-                    log!("could not send the waiting input to {name} {e}");
+                    log!("could not send the waiting input to {} {e}", named(&name, &id));
                 }
             });
         }
@@ -2162,11 +2168,12 @@ impl Daemon {
         r
     }
 
-    /// The session in `terminal` now: its id (which /clear changes), PID and name.
+    /// The session in `terminal` now: its id (which /clear changes), PID and name as the log has it.
     fn session_in(&self, terminal: &str) -> Option<(String, i64, String, bool)> {
-        self.managed()
-            .by_terminal(terminal)
-            .map(|m| (m.session_id.clone(), m.pid.0, m.name.clone(), m.hibernated.is_some()))
+        self.managed().by_terminal(terminal).map(|m| {
+            let label = named(&m.name, &m.session_id);
+            (m.session_id.clone(), m.pid.0, label, m.hibernated.is_some())
+        })
     }
 
     async fn flush_in(self: &Arc<Self>, terminal: &str) -> Result<Option<InputOutcome>, String> {
@@ -2568,13 +2575,13 @@ impl Daemon {
                             .insert(terminal.to_string(), Instant::now());
                         match self.panel_after_command(terminal, pid).await {
                             Some(true) => {
-                                log!("{name}: closed the panel that {command} opened");
+                                log!("{name}: closed the panel that {} opened", aside(command));
                                 self.l().command_typed.lock().unwrap().remove(terminal);
                                 out.warnings
                                     .push(format!("{command} の画面は Gasho から操作できないので、閉じました。"));
                             }
                             Some(false) => {
-                                log!("{name}: could not close the panel that {command} opened");
+                                log!("{name}: could not close the panel that {} opened", aside(command));
                                 out.warnings.push(format!(
                                     "{command} の画面を閉じられませんでした。ターミナルで閉じてください。"
                                 ));
@@ -2900,7 +2907,10 @@ impl Daemon {
                 return;
             }
         }
-        log!("could not close the list of background tasks in {terminal}");
+        log!(
+            "could not close the list of background tasks in {}",
+            terminal_label(terminal)
+        );
     }
 
     // ---- renaming, ending and removing ----
@@ -2937,7 +2947,7 @@ impl Daemon {
                 }
             }
             self.save_managed().await;
-            log!("renaming hibernated {id} to \"{checked}\"");
+            log!("renaming hibernated {id} to \"{}\"", aside(&checked));
             self.emit_sessions();
             return CommandResult {
                 queued: Some(false),
@@ -2965,7 +2975,7 @@ impl Daemon {
         );
         // Saved with the name, before the /rename is typed (see `input`).
         self.save_managed().await;
-        log!("renaming {id} to \"{checked}\"");
+        log!("renaming {id} to \"{}\"", aside(&checked));
         self.emit_sessions();
         let expired = self.expired_warning(&id);
         if ahead {
@@ -3069,7 +3079,7 @@ impl Daemon {
             .collect();
         ended.extend(newly);
         if !ended.is_empty() {
-            let labels: Vec<String> = ended.iter().map(|id| label(id)).collect();
+            let labels: Vec<String> = ended.iter().map(|id| named(&label(id), id)).collect();
             log!("ended Claude Code outside Gasho: {}", labels.join(", "));
         }
         let mut problems = Vec::new();
@@ -3162,9 +3172,9 @@ impl Daemon {
         }
         self.count_removed(session_id).await;
         log!(
-            "removed session {} ({session_id}); closed its terminal {}",
-            m.name,
-            m.terminal
+            "removed session {}; closed its terminal {}",
+            named(&m.name, session_id),
+            terminal_label(&m.terminal)
         );
         // Not waited for: a large folder takes a while, and the session is removed whether or not this works.
         let d = self.clone();
@@ -3195,7 +3205,7 @@ impl Daemon {
         }
         self.l().terminals.kill(&m.terminal).await;
         if ours && is_alive(m.pid.0) {
-            log!("{} did not end; stopping it", m.name);
+            log!("{} did not end; stopping it", named(&m.name, session_id));
             signal(m.pid.0, libc::SIGKILL);
         }
     }
@@ -3339,7 +3349,10 @@ impl Daemon {
                 }
             }
             self.move_late_picker(&from, &to);
-            log!("{name}: Claude Code went on with another conversation ({to}) in place of {from}");
+            log!(
+                "{}: Claude Code went on with another conversation ({to}) in place of {from}",
+                aside(&name)
+            );
             changed = true;
         }
         if changed {
@@ -3470,7 +3483,11 @@ impl Daemon {
             for dir in self.attachments_of_session(&m) {
                 let _ = std::fs::remove_dir_all(dir);
             }
-            log!("session {} ended; closed its terminal {}", m.name, m.terminal);
+            log!(
+                "session {} ended; closed its terminal {}",
+                named(&m.name, &m.session_id),
+                terminal_label(&m.terminal)
+            );
             changed = true;
         }
         if changed {
@@ -3495,9 +3512,8 @@ impl Daemon {
         self.l().terminals.kill(&m.terminal).await;
         self.track_hibernated(&m.session_id).await;
         log!(
-            "{} ({}) ended before the inputs kept for it were typed; it is hibernated again",
-            m.name,
-            m.session_id
+            "{} ended before the inputs kept for it were typed; it is hibernated again",
+            named(&m.name, &m.session_id)
         );
     }
 

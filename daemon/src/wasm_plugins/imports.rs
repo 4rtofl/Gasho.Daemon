@@ -39,7 +39,8 @@ use super::redraws::Redraws;
 use super::{PartHost, WasmPlugins, ask, data_files, gh_args, messages, run_rules};
 use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
-use crate::log;
+use crate::util::aside;
+use crate::{log, log_local};
 
 pub const READ_ONLY: &str =
     "GitHub を変える操作（github.write）は、gasho-plugin.json の kind が write のメソッドの中でだけできます。";
@@ -277,7 +278,7 @@ impl host::Host for PartState {
             LogLevel::Error => "error",
         };
         let message: String = message.chars().take(4000).collect();
-        log!("plugin {} ({level}): {message}", self.ctx.id);
+        log_local!("plugin {} ({level}): {message}", self.ctx.id);
         Ok(())
     }
 }
@@ -326,16 +327,18 @@ fn said_of(summary: Option<&str>, args: &[String]) -> String {
     }
 }
 
-/// What gasho-daemon's own log says of a write that `said` is told of: the same, or, where the plugin says nothing, only
-/// which command it is and of which repository. The texts it writes (a title, a comment) are not in the log.
+/// What gasho-daemon's own log says of a write that `said` is told of: which command it is and of which repository, after
+/// what the plugin says, if it says something. The texts it writes (a title, a comment) are not in the log, and what the
+/// plugin says is not in its files.
 fn logged_of(summary: Option<&str>, said: &str, args: &[String], repo: &str) -> String {
-    if summary.is_some_and(|s| !in_short(s, SUMMARY_MAX).is_empty()) {
-        return said.into();
-    }
     // What follows `api` is a path or a flag.
     let words = if args.first().is_some_and(|a| a == "api") { 1 } else { 2 };
     let command = args.iter().take(words).map(String::as_str).collect::<Vec<_>>();
-    in_short(&format!("gh {}（{repo}）", command.join(" ")), SUMMARY_MAX)
+    let command = in_short(&format!("gh {}（{repo}）", command.join(" ")), SUMMARY_MAX);
+    if summary.is_some_and(|s| !in_short(s, SUMMARY_MAX).is_empty()) {
+        return format!("{} {command}", aside(said));
+    }
+    command
 }
 
 /// github.write, and write-noted with its `summary`.

@@ -188,7 +188,10 @@ impl Daemon {
             return;
         }
         if let Err(e) = self.close_picker(terminal).await {
-            log!("could not close the /model picker in {terminal} {e}");
+            log!(
+                "could not close the /model picker in {} {e}",
+                crate::util::terminal_label(terminal)
+            );
         }
         self.launched.flushing.lock().unwrap().remove(terminal);
     }

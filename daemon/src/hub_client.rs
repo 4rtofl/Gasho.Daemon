@@ -329,6 +329,30 @@ pub async fn opens(server: &str) -> bool {
     matches!(opened, Ok(Ok(_)))
 }
 
+/// Why connections to each URL do not open, so that one that stays the same does not fill the log.
+#[derive(Default)]
+struct Failures(HashMap<String, (String, u32)>);
+
+impl Failures {
+    /// The line for one more failure: when why is not what it was the last time, and at every tenth time.
+    fn told(&mut self, url: &str, why: &str) -> Option<String> {
+        let (last, times) = self.0.entry(url.into()).or_default();
+        if last != why {
+            (*last, *times) = (why.into(), 0);
+        }
+        *times += 1;
+        match *times {
+            1 => Some(format!("hub: cannot connect to {url}: {why}")),
+            n if n % 10 == 0 => Some(format!("hub: cannot connect to {url}: {why} ({n} times)")),
+            _ => None,
+        }
+    }
+
+    fn connected(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// A message of the Gasho server's. One that is no JSON, or not one of the protocol's, is left alone (None); but
 /// orchestration.settings that cannot be read stand for none, not to go on by those sent before.
 fn message_of(text: &str) -> Option<HubToDaemon> {
@@ -369,9 +393,12 @@ pub fn connect(
         let mut trying: Option<(String, String)> = None;
         // Why the URL it named last is not followed: told once, not at each attempt.
         let mut told: Option<NoNewUrl> = None;
+        let mut failures = Failures::default();
         loop {
             let target = trying.as_ref().map_or_else(|| url.clone(), |(_, ws)| ws.clone());
             let mut opened = false;
+            // Why no connection was opened.
+            let mut unopened: Option<String> = None;
             let close = match timeout(OPEN_WITHIN, tokio_tungstenite::connect_async(target.as_str())).await {
                 Ok(Ok((ws, _))) => {
                     opened = true;
@@ -399,6 +426,7 @@ pub fn connect(
                                                 h.ready.store(true, Ordering::SeqCst);
                                                 backoff = Duration::from_secs(1);
                                                 told = None;
+                                                failures.connected();
                                                 log!("hub: connected to {target}");
                                                 if let (Some((server, ws)), Some(f)) = (trying.take(), follow.as_mut()) {
                                                     log!("hub: the Gasho server moved from {} to {server}", f.server);
@@ -416,7 +444,11 @@ pub fn connect(
                                             break;
                                         }
                                         Some(Ok(_)) => {}
-                                        Some(Err(_)) | None => break,
+                                        Some(Err(e)) => {
+                                            close = Some((u16::from(CloseCode::Abnormal), e.to_string()));
+                                            break;
+                                        }
+                                        None => break,
                                     }
                                 }
                                 text = out_rx.recv(), if h.connected() => {
@@ -428,7 +460,10 @@ pub fn connect(
                                     let _ = h.pending.try_update(Ordering::SeqCst, Ordering::SeqCst, |p| Some(p.saturating_sub(len)));
                                     match sent {
                                         Ok(Ok(())) => {}
-                                        Ok(Err(_)) => break,
+                                        Ok(Err(e)) => {
+                                            close = Some((u16::from(CloseCode::Abnormal), e.to_string()));
+                                            break;
+                                        }
                                         Err(_) => {
                                             log_gone();
                                             break;
@@ -440,12 +475,24 @@ pub fn connect(
                     }
                     close
                 }
-                Ok(Err(_)) | Err(_) => None,
+                Ok(Err(e)) => {
+                    unopened = Some(e.to_string());
+                    None
+                }
+                Err(_) => {
+                    unopened = Some(format!("no answer within {} seconds", OPEN_WITHIN.as_secs()));
+                    None
+                }
             };
             let was_ready = h.ready.swap(false, Ordering::SeqCst);
             let (code, reason) = close.unwrap_or((u16::from(CloseCode::Abnormal), String::new()));
             if was_ready {
                 log!("hub: disconnected ({code} {reason})");
+            } else {
+                let why = unopened.unwrap_or_else(|| format!("closed before it was taken ({code} {reason})"));
+                if let Some(line) = failures.told(&target, &why) {
+                    log!("{line}");
+                }
             }
             // The Gasho server that was named did not take the daemon: back to the URL in daemon.json, which is
             // left as it is.

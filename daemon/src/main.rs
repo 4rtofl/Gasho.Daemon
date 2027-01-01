@@ -75,6 +75,7 @@ mod plugin_runs;
 mod plugins;
 mod release;
 mod repos;
+mod runlog;
 mod screen;
 mod self_update;
 mod senju;
@@ -577,13 +578,25 @@ fn lock_state(state_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `run`: the trial first (see the top of this file), then the daemon. A stop by the service manager, kill or Ctrl+C
-/// is taken from before the start is counted, so that one right after it is not taken for a failure.
+/// `run`, with its log (runlog.rs): the start, why it could not start or go on, and the end.
 fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
-    // Before the runtime, whose threads read the environment.
+    // Before the log and the runtime, whose threads read the environment.
     if let Some(state_dir) = credentials_path().parent() {
         tools::own_bin_on_path(state_dir);
     }
+    runlog::open();
+    runlog::started(install);
+    let ended = run_logged(install, layout);
+    if let Err(e) = &ended {
+        log_error!("cannot start: {e}");
+    }
+    runlog::stopped(*ended.as_ref().unwrap_or(&1));
+    ended.map(|code| ExitCode::from(code as u8))
+}
+
+/// The trial first (see the top of this file), then the daemon; gives the exit code. A stop by the service manager, kill
+/// or Ctrl+C is taken from before the start is counted, so that one right after it is not taken for a failure.
+fn run_logged(install: &Install, layout: &Layout) -> Result<i32, String> {
     match util::raise_open_files() {
         Ok(Some((from, to))) => log!("raised the limit of open files from {from} to {to}"),
         Ok(None) => {}
@@ -608,14 +621,17 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
             }
             match daemon::RUNNING.get().and_then(std::sync::Weak::upgrade) {
                 Some(d) => d.quit(0).await,
-                None => std::process::exit(0),
+                None => {
+                    runlog::stopped(0);
+                    std::process::exit(0)
+                }
             }
         });
         // After an update, a version on trial that ended before it was confirmed goes back first.
         if counted && self_update::start_on_trial(layout, DAEMON_VERSION, &|s| log!("{s}"), util::now_ms()).is_some() {
             // The version before may have no `hooks relay`: the hooks must not fail at each of its hooks.
             hooks::fit_hooks_to_current(layout, &|s| log!("{s}"));
-            return Ok(ExitCode::from(UPDATE_EXIT_CODE as u8));
+            return Ok(UPDATE_EXIT_CODE);
         }
         // Why it could not start, for the version before to show once it has gone back.
         let failed = |e: String| {
@@ -625,11 +641,15 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
             e
         };
         let creds = load_credentials(&credentials_path()).map_err(failed)?;
+        runlog::hide(&creds.token);
         let mut cfg = load_config(&creds).map_err(failed)?;
+        if let Some(secret) = &cfg.hook_secret {
+            runlog::hide(secret);
+        }
         // Before anything of the state folder is read or changed: another gasho-daemon may be at it.
         if let Err(e) = lock_state(&cfg.state_dir) {
             log!("cannot start: {}", failed(e));
-            return Ok(ExitCode::FAILURE);
+            return Ok(1);
         }
         // The mock agents in place of the real ones, when asked for (mock_agents.rs).
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -656,8 +676,7 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
             service,
             service_file,
         };
-        let code = Daemon::run(cfg, launched, update).await;
-        Ok(ExitCode::from(code as u8))
+        Ok(Daemon::run(cfg, launched, update).await)
     })
 }
 

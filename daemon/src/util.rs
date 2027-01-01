@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use gasho_log::Level;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -46,19 +47,137 @@ pub fn iso_time(ms: i64) -> String {
     )
 }
 
-/// The daemon's log line on stdout, as util.ts's `log` prints it. The tests also find it in LOGGED.
+/// The daemon's log line: on stdout, as util.ts's `log` prints it, and in the files of the log (docs/logs.md) without
+/// what is put `aside`. Its level is told from its words (`level_of`). The tests also find it in LOGGED, and as the files
+/// have it in KEPT.
 #[macro_export]
 macro_rules! log {
-    ($($arg:tt)*) => {{
-        let line = format!($($arg)*);
-        #[cfg(test)]
-        $crate::util::LOGGED.lock().unwrap().push(line.clone());
-        $crate::util::print_log(&line)
-    }};
+    ($($arg:tt)*) => { $crate::util::write_log(None, module_path!(), &format!($($arg)*)) };
 }
 
-/// Prints a line of the log. One that cannot be written (the log is on a full disk) is dropped: println! panics then,
-/// and the release build aborts on a panic.
+/// `log!` as a warning, whatever its words.
+#[macro_export]
+macro_rules! log_warn {
+    ($($arg:tt)*) => { $crate::util::write_log(Some(gasho_log::Level::Warn), module_path!(), &format!($($arg)*)) };
+}
+
+/// `log!` as an error.
+#[macro_export]
+macro_rules! log_error {
+    ($($arg:tt)*) => { $crate::util::write_log(Some(gasho_log::Level::Error), module_path!(), &format!($($arg)*)) };
+}
+
+/// A line for stdout alone: one that came from outside whole, as a plugin's output.
+#[macro_export]
+macro_rules! log_local {
+    ($($arg:tt)*) => { $crate::util::show_log(&format!($($arg)*)) };
+}
+
+/// What `aside` puts around a text: noncharacters, which no text has.
+const ASIDE: [char; 2] = ['\u{fdd0}', '\u{fdd1}'];
+
+/// A part of a line of the log that stdout shows and the files do not keep ("…" in its place): what was said in a
+/// conversation or typed into one, and the names made from it, as a session's. Nothing in its form tells it from what may
+/// be kept.
+pub fn aside(text: impl std::fmt::Display) -> String {
+    format!("{}{}{}", ASIDE[0], text.to_string().replace(ASIDE, ""), ASIDE[1])
+}
+
+/// A session, or an automation, in a line of the log: its name, which the files do not keep, and its id.
+pub fn named(name: &str, id: &str) -> String {
+    format!("{} ({id})", aside(name))
+}
+
+/// A session's terminal in a line of the log: its name holds the start of the session's (managed::terminal_name), which
+/// the files do not keep, and an end of its own.
+pub fn terminal_label(terminal: &str) -> String {
+    match terminal.strip_prefix("gasho-").and_then(|t| t.rsplit_once('-')) {
+        Some((name, end)) => format!("gasho-{}-{end}", aside(name)),
+        None => aside(terminal),
+    }
+}
+
+/// A text with parts put aside, as a person sees it.
+pub fn shown(text: &str) -> String {
+    text.replace(ASIDE, "")
+}
+
+/// A line of the log as its files keep it.
+#[cfg(test)]
+pub fn kept(line: &str) -> String {
+    shown_and_kept(line).1
+}
+
+/// A line of the log as stdout shows it, and as the files keep it.
+fn shown_and_kept(line: &str) -> (String, String) {
+    let mut kept = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some((before, after)) = rest.split_once(ASIDE[0]) {
+        kept.push_str(before);
+        kept.push('…');
+        rest = after.split_once(ASIDE[1]).map_or("", |(_, after)| after);
+    }
+    kept.push_str(rest);
+    (shown(line), kept)
+}
+
+/// The words of a line that tells of a failure.
+const FAILURES: [&str; 14] = [
+    "could not ",
+    "cannot ",
+    "failed",
+    "refused",
+    "rejected",
+    "did not start",
+    "did not take",
+    "did not tell",
+    "does not run",
+    "gave no ",
+    "not sent",
+    "nothing came from",
+    "disconnected",
+    "too large",
+];
+
+/// The level of a line, from its words: a warning when it tells of a failure.
+fn level_of(line: &str) -> Level {
+    if FAILURES.iter().any(|w| line.contains(w)) {
+        Level::Warn
+    } else {
+        Level::Info
+    }
+}
+
+/// Writes a line of `log!`, from `module`.
+pub fn write_log(level: Option<Level>, module: &str, line: &str) {
+    let (shown, kept) = shown_and_kept(line);
+    let level = level.unwrap_or_else(|| level_of(&kept));
+    let from = module.split_once("::").map_or("main", |(_, m)| m);
+    #[cfg(test)]
+    {
+        LOGGED.lock().unwrap().push(shown.clone());
+        KEPT.lock().unwrap().push((level, from.into(), kept.clone()));
+    }
+    match gasho_log::global() {
+        Some(log) => log.write_as(level, from, &kept, &shown),
+        None => print_log(&shown),
+    }
+}
+
+/// Shows a line of `log_local!`.
+pub fn show_log(line: &str) {
+    let line = shown(line);
+    #[cfg(test)]
+    LOGGED.lock().unwrap().push(line.clone());
+    match gasho_log::global() {
+        Some(log) => log.only_mirror(level_of(&line), &line),
+        None => print_log(&line),
+    }
+}
+
+/// Prints a line of the log, without files of it: in every command but `run`, and in `run` with them turned off
+/// (runlog.rs). One that cannot be written (stdout is on a full disk) is dropped: println! panics then, and the release
+/// build aborts on a panic.
 pub fn print_log(line: &str) {
     let line = format!("{} [gasho-daemon] {line}\n", iso_time(now_ms()));
     // The test harness keeps what print! writes with the test, but not what is written to stdout itself.
@@ -71,10 +190,14 @@ pub fn print_log(line: &str) {
     }
 }
 
-/// Every line logged so far by the tests running in this process (all of them, at once): for those that check that
-/// something is never logged.
+/// Every line logged so far by the tests running in this process (all of them, at once), as stdout shows it: for those
+/// that check that something is never logged.
 #[cfg(test)]
 pub static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// LOGGED, as the files of the log keep it: the level, from where, and the text.
+#[cfg(test)]
+pub static KEPT: std::sync::Mutex<Vec<(Level, String, String)>> = std::sync::Mutex::new(Vec::new());
 
 /// Writes `text` to `file`, as a program that a test runs at once. Another process writes it: what this one has open to
 /// write, a child that another test starts has open too, until its exec, and Linux runs no program that is open to
