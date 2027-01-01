@@ -18,8 +18,7 @@ SPDX-License-Identifier: MPL-2.0
 
 ## まだ無いために違うところ
 
-- アカウントは "home" だけ（accounts が未移植）。`canPickCodexAccount` は名乗らない
-- orchestration（roster・collect・subtask・仕事の引き継ぎ）は system の範囲で未移植。能力の `features` に `orchestration` は無い
+- アカウントと orchestration の Codex の分は、`system` の移植で配線しました（`zig-system.md`）。codex-acp のアカウントの接続と、そのセッションの停止・移し替えは agents の範囲です
 
 ## 試験
 

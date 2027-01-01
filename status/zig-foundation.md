@@ -30,8 +30,8 @@ SPDX-License-Identifier: MPL-2.0
 `@panic("unported: …")` は 18 か所です（`grep -rn '@panic("unported' zig/src`）。
 
 - 各作業の `area.zig`：Hub からの要求と制御ソケットの op（session・repo・system・visual・plugins）
-- `main.zig`：`install`・`doctor`・`service`・`antigravity-hooks`・`antigravity-hook`・`attach`・`automation`・`account`・
-  `update`・`mcp`・`acp-relay`・`mock-agent`・`wasm-check`
+- `main.zig`：`antigravity-hooks`・`antigravity-hook`・`mock-agent` など（残りは `grep -rn unported zig/src`。
+  `install`・`doctor`・`service`・`automation`・`account`・`update` は `zig-system.md`）
 - `terminal_host.zig`・`plugin_host.zig` の中身
 - `core/control.zig` の screen の parse_call、`base/http.zig` の https/socks のプロキシ
 
