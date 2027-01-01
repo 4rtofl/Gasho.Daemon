@@ -19,8 +19,10 @@ use tokio::time::Instant;
 use super::super::Daemon;
 use super::reroute::passed;
 use crate::js;
+use crate::managed::is_alive;
 use crate::orchestration::access::Subtask;
 use crate::orchestration::{COLLECT, Collect, WaitFor};
+use crate::sessions::{read_registry, session_status};
 use crate::util::{clip, now_ms};
 use crate::wasm_plugins::messages::joined;
 use crate::worktrees::changes_since;
@@ -188,10 +190,41 @@ impl Daemon {
         is_silent_since(&self.said_in(id, REPLIES).await.unwrap_or_default(), at)
     }
 
+    /// Whether the session `id` of Claude Code has yet to answer the input sent to it last. Its status, as last read, is
+    /// that from before the turn while the input is typed and for a moment after: what was said last is then the reply of
+    /// the turn before, or something said on the way (4rtofl/Gasho.Daemon#622).
+    async fn is_yet_to_answer(self: &Arc<Self>, id: &str) -> bool {
+        let (pid, sent_at) = {
+            let m = self.managed();
+            if m.is_typing(id) {
+                return true;
+            }
+            let (Some(s), Some(at)) = (m.get(id), m.sent_at(id)) else {
+                return false;
+            };
+            (s.pid, at)
+        };
+        if is_alive(pid.0)
+            && let Some(reg) = read_registry(&self.cfg.claude_dir, pid).await
+            && matches!(
+                session_status(None, Some(&reg)),
+                SessionStatus::Busy | SessionStatus::Waiting
+            )
+        {
+            return true;
+        }
+        // Not for longer: some are answered by nothing, such as /rename.
+        now_ms() - sent_at < SILENT_MS
+            && is_silent_since(&self.each_said_in(id, REPLIES).await.unwrap_or_default(), sent_at)
+    }
+
     /// How the session goes whose status says nothing (state_of): how its last turn ended, or that it goes on after a
     /// usage limit or has yet to begin.
     pub(super) async fn state_at_end(self: &Arc<Self>, info: &SessionInfo) -> State {
         let id = &info.session_id;
+        if self.is_yet_to_answer(id).await {
+            return State::Working;
+        }
         if let Some(s) = self.after_limit(id).await {
             return s;
         }

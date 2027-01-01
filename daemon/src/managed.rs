@@ -450,6 +450,8 @@ pub struct ManagedSessions {
     queues: HashMap<String, Vec<QueuedInput>>,
     /// The input being typed into each session, if someone asked for it: off the queue, and still saved.
     typing: HashMap<String, QueuedInput>,
+    /// When the input typed last into each session, if someone asked for it, began to be typed (ms).
+    sent: HashMap<String, i64>,
     /// Inputs read from the file and dropped as too old (see `QueuedInput::saved_at`), until the screen is told.
     expired: HashMap<String, Vec<QueuedInput>>,
 }
@@ -461,6 +463,7 @@ impl ManagedSessions {
             sessions: IndexMap::new(),
             queues: HashMap::new(),
             typing: HashMap::new(),
+            sent: HashMap::new(),
             expired: HashMap::new(),
         }
     }
@@ -568,6 +571,16 @@ impl ManagedSessions {
     /// The input taken with `next` is dealt with. Whether it was one saved, so that the file changes.
     pub fn typed(&mut self, session_id: &str) -> bool {
         self.typing.remove(session_id).is_some()
+    }
+
+    /// Whether an input that someone asked for is being typed into the session: it is on no queue.
+    pub fn is_typing(&self, session_id: &str) -> bool {
+        self.typing.contains_key(session_id)
+    }
+
+    /// When the last input that someone asked for began to be typed into the session (ms).
+    pub fn sent_at(&self, session_id: &str) -> Option<i64> {
+        self.sent.get(session_id).copied()
     }
 
     pub fn has(&self, session_id: &str) -> bool {
@@ -683,6 +696,7 @@ impl ManagedSessions {
         self.sessions.shift_remove(session_id);
         self.queues.remove(session_id);
         self.typing.remove(session_id);
+        self.sent.remove(session_id);
         self.expired.remove(session_id);
     }
 
@@ -714,6 +728,9 @@ impl ManagedSessions {
         }
         if let Some(t) = self.typing.remove(from) {
             self.typing.insert(to.to_string(), t);
+        }
+        if let Some(at) = self.sent.remove(from) {
+            self.sent.insert(to.to_string(), at);
         }
         if let Some(e) = self.expired.remove(from) {
             self.expired.insert(to.to_string(), e);
@@ -752,6 +769,8 @@ impl ManagedSessions {
         let at = self.next_at(session_id, busy)?;
         let item = self.queues.get_mut(session_id)?.remove(at);
         if !item.auto {
+            let sent_at = item.typing_at.map_or_else(now_ms, |at| at.0);
+            self.sent.insert(session_id.to_string(), sent_at);
             self.typing.insert(session_id.to_string(), item.clone());
         }
         Some(item)
