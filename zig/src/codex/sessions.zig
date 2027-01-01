@@ -268,10 +268,20 @@ fn readConfig(rpc: *Rpc, a: Allocator, cwd: []const u8) Io.Cancelable!ConfigRead
 
 /// The models Codex offers (model/list, as its own picker lists them), up to MODEL_PAGES pages.
 pub fn listModels(rpc: *Rpc, a: Allocator) Io.Cancelable!ModelsRead {
+    return listModelsAfter(rpc, a, null);
+}
+
+fn listModelsAfter(rpc: *Rpc, a: Allocator, first: ?*rpc_mod.Pending) Io.Cancelable!ModelsRead {
     var models: std.ArrayList(map.CodexModel) = .empty;
     var cursor: ?[]const u8 = null;
+    var pending = first;
     for (0..MODEL_PAGES) |_| {
-        const r = switch (try request(rpc, a, "model/list", obj(a, .{ .cursor = cursor }))) {
+        const answer = if (pending) |prepared| rpc.take(a, prepared) catch |e| switch (e) {
+            error.OutOfMemory => oom(),
+            error.Canceled => return error.Canceled,
+        } else try request(rpc, a, "model/list", obj(a, .{ .cursor = cursor }));
+        pending = null;
+        const r = switch (answer) {
             .ok => |v| v,
             .err => |f| return .{ .err = f },
         };
@@ -2267,8 +2277,12 @@ pub const CodexSessions = struct {
         // Codex reads them from OpenAI's servers: the threads load meanwhile.
         const limits_after = rpc.sent.load(.seq_cst) + 1;
         {
+            const asked = rpc.follow("account/rateLimits/read", .null, limits_after) catch oom();
             const theirs = rpc.ref();
-            if (!s.spawn(readLimits, .{ s, theirs, connection, limits_after })) theirs.unref();
+            if (!s.spawn(readLimits, .{ s, theirs, connection, asked })) {
+                theirs.discard(asked);
+                theirs.unref();
+            }
         }
         // A hibernated thread stays unloaded, unless an input waits for it.
         const default = s.defaultAccount(a);
@@ -2302,8 +2316,13 @@ pub const CodexSessions = struct {
         if (!rpc.open()) s.retryLater(account);
         s.changed();
         {
+            // With no thread loaded, the models are asked after the caller's first request, behind the limits.
+            const first = rpc.follow("model/list", obj(a, .{ .cursor = @as(?[]const u8, null) }), if (threads.items.len == 0) limits_after else 0) catch oom();
             const theirs = rpc.ref();
-            if (!s.spawn(readModelsTask, .{ s, theirs, models_after })) theirs.unref();
+            if (!s.spawn(readModelsTask, .{ s, theirs, first })) {
+                theirs.discard(first);
+                theirs.unref();
+            }
         }
         return rpc;
     }
@@ -2323,18 +2342,22 @@ pub const CodexSessions = struct {
         }
     }
 
-    fn readModelsTask(s: *CodexSessions, rpc: *Rpc, after: u32) Io.Cancelable!void {
+    fn readModelsTask(s: *CodexSessions, rpc: *Rpc, first: *rpc_mod.Pending) Io.Cancelable!void {
         defer rpc.unref();
-        try rpc.awaitSent(after);
-        try s.readModels(rpc);
+        try s.readModelsFrom(rpc, first);
     }
 
     /// Reads the models Codex offers (model/list), and tells when they changed. A Codex without model/list offers none.
     fn readModels(s: *CodexSessions, rpc: *Rpc) Io.Cancelable!void {
+        return s.readModelsFrom(rpc, null);
+    }
+
+    /// `first`: the request for the first page, prepared when the connection was made.
+    fn readModelsFrom(s: *CodexSessions, rpc: *Rpc, first: ?*rpc_mod.Pending) Io.Cancelable!void {
         var arena = s.scratch();
         defer arena.deinit();
         const a = arena.allocator();
-        const listed = switch (try listModels(rpc, a)) {
+        const listed = switch (try listModelsAfter(rpc, a, first)) {
             .ok => |x| x,
             .err => |f| return log("could not read the models of Codex {s}", .{f.message()}),
         };
@@ -2866,13 +2889,15 @@ pub const CodexSessions = struct {
         s.changed();
     }
 
-    fn readLimits(s: *CodexSessions, rpc: *Rpc, connection: u64, after: u32) Io.Cancelable!void {
+    fn readLimits(s: *CodexSessions, rpc: *Rpc, connection: u64, pending: *rpc_mod.Pending) Io.Cancelable!void {
         defer rpc.unref();
-        try rpc.awaitSent(after);
         var arena = s.scratch();
         defer arena.deinit();
         const a = arena.allocator();
-        const got: ?Value = switch (try request(rpc, a, "account/rateLimits/read", .null)) {
+        const got: ?Value = switch (rpc.take(a, pending) catch |e| switch (e) {
+            error.OutOfMemory => oom(),
+            error.Canceled => return error.Canceled,
+        }) {
             .ok => |v| v,
             .err => |f| blk: {
                 log("Codex did not tell the usage limits of its plan {s}", .{f.message()});
@@ -3479,6 +3504,7 @@ pub const CodexSessions = struct {
         const a = arena.allocator();
         if (s.connectionOf(id, serial)) |rpc| {
             defer rpc.unref();
+            rpc.sendFollowers();
             try rpc.awaitSent(rpc.reads_queued.load(.seq_cst));
         }
         const sent = try s.flush(a, id, serial);

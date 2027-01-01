@@ -84,6 +84,18 @@ const Waiter = struct {
 
 const Out = struct { opcode: ws.Opcode, data: []u8 };
 
+/// A request prepared to follow the caller's next ones, to be waited for by another task (Rpc.follow, Rpc.take).
+pub const Pending = struct {
+    id: u64,
+    waiter: *Waiter,
+    method: []const u8,
+    /// The message, until it is queued.
+    text: []u8,
+    /// Queued when this many requests were queued on the connection.
+    after: u32,
+    asked_closed: bool,
+};
+
 pub const Rpc = struct {
     gpa: Allocator,
     io: Io,
@@ -100,6 +112,9 @@ pub const Rpc = struct {
     /// The count of requests at which the reads made on connecting are queued too. Inputs that waited for the
     /// connection are sent after them, as in the Rust version.
     reads_queued: std.atomic.Value(u32) = .init(0),
+    /// Held while a request is queued, so that what follows it is queued right after it.
+    order_mutex: Io.Mutex = .init,
+    followers: std.ArrayList(*Pending) = .empty,
     out_mutex: Io.Mutex = .init,
     out_cond: Io.Condition = .init,
     out: std.ArrayList(Out) = .empty,
@@ -196,6 +211,7 @@ pub const Rpc = struct {
         rpc.conn.close();
         for (rpc.out.items) |o| rpc.gpa.free(o.data);
         rpc.out.deinit(rpc.gpa);
+        rpc.followers.deinit(rpc.gpa);
         rpc.waiting.deinit(rpc.gpa);
         rpc.gpa.destroy(rpc);
     }
@@ -229,9 +245,114 @@ pub const Rpc = struct {
         try json.put(arena, &m, "id", .{ .int = @intCast(id) });
         try json.put(arena, &m, "method", .{ .string = method });
         try json.put(arena, &m, "params", params);
-        rpc.send(arena, m);
-        _ = rpc.sent.fetchAdd(1, .seq_cst);
+        rpc.dispatch(arena, m);
+        return rpc.answerOf(arena, id, w, method);
+    }
+
+    /// Queues a request, and after it those which follow it.
+    fn dispatch(rpc: *Rpc, arena: Allocator, message: json.Value) void {
+        {
+            rpc.order_mutex.lockUncancelable(rpc.io);
+            defer rpc.order_mutex.unlock(rpc.io);
+            rpc.send(arena, message);
+            _ = rpc.sent.fetchAdd(1, .seq_cst);
+            rpc.queueFollowers(false);
+        }
         rpc.io.futexWake(u32, &rpc.sent.raw, std.math.maxInt(u32));
+    }
+
+    /// With order_mutex held: queues the followers whose turn came (`all`: every one).
+    fn queueFollowers(rpc: *Rpc, all: bool) void {
+        while (rpc.followers.items.len > 0) {
+            const p = rpc.followers.items[0];
+            if (!all and p.after > rpc.sent.load(.seq_cst)) return;
+            _ = rpc.followers.orderedRemove(0);
+            if (rpc.open()) rpc.enqueue(.text, p.text);
+            rpc.gpa.free(p.text);
+            p.text = &.{};
+            _ = rpc.sent.fetchAdd(1, .seq_cst);
+        }
+    }
+
+    pub fn sendFollowers(rpc: *Rpc) void {
+        {
+            rpc.order_mutex.lockUncancelable(rpc.io);
+            defer rpc.order_mutex.unlock(rpc.io);
+            rpc.queueFollowers(true);
+        }
+        rpc.io.futexWake(u32, &rpc.sent.raw, std.math.maxInt(u32));
+    }
+
+    /// Prepares a request which is queued right after the `after`th request of the connection, by whoever queues that
+    /// one (the Rust version's reads in the background start at the caller's next await). To be given to `take` or
+    /// `discard`. `method` is kept.
+    pub fn follow(rpc: *Rpc, method: []const u8, params: json.Value, after: u32) error{OutOfMemory}!*Pending {
+        var arena: std.heap.ArenaAllocator = .init(rpc.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const p = try rpc.gpa.create(Pending);
+        errdefer rpc.gpa.destroy(p);
+        const w = try rpc.gpa.create(Waiter);
+        errdefer rpc.gpa.destroy(w);
+        w.* = .{ .arena = .init(rpc.gpa) };
+        p.* = .{ .id = 0, .waiter = w, .method = method, .text = &.{}, .after = after, .asked_closed = !rpc.open() };
+        if (p.asked_closed) return p;
+        {
+            rpc.mutex.lockUncancelable(rpc.io);
+            defer rpc.mutex.unlock(rpc.io);
+            p.id = rpc.next_id;
+            rpc.next_id += 1;
+            if (rpc.ended.load(.seq_cst)) {
+                w.done.set(rpc.io);
+                return p;
+            }
+            try rpc.waiting.put(rpc.gpa, p.id, w);
+        }
+        errdefer rpc.forgetWaiter(p.id);
+        var m = json.empty_object;
+        try json.put(a, &m, "id", .{ .int = @intCast(p.id) });
+        try json.put(a, &m, "method", .{ .string = method });
+        try json.put(a, &m, "params", params);
+        const text = try json.stringifyAlloc(a, m);
+        p.text = try rpc.gpa.dupe(u8, text);
+        errdefer rpc.gpa.free(p.text);
+        {
+            rpc.order_mutex.lockUncancelable(rpc.io);
+            defer rpc.order_mutex.unlock(rpc.io);
+            try rpc.followers.append(rpc.gpa, p);
+            rpc.queueFollowers(false);
+        }
+        rpc.io.futexWake(u32, &rpc.sent.raw, std.math.maxInt(u32));
+        return p;
+    }
+
+    /// The answer to a request prepared with `follow`, which it frees. If the caller queues nothing for a while, it is
+    /// queued here.
+    pub fn take(rpc: *Rpc, arena: Allocator, p: *Pending) error{ OutOfMemory, Canceled }!Answer {
+        defer rpc.discard(p);
+        if (p.asked_closed) return .{ .err = .{ .closed = CLOSED_ASKED } };
+        try rpc.awaitSent(p.after);
+        rpc.sendFollowers();
+        return rpc.answerOf(arena, p.id, p.waiter, p.method);
+    }
+
+    pub fn discard(rpc: *Rpc, p: *Pending) void {
+        {
+            rpc.order_mutex.lockUncancelable(rpc.io);
+            defer rpc.order_mutex.unlock(rpc.io);
+            for (rpc.followers.items, 0..) |x, i| if (x == p) {
+                _ = rpc.followers.orderedRemove(i);
+                break;
+            };
+        }
+        rpc.forgetWaiter(p.id);
+        rpc.gpa.free(p.text);
+        p.waiter.arena.deinit();
+        rpc.gpa.destroy(p.waiter);
+        rpc.gpa.destroy(p);
+    }
+
+    fn answerOf(rpc: *Rpc, arena: Allocator, id: u64, w: *Waiter, method: []const u8) error{ OutOfMemory, Canceled }!Answer {
         w.done.waitTimeout(rpc.io, .{ .duration = .{ .raw = REQUEST_TIMEOUT, .clock = .awake } }) catch |e| switch (e) {
             error.Canceled => return error.Canceled,
             error.Timeout => {
@@ -270,6 +391,8 @@ pub const Rpc = struct {
     }
 
     pub fn close(rpc: *Rpc) void {
+        // What follows the requests made goes out before the connection is left.
+        if (rpc.open()) rpc.sendFollowers();
         if (rpc.closing.swap(true, .seq_cst)) return;
         if (!rpc.ended.load(.seq_cst)) rpc.enqueue(.close, "");
     }
