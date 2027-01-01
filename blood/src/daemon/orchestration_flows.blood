@@ -143,6 +143,14 @@ fn read_unknown_models() -> Vec<gasho.json.Value> needs { gasho.daemon.sessions.
     } else {
         .None
     }
+    // So are Antigravity and Qwen Code.
+    let others: Vec<u64> = []
+    for who in [gasho.daemon.antigravity.Who.Agy, gasho.daemon.antigravity.Who.Qwen] {
+        if !asked_yes(Ask.AcpModelsWanted(who)) { continue }
+        let ticket = gasho.daemon.sessions.num(gasho.daemon.sessions.Ask.NewCall).to_u64()
+        let _ = gasho.daemon.sessions.Main.ask(gasho.daemon.sessions.Ask.Acp(.ReadModels { who: who, to: .CodexCall(gasho.daemon.codex.call_key(ticket)) }))
+        others.push(ticket)
+    }
     let late = false
     let codex_why: Option<str> = .None
     let codex_done = codex.is_none()
@@ -157,7 +165,13 @@ fn read_unknown_models() -> Vec<gasho.json.Value> needs { gasho.daemon.sessions.
                 }
             }
         }
-        if !busy && codex_done { break }
+        let waiting: Vec<u64> = []
+        for ticket in others {
+            let answered = match gasho.daemon.sessions.Main.ask(gasho.daemon.sessions.Ask.CodexDone(ticket)) { .Result(r) => r.is_some(), _ => true }
+            if !answered { waiting.push(ticket) }
+        }
+        others = move waiting
+        if !busy && codex_done && others.is_empty() { break }
         if passed_since(from, MODELS_WAIT_MS) {
             late = busy
             if !codex_done { codex_why = .Some(gasho.daemon.orchestration.MODELS_LATE.clone()) }
@@ -207,9 +221,8 @@ fn giver_of(me: str) -> Result<Giver, str> needs { gasho.daemon.sessions.Main, g
     let parent = match facts.parent { .Some(p) => p, .None => { return .Err("このセッションのフォルダーが分かりません。".clone()) } }
     let id = parent.session_id.clone()
     let cwd = parent.cwd.clone()
-    // unported: the sessions of the agents over ACP (blood-agents).
-    let agent: gasho.proto.AgentKind = if facts.codex.is_some() { .Codex } else { .Claude }
-    let access = match facts.codex { .Some(a) => a, .None => access_of(me, facts.record.clone()) }
+    let agent: gasho.proto.AgentKind = match facts.thread { .Some(t) => t.0, .None => .Claude }
+    let access = match facts.thread { .Some(t) => t.1, .None => access_of(me, facts.record.clone()) }
     .Ok(Giver { session_id: id, cwd: cwd, agent: agent, access: access, foreign: facts.foreign, elsewhere: false })
 }
 

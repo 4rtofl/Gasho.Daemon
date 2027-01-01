@@ -52,6 +52,10 @@ pub struct State {
     pub qwen_info: Option<gasho.proto.AgentInfo>
     /// What waits for the handles (`flush`).
     pub requests: Vec<Request>
+    /// What else the orchestration goes by of each session (read with the sessions), and the usage limit that its last
+    /// turn stopped at.
+    pub facts: Vec<gasho.codex.sessions.Facts>
+    pub hits: Map<str, gasho.orchestration.Hit>
     /// The turn each session began last, for its title.
     pub last_turns: Map<str, gasho.proto.TranscriptTurn>
     /// The latest entries of each session's conversation, as they were appended (and as loaded): what the main thread
@@ -82,10 +86,14 @@ pub enum Request {
     CodexFork { id: str, name: Option<str>, chrome: bool, account: Option<str>, to: gasho.daemon.sessions.ReplyTo }
     /// Codex was found: codex-acp's models are read while they are not known, else the app-server's.
     CodexModels
+    /// `parent` is the session that started the sessions `ids` from now on.
+    Parent { ids: Vec<str>, parent: gasho.proto.SessionParent }
+    /// The models of Antigravity or Qwen Code are asked for (orchestration).
+    ReadModels { who: Who, to: gasho.daemon.sessions.ReplyTo }
 }
 
 pub fn new() -> State {
-    State { agy: Vec.new(), qwen: Vec.new(), codex: Vec.new(), codex_models: .None, agy_models: .None, qwen_models: .None, agy_info: .None, qwen_info: .None, requests: Vec.new(), last_turns: Map.new(), records: Map.new(), asked: Map.new(), changed: false, models_changed: false, due: Vec.new() }
+    State { agy: Vec.new(), qwen: Vec.new(), codex: Vec.new(), codex_models: .None, agy_models: .None, qwen_models: .None, agy_info: .None, qwen_info: .None, requests: Vec.new(), facts: Vec.new(), hits: Map.new(), last_turns: Map.new(), records: Map.new(), asked: Map.new(), changed: false, models_changed: false, due: Vec.new() }
 }
 
 priv fn among(list: Vec<gasho.proto.SessionInfo>, id: str) -> bool {
@@ -443,6 +451,7 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         d.antigravity.codex = a.codex.sessions()
         fill_records(mut d, a)
         fill_asked(mut d, a)
+        fill_facts(mut d, a)
         gasho.daemon.sessions.emit_sessions(mut d)
     }
     if d.antigravity.models_changed {
@@ -452,6 +461,32 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         d.antigravity.codex_models = a.codex.models()
         gasho.daemon.sessions.emit_capabilities(mut d)
     }
+}
+
+priv fn fill_facts(mut d: gasho.daemon.Daemon, a: Acps) needs { std.sys.Clock } {
+    let facts: Vec<gasho.codex.sessions.Facts> = Vec.new()
+    let hits: Map<str, gasho.orchestration.Hit> = Map.new()
+    for i in d.antigravity.agy { facts.push(facts_from(d, a.agy, i, mut hits)) }
+    for i in d.antigravity.qwen { facts.push(facts_from(d, a.qwen, i, mut hits)) }
+    for i in d.antigravity.codex { facts.push(facts_from(d, a.codex, i, mut hits)) }
+    d.antigravity.facts = move facts
+    d.antigravity.hits = move hits
+}
+
+priv fn facts_from(d: gasho.daemon.Daemon, s: gasho.antigravity.Sessions, i: gasho.proto.SessionInfo, mut hits: Map<str, gasho.orchestration.Hit>) -> gasho.codex.sessions.Facts needs { std.sys.Clock } {
+    let id = i.session_id.clone()
+    let spent = false
+    if s.stopped_at_limit(id) is .Some(h) {
+        spent = true
+        let _ = hits.put(id.clone(), h.clone())
+    }
+    let account: str = match i.account { .Some(x) => x.clone(), .None => d.accounts.book.default_id(if i.agent == .Some(.Codex) { .Codex } else { .Antigravity }) }
+    gasho.codex.sessions.Facts { id: id.clone(), orchestration: s.orchestration(id), chat: i.profile == .Some(gasho.proto.SessionProfile.Chat), cwd: i.cwd.clone(), access: s.access(id), subtask: s.subtask(id), spent: spent, tables: s.has_tables(id), g2rusl: s.has_g2rusl(id), no_screen: s.has_no_screen(id), account: account }
+}
+
+/// The usage limit that the last turn of the session `id` stopped at.
+pub fn hit_of(s: State, id: str) -> Option<gasho.orchestration.Hit> {
+    match s.hits.lookup(id) { .Some(h) => .Some(h.clone()), .None => .None }
 }
 
 priv fn fill_asked(mut d: gasho.daemon.Daemon, a: Acps) {
@@ -521,6 +556,8 @@ priv fn request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         }
         .Resume { id, account, to } => resume_one(mut d, mut l, a, id, move account, move to)
         .Hibernate { after_ms } => run_job(mut d, mut l, a, .Hibernate { after_ms: after_ms })
+        .Parent { ids, parent } => run_job(mut d, mut l, a, .Parent { ids: move ids, parent: parent })
+        .ReadModels { who, to } => run_job(mut d, mut l, a, .ReadModels { who: who, folder: gasho.util.join(d.cfg.state_dir, gasho.accounts.CATALOG_DIR), to: move to })
         .MoveAccount { from, to, codex } => run_job(mut d, mut l, a, .MoveAccount { from: from, to: to, who: if codex { .Codex } else { .Agy } })
         .LoggedOut(account) => {
             let id = gasho.daemon.accounts.agy_account(d, account)
@@ -995,6 +1032,8 @@ enum Work {
     Input { id: str, who: Who, input: gasho.antigravity.AgyInput, switch: gasho.antigravity.AgySwitch, unapplied: Vec<gasho.proto.SwitchField>, left: Vec<(gasho.proto.SwitchField, str)>, to: gasho.daemon.sessions.ReplyTo }
     Page { who: Who, q: gasho.proto.HubToDaemonTranscriptGet }
     Interrupt { id: str, who: Who, to: gasho.daemon.sessions.ReplyTo }
+    Parent { ids: Vec<str>, parent: gasho.proto.SessionParent }
+    ReadModels { who: Who, folder: str, to: gasho.daemon.sessions.ReplyTo }
     MoveAccount { from: str, to: Option<str>, who: Who }
     Rename { id: str, name: str, who: Who, to: gasho.daemon.sessions.ReplyTo }
     Remove { id: str, who: Who, attachments: str, to: gasho.daemon.sessions.ReplyTo }
@@ -1140,6 +1179,28 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, move a: Acps, move wor
             }
             s.release()
             tell(post, Event.Page { id: get.session_id.clone(), p: gasho.proto.DaemonToHubTranscriptPage { entries: p.entries.clone(), error: p.error.clone(), request_id: get.request_id.clone(), session_id: get.session_id.clone(), start: p.start, total: p.total, turns: move turns } })
+        }
+        .Parent { ids, parent } => {
+            for who in [Who.Agy, Who.Qwen, Who.Codex] {
+                let s = handle_of(a, who)
+                let mine: Vec<str> = Vec.new()
+                for id in ids { mine.push(id.clone()) }
+                s.set_parent(mine, parent.clone())
+                s.release()
+            }
+        }
+        .ReadModels { who, folder, to } => {
+            let s = handle_of(a, who)
+            let read: Result<(), str> = match try gasho.sessions.model_catalog.make_folder(folder) {
+                .Ok(_) => match s.read_models(folder, .None) {
+                    .Ok(_) => .Ok(())
+                    .Err(e) => .Err(e.clone())
+                }
+                .Err(e) => .Err(e.message.clone())
+            }
+            s.release()
+            tell(post, .Loaded)
+            result_of(post, move to, match read { .Ok(_) => success(.None), .Err(e) => failure(e) })
         }
         .MoveAccount { from, to, who } => {
             let s = handle_of(a, who)

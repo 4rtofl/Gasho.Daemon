@@ -105,8 +105,8 @@ pub fn launch_flow(c: Ctx, move r: LaunchRequest) -> gasho.proto.CommandResult n
             done(Ask.DoneStarting(starting))
             return result
         }
-        .Some(.Antigravity) => { return failed(if r.chrome { "Antigravity のセッションは、Claude in Chrome つきでは起動できません。".clone() } else { "unported: the sessions of Antigravity".clone() }) }
-        .Some(.Qwen) => { return failed(if r.chrome { "Qwen Code のセッションは、Claude in Chrome つきでは起動できません。".clone() } else { "unported: the sessions of Qwen Code".clone() }) }
+        .Some(.Antigravity) => { return if r.chrome { failed("Antigravity のセッションは、Claude in Chrome つきでは起動できません。") } else { acp_launch(move r) } }
+        .Some(.Qwen) => { return if r.chrome { failed("Qwen Code のセッションは、Claude in Chrome つきでは起動できません。") } else { acp_launch(move r) } }
         _ => {}
     }
     let starting = num(Ask.TakeStarting(r.cwd.clone())).to_u64()
@@ -254,7 +254,7 @@ pub fn input_flow(c: Ctx, move r: SentInput) -> gasho.proto.CommandResult needs 
             left_why.push(gasho.orchestration.not_given(why))
         }
     }
-    let result = if is_codex(r.session_id) { codex_input(move r) } else { send_input(c, r) }
+    let result = if is_codex(r.session_id) { codex_input(move r) } else if is_acp(r.session_id) { acp_input(move r) } else { send_input(c, r) }
     if !result.ok { return result }
     // without: what could not be switched is named in the answer.
     for i in 0..left_fields.len() {
@@ -478,7 +478,7 @@ pub fn save_attachments_in(root: str, session_id: str, files: Vec<gasho.proto.In
 
 pub fn rename_flow(c: Ctx, move r: SentRename) -> gasho.proto.CommandResult needs { std.sys.Random, std.sys.Stdio, Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     if is_codex(r.session_id) { return codex_rename(move r) }
-    // unported: rename_antigravity.
+    if is_acp(r.session_id) { return acp_rename(move r) }
     let m: gasho.managed.ManagedSession = match find_record(r.session_id) {
         .Some(m) => move m
         .None => { return failed("このセッションの名前は変えられません。変えられるのは、Gasho が起動したセッションだけです。") }

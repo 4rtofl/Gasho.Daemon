@@ -168,7 +168,15 @@ pub fn ask_call(mut d: gasho.daemon.Daemon, move call: Call) -> u64 {
     ticket
 }
 
-priv fn call_key(ticket: u64) -> str { "codex-call-$ticket" }
+pub fn call_key(ticket: u64) -> str { "codex-call-$ticket" }
+
+/// A ticket for a call that another part answers (the agents over ACP), with `ReplyTo.CodexCall(call_key(ticket))`.
+pub fn reserve_call(mut d: gasho.daemon.Daemon) -> u64 {
+    d.codex.call_count += 1
+    let ticket = d.codex.call_count
+    d.codex.waiting.insert(call_key(ticket))
+    ticket
+}
 
 /// The result of the call, once there is one.
 pub fn take_result(mut d: gasho.daemon.Daemon, ticket: u64) -> Option<gasho.proto.CommandResult> {

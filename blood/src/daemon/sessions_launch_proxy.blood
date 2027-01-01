@@ -292,6 +292,11 @@ pub enum Ask {
     Orchestration(gasho.daemon.orchestration.Ask)
     /// Whether the session is Codex's.
     CodexHas(str)
+    /// Whether the session is one of the agents' over ACP.
+    AcpHas(str)
+    /// A ticket that an answer over ACP is taken by (CodexDone).
+    NewCall
+    Acp(gasho.daemon.antigravity.Request)
     /// A call of Codex's handle; answered with its ticket.
     CodexCall(gasho.daemon.codex.Call)
     CodexDone(u64)
