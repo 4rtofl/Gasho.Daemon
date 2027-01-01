@@ -1,0 +1,84 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of codex.rs.
+namespace gasho.codex.server
+
+priv fn shown(s: Option<CodexServer>) -> str {
+    match s { .Some(c) => "${c.socket} ${c.started}", .None => "none".clone() }
+}
+
+// Rust: the_socket_is_read_from_the_line_of_json_that_codex_app_server_daemon_start_prints
+test "the socket is read from the line of json that daemon start prints" {
+    let line = "{\"status\":\"alreadyRunning\",\"socketPath\":\"/home/u/.codex/app-server-control/app-server-control.sock\"}"
+    let running = "/home/u/.codex/app-server-control/app-server-control.sock false"
+    assert shown(codex_server_of("$line\n")) == running
+    assert shown(codex_server_of("note\n$line\n\n")) == running
+    assert shown(codex_server_of("{\"status\":\"started\",\"socketPath\":\"/s.sock\"}\n")) == "/s.sock true"
+    assert codex_server_of("{\"status\":\"started\"}\n").is_none()
+    assert codex_server_of("not json").is_none()
+}
+
+priv fn started(command: Vec<str>, env: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match try start_codex_server(command, env) {
+        .Ok(s) => s.socket.clone()
+        .Err(_) => "error".clone()
+    }
+}
+
+// Rust: the_socket_comes_from_what_the_command_prints_with_the_environment_it_is_given
+test "the socket comes from what the command prints with the environment given" {
+    provide { std.sys.Host, gasho.c.C } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-codex-")?
+        let script = "${dir.path()}/codex"
+        gasho.testhost.write_program(script, "#!/bin/sh\necho \"{\\\"status\\\":\\\"started\\\",\\\"socketPath\\\":\\\"$$CODEX_HOME/s.sock\\\"}\"\n")
+        let env: Vec<str> = ["CODEX_HOME=/c".clone()]
+        assert started([script.clone()], env) == "/c/s.sock"
+        let silent = "${dir.path()}/silent"
+        gasho.testhost.write_program(silent, "#!/bin/sh\necho started\n")
+        assert started([silent.clone()], env) == "error"
+        dir.close()?
+    }
+}
+
+// Rust: a_process_is_in_the_scope_that_its_cgroup_ends_with
+test "a process is in the scope that its cgroup ends with" {
+    let own = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/gasho-codex-app-server-7bfe4583.scope\n"
+    assert in_scope(own, "gasho-codex-app-server-7bfe4583")
+    assert !in_scope(own, "gasho-codex-app-server-11111111")
+    assert !in_scope("0::/user.slice/user-1000.slice/session-2.scope\n", "gasho-codex-app-server-7bfe4583")
+    let v1 = "12:pids:/user.slice\n1:name=systemd:/user.slice/user@1000.service/gasho-codex-app-server-7bfe4583.scope\n0::/user.slice\n"
+    assert in_scope(v1, "gasho-codex-app-server-7bfe4583")
+}
+
+priv fn runs_of(mut s: StartedServers, account: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    match s.take(account) {
+        .Some(server) => "${server.runs()}"
+        .None => "none".clone()
+    }
+}
+
+// Rust: the_app_servers_started_are_kept_for_the_next_gasho_daemon_until_they_are_taken_to_be_stopped
+test "the app-servers started are kept for the next daemon until taken to be stopped" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Null, std.sys.Clock.Live, gasho.c.C } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-codex-")?
+        let file = "${dir.path()}/codex-app-servers.json"
+        let socket = "${dir.path()}/s.sock"
+        let listener = gasho.c.C.unix_listen(std.bytes.of_str(socket))
+        assert listener >= 0
+        let servers = StartedServers.load(file)
+        assert servers.accounts().is_empty()
+        servers.add("home", socket, .Some("gasho-codex-app-server-none".clone()))
+        servers.add("work", socket, .None)
+        let next = StartedServers.load(file)
+        assert std.text.join(next.accounts(), " ") == "home work"
+        // What listens on the socket (this process) does not run in the scope.
+        assert runs_of(mut next, "home") == "false"
+        assert runs_of(mut next, "work") == "true"
+        assert runs_of(mut next, "work") == "none"
+        assert StartedServers.load(file).accounts().is_empty()
+        gasho.c.C.fd_close(listener.to_i32())
+        dir.close()?
+    }
+}
