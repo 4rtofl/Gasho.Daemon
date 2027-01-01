@@ -113,6 +113,8 @@ pub enum Step {
     OlderPageError(String),
     /// The agent puts the session in Plan, or leaves it, by itself.
     PlanMode(bool),
+    /// The session goes on in the auto mode (only Claude Code's scenarios), in which it gives work in other folders.
+    AutoMode,
     /// The usage limit of the model is marked as nearly used up, or the turn stops at it as the agent's do, unless
     /// another's is used up already (mock_agents/limits.rs).
     Limit(Limit),
@@ -166,7 +168,7 @@ pub struct Choice {
 }
 
 /// The kinds of the steps of a file: the key that names the kind, and the other keys the step may have.
-const KINDS: [(&str, &[&str]); 19] = [
+const KINDS: [(&str, &[&str]); 20] = [
     ("text", &[]),
     ("text_file", &[]),
     ("command", &["output", "ask"]),
@@ -184,12 +186,20 @@ const KINDS: [(&str, &[&str]); 19] = [
     ("image", &[]),
     ("older_page_error", &[]),
     ("plan_mode", &[]),
+    ("auto_mode", &[]),
     ("limit", &[]),
     ("fail", &[]),
 ];
 
 /// The kinds of steps only Claude Code shows: a scenario that has one is offered by Claude Code only.
-const CLAUDE_ONLY: [&str; 5] = ["plan", "send_file", "subagent", "automation", "older_page_error"];
+const CLAUDE_ONLY: [&str; 6] = [
+    "plan",
+    "send_file",
+    "subagent",
+    "automation",
+    "older_page_error",
+    "auto_mode",
+];
 
 /// How many options a question has: as Claude Code's AskUserQuestion takes them.
 const OPTIONS: std::ops::RangeInclusive<usize> = 2..=4;
@@ -553,6 +563,8 @@ fn step_of(step: &Map<String, Value>, files: &[(&str, &str)]) -> Result<Step, St
         }
         "older_page_error" => Step::OlderPageError(needed("older_page_error")?),
         "plan_mode" => Step::PlanMode(flag("plan_mode")?),
+        "auto_mode" if flag("auto_mode")? => Step::AutoMode,
+        "auto_mode" => return Err("auto_mode は true だけです".into()),
         "limit" => match text("limit")?.as_str() {
             "near" => Step::Limit(Limit::Near),
             "reached" => Step::Limit(Limit::Reached),
@@ -581,6 +593,7 @@ fn kind_of(step: &Step) -> Option<&'static str> {
         Step::Image(_) => "image",
         Step::OlderPageError(_) => "older_page_error",
         Step::PlanMode(_) => "plan_mode",
+        Step::AutoMode => "auto_mode",
         Step::Limit(_) => "limit",
         Step::Fail(_) => "fail",
     })
@@ -687,12 +700,13 @@ fn scenario_of(name: &str, text: &str, files: &[(&str, &str)]) -> Result<Scenari
                 | Step::Call { .. }
                 | Step::OlderPageError(_)
                 | Step::PlanMode(_)
+                | Step::AutoMode
                 | Step::Limit(_)
         ) || matches!(s, Step::Text(t) if t.contains(SWITCHES))
     };
     if f.sample.is_some() && steps.iter().any(live) {
         return Err(
-            "wait・automation・question・plan・send_file・background・subagent・image・screen・orchestration・older_page_error・plan_mode・limit の歩みと、{switches} のある text は、動いているところを見るものなので、sample に入れません"
+            "wait・automation・question・plan・send_file・background・subagent・image・screen・orchestration・older_page_error・plan_mode・auto_mode・limit の歩みと、{switches} のある text は、動いているところを見るものなので、sample に入れません"
                 .into(),
         );
     }
@@ -1102,6 +1116,7 @@ fn turn_of(prompt: &str, (steps, usage): (Vec<Step>, Usage), id: &str, at: i64) 
             | Step::Automation(_)
             | Step::OlderPageError(_)
             | Step::PlanMode(_)
+            | Step::AutoMode
             | Step::Limit(_) => {}
             Step::Command { command, output, .. } => events.push(Event::Command {
                 id,
@@ -1672,6 +1687,7 @@ mod tests {
                                          "result": a.result, "in_background": a.background }),
             Step::OlderPageError(m) => json!({ "older_page_error": m }),
             Step::PlanMode(on) => json!({ "plan_mode": on }),
+            Step::AutoMode => json!({ "auto_mode": true }),
             Step::Limit(l) => json!({ "limit": l }),
             Step::Fail(m) => json!({ "fail": m }),
         }

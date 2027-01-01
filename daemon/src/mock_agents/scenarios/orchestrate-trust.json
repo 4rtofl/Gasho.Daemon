@@ -1,0 +1,50 @@
+{
+  "id": "orchestrate-trust",
+  "name": "未信頼のフォルダーに任せる",
+  "description": "信頼していないフォルダーの作業を 2 つと、このフォルダーの作業を 1 つ任せて、信頼の確認を 2 つ出す（オーケストレーションを On にして起動したセッションで）",
+  "agents": [
+    "claude"
+  ],
+  "order": 198,
+  "steps": [
+    {
+      "text": "「{quoted}」ですね。auto モードにして、信頼していないフォルダーの作業を 2 つと、このフォルダーの作業を 1 つ任せます。"
+    },
+    {
+      "auto_mode": true
+    },
+    {
+      "orchestration": "orchestration_roster"
+    },
+    {
+      "orchestration": "orchestration_delegate",
+      "input": {
+        "tasks": [
+          {
+            "name": "Web サイトを調べる",
+            "prompt": "README を読んで、要点を返してください。",
+            "isolation": "read",
+            "folder": "{untrusted}/website",
+            "agent": "claude"
+          },
+          {
+            "name": "道具を調べる",
+            "prompt": "README を読んで、要点を返してください。",
+            "isolation": "read",
+            "folder": "{untrusted}/tools",
+            "agent": "claude"
+          },
+          {
+            "name": "このフォルダーを調べる",
+            "prompt": "README を読んで、要点を返してください。",
+            "isolation": "read",
+            "agent": "claude"
+          }
+        ]
+      }
+    },
+    {
+      "text": "3 つ任せました。\n\n{subtasks}\n\n確認待ちの 2 つは、画面のカードで「信頼して始める」か「信頼しない」を選ぶまで始まりません。カードを出せない画面では、失敗になります。答えは覚えないので、もう一度送ると、また聞きます（モック）。"
+    }
+  ]
+}
