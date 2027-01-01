@@ -16,12 +16,14 @@ gasho-daemon は、動いているあいだのログをファイルに残しま�
 |---|---|
 | Linux | `~/.local/state/gasho/logs/gasho-daemon/`（`XDG_STATE_HOME` があれば、その中の `gasho/logs/gasho-daemon/`） |
 | macOS | `~/Library/Logs/gasho/gasho-daemon/` |
+| Windows | `%LOCALAPPDATA%\gasho\logs\gasho-daemon\` |
 
 - `GASHO_DAEMON_RUNLOG` で変えられます。フォルダーの道を書くとそこへ、`off` と書くとファイルに書きません（`daemon.env` にも書けます）
 - `GASHO_DAEMON_CONFIG` で登録のファイルを別の場所に置いた gasho-daemon は、そのファイルの隣の `logs/gasho-daemon/` に書きます。試験や 2 つめの gasho-daemon の行が、いつもの gasho-daemon のものに混ざらないためです
-- フォルダーは 700、ファイルは 600 で作ります
+- フォルダーは 700、ファイルは 600 で作ります。Windows では、フォルダーを本人と SYSTEM だけのものとして作り、ファイルはそれに従います
+- `gasho-daemon uninstall`（Windows）は、ログを消しません
 
-ほかのアプリも、最後のフォルダーの名前（`gasho-hub`・`gasho-senju` など）だけを変えて、同じ所に置きます。Windows では `%LOCALAPPDATA%\gasho\logs\<アプリ>\` です。
+ほかのアプリも、最後のフォルダーの名前（`gasho-hub`・`gasho-senju` など）だけを変えて、同じ所に置きます。
 
 ## ファイルと行
 
@@ -112,4 +114,4 @@ gasho-daemon は、動いているあいだのログをファイルに残しま�
 
 標準出力には、ファイルに残すようになる前と同じ文を、同じ形（`2027-01-02T03:04:05.678Z [gasho-daemon] …`）で、すべての行を出します。Linux では `journalctl --user -u gasho-daemon` で読めます。トークンや鍵は、標準出力でもファイルと同じように伏せます。
 
-標準出力がふつうのファイルのとき（macOS の launchd は `~/Library/Logs/gasho-daemon.log` に向けます）は、起動の行と、`warn`・`error` の行だけを出します。このファイルを短くするものが無く、増え続けるためです。すべての行は、上のフォルダーにあります。`GASHO_DAEMON_RUNLOG=off` のときは、ここにもすべての行を出します。
+標準出力がふつうのファイルのとき（macOS の launchd は `~/Library/Logs/gasho-daemon.log` に、Windows の gasho-daemon-service は `%LOCALAPPDATA%\gasho\daemon\gasho-daemon.log` に向けます）は、起動の行と、`warn`・`error` の行だけを出します。動いているあいだ、このファイルを短くするものが無く、増え続けるためです。すべての行は、上のフォルダーにあります。`GASHO_DAEMON_RUNLOG=off` のときは、ここにもすべての行を出します。

@@ -43,6 +43,9 @@ pub fn open() {
         gasho_log::default_dir(APP),
     );
     let Some(dir) = dir else { return };
+    // It may be the first folder in a state folder that is not there yet, and on Windows a file is as private as the
+    // folder it is made in. Where it cannot be made, the log says why (gasho_log::Log).
+    let _ = gasho_os::fs::create_private_dir_all(&dir);
     let log = Log::open(Options {
         mirror: Mirror::Stdout {
             prefix: "[gasho-daemon]",
