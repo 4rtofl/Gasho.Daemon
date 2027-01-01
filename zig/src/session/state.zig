@@ -192,6 +192,7 @@ pub const Central = struct {
     states_pending: bool = false,
     refresh_running: bool = false,
     states_due: Due = .{},
+    screens_due: Due = .{},
     /// The sessions that Claude Code's files name in place of the tracked ones, by the tracked one.
     moved: std.array_hash_map.String([]const u8) = .empty,
     watching: bool = false,
@@ -214,6 +215,7 @@ pub const Central = struct {
     first_refreshed: Io.Event = .unset,
     refresh_now: Io.Event = .unset,
     states_now: Io.Event = .unset,
+    screens_now: Io.Event = .unset,
 
     reading: reading_zig.Reading,
     busy: busy_zig.Busy,
@@ -266,6 +268,7 @@ pub const Central = struct {
         c.repos.deinit(gpa);
         c.worktrees.deinit(gpa);
         c.states_due.deinit(gpa);
+        c.screens_due.deinit(gpa);
         for (c.moved.keys(), c.moved.values()) |k, v| {
             gpa.free(k);
             gpa.free(v);
@@ -751,34 +754,49 @@ pub const Central = struct {
         }
     }
 
+    /// What `due` was asked for since the last take: null when nothing was (already taken in by an earlier read), else
+    /// `only` (null: all of the sessions).
+    fn takeDue(c: *Central, due: *Due, a: Allocator) ?struct { only: ?[]const []const u8 } {
+        c.lock();
+        defer c.unlock();
+        if (!due.any) return null;
+        due.any = false;
+        if (due.all) {
+            due.all = false;
+            return .{ .only = null };
+        }
+        const list = a.alloc([]const u8, due.ids.count()) catch return null;
+        for (due.ids.keys(), list) |k, *o| o.* = a.dupe(u8, k) catch return null;
+        due.clearIds(c.gpa);
+        return .{ .only = list };
+    }
+
     pub fn statesLoop(c: *Central) Io.Cancelable!void {
         while (true) {
             try c.states_now.wait(c.io);
             c.states_now.reset();
             var arena: std.heap.ArenaAllocator = .init(c.gpa);
             defer arena.deinit();
-            const only: ?[]const []const u8, const any = only: {
-                c.lock();
-                defer c.unlock();
-                // Asked for already by a read that took it in.
-                const due = &c.states_due;
-                if (!due.any) break :only .{ null, false };
-                due.any = false;
-                if (due.all) {
-                    due.all = false;
-                    break :only .{ null, true };
-                }
-                const a = arena.allocator();
-                const list = a.alloc([]const u8, due.ids.count()) catch break :only .{ null, false };
-                for (due.ids.keys(), list) |k, *o| o.* = a.dupe(u8, k) catch break :only .{ null, false };
-                due.clearIds(c.gpa);
-                break :only .{ list, true };
-            };
-            if (!any) continue;
-            c.readStates(only) catch |e| switch (e) {
+            const due = c.takeDue(&c.states_due, arena.allocator()) orelse continue;
+            c.readStates(due.only) catch |e| switch (e) {
                 error.Canceled => return error.Canceled,
                 else => log("a task failed: {t}", .{e}),
             };
+        }
+    }
+
+    /// The screens are read beside the states (a slow terminal does not hold up the next read), and what they show is
+    /// sent once they are read.
+    pub fn screensLoop(c: *Central) Io.Cancelable!void {
+        while (true) {
+            try c.screens_now.wait(c.io);
+            c.screens_now.reset();
+            var arena: std.heap.ArenaAllocator = .init(c.gpa);
+            defer arena.deinit();
+            const due = c.takeDue(&c.screens_due, arena.allocator()) orelse continue;
+            write_side.readScreens(c, due.only);
+            try c.io.checkCancel();
+            c.emitSessions();
         }
     }
 
@@ -845,7 +863,14 @@ pub const Central = struct {
         try reading_zig.countTokens(c, only);
         c.emitSessions();
         write_side.flushWaitingInputs(c);
-        write_side.readScreens(c, only);
+        {
+            c.lock();
+            defer c.unlock();
+            if (only) |ids| {
+                for (ids) |id| c.screens_due.ask(c.gpa, id);
+            } else c.screens_due.ask(c.gpa, null);
+        }
+        c.screens_now.set(c.io);
     }
 
     fn wants(only: ?[]const []const u8, id: []const u8) bool {
@@ -1284,6 +1309,7 @@ pub const Central = struct {
         const io = c.io;
         try d.tasks.concurrent(io, refreshLoop, .{c});
         try d.tasks.concurrent(io, statesLoop, .{c});
+        try d.tasks.concurrent(io, screensLoop, .{c});
         const watcher = c.watchStart();
         if (watcher) |file| try d.tasks.concurrent(io, watchLoop, .{ c, file });
         {
