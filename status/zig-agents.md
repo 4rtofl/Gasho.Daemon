@@ -38,19 +38,25 @@ SPDX-License-Identifier: MPL-2.0
   （`http://[::1` は、Rust 版は `http: invalid authority`）
 - macOS はコンパイルまでです。本物の Antigravity・Qwen Code・Codex は動かしていません
 
-## 突き合わせと試験（最後に流した結果）
+## 突き合わせと試験（最後に流した結果。zig-review の取り込み後）
 
-- `zig build test`：2343 件中 2223 件が通り、120 件は skip、失敗と漏れの報告はありません
+- `zig build test`：2350 件中 2228 件が通り、120 件は skip、2 件は時機で落ちました（負荷平均 8〜10 のとき。
+  `with codex-acp on a login once finished lists …` と `past what it keeps only updates are left out …`。単独で 4 回ずつ流して
+  全部通った）。その前の 2 回で落ちた 2 件は、下の「取り込みのあとに直した」のとおりで、直しています
 - `--release=safe`、`check -Dtarget=aarch64-macos`：成功
-- 突き合わせの全 331 場面（Zig の daemon ＋ Rust の代役）：326 件が 1 回目で、5 件（`browser/input`、`codex-sessions/222`、
-  `codex-sessions/312`、`managed/595`、`tokens/26`）が流し直しで通り、不合格は 0 件
+- 突き合わせの全 331 場面（Zig の daemon ＋ Rust の代役）：320 件が 1 回目、9 件が流し直しで通り、`launch/829` と
+  `question/114` が 3 回とも不合格。そのあと 1 件ずつ流すと、`launch/829` は 1 回目、`question/114` は流し直しで通りました。
+  どちらも時機の揺れで、`question/114` は画面と会話の記録の読み取りの順の競合です（`zig-review.md`）
+
+## 取り込みのあとに直した
+
+- 任せた作業を待つ時間（`collect`）を壁時計の ms で測っていて、わずかに早く切れることがあった。単調時計にした
+- `sessions` の知らせが `d.onReady` に移ったので、`session_area.onReady` だけを呼ぶ試験で知らせを送るようにした
 
 ## 突き合わせで直した差
 
-- `/model` の一覧から読んだモデル名が、`capabilities` に出ていませんでした（起動時の models.json のままだった）
 - モデル名を読みに行くとき、API 接続のセッションを除いていませんでした
-- 保留していた hook を判断なしで離す返事が、きっかけの hook の返事より先に届くことがありました。離される側は 5 ms 待ってから
-  書きます（`core/hooks.zig`）
+- hook の返事の順と、読んだモデル名の反映は、同じ差を zig-review が直していたので、そちらの直しにまとめました
 - `codex-sessions/348`：つなぎ直しで溜まっていた入力は、接続直後の読み込みを積んだあとに送ります（`Rpc.reads_queued`）
 
 ## unported の残りと持ち主
