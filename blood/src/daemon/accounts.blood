@@ -11,16 +11,31 @@ pub struct State {
     /// Why the hook socket or port could not be listened on (set at startup; daemon.status).
     pub hook_socket_error: Option<str>
     pub hook_port_error: Option<str>
+    /// The accounts saved on this working server.
+    pub book: gasho.accounts.Book
+    pub waiting: Waiting
+}
+
+/// The state with the options of `cfg`; `start` reads the accounts themselves.
+pub fn new_for(cfg: gasho.config.DaemonConfig) -> State needs { gasho.c.C, std.mem.Arena } {
+    let s = new()
+    s.book.o = options_of(cfg)
+    s
 }
 
 pub fn new() -> State {
-    State { hook_socket_error: .None, hook_port_error: .None }
+    State { hook_socket_error: .None, hook_port_error: .None, book: empty_book(), waiting: new_waiting() }
 }
 
 /// The messages of the Gasho server that this part answers; the others are given back.
-pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let m = match on_account_message(mut d, mut l, move m) { .Some(m) => m, .None => { return .None } }
     match m {
-        .AccountLoginStart(_) | .AccountLoginCode(_) | .AccountLoginCancel(_) | .AccountLogout(_) | .AccountDefaultSet(_) | .AccountApiAdd(_) | .AutomationSet(_) | .AutomationRuns(_) | .AutomationCreate(_) | .AutomationEdit(_) | .AutomationRemove(_) | .AutomationRun(_) | .AutomationChat(_) | .OrchestrationSettings(_) | .DaemonUpdate(_) => {
+        .DaemonUpdate(u) => {
+            gasho.daemon.updates.on_update_message(mut d, mut l, u.request_id, u.version)
+            .None
+        }
+        .AutomationSet(_) | .AutomationRuns(_) | .AutomationCreate(_) | .AutomationEdit(_) | .AutomationRemove(_) | .AutomationRun(_) | .AutomationChat(_) | .OrchestrationSettings(_) => {
             // unported: the accounts, the automations, the orchestration and updates (accounts.rs, automations.rs, daemon/orchestration, self_update.rs).
             gasho.daemon.unported(mut d, m)
             .None
@@ -31,42 +46,53 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
 
 /// What this part's threads post back to the main loop (gasho.daemon.Event.Accounts). Add variants here.
 pub enum Event {
-    Nothing
+    LoginShown { job: gasho.accounts.LoginJob, shown: Option<gasho.accounts.Shown>, error: str, commands: i32, reply: Reply }
+    LoginOutcome { agent: gasho.accounts.Agent, login_id: str, outcome: gasho.accounts.Outcome }
+    Probed { probed: gasho.accounts.Probed, reply: Reply }
+    LogoutRan { ran: gasho.accounts.LogoutRan, reply: Reply }
+    StatesRead { agent: gasho.accounts.Agent, read: Vec<gasho.accounts.ReadState>, here: bool }
+    CatalogsRead { read: Vec<CatalogRead> }
 }
 
-pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) {
-    match move e {
-        .Nothing => {}
-    }
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    on_account_event(mut d, mut l, move e)
 }
 
 /// A timer of this part: one whose name starts with "accounts." (gasho.rt.after).
-pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) {}
+pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    // Given up when the person does not finish it.
+    if name == "accounts.login" {
+        d.accounts.book.login_timed_out(arg)
+        tell(mut d)
+    }
+}
 
 /// The connection to the Gasho server was made.
 pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {}
 
 /// An operation of the control socket (account.*, automation.*, update, daemon.status). The answer is one line of JSON; None when it is given later with
 /// `d.answer_control(id, line)`.
-pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, op: str, request: gasho.json.Value) -> Option<str> {
+pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, op: str, request: gasho.json.Value) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     if op == "daemon.status" { return .Some(status(d)) }
-    // unported: control account.*, automation.*, update
+    if op == "daemon.update" {
+        let version = request.str_at("version") ?? "".clone()
+        return .Some(gasho.json.write(gasho.proto.CommandResult.write(gasho.daemon.updates.start_update(mut d, mut l, version))))
+    }
+    if op.starts_with("account.") { return .Some(on_account_control(mut d, op, request)) }
+    // unported: control automation.*, update
     d.hub.notes.push("unported: control $op")
     .Some(gasho.control.failure("unported: $op"))
 }
 
-/// daemon.rs control_status: what `update` and `session launch` read. Only a daemon built from a clone exists yet, so
-/// `home` is null and the update says why it cannot be done (self_update.rs repo_info).
+/// daemon.rs control_status: what `update` and `session launch` read: the running version, where its versions are, its
+/// update as the Gasho server is told of it, the options of session.launch it knows, and (for doctor) where it could not
+/// listen for the hooks.
 priv fn status(d: gasho.daemon.Daemon) -> str {
-    let update = gasho.proto.DaemonUpdateInfo {
-        can_update: false,
-        reason: .Some("リポジトリの clone からビルドして動かしているので、Gasho からは更新できません。git pull してビルドし直してから、gasho-daemon を動かし直してください。".clone()),
-    }
     let o: Map<str, gasho.json.Value> = Map.new()
     o.insert("ok", gasho.json.Value.Bool(true))
     o.insert("version", gasho.json.Value.Str(gasho.daemon.DAEMON_VERSION.clone()))
-    o.insert("home", gasho.json.Value.Null)
-    o.insert("update", gasho.proto.DaemonUpdateInfo.write(update))
+    o.insert("home", optional(gasho.daemon.updates.home(d)))
+    o.insert("update", gasho.proto.DaemonUpdateInfo.write(d.updates.info.clone()))
     let options: Vec<gasho.json.Value> = Vec.new()
     for x in gasho.control.launch_options() { options.push(gasho.json.Value.Str(x.clone())) }
     o.insert("launchOptions", gasho.json.Value.Arr(move options))

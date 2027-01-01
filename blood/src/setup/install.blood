@@ -1,0 +1,334 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// How this gasho-daemon was installed (install.rs): built from a clone of the repository (cargo), or by install.sh
+// (`gasho-daemon install`) in a folder of its own per version (see Layout), which Gasho can update. The commands it
+// suggests and the service that keeps it running depend on it. The folders, the files beside them and the service's
+// command are shared with the TypeScript gasho-daemon (npm's 0.y.z), so that either can run from what the other set up:
+// a folder of `versions` holds a release of the Rust one flat (gasho-daemon, gasho-terminal-host and claude-plugin/ side
+// by side, as its tarball has them), or the npm package of the TypeScript one (node_modules/@4rtofl/gasho-daemon).
+
+namespace gasho.install
+
+/// The TypeScript gasho-daemon's npm package (0.y.z), as a folder of `versions` holds it.
+pub const TS_PACKAGE: str = "@4rtofl/gasho-daemon"
+
+/// Where releases are downloaded from (#24): <base>/install.sh, <base>/latest.json, <base>/<version>/<file>.
+pub const RELEASES_ENV: str = "GASHO_DAEMON_RELEASES"
+pub const DEFAULT_RELEASES: str = "https://gasho.4rtofl.org/daemon"
+
+/// The program of a release (and, beside it, gasho-terminal-host and claude-plugin/).
+pub const PROGRAM: str = "gasho-daemon"
+
+@derive(Eq)
+pub enum Install {
+    /// Built from a clone of the repository (or run from where install.sh unpacked it): the program as it is.
+    Repo { program: str }
+    /// Installed by `gasho-daemon install` (or by an update) in `versions/<version>` of the layout.
+    Managed { version: str }
+}
+
+/// Where `gasho-daemon install` and updates put gasho-daemon: each version in a folder of its own (versions/1.0.0/,
+/// flat), and `current`, a link to the one the service runs. Switching versions changes the link alone; the service's
+/// file stays as it is.
+@derive(Eq)
+pub struct Layout {
+    pub root: str
+    pub versions: str
+    /// The link to the version in use (versions/<version>).
+    pub current: str
+    /// The last update: { from, to, at } (see selfupdate.blood).
+    pub update_file: str
+    /// An update on trial: { from, to, at, starts }.
+    pub trial_file: str
+    /// The last update that went back by itself: { from, to, error, at }.
+    pub rollback_file: str
+    /// Why the version on trial ended: { message, at }.
+    pub last_error_file: str
+    /// On macOS, the copy of current's gasho-daemon that launchd starts, at a path that stays across versions
+    /// (place_service_copy, copy_start).
+    pub service_copy: str
+}
+
+/// The layout under GASHO_DAEMON_HOME, else under $XDG_DATA_HOME/gasho/daemon (~/.local/share/gasho/daemon).
+pub fn layout_of() -> Layout needs { gasho.c.C, std.mem.Arena } {
+    let root = match gasho.c.env_non_empty("GASHO_DAEMON_HOME") {
+        .Some(r) => r
+        .None => {
+            let base = match gasho.c.env_non_empty("XDG_DATA_HOME") {
+                .Some(x) => x
+                .None => gasho.util.join(gasho.util.join(gasho.util.home_dir(), ".local"), "share")
+            }
+            gasho.util.join(gasho.util.join(base, "gasho"), "daemon")
+        }
+    }
+    layout_in(root)
+}
+
+pub fn layout_in(root: str) -> Layout {
+    Layout {
+        root: root.clone()
+        versions: gasho.util.join(root, "versions")
+        current: gasho.util.join(root, "current")
+        update_file: gasho.util.join(root, "update.json")
+        trial_file: gasho.util.join(root, "trial.json")
+        rollback_file: gasho.util.join(root, "rollback.json")
+        last_error_file: gasho.util.join(root, "last-error.json")
+        service_copy: gasho.util.join(root, PROGRAM)
+    }
+}
+
+/// A version as a release (and the npm registry) has it, and as a folder of `versions` is named: x.y.z
+/// (`/^\d{1,9}\.\d{1,9}\.\d{1,9}$/`).
+pub fn is_version(s: str) -> bool {
+    let parts = std.text.split(s, ".")
+    if parts.len() != 3 { return false }
+    for p in parts {
+        if p.len() < 1 || p.len() > 9 { return false }
+        for b in std.bytes.of_str(p.clone()) {
+            if b < '0' || b > '9' { return false }
+        }
+    }
+    true
+}
+
+/// The folder of a version.
+pub fn version_dir(layout: Layout, version: str) -> str {
+    gasho.util.join(layout.versions, version)
+}
+
+/// The TypeScript gasho-daemon's package in a folder of `versions`, and its cli.js.
+pub fn ts_package_in(dir: str) -> str {
+    let p = gasho.util.join(dir, "node_modules")
+    for s in std.text.split(TS_PACKAGE, "/") { p = gasho.util.join(p, s.clone()) }
+    p
+}
+
+pub fn cli_in(dir: str) -> str {
+    gasho.util.join(gasho.util.join(ts_package_in(dir), "lib"), "cli.js")
+}
+
+/// This machine as Node.js names it (`process.platform`-`process.arch`), as a release names its tarballs.
+pub fn machine() -> str needs { gasho.c.C } {
+    gasho.tn.result_text(gasho.c.C.machine())
+}
+
+/// gasho-daemon in a folder of `versions` (or wherever a release is unpacked).
+pub fn binary_in(dir: str) -> str {
+    gasho.util.join(dir, PROGRAM)
+}
+
+/// Whether a file may be run (`fs.accessSync(file, X_OK)`).
+pub fn executable(file: str) -> bool needs { gasho.c.C, std.mem.Arena } {
+    let c = std.ffi.CStr.from_str(file) catch { _ => { return false } }
+    gasho.c.C.access(c, 1i32) == 0
+}
+
+/// What runs the version installed in `dir`: its gasho-daemon if it may be run (as the service's SERVICE_SCRIPT
+/// chooses, with `[ -x ]`), else the TypeScript one's cli.js on Node.js; None when it has neither (not a whole install).
+pub fn program_in(dir: str, node: str) -> Option<Vec<str>> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let binary = binary_in(dir)
+    if executable(binary) { return .Some([binary]) }
+    let cli = cli_in(dir)
+    if gasho.fsx.stat_follow(cli).is_some() { return .Some([node.clone(), cli]) }
+    .None
+}
+
+/// The layout's versions folder, as configured and as its real path (they differ when a folder above it is a link).
+pub fn versions_dirs(layout: Layout) -> Vec<str> needs { std.sys.Fs } {
+    let dirs: Vec<str> = [layout.versions.clone()]
+    match try { gasho.fsx.canonical(layout.versions)? } {
+        .Ok(real) => if real != layout.versions { dirs.push(real.clone()) },
+        .Err(_) => {}
+    }
+    dirs
+}
+
+/// How the program at `program` (its real path) was installed: as the gasho-daemon of a folder of `versions_dirs`, or
+/// else built from a clone (or run from anywhere else, such as where install.sh unpacked it).
+pub fn install_of(program: str, versions_dirs: Vec<str>) -> Install {
+    for dir in versions_dirs {
+        let prefix = "$dir/"
+        if !program.starts_with(prefix) { continue }
+        let rel = program[prefix.len()..program.len()].clone()
+        let parts = std.text.split(rel, "/")
+        if parts.is_empty() { continue }
+        let version = parts[0].clone()
+        if is_version(version) && binary_in(gasho.util.join(dir.clone(), version)) == program {
+            return .Managed { version: version }
+        }
+    }
+    .Repo { program: program.clone() }
+}
+
+/// This program's real path (through ~/.local/bin/gasho-daemon and `current`).
+pub fn this_program() -> str needs { gasho.c.C, std.sys.Fs, std.mem.Arena } {
+    let exe = gasho.tn.result_text(gasho.c.C.current_exe())
+    gasho.fsx.canonical(exe) catch { _ => { "".clone() } }
+}
+
+/// How this program was installed. The service's copy (place_service_copy) is the version it was copied from: this one.
+pub fn this_install(layout: Layout) -> Install needs { gasho.c.C, std.sys.Fs, std.mem.Arena } {
+    let program = this_program()
+    if is_service_copy(program, layout) {
+        return .Managed { version: gasho.daemon.DAEMON_VERSION.clone() }
+    }
+    install_of(program, versions_dirs(layout))
+}
+
+/// Whether the program at `program` (its real path) is the service's copy of the layout.
+pub fn is_service_copy(program: str, layout: Layout) -> bool needs { std.sys.Fs } {
+    if program == layout.service_copy { return true }
+    match try { gasho.fsx.canonical(layout.service_copy)? } {
+        .Ok(c) => c == program
+        .Err(_) => false
+    }
+}
+
+/// The gasho-daemon whose folder has this program's gasho-terminal-host and claude-plugin/: this program's real path,
+/// or for the service's copy, which has nothing beside it, its version's in `versions` (a session's terminal runs from
+/// there, and prune keeps the versions processes run from).
+pub fn this_release_program() -> str needs { gasho.c.C, std.sys.Fs, std.mem.Arena } {
+    let exe = gasho.tn.result_text(gasho.c.C.current_exe())
+    let program = gasho.fsx.canonical(exe) catch { _ => { exe.clone() } }
+    let layout = layout_of()
+    if !is_service_copy(program, layout) { return program }
+    let binary = binary_in(version_dir(layout, gasho.daemon.DAEMON_VERSION))
+    gasho.fsx.canonical(binary) catch { _ => { binary.clone() } }
+}
+
+/// Copies a file to a new one with its permission bits (std::fs::copy).
+pub fn copy_file(from: str, to: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(from)?
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(from))?
+    let mode = st.mode.to_u32() & 0o7777u32
+    gasho.fsx.write_new(to, bytes, mode)?
+    let c = std.ffi.CStr.from_str(to) catch { _ => { return } }
+    let _ = gasho.c.C.chmod(c, mode)
+}
+
+/// macOS keeps what the user allowed gasho-daemon (the Documents folder and the like: TCC) by the path of the program
+/// launchd started first for the service and by its designated requirement. A release's requirement is the same in every
+/// version, but each version lies in a folder of its own, so launchd starts a copy at a path that stays
+/// (Layout.service_copy, copy_argv), which becomes current's version as it starts (copy_start). An agent of the form
+/// before (SERVICE_SCRIPT on current), until launchd loads it again, starts current's gasho-daemon, which puts a copy of
+/// itself there and runs it. Returns the copy to run, None when `program` (its real path) is the copy already.
+pub fn place_service_copy(program: str, layout: Layout) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    if is_service_copy(program, layout) { return .None }
+    let copy = layout.service_copy.clone()
+    let tmp = "$copy.${gasho.c.C.getpid()}"
+    // A new file renamed over the old one: macOS kills a process whose program is written over in place.
+    try std.sys.Fs.remove(tmp)
+    errdefer std.sys.Fs.remove(tmp) catch { _ => {} }
+    copy_file(program, tmp)?
+    std.sys.Fs.rename(tmp, copy)?
+    .Some(copy)
+}
+
+/// What the copy launchd started as the service does first, by the version `current` links to.
+@derive(Eq)
+pub enum CopyStart {
+    /// The copy is of that version (or `current` links to none, or to a folder with nothing to run): it runs as it is.
+    Run
+    /// That version's gasho-daemon (its real path): it is put at the copy's path and run from there, whoever switched
+    /// `current`.
+    Replace(str)
+    /// The TypeScript gasho-daemon's lib/cli.js in `current`: Node.js runs it, as SERVICE_SCRIPT does. The copy stays as
+    /// it is, for when `current` goes on to a 1.x again.
+    TypeScript(str)
+}
+
+pub fn copy_start(layout: Layout, version: str) -> CopyStart needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match gasho.selfupdate.current_version(layout) {
+        .None => { return .Run }
+        .Some(c) => if c == version { return .Run },
+    }
+    let binary = binary_in(layout.current)
+    if executable(binary) {
+        return .Replace(gasho.fsx.canonical(binary) catch { _ => { binary.clone() } })
+    }
+    let cli = cli_in(layout.current)
+    if gasho.fsx.stat_follow(cli).is_some() { return .TypeScript(cli) }
+    .Run
+}
+
+/// The command to type for gasho-daemon, in messages ("… register", "… run"): the link `gasho-daemon install` puts in
+/// ~/.local/bin, or the program built from a clone.
+pub fn command_of(i: Install) -> str {
+    match i {
+        .Repo { program } => program.clone()
+        .Managed { .. } => PROGRAM.clone()
+    }
+}
+
+/// The path to run gasho-daemon by in a command kept across updates (the hooks' in Claude Code's settings): `current`'s
+/// gasho-daemon for an installed version, whose own folder an update removes; the program itself, built from a clone.
+pub fn lasting_program(i: Install, layout: Layout) -> str {
+    match i {
+        .Repo { program } => program.clone()
+        .Managed { .. } => binary_in(layout.current)
+    }
+}
+
+/// Where releases are downloaded from: GASHO_DAEMON_RELEASES, else gasho.4rtofl.org/daemon (#24).
+pub fn releases_base() -> str needs { gasho.c.C } {
+    match gasho.c.env_non_empty(RELEASES_ENV) {
+        .Some(b) => {
+            let view = std.bytes.of_str(b)
+            let end = view.len()
+            while end > 0 && view[end - 1] == '/' { end -= 1 }
+            b[0..end].clone()
+        }
+        .None => DEFAULT_RELEASES.clone()
+    }
+}
+
+/// What runs on the working server to install gasho-daemon, to switch from the TypeScript one, or to set it up again.
+pub fn install_command() -> str needs { gasho.c.C } {
+    "curl -fsSL ${releases_base()}/install.sh | sh"
+}
+
+/// What the service set up by `gasho-daemon install` runs on Linux, and on macOS until launchd loads the agent of the
+/// copy (copy_argv): /bin/sh -c SERVICE_SCRIPT gasho-daemon <node> <current> run. It runs current's gasho-daemon if it
+/// has one, else the TypeScript gasho-daemon's lib/cli.js on Node.js, so that a version that goes back by switching
+/// `current` starts as it is, whichever of the two it is. The values are arguments, never quoted into it.
+pub const SERVICE_SCRIPT: str = "n=$$1 c=$$2; shift 2; [ -x \"$$c/gasho-daemon\" ] && exec \"$$c/gasho-daemon\" \"$$@\"; exec \"$$n\" \"$$c/node_modules/@4rtofl/gasho-daemon/lib/cli.js\" \"$$@\""
+
+/// The script the TypeScript gasho-daemon's `service install` writes (0.41.0, 4rtofl/Gasho.Legacy#386), on current's
+/// package. A release of the Rust one, which is flat, it starts only through the link installer.ts_program_link().
+pub const TS_SERVICE_SCRIPT: str = "n=$$1 d=$$2 b=$$2/$$3; shift 3; [ -x \"$$b\" ] && exec \"$$b\" \"$$@\"; exec \"$$n\" \"$$d/lib/cli.js\" \"$$@\""
+
+/// What the service set up by `gasho-daemon install` runs (before "run") through SERVICE_SCRIPT, with `node` for a
+/// version without gasho-daemon (the TypeScript one).
+pub fn managed_argv(node: str, layout: Layout) -> Vec<str> {
+    ["/bin/sh".clone(), "-c".clone(), SERVICE_SCRIPT.clone(), PROGRAM.clone(), node.clone(), layout.current.clone()]
+}
+
+/// What launchd starts (before "run") on macOS: the copy itself, at the path macOS keeps what the user allowed by.
+pub fn copy_argv(layout: Layout) -> Vec<str> {
+    [layout.service_copy.clone()]
+}
+
+/// What the service runs (before "run") and in which folder.
+pub struct ServiceRun {
+    pub argv: Vec<str>
+    pub cwd: str
+}
+
+/// What the service runs: the version that `current` links to (on macOS through the copy, elsewhere through
+/// SERVICE_SCRIPT), or the program built from a clone.
+pub fn service_command(i: Install, node: str, home: str, layout: Layout) -> ServiceRun {
+    service_command_on(if std.os.target() is .MacOs { "macos" } else { "linux" }, i, node, home, layout)
+}
+
+/// service_command on the system `os` names ("macos", "linux").
+pub fn service_command_on(os: str, i: Install, node: str, home: str, layout: Layout) -> ServiceRun {
+    match i {
+        .Repo { program } => ServiceRun { argv: [program.clone()], cwd: home.clone() }
+        .Managed { .. } => {
+            let argv = if os == "macos" { copy_argv(layout) } else { managed_argv(node, layout) }
+            ServiceRun { argv: argv, cwd: home.clone() }
+        }
+    }
+}

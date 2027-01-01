@@ -1,0 +1,599 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// installer/tests.rs: `gasho-daemon install`: putting a release in place, the links, the line for PATH, taking over from
+// the version before and how a trial is seen to end, in a layout in a temporary folder. The service manager is a
+// stand-in: this machine's launchd and systemd are not touched.
+
+namespace gasho.installer
+
+priv fn exec(file: str, text: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    gasho.fsx.make_dirs(gasho.util.parent(file), 0o777u32) catch { _ => {} }
+    gasho.testhost.write_program(file, text)
+}
+
+priv fn put(file: str, text: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    gasho.fsx.make_dirs(gasho.util.parent(file), 0o777u32) catch { _ => {} }
+    std.sys.write_text(file, text) catch { _ => {} }
+}
+
+/// A release as install.sh unpacks it: gasho-daemon (which says its version), gasho-terminal-host and claude-plugin/.
+priv fn unpacked(dir: str, version: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    exec(gasho.util.join(dir, "gasho-daemon"), "#!/bin/sh\necho $version\n")
+    exec(gasho.util.join(dir, "gasho-terminal-host"), "#!/bin/sh\n")
+    put(gasho.util.join(dir, "claude-plugin/skills/launch-gasho-session/SKILL.md"), "skill\n")
+}
+
+/// The TypeScript gasho-daemon as its `service install` put it in `versions`.
+priv fn typescript(layout: gasho.install.Layout, version: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    put(gasho.install.cli_in(gasho.install.version_dir(layout, version)), "console.log(\"$version\");\n")
+}
+
+priv fn listing(dir: str) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    if (try std.sys.Fs.list(dir)) is .Ok(entries) {
+        for e in entries { names.push(e.name.clone()) }
+    }
+    names.sort_by({ a, b => if a < b { std.Ordering.Less } else if b < a { std.Ordering.Greater } else { std.Ordering.Equal } })
+    std.text.join(names, " ")
+}
+
+priv fn text_of(file: str) -> str needs { std.sys.Fs } { gasho.fsx.read_text(file) ?? "".clone() }
+
+priv fn there(file: str) -> bool needs { std.sys.Fs } { gasho.fsx.exists(file) }
+
+priv fn link_of(file: str) -> str needs { std.sys.Fs } {
+    match try std.sys.Fs.read_link(file) { .Ok(p) => p.clone(), .Err(_) => "".clone() }
+}
+
+priv fn says(program: str) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let o = gasho.proc.Run { timeout_ms: 10000u64 }
+    match try gasho.proc.run(program, Vec.new(), o) {
+        .Ok(r) => r.stdout.clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+priv fn parsed(args: Vec<str>, code: Option<str>) -> str {
+    match try { parse_args(args, code)? } {
+        .Ok(a) => "${a.server ?? "-".clone()} ${a.code ?? "-".clone()} ${a.name ?? "-".clone()} ${a.allow_http}"
+        .Err(_) => "error".clone()
+    }
+}
+
+test "install takes a registration or nothing" {
+    assert parsed(Vec.new(), .None) == "- - - false"
+    let registration = "http://g:7740 123456 box false"
+    let server: Vec<str> = ["--server", "http://g:7740", "--name", "box"]
+    let both: Vec<str> = ["--server", "http://g:7740", "--name", "box", "--code", "123456"]
+    assert parsed(both, .None) == registration
+    // The code of the environment, when there is none in the arguments.
+    assert parsed(server, .Some("123456".clone())) == registration
+    assert parsed(both, .Some("654321".clone())) == registration
+    assert parsed(Vec.new(), .Some("123456".clone())) == "error"
+    // 4rtofl/Gasho.Daemon#389, 4: --allow-http takes no value, with the code in either place.
+    let allowed = "http://g:7740 123456 box true"
+    let a: Vec<str> = ["--allow-http", "--server", "http://g:7740", "--name", "box", "--code", "123456"]
+    assert parsed(a, .None) == allowed
+    let b: Vec<str> = ["--allow-http", "--server", "http://g:7740", "--name", "box"]
+    assert parsed(b, .Some("123456".clone())) == allowed
+    let allow: Vec<str> = ["--allow-http"]
+    assert parsed(allow, .Some("123456".clone())) == "error"
+    assert parsed(["--server".clone(), "http://g:7740".clone()], .None) == "error"
+    assert parsed(["--code".clone(), "1".clone()], .None) == "error"
+    assert parsed(["--name".clone(), "box".clone()], .None) == "error"
+    assert parsed(["--allow-http".clone()], .None) == "error"
+    assert parsed(["--server".clone(), "--code".clone(), "1".clone()], .None) == "error"
+    assert parsed(["--code".clone()], .None) == "error"
+    assert parsed(["--version".clone(), "1.0.0".clone()], .None) == "error"
+}
+
+priv fn placed_at(l: gasho.install.Layout, version: str, from: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    match try { place_release(l, version, from)? } {
+        .Ok(p) => p.clone()
+        .Err(e) => "error: ${e.message}"
+    }
+}
+
+test "a release is copied flat into its folder through a hidden one with the link for the TypeScript skills" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let from = gasho.util.join(t.path(), "unpacked")
+        unpacked(from, "1.0.0")
+        let l = gasho.install.layout_in(gasho.util.join(t.path(), "daemon"))
+        let placed = placed_at(l, "1.0.0", from)
+        assert placed == gasho.install.version_dir(l, "1.0.0")
+        // Nothing hidden is left.
+        assert listing(l.versions) == "1.0.0"
+        assert listing(placed) == "claude-plugin gasho-daemon gasho-terminal-host node_modules"
+        assert there(gasho.util.join(placed, "claude-plugin/skills/launch-gasho-session/SKILL.md"))
+        assert std.sys.Fs.stat(gasho.util.join(placed, "gasho-terminal-host"))?.mode.to_u32() & 0o777u32 == 0o755u32
+        assert gasho.install.executable(gasho.install.binary_in(placed))
+        // What the TypeScript skills call through `current` runs the release's gasho-daemon.
+        match try { gasho.selfupdate.switch_to(l, "1.0.0")? } { .Ok(_) => {}, .Err(_) => assert false }
+        let skills = gasho.util.join(l.current, TS_SKILLS_LINK)
+        assert link_of(skills) == "../../../../gasho-daemon"
+        assert says(skills) == "1.0.0\n"
+        // And it is not taken for the TypeScript one's package.
+        assert !there(gasho.install.cli_in(placed))
+    }
+}
+
+test "a placed release has the program where the TypeScript one looks for it" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let from = gasho.util.join(t.path(), "unpacked")
+        unpacked(from, "1.0.0")
+        let l = gasho.install.layout_in(gasho.util.join(t.path(), "daemon"))
+        let placed = placed_at(l, "1.0.0", from)
+        let link = gasho.util.join(placed, "node_modules/@4rtofl/gasho-daemon/native/${gasho.install.machine()}/gasho-daemon")
+        assert link == gasho.util.join(placed, ts_program_link())
+        assert gasho.install.executable(link)
+        assert says(link) == "1.0.0\n"
+        // A release put in place before the link was made (1.0.9 and older) gets it from `gasho-daemon install`.
+        std.sys.Fs.remove_tree(gasho.util.join(placed, "node_modules"))?
+        let _ = placed_at(l, "1.0.0", from)
+        assert says(link) == "1.0.0\n"
+        assert std.sys.Fs.stat(gasho.util.join(placed, TS_SKILLS_LINK))?.kind == .Symlink
+    }
+}
+
+test "a whole release in place is kept and a half one replaced" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let l = gasho.install.layout_in(gasho.util.join(t.path(), "daemon"))
+        let from = gasho.util.join(t.path(), "unpacked")
+        unpacked(from, "1.0.0")
+        // Installed already (it may run the sessions' terminals): kept as it is, even from another unpacked release.
+        let place = gasho.install.version_dir(l, "1.0.0")
+        unpacked(place, "1.0.0-there")
+        let _ = placed_at(l, "1.0.0", from)
+        assert text_of(gasho.install.binary_in(place)) == "#!/bin/sh\necho 1.0.0-there\n"
+        assert std.sys.Fs.stat(gasho.util.join(place, TS_SKILLS_LINK))?.kind == .Symlink
+        // Run from versions/<version> itself: nothing is copied.
+        assert placed_at(l, "1.0.0", place) == place
+        // Half a release is replaced.
+        std.sys.Fs.remove_tree(gasho.util.join(place, "claude-plugin"))?
+        let _ = placed_at(l, "1.0.0", from)
+        assert there(gasho.util.join(place, "claude-plugin"))
+        assert text_of(gasho.install.binary_in(place)) == "#!/bin/sh\necho 1.0.0\n"
+        // Not from a release: nothing changes.
+        let bare = gasho.util.join(t.path(), "bare")
+        exec(gasho.util.join(bare, "gasho-daemon"), "#!/bin/sh\n")
+        assert placed_at(l, "1.1.0", bare).contains("no whole release")
+        assert listing(l.versions) == "1.0.0"
+    }
+}
+
+priv fn linked(l: gasho.install.Layout, home: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try { link_bin(l, home)? } {
+        .Ok(b) => match b { .Linked(p) => "linked $p", .Taken(p) => "taken $p" }
+        .Err(_) => "error".clone()
+    }
+}
+
+test "the link in local bin goes to current and a file there is left alone" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let home = gasho.util.join(t.path(), "home")
+        let l = gasho.install.layout_in(gasho.util.join(t.path(), "daemon"))
+        let link = gasho.util.join(home, ".local/bin/gasho-daemon")
+        let target = gasho.util.join(l.current, "gasho-daemon")
+        assert linked(l, home) == "linked $link"
+        assert link_of(link) == target
+        // Again: as it is.
+        assert linked(l, home) == "linked $link"
+        // A link elsewhere (an old install) is replaced.
+        std.sys.Fs.remove(link)?
+        std.sys.Fs.symlink("/old/gasho-daemon", link)?
+        let _ = linked(l, home)
+        assert link_of(link) == target
+        assert listing(gasho.util.join(home, ".local/bin")) == "gasho-daemon"
+        // A file that is no link: left.
+        std.sys.Fs.remove(link)?
+        std.sys.write_text(link, "mine")?
+        assert linked(l, home) == "taken $link"
+        assert text_of(link) == "mine"
+    }
+}
+
+priv fn added(file: str, line: str) -> bool needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try { add_line(file, line)? } {
+        .Ok(a) => a
+        .Err(_) => false
+    }
+}
+
+test "local bin is put on PATH once in the file of the login shell" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        assert on_path("/h/.local/bin", "/usr/bin:/h/.local/bin/")
+        assert !on_path("/h/.local/bin", "/usr/bin::/h/.local/binx")
+        let export = "export PATH=\"$$HOME/.local/bin:$$PATH\""
+        let z = rc_for("/h", "/bin/zsh", .None, true)
+        assert z.file == "/h/.zshrc" && z.line == export
+        assert rc_for("/h", "/usr/bin/zsh", .Some("/h/.config/zsh".clone()), false).file == "/h/.config/zsh/.zshrc"
+        assert rc_for("/h", "/bin/bash", .None, false).file == "/h/.bashrc"
+        assert rc_for("/h", "/bin/bash", .None, true).file == "/h/.bash_profile"
+        let f = rc_for("/h", "/usr/bin/fish", .None, false)
+        assert f.file == "/h/.config/fish/conf.d/gasho-daemon.fish" && f.line == "fish_add_path \"$$HOME/.local/bin\""
+        assert rc_for("/h", "", .None, false).file == "/h/.profile"
+
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let rc = gasho.util.join(t.path(), ".bashrc")
+        std.sys.write_text(rc, "alias ll='ls -l'")?
+        assert added(rc, export)
+        assert !added(rc, export)
+        assert text_of(rc) == "alias ll='ls -l'\n\n$RC_MARK\n$export\n"
+        // A file that is not there yet (fish's conf.d).
+        let fish = gasho.util.join(t.path(), "conf.d/gasho-daemon.fish")
+        assert added(fish, "fish_add_path x")
+        assert text_of(fish) == "\n$RC_MARK\nfish_add_path x\n"
+    }
+}
+
+priv fn home_with(root: str, n: str, files: Vec<str>) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let home = gasho.util.join(root, n)
+    gasho.fsx.make_dirs(home, 0o777u32) catch { _ => {} }
+    for f in files { std.sys.write_text(gasho.util.join(home, f), "export FOO=1\n") catch { _ => {} } }
+    home
+}
+
+priv fn login_reads(root: str, n: str, files: Vec<str>, read: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let home = home_with(root, n, files)
+    assert rc_for(home, "/bin/bash", .None, true).file == gasho.util.join(home, read)
+}
+
+test "on macos the line goes to the file a login bash reads" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let root = t.path().clone()
+        // ~/.profile alone: a new ~/.bash_profile would keep bash from reading it.
+        let home = home_with(root, "a", [".profile".clone()])
+        let r = rc_for(home, "/bin/bash", .None, true)
+        assert r.file == gasho.util.join(home, ".profile")
+        assert added(r.file, r.line)
+        assert listing(home) == ".profile"
+        assert text_of(r.file) == "export FOO=1\n\n$RC_MARK\n${r.line}\n"
+        // The line stays the only one when a file that bash reads first is made after it.
+        std.sys.write_text(gasho.util.join(home, ".bash_profile"), ". ~/.profile\n")?
+        let r = rc_for(home, "/bin/bash", .None, true)
+        assert r.file == gasho.util.join(home, ".profile")
+        assert !added(r.file, r.line)
+
+        login_reads(root, "b", [".bash_login".clone(), ".profile".clone()], ".bash_login")
+        login_reads(root, "c", [".bash_profile".clone(), ".profile".clone()], ".bash_profile")
+        login_reads(root, "d", [".bash_profile".clone(), ".bash_login".clone(), ".profile".clone()], ".bash_profile")
+        let none: Vec<str> = []
+        login_reads(root, "e", none, ".bash_profile")
+        // Elsewhere what is in the home does not matter.
+        let home = home_with(root, "f", [".profile".clone()])
+        assert rc_for(home, "/bin/bash", .None, false).file == gasho.util.join(home, ".bashrc")
+        assert rc_for(home, "/bin/zsh", .None, true).file == gasho.util.join(home, ".zshrc")
+    }
+}
+
+priv fn wrote(file: str, text: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try { write_service_file(file, text)? } {
+        .Ok(w) => "${w.changed}"
+        .Err(_) => "error".clone()
+    }
+}
+
+test "the services file is written when it changes and the one before kept" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let file = gasho.util.join(t.path(), "systemd/user/gasho-daemon.service")
+        assert wrote(file, "one") == "true"
+        assert !there("$file.bak")
+        assert wrote(file, "one") == "false"
+        assert wrote(file, "two") == "true"
+        assert text_of(file) == "two"
+        assert text_of("$file.bak") == "one"
+    }
+}
+
+// 4rtofl/Gasho.Epic#1626. (The Rust test leaves room for only one block with ulimit; here a folder stands where the
+// file is written aside.)
+test "a services file that cannot be written whole stays as it was" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let file = gasho.util.join(t.path(), "gasho-daemon.service")
+        std.sys.write_text(file, "before\n")?
+        std.sys.Fs.make_dir_all("$file.${gasho.c.C.getpid()}.tmp/x")?
+        assert wrote(file, "after\n") == "error"
+        assert text_of(file) == "before\n"
+        assert text_of("$file.bak") == "before\n"
+    }
+}
+
+priv fn plist_of(argv: Vec<str>, home: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    gasho.setup.launchd_plist(gasho.setup.ServiceInput { argv: argv.clone(), cwd: home.clone(), path: "/usr/bin:/bin".clone(), home: home.clone() })
+}
+
+priv fn placed_copy(l: gasho.install.Layout, text: str, program: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try { place_copy_for(l, text, program)? } {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "the copy is put in place before the agent that starts it is written" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let home = t.path().clone()
+        let l = gasho.install.layout_in(gasho.util.join(home, "daemon"))
+        std.sys.Fs.make_dir_all(l.root)?
+        let program = gasho.util.join(home, "unpacked/gasho-daemon")
+        exec(program, "#!/bin/sh\necho 1.0.0\n")
+        // The agent of the form before starts current through /bin/sh: no copy.
+        assert placed_copy(l, plist_of(gasho.install.managed_argv("/n/node", l), home), program) == ""
+        assert !there(l.service_copy)
+        // launchd cannot start a copy that is not there.
+        assert placed_copy(l, plist_of(gasho.install.copy_argv(l), home), program) == ""
+        assert text_of(l.service_copy) == text_of(program)
+        // Where it cannot be put, it says so, before the agent is written.
+        let nowhere = gasho.install.layout_in(gasho.util.join(home, "not-there"))
+        assert placed_copy(nowhere, plist_of(gasho.install.copy_argv(nowhere), home), program).contains(nowhere.service_copy)
+    }
+}
+
+priv fn found_text(l: gasho.install.Layout, version: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match found(l, version) {
+        .Nothing => "nothing".clone()
+        .This => "this".clone()
+        .Other(v) => "other $v"
+    }
+}
+
+priv fn switch_ok(l: gasho.install.Layout, version: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try { gasho.selfupdate.switch_to(l, version)? } { .Ok(_) => {}, .Err(_) => assert false }
+}
+
+test "what is installed decides how it is taken over" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let l = gasho.install.layout_in(gasho.util.join(t.path(), "daemon"))
+        assert found_text(l, "1.0.0") == "nothing"
+        typescript(l, "0.41.0")
+        switch_ok(l, "0.41.0")
+        assert found_text(l, "1.0.0") == "other 0.41.0"
+        unpacked(gasho.install.version_dir(l, "1.0.0"), "1.0.0")
+        switch_ok(l, "1.0.0")
+        assert found_text(l, "1.0.0") == "this"
+        assert found_text(l, "1.1.0") == "other 1.0.0"
+        // `current` to a version no longer there: as if nothing were installed.
+        switch_ok(l, "0.40.0")
+        assert found_text(l, "1.0.0") == "nothing"
+    }
+}
+
+priv fn end_text(e: Option<TrialEnd>) -> str {
+    match e {
+        .None => "none".clone()
+        .Some(t) => match t {
+            .Confirmed => "confirmed".clone()
+            .RolledBack(why) => "back ${why ?? "".clone()}"
+        }
+    }
+}
+
+priv fn begin_ok(l: gasho.install.Layout, a: str, b: str, at: i64) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try { gasho.selfupdate.begin_trial(l, a, b, at)? } { .Ok(_) => {}, .Err(_) => assert false }
+}
+
+test "a trial is seen to end confirmed or gone back by the files the versions write" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let l = gasho.install.layout_in(gasho.util.join(t.path(), "daemon"))
+        typescript(l, "0.41.0")
+        unpacked(gasho.install.version_dir(l, "1.0.0"), "1.0.0")
+        switch_ok(l, "0.41.0")
+        let since: i64 = 1000
+        begin_ok(l, "0.41.0", "1.0.0", since)
+        assert gasho.selfupdate.current_version(l) == .Some("1.0.0".clone())
+        assert end_text(trial_end(l, "0.41.0", "1.0.0", since)) == "none"
+        // Counted by its first start: still on trial.
+        let counted = "{\"from\":\"0.41.0\",\"to\":\"1.0.0\",\"at\":1000,\"starts\":1}"
+        std.sys.write_text(l.trial_file, counted)?
+        assert end_text(trial_end(l, "0.41.0", "1.0.0", since)) == "none"
+        // Confirmed: the version removes its trial.
+        std.sys.Fs.remove(l.trial_file)?
+        assert end_text(trial_end(l, "0.41.0", "1.0.0", since)) == "confirmed"
+        // Gone back by itself: `current` to the version before, and why.
+        begin_ok(l, "0.41.0", "1.0.0", since)
+        std.sys.write_text(l.trial_file, counted)?
+        assert gasho.selfupdate.start_on_trial(l, "1.0.0", 2000i64) == .Some("0.41.0".clone())
+        assert end_text(trial_end(l, "0.41.0", "1.0.0", since)) == "back 起動したあと、確かめが済む前に止まりました。"
+        // One that went back before this switch does not count.
+        assert end_text(trial_end(l, "0.41.0", "1.0.0", 3000i64)) == "none"
+        assert end_text(wait_for_trial(l, "0.41.0", "1.0.0", 3000i64, 10u64)) == "none"
+        assert trial_wait_ms(60000i64) == 180000u64
+    }
+}
+
+priv fn sh_step(script: str, out: str, may_fail: bool) -> gasho.setup.ServiceStep {
+    let argv: Vec<str> = ["/bin/sh".clone(), "-c".clone(), script.clone(), "sh".clone(), out.clone()]
+    gasho.setup.ServiceStep { argv: argv, may_fail: may_fail }
+}
+
+priv fn ran(steps: Vec<gasho.setup.ServiceStep>, path: Option<str>) -> str needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    match try { run_steps(steps, path)? } {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "the service managers commands run in turn and one that fails stops them with why" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let out = gasho.util.join(t.path(), "ran")
+        assert ran([sh_step("echo one >> \"$$1\"; exit 3", out, true), sh_step("echo two >> \"$$1\"", out, false)], .None) == ""
+        assert text_of(out) == "one\ntwo\n"
+        // A step that fails and may not stops them, with which and why.
+        let error = ran([sh_step("exit 1", out, false), sh_step("echo three >> \"$$1\"", out, false)], .None)
+        assert error.starts_with("/bin/sh -c exit 1 sh ")
+        assert error.contains("exit status: 1")
+        assert text_of(out) == "one\ntwo\n"
+    }
+}
+
+priv struct Taken {
+    error: str
+    /// The service's file each time the service manager was asked.
+    started: Vec<str>
+}
+
+/// A service manager that refuses, noting the service's file each time it is asked.
+priv fn refused(started: str, file: str) -> Option<str> needs { std.sys.Fs } {
+    std.sys.write_text(started, "${text_of(started)}${text_of(file)}") catch { _ => {} }
+    .Some("refused".clone())
+}
+
+// 4rtofl/Gasho.Epic#1626: the record was written after `current` was switched, and what failed there undid nothing.
+test "a take over that fails leaves the version before its records and its services file" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let record = "{\"from\":\"0.40.0\",\"to\":\"0.41.0\",\"at\":1}\n"
+        for what in ["the record", "the switch", "the start"] {
+            let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+            defer t.close() catch { _ => {} }
+            let l = gasho.install.layout_in(gasho.util.join(t.path(), "daemon"))
+            typescript(l, "0.41.0")
+            unpacked(gasho.install.version_dir(l, "1.0.0"), "1.0.0")
+            switch_ok(l, "0.41.0")
+            let file = gasho.util.join(t.path(), "gasho-daemon.service")
+            std.sys.write_text(file, "before\n")?
+            if what == "the record" {
+                // A folder at its place.
+                std.sys.Fs.make_dir_all(gasho.util.join(l.update_file, "x"))?
+            } else {
+                std.sys.write_text(l.update_file, record)?
+            }
+            if what == "the switch" {
+                // A folder where switch_to makes the link aside.
+                std.sys.Fs.make_dir_all(gasho.util.join(l.root, "current.${gasho.c.C.getpid()}/x"))?
+            }
+            let started = gasho.util.join(t.path(), "started")
+            let error = match try { take_over(l, file, "now\n", "0.41.0", "1.0.0", 1000i64, { f => refused(started, f) })? } {
+                .Ok(_) => "".clone()
+                .Err(e) => e.message.clone()
+            }
+            assert error.contains("so gasho-daemon 0.41.0 stays: ")
+            assert gasho.selfupdate.current_version(l) == .Some("0.41.0".clone())
+            assert text_of(file) == "before\n"
+            assert !there(l.trial_file)
+            if what != "the record" {
+                assert text_of(l.update_file) == record
+            }
+            // The service manager is asked only once all is written, and then given the file before again.
+            assert text_of(started) == if what == "the start" { "now\nbefore\n" } else { "" }
+        }
+    }
+}
+
+/// A stand-in for launchctl (self-update.test.ts): the agent it has loaded is the file `loaded` beside it.
+/// `bootout-fails`: bootout fails and the agent stays; `refuse`: bootstrap fails for a plist with the text in it.
+priv fn launchctl_script() -> str {
+    let s = ""
+    s.push("#!/bin/sh\n")
+    s.push("dir=$$(dirname \"$$0\")\n")
+    s.push("case \"$$1\" in\n")
+    s.push("  print) [ -f \"$$dir/loaded\" ] ;;\n")
+    s.push("  bootout) [ -f \"$$dir/bootout-fails\" ] && exit 5; rm -f \"$$dir/loaded\" ;;\n")
+    s.push("  bootstrap)\n")
+    s.push("    if [ -f \"$$dir/loaded\" ] || { [ -f \"$$dir/refuse\" ] && grep -qF -- \"$$(cat \"$$dir/refuse\")\" \"$$3\"; }; then\n")
+    s.push("      echo \"Bootstrap failed: 5: Input/output error\" >&2\n")
+    s.push("      exit 5\n")
+    s.push("    fi\n")
+    s.push("    cp \"$$3\" \"$$dir/loaded\" ;;\n")
+    s.push("esac\n")
+    s
+}
+
+/// A fake launchd with an agent loaded, the TypeScript one installed.
+priv struct Launchd {
+    bin: str
+    path: str
+    file: str
+    before: str
+    now: str
+    loaded: str
+    layout: gasho.install.Layout
+}
+
+priv fn activate_fake(path: str, file: str) -> Option<str> needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    match try { run_steps(gasho.setup.activate_commands_on("macos", file, 501u32), .Some(path.clone()))? } {
+        .Ok(_) => .None
+        .Err(e) => .Some(e.message.clone())
+    }
+}
+
+/// The TypeScript one installed and run by launchd, then taken over by 1.0.0 with the fake told `name`: `text`.
+priv fn take(f: Launchd, name: str, text: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let l = f.layout.clone()
+    try { std.sys.Fs.remove_tree(l.root)? } catch { std.sys.IoError { .. } => {} }
+    for x in ["refuse", "bootout-fails"] {
+        try { std.sys.Fs.remove(gasho.util.join(f.bin, x))? } catch { std.sys.IoError { .. } => {} }
+    }
+    typescript(l, "0.41.0")
+    unpacked(gasho.install.version_dir(l, "1.0.0"), "1.0.0")
+    switch_ok(l, "0.41.0")
+    std.sys.write_text(f.file, f.before) catch { _ => {} }
+    std.sys.write_text(f.loaded, f.before) catch { _ => {} }
+    if !name.is_empty() { std.sys.write_text(gasho.util.join(f.bin, name), text) catch { _ => {} } }
+    match try { take_over(l, f.file, f.now, "0.41.0", "1.0.0", 1000i64, { file => activate_fake(f.path, file) })? } {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "when launchd cannot load the agent of the version taken over to all goes back and launchd loads the one before" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-in-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let bin = gasho.util.join(dir, "bin")
+        exec(gasho.util.join(bin, "launchctl"), launchctl_script())
+        exec(gasho.util.join(bin, "sleep"), "#!/bin/sh\n")
+        let path = "$bin:${gasho.c.env("PATH") ?? "".clone()}"
+        let l = gasho.install.layout_in(gasho.util.join(dir, "daemon"))
+        let file = gasho.util.join(dir, "local.gasho.daemon.plist")
+        let old_argv: Vec<str> = ["/n/node".clone(), gasho.install.cli_in(l.current)]
+        let before = plist_of(old_argv, dir)
+        let now = plist_of(gasho.install.managed_argv("/n/node", l), dir)
+        let loaded = gasho.util.join(bin, "loaded")
+        // The TypeScript one installed and run by launchd, then taken over by 1.0.0.
+        let f = Launchd { bin: bin.clone(), path: path.clone(), file: file.clone(), before: before.clone(), now: now.clone(), loaded: loaded.clone(), layout: l.clone() }
+        assert take(f, "", "") == ""
+        assert text_of(file) == now
+        assert text_of(loaded) == now
+        assert gasho.selfupdate.current_version(l) == .Some("1.0.0".clone())
+        assert there(l.trial_file) && there(l.update_file)
+        // bootstrap fails for the agent of 1.0.0, after bootout: its file goes back, and launchd loads that.
+        let error = take(f, "refuse", "<string>/bin/sh</string>")
+        assert error.starts_with("could not restart the service, so gasho-daemon 0.41.0 stays: ")
+        assert text_of(file) == before
+        assert text_of(loaded) == before
+        assert text_of("$file.bak") == before
+        assert gasho.selfupdate.current_version(l) == .Some("0.41.0".clone())
+        assert !there(l.trial_file) && !there(l.update_file)
+        // bootout fails quietly and the agent before stays loaded.
+        assert take(f, "bootout-fails", "1") != ""
+        assert text_of(file) == before
+        assert text_of(loaded) == before
+        assert gasho.selfupdate.current_version(l) == .Some("0.41.0".clone())
+        assert !there(l.trial_file) && !there(l.update_file)
+    }
+}

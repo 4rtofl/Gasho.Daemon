@@ -17,6 +17,7 @@ pub enum Event {
     Screen(gasho.daemon.screen.Event)
     Accounts(gasho.daemon.accounts.Event)
     Shells(gasho.daemon.shells.Event)
+    Updates(gasho.daemon.updates.Event)
 }
 
 /// An event that nothing will handle (the main loop is gone).
@@ -31,5 +32,6 @@ pub fn drop_event(move e: Event) {
         .Screen(x) => { let _ = x }
         .Accounts(x) => { let _ = x }
         .Shells(x) => { let _ = x }
+        .Updates(x) => { let _ = x }
     }
 }

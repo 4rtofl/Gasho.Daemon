@@ -7,6 +7,7 @@
 //! too long for the caller's buffer is kept in the handle's (or thread's) buffer: `gn_result_*` reads it.
 
 mod pty;
+mod setup;
 mod term;
 
 use std::cell::RefCell;

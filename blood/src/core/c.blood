@@ -15,6 +15,12 @@ pub shareable extern service C {
     fn getpid() -> i32 = "getpid"
     fn nfc(data: [u8]) -> u64 = "gn_nfc"
     fn getuid() -> u32 = "getuid"
+    fn getppid() -> i32 = "getppid"
+    // The releases (../../native/src/setup.rs).
+    fn machine() -> u64 = "gn_machine"
+    fn sha256_file(path: [u8]) -> u64 = "gn_sha256_file"
+    fn untar_gz(tarball: [u8], into: [u8]) -> u64 = "gn_untar_gz"
+    fn exec(spec: [u8]) -> u64 = "gn_exec"
     fn birth_ms(path: [u8]) -> i64 = "gn_birth_ms"
     fn detect_tld(src: [u8], tld: [u8]) -> u64 = "gn_detect_tld"
     fn decode_checked(label: [u8], src: [u8]) -> u64 = "gn_decode_checked"

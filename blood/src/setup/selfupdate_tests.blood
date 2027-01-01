@@ -1,0 +1,1082 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// self_update/tests.rs (self-update.test.ts): the versions are downloaded from a stand-in for the releases on 127.0.0.1
+// (release_fake_tests.blood: releases whose gasho-daemon is a shell script that prints its version), into a layout in a
+// temporary folder; no process ends. What the daemon does with an Updater (accounts_update.blood) is done here in turn,
+// by `drive`.
+
+namespace gasho.selfupdate
+
+priv struct Env {
+    dir: str
+    layout: gasho.install.Layout
+}
+
+/// The service's file `service install` writes, which starts a version without lib/cli.js (the versions here have the
+/// binary).
+priv fn setup_in(dir: str) -> Env needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let layout = gasho.install.layout_in(gasho.util.join(dir, "daemon"))
+    let now = gasho.setup.systemd_unit(gasho.setup.ServiceInput { argv: gasho.install.managed_argv("/usr/bin/node", layout), cwd: dir.clone(), path: "/usr/bin:/bin".clone(), home: dir.clone() })
+    std.sys.write_text(gasho.util.join(dir, "gasho-daemon.service"), now) catch { _ => {} }
+    Env { dir: dir.clone(), layout: layout }
+}
+
+priv fn write_exec(file: str, text: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    gasho.fsx.make_dirs(gasho.util.parent(file), 0o777u32) catch { _ => {} }
+    gasho.testhost.write_program(file, text)
+}
+
+/// A version installed as an update would have installed it: the binary for this machine, which prints its version.
+priv fn installed(layout: gasho.install.Layout, version: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    write_exec(gasho.install.binary_in(gasho.install.version_dir(layout, version)), "#!/bin/sh\necho $version\n")
+}
+
+priv struct Opts {
+    version: str = "0.14.0"
+    /// Built from a clone (the program) rather than installed.
+    repo: Option<str> = .None
+    service: bool = true
+    releases: str = "http://127.0.0.1:9/not-used"
+    service_file: Option<str> = .None
+}
+
+priv fn updater_of(e: Env, o: Opts) -> Updater needs { gasho.c.C } {
+    let install = match o.repo {
+        .Some(p) => gasho.install.Install.Repo { program: p.clone() }
+        .None => gasho.install.Install.Managed { version: o.version.clone() }
+    }
+    let file: Option<str> = match o.service_file {
+        .Some(f) => .Some(f.clone())
+        .None => .Some(gasho.util.join(e.dir, "gasho-daemon.service"))
+    }
+    let setup = UpdateSetup { install: install, layout: e.layout.clone(), service: o.service, service_file: file }
+    new_updater(move setup, o.version, "node", o.releases, TRIAL_MS)
+}
+
+priv struct Run {
+    /// The update's state at each change.
+    states: Vec<gasho.proto.DaemonUpdateInfo>
+    exited: bool
+}
+
+/// The update to `version` as the daemon runs it: started, installed and checked, waiting while `waits` says inputs are
+/// left (each look takes the next, the last one again) for at most `wait_ms`, then switched.
+priv fn drive(mut u: Updater, version: str, waits: Vec<u64>, wait_ms: u64) -> Run needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let run = Run { states: [], exited: false }
+    if !u.start(version, gasho.time.now_ms()).ok {
+        assert false
+        return run
+    }
+    run.states.push(u.info())
+    let checked = gasho.c.C.counter_new(0u64)
+    let job = u.installing(version)
+    let done = try {
+        install_and_check(job, || { gasho.c.C.counter_set(checked, 1u64) })?
+    }
+    if gasho.c.C.counter_get(checked) == 1 {
+        u.step(version, .Check, gasho.time.now_ms())
+        run.states.push(u.info())
+    }
+    match done {
+        .Err(e) => {
+            u.fail_update(version, e.message, gasho.time.now_ms())
+            run.states.push(u.info())
+        }
+        .Ok(_) => {
+            let at: u64 = 0
+            let n = if waits.is_empty() { 0u64 } else { waits[0] }
+            let until = std.sys.Clock.now() + wait_ms * 1000000u64
+            if n > 0 {
+                u.step(version, .Wait, gasho.time.now_ms())
+                run.states.push(u.info())
+            }
+            while n > 0 && std.sys.Clock.now() < until {
+                std.sys.Clock.sleep(std.time.millis(10i64))
+                at += 1
+                n = if at < waits.len() { waits[at] } else { waits[waits.len() - 1] }
+            }
+            if n > 0 {
+                u.fail_update(version, waiting_too_long(n), gasho.time.now_ms())
+                run.states.push(u.info())
+            } else {
+                match try { u.switch_over(version, gasho.time.now_ms())? } {
+                    .Ok(_) => { run.exited = true }
+                    .Err(e) => u.fail_update(version, e.message, gasho.time.now_ms())
+                }
+                run.states.push(u.info())
+            }
+        }
+    }
+    run
+}
+
+priv fn step_names(r: Run) -> str {
+    let out: Vec<str> = []
+    for s in r.states {
+        out.push(match s.progress { .Some(p) => p.step.name(), .None => "-".clone() })
+    }
+    std.text.join(out, ",")
+}
+
+priv fn failed_of(r: Run) -> str {
+    if r.states.is_empty() { return "".clone() }
+    match r.states[r.states.len() - 1].failed {
+        .Some(f) => f.error.clone()
+        .None => "".clone()
+    }
+}
+
+priv fn json_of(info: gasho.proto.DaemonUpdateInfo) -> str {
+    gasho.json.write(gasho.proto.DaemonUpdateInfo.write(info))
+}
+
+priv fn listing(dir: str) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    if (try std.sys.Fs.list(dir)) is .Ok(entries) {
+        for e in entries { names.push(e.name.clone()) }
+    }
+    names.sort_by({ a, b => if a < b { std.Ordering.Less } else if b < a { std.Ordering.Greater } else { std.Ordering.Equal } })
+    std.text.join(names, " ")
+}
+
+priv fn text_of(file: str) -> str needs { std.sys.Fs } { gasho.fsx.read_text(file) ?? "".clone() }
+
+priv fn cur(l: gasho.install.Layout) -> str needs { std.sys.Fs } { current_version(l) ?? "".clone() }
+
+priv fn exists(file: str) -> bool needs { std.sys.Fs } { gasho.fsx.exists(file) }
+
+test "only a gasho-daemon installed by install.sh and run as its service can be updated from Gasho" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let repo = updater_of(e, Opts { repo: .Some("/r/target/release/gasho-daemon".clone()) })
+        let info = repo.info()
+        assert !info.can_update
+        assert (info.reason ?? "".clone()).contains("git pull")
+        assert info.command.is_none()
+
+        let foreground = updater_of(e, Opts { service: false })
+        let info = foreground.info()
+        assert !info.can_update
+        assert (info.reason ?? "".clone()).contains("常駐させずに")
+        assert info.command == .Some(gasho.install.install_command())
+        assert !foreground.start("0.15.0", 1i64).ok
+
+        let r = updater_of(e, Opts {})
+        assert json_of(r.info()) == "{\"canUpdate\":true,\"trialMs\":60000}"
+        let a = r.start("latest", 1i64)
+        assert !a.ok && a.error == .Some("版の指定が正しくありません。".clone())
+        let b = r.start("0.14.0", 1i64)
+        assert !b.ok && b.error == .Some("すでに 0.14.0 で動いています。".clone())
+    }
+}
+
+test "an update downloads the version beside the running one checks it switches current and ends for the service to start it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let e = setup_in(dir)
+        installed(e.layout, "1.14.0")
+        switch_to(e.layout, "1.14.0")?
+        gasho.release.with_fake_server("$dir/server", { s =>
+            let _ = gasho.release.fake_release(s, gasho.release.release_of("1.15.0", gasho.release.Contents {}))
+            let u = updater_of(e, Opts { version: "1.14.0".clone(), releases: s.base.clone() })
+            u.load(gasho.time.now_ms())
+            let first = u.start("1.15.0", gasho.time.now_ms())
+            assert first.ok
+            assert u.start("1.15.1", gasho.time.now_ms()).error == .Some("1.15.0 に更新している途中です。".clone())
+            u.fail_update("1.15.0", "reset", 1i64)
+            let r = drive(mut u, "1.15.0", [0u64], 5000u64)
+            assert r.exited
+            assert step_names(r) == "install,check,restart"
+            // The manifest, then the tarball through the redirects.
+            let asked = gasho.release.fake_asked(s)
+            assert asked[0] == "/daemon/1.15.0/manifest.json"
+            assert asked.len() == 4
+        })
+        assert cur(e.layout) == "1.15.0"
+        assert std.sys.Fs.read_link(e.layout.current)? == "versions/1.15.0"
+        assert std.text.join(installed_versions(e.layout, "node"), " ") == "1.14.0 1.15.0"
+        // Flat, as install.sh puts a release, with the link for the TypeScript skills; nothing half-done is left.
+        let v = gasho.install.version_dir(e.layout, "1.15.0")
+        assert gasho.installer.whole_release(v)
+        assert std.sys.Fs.stat(gasho.util.join(v, gasho.installer.TS_SKILLS_LINK))?.kind == .Symlink
+        assert gasho.install.executable(gasho.util.join(v, gasho.installer.ts_program_link()))
+        assert listing(e.layout.versions) == "1.14.0 1.15.0"
+        // The new version is on trial: its starts are counted. The files are the TypeScript one's.
+        let trial = match read_trial(e.layout.trial_file) { .Some(x) => x, .None => { assert false; return } }
+        assert trial.r#from == "1.14.0" && trial.to == "1.15.0" && trial.starts == 0
+        let text = text_of(e.layout.trial_file)
+        assert text.starts_with("{\n  \"from\": \"1.14.0\",\n  \"to\": \"1.15.0\",\n  \"at\": ")
+        assert text.ends_with(",\n  \"starts\": 0\n}\n")
+        assert text_of(e.layout.update_file).starts_with("{\n  \"from\": \"1.14.0\",\n  \"to\": \"1.15.0\",\n  \"at\": ")
+
+        // The new version knows the one it replaced, to go back to; going back downloads nothing, also while on trial.
+        gasho.release.with_fake_server("$dir/nothing", { s =>
+            let next = updater_of(e, Opts { version: "1.15.0".clone(), releases: s.base.clone() })
+            next.load(gasho.time.now_ms())
+            let info = next.info()
+            assert (match info.progress { .Some(p) => p.step.name(), .None => "".clone() }) == "trial"
+            assert info.previous == .Some("1.14.0".clone())
+            assert std.text.join(info.installed ?? Vec.new(), " ") == "1.14.0"
+            let r = drive(mut next, "1.14.0", [0u64], 5000u64)
+            assert r.exited
+            assert gasho.release.fake_asked(s).is_empty()
+        })
+        assert cur(e.layout) == "1.14.0"
+        // The version on trial was replaced as if it had been confirmed: going back is on trial in turn.
+        let back = match read_trial(e.layout.trial_file) { .Some(x) => x, .None => { assert false; return } }
+        assert back.r#from == "1.15.0" && back.to == "1.14.0"
+    }
+}
+
+test "a version on trial counts its first start is tried again after a stop and is confirmed after its check" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        for v in ["0.13.0", "0.14.0", "0.15.0"] { installed(l, v) }
+        switch_to(l, "0.14.0")?
+        begin_trial(l, "0.14.0", "0.15.0", 5i64)?
+        std.sys.write_text(l.update_file, "{\"from\":\"0.14.0\",\"to\":\"0.15.0\",\"at\":5}")?
+        assert cur(l) == "0.15.0"
+        assert start_on_trial(l, "0.15.0", 6i64).is_none()
+        assert (match read_trial(l.trial_file) { .Some(x) => x.starts, .None => 99 }) == 1
+        // Stopped before gasho-daemon got going: tried again, too.
+        stopped_on_trial(l, "0.15.0")
+        assert (match read_trial(l.trial_file) { .Some(x) => x.starts, .None => 99 }) == 0
+        assert start_on_trial(l, "0.15.0", 7i64).is_none()
+        assert (match read_trial(l.trial_file) { .Some(x) => x.starts, .None => 99 }) == 1
+        let r = updater_of(e, Opts { version: "0.15.0".clone() })
+        r.load(gasho.time.now_ms())
+        assert r.on_trial()
+        assert json_of(r.info()).contains("\"progress\":{\"at\":5,\"step\":\"trial\",\"version\":\"0.15.0\"}")
+        assert r.info().previous == .Some("0.14.0".clone())
+        // Started by hand rather than by the service: not on trial.
+        let by_hand = updater_of(e, Opts { version: "0.15.0".clone(), service: false })
+        by_hand.load(gasho.time.now_ms())
+        assert !by_hand.on_trial()
+
+        // A stop is not a failure: the next start tries it again rather than going back.
+        r.stopped_on_trial()
+        assert (match read_trial(l.trial_file) { .Some(x) => x.starts, .None => 99 }) == 0
+        assert start_on_trial(l, "0.15.0", 8i64).is_none()
+        assert cur(l) == "0.15.0"
+
+        assert r.confirm(gasho.time.now_ms())
+        assert !r.on_trial()
+        assert !exists(l.trial_file)
+        assert r.info().progress.is_none()
+        assert r.info().previous == .Some("0.14.0".clone())
+        // The versions no longer used go (no process here runs from them); the one to go back to stays.
+        let _ = r.prune_with("", gasho.time.now_ms())
+        assert listing(l.versions) == "0.14.0 0.15.0"
+        // Confirmed, its starts are no longer counted.
+        assert start_on_trial(l, "0.15.0", 9i64).is_none()
+        assert !exists(l.trial_file)
+    }
+}
+
+test "a GASHO_DAEMON_PROBATION_MS that is no length of time or over an hour leaves the trial at its default" {
+    for v in ["", "soon", "0", "-5", "Infinity", "3600001", "3000000000"] {
+        assert trial_ms_of(.Some(v.clone())) == TRIAL_MS
+    }
+    assert trial_ms_of(.None) == TRIAL_MS
+    assert trial_ms_of(.Some("20000".clone())) == 20000
+    assert trial_ms_of(.Some("3600000".clone())) == 3600000
+    // A fraction is rounded to whole milliseconds; one that rounds to 0 is no length of time.
+    assert trial_ms_of(.Some("20000.6".clone())) == 20001
+    assert trial_ms_of(.Some("1.5".clone())) == 2
+    assert trial_ms_of(.Some("0.4".clone())) == TRIAL_MS
+    assert trial_ms_of(.Some(" 30000 ".clone())) == 30000
+}
+
+priv fn set_mode(file: str, mode: u32) needs { gasho.c.C, std.mem.Arena } {
+    let c = std.ffi.CStr.from_str(file) catch { _ => { return } }
+    let _ = gasho.c.C.chmod(c, mode)
+}
+
+test "a version on trial is confirmed even when the versions no longer used cannot be removed" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        for v in ["0.13.0", "0.14.0", "0.15.0"] { installed(l, v) }
+        switch_to(l, "0.14.0")?
+        begin_trial(l, "0.14.0", "0.15.0", 5i64)?
+        let _ = start_on_trial(l, "0.15.0", 6i64)
+        let r = updater_of(e, Opts { version: "0.15.0".clone() })
+        r.load(gasho.time.now_ms())
+        assert r.on_trial()
+        // 0.13.0 cannot be removed (EACCES): the process must not end for it, as its trial is over.
+        set_mode(l.versions, 0o555u32)
+        assert r.confirm(gasho.time.now_ms())
+        let _ = r.prune_with("", gasho.time.now_ms())
+        set_mode(l.versions, 0o755u32)
+        assert !r.on_trial()
+        assert !exists(l.trial_file)
+        assert r.info().progress.is_none()
+        assert exists(gasho.install.version_dir(l, "0.13.0"))
+    }
+}
+
+priv fn rolled_back_at(e: Env, now: i64) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let back = updater_of(e, Opts {})
+    back.load(now)
+    match back.info().rolled_back {
+        .Some(b) => "${b.r#from} ${b.to} ${b.at} ${b.error ?? "".clone()}"
+        .None => "".clone()
+    }
+}
+
+test "a version on trial that ended before it was confirmed goes back at its next start and the version before says why for a week" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        for v in ["0.14.0", "0.15.0"] { installed(l, v) }
+        switch_to(l, "0.14.0")?
+        begin_trial(l, "0.14.0", "0.15.0", 5i64)?
+        assert start_on_trial(l, "0.15.0", 6i64).is_none()
+        let r = updater_of(e, Opts { version: "0.15.0".clone() })
+        r.load(gasho.time.now_ms())
+        r.record_failure("Cannot read properties of undefined", gasho.time.now_ms())
+
+        assert start_on_trial(l, "0.15.0", 1000i64) == .Some("0.14.0".clone())
+        assert cur(l) == "0.14.0"
+        assert !exists(l.trial_file)
+        assert !exists(l.last_error_file)
+        assert text_of(l.rollback_file) == "{\n  \"from\": \"0.15.0\",\n  \"to\": \"0.14.0\",\n  \"error\": \"Cannot read properties of undefined\",\n  \"at\": 1000\n}\n"
+        assert rolled_back_at(e, 1000i64 + 3600000) == "0.15.0 0.14.0 1000 Cannot read properties of undefined"
+        assert rolled_back_at(e, 1000i64 + 8 * 24 * 3600000) == ""
+
+        // One that ended without saying why (killed) goes back all the same.
+        begin_trial(l, "0.14.0", "0.15.0", 2000i64)?
+        let _ = start_on_trial(l, "0.15.0", 2001i64)
+        assert start_on_trial(l, "0.15.0", 3000i64) == .Some("0.14.0".clone())
+        assert rolled_back_at(e, 3000i64).ends_with("起動したあと、確かめが済む前に止まりました。")
+
+        // A trial of another version than current (a switch that did not finish) is forgotten.
+        std.sys.write_text(l.trial_file, "{\"from\":\"0.14.0\",\"to\":\"0.16.0\",\"at\":1,\"starts\":1}")?
+        assert start_on_trial(l, "0.14.0", 1i64).is_none()
+        assert !exists(l.trial_file)
+        assert cur(l) == "0.14.0"
+
+        // With the version before gone, there is nothing to go back to.
+        begin_trial(l, "0.14.0", "0.15.0", 4000i64)?
+        let _ = start_on_trial(l, "0.15.0", 4001i64)
+        std.sys.Fs.remove_tree(gasho.install.version_dir(l, "0.14.0"))?
+        assert start_on_trial(l, "0.15.0", 4002i64).is_none()
+        assert cur(l) == "0.15.0"
+        assert !exists(l.trial_file)
+    }
+}
+
+priv fn says(program: str) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let o = gasho.proc.Run { timeout_ms: 10000u64 }
+    match try gasho.proc.run(program, Vec.new(), o) {
+        .Ok(r) => gasho.js.trim(r.stdout)
+        .Err(e) => e.message.clone()
+    }
+}
+
+/// A start of the service on macOS by the agent of the form before (current's gasho-daemon puts its copy in place and
+/// runs it; the copy runs as it is, and takes the trial). The version the copy is and what its trial did ("" for none).
+priv fn start_before(l: gasho.install.Layout, now: i64) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let program = match try { gasho.fsx.canonical(gasho.install.binary_in(l.current))? } { .Ok(p) => p.clone(), .Err(_) => "".clone() }
+    match try { gasho.install.place_service_copy(program, l)? } {
+        .Ok(c) => assert c == .Some(l.service_copy.clone())
+        .Err(_) => assert false
+    }
+    let copy = match try { gasho.fsx.canonical(l.service_copy)? } { .Ok(p) => p.clone(), .Err(_) => "".clone() }
+    match try { gasho.install.place_service_copy(copy, l)? } {
+        .Ok(c) => assert c.is_none()
+        .Err(_) => assert false
+    }
+    let version = says(copy)
+    let back = start_on_trial(l, version, now) ?? "".clone()
+    "$version $back"
+}
+
+/// When the file was written: what tells it was written again.
+priv fn inode(file: str) -> str needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(file) { .Ok(s) => "${s.modified}", .Err(_) => "".clone() }
+}
+
+test "the service's copy is of the version current links to through an update its trial and the way back" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        for v in ["1.53.0", "1.54.0"] { installed(l, v) }
+        switch_to(l, "1.53.0")?
+        assert start_before(l, 1i64) == "1.53.0 "
+        let first = inode(l.service_copy)
+
+        // An update switches current; the new version is on trial.
+        begin_trial(l, "1.53.0", "1.54.0", 5i64)?
+        assert start_before(l, 6i64) == "1.54.0 "
+        // Renamed over, not written in place: macOS kills a process whose program is written over.
+        assert inode(l.service_copy) != first
+        // It ended before it was confirmed: its next start goes back, and the version before runs from the copy.
+        assert start_before(l, 1000i64) == "1.54.0 1.53.0"
+        assert cur(l) == "1.53.0"
+        assert start_before(l, 1001i64) == "1.53.0 "
+        assert !exists(l.trial_file)
+
+        // Whatever switched current without a trial (the TypeScript one, an older 1.x), the copy follows it.
+        switch_to(l, "1.54.0")?
+        assert start_before(l, 2000i64) == "1.54.0 "
+        // Nothing is left beside the copy.
+        assert listing(l.root) == "current gasho-daemon rollback.json versions"
+
+        // Where no copy can be made, nothing is left and the service runs from the version's folder.
+        let nowhere = gasho.install.layout_in(gasho.util.join(e.dir, "not-there"))
+        let failed = match try { gasho.install.place_service_copy(gasho.install.binary_in(gasho.install.version_dir(l, "1.53.0")), nowhere)? } {
+            .Ok(_) => false
+            .Err(_) => true
+        }
+        assert failed
+        assert !exists(nowhere.root)
+    }
+}
+
+/// A start of the service on macOS: launchd starts the copy, which, of another version than `current`'s, is replaced with
+/// current's gasho-daemon and run again from that path, which takes the trial.
+priv fn start_copy(l: gasho.install.Layout, now: i64) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let version = says(l.service_copy)
+    if gasho.install.copy_start(l, version) is .Replace(program) {
+        match try { gasho.install.place_service_copy(program, l)? } {
+            .Ok(c) => assert c == .Some(l.service_copy.clone())
+            .Err(_) => assert false
+        }
+        version = says(l.service_copy)
+    }
+    assert (match gasho.install.copy_start(l, version) { .Run => true, _ => false })
+    let back = start_on_trial(l, version, now) ?? "".clone()
+    "$version $back"
+}
+
+priv fn put_copy(l: gasho.install.Layout) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try {
+        let program = gasho.fsx.canonical(gasho.install.binary_in(l.current))?
+        gasho.install.place_service_copy(program, l)?
+    } {
+        .Ok(_) => {}
+        .Err(_) => assert false
+    }
+}
+
+test "the copy launchd starts becomes the version current links to through an update its trial and the way back" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        for v in ["1.53.0", "1.54.0"] { installed(l, v) }
+        switch_to(l, "1.53.0")?
+        // `gasho-daemon install` puts the copy in place before launchd reads the agent that starts it.
+        put_copy(l)
+        assert start_copy(l, 1i64) == "1.53.0 "
+
+        // An update switches current and ends; launchd starts the copy of the version before, which becomes the new one.
+        begin_trial(l, "1.53.0", "1.54.0", 5i64)?
+        assert start_copy(l, 6i64) == "1.54.0 "
+        // It ended before it was confirmed: its next start goes back, and the copy becomes the version before.
+        assert start_copy(l, 1000i64) == "1.54.0 1.53.0"
+        assert cur(l) == "1.53.0"
+        assert start_copy(l, 1001i64) == "1.53.0 "
+        assert !exists(l.trial_file)
+        assert text_of(l.service_copy) == text_of(gasho.install.binary_in(gasho.install.version_dir(l, "1.53.0")))
+        // Nothing is left beside the copy.
+        assert listing(l.root) == "current gasho-daemon rollback.json versions"
+    }
+}
+
+test "the copy launchd starts runs the TypeScript gasho-daemon that current went back to on Node" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        // Skipped without node.
+        let node = match which("node") { .Some(n) => n, .None => { return } }
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        installed(l, "1.0.0")
+        let cli = gasho.install.cli_in(gasho.install.version_dir(l, "0.41.0"))
+        std.sys.Fs.make_dir_all(gasho.util.parent(cli))?
+        std.sys.write_text(cli, "console.log(\"0.41.0\", ...process.argv.slice(2));\n")?
+        switch_to(l, "1.0.0")?
+        put_copy(l)
+        // Gone back to the TypeScript one: the copy, a 1.x, runs its lib/cli.js on the service's Node.js.
+        switch_to(l, "0.41.0")?
+        let script = match gasho.install.copy_start(l, says(l.service_copy)) {
+            .TypeScript(c) => c.clone()
+            _ => { assert false; return }
+        }
+        let o = gasho.proc.Run { timeout_ms: 30000u64 }
+        let out = match try gasho.proc.run(node, [script.clone(), "run".clone()], o) { .Ok(r) => r.stdout.clone(), .Err(x) => x.message.clone() }
+        assert out == "0.41.0 run\n"
+        // The copy stays the 1.x, for when current goes on to one again.
+        assert says(l.service_copy) == "1.0.0"
+    }
+}
+
+priv fn settled_with(e: Env, o: Opts) -> Updater needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let r = updater_of(e, o)
+    r.load(gasho.time.now_ms())
+    r.settle_service()
+    r
+}
+
+priv fn plist_in(home: str, argv: Vec<str>) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let a: Vec<str> = []
+    for x in argv { a.push(x.clone()) }
+    gasho.setup.launchd_plist(gasho.setup.ServiceInput { argv: a, cwd: home.clone(), path: "/usr/bin:/bin".clone(), home: home.clone() })
+}
+
+priv fn with_service(file: str, service: bool) -> Opts {
+    Opts { version: "1.54.0".clone(), service: service, service_file: .Some(file.clone()) }
+}
+
+test "once not on trial the agent of the form before is rewritten to start the copy from launchd's next load" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        for v in ["1.53.0", "1.54.0"] { installed(l, v) }
+        switch_to(l, "1.54.0")?
+        let home = e.dir.clone()
+        let before = plist_in(home, gasho.install.managed_argv("/usr/bin/node", l))
+        let after = plist_in(home, gasho.install.copy_argv(l))
+        let file = "$home/local.gasho.daemon.plist"
+        let bak = "$file.bak"
+        std.sys.write_text(file, before)?
+
+        // No copy to start (it could not be made): left as it is.
+        let _ = settled_with(e, with_service(file, true))
+        assert text_of(file) == before
+        put_copy(l)
+
+        // On trial: left as it is, for a version gone back to that does not know the copy's form (1.110.0 and older).
+        begin_trial(l, "1.53.0", "1.54.0", 1i64)?
+        let r = settled_with(e, with_service(file, true))
+        assert r.on_trial()
+        assert text_of(file) == before
+        // Confirmed: rewritten, the file before kept beside it. launchd reads it when it loads the agent again.
+        assert r.confirm(gasho.time.now_ms())
+        r.settle_service()
+        assert text_of(file) == after
+        assert text_of(bak) == before
+
+        // Not on trial, as the service: rewritten at its start.
+        std.sys.write_text(file, before)?
+        let _ = settled_with(e, with_service(file, true))
+        assert text_of(file) == after
+        // Not as the service, or a file changed by hand: left as it is.
+        std.sys.write_text(file, before)?
+        let _ = settled_with(e, with_service(file, false))
+        assert text_of(file) == before
+        let by_hand = before.replace("<integer>5</integer>", "<integer>10</integer>")
+        std.sys.write_text(file, by_hand)?
+        let _ = settled_with(e, with_service(file, true))
+        assert text_of(file) == by_hand
+    }
+}
+
+test "a trial the TypeScript gasho-daemon wrote is read and a failure is recorded only on trial" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        // Not on trial: nothing is written.
+        record_failure(l, "0.15.0", "boom", 1i64)
+        assert !exists(l.last_error_file)
+        std.sys.Fs.make_dir_all(l.root)?
+        // As JSON.stringify wrote it from TypeScript, with a fraction where a whole number is expected.
+        std.sys.write_text(l.trial_file, "{\"from\":\"0.41.0\",\"to\":\"0.15.0\",\"at\":12.6,\"starts\":1}")?
+        let trial = match read_trial(l.trial_file) { .Some(x) => x, .None => { assert false; return } }
+        assert trial.r#from == "0.41.0" && trial.to == "0.15.0" && trial.at == 13 && trial.starts == 1
+        // Another version's trial: not this one's failure.
+        record_failure(l, "0.16.0", "boom", 1i64)
+        assert !exists(l.last_error_file)
+        let long = ""
+        for _ in 0..2100u64 { long.push("あ") }
+        record_failure(l, "0.15.0", long, 7i64)
+        let last = gasho.json.parse(text_of(l.last_error_file)) catch { _ => gasho.json.Value.Null }
+        let message = last.str_at("message") ?? "".clone()
+        assert message.len() == 2000 * 3
+        assert last.i64_at("at") == .Some(7i64)
+        // What is not a trial is none.
+        std.sys.write_text(l.trial_file, "{\"from\":\"latest\",\"to\":\"0.15.0\"}")?
+        assert read_trial(l.trial_file).is_none()
+        std.sys.write_text(l.trial_file, "{")?
+        assert read_trial(l.trial_file).is_none()
+    }
+}
+
+/// An update to `version` that fails: why. Nothing changed, and nothing is left beside the versions.
+priv fn fails(e: Env, base: str, version: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let u = updater_of(e, Opts { version: "1.14.0".clone(), releases: base.clone() })
+    let r = drive(mut u, version, [0u64], 5000u64)
+    assert !r.exited
+    let info = r.states[r.states.len() - 1].clone()
+    assert info.progress.is_none()
+    assert (match info.failed { .Some(f) => f.version.clone(), .None => "".clone() }) == version
+    assert cur(e.layout) == "1.14.0"
+    assert !exists(e.layout.trial_file)
+    assert !listing(e.layout.versions).starts_with(".")
+    assert !listing(e.layout.versions).contains(" .")
+    failed_of(r)
+}
+
+test "a failed download or a version that does not start changes nothing and says why" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let e = setup_in(dir)
+        let l = e.layout.clone()
+        installed(l, "1.14.0")
+        switch_to(l, "1.14.0")?
+        gasho.release.with_fake_server("$dir/server", { s =>
+            let _ = gasho.release.fake_release(s, gasho.release.release_of("1.15.0", gasho.release.Contents {}))
+            let _ = gasho.release.fake_release(s, gasho.release.release_of("1.15.1", gasho.release.Contents { prints: .Some("1.13.9".clone()) }))
+            let _ = gasho.release.fake_release(s, gasho.release.release_of("1.15.2", gasho.release.Contents { no_terminal_host: true }))
+            assert fails(e, s.base, "1.16.0") == "gasho-daemon 1.16.0 のリリースがありません（${s.base}/1.16.0/manifest.json が 404）。"
+            // The tarball: cut off, another one, missing.
+            let tarball = gasho.release.release_of("1.15.0", gasho.release.Contents {}).tarball
+            let path = gasho.release.fake_tarball_path("1.15.0")
+            let half = tarball.len() / 2
+            gasho.release.fake_cut(s, path, tarball[0..tarball.len()], half)
+            let cut = fails(e, s.base, "1.15.0")
+            assert cut.contains("途中で切れました（$half バイト）")
+            let other = std.slice.to_vec(tarball[0..tarball.len()])
+            other[30u64] = other[30u64] ^ 1u8
+            gasho.release.fake_body(s, path, other[0..other.len()])
+            assert fails(e, s.base, "1.15.0").contains("の SHA-256 が manifest.json と合いません")
+            gasho.release.fake_status(s, path, 404u64)
+            assert fails(e, s.base, "1.15.0").contains("がありません（404）。")
+            assert listing(l.versions) == "1.14.0"
+            // No tarball for this machine.
+            let sha = ""
+            for _ in 0..64u64 { sha.push("a") }
+            let m = "{\"version\":\"1.17.0\",\"platforms\":{\"plan9-mips\":{\"file\":\"gasho-daemon-plan9-mips.tar.gz\",\"sha256\":\"$sha\",\"size\":1}}}"
+            gasho.release.fake_body(s, "/1.17.0/manifest.json", std.bytes.of_str(m))
+            assert fails(e, s.base, "1.17.0") == "gasho-daemon 1.17.0 には、このマシン（${gasho.install.machine()}）のものがありません。"
+            // Not a whole release.
+            assert fails(e, s.base, "1.15.2").contains("gasho-terminal-host・claude-plugin/ がそろっていません")
+            // Not 1.x: the TypeScript one is on npm only, and another major version is not this one's to install.
+            assert fails(e, s.base, "0.41.0").contains("は TS 版（npm の 0.x）で、この working server に入っていないので")
+            assert fails(e, s.base, "2.0.0") == "gasho-daemon 2.0.0 は 1.x ではないので、この版からは更新できません。"
+            // Installed, but says another version: not switched to; it stays for the next try.
+            assert fails(e, s.base, "1.15.1") == "入れた gasho-daemon が 1.15.1 ではなく 1.13.9 でした。"
+        })
+        let again = updater_of(e, Opts { version: "1.14.0".clone() })
+        again.load(gasho.time.now_ms())
+        assert std.text.join(again.info().installed ?? Vec.new(), " ") == "1.15.1"
+    }
+}
+
+// 4rtofl/Gasho.Epic#1626: the record was written after `current` was switched, so that an update said to have failed
+// started the new version all the same, without the version to go back to.
+test "an update whose record cannot be written changes nothing and the next start is of the same version" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        installed(l, "1.14.0")
+        installed(l, "1.15.0")
+        switch_to(l, "1.14.0")?
+        // A folder at the record's place: nothing is written there, nor renamed over it.
+        std.sys.Fs.make_dir_all(gasho.util.join(l.update_file, "x"))?
+        let u = updater_of(e, Opts { version: "1.14.0".clone() })
+        u.load(gasho.time.now_ms())
+        let r = drive(mut u, "1.15.0", [0u64], 5000u64)
+        assert !r.exited
+        assert cur(l) == "1.14.0"
+        assert listing(l.root) == "current update.json versions"
+        assert start_on_trial(l, "1.14.0", 9i64).is_none()
+        assert cur(l) == "1.14.0"
+    }
+}
+
+test "an update that cannot switch leaves the records of the one before and its trial" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        for v in ["1.13.0", "1.14.0", "1.15.0"] { installed(l, v) }
+        switch_to(l, "1.14.0")?
+        let update = "{\n  \"from\": \"1.13.0\",\n  \"to\": \"1.14.0\",\n  \"at\": 5\n}\n"
+        let trial = "{\n  \"from\": \"1.13.0\",\n  \"to\": \"1.14.0\",\n  \"at\": 5,\n  \"starts\": 1\n}\n"
+        std.sys.write_text(l.update_file, update)?
+        std.sys.write_text(l.trial_file, trial)?
+        // A folder where switch_to makes the link aside.
+        std.sys.Fs.make_dir_all(gasho.util.join(l.root, "current.${gasho.c.C.getpid()}/x"))?
+        let u = updater_of(e, Opts { version: "1.14.0".clone() })
+        u.load(gasho.time.now_ms())
+        let r = drive(mut u, "1.15.0", [0u64], 5000u64)
+        assert !r.exited
+        assert cur(l) == "1.14.0"
+        assert text_of(l.update_file) == update
+        assert text_of(l.trial_file) == trial
+        assert u.on_trial()
+        assert u.info().previous == .Some("1.13.0".clone())
+    }
+}
+
+test "an update waits for the inputs still to be typed and gives up when they stay" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let e = setup_in(dir)
+        let l = e.layout.clone()
+        installed(l, "1.14.0")
+        switch_to(l, "1.14.0")?
+        gasho.release.with_fake_server("$dir/server", { s =>
+            let _ = gasho.release.fake_release(s, gasho.release.release_of("1.15.0", gasho.release.Contents {}))
+            let _ = gasho.release.fake_release(s, gasho.release.release_of("1.15.1", gasho.release.Contents {}))
+            let waits = updater_of(e, Opts { version: "1.14.0".clone(), releases: s.base.clone() })
+            let r = drive(mut waits, "1.15.0", [3u64, 2u64, 1u64, 0u64], 5000u64)
+            assert r.exited
+            assert step_names(r) == "install,check,wait,restart"
+            match try { switch_to(l, "1.14.0")? } { .Ok(_) => {}, .Err(_) => assert false }
+            let stuck = updater_of(e, Opts { version: "1.14.0".clone(), releases: s.base.clone() })
+            let r = drive(mut stuck, "1.15.1", [2u64], 50u64)
+            assert !r.exited
+            assert failed_of(r) == "送るのを待っている入力が 2 件残っているので、更新をやめました。入力が送られてから、もう一度更新してください。"
+        })
+    }
+}
+
+priv fn from_releases_of(base: str, file: str) -> Opts {
+    Opts { version: "0.41.0".clone(), releases: base.clone(), service_file: .Some(file.clone()) }
+}
+
+// 4rtofl/Gasho.Epic#1711: the service's file of the form before would start lib/cli.js, which a release has not.
+test "a release is installed from the TypeScript one only once the services file starts it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let e = setup_in(dir)
+        let l = e.layout.clone()
+        installed(l, "0.41.0")
+        switch_to(l, "0.41.0")?
+        let file = "$dir/gasho-daemon.service"
+        let now = text_of(file)
+        let before = gasho.setup.systemd_unit(gasho.setup.ServiceInput { argv: ["/usr/bin/node".clone(), gasho.install.cli_in(l.current)], cwd: dir.clone(), path: "/usr/bin:/bin".clone(), home: dir.clone() })
+        gasho.release.with_fake_server("$dir/server", { s =>
+            let _ = gasho.release.fake_release(s, gasho.release.release_of("1.0.0", gasho.release.Contents {}))
+            // Refused before the switch (install.sh sets it up).
+            std.sys.write_text(file, before) catch { _ => {} }
+            let refused = updater_of(e, from_releases_of(s.base, file))
+            let r = drive(mut refused, "1.0.0", [0u64], 5000u64)
+            assert !r.exited
+            let error = failed_of(r)
+            assert error.contains("1.0.0 には lib/cli.js が無いので")
+            assert error.contains(gasho.install.install_command())
+            assert cur(l) == "0.41.0"
+
+            std.sys.write_text(file, now) catch { _ => {} }
+            let ok = updater_of(e, from_releases_of(s.base, file))
+            assert drive(mut ok, "1.0.0", [0u64], 5000u64).exited
+            assert cur(l) == "1.0.0"
+            assert std.text.join(installed_versions(l, "node"), " ") == "0.41.0 1.0.0"
+
+            // The agent that starts the copy (macOS) starts a release too.
+            match try { switch_to(l, "0.41.0")? } { .Ok(_) => {}, .Err(_) => assert false }
+            let copy = gasho.setup.launchd_plist(gasho.setup.ServiceInput { argv: gasho.install.copy_argv(l), cwd: dir.clone(), path: "/usr/bin:/bin".clone(), home: dir.clone() })
+            std.sys.write_text(file, copy) catch { _ => {} }
+            let c = updater_of(e, from_releases_of(s.base, file))
+            assert drive(mut c, "1.0.0", [0u64], 5000u64).exited
+            assert cur(l) == "1.0.0"
+        })
+    }
+}
+
+test "going back to the TypeScript version install sh switched from runs its lib cli js on node" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        // Skipped without node.
+        let node = match which("node") { .Some(n) => n, .None => { return } }
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let e = setup_in(dir)
+        let l = e.layout.clone()
+        installed(l, "1.0.0")
+        let cli = gasho.install.cli_in(gasho.install.version_dir(l, "0.41.0"))
+        std.sys.Fs.make_dir_all(gasho.util.parent(cli))?
+        std.sys.write_text(cli, "console.log(\"0.41.0\");\n")?
+        switch_to(l, "1.0.0")?
+        std.sys.write_text(l.update_file, "{\"from\":\"0.41.0\",\"to\":\"1.0.0\",\"at\":1}")?
+        gasho.release.with_fake_server("$dir/nothing", { s =>
+            let setup = UpdateSetup { install: gasho.install.Install.Managed { version: "1.0.0".clone() }, layout: l.clone(), service: true, service_file: .None }
+            let u = new_updater(move setup, "1.0.0", node, s.base, TRIAL_MS)
+            u.load(gasho.time.now_ms())
+            assert u.info().previous == .Some("0.41.0".clone())
+            let r = drive(mut u, "0.41.0", [0u64], 1000u64)
+            assert failed_of(r) == ""
+            assert r.exited
+            assert gasho.release.fake_asked(s).is_empty()
+        })
+        assert cur(l) == "0.41.0"
+        let trial = match read_trial(l.trial_file) { .Some(x) => x, .None => { assert false; return } }
+        assert trial.r#from == "1.0.0" && trial.to == "0.41.0"
+    }
+}
+
+test "the versions no longer used are removed but not the one to go back to nor one a sessions terminal runs from" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        for v in ["0.12.0", "0.13.0", "0.14.0", "0.15.0"] { installed(l, v) }
+        std.sys.Fs.make_dir_all(gasho.util.join(l.versions, ".0.16.0-123-abc"))?
+        switch_to(l, "0.15.0")?
+        std.sys.write_text(l.update_file, "{\"from\":\"0.14.0\",\"to\":\"0.15.0\",\"at\":1}")?
+        let terminal = "${gasho.util.join(gasho.install.version_dir(l, "0.12.0"), "gasho-terminal-host")} --socket /x/y.sock"
+        let ps = "/usr/bin/zsh\n$terminal\n"
+        let used = versions_in(l, ps)
+        assert used.len() == 1 && used.contains("0.12.0")
+        let r = updater_of(e, Opts { version: "0.15.0".clone() })
+        r.load(gasho.time.now_ms())
+        assert std.text.join(r.prune_with(ps, gasho.time.now_ms()), " ") == "0.13.0"
+        assert listing(l.versions) == "0.12.0 0.14.0 0.15.0"
+        assert std.text.join(r.info().installed ?? Vec.new(), " ") == "0.12.0 0.14.0"
+    }
+}
+
+test "a version installed under another name is neither offered nor gone back to and is removed once unused" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let e = setup_in(t.path())
+        let l = e.layout.clone()
+        installed(l, "0.22.0")
+        // As a version from before the GitHub organization was renamed lies: under another scope.
+        let old = gasho.util.join(gasho.install.version_dir(l, "0.21.0"), "node_modules/@old-owner/gasho-daemon/lib/cli.js")
+        std.sys.Fs.make_dir_all(gasho.util.parent(old))?
+        std.sys.write_text(old, "console.log(\"0.21.0\");\n")?
+        switch_to(l, "0.22.0")?
+        std.sys.write_text(l.update_file, "{\"from\":\"0.21.0\",\"to\":\"0.22.0\",\"at\":1}")?
+        assert std.text.join(installed_versions(l, "node"), " ") == "0.22.0"
+        let r = updater_of(e, Opts { version: "0.22.0".clone() })
+        r.load(gasho.time.now_ms())
+        assert r.info().previous.is_none()
+        assert r.info().installed.is_none()
+        let terminal = "node $old"
+        assert r.prune_with(terminal, gasho.time.now_ms()).is_empty()
+        assert std.text.join(r.prune_with("", gasho.time.now_ms()), " ") == "0.21.0"
+        assert listing(l.versions) == "0.22.0"
+    }
+}
+
+test "versions compare by their numbers" {
+    assert (match compare_versions("0.9.0", "0.10.0") { .Less => true, _ => false })
+    assert (match compare_versions("1.0.0", "0.99.99") { .Greater => true, _ => false })
+    assert (match compare_versions("0.41.0", "0.41.0") { .Equal => true, _ => false })
+    assert base36(0u64) == "0"
+    assert base36(1764547200000u64) == "mimdudc0"
+}
+
+/// The steps of an update between the TypeScript gasho-daemon and the Rust one (the Rust version's fixture), found from
+/// the repository beside blood/.
+priv fn update_steps() -> gasho.json.Value needs { std.sys.Fs, gasho.c.C } {
+    let text = gasho.fsx.read_text("../daemon/tests/fixtures/update/steps.json") ?? "".clone()
+    gasho.json.parse(text) catch { _ => gasho.json.Value.Null }
+}
+
+/// The links of a Rust release for the TypeScript gasho-daemon, as the steps were recorded with.
+priv fn release_links(fixture: gasho.json.Value) -> Vec<(str, str)> needs { gasho.c.C } {
+    let out: Vec<(str, str)> = []
+    let release = fixture.get("release") ?? gasho.json.Value.Null
+    if release is .Obj(o) {
+        for link in gasho.js.keys(o) {
+            out.push((link.replace("<machine>", gasho.install.machine()), release.str_at(link) ?? "".clone()))
+        }
+    }
+    out
+}
+
+test "a release the installer puts has the links the TypeScript one sees it by" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        gasho.installer.link_for_ts_skills(t.path())?
+        let links = release_links(update_steps())
+        assert links.len() == 2
+        for (link, to) in links {
+            assert std.sys.Fs.read_link(gasho.util.join(t.path(), link))? == to
+        }
+    }
+}
+
+/// update.json's time, which is not given, made the steps'.
+priv fn with_time(text: str, now: i64) -> str {
+    let mark = "\"at\": "
+    let at: u64 = match try std.text.find(text, mark) { .Ok(i) => i + mark.len(), .Err(_) => { return text.clone() } }
+    let end = at
+    let bytes = std.bytes.of_str(text)
+    while end < bytes.len() && bytes[end] >= 48u8 && bytes[end] <= 57u8 { end += 1 }
+    "${text[0..at]}$now${text[end..text.len()]}"
+}
+
+priv const STATE_FILES_COUNT: u64 = 4
+
+priv fn state_file(l: gasho.install.Layout, at: u64) -> (str, str) {
+    match at {
+        0 => ("update.json".clone(), l.update_file.clone())
+        1 => ("trial.json".clone(), l.trial_file.clone())
+        2 => ("rollback.json".clone(), l.rollback_file.clone())
+        _ => ("last-error.json".clone(), l.last_error_file.clone())
+    }
+}
+
+/// The files of the layout the steps compare: where `current` links, and each file as it is (null when there is none).
+priv fn layout_state(l: gasho.install.Layout, now: i64) -> gasho.json.Value needs { std.sys.Fs } {
+    let files = gasho.json.object_new()
+    for i in 0..STATE_FILES_COUNT {
+        let (name, file) = state_file(l, i)
+        match gasho.fsx.read_text(file) {
+            .Some(t) => files.set_str(name, if i == 0 { with_time(t, now) } else { t.clone() })
+            .None => files.set(name, gasho.json.Value.Null)
+        }
+    }
+    let o = gasho.json.object_new()
+    match try std.sys.Fs.read_link(l.current) {
+        .Ok(p) => o.set_str("current", p)
+        .Err(_) => o.set("current", gasho.json.Value.Null)
+    }
+    o.set("files", files)
+    o
+}
+
+/// Puts `state` (layout_state's) in the layout.
+priv fn put_state(l: gasho.install.Layout, state: gasho.json.Value) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(l.current)? } catch { std.sys.IoError { .. } => {} }
+    try { std.sys.Fs.symlink(state.str_at("current") ?? "".clone(), l.current)? } catch { std.sys.IoError { .. } => assert false }
+    let files = state.get("files") ?? gasho.json.Value.Null
+    for i in 0..STATE_FILES_COUNT {
+        let (name, file) = state_file(l, i)
+        match files.str_at(name) {
+            .Some(text) => std.sys.write_text(file, text) catch { _ => assert false }
+            .None => { try { std.sys.Fs.remove(file)? } catch { std.sys.IoError { .. } => {} } }
+        }
+    }
+}
+
+/// What the TypeScript one recorded of what a version tells.
+priv fn info_of(e: Env, version: str, now: i64) -> gasho.json.Value needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let r = updater_of(e, Opts { version: version.clone() })
+    r.load(now + 10000)
+    let info = gasho.proto.DaemonUpdateInfo.write(r.info())
+    let o = gasho.json.object_new()
+    for key in ["previous", "rolledBack", "progress", "installed"] {
+        if info.get(key) is .Some(v) { o.set(key, v.clone()) }
+    }
+    o
+}
+
+priv fn text_value(v: Option<str>) -> gasho.json.Value {
+    match v {
+        .Some(s) => gasho.json.Value.Str(s.clone())
+        .None => gasho.json.Value.Null
+    }
+}
+
+// The steps of an update between the TypeScript gasho-daemon and the Rust one, recorded with the TypeScript one's own
+// functions: each step taken here, from the state the TypeScript one left before it, leaves the same files and tells the
+// same. The steps the TypeScript one takes are as recorded.
+test "the files of an update are the TypeScript ones step by step" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let fixture = update_steps()
+        let ts = fixture.str_at("ts") ?? "".clone()
+        let rust = fixture.str_at("rust") ?? "".clone()
+        let now = fixture.i64_at("now") ?? 0i64
+        let runs = match fixture.get("runs") { .Some(.Arr(a)) => a.clone(), _ => Vec.new() }
+        assert !runs.is_empty()
+        for run in runs {
+            let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+            defer t.close() catch { _ => {} }
+            let e = setup_in(t.path())
+            let l = e.layout.clone()
+            // The TypeScript one as npm put it, and a Rust release as install.sh puts it.
+            let package = gasho.util.join(gasho.install.version_dir(l, ts), "node_modules/@4rtofl/gasho-daemon")
+            std.sys.Fs.make_dir_all(gasho.util.join(package, "lib"))?
+            std.sys.write_text(gasho.util.join(package, "lib/cli.js"), "console.log(\"$ts\");\n")?
+            installed(l, rust)
+            write_exec(gasho.util.join(gasho.install.version_dir(l, rust), "gasho-terminal-host"), "#!/bin/sh\n")
+            for (link, to) in release_links(fixture) {
+                let at = gasho.util.join(gasho.install.version_dir(l, rust), link)
+                std.sys.Fs.make_dir_all(gasho.util.parent(at))?
+                std.sys.Fs.symlink(to, at)?
+            }
+            let start = run.str_at("start") ?? "".clone()
+            switch_to(l, start)?
+            let before = layout_state(l, now)
+            let steps = match run.get("steps") { .Some(.Arr(a)) => a.clone(), _ => Vec.new() }
+            for i in 0..steps.len() {
+                let step = steps[i].clone()
+                let after = step.get("after") ?? gasho.json.Value.Null
+                if step.str_at("by") != .Some("rust".clone()) {
+                    before = after.clone()
+                    continue
+                }
+                put_state(l, before)
+                // The version on trial, which most steps are of.
+                let to = match read_trial(l.trial_file) { .Some(x) => x.to.clone(), .None => "".clone() }
+                let result: gasho.json.Value = match i {
+                    0 => {
+                        let (a, b) = if start == ts { (ts.clone(), rust.clone()) } else { (rust.clone(), ts.clone()) }
+                        match try { switch_on_trial(l, a, b, now)? } { .Ok(_) => {}, .Err(_) => assert false }
+                        gasho.json.Value.Null
+                    }
+                    1 => text_value(start_on_trial(l, to, now + 1))
+                    2 => info_of(e, to, now)
+                    3 => { stopped_on_trial(l, to); gasho.json.Value.Null }
+                    4 => text_value(start_on_trial(l, to, now + 2))
+                    5 => { record_failure(l, to, "Cannot read properties of undefined", now + 3); gasho.json.Value.Null }
+                    6 => text_value(start_on_trial(l, to, now + 4))
+                    _ => info_of(e, cur(l), now)
+                }
+                let recorded = step.get("result") ?? gasho.json.Value.Null
+                assert gasho.setup.same_json(result.clone(), recorded.clone())
+                assert gasho.setup.same_json(layout_state(l, now), after.clone())
+                before = after.clone()
+            }
+        }
+    }
+}
+
+priv fn recorded(l: gasho.install.Layout, a: str, b: str) -> bool needs { std.sys.Fs, gasho.c.C } {
+    match try { record_update(l, a, b, 1i64)? } { .Ok(_) => true, .Err(_) => false }
+}
+
+// The Rust test leaves no room for the file with ulimit; here a folder stands where it is written aside.
+test "a record that cannot be written whole leaves the one before" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-su-")?
+        defer t.close() catch { _ => {} }
+        let l = gasho.install.layout_in(t.path())
+        assert recorded(l, "1.13.0", "1.14.0")
+        let before = text_of(l.update_file)
+        std.sys.Fs.make_dir_all("${l.update_file}.${gasho.c.C.getpid()}.tmp/x")?
+        assert !recorded(l, "1.14.0", "1.15.0")
+        assert text_of(l.update_file) == before
+    }
+}

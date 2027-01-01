@@ -17,6 +17,10 @@ crate-type = ["staticlib"]
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 chardetng = "=1.0.0"
 encoding_rs = "=0.8.44"
+# The releases: unpacked and checked as the Rust version does (blood/src/setup).
+flate2 = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
 libc = "0.2"
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
 regress = "=0.10.5"

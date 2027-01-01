@@ -1,0 +1,335 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// update_cli/tests.rs: `gasho-daemon update` against a made-up daemon. Its answers on the control socket are given in
+// order, and the files of the layout (current, trial.json, rollback.json) are written as the daemons would.
+
+namespace gasho.updatecli
+
+priv struct Fake {
+    /// The answers to daemon.status (JSON), in order; past the last, the last again. One that starts with "!" is an
+    /// error (nothing answers).
+    statuses: Vec<str>
+    at: u64
+    /// The answer to daemon.update.
+    started: str
+    /// The latest release: "" for none, "!..." an error.
+    latest: str
+    asked: Vec<str>
+    looked_up: u64
+    out: Vec<str>
+    /// What happens at each wait: 0 nothing, 1 `current` becomes `to`, 2 a rollback.json appears.
+    tick: u8
+    home: str
+    to: str
+}
+
+layer UpdateIo.Fake(state: view std.sync.Mutex<Fake>): UpdateIo needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    fn request(req: gasho.json.Value) -> Result<gasho.json.Value, str> {
+        let text = ""
+        state.with { mut s =>
+            s.asked.push(gasho.json.write(req))
+            if req.str_at("op") == .Some("daemon.update".clone()) {
+                text = s.started.clone()
+            } else {
+                text = s.statuses[s.at].clone()
+                if s.at + 1 < s.statuses.len() { s.at += 1 }
+            }
+        }
+        if text.starts_with("!") { return .Err(text[1..text.len()].clone()) }
+        .Ok(gasho.json.parse(text) catch { _ => gasho.json.Value.Null })
+    }
+
+    fn latest() -> Result<Option<str>, str> {
+        let text = ""
+        state.with { mut s =>
+            s.looked_up += 1
+            text = s.latest.clone()
+        }
+        if text.starts_with("!") { return .Err(text[1..text.len()].clone()) }
+        .Ok(if text.is_empty() { .None } else { .Some(text.clone()) })
+    }
+
+    fn out(line: str) {
+        state.with { mut s => s.out.push(line.clone()) }
+    }
+
+    fn sleep(ms: u64) {
+        let tick: u8 = 0
+        let home = ""
+        let to = ""
+        state.with { mut s =>
+            tick = s.tick
+            home = s.home.clone()
+            to = s.to.clone()
+        }
+        let layout = gasho.install.layout_in(home)
+        if tick == 1 {
+            try { std.sys.Fs.make_dir_all(gasho.install.version_dir(layout, to))? } catch { std.sys.IoError { .. } => {} }
+            match try { gasho.selfupdate.switch_to(layout, to)? } { .Ok(_) => {}, .Err(_) => {} }
+        } else if tick == 2 {
+            std.sys.write_text(layout.rollback_file, "{\"from\":\"1.0.1\",\"to\":\"1.0.0\",\"error\":\"verification build: stopping 3 s after the start\",\"at\":20}") catch { _ => {} }
+        }
+    }
+
+    fn now() -> i64 { 10i64 }
+}
+
+priv const UPDATABLE: str = "{\"canUpdate\":true,\"trialMs\":1000}"
+
+priv fn status(version: str, home: str, update: str) -> str {
+    "{\"ok\":true,\"version\":\"$version\",\"home\":\"$home\",\"update\":$update}"
+}
+
+priv fn progress(version: str, step: str) -> str {
+    "{\"canUpdate\":true,\"trialMs\":1000,\"progress\":{\"version\":\"$version\",\"step\":\"$step\",\"at\":5}}"
+}
+
+priv fn daemon(home: str, move statuses: Vec<str>) -> std.sync.Mutex<Fake> {
+    std.sync.Mutex.new(Fake { statuses: statuses, at: 0, started: "{\"ok\":true}".clone(), latest: "".clone(), asked: Vec.new(), looked_up: 0, out: Vec.new(), tick: 0u8, home: home.clone(), to: "".clone() })
+}
+
+priv fn settings() -> Settings {
+    Settings { install_command: "curl -fsSL https://r/install.sh | sh".clone(), releases: "https://r".clone(), log_hint: "journalctl --user -u gasho-daemon -n 100".clone(), poll_ms: 1000u64, switch_wait_ms: 30000u64 }
+}
+
+/// The exit code, or the error.
+priv struct Ran {
+    code: Option<u8>
+    error: str
+}
+
+priv fn run(state: std.sync.Mutex<Fake>, args: Vec<str>) -> Ran needs { std.sys.Fs, std.sys.Clock, std.mem.Arena, gasho.c.C } {
+    let out = Ran { code: .None, error: "".clone() }
+    provide { UpdateIo.Fake(state) } {
+        match try { update_command(args, settings())? } {
+            .Ok(c) => { out.code = .Some(c) }
+            .Err(e) => { out.error = e.message.clone() }
+        }
+    }
+    out
+}
+
+priv fn asked(state: std.sync.Mutex<Fake>) -> Vec<str> {
+    let out: Vec<str> = []
+    state.with { mut s => for a in s.asked { out.push(a.clone()) } }
+    out
+}
+
+priv fn said(state: std.sync.Mutex<Fake>) -> Vec<str> {
+    let out: Vec<str> = []
+    state.with { mut s => for a in s.out { out.push(a.clone()) } }
+    out
+}
+
+priv fn looked_up(state: std.sync.Mutex<Fake>) -> u64 {
+    let n: u64 = 0
+    state.with { mut s => n = s.looked_up }
+    n
+}
+
+priv fn on_tick(state: std.sync.Mutex<Fake>, tick: u8, to: str) {
+    state.with { mut s =>
+        s.tick = tick
+        s.to = to.clone()
+    }
+}
+
+priv fn set_latest(state: std.sync.Mutex<Fake>, latest: str) {
+    state.with { mut s => s.latest = latest.clone() }
+}
+
+priv fn installed(layout: gasho.install.Layout, version: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all(gasho.install.version_dir(layout, version))? } catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn switch_ok(layout: gasho.install.Layout, version: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try { gasho.selfupdate.switch_to(layout, version)? } { .Ok(_) => {}, .Err(_) => assert false }
+}
+
+test "a daemon that does not run as the service is not updated and install sh is named" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-uc-")?
+        defer t.close() catch { _ => {} }
+        let home = t.path().clone()
+        let d = daemon(home, ["!gasho-daemon is not running: nothing answers on /x/control.sock".clone()])
+        let r = run(d, ["1.0.1".clone()])
+        assert r.error.starts_with("gasho-daemon is not running")
+        assert r.error.ends_with("\n  curl -fsSL https://r/install.sh | sh")
+
+        let d2 = daemon(home, [status("1.0.0", home, "{\"canUpdate\":false,\"reason\":\"常駐させずに動かしているので、Gasho からは更新できません。\",\"command\":\"curl … | sh\"}")])
+        let r = run(d2, ["1.0.1".clone()])
+        assert r.error == "常駐させずに動かしているので、Gasho からは更新できません。\n  curl … | sh"
+        // No update was asked for.
+        assert asked(d2).len() == 1
+
+        let a: Vec<str> = ["latest".clone()]
+        assert run(d2, a).code.is_none()
+        assert run(d2, ["1.0".clone()]).code.is_none()
+        assert run(d2, ["1.0.1".clone(), "1.0.2".clone()]).code.is_none()
+        assert run(d2, ["--now".clone()]).code.is_none()
+        let _ = std.sync.Mutex.into_inner(move d)
+        let _ = std.sync.Mutex.into_inner(move d2)
+    }
+}
+
+test "without a version it takes the latest release and without one it says to name the version" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-uc-")?
+        defer t.close() catch { _ => {} }
+        let home = t.path().clone()
+        let d = daemon(home, [status("1.0.1", home, UPDATABLE)])
+        let r = run(d, Vec.new())
+        assert r.error.starts_with("no release is the latest yet at https://r/latest.json")
+        set_latest(d, "!https://r/latest.json を読めませんでした：HTTP 500")
+        assert run(d, Vec.new()).error.contains("HTTP 500")
+        // The latest runs already.
+        set_latest(d, "1.0.1")
+        assert run(d, Vec.new()).code == .Some(0u8)
+        assert std.text.join(said(d), "|") == "gasho-daemon 1.0.1 runs already"
+        assert looked_up(d) == 3
+        let _ = std.sync.Mutex.into_inner(move d)
+    }
+}
+
+// 4rtofl/Gasho.Daemon#343: there is one version of gasho-daemon, always the latest. The channel an older gasho-daemon
+// says in daemon.status changes nothing: the latest release is the one of latest.json.
+test "whatever channel an older daemon says it takes the latest release" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-uc-")?
+        defer t.close() catch { _ => {} }
+        let home = t.path().clone()
+        let l = gasho.install.layout_in(home)
+        for channel in ["stable", "beta", "nightly"] {
+            let s = status("1.0.1", home, UPDATABLE)
+            let on_channel = "${s[0..s.len() - 1]},\"channel\":\"$channel\"}"
+            let d = daemon(home, [on_channel.clone()])
+            let r = run(d, Vec.new())
+            assert r.error.starts_with("no release is the latest yet at https://r/latest.json")
+            assert !r.error.contains("stable")
+
+            let _ = std.sync.Mutex.into_inner(move d)
+            let d = daemon(home, [on_channel.clone(), "!ended".clone()])
+            set_latest(d, "1.0.2")
+            on_tick(d, 1u8, "1.0.2")
+            let _ = run(d, Vec.new())
+            assert asked(d)[1] == "{\"op\":\"daemon.update\",\"version\":\"1.0.2\"}"
+            assert looked_up(d) == 1
+            try { std.sys.Fs.remove(l.current)? } catch { std.sys.IoError { .. } => {} }
+            let _ = std.sync.Mutex.into_inner(move d)
+        }
+    }
+}
+
+test "a latest release older than the version that runs is no update but a named one is" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-uc-")?
+        defer t.close() catch { _ => {} }
+        let home = t.path().clone()
+        // A version put in by hand, newer than the latest release.
+        let d = daemon(home, [status("1.2.0", home, UPDATABLE)])
+        set_latest(d, "1.1.9")
+        assert run(d, Vec.new()).code == .Some(0u8)
+        assert std.text.join(said(d), "|") == "gasho-daemon 1.2.0 runs, which is newer than the latest release (1.1.9): it stays at 1.2.0 until a newer one is out"
+        assert asked(d).len() == 1
+
+        let _ = std.sync.Mutex.into_inner(move d)
+        let d = daemon(home, [status("1.2.0", home, UPDATABLE)])
+        set_latest(d, "1.10.0")
+        assert run(d, Vec.new()).code.is_some()
+        // 1.10.0 is newer than 1.2.0.
+        assert asked(d)[1].contains("\"op\":\"daemon.update\"")
+
+        // A version named goes back to it: the way back by hand.
+        let s = status("1.2.0", home, UPDATABLE)
+        let _ = std.sync.Mutex.into_inner(move d)
+        let d = daemon(home, [s.clone(), "!ended".clone()])
+        set_latest(d, "1.2.0")
+        let _ = run(d, ["1.1.9".clone()])
+        assert asked(d)[1] == "{\"op\":\"daemon.update\",\"version\":\"1.1.9\"}"
+        assert looked_up(d) == 0
+        let _ = std.sync.Mutex.into_inner(move d)
+    }
+}
+
+test "it says each step and ends with 0 once the new version is confirmed" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-uc-")?
+        defer t.close() catch { _ => {} }
+        let home = t.path().clone()
+        let l = gasho.install.layout_in(home)
+        installed(l, "1.0.0")
+        switch_ok(l, "1.0.0")
+        let d = daemon(home, [
+            status("1.0.0", home, UPDATABLE),
+            status("1.0.0", home, progress("1.0.1", "install")),
+            status("1.0.0", home, progress("1.0.1", "install")),
+            status("1.0.0", home, progress("1.0.1", "check")),
+            status("1.0.0", home, progress("1.0.1", "wait")),
+            status("1.0.0", home, progress("1.0.1", "restart")),
+        ])
+        // The daemon switched `current`; the new version is confirmed at once (no trial.json is left).
+        on_tick(d, 1u8, "1.0.1")
+        assert run(d, ["1.0.1".clone()]).code == .Some(0u8)
+        let want = "updating gasho-daemon 1.0.0 to 1.0.1|installing gasho-daemon 1.0.1 (downloading it unless it is installed)|checking that gasho-daemon 1.0.1 starts|waiting for the inputs still to be typed into sessions|switched to gasho-daemon 1.0.1; the service starts it|waiting for gasho-daemon 1.0.1 to start and be confirmed (its trial takes 1 s; up to 121 s)|gasho-daemon 1.0.1 runs and is confirmed"
+        assert std.text.join(said(d), "|") == want
+        assert asked(d)[1] == "{\"op\":\"daemon.update\",\"version\":\"1.0.1\"}"
+        let _ = std.sync.Mutex.into_inner(move d)
+    }
+}
+
+test "a failed update ends with 1 and says why" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-uc-")?
+        defer t.close() catch { _ => {} }
+        let home = t.path().clone()
+        let failed = "{\"canUpdate\":true,\"trialMs\":1000,\"failed\":{\"version\":\"1.0.1\",\"error\":\"… の SHA-256 が manifest.json と合いません\",\"at\":11}}"
+        // A failure from before this update is not this one's.
+        let old = "{\"canUpdate\":true,\"trialMs\":1000,\"failed\":{\"version\":\"1.0.1\",\"error\":\"old\",\"at\":9},\"progress\":{\"version\":\"1.0.1\",\"step\":\"install\",\"at\":10}}"
+        let d = daemon(home, [status("1.0.0", home, UPDATABLE), status("1.0.0", home, old), status("1.0.0", home, failed)])
+        assert run(d, ["1.0.1".clone()]).code == .Some(1u8)
+        let out = said(d)
+        assert out[out.len() - 1] == "gasho-daemon 1.0.0 did not update to 1.0.1: … の SHA-256 が manifest.json と合いません"
+
+        // Refused at once (an update under way, a version not from the releases).
+        let _ = std.sync.Mutex.into_inner(move d)
+        let d = daemon(home, [status("1.0.0", home, UPDATABLE)])
+        d.with { mut s => s.started = "{\"ok\":false,\"error\":\"1.0.2 に更新している途中です。\"}".clone() }
+        assert run(d, ["1.0.1".clone()]).error == "gasho-daemon 1.0.0 did not update to 1.0.1: 1.0.2 に更新している途中です。"
+        let _ = std.sync.Mutex.into_inner(move d)
+    }
+}
+
+test "a new version that goes back by itself ends with 1 and one not settled with 2" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-uc-")?
+        defer t.close() catch { _ => {} }
+        let home = t.path().clone()
+        let l = gasho.install.layout_in(home)
+        installed(l, "1.0.0")
+        switch_ok(l, "1.0.0")
+        // The daemon ends as it switches: nothing answers, and `current` is the new version, on trial.
+        let d = daemon(home, [status("1.0.0", home, UPDATABLE), status("1.0.0", home, progress("1.0.1", "check")), "!gasho-daemon is not running".clone()])
+        // The daemon switched as it reported "check" (the steps after it went unseen).
+        installed(l, "1.0.1")
+        match try { gasho.selfupdate.begin_trial(l, "1.0.0", "1.0.1", 11i64)? } { .Ok(_) => {}, .Err(_) => assert false }
+        // Then the new version goes back by itself (it would switch `current` back, too).
+        on_tick(d, 2u8, "")
+        assert run(d, ["1.0.1".clone()]).code == .Some(1u8)
+        let out = said(d)
+        assert std.text.join(out, "|").contains("switched to gasho-daemon 1.0.1; the service starts it")
+        assert out[out.len() - 2] == "gasho-daemon 1.0.1 did not start well, so it went back to 1.0.0: verification build: stopping 3 s after the start"
+        assert out[out.len() - 1] == "see the log: journalctl --user -u gasho-daemon -n 100"
+
+        // The daemon never gets to the switch.
+        try { std.sys.Fs.remove(l.rollback_file)? } catch { std.sys.IoError { .. } => {} }
+        switch_ok(l, "1.0.0")
+        let _ = std.sync.Mutex.into_inner(move d)
+        let d = daemon(home, [status("1.0.0", home, UPDATABLE), status("1.0.0", home, progress("1.0.1", "wait"))])
+        assert run(d, ["1.0.1".clone()]).code == .Some(2u8)
+        let out = said(d)
+        assert out[out.len() - 1].contains("has not switched to 1.0.1 yet")
+        let _ = std.sync.Mutex.into_inner(move d)
+    }
+}

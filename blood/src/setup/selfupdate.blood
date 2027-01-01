@@ -1,0 +1,977 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Updating gasho-daemon from Gasho (daemon.update; self_update.rs). Each version is installed in a folder of its own
+// (Layout in install.blood) and the service runs the one `current` links to. An update installs the new version beside
+// the running one, runs it once to see that it starts, waits for the inputs still to be typed into sessions (they are
+// not kept over a restart), writes the update and its trial, switches `current` (switch_on_trial), and ends with
+// UPDATE_EXIT_CODE; the service manager (systemd: Restart=on-failure, launchd: KeepAlive) starts the new version. Until
+// the switch nothing changes, so a failed update leaves the running version as it was. The sessions' terminals are
+// processes of their own and go on (each runs from the folder of the version that started it, which is kept while it
+// runs).
+//
+// A version is installed from the releases (release.blood, GASHO_DAEMON_RELEASES): the tarball of this machine is
+// downloaded beside the versions, checked against the manifest's size and SHA-256, unpacked into a hidden folder and
+// renamed into versions/<version>. A version there already (a 1.x, or the TypeScript 0.x that install.sh switched
+// from) is switched to as it is: that is how Gasho goes back to the version before. npm is not used.
+//
+// The new version is on trial until it has been up for a while and its check passed (confirm). One that ends before
+// that is taken back at its next start, which it makes itself (start_on_trial): it switches `current` to the version
+// before and ends, for the service to start that one. `gasho-daemon run` does that before anything else, before it
+// reads its settings or reaches the network, so that a version that fails as it starts still goes back. Why a version
+// on trial ended goes to last-error.json (record_failure), for the version before to show it.
+//
+// The files (update.json, trial.json, rollback.json, last-error.json), the folders and the link are those of the
+// TypeScript gasho-daemon: either goes back to the other, and either takes the other's trial.
+//
+// Unlike the Rust version, whose Updater is an async task, an Updater here is a value the main thread owns: the parts
+// of an update that wait (the download, the check) are functions of their own (install_and_check) for a thread, and the
+// steps between are methods (start, checking, checked, waited, switched) that the daemon calls.
+
+namespace gasho.selfupdate
+
+/// How gasho-daemon ends to be started again as another version (EX_TEMPFAIL: the service manager restarts it).
+pub const UPDATE_EXIT_CODE: i32 = 75
+const CHECK_TIMEOUT_MS: u64 = 60000
+/// After the switch: time for the last step to reach the Gasho server before the process ends.
+pub const EXIT_DELAY_MS: u64 = 500
+/// How long a version started by an update is on trial, as the Gasho server's (GASHO_DAEMON_PROBATION_MS).
+pub const TRIAL_MS: i64 = 60000
+/// The longest trial, as the Gasho server takes it: longer, the screen would not say it goes back.
+pub const TRIAL_MAX_MS: i64 = 3600000
+/// How long a version that went back by itself is told about.
+const ROLLBACK_SHOWN_MS: i64 = 604800000
+/// Why a version on trial ended, when it did not record it (it was killed, or ended without saying why).
+const ENDED_UNCONFIRMED: str = "起動したあと、確かめが済む前に止まりました。"
+/// How long an update waits for the inputs still to be typed, and how often it looks.
+pub const WAIT_INPUTS_MS: u64 = 300000
+pub const WAIT_POLL_MS: u64 = 1000
+
+pub struct Bad {
+    pub message: str
+}
+
+/// A decimal number as JavaScript's `Number(text)` reads it: blank is 0; None for NaN.
+priv fn js_number(text: str) -> Option<f64> {
+    let t = gasho.js.trim(text)
+    if t.is_empty() { return .Some(0.0) }
+    if t == "Infinity" || t == "+Infinity" { return .Some(3.0e300) }
+    if t == "-Infinity" { return .Some(-3.0e300) }
+    for b in std.bytes.of_str(t) {
+        if !((b >= '0' && b <= '9') || b == '.' || b == 'e' || b == 'E' || b == '+' || b == '-') { return .None }
+    }
+    let n: Option<f64> = try std.num.parse_f64(t)
+    n
+}
+
+/// A whole number of a number that may have a fraction (rounded, as Int::from_f64); None past what an i64 holds.
+pub fn round_to_int(x: f64) -> Option<i64> {
+    if !(x > -9.0e15 && x < 9.0e15) { return .None }
+    if x >= 0.0 { .Some((x + 0.5).to_i64()) } else { .Some(-((-x + 0.5).to_i64())) }
+}
+
+priv fn int_of(v: gasho.json.Value) -> Option<i64> {
+    match v {
+        .Int(i) => .Some(i)
+        .UInt(u) => v.as_i64()
+        .Float(f) => round_to_int(f)
+        _ => .None
+    }
+}
+
+/// How long a version started by an update is on trial: GASHO_DAEMON_PROBATION_MS rounded, when it is one up to
+/// TRIAL_MAX_MS (msUpTo in config.ts), else TRIAL_MS.
+pub fn trial_ms_of(value: Option<str>) -> i64 {
+    match value {
+        .Some(v) => {
+            if v.is_empty() { return TRIAL_MS }
+            let n: Option<i64> = match js_number(v) {
+                .Some(x) => round_to_int(x)
+                .None => .None
+            }
+            match n {
+                .Some(n) => if n > 0 && n <= TRIAL_MAX_MS { n } else { TRIAL_MS }
+                .None => TRIAL_MS
+            }
+        }
+        .None => TRIAL_MS
+    }
+}
+
+/// The last update, kept beside the versions (the version to go back to), or the last one that went back by itself.
+@derive(Eq)
+pub struct UpdateRecord {
+    pub r#from: str
+    pub to: str
+    pub at: i64
+    pub error: Option<str>
+}
+
+/// An update on trial: the version it came from and went to, and how many times the new one was started.
+@derive(Eq)
+pub struct Trial {
+    pub r#from: str
+    pub to: str
+    pub at: i64
+    pub starts: i64
+}
+
+priv fn trial_json(t: Trial) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("from", t.r#from)
+    o.set_str("to", t.to)
+    o.set("at", gasho.json.num(t.at))
+    o.set("starts", gasho.json.num(t.starts))
+    o
+}
+
+/// Node.js, for the service's PATH and to run the TypeScript gasho-daemon (a 0.x to go back to): the first `node` on
+/// PATH (the service's PATH has its folder first).
+pub fn node_of() -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    which("node") ?? "node".clone()
+}
+
+/// The first `name` on PATH that may be run.
+pub fn which(name: str) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let path = match gasho.c.env("PATH") {
+        .Some(p) => p
+        .None => { return .None }
+    }
+    for d in std.text.split(path, ":") {
+        if d.is_empty() { continue }
+        let f = gasho.util.join(d.clone(), name)
+        if gasho.fsx.is_file(f) && gasho.install.executable(f) { return .Some(f) }
+    }
+    .None
+}
+
+/// `Date.now().toString(36)`.
+pub fn base36(n: u64) -> str {
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let s = ""
+    let rest = n
+    loop {
+        let d = rest % 36
+        s = "${digits[d..(d + 1)]}$s"
+        rest = rest / 36
+        if rest == 0 { break }
+    }
+    s
+}
+
+/// A hidden folder of `versions` to put `version` together in, before it is renamed into place (prune removes one an
+/// install left).
+pub fn staging_dir(layout: gasho.install.Layout, version: str) -> str needs { std.sys.Clock, gasho.c.C } {
+    let now = gasho.time.now_ms()
+    let t: u64 = if now > 0 { now.to_u64() } else { 0u64 }
+    gasho.util.join(layout.versions, ".$version-${gasho.c.C.getpid()}-${base36(t)}")
+}
+
+/// Whether `version` comes from the releases: 1.x. The TypeScript gasho-daemon (0.x) is on npm only, and is gone back
+/// to only while it is installed.
+pub fn from_releases(version: str) -> bool {
+    version == "1" || version.starts_with("1.")
+}
+
+/// Runs a command for an update: its stdout, or the end of what it said.
+priv fn run(cmd: str, args: Vec<str>, cwd: str, timeout_ms: u64) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Bad } {
+    let o = gasho.proc.Run { cwd: cwd.clone(), timeout_ms: timeout_ms, max_buffer: 16777216u64 }
+    match try gasho.proc.run(cmd, args, o) {
+        .Ok(r) => r.stdout.clone()
+        .Err(e) => {
+            let text = "${e.stderr}\n${e.stdout}"
+            let lines = std.text.split(gasho.js.trim(text), "\n")
+            let first = if lines.len() > 5 { lines.len() - 5 } else { 0u64 }
+            let last: Vec<str> = []
+            for i in first..lines.len() {
+                last.push(lines[i].clone())
+            }
+            let said = std.text.join(last, "\n")
+            let message = if e.killed {
+                "時間がかかりすぎたので止めました".clone()
+            } else if said.is_empty() {
+                e.message.clone()
+            } else {
+                said
+            }
+            fail Bad { message: message }
+        }
+    }
+}
+
+/// Installs `version` of gasho-daemon in its folder of `versions` from the releases at `releases`, unless it is there
+/// (then it is used as it is, the TypeScript one too). The tarball is downloaded and unpacked beside the versions in
+/// hidden places (removed whatever happens; prune removes what a killed update left), checked, and renamed into place,
+/// so that a folder of `versions` is always a whole install.
+pub fn install_version(layout: gasho.install.Layout, version: str, node: str, releases: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Bad } {
+    let dir = gasho.install.version_dir(layout, version)
+    if gasho.install.program_in(dir, node).is_some() { return dir }
+    if !from_releases(version) {
+        let message = if version.starts_with("0.") {
+            "gasho-daemon $version は TS 版（npm の 0.x）で、この working server に入っていないので、Gasho からは入れられません。TS 版へは、入っている版（前の版）にだけ戻せます。"
+        } else {
+            "gasho-daemon $version は 1.x ではないので、この版からは更新できません。"
+        }
+        fail Bad { message: message }
+    }
+    let manifest = try { gasho.release.manifest(releases, version)? } catch {
+        gasho.release.Bad { message } => { fail Bad { message: message } }
+    }
+    let machine = gasho.install.machine()
+    let asset = match manifest.platform(machine) {
+        .Some(a) => a
+        .None => { fail Bad { message: "gasho-daemon $version には、このマシン（$machine）のものがありません。" } }
+    }
+    match try { gasho.fsx.make_dirs(layout.versions, 0o777u32)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail Bad { message: "${layout.versions}: ${gasho.fsx.rust_error(e.kind)}" } }
+    }
+    let staged = staging_dir(layout, version)
+    let tarball = "$staged.tar.gz"
+    let url = gasho.release.asset_url(releases, version, asset)
+    let result = try fetch_and_place(layout, version, url, asset, tarball, staged)
+    try std.sys.Fs.remove(tarball)
+    try std.sys.Fs.remove_tree(staged)
+    match result {
+        .Ok(d) => d.clone()
+        .Err(e) => { fail e }
+    }
+}
+
+priv fn fetch_and_place(layout: gasho.install.Layout, version: str, url: str, asset: gasho.release.Asset, tarball: str, staged: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Bad } {
+    try { gasho.release.download(url, asset, tarball)? } catch {
+        gasho.release.Bad { message } => { fail Bad { message: message } }
+    }
+    match try { std.sys.Fs.create_dir_mode(staged, 0o777u32)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail Bad { message: "$staged: ${gasho.fsx.rust_error(e.kind)}" } }
+    }
+    try { gasho.release.unpack(tarball, staged)? } catch {
+        gasho.release.Bad { message } => { fail Bad { message: message } }
+    }
+    try { gasho.installer.finish_version(layout, version, staged)? } catch {
+        gasho.installer.Bad { .. } => {
+            fail Bad { message: "gasho-daemon $version の tarball に、gasho-daemon・gasho-terminal-host・claude-plugin/ がそろっていません。" }
+        }
+    }
+}
+
+/// Runs the installed version once as the service would (program_in), with `version`, which loads all of it, and checks
+/// that it says it is `version`.
+pub fn check_version(dir: str, version: str, node: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Bad } {
+    let argv: Vec<str> = match gasho.install.program_in(dir, node) {
+        .Some(a) => a
+        .None => {
+            let v: Vec<str> = [node.clone(), gasho.install.cli_in(dir)]
+            v
+        }
+    }
+    let args: Vec<str> = []
+    for i in 1..argv.len() {
+        args.push(argv[i].clone())
+    }
+    args.push("version".clone())
+    let out = try { run(argv[0], args, dir, CHECK_TIMEOUT_MS)? } catch {
+        Bad { message } => { fail Bad { message: "入れた gasho-daemon $version が起動しませんでした：$message" } }
+    }
+    let lines = std.text.split(gasho.js.trim(gasho.js.trim_end(out)), "\n")
+    let said = if lines.is_empty() { "".clone() } else { gasho.js.trim(lines[lines.len() - 1].clone()) }
+    if said != version {
+        let shown = if said.is_empty() { "不明な版".clone() } else { said }
+        fail Bad { message: "入れた gasho-daemon が $version ではなく $shown でした。" }
+    }
+}
+
+/// Points `current` at `version`, at once: the link is made aside and renamed over the old one.
+pub fn switch_to(layout: gasho.install.Layout, version: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    gasho.fsx.make_dirs(layout.root, 0o777u32)?
+    let tmp = "${layout.current}.${gasho.c.C.getpid()}"
+    try std.sys.Fs.remove(tmp)
+    std.sys.Fs.symlink("versions/$version", tmp)?
+    std.sys.Fs.rename(tmp, layout.current)?
+}
+
+/// The version `current` links to, if it links to one.
+pub fn current_version(layout: gasho.install.Layout) -> Option<str> needs { std.sys.Fs } {
+    let target = match try { std.sys.Fs.read_link(layout.current)? } {
+        .Ok(t) => t
+        .Err(_) => { return .None }
+    }
+    let parts = gasho.util.components(target)
+    if parts.is_empty() { return .None }
+    let version = parts[parts.len() - 1].clone()
+    if gasho.install.is_version(version) { .Some(version) } else { .None }
+}
+
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    match try { std.sys.Fs.list(dir)? } {
+        .Ok(entries) => { for e in entries { out.push(e.name.clone()) } }
+        .Err(_) => {}
+    }
+    out
+}
+
+/// The versions installed in `versions`, oldest first.
+pub fn installed_versions(layout: gasho.install.Layout, node: str) -> Vec<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let names: Vec<str> = []
+    for n in names_in(layout.versions) {
+        if gasho.install.is_version(n) && gasho.install.program_in(gasho.install.version_dir(layout, n), node).is_some() {
+            names.push(n.clone())
+        }
+    }
+    names.sort_by({ a, b => compare_versions(a, b) })
+    names
+}
+
+priv fn version_parts(s: str) -> Vec<Option<f64>> {
+    let out: Vec<Option<f64>> = []
+    for p in std.text.split(s, ".") {
+        let n: Option<f64> = try std.num.parse_f64(p.clone())
+        out.push(n)
+    }
+    out
+}
+
+priv fn part_at(p: Vec<Option<f64>>, i: u64) -> Option<f64> {
+    if i < p.len() { p[i] } else { .Some(0.0) }
+}
+
+pub fn compare_versions(a: str, b: str) -> std.Ordering {
+    let pa = version_parts(a)
+    let pb = version_parts(b)
+    for i in 0..3u64 {
+        if part_at(pa, i) is .Some(x) {
+            if part_at(pb, i) is .Some(y) {
+                if x < y { return .Less }
+                if x > y { return .Greater }
+            }
+        }
+    }
+    .Equal
+}
+
+priv fn record_json(r_from: str, to: str, at: i64) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("from", r_from)
+    o.set_str("to", to)
+    o.set("at", gasho.json.num(at))
+    o
+}
+
+/// Notes that `current` goes from one version to another: the new one can go back to the old one.
+pub fn record_update(layout: gasho.install.Layout, r_from: str, to: str, now: i64) needs { std.sys.Fs, gasho.c.C } fails { std.sys.IoError } {
+    write_json(layout.update_file, record_json(r_from, to, now))?
+}
+
+priv fn read_json(file: str) -> Option<gasho.json.Value> needs { std.sys.Fs } {
+    let text = match gasho.fsx.read_text(file) {
+        .Some(t) => t
+        .None => { return .None }
+    }
+    let v: Option<gasho.json.Value> = try gasho.json.parse(text)
+    v
+}
+
+pub fn read_record(file: str) -> Option<UpdateRecord> needs { std.sys.Fs } {
+    let r = match read_json(file) {
+        .Some(v) => v
+        .None => { return .None }
+    }
+    let r_from = match r.str_at("from") { .Some(s) => s, .None => { return .None } }
+    let to = match r.str_at("to") { .Some(s) => s, .None => { return .None } }
+    let at = match r.get("at") {
+        .Some(v) => match int_of(v) { .Some(n) => n, .None => { return .None } }
+        .None => { return .None }
+    }
+    .Some(UpdateRecord { r#from: r_from, to: to, at: at, error: r.str_at("error") })
+}
+
+/// Written aside and renamed over the file, so that it is never read half written, and stays as it was when this fails.
+pub fn write_whole(file: str, bytes: [u8]) needs { std.sys.Fs, gasho.c.C } fails { std.sys.IoError } {
+    let tmp = "$file.${gasho.c.C.getpid()}.tmp"
+    gasho.fsx.replace(file, tmp, bytes, 0o666u32)?
+}
+
+priv fn write_json(file: str, v: gasho.json.Value) needs { std.sys.Fs, gasho.c.C } fails { std.sys.IoError } {
+    let text = "${gasho.js.stringify_pretty(v)}\n"
+    write_whole(file, std.bytes.of_str(text))?
+}
+
+pub fn read_trial(file: str) -> Option<Trial> needs { std.sys.Fs } {
+    let t = match read_json(file) {
+        .Some(v) => v
+        .None => { return .None }
+    }
+    let r_from = match t.str_at("from") { .Some(s) => s, .None => { return .None } }
+    let to = match t.str_at("to") { .Some(s) => s, .None => { return .None } }
+    if !gasho.install.is_version(r_from) || !gasho.install.is_version(to) { return .None }
+    let at = match t.get("at") { .Some(v) => int_of(v) ?? 0, .None => 0 }
+    let starts = match t.get("starts") { .Some(v) => int_of(v) ?? 0, .None => 0 }
+    .Some(Trial { r#from: r_from, to: to, at: at, starts: starts })
+}
+
+/// Starts the trial of `to`: written before `current` is switched, so that the new version's starts are counted.
+pub fn begin_trial(layout: gasho.install.Layout, r_from: str, to: str, now: i64) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    gasho.fsx.make_dirs(layout.root, 0o777u32)?
+    try std.sys.Fs.remove(layout.last_error_file)
+    let trial = Trial { r#from: r_from.clone(), to: to.clone(), at: now, starts: 0 }
+    write_json(layout.trial_file, trial_json(trial))?
+    switch_to(layout, to)?
+}
+
+/// A file as it was: its bytes, not there, or unreadable.
+enum Before {
+    Text(Vec<u8>)
+    Missing
+    Unknown
+}
+
+priv fn before_of(file: str) -> Before needs { std.sys.Fs } {
+    match try { std.sys.Fs.read(file)? } {
+        .Ok(b) => .Text(b.clone())
+        .Err(e) => if gasho.fsx.not_found(e) { .Missing } else { .Unknown }
+    }
+}
+
+/// update.json and trial.json as they were before an update, to put them back when it fails.
+pub struct Records {
+    update_file: str
+    update: Before
+    trial_file: str
+    trial: Before
+}
+
+priv fn put_one(file: str, before: Before) needs { std.sys.Fs, gasho.c.C } {
+    match before {
+        .Text(text) => { try { write_whole(file, text.view_of())? } catch { std.sys.IoError { .. } => {} } }
+        .Missing => { try { std.sys.Fs.remove(file)? } catch { std.sys.IoError { .. } => {} } }
+        .Unknown => {}
+    }
+}
+
+/// As well as it can: one that cannot be written stays as the update left it, for a version that `current` does not
+/// link to (StartPlan.DropTrial).
+pub fn Records.put_back(r: Records) needs { std.sys.Fs, gasho.c.C } {
+    put_one(r.update_file, r.update)
+    put_one(r.trial_file, r.trial)
+}
+
+/// Goes from one version to another, on trial. All is written before `current` is switched, for from then on the
+/// service starts the new version, whatever is told of the update: when something cannot be written (a full disk),
+/// `current` stays, and the records are put back. Returns the records before, for a failure of what follows.
+pub fn switch_on_trial(layout: gasho.install.Layout, r_from: str, to: str, now: i64) -> Records needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    gasho.fsx.make_dirs(layout.root, 0o777u32)?
+    let before = Records { update_file: layout.update_file.clone(), update: before_of(layout.update_file), trial_file: layout.trial_file.clone(), trial: before_of(layout.trial_file) }
+    let done = try {
+        record_update(layout, r_from, to, now)?
+        begin_trial(layout, r_from, to, now)?
+    }
+    match done {
+        .Ok(_) => move before
+        .Err(e) => {
+            before.put_back()
+            fail e
+        }
+    }
+}
+
+/// What gasho-daemon run as the service does first, by the trial on record and the version `current` links to.
+pub enum StartPlan {
+    /// No trial, or a trial of `current` that is not this version (started by hand): start.
+    Start
+    /// A trial of another version than `current` (a switch that did not finish, one done by hand): forget it, start.
+    DropTrial
+    /// The first start of this version on trial: count it, then start.
+    Try(Trial)
+    /// This version on trial started before and ended without being confirmed: go back to the version before.
+    Rollback(Trial)
+}
+
+pub fn plan_start(trial: Option<Trial>, current: Option<str>, version: str) -> StartPlan {
+    let trial = match trial {
+        .Some(t) => t.clone()
+        .None => { return .Start }
+    }
+    let same = match current {
+        .Some(c) => c == trial.to
+        .None => false
+    }
+    if !same { return .DropTrial }
+    if trial.to != version { return .Start }
+    if trial.starts >= 1 { return .Rollback(trial.clone()) }
+    .Try(trial.clone())
+}
+
+priv fn remove_quiet(file: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(file)? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// What gasho-daemon `run`, as the service, does before anything else: counts its start when it is on trial, or takes
+/// it back when it started before and was not confirmed: `current` goes back to the version before, with why
+/// (rollback.json). Returns the version it went back to; the process then ends with UPDATE_EXIT_CODE, for the service
+/// to start that one. Nothing here may fail the start: what cannot be read is no trial, and what cannot be written is
+/// logged.
+pub fn start_on_trial(layout: gasho.install.Layout, version: str, now: i64) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let current = current_version(layout)
+    let trial = match plan_start(read_trial(layout.trial_file), current, version) {
+        .Start => { return .None }
+        .DropTrial => {
+            remove_quiet(layout.trial_file)
+            return .None
+        }
+        .Try(t) => {
+            let counted = Trial { r#from: t.r#from.clone(), to: t.to.clone(), at: t.at, starts: t.starts + 1 }
+            try { write_json(layout.trial_file, trial_json(counted))? } catch {
+                std.sys.IoError { kind, .. } => gasho.util.log("could not count the start on trial: ${gasho.fsx.rust_error(kind)}")
+            }
+            return .None
+        }
+        .Rollback(t) => t
+    }
+    let r_from = trial.r#from.clone()
+    let to = trial.to.clone()
+    // Only whether it is there: the Node.js named does not matter.
+    if gasho.install.program_in(gasho.install.version_dir(layout, r_from), "node").is_none() {
+        gasho.util.log("$to did not start well, but $r_from is not installed any more; staying with $to")
+        remove_quiet(layout.trial_file)
+        return .None
+    }
+    let said: Option<str> = match read_json(layout.last_error_file) {
+        .Some(l) => l.str_at("message")
+        .None => .None
+    }
+    let error = match said {
+        .Some(m) => if m.is_empty() { ENDED_UNCONFIRMED.clone() } else { m }
+        .None => ENDED_UNCONFIRMED.clone()
+    }
+    match try { switch_to(layout, r_from)? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            gasho.util.log("$to did not start well, but could not go back to $r_from: ${gasho.fsx.rust_error(e.kind)}")
+            return .None
+        }
+    }
+    let back = gasho.json.object_new()
+    back.set_str("from", to)
+    back.set_str("to", r_from)
+    back.set_str("error", error)
+    back.set("at", gasho.json.num(now))
+    try { write_json(layout.rollback_file, back)? } catch {
+        std.sys.IoError { kind, .. } => gasho.util.log("could not write ${layout.rollback_file}: ${gasho.fsx.rust_error(kind)}")
+    }
+    remove_quiet(layout.trial_file)
+    remove_quiet(layout.last_error_file)
+    gasho.util.log("$to did not start well; went back to $r_from: $error")
+    .Some(r_from)
+}
+
+/// A stop of `version` on trial (SIGTERM, a restart of the machine) is not a failure: its next start tries it again.
+/// By the trial on record, so that it holds from the moment start_on_trial counted the start.
+pub fn stopped_on_trial(layout: gasho.install.Layout, version: str) needs { std.sys.Fs, gasho.c.C } {
+    let trial = match read_trial(layout.trial_file) {
+        .Some(t) => t
+        .None => { return }
+    }
+    if trial.to != version || trial.starts == 0 { return }
+    // When it cannot be written, the next start goes back: better than not starting at all.
+    let again = Trial { r#from: trial.r#from.clone(), to: trial.to.clone(), at: trial.at, starts: 0 }
+    try { write_json(layout.trial_file, trial_json(again))? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// On trial, why `version` is ending: its next start goes back to the version before, with it (recordFailure). Only for
+/// the trial start_on_trial counted.
+pub fn record_failure(layout: gasho.install.Layout, version: str, message: str, now: i64) needs { std.sys.Fs, gasho.c.C } {
+    let trial = match read_trial(layout.trial_file) {
+        .Some(t) => t
+        .None => { return }
+    }
+    if trial.to != version || trial.starts == 0 { return }
+    let o = gasho.json.object_new()
+    o.set_str("message", gasho.js.utf16_take(message, 2000u64))
+    o.set("at", gasho.json.num(now))
+    // When it cannot be written, the next start goes back all the same, without saying why.
+    try { write_json(layout.last_error_file, o)? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// The versions that running processes use: a session's terminal runs from the folder of the version that started it,
+/// and gasho-daemon itself from its own.
+pub fn versions_in(layout: gasho.install.Layout, processes: str) -> Set<str> needs { std.sys.Fs } {
+    let used: Set<str> = Set.new()
+    let dirs = gasho.install.versions_dirs(layout)
+    let lines = std.text.split(processes, "\n")
+    for dir in dirs {
+        let prefix = "$dir/"
+        for line in lines {
+            let from: u64 = 0
+            loop {
+                let found: Option<u64> = try line.find_from(prefix, from)
+                let at = match found {
+                    .Some(a) => a
+                    .None => { break }
+                }
+                let start = at + prefix.len()
+                let rest = line[start..line.len()].clone()
+                let parts = std.text.split(rest, "/")
+                let version = if parts.is_empty() { "".clone() } else { parts[0].clone() }
+                if gasho.install.is_version(version) { let _ = used.insert(version) }
+                from = start
+            }
+        }
+    }
+    used
+}
+
+/// The command lines of the running processes (`ps -A -o args=`); None when they cannot be listed.
+pub fn list_processes() -> Option<str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let o = gasho.proc.Run { cwd: "/".clone(), timeout_ms: 10000u64, max_buffer: 16777216u64 }
+    match try gasho.proc.run("ps", ["-A".clone(), "-o".clone(), "args=".clone()], o) {
+        .Ok(r) => .Some(r.stdout.clone())
+        .Err(_) => .None
+    }
+}
+
+/// Whether gasho-daemon runs as the service `service install` set up, which starts it again when it ends: on Linux, in
+/// the systemd user service's cgroup; on macOS, started by launchd (its parent) as the agent.
+pub fn run_as_service() -> bool needs { std.sys.Fs, gasho.c.C } {
+    if std.os.target() is .MacOs {
+        return gasho.c.env("XPC_SERVICE_NAME") == .Some(gasho.setup.LAUNCHD_LABEL.clone()) && gasho.c.C.getppid() == 1i32
+    }
+    let cgroup = gasho.fsx.read_text("/proc/self/cgroup") ?? "".clone()
+    let end = "/${gasho.setup.SYSTEMD_UNIT}"
+    for l in std.text.split(cgroup, "\n") {
+        if l.ends_with(end) { return true }
+    }
+    false
+}
+
+/// How this gasho-daemon was installed and runs, for updates from Gasho.
+pub struct UpdateSetup {
+    pub install: gasho.install.Install
+    pub layout: gasho.install.Layout
+    /// Run as the service `service install` set up.
+    pub service: bool
+    /// The service's file (check_service_starts_binary reads it).
+    pub service_file: Option<str>
+}
+
+/// The update of this gasho-daemon from Gasho: whether it can be, the one under way, and this version's trial.
+pub struct Updater {
+    pub setup: UpdateSetup
+    /// The running version (DAEMON_VERSION).
+    pub version: str
+    pub node: str
+    /// Where the versions are downloaded from (releases_base).
+    pub releases: str
+    /// How long a version started by an update is on trial (TRIAL_MS).
+    pub trial_ms: i64
+    progress: Option<gasho.proto.DaemonUpdateInfoProgress>
+    failed: Option<gasho.proto.DaemonUpdateInfoFailed>
+    installed: Vec<str>
+    previous: Option<str>
+    rolled_back: Option<gasho.proto.DaemonUpdateInfoRolledBack>
+    /// This version's trial, when it was started by an update as the service and is not confirmed yet.
+    trial: Option<Trial>
+}
+
+pub fn new_updater(move setup: UpdateSetup, version: str, node: str, releases: str, trial_ms: i64) -> Updater {
+    Updater { setup: move setup, version: version.clone(), node: node.clone(), releases: releases.clone(), trial_ms: trial_ms, progress: .None, failed: .None, installed: [], previous: .None, rolled_back: .None, trial: .None }
+}
+
+priv fn progress_of(version: str, step: gasho.proto.DaemonUpdateStep, at: i64) -> gasho.proto.DaemonUpdateInfoProgress {
+    gasho.proto.DaemonUpdateInfoProgress { at: at, step: step, version: version.clone() }
+}
+
+priv fn step_log(step: gasho.proto.DaemonUpdateStep) -> str {
+    match step {
+        .Install => "installing".clone()
+        .Check => "checking".clone()
+        .Wait => "waiting for the inputs still to be typed".clone()
+        .Restart => "switched; ending so that the service starts it".clone()
+        _ => "on trial".clone()
+    }
+}
+
+priv fn info_without_update(reason: str, command: Option<str>) -> gasho.proto.DaemonUpdateInfo {
+    gasho.proto.DaemonUpdateInfo { can_update: false, command: command.clone(), reason: .Some(reason.clone()) }
+}
+
+/// What a gasho-daemon that cannot be updated (built from a clone) tells the Gasho server.
+pub fn repo_info() -> gasho.proto.DaemonUpdateInfo {
+    info_without_update("リポジトリの clone からビルドして動かしているので、Gasho からは更新できません。git pull してビルドし直してから、gasho-daemon を動かし直してください。", .None)
+}
+
+priv fn result(ok: bool, error: Option<str>) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: ok, error: error.clone() }
+}
+
+pub fn Updater.managed(u: Updater) -> bool {
+    match u.setup.install {
+        .Managed { .. } => true
+        .Repo { .. } => false
+    }
+}
+
+/// Reads the versions installed beside this one, the one it replaced, its trial and what went back by itself.
+pub fn Updater.load(mut u: Updater, now: i64) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if !u.managed() { return }
+    let installed = installed_versions(u.setup.layout, u.node)
+    let trial = read_trial(u.setup.layout.trial_file)
+    let record = read_record(u.setup.layout.update_file)
+    let back = read_record(u.setup.layout.rollback_file)
+    // Only the service's process counts its starts (start_on_trial); one started by hand is not on trial.
+    u.trial = match trial {
+        .Some(t) => if u.setup.service && t.to == u.version { .Some(t) } else { .None }
+        .None => .None
+    }
+    let r_from: Option<str> = match u.trial {
+        .Some(t) => .Some(t.r#from.clone())
+        .None => match record {
+            .Some(r) => if r.to == u.version { .Some(r.r#from.clone()) } else { .None }
+            .None => .None
+        }
+    }
+    u.previous = match r_from {
+        .Some(f) => if installed.contains(f) { .Some(f) } else { .None }
+        .None => .None
+    }
+    u.installed = installed
+    u.rolled_back = match back {
+        .Some(b) => if b.to == u.version && now - b.at < ROLLBACK_SHOWN_MS {
+            .Some(gasho.proto.DaemonUpdateInfoRolledBack { at: b.at, error: b.error.clone(), r#from: b.r#from.clone(), to: b.to.clone() })
+        } else { .None }
+        .None => .None
+    }
+    if u.trial is .Some(t) {
+        if u.progress.is_none() {
+            u.progress = .Some(progress_of(u.version, .Trial, t.at))
+        }
+    }
+}
+
+/// Whether this version is on trial (just started by an update).
+pub fn Updater.on_trial(u: Updater) -> bool {
+    u.trial.is_some()
+}
+
+pub fn Updater.info(u: Updater) -> gasho.proto.DaemonUpdateInfo needs { gasho.c.C } {
+    if !u.managed() { return repo_info() }
+    if !u.setup.service {
+        return info_without_update("常駐させずに動かしているので、Gasho からは更新できません。working server でこのコマンドを実行すると、常駐させて Gasho から更新できるようになります。", .Some(gasho.install.install_command()))
+    }
+    let installed: Vec<str> = []
+    for v in u.installed {
+        if v != u.version { installed.push(v.clone()) }
+    }
+    gasho.proto.DaemonUpdateInfo {
+        can_update: true
+        failed: u.failed.clone()
+        installed: if installed.is_empty() { .None } else { .Some(installed) }
+        previous: u.previous.clone()
+        progress: u.progress.clone()
+        rolled_back: u.rolled_back.clone()
+        trial_ms: .Some(u.trial_ms)
+    }
+}
+
+/// Whether an update is under way (not the trial that follows one).
+pub fn Updater.updating(u: Updater) -> bool {
+    match u.progress {
+        .Some(p) => match p.step {
+            .Trial => false
+            _ => true
+        }
+        .None => false
+    }
+}
+
+/// Begins an update to `version` (or back to it); the result says whether it has begun. The caller then runs
+/// install_and_check on a thread and hands what it gave to `checked`.
+pub fn Updater.start(mut u: Updater, version: str, now: i64) -> gasho.proto.CommandResult needs { std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let info = u.info()
+    if !info.can_update {
+        return result(false, .Some(info.reason ?? "Gasho からは更新できません。".clone()))
+    }
+    if !gasho.install.is_version(version) { return result(false, .Some("版の指定が正しくありません。".clone())) }
+    if version == u.version { return result(false, .Some("すでに $version で動いています。")) }
+    if u.updating() {
+        let going = match u.progress { .Some(p) => p.version.clone(), .None => "".clone() }
+        return result(false, .Some("$going に更新している途中です。"))
+    }
+    u.failed = .None
+    // At once, so that a second start is refused meanwhile.
+    u.step(version, .Install, now)
+    result(true, .None)
+}
+
+pub fn Updater.step(mut u: Updater, version: str, step: gasho.proto.DaemonUpdateStep, now: i64) needs { std.sys.Stdio, std.sys.Clock } {
+    u.progress = .Some(progress_of(version, step, now))
+    gasho.util.log("update to $version: ${step_log(step)}")
+}
+
+/// An update that failed: why, and the step back to the trial's progress (or none).
+pub fn Updater.fail_update(mut u: Updater, version: str, error: str, now: i64) needs { std.sys.Stdio, std.sys.Clock } {
+    gasho.util.log("update to $version failed: $error")
+    u.progress = match u.trial {
+        .Some(t) => .Some(progress_of(u.version, .Trial, t.at))
+        .None => .None
+    }
+    u.failed = .Some(gasho.proto.DaemonUpdateInfoFailed { at: now, error: error.clone(), version: version.clone() })
+}
+
+/// What a thread does first for an update: install the version, see that the service's file starts it, run it once.
+/// `checking` is told before the check. Err is why the update failed.
+pub struct Installing {
+    pub layout: gasho.install.Layout
+    pub node: str
+    pub releases: str
+    pub version: str
+    pub service_file: Option<str>
+}
+
+pub fn Updater.installing(u: Updater, version: str) -> Installing {
+    Installing { layout: u.setup.layout.clone(), node: u.node.clone(), releases: u.releases.clone(), version: version.clone(), service_file: u.setup.service_file.clone() }
+}
+
+pub fn install_and_check(job: Installing, checking: || -> ()) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Bad } {
+    let dir = install_version(job.layout, job.version, job.node, job.releases)?
+    // A service's file of the form before runs lib/cli.js alone: the version would neither start nor go back.
+    if !gasho.fsx.exists(gasho.install.cli_in(dir)) { check_service_starts_binary(job)? }
+    checking()
+    check_version(dir, job.version, job.node)?
+}
+
+priv fn check_service_starts_binary(job: Installing) needs { std.sys.Fs, gasho.c.C } fails { Bad } {
+    let text: Option<str> = match job.service_file {
+        .Some(f) => gasho.fsx.read_text(f)
+        .None => .None
+    }
+    if text is .Some(t) {
+        match gasho.setup.service_form(t, job.layout) {
+            .Some(.Script) | .Some(.Copy) => { return }
+            _ => {}
+        }
+    }
+    let file = match job.service_file { .Some(f) => f.clone(), .None => "不明".clone() }
+    fail Bad { message: "gasho-daemon ${job.version} には lib/cli.js が無いので、この working server の常駐の設定（$file）では起動できません。working server で ${gasho.install.install_command()} を実行してから、もう一度更新してください。" }
+}
+
+/// Switches to the version installed and checked, on trial. A version still on trial is replaced as if it had been
+/// confirmed: it is the one the new version came from. After this the caller ends the process in EXIT_DELAY_MS.
+pub fn Updater.switch_over(mut u: Updater, version: str, now: i64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Bad } {
+    match try { switch_on_trial(u.setup.layout, u.version, version, now)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail Bad { message: gasho.fsx.rust_error(e.kind) } }
+    }
+    u.trial = .None
+    u.step(version, .Restart, now)
+}
+
+/// Why an update gave up waiting for the inputs.
+pub fn waiting_too_long(n: u64) -> str {
+    "送るのを待っている入力が $n 件残っているので、更新をやめました。入力が送られてから、もう一度更新してください。"
+}
+
+/// Ends this version's trial once it has been up for a while and its check passed: what went back by itself before is
+/// forgotten. True when there was a trial; the caller then tells the Gasho server, settles the service and prunes.
+pub fn Updater.confirm(mut u: Updater, now: i64) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if !u.on_trial() { return false }
+    // Not the trial of a version an update under way has just switched to.
+    if read_trial(u.setup.layout.trial_file) is .Some(t) {
+        if t.to == u.version { remove_quiet(u.setup.layout.trial_file) }
+    }
+    remove_quiet(u.setup.layout.rollback_file)
+    remove_quiet(u.setup.layout.last_error_file)
+    u.trial = .None
+    if u.progress is .Some(p) {
+        match p.step {
+            .Trial => { u.progress = .None }
+            _ => {}
+        }
+    }
+    gasho.util.log("${u.version} started well; it is no longer on trial")
+    u.load(now)
+    true
+}
+
+/// As the service and not on trial (confirmed, or started without one): a launchd agent of the form before
+/// (SERVICE_SCRIPT on current), as `service install` wrote it, is rewritten to start the copy (setup.copy_plist_of),
+/// the file before kept as <file>.bak. launchd reads it when it loads the agent again (the next login, `gasho-daemon
+/// service install`); the agent loaded now goes on starting current's gasho-daemon, which runs the copy. Not on trial,
+/// so that a version on trial that goes back to one that does not know the copy's form (1.110.0 and older, the
+/// TypeScript one) leaves it the file it was updated with; nor without the copy, which launchd could not start; nor
+/// during an update.
+pub fn Updater.settle_service(u: Updater) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let file = match u.setup.service_file {
+        .Some(f) => f.clone()
+        .None => { return }
+    }
+    if !u.setup.service || !u.managed() || u.on_trial() { return }
+    // An update under way leaves it to the version it goes to.
+    if u.updating() { return }
+    if !gasho.install.executable(u.setup.layout.service_copy) { return }
+    let before = match gasho.fsx.read_text(file) {
+        .Some(t) => t
+        .None => { return }
+    }
+    let after = match gasho.setup.copy_plist_of(before, u.setup.layout) {
+        .Some(t) => t
+        .None => { return }
+    }
+    let bak = "$file.bak"
+    let done = try {
+        write_whole(bak, std.bytes.of_str(before))?
+        write_whole(file, std.bytes.of_str(after))?
+    }
+    match done {
+        .Ok(_) => gasho.util.log("rewrote $file to start ${u.setup.layout.service_copy} (the file before is $bak); launchd starts it from when it loads the agent again (the next login, or gasho-daemon service install)")
+        .Err(e) => gasho.util.log("could not rewrite $file: ${gasho.fsx.rust_error(e.kind)}")
+    }
+}
+
+/// On trial, why this version is ending (a panic, a failure to start): its next start goes back to the version before,
+/// with it.
+pub fn Updater.record_failure(u: Updater, message: str, now: i64) needs { std.sys.Fs, gasho.c.C } {
+    if u.on_trial() { record_failure(u.setup.layout, u.version, message, now) }
+}
+
+/// On trial, a stop (SIGTERM, a restart of the machine) is not a failure: the next start tries this version again.
+pub fn Updater.stopped_on_trial(u: Updater) needs { std.sys.Fs, gasho.c.C } {
+    if u.on_trial() { stopped_on_trial(u.setup.layout, u.version) }
+}
+
+/// Removes the folders of the versions no longer needed: all but the running one, the one to go back to, and those a
+/// running process (`processes`, their command lines) uses; and what an update left half-done. Returns the versions
+/// removed.
+pub fn Updater.prune_with(mut u: Updater, processes: str, now: i64) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let removed: Vec<str> = []
+    if !u.managed() || u.progress.is_some() { return removed }
+    let keep = versions_in(u.setup.layout, processes)
+    let _ = keep.insert(u.version.clone())
+    if u.previous is .Some(p) { let _ = keep.insert(p.clone()) }
+    if current_version(u.setup.layout) is .Some(c) { let _ = keep.insert(c) }
+    for name in names_in(u.setup.layout.versions) {
+        // Left by an update that did not finish (none is under way now).
+        let leftover = name.starts_with(".")
+        if !leftover && (!gasho.install.is_version(name) || keep.contains(name)) { continue }
+        let path = gasho.util.join(u.setup.layout.versions, name)
+        let gone = try {
+            let st = std.sys.Fs.stat(path)?
+            if st.kind == .Dir { std.sys.Fs.remove_tree(path)? } else { std.sys.Fs.remove(path)? }
+        }
+        match gone {
+            .Ok(_) => {}
+            .Err(e) => {
+                gasho.util.log("could not remove the versions no longer used: $path: ${gasho.fsx.rust_error(e.kind)}")
+                continue
+            }
+        }
+        if !leftover { removed.push(name.clone()) }
+    }
+    if !removed.is_empty() {
+        gasho.util.log("removed the versions no longer used: ${std.text.join(removed, ", ")}")
+        u.load(now)
+    }
+    removed
+}

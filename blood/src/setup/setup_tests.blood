@@ -1,0 +1,552 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// setup/tests.rs (setup.test.ts and node-path.test.ts): the service's files, the PATH it gets, the checks of `doctor`,
+// and the Node.js the service names.
+
+namespace gasho.setup
+
+/// The service's file the TypeScript gasho-daemon 0.41.0 writes (on Linux x64), from the Rust version's tests.
+priv fn fixture(name: str) -> str needs { std.sys.Fs } {
+    gasho.fsx.read_text("../daemon/tests/fixtures/service/$name") ?? "".clone()
+}
+
+/// The command the TypeScript gasho-daemon 0.41.0's `service install` writes.
+priv fn ts_argv(node: str, layout: gasho.install.Layout) -> Vec<str> needs { gasho.c.C } {
+    let out: Vec<str> = ["/bin/sh".clone(), "-c".clone(), gasho.install.TS_SERVICE_SCRIPT.clone(), "gasho-daemon".clone(), node.clone(), gasho.install.ts_package_in(layout.current), "native/linux-x64/gasho-daemon".clone()]
+    out
+}
+
+priv fn input(argv: Vec<str>, cwd: str, path: str, home: str) -> ServiceInput {
+    let a: Vec<str> = []
+    for x in argv { a.push(x.clone()) }
+    ServiceInput { argv: a, cwd: cwd.clone(), path: path.clone(), home: home.clone() }
+}
+
+priv fn form_name(f: Option<ServiceForm>) -> str {
+    match f {
+        .None => "none".clone()
+        .Some(x) => match x {
+            .Copy => "copy".clone()
+            .Script => "script".clone()
+            .TsScript => "ts-script".clone()
+            .Cli => "cli".clone()
+        }
+    }
+}
+
+priv fn level_name(l: Level) -> str {
+    match l {
+        .Ok => "ok".clone()
+        .Warn => "warn".clone()
+        .Fail => "fail".clone()
+    }
+}
+
+priv fn join_argv(v: Option<Vec<str>>) -> str {
+    match v {
+        .Some(x) => std.text.join(x, "|")
+        .None => "".clone()
+    }
+}
+
+test "the services files are written as the TypeScript gasho-daemon writes them and each form is told apart" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let layout = gasho.install.layout_in("/home/u/.local/share/gasho/daemon")
+        let node = "/opt/node 24/bin/node"
+        let path = service_path(node, .Some("/usr/bin:/home/u/.npm/_npx/x/node_modules/.bin:/opt/node 24/bin:/home/u/100%/bin".clone()))
+        let ts = ts_argv(node, layout)
+        let i = input(ts, "/home/u", path, "/home/u")
+        // Byte for byte the TypeScript one's, given its command.
+        assert systemd_unit(i) == fixture("gasho-daemon.service")
+        assert launchd_plist(i) == fixture("local.gasho.daemon.plist")
+        for name in ["gasho-daemon.service", "local.gasho.daemon.plist"] {
+            let text = fixture(name)
+            assert form_name(service_form(text, layout)) == "ts-script"
+            assert service_node(text) == .Some(node.clone())
+        }
+        // The form `gasho-daemon install` writes.
+        let argv = gasho.install.managed_argv(node, layout)
+        let i = input(argv, "/home/u", path, "/home/u")
+        for text in [systemd_unit(i), launchd_plist(i)] {
+            assert form_name(service_form(text, layout)) == "script"
+            assert join_argv(service_argv(text)) == "${std.text.join(argv, "|")}|run"
+            assert service_node(text) == .Some(node.clone())
+        }
+        // The form the TypeScript `service install` wrote before 0.41.0, and another layout's.
+        let cli: Vec<str> = [node.clone(), gasho.install.cli_in(layout.current)]
+        let before = systemd_unit(input(cli, "/home/u", path, "/home/u"))
+        assert form_name(service_form(before, layout)) == "cli"
+        let elsewhere = gasho.install.layout_in("/elsewhere")
+        assert form_name(service_form(systemd_unit(i), elsewhere)) == "none"
+        assert form_name(service_form("nothing", layout)) == "none"
+    }
+}
+
+test "the services script runs as systemd and launchd give it its words" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-se-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let layout = gasho.install.layout_in(dir)
+        let version = gasho.util.join(dir, "versions/1.0.0")
+        std.sys.Fs.make_dir_all(version)?
+        gasho.testhost.write_program(gasho.install.binary_in(version), "#!/bin/sh\necho \"rust $$*\"\n")
+        std.sys.Fs.symlink("versions/1.0.0", layout.current)?
+        let argv = gasho.install.managed_argv("/no/node", layout)
+        let unit = systemd_unit(input(argv, "/", "/usr/bin:/bin", "/h"))
+        let words = match service_argv(unit) { .Some(w) => w, .None => { assert false; return } }
+        let rest: Vec<str> = []
+        for i in 1..words.len() { rest.push(words[i].clone()) }
+        let o = gasho.proc.Run { timeout_ms: 30000u64 }
+        let out = match try gasho.proc.run(words[0].clone(), rest, o) { .Ok(r) => r.stdout.clone(), .Err(e) => e.message.clone() }
+        assert out == "rust run\n"
+    }
+}
+
+priv fn v3(text: str) -> str needs { gasho.c.C } {
+    match version_of(text) {
+        .Some(v) => {
+            let parts: Vec<str> = []
+            for x in v { parts.push("$x") }
+            std.text.join(parts, ".")
+        }
+        .None => "none".clone()
+    }
+}
+
+test "versions are read from what the tools print and compared" {
+    provide { gasho.c.C } {
+        assert v3("v24.22.2") == "24.22.2"
+        assert v3("zellij 0.45.1") == "0.45.1"
+        assert v3("2.1.323 (Claude Code)") == "2.1.323"
+        assert v3("git version 2.43") == "2.43.0"
+        assert v3("no version") == "none"
+        assert at_least([0u64, 45u64, 1u64], [0u64, 45u64])
+        assert !at_least([0u64, 44u64, 9u64], [0u64, 45u64])
+        assert at_least([25u64, 0u64, 0u64], [24u64])
+    }
+}
+
+test "the service gets nodes folder first then the shells path each once without what npx puts on it" {
+    assert service_path("/opt/node/bin/node", .Some("/usr/bin:/opt/node/bin:/home/u/.local/bin".clone())) == "/opt/node/bin:/usr/bin:/home/u/.local/bin"
+    assert service_path("/usr/bin/node", .None) == "/usr/bin"
+    // No Node.js found ("node"): the shell's PATH alone.
+    assert service_path("node", .Some("/usr/bin:/bin".clone())) == "/usr/bin:/bin"
+    let parts: Vec<str> = [
+        "/home/u/.npm/_npx/24d82d1acaca0cc6/node_modules/.bin",
+        "/home/u/node_modules/.bin",
+        "/home/node_modules/.bin",
+        "/node_modules/.bin",
+        "/opt/node/lib/node_modules/npm/node_modules/@npmcli/run-script/lib/node-gyp-bin",
+        "/opt/node/bin",
+        "/home/u/.local/bin",
+        "/usr/bin",
+    ]
+    assert service_path("/opt/node/bin/node", .Some(std.text.join(parts, ":"))) == "/opt/node/bin:/home/u/.local/bin:/usr/bin"
+}
+
+test "the systemd unit quotes its command and escapes percent and the launchd agent escapes xml" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let repo = "/home/u/repos/Gasho 100%"
+        let argv: Vec<str> = ["/opt/node 24/bin/node".clone(), "$repo/x"]
+        let unit = systemd_unit(input(argv, repo, "/opt/node 24/bin:/usr/bin", "/home/u"))
+        assert unit.contains("\nWorkingDirectory=/home/u/repos/Gasho 100%%\n")
+        assert unit.contains("\nExecStart=\"/opt/node 24/bin/node\" \"/home/u/repos/Gasho 100%%/x\" run\n")
+        assert unit.contains("\nEnvironment=\"PATH=/opt/node 24/bin:/usr/bin\"\n")
+        let mac = "/Users/u/Gasho & <co>'s"
+        let argv: Vec<str> = ["/opt/node 24/bin/node".clone(), "$mac/x"]
+        let plist = launchd_plist(input(argv, mac, "/usr/bin", "/Users/u"))
+        assert plist.contains("<string>/Users/u/Gasho &amp; &lt;co&gt;'s/x</string>")
+        assert !plist.contains("& <co>")
+        assert plist.contains("<string>/Users/u/Library/Logs/gasho-daemon.log</string>")
+    }
+}
+
+test "the checks are listed with their marks the names lined up and a summary" {
+    let checks: Vec<Check> = [
+        check(.Ok, "Node.js", "24.22.2", .None),
+        check(.Warn, "GitHub CLI", "ログインしていません", .Some("gh auth login".clone())),
+        check(.Fail, "登録", "ありません", .Some("register".clone())),
+    ]
+    let text = format_checks(checks, "0.9.0")
+    let lines = std.text.split(text, "\n")
+    assert lines[0] == "gasho-daemon 0.9.0 のセットアップの確認"
+    assert lines[2] == "✓ Node.js     24.22.2"
+    assert lines[3] == "! GitHub CLI  ログインしていません"
+    assert lines[4] == "    → gh auth login"
+    assert lines[5] == "✗ 登録        ありません"
+    assert text.contains("✗ が 1 件あります")
+}
+
+priv fn hooks_of(hooks: str, program: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let c = hooks_check("{\"hooks\":$hooks}", "/h/.claude/settings.json", 7741u16, program)
+    "${level_name(c.level)} ${c.detail}"
+}
+
+priv fn config_json(program: str, port: u16) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    gasho.json.write(gasho.hooks.hooks_config(program, port))
+}
+
+test "doctor takes the relays hooks for installed and asks for them again in place of HTTP ones" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-se-")?
+        defer t.close() catch { _ => {} }
+        let program = gasho.util.join(t.path(), "gasho-daemon")
+        gasho.testhost.write_program(program, "#!/bin/sh\n")
+        let all = config_json(program, 7741u16)
+        assert hooks_of(all, program) == "ok /h/.claude/settings.json に入っています"
+        let parsed = gasho.json.parse(all) catch { _ => gasho.json.Value.Null }
+        let without = gasho.json.object_new()
+        if parsed is .Obj(o) {
+            for k in gasho.js.keys(o) {
+                if k != "PermissionRequest" { without.set(k, o.get_cloned(k) ?? gasho.json.Value.Null) }
+            }
+        }
+        assert hooks_of(gasho.json.write(without), program) == "warn PermissionRequest が入っていません"
+        let http = "{\"Stop\":[{\"hooks\":[{\"type\":\"http\",\"url\":\"http://127.0.0.1:7741/hooks\"}]}]}"
+        assert hooks_of(http, program) == "warn 古い形（HTTP）です"
+        // Another daemon's port.
+        assert hooks_of(config_json(program, 7811u16), program) == "warn 入っていません"
+    }
+}
+
+priv fn checks_of(answers: bool, status: str) -> str {
+    let value: Option<gasho.json.Value> = if status.is_empty() { .None } else { .Some(gasho.json.parse(status) catch { _ => gasho.json.Value.Null }) }
+    let out: Vec<str> = []
+    for c in daemon_checks("gasho-daemon", 7741u16, "/state/hooks-7741.sock", answers, value) {
+        out.push("${level_name(c.level)} ${c.detail}")
+    }
+    std.text.join(out, "|")
+}
+
+// 4rtofl/Gasho.Epic#1425
+test "doctor takes gasho daemon for running by its hook socket and tells what keeps the hooks from arriving" {
+    let runs = "ok 動いています（/state/hooks-7741.sock）"
+    assert checks_of(true, "{\"ok\":true,\"hookSocketError\":null,\"hookPortError\":null}") == runs
+    // Another program has the port.
+    assert checks_of(true, "{\"ok\":true,\"hookPortError\":\"Address already in use\"}") == "$runs|warn 127.0.0.1:7741 が使えません（Address already in use）"
+    // It runs, without its hook socket.
+    assert checks_of(false, "{\"ok\":true,\"hookSocketError\":\"the path is too long\"}") == "warn 動いていますが、hook を受けられません（/state/hooks-7741.sock: the path is too long）"
+    assert checks_of(false, "") == "warn 動いていません"
+}
+
+priv fn with_mode(file: str, mode: u32) needs { gasho.c.C, std.mem.Arena } {
+    let c = std.ffi.CStr.from_str(file) catch { _ => { return } }
+    let _ = gasho.c.C.chmod(c, mode)
+}
+
+priv fn program_in_dir(dir: str, name: str, mode: u32) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let p = gasho.util.join(dir, name)
+    gasho.testhost.write_program(p, "#!/bin/sh\n")
+    with_mode(p, mode)
+    p
+}
+
+priv fn of_hooks(hooks_program: str, current: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    hooks_of(config_json(hooks_program, 7741u16), current)
+}
+
+test "doctor fails the relays hooks whose program is gone and warns of one other than this" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-se-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let current = program_in_dir(dir, "current-gasho-daemon", 0o755u32)
+        let built = program_in_dir(dir, "it's built", 0o755u32)
+        let not_runnable = program_in_dir(dir, "not-runnable", 0o644u32)
+        // Built from a clone, then removed (cargo clean) or moved: every hook would fail.
+        let gone = gasho.util.join(dir, "target/release/gasho-daemon")
+        assert of_hooks(gone, current) == "fail 動かすプログラムがありません（$gone）"
+        assert of_hooks(not_runnable, current) == "fail 動かすプログラムがありません（$not_runnable）"
+        assert of_hooks("", current) == "fail 動かすプログラムがありません（（空））"
+        // There and runnable, but not the gasho-daemon hooks install would write now.
+        assert of_hooks(built, current) == "warn $built を動かします（今の gasho-daemon は $current）"
+        assert of_hooks(current, current).starts_with("ok ")
+    }
+}
+
+priv fn host_json(path: str) -> str {
+    let o = gasho.json.object_new()
+    o.set_str("path", path)
+    gasho.json.write(o)
+}
+
+priv fn browsers(chrome: str, edge: str) -> Vec<Browser> {
+    [Browser { name: "Chrome".clone(), dir: chrome.clone() }, Browser { name: "Edge".clone(), dir: edge.clone() }]
+}
+
+test "claude in chrome the native messaging host is looked for in each browsers folder and the program it names must run" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-se-")?
+        defer t.close() catch { _ => {} }
+        let chrome = gasho.util.join(t.path(), "chrome")
+        let edge = gasho.util.join(t.path(), "edge")
+        let none = chrome_host_check(browsers(chrome, edge))
+        assert level_name(none.level) == "ok"
+        assert none.detail.contains("このマシンの Chrome にはつながりません")
+
+        std.sys.Fs.make_dir_all(edge)?
+        let gone = gasho.util.join(t.path(), "gone.sh")
+        std.sys.write_text(gasho.util.join(edge, CHROME_HOST), host_json(gone))?
+        let broken = chrome_host_check(browsers(chrome, edge))
+        assert level_name(broken.level) == "warn"
+        assert broken.detail.contains("Edge の native messaging host が起動するプログラムがありません")
+
+        let program = gasho.util.join(t.path(), "host.sh")
+        gasho.testhost.write_program(program, "#!/bin/sh\n")
+        std.sys.Fs.make_dir_all(chrome)?
+        std.sys.write_text(gasho.util.join(chrome, CHROME_HOST), host_json(program))?
+        let ok = chrome_host_check(browsers(chrome, edge))
+        assert level_name(ok.level) == "ok"
+        assert ok.detail.starts_with("Chrome の native messaging host があります")
+    }
+}
+
+// setup.test.ts:349
+test "the browsers folders of native messaging hosts are those of macos and linux" {
+    let mac = native_host_dirs_on("/h", "macos")
+    assert mac[0].name == "Chrome" && mac[0].dir == "/h/Library/Application Support/Google/Chrome/NativeMessagingHosts"
+    let linux = native_host_dirs_on("/h", "linux")
+    assert linux[0].name == "Chrome" && linux[0].dir == "/h/.config/google-chrome/NativeMessagingHosts"
+    assert native_host_dirs_on("/h", "windows").is_empty()
+    // This machine's are those of its system.
+    let here = native_host_dirs("/h")
+    assert here.len() == linux.len() || here.len() == mac.len()
+}
+
+priv fn cellar_text(node: str) -> str needs { gasho.c.C } {
+    match cellar_node(node) {
+        .Some(c) => "${c.prefix} ${c.formula}"
+        .None => "none".clone()
+    }
+}
+
+/// The Node.js a link names: `cellar` itself, and `link` that resolves to `to`.
+priv fn stable_of(node: str, cellar: str, link: str, to: str) -> str needs { gasho.c.C } {
+    stable_node(node, { f => if f == cellar { .Some(cellar.clone()) } else if f == link { .Some(to.clone()) } else { .None } })
+}
+
+test "homebrews folder for a version of node is recognized and the service names a link that stays" {
+    provide { gasho.c.C } {
+        assert cellar_text("/opt/homebrew/Cellar/node/26.13.0_1/bin/node") == "/opt/homebrew node"
+        assert cellar_text("/usr/local/Cellar/node@24/24.22.2/bin/node") == "/usr/local node@24"
+        for other in ["/opt/homebrew/bin/node", "/opt/homebrew/opt/node/bin/node", "/home/u/.local/opt/node-v24.22.2-linux-x64/bin/node", "/home/u/.nvm/versions/node/v24.22.2/bin/node"] {
+            assert cellar_text(other) == "none"
+        }
+        let cellar = "/opt/homebrew/Cellar/node/26.13.0_1/bin/node"
+        assert stable_of(cellar, cellar, "/opt/homebrew/opt/node/bin/node", cellar) == "/opt/homebrew/opt/node/bin/node"
+        assert stable_of(cellar, cellar, "/opt/homebrew/bin/node", cellar) == "/opt/homebrew/bin/node"
+        // bin/node is another formula's (node@24 linked), opt/node is gone: the Cellar path stays.
+        assert stable_of(cellar, cellar, "/opt/homebrew/bin/node", "/opt/homebrew/Cellar/node@24/24.22.2/bin/node") == cellar
+        // Not a Cellar's: nothing is looked up.
+        for node in ["/home/u/.local/opt/node-v24.22.2-linux-x64/bin/node", "/usr/bin/node"] {
+            assert stable_node(node, { f => assert false; .None }) == node
+        }
+    }
+}
+
+// node-path.test.ts:42
+test "a keg only node 24 not linked in bin gets its link in opt" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-brew-")?
+        defer t.close() catch { _ => {} }
+        let prefix = match realpath(t.path()) { .Some(p) => p, .None => { assert false; return } }
+        let keg = gasho.util.join(prefix, "Cellar/node@24/24.22.2")
+        std.sys.Fs.make_dir_all(gasho.util.join(keg, "bin"))?
+        std.sys.write_text(gasho.util.join(keg, "bin/node"), "")?
+        std.sys.Fs.make_dir_all(gasho.util.join(prefix, "opt"))?
+        std.sys.Fs.symlink("../Cellar/node@24/24.22.2", gasho.util.join(prefix, "opt/node@24"))?
+        let node = match realpath(gasho.util.join(keg, "bin/node")) { .Some(p) => p, .None => { assert false; return } }
+        assert stable_node(node, { f => realpath(f) }) == gasho.util.join(prefix, "opt/node@24/bin/node")
+    }
+}
+
+priv fn checked(text: str, command: str, to: str) -> str needs { gasho.c.C } {
+    match service_node_check(text, command, { n => if to.is_empty() { n.clone() } else { to.clone() } }) {
+        .Some(c) => "${level_name(c.level)}|${c.detail}|${c.hint ?? "".clone()}"
+        .None => "none".clone()
+    }
+}
+
+priv fn node_plist(node: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let a: Vec<str> = [node.clone(), "/h/cli.js".clone()]
+    launchd_plist(input(a, "/h", "/usr/bin", "/h"))
+}
+
+test "the nodejs of a services file is read back and doctor warns about homebrews folder for one version" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let argv: Vec<str> = ["/opt/n%de \"x\"/bin/node".clone(), "/h/cli.js".clone()]
+        assert service_node(systemd_unit(input(argv, "/h", "/usr/bin", "/h"))) == .Some("/opt/n%de \"x\"/bin/node".clone())
+        let argv: Vec<str> = ["/a&b/<n>/node".clone(), "/h/cli.js".clone()]
+        assert service_node(launchd_plist(input(argv, "/h", "/usr/bin", "/h"))) == .Some("/a&b/<n>/node".clone())
+        assert service_node("ExecStart=/usr/bin/node /h/cli.js run\n") == .Some("/usr/bin/node".clone())
+        assert service_node("nothing here").is_none()
+
+        let cellar = "/opt/homebrew/Cellar/node/26.13.0_1/bin/node"
+        let warn = checked(node_plist(cellar), "npx gasho-daemon", "/opt/homebrew/opt/node/bin/node")
+        assert warn.starts_with("warn|")
+        assert warn.contains("26.13.0_1")
+        assert warn.contains("/opt/homebrew/opt/node/bin/node")
+        assert checked(node_plist(cellar), "npx gasho-daemon", "").contains("版が変わっても変わらないパス")
+        assert checked(node_plist("/opt/homebrew/opt/node/bin/node"), "x", "").starts_with("ok|")
+        assert checked("", "x", "") == "none"
+    }
+}
+
+test "on macos launchd starts the copy itself and the agent of the form before is rewritten to it only as written" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let layout = gasho.install.layout_in("/Users/u/.local/share/gasho/daemon")
+        let node = "/opt/homebrew/opt/node/bin/node"
+        let path = service_path(node, .Some("/usr/bin:/bin".clone()))
+        // The program launchd starts is the copy, at the path that stays across versions.
+        let copy = launchd_plist(input(gasho.install.copy_argv(layout), "/Users/u", path, "/Users/u"))
+        assert form_name(service_form(copy, layout)) == "copy"
+        assert join_argv(service_argv(copy)) == "/Users/u/.local/share/gasho/daemon/gasho-daemon|run"
+        // It names no Node.js.
+        assert service_node(copy).is_none()
+        assert path.starts_with("/opt/homebrew/opt/node/bin:")
+        // The agent of the form before: the same file but for what launchd starts.
+        let before = launchd_plist(input(gasho.install.managed_argv(node, layout), "/Users/u", path, "/Users/u"))
+        assert copy_plist_of(before, layout) == .Some(copy.clone())
+        // The copy's already, a systemd unit, one changed by hand, another layout's: left as they are.
+        assert copy_plist_of(copy, layout).is_none()
+        let unit = systemd_unit(input(gasho.install.managed_argv(node, layout), "/Users/u", path, "/Users/u"))
+        assert copy_plist_of(unit, layout).is_none()
+        let by_hand = before.replace("<integer>5</integer>", "<integer>10</integer>")
+        assert by_hand != before
+        assert copy_plist_of(by_hand, layout).is_none()
+        assert copy_plist_of(before, gasho.install.layout_in("/elsewhere")).is_none()
+    }
+}
+
+priv fn words(s: ServiceStep) -> str { std.text.join(s.argv, " ") }
+
+test "launchd replaces the agent as the TypeScript one does" {
+    let steps = launchd_replace_commands("local.gasho.daemon", "/h/a.plist", 501u32)
+    assert words(steps[0]) == "launchctl bootout gui/501/local.gasho.daemon"
+    assert steps[0].may_fail && steps[1].may_fail && !steps[2].may_fail
+    assert steps[1].argv[2] == "i=0; while launchctl print \"$$1\" >/dev/null 2>&1; do i=$$((i+1)); [ \"$$i\" -ge 50 ] && exit 0; sleep 0.2; done"
+    assert std.text.join(steps[2].argv, "\x01") == "/bin/sh\x01-c\x01n=0; until launchctl bootstrap \"$$1\" \"$$2\" 2>/dev/null; do n=$$((n+1)); sleep 1; if [ \"$$n\" -ge 5 ]; then exec launchctl bootstrap \"$$1\" \"$$2\"; fi; done\x01sh\x01gui/501\x01/h/a.plist"
+}
+
+priv fn argv_lines(steps: Vec<ServiceStep>) -> str {
+    let out: Vec<str> = []
+    for s in steps { out.push(words(s)) }
+    std.text.join(out, "\n")
+}
+
+test "service install writes the unit where systemd or launchd reads it and restarts the daemon with it" {
+    assert service_file_on("/home/u", "linux", .None) == .Some("/home/u/.config/systemd/user/gasho-daemon.service".clone())
+    assert service_file_on("/home/u", "linux", .Some("".clone())) == service_file_on("/home/u", "linux", .None)
+    assert service_file_on("/home/u", "linux", .Some("/cfg".clone())) == .Some("/cfg/systemd/user/gasho-daemon.service".clone())
+    assert service_file_on("/Users/u", "macos", .Some("/cfg".clone())) == .Some("/Users/u/Library/LaunchAgents/local.gasho.daemon.plist".clone())
+    assert service_file_on("C:/u", "windows", .None).is_none()
+    let linux = activate_commands_on("linux", "/x", 1000u32)
+    assert argv_lines(linux) == "systemctl --user daemon-reload\nsystemctl --user enable gasho-daemon\nsystemctl --user restart gasho-daemon"
+    for s in activate_commands_on("linux", "/x", 1000u32) { assert !s.may_fail }
+    let plist = "/Users/u/Library/LaunchAgents/local.gasho.daemon.plist"
+    assert argv_lines(activate_commands_on("macos", plist, 501u32)) == argv_lines(launchd_replace_commands(LAUNCHD_LABEL, plist, 501u32))
+}
+
+// launchd.test.ts: the commands that replace the agent, run against a fake launchctl that behaves as the one in
+// 4rtofl/Gasho.Legacy#87. This machine's launchd and systemd are not touched.
+
+priv fn fake_launchctl() -> str {
+    let s = ""
+    for l in ["#!/bin/sh", "dir=$$(dirname \"$$0\")", "echo \"$$*\" >> \"$$dir/calls\"", "left=$$(cat \"$$dir/left\" 2>/dev/null || echo 0)", "fails=$$(cat \"$$dir/fails\" 2>/dev/null || echo 0)", "case \"$$1\" in", "  bootout) exit 0 ;;", "  print)", "    if [ \"$$left\" -gt 0 ]; then echo $$((left - 1)) > \"$$dir/left\"; exit 0; fi", "    echo \"Could not find service\" >&2; exit 113 ;;", "  bootstrap)", "    if [ \"$$left\" -gt 0 ] || [ \"$$fails\" -gt 0 ]; then", "      [ \"$$fails\" -gt 0 ] && echo $$((fails - 1)) > \"$$dir/fails\"", "      echo \"Bootstrap failed: 5: Input/output error\" >&2; exit 5", "    fi", "    exit 0 ;;", "esac"] {
+        s.push(l)
+        s.push("\n")
+    }
+    s
+}
+
+/// A sleep that only notes how long it was asked to wait.
+priv const FAKE_SLEEP: str = "#!/bin/sh\necho \"$$*\" >> \"$$(dirname \"$$0\")/slept\"\n"
+
+priv const PLIST: str = "/Users/u/Library/LaunchAgents/local.gasho.daemon.plist"
+priv const BOOTSTRAP: str = "bootstrap gui/501 /Users/u/Library/LaunchAgents/local.gasho.daemon.plist"
+priv const PRINT: str = "print gui/501/local.gasho.daemon"
+
+priv struct Replaced {
+    calls: str
+    slept: str
+    error: str
+}
+
+/// Runs the commands as `gasho-daemon install` does on macOS, with the fakes first on PATH. `left`: how many more
+/// `launchctl print` find the old agent; `fails`: how many bootstraps fail anyway.
+priv fn replace_agent(left: u32, fails: u32) -> Replaced needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let out = Replaced { calls: "".clone(), slept: "".clone(), error: "could not make a folder".clone() }
+    let t = std.test.TempDir.new_in("/tmp", "gasho-se-") catch { _ => { return out } }
+    defer t.close() catch { _ => {} }
+    let dir = t.path().clone()
+    gasho.testhost.write_program(gasho.util.join(dir, "launchctl"), fake_launchctl())
+    gasho.testhost.write_program(gasho.util.join(dir, "sleep"), FAKE_SLEEP)
+    std.sys.write_text(gasho.util.join(dir, "left"), "$left") catch { _ => {} }
+    std.sys.write_text(gasho.util.join(dir, "fails"), "$fails") catch { _ => {} }
+    let path = "$dir:${gasho.c.env("PATH") ?? "".clone()}"
+    let error = match try { gasho.installer.run_steps(activate_commands_on("macos", PLIST, 501u32), .Some(path))? } {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+    let calls = gasho.js.trim(gasho.fsx.read_text(gasho.util.join(dir, "calls")) ?? "".clone())
+    let slept = gasho.js.trim(gasho.fsx.read_text(gasho.util.join(dir, "slept")) ?? "".clone())
+    Replaced { calls: calls.replace("\n", "|"), slept: slept.replace("\n", "|"), error: error }
+}
+
+test "bootstrap waits until launchd has let the old agent go after bootout" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let r = replace_agent(3u32, 0u32)
+        assert r.error == ""
+        assert r.calls == "bootout gui/501/local.gasho.daemon|$PRINT|$PRINT|$PRINT|$PRINT|$BOOTSTRAP"
+        assert r.slept == "0.2|0.2|0.2"
+    }
+}
+
+test "an agent that was not loaded is bootstrapped at once" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let r = replace_agent(0u32, 0u32)
+        assert r.error == ""
+        assert r.calls == "bootout gui/501/local.gasho.daemon|$PRINT|$BOOTSTRAP"
+        assert r.slept == ""
+    }
+}
+
+test "a bootstrap that fails anyway is tried again a second later" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let r = replace_agent(0u32, 2u32)
+        assert r.error == ""
+        assert r.calls.ends_with("|$PRINT|$BOOTSTRAP|$BOOTSTRAP|$BOOTSTRAP")
+        assert r.slept == "1|1"
+    }
+}
+
+test "bootstrap gives up after its tries with launchctls error of the last one" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let r = replace_agent(0u32, 100u32)
+        let n: u64 = 0
+        for c in std.text.split(r.calls, "|") { if c == BOOTSTRAP { n += 1 } }
+        assert n == LAUNCHD_BOOTSTRAP_RETRIES.to_u64() + 1
+        // The last try is not quiet: launchctl's error goes to stderr, and the step fails with its status.
+        assert r.error.contains("exit status: 5")
+    }
+}
+
+test "doctor tells what of the state folder others can read and how to narrow it" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-se-")?
+        defer t.close() catch { _ => {} }
+        with_mode(t.path(), 0o700u32)
+        let file = gasho.util.join(t.path(), "accounts.json")
+        std.sys.write_text(file, "{}")?
+        with_mode(file, 0o600u32)
+        assert level_name(modes_check(t.path()).level) == "ok"
+        with_mode(file, 0o644u32)
+        let c = modes_check(t.path())
+        assert level_name(c.level) == "warn"
+        assert c.detail.contains("accounts.json（644）")
+        assert (c.hint ?? "".clone()).contains("chmod 600 '$file'")
+    }
+}

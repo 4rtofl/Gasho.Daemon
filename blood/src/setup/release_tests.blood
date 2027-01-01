@@ -1,0 +1,224 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// release/tests.rs: reading the releases from a stand-in for gasho.4rtofl.org/daemon/ (release_fake_tests.blood).
+
+namespace gasho.release
+
+priv fn latest_of(base: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } {
+    match try latest_version(base) {
+        .Ok(v) => match v { .Some(v) => "ok $v", .None => "none".clone() }
+        .Err(e) => "error ${e.message}"
+    }
+}
+
+priv fn manifest_of(base: str, version: str) -> Result<Manifest, str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } {
+    match try manifest(base, version) {
+        .Ok(m) => .Ok(m)
+        .Err(e) => .Err(e.message.clone())
+    }
+}
+
+priv fn download_of(url: str, asset: Asset, to: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, gasho.native.Native, gasho.c.C } {
+    match try download(url, asset, to) {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+priv fn unpack_of(tarball: str, into: str) -> str needs { gasho.c.C } {
+    match try unpack(tarball, into) {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+priv fn parse_of(text: str, version: Option<str>) -> str {
+    match try parse_manifest(text, version) {
+        .Ok(_) => "ok".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+test "the latest version is none while there are pre-releases only" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-rel-")?
+        defer t.close() catch { _ => {} }
+        with_fake_server("${t.path()}/server", { s =>
+            assert latest_of(s.base) == "none"
+            let m = fake_release(s, release_of("1.2.3", Contents {}))
+            fake_body(s, "/latest.json", std.bytes.of_str(fake_manifest_json(m)))
+            assert latest_of(s.base) == "ok 1.2.3"
+            fake_status(s, "/latest.json", 500u64)
+            let e = latest_of(s.base)
+            assert e.contains("latest.json を読めませんでした：HTTP 500")
+            fake_body(s, "/latest.json", std.bytes.of_str("{\"version\":\"latest\"}"))
+            assert latest_of(s.base).contains("manifest.json に版がありません")
+        })
+    }
+}
+
+// 4rtofl/Gasho.Daemon#343: there is one version of gasho-daemon, always the latest; /stable/ is never read.
+test "the latest version is always the one of latest.json" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-rel-")?
+        defer t.close() catch { _ => {} }
+        with_fake_server("${t.path()}/server", { s =>
+            assert latest_url(s.base) == "${s.base}/latest.json"
+            let newer = fake_release(s, release_of("1.3.0", Contents {}))
+            fake_body(s, "/latest.json", std.bytes.of_str(fake_manifest_json(newer)))
+            let older = fake_release(s, release_of("1.2.3", Contents {}))
+            fake_body(s, "/stable/latest.json", std.bytes.of_str(fake_manifest_json(older)))
+            assert latest_of(s.base) == "ok 1.3.0"
+            for p in fake_asked(s) { assert !p.contains("/stable/") }
+        })
+    }
+}
+
+priv fn with_platform(platform: str) -> str {
+    "{\"version\":\"1.2.3\",\"platforms\":{\"linux-x64\":$platform}}"
+}
+
+test "a manifest is read with the tarball of each machine and one that is not believed is refused" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-rel-")?
+        defer t.close() catch { _ => {} }
+        with_fake_server("${t.path()}/server", { s =>
+            let r = release_of("1.2.3", Contents {})
+            let m = fake_release(s, r)
+            assert manifest_of(s.base, "1.2.3") == .Ok(m.clone())
+            assert manifest_of(s.base, "1.2.4") == .Err("gasho-daemon 1.2.4 のリリースがありません（${s.base}/1.2.4/manifest.json が 404）。")
+            // Another version's manifest at this version's place.
+            fake_body(s, "/1.2.4/manifest.json", std.bytes.of_str(fake_manifest_json(m)))
+            if manifest_of(s.base, "1.2.4") is .Err(e) {
+                assert e.contains("版が 1.2.4 ではなく 1.2.3 でした")
+            } else {
+                assert false
+            }
+        })
+        let sha = ""
+        let upper = ""
+        for _ in 0..64u64 {
+            sha.push("a")
+            upper.push("A")
+        }
+        let cases: Vec<str> = [
+            "{\"file\":\"../../x.tar.gz\",\"sha256\":\"$sha\",\"size\":1}",
+            "{\"file\":\".hidden\",\"sha256\":\"$sha\",\"size\":1}",
+            "{\"file\":\"a/b.tar.gz\",\"sha256\":\"$sha\",\"size\":1}",
+            "{\"file\":\"x.tar.gz\",\"sha256\":\"$upper\",\"size\":1}",
+            "{\"file\":\"x.tar.gz\",\"sha256\":\"$sha\",\"size\":0}",
+            "{\"file\":\"x.tar.gz\",\"sha256\":\"$sha\",\"size\":-1}",
+            "{\"file\":\"x.tar.gz\",\"sha256\":\"$sha\"}",
+        ]
+        for p in cases {
+            assert parse_of(with_platform(p), .Some("1.2.3".clone())) == "manifest.json の linux-x64 の書き方が正しくありません。"
+        }
+        assert parse_of("<html>", .None).contains("JSON ではありません")
+    }
+}
+
+test "a tarball is downloaded through the redirects and checked against its size and SHA-256" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-rel-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        with_fake_server("$dir/server", { s =>
+            let r = release_of("1.2.3", Contents {})
+            let m = fake_release(s, r)
+            let asset = match m.platform(gasho.install.machine()) { .Some(a) => a, .None => { assert false; return } }
+            let url = asset_url(s.base, "1.2.3", asset)
+            let to = "$dir/a.tar.gz"
+            assert download_of(url, asset, to) == ""
+            assert gasho.fsx.exists(to)
+            if (try std.sys.Fs.read(to)) is .Ok(got) {
+                assert got.view_of().len() == r.tarball.len()
+                assert fake_sha256(s, got.view_of()) == asset.sha256
+            } else {
+                assert false
+            }
+            let asked = fake_asked(s)
+            assert asked.len() == 3
+            assert asked[0].starts_with("/daemon/1.2.3/") && asked[1].starts_with("/daemon/github/")
+            assert asked[2].starts_with("/daemon/assets/")
+
+            // Unpacked flat, with the mode of each file.
+            let into = "$dir/release"
+            std.sys.Fs.make_dir_all(into) catch { _ => {} }
+            assert unpack_of(to, into) == ""
+            assert gasho.installer.whole_release(into)
+            let o = gasho.proc.Run { timeout_ms: 10000u64 }
+            let out = match try gasho.proc.run("$into/gasho-daemon", Vec.new(), o) { .Ok(r) => r.stdout.clone(), .Err(e) => e.message.clone() }
+            assert out == "1.2.3\n"
+
+            // Each way it can go wrong leaves the download for the caller to remove, and says why.
+            let tarball = r.tarball[0..r.tarball.len()]
+            let path = fake_tarball_path("1.2.3")
+            fake_cut(s, path, tarball, 100u64)
+            let e = download_of(url, asset, "$dir/cut")
+            assert e.contains("途中で切れました（100 バイト）")
+            fake_status(s, path, 404u64)
+            assert download_of(url, asset, "$dir/missing") == "$url がありません（404）。"
+            let other = std.slice.to_vec(tarball)
+            other[20u64] = other[20u64] ^ 1u8
+            fake_body(s, path, other[0..other.len()])
+            let e = download_of(url, asset, "$dir/other")
+            assert e.contains("の SHA-256 が manifest.json と合いません")
+            assert e.contains(asset.sha256)
+            let longer = std.slice.to_vec(tarball)
+            for b in std.bytes.of_str("more") { longer.push(b) }
+            fake_body(s, path, longer[0..longer.len()])
+            let e = download_of(url, asset, "$dir/longer")
+            assert e.contains("manifest.json の大きさ") && e.contains("より大きいので")
+            fake_body(s, path, tarball[0..(tarball.len() - 1)])
+            assert download_of(url, asset, "$dir/shorter").contains("と合いません")
+            // The file it would download into is there already: nothing is written over.
+            fake_body(s, path, tarball)
+            std.sys.write_text("$dir/there", "x") catch { _ => {} }
+            assert !download_of(url, asset, "$dir/there").is_empty()
+            assert gasho.fsx.read_text("$dir/there") == .Some("x".clone())
+        })
+    }
+}
+
+test "a tarball with an entry outside its folder is not unpacked there" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-rel-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let r = release_of("1.2.3", Contents { extra: .Some("../outside".clone()) })
+        let tarball = "$dir/a.tar.gz"
+        std.sys.Fs.write(tarball, r.tarball.clone())?
+        std.sys.Fs.make_dir_all("$dir/in")?
+        // The tar crate skips it (or fails): either way nothing lands outside.
+        let _ = unpack_of(tarball, "$dir/in")
+        assert !std.sys.Fs.exists("$dir/outside")?
+        std.sys.write_text(tarball, "not gzip")?
+        std.sys.Fs.make_dir_all("$dir/in2")?
+        assert unpack_of(tarball, "$dir/in2").contains("を展開できませんでした")
+    }
+}
+
+// The real releases (through gasho.4rtofl.org/daemon/'s redirects to GitHub), run by hand on the network: with
+// GASHO_TEST_REAL_RELEASES set. Rust's test of it is #[ignore].
+test "the real releases are downloaded through their redirects" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        if gasho.c.env("GASHO_TEST_REAL_RELEASES").is_none() { return }
+        let base = gasho.install.releases_base()
+        let version = gasho.c.env("GASHO_DAEMON_CHECK_VERSION") ?? "1.0.1".clone()
+        let t = std.test.TempDir.new_in("/tmp", "gasho-rel-")?
+        defer t.close() catch { _ => {} }
+        let m = match manifest_of(base, version) { .Ok(m) => m, .Err(_) => { assert false; return } }
+        assert !m.platforms.is_empty()
+        for p in m.platforms {
+            let to = "${t.path()}/${p.asset.file}"
+            assert download_of(asset_url(base, version, p.asset), p.asset, to) == ""
+            let into = "${t.path()}/${p.name}"
+            std.sys.Fs.make_dir_all(into)?
+            assert unpack_of(to, into) == ""
+            assert gasho.installer.whole_release(into)
+        }
+        std.sys.Stdio.eprintln("latest: ${latest_of(base)}")
+    }
+}

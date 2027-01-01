@@ -24,6 +24,7 @@ pub struct Daemon {
     pub screen: gasho.daemon.screen.State
     pub accounts: gasho.daemon.accounts.State
     pub shells: gasho.daemon.shells.State
+    pub updates: gasho.daemon.updates.State
     /// Answers of held hooks and of control requests, sent by the loop after what is being handled.
     pub hook_replies: Vec<Reply>
     pub control_replies: Vec<Reply>
@@ -57,8 +58,9 @@ pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon needs { std.sys.Fs, ga
         files: move files
         plugins: gasho.daemon.plugins.new()
         screen: gasho.daemon.screen.new()
-        accounts: gasho.daemon.accounts.new()
+        accounts: gasho.daemon.accounts.new_for(cfg)
         shells: gasho.daemon.shells.new()
+        updates: gasho.daemon.updates.new()
         hook_replies: Vec.new()
         control_replies: Vec.new()
     }
@@ -95,6 +97,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
         .Ok(l) => l
         .Err(_) => {
             gasho.util.log("cannot start: the signals cannot be watched")
+            gasho.daemon.updates.record_start_failure("the signals cannot be watched")
             return 1u8
         }
     }
@@ -102,9 +105,15 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
         .Ok(h) => h
         .Err(why) => {
             gasho.util.log("cannot start: $why")
+            gasho.daemon.updates.record_start_failure(why)
             gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
             return 1u8
         }
+    }
+    // The relays go to the socket, now that no other gasho-daemon runs with this state folder: one from before the socket
+    // takes only the HTTP hooks.
+    if hooks.socket_error.is_none() {
+        gasho.hooks.replace_http_hooks(gasho.util.join(cfg.claude_dir, "settings.json"), gasho.terminals.lasting_program(), cfg.hook_port)
     }
     let control = gasho.daemon.control_listener(mut l, cfg)
     let hello = gasho.json.write(gasho.proto.DaemonToHub.write(gasho.proto.DaemonToHub.Hello(gasho.proto.DaemonToHubHello { daemon_version: DAEMON_VERSION, machine_id: cfg.machine_id.clone(), token: cfg.token.clone() })))
@@ -113,6 +122,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
         .Ok(k) => k
         .Err(_) => {
             gasho.util.log("cannot start: no connection to the Gasho server can be made")
+            gasho.daemon.updates.record_start_failure("no connection to the Gasho server can be made")
             gasho.daemon.close_listeners(mut l, move hooks, move control)
             gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
             return 1u8
@@ -121,8 +131,14 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
     let state = Running { daemon: new(move cfg), stop: .None }
     state.daemon.accounts.hook_socket_error = hooks.socket_error.clone()
     state.daemon.accounts.hook_port_error = hooks.port_error.clone()
+    gasho.daemon.updates.forget_channel(state.daemon.cfg.state_dir)
+    gasho.daemon.updates.start_updates(mut state.daemon, gasho.daemon.updates.this_setup())
+    gasho.daemon.updates.begin_trial(mut state.daemon, mut l)
+    gasho.daemon.accounts.start(mut state.daemon)
     gasho.daemon.sessions.start(mut state.daemon, mut l)
+    gasho.daemon.updates.trial_started(mut state.daemon, mut l)
     let code: u8 = 0
+    let updated = false
     loop {
         match gasho.rt.next(mut l) {
             .Event(e) => match move e {
@@ -140,9 +156,14 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
                 .Screen(e) => gasho.daemon.screen.on_event(mut state.daemon, mut l, e.clone()),
                 .Accounts(e) => gasho.daemon.accounts.on_event(mut state.daemon, mut l, e.clone()),
                 .Shells(e) => gasho.daemon.shells.on_event(mut state.daemon, mut l, e.clone()),
+                .Updates(e) => gasho.daemon.updates.on_event(mut state.daemon, mut l, move e),
             },
             .Timer { name, arg } => gasho.daemon.on_timer(mut state.daemon, mut l, name, arg),
-            .Signal(_) => break,
+            .Signal(_) => {
+                // On trial, a stop is no failure: the next start tries this version again.
+                gasho.daemon.updates.stopping(state.daemon)
+                break
+            }
             .Ready(token) => {
                 gasho.daemon.on_hook_socket(mut hooks, mut l, mut state.daemon, token)
                 gasho.daemon.on_control_socket(mut control, mut l, mut state.daemon, token)
@@ -152,8 +173,16 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
         }
         gasho.daemon.flush_replies(mut hooks, mut control, mut l, mut state.daemon)
         link.flush(mut state.daemon.hub)
+        if state.daemon.updates.quit is .Some(q) {
+            code = q
+            updated = q == gasho.selfupdate.UPDATE_EXIT_CODE.to_u8()
+            break
+        }
     }
     link.flush(mut state.daemon.hub)
+    // An update switched `current`: to a version without `hooks relay` (back to one before it), the hooks must be HTTP
+    // ones again.
+    if updated { gasho.hooks.fit_hooks_to_current(gasho.install.layout_of()) }
     // As the Rust version (std::process::exit): the connection's thread may be waiting for a server that does not
     // answer, and is not waited for. What follows releases the rest and is never reached.
     std.sys.Process.exit(code)

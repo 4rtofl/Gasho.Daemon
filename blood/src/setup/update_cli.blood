@@ -1,0 +1,244 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `gasho-daemon update [VERSION]` (update_cli.rs, #26): has the gasho-daemon running as the service update itself, as
+// the "更新" of Gasho's screen does (daemon.update), and waits for the end. Without VERSION, the latest release
+// (<releases>/latest.json): there is one version of gasho-daemon, always the latest, whatever the app
+// (4rtofl/Gasho.Daemon#343). One older than the version that runs is no update: no version goes back by it (a version
+// is gone back to only when named). It asks through the control socket (daemon.status, daemon.update), says each step of
+// the update as the daemon reports it, and once the daemon has switched `current` and ended, waits for the new version's
+// trial by the files of the layout, as `gasho-daemon install` does (installer.blood):
+//
+//   0  the version runs and is confirmed (or ran already)
+//   1  the update failed (nothing changed), or the new version did not start well and went back by itself
+//   2  it had not ended when this stopped waiting
+
+namespace gasho.updatecli
+
+pub const UPDATE_USAGE: str = "  update [VERSION]                                 update the gasho-daemon that runs as a service to VERSION (default:\n                                                   the latest release, unless it is older than the one that runs),\n                                                   as Gasho's screen does, and wait until it runs\n                                                   and is confirmed (0), or failed or went back (1), or is not settled (2)"
+
+/// How long the daemon may take to download, check and switch: the download (release.blood), the check and the inputs
+/// still to type (trial.rs), and some time besides.
+pub const SWITCH_WAIT_MS: u64 = 1080000
+
+pub struct CliFailed {
+    pub message: str
+}
+
+/// What `gasho-daemon update` needs of the world: the control socket, the latest release, where to print, and time.
+pub service UpdateIo {
+    fn request(req: gasho.json.Value) -> Result<gasho.json.Value, str>
+    /// The latest release's version (release::latest_version); None while there is none.
+    fn latest() -> Result<Option<str>, str>
+    fn out(line: str)
+    fn sleep(ms: u64)
+    /// Date.now().
+    fn now() -> i64
+}
+
+pub layer UpdateIo.Live(socket: str, releases: str): UpdateIo needs { std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    fn request(req: gasho.json.Value) -> Result<gasho.json.Value, str> {
+        match try gasho.control.request(socket, gasho.json.write(req), gasho.control.REQUEST_WAIT_MS) {
+            .Ok(v) => .Ok(v)
+            .Err(e) => .Err(e.message.clone())
+        }
+    }
+
+    fn latest() -> Result<Option<str>, str> {
+        match try gasho.release.latest_version(releases) {
+            .Ok(v) => .Ok(v)
+            .Err(e) => .Err(e.message.clone())
+        }
+    }
+
+    fn out(line: str) {
+        let text = "$line\n"
+        let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text))
+    }
+
+    fn sleep(ms: u64) { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+
+    fn now() -> i64 { gasho.time.now_ms() }
+}
+
+pub struct Settings {
+    /// What runs install.sh, for a daemon that does not run as the service.
+    pub install_command: str
+    /// Where the releases are, for the messages.
+    pub releases: str
+    /// Where the service's log is, for the messages.
+    pub log_hint: str
+    pub poll_ms: u64
+    pub switch_wait_ms: u64
+}
+
+/// The daemon's state on the control socket.
+priv struct Status {
+    version: str
+    home: Option<str>
+    update: gasho.proto.DaemonUpdateInfo
+}
+
+priv fn status_of(v: gasho.json.Value) -> Status fails { CliFailed } {
+    if !(v.get("ok") is .Some(.Bool(true))) {
+        let error = v.str_at("error") ?? "no answer".clone()
+        fail CliFailed { message: "gasho-daemon could not say how it runs: $error" }
+    }
+    let given = v.get("update") ?? gasho.json.Value.Null
+    let update = try { gasho.proto.DaemonUpdateInfo.read(given)? } catch {
+        gasho.proto.Bad { message } => { fail CliFailed { message: "a bad answer from gasho-daemon: $message" } }
+    }
+    Status { version: v.str_at("version") ?? "".clone(), home: v.str_at("home"), update: update }
+}
+
+priv fn daemon_status() -> Status needs { UpdateIo } fails { CliFailed } {
+    let req = gasho.json.object_new()
+    req.set_str("op", "daemon.status")
+    match UpdateIo.request(req) {
+        .Ok(v) => status_of(v)?
+        .Err(e) => { fail CliFailed { message: e.clone() } }
+    }
+}
+
+priv fn step_line(step: gasho.proto.DaemonUpdateStep, version: str) -> Option<str> {
+    match step {
+        .Install => .Some("installing gasho-daemon $version (downloading it unless it is installed)")
+        .Check => .Some("checking that gasho-daemon $version starts")
+        .Wait => .Some("waiting for the inputs still to be typed into sessions".clone())
+        .Restart => .Some("switched to gasho-daemon $version; the service starts it")
+        _ => .None
+    }
+}
+
+priv fn usage_text() -> str {
+    "usage: gasho-daemon\n$UPDATE_USAGE"
+}
+
+/// `gasho-daemon update`'s exit code.
+pub fn update_command(args: Vec<str>, o: Settings) -> u8 needs { UpdateIo, std.sys.Fs, std.sys.Clock, std.mem.Arena, gasho.c.C } fails { CliFailed } {
+    let wanted: Option<str> = .None
+    if args.len() == 1 && gasho.install.is_version(args[0]) {
+        wanted = .Some(args[0].clone())
+    } else if args.len() == 1 && !args[0].starts_with("-") {
+        fail CliFailed { message: "not a version: ${args[0]} (x.y.z)\n${usage_text()}" }
+    } else if !args.is_empty() {
+        fail CliFailed { message: usage_text() }
+    }
+    let status = try { daemon_status()? } catch {
+        CliFailed { message } => { fail CliFailed { message: "$message\n\ngasho-daemon updates itself only while it runs as the service install.sh set up. To install it (or set it up again) on this machine:\n  ${o.install_command}" } }
+    }
+    if !status.update.can_update {
+        let said = match status.update.reason { .Some(r) => r.clone(), .None => "this gasho-daemon cannot update itself".clone() }
+        if status.update.command is .Some(c) { said = "$said\n  $c" }
+        fail CliFailed { message: said }
+    }
+    let r_from = status.version.clone()
+    let target = match wanted {
+        .Some(v) => v.clone()
+        .None => {
+            let url = gasho.release.latest_url(o.releases)
+            let latest = match UpdateIo.latest() {
+                .Ok(v) => match v {
+                    .Some(v) => v.clone()
+                    .None => { fail CliFailed { message: "no release is the latest yet at $url (there are pre-releases only): name the version, as gasho-daemon update 1.2.3" } }
+                }
+                .Err(e) => { fail CliFailed { message: e.clone() } }
+            }
+            if gasho.install.is_version(r_from) && gasho.selfupdate.compare_versions(latest, r_from) is .Less {
+                UpdateIo.out("gasho-daemon $r_from runs, which is newer than the latest release ($latest): it stays at $r_from until a newer one is out")
+                return 0u8
+            }
+            latest
+        }
+    }
+    if target == r_from {
+        UpdateIo.out("gasho-daemon $target runs already")
+        return 0u8
+    }
+    let home = match status.home {
+        .Some(h) => h.clone()
+        .None => { fail CliFailed { message: "gasho-daemon did not say where its versions are".clone() } }
+    }
+    let layout = gasho.install.layout_in(home)
+    let trial_ms = status.update.trial_ms ?? gasho.selfupdate.TRIAL_MS
+
+    let since = UpdateIo.now()
+    let req = gasho.json.object_new()
+    req.set_str("op", "daemon.update")
+    req.set_str("version", target)
+    let started = match UpdateIo.request(req) {
+        .Ok(v) => v
+        .Err(e) => { fail CliFailed { message: e.clone() } }
+    }
+    if !(started.get("ok") is .Some(.Bool(true))) {
+        let error = started.str_at("error") ?? "it did not begin".clone()
+        fail CliFailed { message: "gasho-daemon $r_from did not update to $target: $error" }
+    }
+    UpdateIo.out("updating gasho-daemon $r_from to $target")
+
+    // Until the daemon has switched `current` and ended (or the new version answers already).
+    let said: Option<gasho.proto.DaemonUpdateStep> = .None
+    let waited: u64 = 0
+    let restarted = false
+    loop {
+        let answer = try { daemon_status()? }
+        let mut_break = false
+        match answer {
+            .Ok(s) => {
+                if s.version == target { break }
+                if s.update.failed is .Some(f) {
+                    if f.version == target && f.at >= since {
+                        UpdateIo.out("gasho-daemon $r_from did not update to $target: ${f.error}")
+                        return 1u8
+                    }
+                }
+                if s.update.progress is .Some(p) {
+                    if p.version == target {
+                        let name = p.step.name()
+                        let same = match said { .Some(x) => x.name() == name, .None => false }
+                        if !same {
+                            if step_line(p.step, target) is .Some(line) { UpdateIo.out(line) }
+                            if name == "restart" {
+                                restarted = true
+                                mut_break = true
+                            }
+                            said = .Some(gasho.proto.DaemonUpdateStep.from_name(name))
+                        }
+                    }
+                }
+            }
+            // Ended: for the new version, once `current` is switched to it; else it ended for another reason, and the
+            // service starts it again.
+            .Err(_) => if gasho.selfupdate.current_version(layout) == .Some(target.clone()) { mut_break = true }
+        }
+        if mut_break { break }
+        if waited >= o.switch_wait_ms {
+            UpdateIo.out("gasho-daemon $r_from has not switched to $target yet; see the log: ${o.log_hint}")
+            return gasho.installer.EXIT_UNSETTLED
+        }
+        UpdateIo.sleep(o.poll_ms)
+        waited += o.poll_ms
+    }
+    if !restarted {
+        UpdateIo.out("switched to gasho-daemon $target; the service starts it")
+    }
+    let wait = gasho.installer.trial_wait_ms(trial_ms)
+    UpdateIo.out("waiting for gasho-daemon $target to start and be confirmed (its trial takes ${trial_ms / 1000} s; up to ${wait / 1000} s)")
+    match gasho.installer.wait_for_trial(layout, r_from, target, since, wait) {
+        .Some(.Confirmed) => {
+            UpdateIo.out("gasho-daemon $target runs and is confirmed")
+            0u8
+        }
+        .Some(.RolledBack(error)) => {
+            let why = error ?? "no reason recorded".clone()
+            UpdateIo.out("gasho-daemon $target did not start well, so it went back to $r_from: $why")
+            UpdateIo.out("see the log: ${o.log_hint}")
+            gasho.installer.EXIT_ROLLED_BACK
+        }
+        .None => {
+            UpdateIo.out("gasho-daemon $target is not confirmed yet; it goes back to $r_from by itself if it does not start well. See the log: ${o.log_hint}")
+            gasho.installer.EXIT_UNSETTLED
+        }
+    }
+}

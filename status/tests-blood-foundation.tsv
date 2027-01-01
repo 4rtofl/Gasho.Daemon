@@ -51,18 +51,18 @@ config::the_gasho_servers_new_url_is_kept_with_the_same_token_and_machine	ported
 config::credentials_round_trip_in_the_ts_form	ported	blood/src/core/config_tests.blood
 hooks::the_hook_socket_is_its_owners_alone_in_a_folder_that_is_too	skipped	偽の Gasho サーバーで Rust 版と並べて確認（status/blood-foundation.md の場面）。試験は未移植
 hooks::the_port_takes_the_questions_and_the_status_line_of_older_sessions_and_refuses_the_other_hooks	skipped	偽の Gasho サーバーで Rust 版と並べて確認（status/blood-foundation.md の場面）。試験は未移植
-hooks::the_relays_url_names_the_socket_it_goes_to	skipped	未移植（後続の作業）: 試験だけ（relay_socket は移した）
+hooks::the_relays_url_names_the_socket_it_goes_to	ported	blood/src/hooks/install_tests.blood "the relays URL names the socket it goes to"
 hooks::the_hook_server_holds_a_hook_until_it_is_answered_and_answers_others_at_once	skipped	未移植（後続の作業）: 保留する hook（セッションの中心）
 hooks::the_prompt_hook_is_answered_at_once_with_what_is_told_with_the_message	ported	blood/src/daemon/hooks_in_tests.blood（the prompt hook is answered at once with what is told with the message）
 hooks::hook_server_answers_a_pre_tool_use_only_when_on_pre_tool_use_says_claude_code_goes_on_with_the_tool_call_then	skipped	未移植（後続の作業）: 保留する hook（セッションの中心）
-hooks::installed_hook_events_lists_the_events_sent_to_gasho_so_an_install_without_permission_request_can_be_told_apart	skipped	未移植（後続の作業）: hooks install（導入と更新）
+hooks::installed_hook_events_lists_the_events_sent_to_gasho_so_an_install_without_permission_request_can_be_told_apart	ported	blood/src/hooks/install_tests.blood "installed hook events lists the events sent to Gasho so an install without PermissionRequest can be told apart"
 hooks::summarizes_as_hooks_ts	ported	blood/src/hooks/hooks_tests.blood
-hooks::hooks_config_runs_the_relay_with_no_secret_in_it	skipped	未移植（後続の作業）: hooks install（導入と更新）
-hooks::install_hooks_replaces_gashos_own_http_ones_too_and_keeps_the_rest	skipped	未移植（後続の作業）: hooks install（導入と更新）
-hooks::relay_programs_gives_the_program_of_each_relays_hook_unquoted	skipped	未移植（後続の作業）: hooks install（導入と更新）
-hooks::a_version_relays_when_its_usage_lists_hooks_relay	skipped	未移植（後続の作業）: hooks install（導入と更新）
-hooks::hooks_back_to_http_puts_the_http_ones_with_the_secret_in_place_of_the_relays_and_keeps_the_rest	skipped	未移植（後続の作業）: hooks install（導入と更新）
-hooks::the_hooks_go_back_to_http_when_current_goes_to_a_version_without_the_relay	skipped	未移植（後続の作業）: hooks install（導入と更新）
+hooks::hooks_config_runs_the_relay_with_no_secret_in_it	ported	blood/src/hooks/install_tests.blood "hooks config runs the relay with no secret in it"
+hooks::install_hooks_replaces_gashos_own_http_ones_too_and_keeps_the_rest	ported	blood/src/hooks/install_tests.blood "install hooks replaces Gashos own HTTP ones too and keeps the rest"
+hooks::relay_programs_gives_the_program_of_each_relays_hook_unquoted	ported	blood/src/hooks/install_tests.blood "relay programs gives the program of each relays hook unquoted"
+hooks::a_version_relays_when_its_usage_lists_hooks_relay	ported	blood/src/hooks/install_tests.blood "a version relays when its usage lists hooks relay"
+hooks::hooks_back_to_http_puts_the_http_ones_with_the_secret_in_place_of_the_relays_and_keeps_the_rest	ported	blood/src/hooks/install_tests.blood "hooks back to HTTP puts the HTTP ones with the secret in place of the relays and keeps the rest"
+hooks::the_hooks_go_back_to_http_when_current_goes_to_a_version_without_the_relay	ported	blood/src/hooks/install_tests.blood "the hooks go back to HTTP when current goes to a version without the relay"
 hooks::the_relay_passes_a_hook_and_its_answer_with_the_secret	skipped	偽の Gasho サーバーで Rust 版と並べて確認（status/blood-foundation.md の場面）。試験は未移植
 hook_relay::the_hooks_after_a_stop_wait_for_what_the_plugins_say	ported	blood/src/hooks/hooks_tests.blood
 hook_relay::a_stop_goes_without_a_notification_when_the_plugins_say_nothing_or_fail	ported	blood/src/hooks/hooks_tests.blood

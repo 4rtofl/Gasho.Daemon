@@ -1,0 +1,519 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of daemon/trial.rs: updates of gasho-daemon from Gasho and the trial of a version an update started
+// (self-update.test.ts), and what the daemon says of itself.
+
+namespace gasho.daemon.updates
+
+priv fn cfg_in(dir: str, port: u16) -> gasho.config.DaemonConfig {
+    gasho.config.DaemonConfig {
+        hub_url: "ws://127.0.0.1:1".clone(),
+        server: .None,
+        machine_id: "m".clone(),
+        token: "t".clone(),
+        hook_port: port,
+        hook_secret: .None,
+        claude_dir: "$dir/claude-dir",
+        claude_bin: "claude".clone(),
+        codex_bin: "codex".clone(),
+        agy_bin: "/nonexistent/gasho-test-agy".clone(),
+        qwen_bin: "/nonexistent/gasho-test-qwen".clone(),
+        codex_acp_bin: "/nonexistent/gasho-test-codex-acp".clone(),
+        agy_hooks_file: "$dir/agy-hooks.json",
+        agy_home: "$dir/agy-home",
+        codex_home: .None,
+        accounts_dir: .None,
+        automations_dir: .None,
+        reactions_dir: "$dir/data/reactions",
+        poll_interval_ms: 60000u64,
+        state_dir: dir.clone(),
+        plugin_data_dir: "$dir/plugin-data",
+        plugin_cache_dir: "$dir/plugin-cache",
+        run_plugins: false,
+        gh_bin: "gh".clone(),
+        attachments_dir: "$dir/attachments",
+        claude_tmp_dir: "$dir/claude-tmp",
+        hibernate_after_ms: .None,
+        mock_home: .None,
+    }
+}
+
+/// A daemon connected to the Gasho server.
+priv fn make_on(dir: str, port: u16) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let d = gasho.daemon.new(cfg_in(dir, port))
+    d.hub.on_event(.Ready, std.sys.Clock.now())
+    d.hub.flush_queued()
+    d
+}
+
+priv fn make(dir: str) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } { make_on(dir, 0u16) }
+
+/// The last message of `kind` sent.
+priv fn last_of(d: gasho.daemon.Daemon, kind: str) -> gasho.json.Value {
+    let last = gasho.json.Value.Null
+    for m in gasho.hub.outbox_of(d.hub) {
+        let v = gasho.json.parse(m) catch { _ => gasho.json.Value.Null }
+        if v.str_at("type") == .Some(kind.clone()) { last = v }
+    }
+    last
+}
+
+priv fn capability(d: gasho.daemon.Daemon, key: str) -> str {
+    match last_of(d, "capabilities").get(key) {
+        .Some(v) => gasho.json.write(v)
+        .None => "absent".clone()
+    }
+}
+
+priv fn hub_message(text: str) -> gasho.proto.HubToDaemon {
+    let v = gasho.json.parse(text) catch { _ => gasho.json.Value.Null }
+    gasho.proto.HubToDaemon.read(v) catch { _ => gasho.proto.HubToDaemon.Unrecognized }
+}
+
+priv fn open_loop() -> gasho.rt.Loop<gasho.daemon.Event> needs { std.sys.Signals, std.sys.Poll, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+    l
+}
+
+priv fn close_loop(move l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Signals, std.sys.Poll, std.sys.Net } {
+    gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+}
+
+// ---- the trial of a version an update started --------------------------------------------------------------------
+
+/// The version an update went from.
+priv const FROM: str = "0.41.0"
+
+priv fn installed(layout: gasho.install.Layout, version: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let bin = gasho.install.binary_in(gasho.install.version_dir(layout, version))
+    gasho.fsx.make_dirs(gasho.util.parent(bin), 0o777u32) catch { _ => {} }
+    gasho.testhost.write_program(bin, "#!/bin/sh\necho $version\n")
+}
+
+/// `to`, just started as the service by an update from FROM: its start is counted (start_on_trial).
+priv fn on_trial_layout(dir: str, to: str) -> gasho.install.Layout needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let layout = gasho.install.layout_in(gasho.util.join(dir, "daemon"))
+    installed(layout, FROM)
+    installed(layout, to)
+    match try { gasho.selfupdate.switch_to(layout, FROM)? } { .Ok(_) => {}, .Err(_) => assert false }
+    match try { gasho.selfupdate.begin_trial(layout, FROM, to, 5i64)? } { .Ok(_) => {}, .Err(_) => assert false }
+    assert gasho.selfupdate.start_on_trial(layout, to, 6i64).is_none()
+    layout
+}
+
+priv fn setup_of(layout: gasho.install.Layout, version: str) -> gasho.selfupdate.UpdateSetup {
+    gasho.selfupdate.UpdateSetup { install: gasho.install.Install.Managed { version: version.clone() }, layout: layout.clone(), service: true, service_file: .None }
+}
+
+/// The daemon's updater of this layout, on trial for `trial_ms`.
+priv fn start_with(mut d: gasho.daemon.Daemon, layout: gasho.install.Layout, version: str, trial_ms: i64) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let u = gasho.selfupdate.new_updater(setup_of(layout, version), version, "node", "http://127.0.0.1:9/not-used", trial_ms)
+    u.load(gasho.time.now_ms())
+    d.updates.info = u.info()
+    d.updates.updater = move u
+    d.updates.started = true
+}
+
+/// Why FROM, gone back to at the next start of `to`, says `to` did not start well.
+priv fn went_back_for(layout: gasho.install.Layout, to: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    assert gasho.selfupdate.start_on_trial(layout, to, gasho.time.now_ms()) == .Some(FROM.clone())
+    assert gasho.selfupdate.current_version(layout) == .Some(FROM.clone())
+    let u = gasho.selfupdate.new_updater(setup_of(layout, FROM), FROM, "node", "http://127.0.0.1:9/not-used", gasho.selfupdate.TRIAL_MS)
+    u.load(gasho.time.now_ms())
+    match u.info().rolled_back {
+        .Some(b) => b.error ?? "".clone()
+        .None => "".clone()
+    }
+}
+
+/// A port of 127.0.0.1 that another program has (it accepts and never answers).
+/// A port another program has: its number, and the listener that holds it.
+priv fn taken_port() -> (u16, std.os.Fd) from {} needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions {})?
+    match try std.sys.Net.local_port(fd) {
+        .Ok(p) => (p, move fd)
+        .Err(_) => (0u16, move fd)
+    }
+}
+
+/// Runs the loop with the hook server until the trial is over or the daemon is to end, or for `ms`.
+priv fn pump_trial(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut hooks: gasho.daemon.HookListeners, mut control: Vec<gasho.listen.Listener>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    gasho.rt.after(mut l, "test.until", "", ms, 0u64)
+    loop {
+        match gasho.rt.next(mut l) {
+            .Event(e) => match move e {
+                .Updates(x) => on_event(mut d, mut l, move x)
+                other => gasho.daemon.drop_event(move other)
+            },
+            .Timer { name, arg } => {
+                if name == "test.until" { break }
+                gasho.daemon.on_timer(mut d, mut l, name, arg)
+            }
+            .Ready(token) => {
+                gasho.daemon.on_hook_socket(mut hooks, mut l, mut d, token)
+                gasho.daemon.on_control_socket(mut control, mut l, mut d, token)
+            }
+            .Signal(_) => {}
+        }
+        gasho.daemon.flush_replies(mut hooks, mut control, mut l, mut d)
+        if !d.updates.updater.on_trial() || d.updates.quit.is_some() { break }
+    }
+    gasho.rt.cancel(mut l, "test.until", "")
+}
+
+priv fn status_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let request = gasho.json.object_new()
+    request.set_str("op", "daemon.status")
+    let text = gasho.daemon.accounts.on_control(mut d, mut l, 1u64, "daemon.status", request) ?? "".clone()
+    gasho.json.parse(text) catch { _ => gasho.json.Value.Null }
+}
+
+priv fn exists(file: str) -> bool needs { std.sys.Fs } { gasho.fsx.exists(file) }
+
+// The Rust test also has a start that fails by a panic (begin_trial's panic hook): a panic of Blood traps the process.
+test "a version on trial that fails to start ends at once and the version before says why" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        // Another gasho-daemon has its hook socket: gasho-daemon ends with 1.
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let layout = on_trial_layout(dir, gasho.daemon.DAEMON_VERSION)
+        let d = make(dir)
+        start_updates(mut d, setup_of(layout, gasho.daemon.DAEMON_VERSION))
+        assert d.updates.updater.on_trial()
+        let why = "another gasho-daemon answers on /state/hooks-7741.sock"
+        assert failed_to_start(d, why) == 1u8
+        assert went_back_for(layout, gasho.daemon.DAEMON_VERSION) == why
+    }
+}
+
+test "a version on trial whose start takes longer than the trial is confirmed once it has been up for the trial" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let layout = on_trial_layout(dir, gasho.daemon.DAEMON_VERSION)
+        let d = make(dir)
+        let l = open_loop()?
+        start_with(mut d, layout, gasho.daemon.DAEMON_VERSION, 200i64)
+        begin_trial(mut d, mut l)
+        let hooks = match gasho.daemon.hook_listeners(mut l, d.cfg) { .Ok(h) => h, .Err(_) => { assert false; close_loop(move l); return } }
+        let control: Vec<gasho.listen.Listener> = []
+        // Past the trial, still starting (as a start that waits for terminals that do not answer): nothing ends it.
+        pump_trial(mut d, mut l, mut hooks, mut control, 600u64)
+        assert d.updates.quit.is_none()
+        assert d.updates.updater.on_trial()
+        // Started, with its hook server answering: confirmed once it has been up for the trial.
+        trial_started(mut d, mut l)
+        pump_trial(mut d, mut l, mut hooks, mut control, 10000u64)
+        assert !d.updates.updater.on_trial()
+        assert d.updates.quit.is_none()
+        assert !exists(layout.trial_file)
+        assert !exists(layout.last_error_file)
+        assert gasho.selfupdate.current_version(layout) == .Some(gasho.daemon.DAEMON_VERSION.clone())
+        gasho.daemon.close_listeners(mut l, move hooks, move control)
+        close_loop(move l)
+    }
+}
+
+// 4rtofl/Gasho.Epic#1425
+test "a version on trial whose port another program has says so and is confirmed by its hook socket" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let layout = on_trial_layout(dir, gasho.daemon.DAEMON_VERSION)
+        let (port, keep) = taken_port()?
+        defer std.sys.Net.close_quiet(move keep)
+        let l = open_loop()?
+        let d = make_on(dir, port)
+        start_with(mut d, layout, gasho.daemon.DAEMON_VERSION, 50i64)
+        begin_trial(mut d, mut l)
+        let hooks = match gasho.daemon.hook_listeners(mut l, d.cfg) { .Ok(h) => h, .Err(_) => { assert false; close_loop(move l); return } }
+        d.accounts.hook_socket_error = hooks.socket_error.clone()
+        d.accounts.hook_port_error = hooks.port_error.clone()
+        let control: Vec<gasho.listen.Listener> = []
+        let status = status_of(mut d, mut l)
+        assert status.str_at("hookPortError").is_some()
+        assert status.get("hookSocketError") is .Some(.Null)
+        trial_started(mut d, mut l)
+        pump_trial(mut d, mut l, mut hooks, mut control, 10000u64)
+        assert !d.updates.updater.on_trial()
+        assert d.updates.quit.is_none()
+        assert !exists(layout.last_error_file)
+        assert gasho.selfupdate.current_version(layout) == .Some(gasho.daemon.DAEMON_VERSION.clone())
+        gasho.daemon.close_listeners(mut l, move hooks, move control)
+        close_loop(move l)
+    }
+}
+
+// 4rtofl/Gasho.Epic#1425
+test "a version on trial without its hook socket ends though its port answers and the version before says why" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let layout = on_trial_layout(dir, gasho.daemon.DAEMON_VERSION)
+        // A state folder whose path leaves no room for a socket's.
+        let long = ""
+        for _ in 0..100u64 { long.push("x") }
+        let state = gasho.util.join(dir, long)
+        std.sys.Fs.make_dir_all(state)?
+        let (port, keep) = taken_port()?
+        defer std.sys.Net.close_quiet(move keep)
+        let l = open_loop()?
+        let d = make_on(state, port)
+        start_with(mut d, layout, gasho.daemon.DAEMON_VERSION, 50i64)
+        begin_trial(mut d, mut l)
+        let hooks = match gasho.daemon.hook_listeners(mut l, d.cfg) { .Ok(h) => h, .Err(_) => { assert false; close_loop(move l); return } }
+        d.accounts.hook_socket_error = hooks.socket_error.clone()
+        let control: Vec<gasho.listen.Listener> = []
+        assert status_of(mut d, mut l).str_at("hookSocketError").is_some()
+        trial_started(mut d, mut l)
+        pump_trial(mut d, mut l, mut hooks, mut control, 10000u64)
+        assert d.updates.quit == .Some(1u8)
+        assert d.updates.updater.on_trial()
+        assert exists(layout.trial_file)
+        let socket = gasho.hooks.socket_of(d.cfg.state_dir, d.cfg.hook_port)
+        let why = went_back_for(layout, gasho.daemon.DAEMON_VERSION)
+        assert why.starts_with("hooks の待ち受け（$socket）が答えませんでした：")
+        gasho.daemon.close_listeners(mut l, move hooks, move control)
+        close_loop(move l)
+    }
+}
+
+// 4rtofl/Gasho.Epic#1555: the version on trial has made the HTTP hooks relays; the version it goes back to has no
+// `hooks relay`.
+test "the HTTP hooks a version on trial replaced are HTTP ones again once it goes back to one without the relay" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let layout = on_trial_layout(dir, gasho.daemon.DAEMON_VERSION)
+        let port: u16 = 7811
+        let claude = gasho.util.join(dir, "claude-dir")
+        std.sys.Fs.make_dir_all(claude)?
+        let file = gasho.util.join(claude, "settings.json")
+        let before = gasho.json.object_new()
+        before.set_str("model", "opus")
+        before.set("hooks", gasho.hooks.http_hooks_config(port, .Some("s3".clone())))
+        std.sys.write_text(file, gasho.json.write(before))?
+        gasho.hooks.replace_http_hooks(file, gasho.install.binary_in(layout.current), port)
+        let text = gasho.fsx.read_text(file) ?? "".clone()
+        assert gasho.hooks.installed_hook_events(text, port, .Command).len() == 9
+        assert gasho.hooks.installed_hook_events(text, port, .Http).is_empty()
+        assert std.text.join(gasho.hooks.relay_programs(text, port), " ") == gasho.install.binary_in(layout.current)
+        // It ends before it is confirmed; its next start goes back, as the command does.
+        assert gasho.selfupdate.start_on_trial(layout, gasho.daemon.DAEMON_VERSION, 7i64) == .Some(FROM.clone())
+        gasho.hooks.fit_hooks(layout, file, port, .Some("s3".clone()))
+        let after = gasho.json.parse(gasho.fsx.read_text(file) ?? "".clone()) catch { _ => gasho.json.Value.Null }
+        assert gasho.setup.same_json(after, before)
+    }
+}
+
+test "a version on trial whose start does not end in the limit ends and the version before says why" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let layout = on_trial_layout(dir, gasho.daemon.DAEMON_VERSION)
+        let d = make(dir)
+        let l = open_loop()?
+        start_with(mut d, layout, gasho.daemon.DAEMON_VERSION, gasho.selfupdate.TRIAL_MS)
+        // The limit's timer is set by begin_trial; here it is let run out at once.
+        begin_trial(mut d, mut l)
+        on_timer(mut d, mut l, "updates.limit")
+        assert d.updates.quit == .Some(1u8)
+        assert went_back_for(layout, gasho.daemon.DAEMON_VERSION) == "起動が5分のうちに終わりませんでした。"
+        close_loop(move l)
+    }
+}
+
+// ---- what the daemon says of itself ----------------------------------------------------------------------------------
+
+test "gasho daemon answers daemon update and tells the gasho server whether it can be updated" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        // Built from a clone (as in these tests): not updatable from Gasho.
+        let d = make(dir)
+        let l = open_loop()?
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        let update = last_of(d, "capabilities").get("update") ?? gasho.json.Value.Null
+        assert update.get("canUpdate") is .Some(.Bool(false))
+        assert (update.str_at("reason") ?? "".clone()).contains("git pull")
+        let _ = gasho.daemon.accounts.on_hub(mut d, mut l, hub_message("{\"type\":\"daemon.update\",\"requestId\":\"r1\",\"version\":\"9.9.9\"}"))
+        let result = last_of(d, "command.result")
+        assert result.str_at("requestId") == .Some("r1".clone())
+        let said = result.get("result") ?? gasho.json.Value.Null
+        assert said.get("ok") is .Some(.Bool(false))
+        assert (said.str_at("error") ?? "".clone()).contains("git pull")
+
+        // Installed by service install and run as its service: it can be.
+        let d = make(dir)
+        start_updates(mut d, setup_of(gasho.install.layout_in(gasho.util.join(dir, "daemon")), gasho.daemon.DAEMON_VERSION))
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        let update = last_of(d, "capabilities").get("update") ?? gasho.json.Value.Null
+        assert update.get("canUpdate") is .Some(.Bool(true))
+        assert update.i64_at("trialMs") == .Some(60000i64)
+        let _ = gasho.daemon.accounts.on_hub(mut d, mut l, hub_message("{\"type\":\"daemon.update\",\"requestId\":\"r2\",\"version\":\"${gasho.daemon.DAEMON_VERSION}\"}"))
+        let running = "すでに ${gasho.daemon.DAEMON_VERSION} で動いています。"
+        assert (last_of(d, "command.result").get("result") ?? gasho.json.Value.Null).str_at("error") == .Some(running.clone())
+        // Nothing is waiting to be typed.
+        assert inputs_to_type(d) == 0
+
+        // gasho-daemon update asks the same on the control socket.
+        let status = status_of(mut d, mut l)
+        assert status.get("ok") is .Some(.Bool(true))
+        assert status.str_at("version") == .Some(gasho.daemon.DAEMON_VERSION.clone())
+        assert status.str_at("home") == .Some(gasho.util.join(dir, "daemon"))
+        assert (status.get("update") ?? gasho.json.Value.Null).get("canUpdate") is .Some(.Bool(true))
+        // gasho-daemon session launch --effort asks it whether session.launch takes an effort level.
+        assert gasho.json.write(status.get("launchOptions") ?? gasho.json.Value.Null) == "[\"effort\",\"antigravity\",\"account\",\"qwen\",\"model\",\"noScreen\",\"tables\",\"g2rusl\",\"agentModel\"]"
+        let request = gasho.json.object_new()
+        request.set_str("op", "daemon.update")
+        request.set_str("version", gasho.daemon.DAEMON_VERSION)
+        let started = gasho.daemon.accounts.on_control(mut d, mut l, 2u64, "daemon.update", request) ?? "".clone()
+        let started = gasho.json.parse(started) catch { _ => gasho.json.Value.Null }
+        assert started.get("ok") is .Some(.Bool(false))
+        assert started.str_at("error") == .Some(running.clone())
+        close_loop(move l)
+    }
+}
+
+// 4rtofl/Gasho.Daemon#343: no Beta feature.
+test "gasho daemon says no beta feature and what was beta is there for all" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let d = make(t.path())
+        let l = open_loop()?
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        assert capability(d, "betaFeatures") == "absent"
+        for can in ["canPickAccount", "canPickCodexAccount", "canReadAccountUsage", "canPinSessions", "canScheduleMessages", "canSwitchAccount", "canManageAntigravityAccounts", "canAddApiAccount", "canPickAntigravityAccount", "canSenju", "canReadGitHubRefs", "canReactions"] {
+            assert capability(d, can) == "true"
+        }
+        let beta = hub_message("{\"type\":\"beta\",\"enabled\":[\"scheduled-messages\"]}")
+        assert (match beta { .Unrecognized => true, _ => false })
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        assert capability(d, "betaFeatures") == "absent"
+        assert capability(d, "canScheduleMessages") == "true"
+        close_loop(move l)
+    }
+}
+
+// 4rtofl/Gasho.Daemon#499 and #500.
+test "the gasho server is told that a launch takes a model of every agent and orchestration" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let d = make(t.path())
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        assert capability(d, "canLaunchAgentModel") == "true"
+        assert capability(d, "canLaunchOrchestration") == "true"
+        assert capability(d, "canLaunchTables") == "true"
+        assert capability(d, "canLaunchG2rusl") == "true"
+        assert capability(d, "features").contains("\"simplify\"")
+        assert capability(d, "canListCloneable") == "true"
+    }
+}
+
+// 4rtofl/Gasho.Daemon#343: there is one version of gasho-daemon, always the latest; no channel is read nor kept.
+test "no release channel is kept and the file an older version saved it in is removed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        // An older gasho-daemon saved the channel the Gasho server said ("stable") in the state folder.
+        let file = gasho.util.join(dir, OLD_CHANNEL_FILE)
+        std.sys.write_text(file, "stable\n")?
+        let d = make(dir)
+        forget_channel(d.cfg.state_dir)
+        assert !exists(file)
+        let l = open_loop()?
+        let status = status_of(mut d, mut l)
+        assert status.get("ok") is .Some(.Bool(true))
+        assert status.get("channel").is_none()
+        let said = hub_message("{\"type\":\"release.channel\",\"channel\":\"stable\"}")
+        assert (match said { .Unrecognized => true, _ => false })
+        assert !exists(file)
+        close_loop(move l)
+    }
+}
+
+// hibernate.test.ts:530. (The waits for Codex's threads are not ported.)
+test "an update waits for the inputs about to be typed not for those a hibernated session keeps" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let f = gasho.daemon.sessions.lt_fix(t.path())
+        let d = gasho.daemon.sessions.as_daemon(f)
+        let x = gasho.daemon.sessions.as_setup(mut d, f)
+        d.sessions.managed.enqueue(gasho.daemon.sessions.AS_SID, gasho.managed.QueuedInput { id: .Some("r1".clone()), text: "預けた発言".clone() })
+        assert inputs_to_type(d) == 1
+        // Hibernated, the session keeps it (saved with it): not lost with a restart.
+        if d.sessions.managed.index_of(gasho.daemon.sessions.AS_SID) is .Some(k) {
+            d.sessions.managed.list[k].hibernated = .Some(gasho.managed.Hibernated { at: gasho.time.now_ms() })
+        }
+        assert inputs_to_type(d) == 0
+        // Coming back, it is about to be typed.
+        d.sessions.launch.asleep.waking.insert(gasho.daemon.sessions.AS_SID.clone(), 1u64)
+        assert inputs_to_type(d) == 1
+        gasho.daemon.sessions.as_end(move x)
+    }
+}
+
+test "the models the default account offers are told once read and not while none could be" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let d = make(t.path())
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        assert capability(d, "modelCatalog") == "absent"
+        let _ = d.accounts.book.catalogs.put("home".clone(), gasho.accounts.Catalog { at: gasho.time.now_ms(), email: .None, plan: .None, models: .Some(gasho.sessions.model_catalog.catalog_2_1_353()) })
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        assert capability(d, "betaFeatures") == "absent"
+        assert capability(d, "modelCatalog").contains("{\"displayName\":\"Mythos 5.2\"") || capability(d, "modelCatalog").contains("\"value\":\"claude-mythos-5-2\"")
+        let _ = d.accounts.book.catalogs.put("home".clone(), gasho.accounts.Catalog { at: gasho.time.now_ms(), email: .None, plan: .None, models: .None })
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        assert capability(d, "modelCatalog") == "absent"
+    }
+}
+
+test "the repositories gh can clone are listed by the command" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        let gh = gasho.util.join(dir, "gh")
+        gasho.testhost.write_program(gh, "#!/bin/sh\necho '{\"data\":{\"viewer\":{\"repositories\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[{\"name\":\"r\",\"owner\":{\"login\":\"o\"}}]}}}}'\n")
+        let cfg = cfg_in(dir, 7811u16)
+        cfg.gh_bin = gh.clone()
+        let d = gasho.daemon.new(cfg)
+        d.hub.on_event(.Ready, std.sys.Clock.now())
+        d.hub.flush_queued()
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        assert capability(d, "canListCloneable") == "true"
+        let l = open_loop()?
+        let _ = gasho.daemon.files.on_hub(mut d, mut l, hub_message("{\"type\":\"repo.cloneable\",\"requestId\":\"r\"}"))
+        let until = std.sys.Clock.now() + 10000000000u64
+        while last_of(d, "command.result").str_at("requestId") != .Some("r".clone()) && std.sys.Clock.now() < until {
+            match gasho.rt.next(mut l) {
+                .Event(e) => match move e {
+                    .Files(x) => gasho.daemon.files.on_event(mut d, mut l, move x)
+                    other => gasho.daemon.drop_event(move other)
+                }
+                .Timer { .. } => {}
+                .Signal(_) => {}
+                .Ready(_) => {}
+            }
+        }
+        let said = last_of(d, "command.result").get("result") ?? gasho.json.Value.Null
+        assert said.get("ok") is .Some(.Bool(true))
+        assert gasho.json.write(said.get("cloneable") ?? gasho.json.Value.Null) == "[{\"name\":\"r\",\"owner\":\"o\"}]"
+        close_loop(move l)
+    }
+}
