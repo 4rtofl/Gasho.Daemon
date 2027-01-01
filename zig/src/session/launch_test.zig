@@ -1766,6 +1766,13 @@ test "the screen of a session started from gasho gives its model and effort unti
     try testing.expectEqualStrings("Opus 5.5", info.model.?);
     try testing.expectEqual(.medium, info.effort.?);
     try testing.expectEqual(false, info.ultracode);
+    // Its skills have those of the plugin.
+    try w.t.fromHub(try json.parse(w.al(), w.fmt("{{\"type\":\"session.skills\",\"requestId\":\"s\",\"sessionId\":\"{s}\"}}", .{SID})));
+    const skills = (try resultOf(&w, "s")).object.get("skills").?.array.items;
+    for (skills) |x| {
+        if (std.mem.endsWith(u8, str(x, "name"), "launch-gasho-session")) return;
+    }
+    return error.TestUnexpectedResult;
 }
 
 test "the forks kept in managed json are remembered for the tokens also one that has ended" {
