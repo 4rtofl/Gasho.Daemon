@@ -1,0 +1,1407 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Codex's sessions over ACP, against the stand-in for codex-acp (fake_codex_tests.blood): codex_acp/tests.rs.
+namespace gasho.antigravity
+
+/// The sessions of codex-acp over a stand-in, as the daemon sets them up: Gasho's MCP server with its tools for
+/// visuals and steps, and the accounts' CODEX_HOME.
+pub fn FkSetup.codex() -> FkSetup needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let dir = std.test.TempDir.new_in("/tmp", "gc")?
+    let made = "${dir.path()}/work"
+    let _ = try gasho.fsx.make_dirs(made, 0o777u32)
+    let cwd = made
+    let file = "${dir.path()}/codex-acp-sessions.json"
+    let t = FkSetup.over(gasho.codex.acp.flavor(), move dir, Fk.start_codex(), file, cwd)
+    t.cx_configure()
+    t
+}
+
+/// What gasho-daemon gives the sessions it has just made.
+pub fn FkSetup.cx_configure(t: FkSetup) {
+    let tools = gasho.mcp.Tools { visuals: true, steps: true }
+    t.s.set_tools(tools)
+    for id in ["home", "work"] {
+        t.s.set_account_env(.Some(id.clone()), ["CODEX_HOME=/state/accounts/codex/$id"])
+    }
+    t.s.set_account_env(.None, ["CODEX_HOME=/state/accounts/codex/home"])
+    t.s.host.with_mutex { mut h => h.bin = "codex-acp".clone() }
+}
+
+/// With the setting acp-relay on, keeping `keep` bytes (else as much as gasho-daemon does).
+pub fn FkSetup.codex_relayed(keep: Option<u64>) -> FkSetup needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let t = FkSetup.codex()?
+    t.keep = keep
+    t.relay.push(FkHost.start(t.fk))
+    t.remake()
+    t.cx_configure()
+    t
+}
+
+/// gasho-daemon starts again with what it kept.
+pub fn FkSetup.cx_start_again(mut t: FkSetup) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    t.remake()
+    t.cx_configure()
+    t.s.load()
+}
+
+/// Keys for the tools gasho-daemon answers (orchestration).
+priv fn cx_keys(t: FkSetup) {
+    t.s.host.with_mutex { mut h =>
+        h.screen_keys = true
+        h.control_socket = .Some("/state/control.sock".clone())
+    }
+}
+
+priv fn cx_info(t: FkSetup, id: str) -> gasho.proto.SessionInfo { t.info(id) }
+
+/// Starts a session with `r`'s options, and gives its id and warning.
+priv fn cx_start(t: FkSetup, r: StartRequest) -> (str, str) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match t.s.start(r) {
+        .Ok(x) => (x.id.clone(), x.warning ?? "".clone())
+        .Err(e) => ("".clone(), "could not launch: $e")
+    }
+}
+
+priv fn cx_launch_as(t: FkSetup, account: str, chat: bool) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let acc: Option<str> = if account.is_empty() { .None } else { .Some(account.clone()) }
+    cx_start(t, StartRequest { cwd: t.cwd.clone(), account: acc, chat: chat }).0.clone()
+}
+
+priv fn cx_defaults(model: str, effort: str) -> Option<gasho.proto.AgentDefault> {
+    let m: Option<str> = if model.is_empty() { .None } else { .Some(model.clone()) }
+    let e: Option<str> = if effort.is_empty() { .None } else { .Some(effort.clone()) }
+    .Some(gasho.proto.AgentDefault { model: m, effort: e })
+}
+
+priv fn cx_send(t: FkSetup, id: str, text: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let r = t.send(id, text)
+    assert r.ok
+}
+
+priv fn cx_input(t: FkSetup, id: str, input: AgyInput, switch: AgySwitch) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    t.s.input(id, input, switch)
+}
+
+/// Whether a text of the conversation starts with `prefix` ("Role:...").
+priv fn cx_has(t: FkSetup, id: str, prefix: str) -> bool needs { std.mem.Arena } {
+    for x in t.texts(id) { if x.starts_with(prefix) { return true } }
+    false
+}
+
+priv fn cx_exact(t: FkSetup, id: str, text: str) -> bool needs { std.mem.Arena } {
+    for x in t.texts(id) { if x == text { return true } }
+    false
+}
+
+/// The texts of `role` in the conversation.
+priv fn cx_said_by(t: FkSetup, id: str, role: str) -> str needs { std.mem.Arena } {
+    let out: Vec<str> = []
+    let head = "$role:"
+    for x in t.texts(id) {
+        if x.starts_with(head) { out.push(x[head.len()..x.len()].clone()) }
+    }
+    std.text.join(out, "|")
+}
+
+priv fn cx_written(t: FkSetup, id: str) -> str needs { std.mem.Arena } { cx_said_by(t, id, "Assistant") }
+
+/// The string at a path of `v`; any other value as its JSON ("null" where there is none).
+priv fn cx_at(v: gasho.json.Value, path: str) -> str {
+    let x = gasho.daemon.sessions.lt_at(v, path)
+    match gasho.daemon.sessions.lt_value(x).as_str() {
+        .Some(t) => t.clone()
+        .None => x
+    }
+}
+
+/// The params of the `n`th message of `method`, parsed.
+priv fn cx_param(t: FkSetup, method: str, n: u64) -> gasho.json.Value {
+    let all = t.fk.cx_params(method)
+    if n >= all.len() { return gasho.json.Value.Null }
+    gasho.daemon.sessions.lt_value(all[n])
+}
+
+priv fn cx_last_param(t: FkSetup, method: str) -> gasho.json.Value {
+    let n = t.fk.count(method)
+    if n == 0 { return gasho.json.Value.Null }
+    cx_param(t, method, n - 1u64)
+}
+
+priv fn cx_count(t: FkSetup, method: str) -> u64 { t.fk.count(method) }
+
+priv fn cx_is(v: gasho.json.Value, want: str) -> bool { v.same(gasho.daemon.sessions.lt_value(want)) }
+
+/// The blocks of the last prompt codex-acp was sent.
+priv fn cx_last_prompt(t: FkSetup) -> gasho.json.Value {
+    let p = cx_last_param(t, "session/prompt")
+    match p.get("prompt") { .Some(x) => x.clone(), .None => gasho.json.Value.Null }
+}
+
+/// The thread codex-acp keeps under `id`.
+priv fn cx_thread(t: FkSetup, id: str) -> FkConv {
+    match t.fk.conv(id) {
+        .Some(c) => c.clone()
+        .None => FkConv { id: "".clone(), cwd: "".clone(), title: .None, said: Vec.new(), model: "".clone(), level: "".clone(), append: .None, mode: "".clone() }
+    }
+}
+
+priv fn cx_failures(t: FkSetup, kind: str) -> u64 {
+    let n: u64 = 0
+    for e in t.events { if e.event == kind { n += 1 } }
+    n
+}
+
+priv fn cx_told(t: FkSetup, event: str, tool: str) -> bool {
+    for e in t.events {
+        if e.event == event && (e.tool_name ?? "".clone()) == tool { return true }
+    }
+    false
+}
+
+/// The first permission the session waits on.
+priv fn cx_asked(t: FkSetup, id: str) -> gasho.proto.PermissionRequestInfo {
+    match t.info(id).permission_requests {
+        .Some(p) => if p.is_empty() { cx_no_permission() } else { p[0].clone() }
+        .None => cx_no_permission()
+    }
+}
+
+priv fn cx_no_permission() -> gasho.proto.PermissionRequestInfo {
+    gasho.proto.PermissionRequestInfo { id: "".clone(), input: "".clone(), tool_name: "".clone(), at: 0 }
+}
+
+priv fn cx_answer(t: FkSetup, id: str, permission: str, decision: gasho.proto.PermissionDecision) -> Option<str> needs { std.sys.Clock, gasho.c.C } {
+    t.s.answer(id, permission, decision, .None)
+}
+
+priv fn cx_background(t: FkSetup, id: str) -> u64 {
+    match t.info(id).background { .Some(b) => b.len(), .None => 0u64 }
+}
+
+priv fn cx_answers(t: FkSetup) -> Vec<str> { t.fk.cx_state().answers.clone() }
+
+priv fn cx_no_chats(t: FkSetup) -> gasho.sessions.chat.ChatFolders needs { std.sys.Fs, gasho.c.C } {
+    let none = gasho.sessions.chat.load("${t.dir.path()}/no-chats.json")
+    let gasho.sessions.chat.Loaded { folders, warning: _ } = move none
+    move folders
+}
+
+priv fn cx_running(t: FkSetup) -> u64 { t.fk.running() }
+
+// Rust: codex_acp::tests::a_session_of_codex_runs_over_codex_acp_an_input_starts_a_turn_and_stopping_cancels_it
+test "codex-acp: a session runs over codex-acp, an input starts a turn and stopping cancels it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        let info = s.info(id)
+        assert info.agent == .Some(.Codex)
+        assert info.status is .Idle
+        assert cx_param(s, "session/new", 0).str_at("cwd") == .Some(s.cwd.clone())
+        // The client says what it takes: forms, Codex's subagents as sessions, compactions.
+        let init = cx_param(s, "initialize", 0)
+        let caps = match init.get("clientCapabilities") { .Some(c) => c.clone(), .None => gasho.json.Value.Null }
+        assert (match caps.get("elicitation") { .Some(e) => cx_is(e, "{\"form\":{}}"), .None => false })
+        assert (match caps.get("subagents") { .Some(e) => cx_is(e, "{}"), .None => false })
+        assert (match caps.get("session") { .Some(x) => match x.get("compaction") { .Some(e) => cx_is(e, "{}"), .None => false }, .None => false })
+
+        cx_send(s, id, "こんにちは")
+        assert s.until({ x => cx_has(x, id, "Assistant:応答：こんにちは") })
+        assert s.idle(id)
+        assert cx_failures(s, "UserPromptSubmit") > 0 && cx_failures(s, "Stop") > 0
+
+        cx_send(s, id, "長く書いて")
+        assert s.until({ x => x.info(id).status is .Busy })
+        assert s.until({ x => cx_count(x, "session/prompt") == 2 })
+        assert s.s.interrupt(id).ok
+        assert s.idle(id)
+        assert cx_count(s, "session/cancel") == 1 && cx_is(cx_param(s, "session/cancel", 0), "{\"sessionId\":\"$id\"}")
+        assert s.until({ x => cx_has(x, id, "System:割り込まれました") || cx_has(x, id, "User:割り込まれました") || cx_has(x, id, "Assistant:割り込まれました") })
+        // What it had written is kept.
+        assert cx_exact(s, id, "Assistant:書きはじめ。")
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::the_model_and_effort_picked_for_an_input_go_to_codex_acp_as_its_config_options
+test "codex-acp: the model and effort picked for an input go to codex-acp as its config options" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        let switch = AgySwitch { model: .Some("gpt-5.1-mini".clone()), agent_effort: .Some("high".clone()), effort: .None, plan: .None, orchestration: .None }
+        let r = cx_input(s, id, fk_said("切り替えて"), switch)
+        assert r.ok && r.warning.is_none()
+        assert s.until({ x => cx_has(x, id, "Assistant:応答：切り替えて") })
+        let set: Vec<str> = []
+        for i in 0..cx_count(s, "session/set_config_option") {
+            let p = cx_param(s, "session/set_config_option", i)
+            set.push("${p.str_at("configId") ?? "".clone()}=${p.str_at("value") ?? "".clone()}")
+        }
+        assert std.text.join(set, ",") == "model=gpt-5.1-mini,reasoning_effort=high"
+        let t = cx_thread(s, id)
+        assert t.model == "gpt-5.1-mini" && t.level == "high"
+        assert s.info(id).model == .Some("gpt-5.1-mini".clone())
+        assert s.info(id).agent_effort == .Some("high".clone())
+        // An effort the model does not have is refused, and nothing is sent.
+        let wrong = AgySwitch { model: .None, agent_effort: .Some("xhigh".clone()), effort: .None, plan: .None, orchestration: .None }
+        assert !cx_input(s, id, fk_said("無理"), wrong).ok
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::a_session_started_with_the_default_model_and_effort_has_them_in_session_new
+test "codex-acp: a session started with the default model and effort has them in session/new" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let (id, warning) = cx_start(s, StartRequest { cwd: s.cwd.clone(), defaults: cx_defaults("gpt-5.1-mini", "high") })
+        assert warning == ""
+        // The models are read first (session/options), then given to session/new.
+        assert cx_param(s, "session/options", 0).str_at("cwd") == .Some(s.cwd.clone())
+        assert (match cx_param(s, "session/new", 0).get("configOptions") {
+            .Some(o) => cx_is(o, "[{\"configId\":\"model\",\"value\":\"gpt-5.1-mini\"},{\"configId\":\"reasoning_effort\",\"value\":\"high\"}]")
+            .None => false
+        })
+        let t = cx_thread(s, id)
+        assert t.model == "gpt-5.1-mini" && t.level == "high"
+        assert cx_count(s, "session/set_config_option") == 0
+
+        // A default model codex-acp does not offer is left out, and said to be.
+        let (_, warning) = cx_start(s, StartRequest { cwd: s.cwd.clone(), defaults: cx_defaults("gpt-0", "") })
+        assert warning.contains("gpt-0")
+        assert cx_param(s, "session/new", 1).get("configOptions").is_none()
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::without_session_options_the_defaults_are_set_once_the_session_has_opened
+test "codex-acp: without session/options the defaults are set once the session has opened" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        s.fk.cx({ mut x => x.without_options = true })
+        let (id, _) = cx_start(s, StartRequest { cwd: s.cwd.clone(), defaults: cx_defaults("gpt-5.1-mini", "high") })
+        assert cx_count(s, "session/options") == 0
+        let t = cx_thread(s, id)
+        assert t.model == "gpt-5.1-mini" && t.level == "high"
+        s.close()
+    }
+}
+
+priv fn cx_model_line(m: gasho.proto.AgentModel) -> str {
+    "${m.id}|${m.name}|${std.text.join(m.efforts, ",")}|${m.default_effort ?? "-".clone()}"
+}
+
+priv fn cx_model_lines(models: Option<Vec<gasho.proto.AgentModel>>) -> str {
+    match models {
+        .Some(all) => {
+            let out: Vec<str> = []
+            for m in all { out.push(cx_model_line(m)) }
+            std.text.join(out, ";")
+        }
+        .None => "none".clone()
+    }
+}
+
+priv fn cx_server_models() -> Vec<gasho.proto.AgentModel> {
+    let out: Vec<gasho.proto.AgentModel> = []
+    out.push(gasho.proto.AgentModel { id: "gpt-5.2-codex".clone(), name: "gpt-5.2-codex".clone(), efforts: ["low".clone(), "medium".clone(), "high".clone(), "xhigh".clone()], default_effort: .Some("medium".clone()) })
+    out.push(gasho.proto.AgentModel { id: "gpt-5.1-mini".clone(), name: "GPT-5.1-Mini".clone(), efforts: ["medium".clone(), "high".clone()], default_effort: .Some("medium".clone()) })
+    out
+}
+
+// Rust: codex_acp::tests::codex_acps_models_are_read_before_any_session_and_named_as_the_app_servers_list_names_them
+test "codex-acp: its models are read before any session and named as the app-server's list names them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        assert s.s.models().is_none()
+        assert s.s.read_models(s.cwd, .None) is .Ok(_)
+        let read = s.s.models()
+        assert (match read { .Some(m) => m.len() == 2u64 && m[0].id == "gpt-5.2-codex" && m[1].id == "gpt-5.1-mini" && std.text.join(m[0].efforts, ",") == "low,medium,high,xhigh", .None => false })
+        // No session was opened: the process that read them is not left running.
+        assert s.until({ x => cx_running(x) == 0 })
+
+        // The app-server's list names the same models: Gasho shows them by the same ids and names on either path.
+        let server = cx_model_lines(.Some(cx_server_models()))
+        assert cx_model_lines(gasho.codex.acp.merge_models(s.s.models(), .Some(cx_server_models()))) == server
+        // Without the app-server's list, codex-acp's stands, a display name made from an id named by the id.
+        let alone = gasho.codex.acp.merge_models(s.s.models(), .None)
+        assert (match alone { .Some(m) => m[0].id == "gpt-5.2-codex" && m[0].name == "gpt-5.2-codex" && m[1].name == "gpt-5.1-mini", .None => false })
+        // Without codex-acp's, the app-server's stands.
+        assert cx_model_lines(gasho.codex.acp.merge_models(.None, .Some(cx_server_models()))) == server
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::the_context_used_is_shown_as_a_session_of_codex_shows_it
+test "codex-acp: the context used is shown as a session of Codex shows it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_send(s, id, "数えて")
+        assert s.until({ x => x.info(id).context.is_some() })
+        assert (match s.info(id).context { .Some(c) => c.used == 25840 && c.size == 258400 && c.percent == 10.0, .None => false })
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::allow_allow_from_now_on_and_deny_answer_codex_acp_with_its_own_options
+test "codex-acp: allow, allow from now on and deny answer codex-acp with its own options" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        let choices: Vec<(gasho.proto.PermissionDecision, str)> = [(.Allow, "allow_once".clone()), (.Always, "allow_for_session".clone()), (.Deny, "decline".clone())]
+        for (decision, option) in choices {
+            cx_send(s, id, "権限が要ること")
+            let permission = s.waiting(id)
+            let asked = cx_asked(s, id)
+            // As a card of Codex's: its command, and what "from now on" allows.
+            assert asked.tool_name == "Bash"
+            assert asked.summary == .Some("touch x.txt".clone())
+            assert asked.always == .Some("このセッションの間、同じコマンド".clone())
+            assert s.info(id).status is .Waiting
+            assert cx_answer(s, id, permission, decision).is_none()
+            let want = "Assistant:答え：$option"
+            assert s.until({ x => cx_exact(x, id, want) })
+            assert s.idle(id)
+            let answers = cx_answers(s)
+            assert cx_is(gasho.daemon.sessions.lt_value(answers[answers.len() - 1u64]), "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"$option\"}}")
+        }
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::with_the_orchestration_tools_a_call_of_gashos_mcp_server_is_allowed_once_and_another_servers_is_asked_for
+test "codex-acp: with the orchestration tools a call of Gasho's MCP server is allowed once and another server's is asked for" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        cx_keys(s)
+        let (id, _) = cx_start(s, StartRequest { cwd: s.cwd.clone(), options: gasho.managed.StartOptions { orchestration: true } })
+        cx_send(s, id, "権限が要る gasho の道具")
+        assert s.until({ x => cx_exact(x, id, "Assistant:答え：allow_once") })
+        assert s.idle(id)
+        assert s.info(id).permission_requests.is_none()
+        assert cx_failures(s, "Notification") == 0
+
+        // The arguments of a call name no server.
+        cx_send(s, id, "権限が要るほかの道具")
+        let permission = s.waiting(id)
+        assert cx_asked(s, id).tool_name == "mcp__other__orchestration_delegate"
+        assert cx_answer(s, id, permission, .Deny).is_none()
+        assert s.idle(id)
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::without_the_orchestration_tools_the_person_is_asked_about_a_call_of_gashos_mcp_server
+test "codex-acp: without the orchestration tools the person is asked about a call of Gasho's MCP server" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        cx_keys(s)
+        let _ = cx_start(s, StartRequest { cwd: s.cwd.clone(), options: gasho.managed.StartOptions { orchestration: true } })
+        let id = s.launch()
+        cx_send(s, id, "権限が要る gasho の道具")
+        let permission = s.waiting(id)
+        assert cx_asked(s, id).tool_name == "mcp__gasho__orchestration_delegate"
+        assert cx_answer(s, id, permission, .Allow).is_none()
+        assert s.until({ x => cx_exact(x, id, "Assistant:答え：allow_once") })
+        assert s.idle(id)
+        s.close()
+    }
+}
+
+priv fn cx_answered(mut t: FkSetup, id: str, text: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    cx_send(t, id, text)
+    let reply = "Assistant:応答：$text"
+    assert t.until({ x => cx_has(x, id, reply) })
+    assert t.idle(id)
+}
+
+// Rust: codex_acp::tests::a_turn_that_codex_acp_ends_at_a_usage_limit_is_known_from_other_failures_until_the_next_one
+test "codex-acp: a turn that it ends at a usage limit is known from other failures until the next one" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        let cases: Vec<(u64, str, bool)> = [(1u64, "混雑".clone(), false), (2u64, "上限".clone(), true)]
+        for (n, text, spent) in cases {
+            cx_send(s, id, text)
+            assert s.until({ x => cx_failures(x, "StopFailure") == n })
+            assert s.s.stopped_at_limit(id).is_some() == spent
+        }
+        cx_answered(mut s, id, "続けて")
+        assert s.s.stopped_at_limit(id).is_none()
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::deny_goes_on_without_running_the_command_also_when_codex_acp_offers_cancel_first
+test "codex-acp: deny goes on without running the command also when codex-acp offers cancel first" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_send(s, id, "権限が要ること（止めるが先）")
+        let permission = s.waiting(id)
+        assert cx_answer(s, id, permission, .Deny).is_none()
+        assert s.until({ x => cx_exact(x, id, "Assistant:答え：decline") })
+        assert s.idle(id)
+        // As the app-server's session answers "decline": the turn goes on, and is not cut off.
+        for t in s.texts(id) { assert !t.ends_with(":割り込まれました") }
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::allowing_from_now_on_by_codexs_rule_is_named_as_lasting_in_every_codex_and_preferred_as_the_app_server_does
+test "codex-acp: allowing from now on by Codex's rule is named as lasting in every Codex and preferred" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        // The second: no decline offered, deny is the one choice to reject there is. The third: both offered, the rule.
+        let cases: Vec<(str, gasho.proto.PermissionDecision, str)> = [
+            ("権限が要ること（ルール）".clone(), .Always, "accept_execpolicy_amendment".clone()),
+            ("権限が要ること（ルール）".clone(), .Deny, "cancel".clone()),
+            ("権限が要ること（ルールとセッション）".clone(), .Always, "accept_execpolicy_amendment".clone()),
+        ]
+        for (text, decision, option) in cases {
+            cx_send(s, id, text)
+            let permission = s.waiting(id)
+            // A rule stays in Codex's rules and allows such commands in every session of Codex: the card says so.
+            assert cx_asked(s, id).always == .Some("ずっと・すべての Codex で、「touch x.txt」で始まるコマンド".clone())
+            assert cx_answer(s, id, permission, decision).is_none()
+            let want = "Assistant:答え：$option"
+            let n = cx_count(s, "session/prompt")
+            assert s.until({ x => cx_exact(x, id, want) && cx_count(x, "session/prompt") == n })
+            assert s.idle(id)
+        }
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::allowing_an_mcp_tool_from_now_on_is_named_for_the_session_or_for_good_as_codex_acp_offers_it
+test "codex-acp: allowing an MCP tool from now on is named for the session or for good as it is offered" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        // Both: for the session. Only always: it stays for the tool's calls to come, and the card says so.
+        let cases: Vec<(str, str, str)> = [
+            ("権限が要ること（MCP）".clone(), "allow_session".clone(), "このセッションの間、同じコマンド".clone()),
+            ("権限が要ること（MCP（ずっと））".clone(), "allow_always".clone(), "ずっと・すべての Codex で、このツール".clone()),
+        ]
+        for (text, option, said) in cases {
+            cx_send(s, id, text)
+            let permission = s.waiting(id)
+            assert cx_asked(s, id).always == .Some(said.clone())
+            assert cx_answer(s, id, permission, .Always).is_none()
+            let want = "Assistant:答え：$option"
+            assert s.until({ x => cx_exact(x, id, want) })
+            assert s.idle(id)
+        }
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::allowing_from_now_on_that_gasho_cannot_name_is_not_offered
+test "codex-acp: allowing from now on that Gasho cannot name is not offered" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_send(s, id, "権限が要ること（ホスト）")
+        let permission = s.waiting(id)
+        assert cx_asked(s, id).always.is_none()
+        assert cx_answer(s, id, permission, .Always).is_some()
+        assert cx_answer(s, id, permission, .Allow).is_none()
+        assert s.until({ x => cx_exact(x, id, "Assistant:答え：allow_once") })
+        assert s.idle(id)
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::a_question_codex_acp_asks_as_a_form_is_shown_and_its_answer_goes_back
+test "codex-acp: a question it asks as a form is shown and its answer goes back" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_send(s, id, "質問して")
+        let permission = s.waiting(id)
+        let asked = cx_asked(s, id)
+        assert asked.tool_name == "AskUserQuestion"
+        assert (match asked.questions {
+            .Some(q) => q.len() > 0 && q[0].question == "A と B のどちらで進めますか？" && q[0].options.len() == 2 && q[0].options[0].label == "A" && q[0].options[1].label == "B"
+            .None => false
+        })
+        let picked: Vec<i64> = [1i64]
+        let answers: Vec<gasho.proto.QuestionAnswer> = [gasho.proto.QuestionAnswer { picked: move picked, text: .None }]
+        assert s.s.answer(id, permission, .Allow, .Some(move answers)).is_none()
+        assert s.until({ x => cx_has(x, id, "Assistant:答え：") })
+        let sent = cx_answers(s)
+        assert cx_is(gasho.daemon.sessions.lt_value(sent[sent.len() - 1u64]), "{\"action\":\"accept\",\"content\":{\"q0\":\"B\"}}")
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::an_image_goes_as_an_image_and_a_file_as_a_resource_link
+test "codex-acp: an image goes as an image and a file as a resource link" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        let file = "${s.cwd}/メモ 1.txt"
+        let _ = try std.sys.write_text(file, "x")
+        let images: Vec<AgyImage> = [AgyImage { mime_type: "image/png".clone(), path: "${s.cwd}/a.png", data: "iVBORw0KGgo=".clone() }]
+        let files: Vec<str> = [file.clone()]
+        let sent = AgyInput { id: .None, text: "見て".clone(), images: move images, files: move files, shell: false, simplify: .None }
+        assert cx_input(s, id, sent, AgySwitch.none()).ok
+        assert s.until({ x => cx_count(x, "session/prompt") > 0 })
+        let p = cx_param(s, "session/prompt", 0)
+        assert cx_at(p, "prompt.0.type") == "image" && cx_at(p, "prompt.0.mimeType") == "image/png" && cx_at(p, "prompt.0.data") == "iVBORw0KGgo="
+        assert cx_at(p, "prompt.1.type") == "resource_link"
+        assert cx_at(p, "prompt.1.uri") == "file://${s.cwd}/%E3%83%A1%E3%83%A2%201.txt"
+        assert cx_at(p, "prompt.1.name") == "メモ 1.txt"
+        assert cx_at(p, "prompt.2.type") == "text" && cx_at(p, "prompt.2.text") == "見て"
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::the_commands_codex_acp_lists_are_offered_after_a_slash_and_compact_goes_to_it
+test "codex-acp: the commands it lists are offered after a slash and compact goes to it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        assert s.until({ x => match x.s.skills(id).skills { .Some(k) => !k.is_empty(), .None => false } })
+        let names: Vec<str> = []
+        if s.s.skills(id).skills is .Some(k) { for x in k { names.push(x.name.clone()) } }
+        assert std.text.join(names, ",") == "compact,review,my-skill"
+
+        cx_send(s, id, "/compact")
+        assert s.until({ x => cx_count(x, "session/prompt") > 0 })
+        assert cx_is(cx_last_prompt(s), "[{\"type\":\"text\",\"text\":\"/compact\"}]")
+        // The compaction shows as Codex's does.
+        assert s.until({ x => {
+            let found = false
+            for e in x.s.page(id, .None, 1000).entries {
+                if e.compaction is .Some(.Mark) { found = true }
+            }
+            found
+        } })
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::the_rule_goes_as_the_system_prompt_and_gashos_mcp_server_in_mcp_servers
+test "codex-acp: the rule goes as the system prompt and Gasho's MCP server in mcpServers" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        let new = cx_param(s, "session/new", 0)
+        // The tests' rule: the marked words of the tools.
+        let rule = Rules.of(.Marked, gasho.mcp.Tools { visuals: true, steps: true })
+        assert (match new.get("systemPrompt") {
+            .Some(p) => p.str_at("mode") == .Some("append".clone()) && cx_at(p, "content.0.text") == rule
+            .None => false
+        })
+        assert (match new.get("mcpServers") { .Some(.Arr(a)) => a.len() == 1, _ => false })
+        assert cx_at(new, "mcpServers.0.name") == gasho.mcp.SERVER_NAME
+        assert cx_at(new, "mcpServers.0.command") == "/opt/gasho/current/gasho-daemon"
+        // Not given to the process: one codex-acp runs every session of the account.
+        assert s.fk.starts()[0].instructions == ""
+        let t = cx_thread(s, id)
+        assert t.append == .Some(rule.clone())
+        assert t.cwd == s.cwd
+        let mcp = s.fk.cx_state().mcp.get_cloned_str(id) ?? "".clone()
+        assert (match gasho.daemon.sessions.lt_value(mcp) { .Arr(a) => a.len() == 1, _ => false })
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::a_subagent_shows_as_an_agent_call_and_as_work_in_the_background_as_codexs_do
+test "codex-acp: a subagent shows as an Agent call and as work in the background" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_send(s, id, "サブエージェントに任せて")
+        assert s.until({ x => cx_has(x, id, "Assistant:子の答えを受けました") })
+        assert s.idle(id)
+        // The call that started it, with what it was asked, and its end with what it said.
+        let call = false
+        let result = false
+        for e in s.s.page(id, .None, 1000).entries {
+            for b in e.blocks {
+                match b {
+                    .ToolUse(u) => { if e.role is .Assistant && u.name == "Agent" && u.input.contains("README を読んで") { call = true } }
+                    .ToolResult(r) => { if e.role is .User && r.content.contains("README は短い。") { result = true } }
+                    _ => {}
+                }
+            }
+        }
+        assert call && result
+        // What the subagent itself said is not the session's.
+        assert !cx_exact(s, id, "Assistant:README は短い。")
+        // Its tools are told as the session's, as Codex's subagents' are.
+        assert cx_told(s, "PreToolUse", "Bash") && cx_told(s, "PostToolUse", "Bash")
+        // It worked in the background, and is no longer listed once it has ended.
+        assert cx_background(s, id) == 0
+        s.close()
+    }
+}
+
+priv fn cx_update(t: FkSetup, id: str, body: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    t.s.on_test_update(id, gasho.daemon.sessions.lt_value(body))
+}
+
+// Rust: codex_acp::tests::a_subagent_at_work_is_listed_among_the_sessions_work_in_the_background
+test "codex-acp: a subagent at work is listed among the session's work in the background" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        // The subagent's announcement and its running state, as codex-acp sends them on the parent.
+        cx_update(s, id, "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"child-1\",\"capabilities\":{},\"title\":\"explorer\"}")
+        cx_update(s, id, "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"child-1\",\"state\":{\"state\":\"running\"}}")
+        assert (match s.info(id).background {
+            .Some(b) => b.len() == 1 && b[0].id == "child-1" && b[0].kind is .Agent && b[0].title == "explorer"
+            .None => false
+        })
+        cx_update(s, id, "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":\"child-1\",\"state\":{\"state\":\"idle\",\"stopReason\":\"end_turn\"}}")
+        assert cx_background(s, id) == 0
+        s.close()
+    }
+}
+
+/// The names and inputs of the tool_use blocks of the conversation.
+priv fn cx_calls(t: FkSetup, id: str) -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let out: Vec<(str, str)> = []
+    for e in t.s.page(id, .None, 1000).entries {
+        for b in e.blocks { if b is .ToolUse(u) { out.push((u.name.clone(), u.input.clone())) } }
+    }
+    out
+}
+
+// Rust: codex_acp::tests::a_web_search_shows_as_websearch_with_what_it_searched_for_once_it_has_as_codexs_does
+test "codex-acp: a web search shows as WebSearch with what it searched for, once it has" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_send(s, id, "検索して")
+        assert s.until({ x => cx_has(x, id, "Assistant:調べました") })
+        assert s.idle(id)
+        // One call, as the app-server's session shows one: WebSearch, with the query and its action's fields.
+        let calls = cx_calls(s, id)
+        assert calls.len() == 1 && calls[0].0 == "WebSearch"
+        assert calls[0].1 == gasho.json.write_pretty(gasho.daemon.sessions.lt_value("{\"query\":\"acp の仕様\",\"queries\":[\"acp の仕様\"]}"))
+        assert cx_has(s, id, "User:tool_result false")
+        assert cx_told(s, "PreToolUse", "WebSearch") && cx_told(s, "PostToolUse", "WebSearch")
+        for e in s.events { assert (e.tool_name ?? "".clone()) != "Bash" }
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::a_web_search_is_not_shown_before_it_has_ended_and_then_shows_what_its_end_told
+test "codex-acp: a web search is not shown before it has ended, and then shows what its end told" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_update(s, id, "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"ws_1\",\"kind\":\"search\",\"title\":\"Web search\",\"status\":\"in_progress\",\"rawInput\":{\"type\":\"webSearch\",\"id\":\"ws_1\",\"action\":null}}")
+        // Started: told as a hook, not shown yet.
+        s.pump()
+        assert cx_calls(s, id).is_empty()
+        assert cx_told(s, "PreToolUse", "WebSearch")
+        // Its end, with a page it opened.
+        cx_update(s, id, "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"ws_1\",\"title\":\"Open page: https://example.com/\",\"status\":\"completed\",\"rawInput\":{\"type\":\"webSearch\",\"id\":\"ws_1\",\"query\":\"\",\"action\":{\"type\":\"openPage\",\"url\":\"https://example.com/\"}}}")
+        s.pump()
+        let calls = cx_calls(s, id)
+        assert calls.len() == 1 && calls[0].0 == "WebSearch"
+        assert calls[0].1 == gasho.json.write_pretty(gasho.daemon.sessions.lt_value("{\"url\":\"https://example.com/\"}"))
+        assert cx_told(s, "PostToolUse", "WebSearch")
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::a_session_left_alone_hibernates_and_its_next_input_opens_it_again_with_session_load
+test "codex-acp: a session left alone hibernates and its next input opens it again with session/load" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_answered(mut s, id, "一つめ")
+
+        s.s.hibernate_idle(0)
+        assert s.info(id).hibernation == .Some(.Hibernated)
+        assert s.until({ x => {
+            let closed = false
+            x.fk.world.with_mutex { mut w => closed = w.closed.len() == 1 && w.closed[0] == id }
+            closed
+        } })
+        // Its process ran no other session: it ends.
+        assert s.until({ x => cx_running(x) == 0 })
+
+        cx_send(s, id, "二つめ")
+        assert s.until({ x => cx_has(x, id, "Assistant:応答：二つめ") })
+        assert cx_count(s, "session/load") == 1
+        let load = cx_param(s, "session/load", 0)
+        assert load.str_at("sessionId") == .Some(id.clone())
+        assert load.str_at("cwd") == .Some(s.cwd.clone())
+        // The rule goes again: a process started anew has not kept it.
+        assert cx_at(load, "systemPrompt.content.0.text") == Rules.of(.Marked, gasho.mcp.Tools { visuals: true, steps: true })
+        assert cx_count(s, "session/resume") == 0
+        // What codex-acp replays stands for what Gasho kept: nothing twice.
+        assert cx_said_by(s, id, "User") == "一つめ|二つめ"
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::without_session_close_a_session_hibernates_by_its_process_ending_once_no_other_session_runs_in_it
+test "codex-acp: without session/close a session hibernates by its process ending" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        s.fk.cx({ mut x => x.without_close = true })
+        let one = s.launch()
+        let two = s.launch()
+        assert s.fk.started() == 1
+        s.s.hibernate_idle(0)
+        assert cx_count(s, "session/close") == 0
+        assert s.until({ x => cx_running(x) == 0 })
+        assert s.info(one).hibernation == .Some(.Hibernated) && s.info(two).hibernation == .Some(.Hibernated)
+        cx_send(s, one, "起きて")
+        assert s.until({ x => cx_has(x, one, "Assistant:応答：起きて") })
+        assert s.fk.started() == 2
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::the_sessions_kept_come_back_hibernated_after_a_restart_and_open_again_with_session_load
+test "codex-acp: the sessions kept come back hibernated after a restart and open again with session/load" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_answered(mut s, id, "前の発言")
+        s.cx_start_again()
+        let info = s.info(id)
+        assert info.hibernation == .Some(.Hibernated)
+        assert info.agent == .Some(.Codex)
+        assert cx_input(s, id, fk_said("続き"), AgySwitch.none()).ok
+        assert s.until({ x => cx_count(x, "session/load") == 1 })
+        s.close()
+    }
+}
+
+priv fn cx_bang(text: str) -> AgyInput {
+    AgyInput { id: .None, text: text.clone(), images: Vec.new(), files: Vec.new(), shell: true, simplify: .None }
+}
+
+// Rust: codex_acp::tests::a_command_after_an_exclamation_mark_runs_in_the_folder_and_goes_with_the_next_message
+test "codex-acp: a command after an exclamation mark runs in the folder and goes with the next message" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        assert cx_input(s, id, cx_bang("!pwd; echo おわり"), AgySwitch.none()).ok
+        assert s.until({ x => cx_has(x, id, "User:<bash-stdout>") })
+        assert s.idle(id)
+        assert cx_exact(s, id, "User:<bash-input>pwd; echo おわり</bash-input>")
+        let out = "<bash-stdout>${s.cwd}\nおわり\n</bash-stdout><bash-stderr></bash-stderr>"
+        assert cx_exact(s, id, "User:$out")
+        // Codex was told nothing yet.
+        assert cx_count(s, "session/prompt") == 0
+
+        cx_send(s, id, "今のを見て")
+        assert s.until({ x => cx_count(x, "session/prompt") > 0 })
+        let text = cx_at(cx_param(s, "session/prompt", 0), "prompt.0.text")
+        assert text.starts_with("<bash-input>pwd; echo おわり</bash-input>\n")
+        assert text.contains(out)
+        assert text.ends_with("今のを見て")
+        // Shown as typed.
+        assert cx_exact(s, id, "User:今のを見て")
+        // Sent once.
+        assert s.idle(id)
+        cx_send(s, id, "次")
+        assert s.until({ x => cx_count(x, "session/prompt") == 2 })
+        assert cx_is(cx_last_prompt(s), "[{\"type\":\"text\",\"text\":\"次\"}]")
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::stopping_stops_a_command_after_an_exclamation_mark
+test "codex-acp: stopping stops a command after an exclamation mark" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        assert cx_input(s, id, cx_bang("!sleep 30; echo のこり"), AgySwitch.none()).ok
+        assert s.until({ x => x.info(id).status is .Busy })
+        let began = std.sys.Clock.now()
+        assert s.s.interrupt(id).ok
+        assert s.idle(id)
+        assert std.sys.Clock.now() - began < 10000000000u64
+        // Its output has nothing after the sleep (the command itself names it).
+        for t in s.texts(id) { assert !(t.starts_with("User:<bash-stdout>") && t.contains("のこり")) }
+        assert cx_has(s, id, "User:<bash-input>sleep 30")
+        // Codex is not asked to cancel: nothing of its ran.
+        assert cx_count(s, "session/cancel") == 0
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::an_exclamation_mark_from_elsewhere_than_the_screen_goes_to_codex_as_it_is
+test "codex-acp: an exclamation mark from elsewhere than the screen goes to Codex as it is" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_send(s, id, "!ls")
+        assert s.until({ x => cx_count(x, "session/prompt") > 0 })
+        assert cx_is(cx_last_prompt(s), "[{\"type\":\"text\",\"text\":\"!ls\"}]")
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::the_sessions_of_two_accounts_run_in_two_processes_and_those_of_one_in_one
+test "codex-acp: the sessions of two accounts run in two processes and those of one in one" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let a = cx_launch_as(s, "home", false)
+        let b = cx_launch_as(s, "work", false)
+        let a2 = cx_launch_as(s, "home", false)
+        let starts: Vec<str> = []
+        for x in s.fk.starts() { starts.push((x.account ?? "".clone()).clone()) }
+        assert std.text.join(starts, ",") == "home,work"
+        assert s.fk.running() == 2
+        assert s.info(a).account == .Some("home".clone()) && s.info(b).account == .Some("work".clone()) && s.info(a2).account == .Some("home".clone())
+        // Both run side by side.
+        cx_send(s, a, "Aから")
+        cx_send(s, b, "Bから")
+        assert s.until({ x => cx_has(x, a, "Assistant:応答：Aから") })
+        assert s.until({ x => cx_has(x, b, "Assistant:応答：Bから") })
+        // Removing one leaves the process its account's other session runs in.
+        assert s.s.remove(a).ok
+        assert s.fk.running() == 2
+        assert s.s.remove(a2).ok
+        assert s.until({ x => cx_running(x) == 1 })
+        s.close()
+    }
+}
+
+const CX_OLD: str = "019a0000-0000-7000-8000-000000000001"
+const CX_NAMED: str = "019a0000-0000-7000-8000-000000000002"
+const CX_INSIDE: str = "019a0000-0000-7000-8000-000000000003"
+
+priv fn cx_add(t: FkSetup, id: str, cwd: str, title: str, at: str, said: Vec<(str, str)>) {
+    let name: Option<str> = if title.is_empty() { .None } else { .Some(title.clone()) }
+    t.fk.add_thread(id, cwd, name, at, said)
+}
+
+priv fn cx_pair(user: str, agent: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [("user".clone(), user.clone()), ("agent".clone(), agent.clone())]
+    out
+}
+
+/// A folder inside the session's.
+priv fn cx_inside(t: FkSetup) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let sub = "${t.cwd}/sub"
+    let _ = try gasho.fsx.make_dirs(sub, 0o777u32)
+    sub
+}
+
+priv fn cx_listed(past: Vec<gasho.proto.PastConversation>) -> str {
+    let out: Vec<str> = []
+    for c in past { out.push("${c.session_id}:${c.title ?? "".clone()}:${c.last_activity_at}") }
+    std.text.join(out, ",")
+}
+
+// Rust: codex_acp::tests::a_folders_past_conversations_are_read_from_session_list_by_its_folder_as_codexs_threads_are_listed
+test "codex-acp: a folder's past conversations are read from session/list as Codex's threads are listed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let open = s.launch()
+        let inside = cx_inside(s)
+        cx_add(s, CX_OLD, s.cwd, "", "2026-12-19T10:00:00Z", cx_pair("前の\n会話", "はい"))
+        cx_add(s, CX_NAMED, s.cwd, "名前のある会話", "2026-12-19T11:00:00Z", cx_pair("x", "y"))
+        cx_add(s, CX_INSIDE, inside, "中の会話", "2026-12-19T12:00:00Z", cx_pair("z", ""))
+        let past = s.s.history_as(s.cwd, false, .None)
+        // As Codex's threads are listed: the name, else the first message as one line; the time in ms.
+        assert cx_listed(past) == "$CX_NAMED:名前のある会話:1797678000000,$CX_OLD:前の 会話:1797674400000"
+        for c in past { assert c.agent == .Some(.Codex) && c.cwd == s.cwd && c.session_id != open }
+        // session/list is asked for the folder (its cwd), in the process the account's sessions run in.
+        assert cx_param(s, "session/list", 0).str_at("cwd") == .Some(s.cwd.clone())
+        assert s.fk.started() == 1
+
+        // With the folders inside it: all of Codex's, those of the folder and inside it.
+        let all = s.s.history_as(s.cwd, true, .None)
+        let ids: Vec<str> = []
+        for c in all { ids.push(c.session_id.clone()) }
+        assert ids.len() == 3 && ids.contains(CX_OLD) && ids.contains(CX_NAMED) && ids.contains(CX_INSIDE)
+        assert cx_last_param(s, "session/list").get("cwd").is_none()
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::a_past_conversation_opened_again_is_loaded_with_session_load_shows_what_was_said_and_goes_on
+test "codex-acp: a past conversation opened again is loaded with session/load and goes on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let said: Vec<(str, str)> = [("user".clone(), "一つめ".clone()), ("agent".clone(), "答え一".clone()), ("user".clone(), "二つめ".clone()), ("agent".clone(), "答え二".clone())]
+        cx_add(s, CX_OLD, s.cwd, "前の会話", "2026-12-19T10:00:00Z", said)
+        let _ = s.s.history_as(s.cwd, false, .None)
+        assert (match s.s.reopen(CX_OLD, cx_no_chats(s), .None) { .Ok(id) => id == CX_OLD, .Err(_) => false })
+        assert cx_count(s, "session/load") == 1
+        let load = cx_param(s, "session/load", 0)
+        assert load.str_at("sessionId") == .Some(CX_OLD.clone()) && load.str_at("cwd") == .Some(s.cwd.clone())
+        let info = s.info(CX_OLD)
+        assert info.name == .Some("前の会話".clone())
+        assert info.agent == .Some(.Codex)
+        assert s.joined(CX_OLD) == "User:一つめ|Assistant:答え一|User:二つめ|Assistant:答え二"
+        // It goes on from there.
+        cx_answered(mut s, CX_OLD, "三つめ")
+        assert cx_said_by(s, CX_OLD, "User") == "一つめ|二つめ|三つめ"
+        assert cx_thread(s, CX_OLD).said.len() == 6
+
+        // One the last listing of the folder does not have is looked for among all of Codex's threads.
+        let inside = cx_inside(s)
+        cx_add(s, CX_INSIDE, inside, "", "2026-12-19T12:00:00Z", cx_pair("中で", "はい"))
+        let id = match s.s.reopen(CX_INSIDE, cx_no_chats(s), .None) { .Ok(x) => x.clone(), .Err(e) => e.clone() }
+        assert s.info(id).cwd == inside
+        assert cx_said_by(s, id, "User") == "中で"
+        // One Codex does not have is not found.
+        assert (match s.s.reopen("019a0000-0000-7000-8000-000000000099", cx_no_chats(s), .None) { .Ok(_) => false, .Err(e) => e == gasho.sessions.history.NO_RECORD })
+        s.close()
+    }
+}
+
+priv fn cx_fork(t: FkSetup, id: str, name: str) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match t.s.fork(id, name, .None) {
+        .Ok(x) => x.clone()
+        .Err(e) => "could not fork: $e"
+    }
+}
+
+// Rust: codex_acp::tests::a_fork_is_made_with_session_fork_at_the_end_of_the_last_turn_and_goes_on_from_there
+test "codex-acp: a fork is made with session/fork at the end of the last turn and goes on from there" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_answered(mut s, id, "一つめ")
+        cx_answered(mut s, id, "二つめ")
+        let fork = cx_fork(s, id, "調べのフォーク")
+        assert fork != id
+        let p = cx_param(s, "session/fork", 0)
+        assert p.str_at("sessionId") == .Some(id.clone())
+        // At the session cursor after its last turn: Codex cuts whole turns.
+        assert p.str_at("cursorId") == .Some("after:turn-2".clone())
+        assert p.str_at("cwd") == .Some(s.cwd.clone())
+        assert cx_at(p, "systemPrompt.content.0.text") == Rules.of(.Marked, gasho.mcp.Tools { visuals: true, steps: true })
+        // The copy has the conversation so far and its name, and runs in the same process.
+        assert s.info(fork).name == .Some("調べのフォーク".clone())
+        assert s.info(fork).cwd == s.cwd
+        assert s.joined(fork) == s.joined(id)
+        assert s.fk.started() == 1
+        // It goes on from there; the source goes on as it was.
+        cx_answered(mut s, fork, "フォークで続き")
+        assert cx_last_param(s, "session/prompt").str_at("sessionId") == .Some(fork.clone())
+        assert cx_thread(s, fork).said.len() == 6
+        assert cx_thread(s, id).said.len() == 4
+
+        // While a turn runs, the fork is made at the end of the last turn that ended, without the turn going on.
+        cx_send(s, id, "長く書いて")
+        assert s.until({ x => cx_count(x, "session/prompt") == 4 })
+        let during = cx_fork(s, id, "途中のフォーク")
+        assert cx_param(s, "session/fork", 1).str_at("cursorId") == .Some("after:turn-2".clone())
+        assert cx_said_by(s, during, "User") == "一つめ|二つめ"
+        assert s.s.interrupt(id).ok
+        assert s.idle(id)
+
+        // A hibernated session is forked too.
+        s.s.hibernate_idle(0)
+        let asleep = cx_fork(s, id, "眠りのフォーク")
+        let forked = s.fk.cx_state().forked.clone()
+        assert forked.len() > 0 && forked[forked.len() - 1u64].0 == id && forked[forked.len() - 1u64].1 == asleep
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::a_subtask_and_its_fork_are_put_in_the_mode_it_is_kept_to
+test "codex-acp: a subtask and its fork are put in the mode it is kept to" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let kept = gasho.managed.Subtask { access: .Ask, isolation: .Worktree, base: .Some("c0ffee".clone()) }
+        let (id, warning) = cx_start(s, StartRequest { cwd: s.cwd.clone(), options: gasho.managed.StartOptions { subtask: .Some(kept) } })
+        assert warning == ""
+        assert cx_thread(s, id).mode == "read-only"
+        cx_answered(mut s, id, "一つめ")
+        let fork = cx_fork(s, id, "写し")
+        assert cx_thread(s, fork).mode == "read-only"
+        assert (match s.s.subtask(fork) {
+            .Some(x) => x.access == .Ask && x.isolation == .Worktree && x.base == .Some("c0ffee".clone()) && !x.foreign && !x.elsewhere && !x.commander
+            .None => false
+        })
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::renaming_a_session_sends_session_set_title_and_the_past_conversations_have_the_name
+test "codex-acp: renaming a session sends session/set_title and the past conversations have the name" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_answered(mut s, id, "一つめ")
+        assert s.s.rename(id, "調べもの").ok
+        assert cx_count(s, "session/set_title") == 1
+        assert cx_is(cx_param(s, "session/set_title", 0), "{\"sessionId\":\"$id\",\"title\":\"調べもの\"}")
+        assert s.info(id).name == .Some("調べもの".clone())
+        // Hibernated, it is renamed in Codex without being loaded.
+        s.s.hibernate_idle(0)
+        assert s.s.rename(id, "調べもの 2").ok
+        assert s.until({ x => cx_count(x, "session/set_title") == 2 })
+        assert cx_count(s, "session/load") == 0
+        assert s.until({ x => cx_thread(x, id).title == .Some("調べもの 2".clone()) })
+        // Once Gasho lets go of it, it is among the folder's past conversations under that name.
+        assert s.s.remove(id).ok
+        let past = s.s.history_as(s.cwd, false, .None)
+        let title = ""
+        for c in past { if c.session_id == id { title = c.title ?? "".clone() } }
+        assert title == "調べもの 2"
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::a_title_codex_acp_tells_names_the_session_as_codexs_thread_name_updated_does
+test "codex-acp: a title it tells names the session as Codex's thread/name/updated does" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_update(s, id, "{\"sessionUpdate\":\"session_info_update\",\"title\":\"Codex の付けた題\"}")
+        let info = s.info(id)
+        assert info.name == .Some("Codex の付けた題".clone()) && info.title == .Some("Codex の付けた題".clone())
+        // Named so, it is not named again after its first message.
+        cx_answered(mut s, id, "最初の発言")
+        assert s.info(id).name == .Some("Codex の付けた題".clone())
+        // A blank title names nothing.
+        cx_update(s, id, "{\"sessionUpdate\":\"session_info_update\",\"title\":\"  \"}")
+        assert s.info(id).name == .Some("Codex の付けた題".clone())
+        s.close()
+    }
+}
+
+/// The texts of the entries' blocks, "text|text".
+priv fn cx_page_texts(p: Page) -> str {
+    let out: Vec<str> = []
+    for e in p.entries {
+        for b in e.blocks { if b is .Text(t) { out.push(t.text.clone()) } }
+    }
+    std.text.join(out, "|")
+}
+
+// Rust: codex_acp::tests::an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read_with_session_read
+test "codex-acp: an older page shows the turns before, and those Gasho let go of are read with session/read" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        // A conversation kept whole: its older pages are Gasho's own record.
+        let id = s.launch()
+        cx_answered(mut s, id, "一つめ")
+        cx_answered(mut s, id, "二つめ")
+        let page = s.s.read_page(id, .Some(2i64), 2i64)
+        assert page.start == 0 && page.total == 4 && page.error.is_none()
+        assert page.entries.len() == 2 && cx_page_texts(page).starts_with("一つめ|")
+        assert cx_count(s, "_session/read") == 0
+
+        // A conversation longer than Gasho keeps: what it let go of is read with _session/read, once.
+        let max = MAX_ENTRIES
+        let said: Vec<(str, str)> = []
+        for i in 0..max {
+            said.push(("user".clone(), "質問$i"))
+            said.push(("agent".clone(), "答え$i"))
+        }
+        cx_add(s, CX_OLD, s.cwd, "", "2026-12-19T10:00:00Z", said)
+        let _ = s.s.history_as(s.cwd, false, .None)
+        assert s.s.reopen(CX_OLD, cx_no_chats(s), .None) is .Ok(_)
+        let latest = s.s.read_page(CX_OLD, .None, 10i64)
+        assert latest.error.is_none()
+        assert latest.total == 2i64 * max.to_i64()
+        assert latest.start == latest.total - 10i64
+        let last = "答え${max - 1u64}"
+        assert cx_page_texts(latest).ends_with("|$last")
+        let first = s.s.read_page(CX_OLD, .Some(2i64), 2i64)
+        assert first.start == 0
+        assert cx_page_texts(first) == "質問0|答え0"
+        // Read without opening it (in a process of its own), and once.
+        assert cx_count(s, "_session/read") == 1
+        assert cx_param(s, "_session/read", 0).str_at("sessionId") == .Some(CX_OLD.clone())
+        let _ = s.s.read_page(CX_OLD, .Some(4i64), 2i64)
+        assert cx_count(s, "_session/read") == 1
+        // The turns are those of the whole conversation, as the pages count them.
+        assert (match s.s.turns(CX_OLD) { .Some(t) => t.len() == max && t[1].index == 2, .None => false })
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::a_conversation_is_read_with_session_read_as_its_entries_without_opening_it
+test "codex-acp: a conversation is read with session/read as its entries without opening it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_answered(mut s, id, "一つめ")
+        // Open in Gasho's process: read in a process of its own (codex-acp refuses a read of a session open on it).
+        let read = s.s.read_conversation(id)
+        assert (match read {
+            .Ok(e) => std.text.join(fk_texts(e.clone()), "|") == "User:一つめ|Assistant:応答：一つめ（text）"
+            .Err(_) => false
+        })
+        assert cx_count(s, "_session/read") == 1
+        assert s.fk.started() == 2
+        // Its process ends with the read; the session's own conversation is as it was.
+        assert s.until({ x => cx_running(x) == 1 })
+        assert s.texts(id).len() == 2
+        // One Codex does not have.
+        assert s.s.read_conversation("019a0000-0000-7000-8000-000000000099") is .Err(_)
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::a_conversation_that_went_on_elsewhere_is_caught_up_on_when_it_is_opened_again_with_nothing_twice
+test "codex-acp: a conversation that went on elsewhere is caught up on with nothing twice" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_answered(mut s, id, "一つめ")
+        s.s.hibernate_idle(0)
+        // Gone on over Codex's app-server (or in Codex's own client) meanwhile.
+        s.fk.said_elsewhere(id, "よそで続けた", "よその答え")
+        cx_answered(mut s, id, "三つめ")
+        assert cx_said_by(s, id, "User") == "一つめ|よそで続けた|三つめ"
+        let answers = std.text.split(cx_said_by(s, id, "Assistant"), "|")
+        assert answers.len() == 3 && answers[1] == "よその答え"
+        s.close()
+    }
+}
+
+priv fn cx_entry(role: gasho.proto.TranscriptEntryRole, text: str) -> gasho.proto.TranscriptEntry {
+    let blocks: Vec<gasho.proto.TranscriptBlock> = [gasho.proto.TranscriptBlock.Text(gasho.proto.TranscriptBlockText { text: text.clone() })]
+    gasho.proto.TranscriptEntry { uuid: text.clone(), role: role, blocks: move blocks }
+}
+
+priv fn cx_kept() -> Vec<gasho.proto.TranscriptEntry> {
+    [
+        cx_entry(.User, "一つめ"),
+        cx_entry(.Assistant, "答え一"),
+        cx_entry(.User, "<bash-input>ls</bash-input>"),
+        cx_entry(.User, "<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>"),
+        cx_entry(.User, "二つめ"),
+        cx_entry(.Assistant, "答え二"),
+    ]
+}
+
+priv fn cx_replayed() -> Vec<gasho.proto.TranscriptEntry> {
+    [
+        cx_entry(.User, "一つめ"),
+        cx_entry(.Assistant, "答え一"),
+        cx_entry(.User, "<bash-input>ls</bash-input>\n<bash-stdout>a</bash-stdout><bash-stderr></bash-stderr>\n\n二つめ"),
+        cx_entry(.Assistant, "答え二"),
+        cx_entry(.User, "三つめ"),
+        cx_entry(.Assistant, "答え三"),
+    ]
+}
+
+priv fn cx_entry_texts(e: Vec<gasho.proto.TranscriptEntry>) -> str { std.text.join(fk_texts(e), "|") }
+
+priv fn cx_take(all: Vec<gasho.proto.TranscriptEntry>, from: u64, to: u64) -> Vec<gasho.proto.TranscriptEntry> {
+    let out: Vec<gasho.proto.TranscriptEntry> = []
+    for i in from..to { out.push(all[i].clone()) }
+    out
+}
+
+// Rust: codex_acp::tests::what_session_load_replays_after_gashos_record_is_added_and_nothing_twice
+test "codex-acp: what session/load replays after Gasho's record is added and nothing twice" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let after = cx_entry_texts(cx_take(cx_replayed(), 4u64, 6u64))
+        // The turns after Gasho's record.
+        assert cx_entry_texts(merge_replayed(cx_kept(), 0u64, cx_replayed())) == after
+        // Nothing kept (a past conversation opened again): all of it.
+        assert cx_entry_texts(merge_replayed(Vec.new(), 0u64, cx_replayed())) == cx_entry_texts(cx_replayed())
+        // The messages Gasho let go of count: what it kept starts at its second.
+        assert cx_entry_texts(merge_replayed(cx_take(cx_kept(), 4u64, 6u64), 1u64, cx_replayed())) == after
+        // Nothing after Gasho's record: nothing.
+        assert merge_replayed(cx_kept(), 0u64, cx_take(cx_replayed(), 0u64, 4u64)).is_empty()
+        // A tool's result is no message of the person's.
+        let with_result = cx_take(cx_replayed(), 0u64, 2u64)
+        let blocks: Vec<gasho.proto.TranscriptBlock> = [gasho.proto.TranscriptBlock.ToolResult(gasho.proto.TranscriptBlockToolResult { content: "ok".clone(), is_error: false, tool_use_id: .Some("call_1".clone()) })]
+        with_result.push(gasho.proto.TranscriptEntry { uuid: "result".clone(), role: .User, blocks: move blocks })
+        assert merge_replayed(cx_take(cx_kept(), 0u64, 2u64), 0u64, with_result).is_empty()
+    }
+}
+
+// Rust: codex_acp::tests::in_a_relay_a_session_of_codex_goes_on_with_its_turn_over_a_restart_of_gasho_daemon
+test "codex-acp: in a relay a session goes on with its turn over a restart of gasho-daemon" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex_relayed(.None)?
+        let id = s.launch()
+        // codex-acp runs as the relay's child, and gasho-daemon is connected to the relay.
+        assert s.running_relays().len() == 1
+        cx_send(s, id, "区切り")
+        // What is being written is not in the record until it is flushed: the turn has begun once codex-acp has it.
+        assert s.until({ x => cx_count(x, "session/prompt") == 1 })
+        s.stop()
+        s.cx_start_again()
+        assert s.info(id).hibernation.is_none()
+        // The turn goes on in the same process: what it wrote meanwhile and its end are in the conversation.
+        s.fk.let_go()
+        assert s.until({ x => cx_written(x, id).contains("書きおわり。") })
+        assert s.idle(id)
+        assert cx_failures(s, "Stop") > 0
+        assert s.fk.started() == 1
+        assert cx_count(s, "initialize") == 1
+        // The sessions started now run in the account's process, in the same relay.
+        let other = s.launch()
+        cx_send(s, other, "こんにちは")
+        assert s.until({ x => cx_written(x, other).contains("応答：こんにちは") })
+        assert s.fk.started() == 1
+        assert s.running_relays().len() == 1
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::in_a_relay_a_chat_of_codex_runs_in_a_relay_of_its_own_with_the_config_of_a_chat_and_goes_on_over_a_restart
+test "codex-acp: in a relay a chat runs in a relay of its own with the config of a chat" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex_relayed(.None)?
+        let session = s.launch()
+        let chat = cx_launch_as(s, "", true)
+        // The chats' process is another, in a relay of its own, given the config of a chat and the account's CODEX_HOME.
+        assert s.running_relays().len() == 2
+        let envs = s.fk.envs_of("initialize")
+        let (key, value) = gasho.sessions.chat.codex_acp_chat_env()
+        let config = "$key=$value"
+        let with_config: u64 = 0
+        for e in envs {
+            if e.contains(config) { with_config += 1 }
+            assert e.contains("CODEX_HOME=/state/accounts/codex/home")
+        }
+        assert with_config == 1
+        cx_send(s, chat, "区切り")
+        assert s.until({ x => cx_count(x, "session/prompt") == 1 })
+        s.stop()
+        s.cx_start_again()
+        s.fk.let_go()
+        assert s.until({ x => cx_written(x, chat).contains("書きおわり。") })
+        assert s.info(session).hibernation.is_none()
+        assert s.fk.started() == 2
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::in_a_relay_past_what_it_keeps_the_last_turn_of_codex_is_read_again
+test "codex-acp: in a relay past what it keeps the last turn is read again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex_relayed(.Some(300u64))?
+        let id = s.launch()
+        cx_send(s, id, "区切りたくさん")
+        assert s.until({ x => cx_count(x, "session/prompt") == 1 })
+        s.stop()
+        // codex-acp writes much while gasho-daemon is away, more than the relay keeps, and ends its turn.
+        s.fk.let_go()
+        assert s.until({ x => {
+            let done = false
+            for m in cx_thread(x, id).said { if m.1.contains("書きおわり。") { done = true } }
+            done
+        } })
+        s.cx_start_again()
+        // The turn is read again (codex-acp's _session/read), after a word of why: nothing is missing.
+        assert s.until({ x => cx_has(x, id, "System:$RELAY_READ_AGAIN") })
+        assert s.until({ x => cx_written(x, id).contains("出力49。") })
+        assert !cx_has(s, id, "System:$RELAY_GAP")
+        assert cx_count(s, "_session/read") == 1
+        // What is read again goes after the person's last message, which is not added again.
+        assert cx_said_by(s, id, "User") == "区切りたくさん"
+        // It is shown only: the hooks heard the turn as it went, and its end once, from session/prompt's answer.
+        assert s.idle(id)
+        assert cx_failures(s, "Stop") == 1
+        s.close()
+    }
+}
+
+priv fn cx_fixture(name: str) -> str needs { std.sys.Fs } {
+    gasho.fsx.read_text("../g2rusl/fixtures/good/$name.g2") ?? "".clone()
+}
+
+priv fn cx_card_sources(t: FkSetup, id: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let out: Vec<str> = []
+    for e in t.s.page(id, .None, 1000).entries {
+        for b in e.blocks {
+            if b is .Text(x) {
+                if x.cards is .Some(all) {
+                    for c in all { out.push(c.source.clone()) }
+                }
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn cx_checked(call: str, server: str, source: str) -> str {
+    let q = gasho.json.write(gasho.json.Value.Str(source.clone()))
+    "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"$call\",\"title\":\"g2_check\",\"kind\":\"other\",\"status\":\"completed\",\"rawInput\":{\"server\":\"$server\",\"tool\":\"g2_check\",\"arguments\":{\"source\":$q}}}"
+}
+
+// Rust: codex_acp::tests::the_cards_of_a_conversation_are_read_from_what_codex_acp_plays_back_and_its_fork_has_them
+test "codex-acp: the cards of a conversation are read from what it plays back and its fork has them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let bike = cx_fixture("bike")
+        let choose = cx_fixture("choose")
+        let s = FkSetup.codex()?
+        let first = "一つめ\n\n${gasho.g2.note()}"
+        let said: Vec<(str, str)> = [
+            ("user".clone(), first),
+            ("update".clone(), cx_checked("k1", "gasho", bike)),
+            ("update".clone(), cx_checked("k2", "other", choose)),
+            ("agent".clone(), "結論です。\n\n${gasho.g2.line_of(bike)}\n\n以上です。"),
+            ("user".clone(), "二つめ".clone()),
+            ("agent".clone(), "結論です。\n\n${gasho.g2.line_of(choose)}\n\n以上です。"),
+        ]
+        cx_add(s, CX_OLD, s.cwd, "前の会話", "2026-12-19T10:00:00Z", said)
+        let _ = s.s.history_as(s.cwd, false, .None)
+        let id = match s.s.reopen(CX_OLD, cx_no_chats(s), .None) { .Ok(x) => x.clone(), .Err(e) => e.clone() }
+        let sources = cx_card_sources(s, id)
+        assert sources.len() == 1 && sources[0] == bike
+        // What was told with a message is not shown as the person's.
+        let by_person: Vec<str> = []
+        for t in s.texts(id) {
+            if t.starts_with("User:") && !t.starts_with("User:tool_result") { by_person.push(t.clone()) }
+        }
+        assert std.text.join(by_person, "|") == "User:一つめ|User:二つめ"
+        let fork = cx_fork(s, id, "写し")
+        let forked = cx_card_sources(s, fork)
+        assert forked.len() == 1 && forked[0] == bike
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::while_replies_are_to_be_simple_a_note_goes_to_codex_acp_after_the_message
+test "codex-acp: while replies are to be simple a note goes after the message" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        let simply = AgyInput { id: .None, text: "一つめ".clone(), images: Vec.new(), files: Vec.new(), shell: false, simplify: .Some(true) }
+        assert cx_input(s, id, simply, AgySwitch.none()).ok
+        assert s.until({ x => cx_has(x, id, "Assistant:応答：一つめ") })
+        assert s.idle(id)
+        let sent = cx_last_prompt(s)
+        assert (match sent { .Arr(a) => a.len() == 2 && a[1].str_at("text") == .Some(gasho.g2.note()), _ => false })
+        assert cx_said_by(s, id, "User") == "一つめ"
+        let off = AgyInput { id: .None, text: "二つめ".clone(), images: Vec.new(), files: Vec.new(), shell: false, simplify: .Some(false) }
+        assert cx_input(s, id, off, AgySwitch.none()).ok
+        assert s.until({ x => cx_has(x, id, "Assistant:応答：二つめ") })
+        assert (match cx_last_prompt(s) { .Arr(a) => a.len() == 1, _ => false })
+        s.close()
+    }
+}
+
+// Rust: codex_acp::tests::a_turn_of_codex_cut_with_gasho_daemon_is_told_once_however_often_it_starts_again
+test "codex-acp: a turn cut with gasho-daemon is told once however often it starts again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.codex()?
+        let id = s.launch()
+        cx_send(s, id, "区切り")
+        assert s.until({ x => cx_count(x, "session/prompt") == 1 })
+        let cut = "System:${gasho.codex.acp.flavor().turn_cut()}"
+        for _ in 0..3u64 {
+            s.cx_start_again()
+            s.pump()
+            let n: u64 = 0
+            for t in s.texts(id) { if t == cut { n += 1 } }
+            assert n == 1
+            assert cx_failures(s, "StopFailure") == 1
+        }
+        assert cx_count(s, "session/prompt") == 1
+        s.close()
+    }
+}

@@ -84,6 +84,12 @@ pub fn Sessions.on_incoming(s: Sessions, conn: u64, m: gasho.acp.rpc.Incoming) n
                     }
                 }
             }
+            // A conversation being read without being opened (read_conversation), in a process of its own.
+            if found.is_none() {
+                for x in i.reads {
+                    if x.conn == conn && x.info.session_id == sid { found = .Some(Found { id: sid.clone(), serial: x.serial, child: .None }) }
+                }
+            }
         }
         if found.is_none() {
             for k in 0..i.early.len() {

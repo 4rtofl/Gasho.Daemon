@@ -1,0 +1,802 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The stand-in of fake_tests.blood as codex-acp (codex_acp/fake.rs): what it says has the shapes of the real one's. One
+// process of it runs every session of one account; what it keeps of the conversations outlives the processes. Never the
+// real codex-acp.
+namespace gasho.antigravity
+
+pub const FK_DEVICE_URL: str = "https://auth.openai.com/codex/device"
+pub const FK_DEVICE_CODE: str = "ABCD-1234"
+
+/// What codex-acp keeps besides what agy's stand-in keeps (a conversation's system prompt is `append`, its effort
+/// `level`, and its mode "" while none was picked).
+pub struct FkCx {
+    pub email: str
+    pub plan: str
+    pub slow_status: bool = false
+    pub never_status: bool = false
+    /// What quota/status answers (JSON); an error without it.
+    pub quota: Option<str> = .None
+    /// An approval given before the login waited for it.
+    pub approved: bool = false
+    /// The device-code login waiting for the person: its process and the id of its request.
+    login: Option<(u64, gasho.json.Value)> = .None
+    /// The request whose elicitation the client has not answered yet: its process, the ask's id and the request's.
+    asked_login: Option<(u64, str, gasho.json.Value)> = .None
+    pub without_close: bool = false
+    pub without_options: bool = false
+    /// The mcpServers (JSON) and updatedAt of each conversation.
+    pub mcp: Map<str, str>
+    pub updated: Map<str, str>
+    /// (the source, the copy).
+    pub forked: Vec<(str, str)>
+    /// What the client answered to the stand-in's requests, in order.
+    pub answers: Vec<str>
+    /// The process each message received came over, in `received`'s order.
+    pub by: Vec<u64>
+}
+
+pub fn fk_cx_new() -> FkCx {
+    FkCx { email: "codex@example.com".clone(), plan: "plus".clone(), mcp: Map.new(), updated: Map.new(), forked: Vec.new(), answers: Vec.new(), by: Vec.new() }
+}
+
+/// A stand-in for codex-acp.
+pub fn Fk.start_codex() -> Fk needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C } {
+    let fk = Fk.start()
+    fk.set({ mut w => w.cx = .Some(fk_cx_new()) })
+    move fk
+}
+
+fn fk_cx_received(mut w: FkWorld, p: u64) {
+    if w.cx is .Some(x) {
+        let y = x.clone()
+        y.by.push(p)
+        w.cx = .Some(move y)
+    }
+}
+
+// ---- what the tests read and change ---------------------------------------------------------------------------------
+
+/// Changes what codex-acp keeps.
+pub fn Fk.cx(f: Fk, change: (mut FkCx) -> ()) {
+    f.world.with_mutex { mut w =>
+        if w.cx is .Some(x) {
+            let y = x.clone()
+            change(mut y)
+            w.cx = .Some(move y)
+        }
+    }
+}
+
+pub fn Fk.cx_state(f: Fk) -> FkCx {
+    let out = fk_cx_new()
+    f.world.with_mutex { mut w => if w.cx is .Some(x) { out = x.clone() } }
+    out
+}
+
+/// A thread of Codex in its CODEX_HOME that no session of Gasho has: one started outside Gasho, or over the app-server.
+pub fn Fk.add_thread(f: Fk, id: str, cwd: str, title: Option<str>, updated_at: str, said: Vec<(str, str)>) {
+    f.world.with_mutex { mut w =>
+        w.convs.push(FkConv { id: id.clone(), cwd: cwd.clone(), title: title.clone(), said: said.clone(), model: "gpt-5.2-codex".clone(), level: "medium".clone(), append: .None, mode: "".clone() })
+        if w.cx is .Some(x) {
+            let y = x.clone()
+            let _ = y.updated.put(id.clone(), updated_at.clone())
+            w.cx = .Some(move y)
+        }
+    }
+}
+
+/// A turn of the thread `id` that went on elsewhere.
+pub fn Fk.said_elsewhere(f: Fk, id: str, user: str, agent: str) {
+    f.world.with_mutex { mut w =>
+        if fk_conv_at(w, id) is .Some(c) {
+            w.convs[c].said.push(("user".clone(), user.clone()))
+            w.convs[c].said.push(("agent".clone(), agent.clone()))
+        }
+    }
+}
+
+/// The params of the messages of `method` received, in order.
+pub fn Fk.cx_params(f: Fk, method: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for m in f.received(method) {
+        match m.get("params") {
+            .Some(x) => out.push(gasho.json.write(x))
+            .None => out.push("null".clone())
+        }
+    }
+    out
+}
+
+/// The environment of the process each message of `method` came over, in order.
+pub fn Fk.envs_of(f: Fk, method: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = Vec.new()
+    f.world.with_mutex { mut w =>
+        let by = match w.cx { .Some(x) => x.by.clone(), .None => Vec.new() }
+        let i: u64 = 0
+        for m in w.received {
+            if m.str_at("method") == .Some(method.clone()) && i < by.len() {
+                let p = by[i]
+                if p < w.starts.len() { out.push(w.starts[p].env.clone()) }
+            }
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// The quota of a plan with a five-hour and a weekly window, `used` of the first used (AccountQuota.ts).
+pub fn fk_quota_of(used: i64) -> str {
+    "{\"pools\":[{\"poolId\":\"codex\",\"meters\":[{\"meterId\":\"primary\",\"usedPercent\":$used,\"window\":\"PT5H\",\"label\":\"5h limit\",\"resetsAt\":\"2026-12-20T18:00:00.000Z\"},{\"meterId\":\"secondary\",\"usedPercent\":3,\"window\":\"P7D\",\"label\":\"Weekly limit\"}]},{\"poolId\":\"codex_other\",\"label\":\"Other\",\"meters\":[{\"meterId\":\"primary\",\"usedPercent\":90,\"window\":\"PT5H\"}]},{\"poolId\":\"credits\",\"label\":\"Credits\",\"state\":\"available\",\"meters\":[{\"meterId\":\"balance\",\"unit\":\"credits\",\"remaining\":10}]}]}"
+}
+
+/// Tells every open process `method`, as codex-acp tells its clients.
+pub fn Fk.cx_notify(f: Fk, method: str, params: str) needs { gasho.c.C } {
+    f.world.with_mutex { mut w =>
+        for p in 0..w.procs.len() {
+            fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"method\":${fk_q(method)},\"params\":$params}")
+        }
+    }
+}
+
+/// The person finished the device-code login on its page: Codex is logged in.
+pub fn Fk.approve_login(f: Fk) needs { gasho.c.C } {
+    f.world.with_mutex { mut w =>
+        if w.cx is .Some(x) {
+            let y = x.clone()
+            match y.login {
+                .Some(l) => {
+                    let p = l.0
+                    let id = l.1.clone()
+                    y.login = .None
+                    w.cx = .Some(move y)
+                    fk_cx_logged_in(mut w, p, id)
+                }
+                .None => {
+                    y.approved = true
+                    w.cx = .Some(move y)
+                }
+            }
+        }
+    }
+}
+
+// ---- the agent ------------------------------------------------------------------------------------------------------
+
+priv fn fk_cx_capital(s: str) -> str {
+    if s.is_empty() { return "".clone() }
+    let b = std.bytes.of_str(s)
+    let first = b[0]
+    let up: u8 = if first >= 'a' && first <= 'z' { first - 32u8 } else { first }
+    let head = std.bytes.Bytes.new()
+    let one: Vec<u8> = [up]
+    head.push_bytes(one)
+    "${std.text.from_utf8_lossy(head.view_of())}${s[1..s.len()]}"
+}
+
+priv fn fk_cx_efforts(model: str) -> Vec<str> {
+    if model == "gpt-5.2-codex" { return ["low".clone(), "medium".clone(), "high".clone(), "xhigh".clone()] }
+    if model == "gpt-5.1-mini" { return ["medium".clone(), "high".clone()] }
+    []
+}
+
+priv fn fk_cx_name(model: str) -> str { if model == "gpt-5.2-codex" { "5.2 Codex".clone() } else { "5.1 Mini".clone() } }
+
+/// configOptions as codex-acp gives them for a thread.
+priv fn fk_cx_config_of(model: str, effort: str, mode: str) -> str {
+    let models: Vec<str> = []
+    for id in ["gpt-5.2-codex", "gpt-5.1-mini"] {
+        models.push("{\"value\":\"$id\",\"name\":\"${fk_cx_name(id.clone())}\",\"description\":null}")
+    }
+    let efforts: Vec<str> = []
+    for e in fk_cx_efforts(model) {
+        efforts.push("{\"value\":\"$e\",\"name\":\"${fk_cx_capital(e.clone())}\",\"description\":null}")
+    }
+    let shown = if mode.is_empty() { "agent".clone() } else { mode.clone() }
+    "[{\"id\":\"mode\",\"name\":\"Mode\",\"category\":\"mode\",\"type\":\"select\",\"currentValue\":${fk_q(shown)},\"options\":[{\"value\":\"read-only\",\"name\":\"Read Only\"},{\"value\":\"agent\",\"name\":\"Auto review\"},{\"value\":\"agent-full-access\",\"name\":\"Full Access\"}]},{\"id\":\"model\",\"name\":\"Model\",\"description\":\"Model Codex uses for the session\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":${fk_q(model)},\"options\":[${std.text.join(models, ",")}]},{\"id\":\"reasoning_effort\",\"name\":\"Reasoning effort\",\"description\":\"How much reasoning effort the model should use\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":${fk_q(effort)},\"options\":[${std.text.join(efforts, ",")}]}]"
+}
+
+priv fn fk_cx_config(w: FkWorld, c: u64) -> str { fk_cx_config_of(w.convs[c].model, w.convs[c].level, w.convs[c].mode) }
+
+priv fn fk_cx_set_option(mut w: FkWorld, c: u64, config: str, value: str) -> bool {
+    if config == "model" {
+        let efforts = fk_cx_efforts(value)
+        if efforts.is_empty() { return false }
+        if !efforts.contains(w.convs[c].level) { w.convs[c].level = "medium".clone() }
+        w.convs[c].model = value.clone()
+        return true
+    }
+    if config == "reasoning_effort" && fk_cx_efforts(w.convs[c].model).contains(value) {
+        w.convs[c].level = value.clone()
+        return true
+    }
+    if config == "mode" {
+        w.convs[c].mode = value.clone()
+        return true
+    }
+    false
+}
+
+/// Applies initial configOptions in order; an unknown option or a stale value is skipped.
+priv fn fk_cx_apply(mut w: FkWorld, c: u64, params: gasho.json.Value) {
+    if params.get("configOptions") is .Some(.Arr(entries)) {
+        for e in entries {
+            let config = e.str_at("configId") ?? "".clone()
+            let value = e.str_at("value") ?? "".clone()
+            if config.is_empty() || value.is_empty() { continue }
+            let _ = fk_cx_set_option(mut w, c, config, value)
+        }
+    }
+}
+
+/// The text of a systemPrompt (append mode, text blocks).
+priv fn fk_cx_system_prompt(p: gasho.json.Value) -> Option<str> {
+    let sp = match p.get("systemPrompt") { .Some(x) => x.clone(), .None => { return .None } }
+    let content = match sp.get("content") { .Some(x) => x.clone(), .None => { return .None } }
+    if content is .Arr(blocks) {
+        let out: Vec<str> = []
+        for b in blocks { if b.str_at("text") is .Some(t) { out.push(t.clone()) } }
+        return .Some(std.text.join(out, "\n\n"))
+    }
+    .None
+}
+
+priv fn fk_cx_mcp(mut w: FkWorld, id: str, p: gasho.json.Value) {
+    let servers: str = match p.get("mcpServers") { .Some(x) => gasho.json.write(x), .None => "[]".clone() }
+    if w.cx is .Some(x) {
+        let y = x.clone()
+        let _ = y.mcp.put(id.clone(), servers)
+        w.cx = .Some(move y)
+    }
+}
+
+priv fn fk_cx_after_setup(mut w: FkWorld, p: u64, session: str) needs { gasho.c.C } {
+    fk_update(mut w, p, session, "{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"compact\",\"description\":\"Summarize the conversation to free up context\"},{\"name\":\"review\",\"description\":\"Review the current changes\"},{\"name\":\"my-skill\",\"description\":\"A skill of the person's\"}]}")
+}
+
+priv fn fk_cx_cursor(turn: u64) -> str {
+    "{\"sessionUpdate\":\"cursor_update\",\"cursorId\":\"after:turn-$turn\",\"capabilities\":{\"fork\":{}}}"
+}
+
+/// Gives a conversation again, as codex-acp replays one (session/load and _session/read).
+priv fn fk_cx_replay(mut w: FkWorld, p: u64, c: u64, cursors: bool) needs { gasho.c.C } {
+    let session = w.convs[c].id.clone()
+    let said = w.convs[c].said.clone()
+    let turns: u64 = 0
+    let i: u64 = 0
+    for s in said {
+        if s.0 == "update" {
+            fk_update(mut w, p, session, s.1)
+        } else {
+            let kind = if s.0 == "user" { "user_message_chunk" } else { "agent_message_chunk" }
+            fk_update(mut w, p, session, "{\"sessionUpdate\":\"$kind\",\"messageId\":\"item-$i\",\"content\":{\"type\":\"text\",\"text\":${fk_q(s.1)}}}")
+            if s.0 == "user" {
+                turns += 1
+                if cursors && turns > 1 {
+                    fk_update(mut w, p, session, "{\"sessionUpdate\":\"cursor_update\",\"cursorId\":\"before:turn-$turns\",\"capabilities\":{\"fork\":{}}}")
+                }
+            }
+        }
+        i += 1u64
+    }
+    if cursors && turns > 0 { fk_update(mut w, p, session, fk_cx_cursor(turns)) }
+    if w.convs[c].title is .Some(t) {
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"session_info_update\",\"title\":${fk_q(t)}}")
+    }
+}
+
+/// What was said through the turn `cursor` names: `before:<turn>` is every turn before it, `after:<turn>` every turn
+/// through it. None for a cursor of no turn the thread has, or for the first turn's `before`.
+priv fn fk_cx_said_at(said: Vec<(str, str)>, cursor: str) -> Option<Vec<(str, str)>> {
+    let turns: u64 = 0
+    for s in said { if s.0 == "user" { turns += 1 } }
+    let before = cursor.starts_with("before:")
+    if !before && !cursor.starts_with("after:") { return .None }
+    let id = if before { cursor[7..cursor.len()].clone() } else { cursor[6..cursor.len()].clone() }
+    let n: u64 = 0
+    for k in 1..(turns + 1) { if id == "turn-$k" { n = k } }
+    if n == 0 || (before && n == 1) { return .None }
+    let upto = if before { n } else { n + 1 }
+    let out: Vec<(str, str)> = Vec.new()
+    let seen: u64 = 0
+    for s in said {
+        if s.0 == "user" {
+            seen += 1
+            if seen == upto { break }
+        }
+        out.push(s.clone())
+    }
+    .Some(move out)
+}
+
+priv fn fk_cx_status(w: FkWorld) -> str {
+    let (email, plan) = match w.cx { .Some(x) => (x.email.clone(), x.plan.clone()), .None => ("".clone(), "".clone()) }
+    if !w.logged_in { return "{\"state\":\"unauthenticated\"}".clone() }
+    "{\"state\":\"authenticated\",\"accounts\":[{\"label\":${fk_q("ChatGPT ${fk_cx_capital(plan)}")},\"active\":true,\"email\":${fk_q(email)}}]}"
+}
+
+priv fn fk_cx_status_update(mut w: FkWorld, p: u64) needs { gasho.c.C } {
+    let status = fk_cx_status(w)
+    fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"method\":\"auth/status_update\",\"params\":$status}")
+}
+
+priv fn fk_cx_complete(mut w: FkWorld, p: u64) needs { gasho.c.C } {
+    fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"method\":\"elicitation/complete\",\"params\":{\"elicitationId\":\"L1\"}}")
+}
+
+priv fn fk_cx_logged_in(mut w: FkWorld, p: u64, id: gasho.json.Value) needs { gasho.c.C } {
+    w.logged_in = true
+    fk_cx_complete(mut w, p)
+    fk_result(mut w, p, id, "{}")
+    fk_cx_status_update(mut w, p)
+}
+
+priv fn fk_cx_turns(w: FkWorld, c: u64) -> u64 {
+    let n: u64 = 0
+    for s in w.convs[c].said { if s.0 == "user" { n += 1 } }
+    n
+}
+
+/// Ends the turn with `reply`.
+priv fn fk_cx_finish(mut w: FkWorld, p: u64, reply: str, stop: str) needs { gasho.c.C } {
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    w.procs[p].turn = .None
+    let session = turn.session.clone()
+    if !reply.is_empty() {
+        fk_chunk(mut w, p, session, "agent_message_chunk", reply)
+        if fk_conv_at(w, session) is .Some(c) { w.convs[c].said.push(("agent".clone(), reply.clone())) }
+    }
+    fk_update(mut w, p, session, "{\"sessionUpdate\":\"usage_update\",\"used\":25840,\"size\":258400}")
+    // The end of the session, before the answer (v1).
+    if w.procs[p].cursors {
+        if fk_conv_at(w, session) is .Some(c) {
+            let n = fk_cx_turns(w, c)
+            fk_update(mut w, p, session, fk_cx_cursor(n))
+        }
+    }
+    fk_result(mut w, p, turn.id, "{\"stopReason\":${fk_q(stop)}}")
+}
+
+priv fn fk_cx_after_gate(mut w: FkWorld, p: u64) needs { gasho.c.C } {
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    let session = turn.session.clone()
+    let said = std.bytes.Bytes.new()
+    said.push_str("書きはじめ。")
+    if turn.text.contains("たくさん") {
+        for i in 0..50u64 {
+            let n = if i < 10 { "0$i" } else { "$i" }
+            let line = "出力$n。"
+            fk_chunk(mut w, p, session, "agent_message_chunk", line)
+            said.push_str(line)
+        }
+    }
+    fk_chunk(mut w, p, session, "agent_message_chunk", "書きおわり。")
+    said.push_str("書きおわり。")
+    if fk_conv_at(w, session) is .Some(c) {
+        w.convs[c].said.push(("agent".clone(), std.text.from_utf8_lossy(said.view_of())))
+    }
+    fk_cx_finish(mut w, p, "", "end_turn")
+}
+
+priv fn fk_cx_ask(mut w: FkWorld, p: u64, method: str, params: str) -> str needs { gasho.c.C } {
+    let ask = "${w.procs[p].next_ask}"
+    w.procs[p].next_ask += 1
+    fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":$ask,\"method\":\"$method\",\"params\":$params}")
+    move ask
+}
+
+priv fn fk_cx_option(id: str, name: str, kind: str) -> str {
+    "{\"optionId\":${fk_q(id)},\"name\":${fk_q(name)},\"kind\":\"$kind\"}"
+}
+
+priv fn fk_cx_permission(mut w: FkWorld, p: u64, session: str, text: str, call_id: str) needs { gasho.c.C } {
+    let command = fk_q("/bin/bash -lc 'touch x.txt'")
+    fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":${fk_q(call_id)},\"kind\":\"execute\",\"title\":\"touch x.txt\",\"status\":\"in_progress\",\"rawInput\":{\"command\":$command,\"cwd\":\"/w\"}}")
+    let decline = fk_cx_option("decline", "No, continue without running it", "reject_once")
+    let cancel = fk_cx_option("cancel", "No, and tell Codex what to do differently", "reject_once")
+    let once = fk_cx_option("allow_once", "Yes, proceed", "allow_once")
+    let for_session = fk_cx_option("allow_for_session", "Yes, and don't ask again for this command in this session", "allow_always")
+    let rule = fk_cx_option("accept_execpolicy_amendment", "Yes, and don't ask again for commands that start with `touch x.txt`", "allow_always")
+    let mcp_session = fk_cx_option("allow_session", "Allow for this session", "allow_always")
+    let mcp_always = fk_cx_option("allow_always", "Always allow", "allow_always")
+    let host = fk_cx_option("apply_network_policy_amendment:0", "Yes, and allow this host in the future", "allow_always")
+    let options: Vec<str> = []
+    if text.contains("MCP（ずっと）") {
+        options = [once, mcp_always, cancel]
+    } else if text.contains("MCP") {
+        options = [once, mcp_session, mcp_always, cancel]
+    } else if text.contains("ホスト") {
+        options = [once, host, decline, cancel]
+    } else if text.contains("ルールとセッション") {
+        options = [once, for_session, rule, decline, cancel]
+    } else if text.contains("ルール") {
+        options = [once, rule, cancel]
+    } else if text.contains("止めるが先") {
+        options = [once, for_session, cancel, decline]
+    } else {
+        options = [once, for_session, decline, cancel]
+    }
+    let raw: str = if text.contains("道具") {
+        let server = if text.contains("gasho") { "gasho" } else { "other" }
+        "{\"server\":\"$server\",\"tool\":\"orchestration_delegate\",\"arguments\":{\"server\":\"gasho\"}}"
+    } else {
+        "{\"command\":$command,\"cwd\":\"/w\"}"
+    }
+    let params = "{\"sessionId\":${fk_q(session)},\"toolCall\":{\"toolCallId\":${fk_q(call_id)},\"title\":\"touch x.txt\",\"kind\":\"execute\",\"rawInput\":$raw},\"options\":[${std.text.join(options, ",")}]}"
+    let ask = fk_cx_ask(mut w, p, "session/request_permission", params)
+    fk_set_stage(mut w, p, .Permission { ask: ask, call: call_id.clone() })
+}
+
+priv fn fk_cx_turn(mut w: FkWorld, p: u64, id: gasho.json.Value, session: str, text: str, kinds: str) needs { gasho.c.C } {
+    let c = match fk_conv_at(w, session) { .Some(c) => c, .None => { return } }
+    w.convs[c].said.push(("user".clone(), text.clone()))
+    w.procs[p].turn = .Some(FkTurn { id: id.clone(), session: session.clone(), text: text.clone(), kinds: kinds.clone(), stage: .Long, steered: .None })
+    w.next += 1
+    let call_id = "call_${w.next}"
+    // codex-acp 2.18.0's answers at a usage limit of Codex's, and to any other failure.
+    for failed in [("上限", -32003i64), ("混雑", -32603i64)] {
+        if text.contains(failed.0) {
+            w.procs[p].turn = .None
+            fk_error(mut w, p, id, failed.1, failed.0)
+            return
+        }
+    }
+    if text.contains("権限") {
+        fk_cx_permission(mut w, p, session, text, call_id)
+    } else if text.contains("質問") {
+        if !w.procs[p].forms {
+            fk_cx_finish(mut w, p, "質問：A と B のどちらで進めますか？", "end_turn")
+            return
+        }
+        let params = "{\"sessionId\":${fk_q(session)},\"mode\":\"form\",\"message\":\"A と B のどちらで進めますか？\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{\"q0\":{\"type\":\"string\",\"title\":\"A と B のどちらで進めますか？\",\"oneOf\":[{\"const\":\"A\",\"title\":\"A\"},{\"const\":\"B\",\"title\":\"B\"}]},\"q0_other\":{\"type\":\"string\",\"title\":\"Other\",\"description\":\"Optional free-form answer\"}}}}"
+        let ask = fk_cx_ask(mut w, p, "elicitation/create", params)
+        fk_set_stage(mut w, p, .Question { ask: ask, call: "".clone() })
+    } else if text.contains("区切り") {
+        fk_chunk(mut w, p, session, "agent_message_chunk", "書きはじめ。")
+        fk_set_stage(mut w, p, .Gate)
+    } else if text.contains("長く") {
+        fk_chunk(mut w, p, session, "agent_message_chunk", "書きはじめ。")
+        fk_set_stage(mut w, p, .Long)
+    } else if text.contains("サブエージェント") && w.procs[p].subagents {
+        let child = "$session-child"
+        let cq = fk_q(child)
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":$cq,\"capabilities\":{},\"title\":\"explorer\"}")
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"session_message\",\"messageId\":\"item_1:to:child\",\"senderSessionId\":${fk_q(session)},\"recipientSessionId\":$cq,\"content\":[{\"type\":\"text\",\"text\":\"README を読んで\"}]}")
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":$cq,\"state\":{\"state\":\"running\"}}")
+        fk_update(mut w, p, child, "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"child_call\",\"kind\":\"read\",\"title\":\"Read file 'README.md'\",\"status\":\"in_progress\",\"locations\":[{\"path\":\"README.md\"}]}")
+        fk_update(mut w, p, child, "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"child_call\",\"status\":\"completed\"}")
+        fk_chunk(mut w, p, child, "agent_message_chunk", "README は短い。")
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"subagent_update\",\"sessionId\":$cq,\"state\":{\"state\":\"idle\",\"stopReason\":\"end_turn\"}}")
+        fk_cx_finish(mut w, p, "子の答えを受けました", "end_turn")
+    } else if text.contains("検索") {
+        let cid = fk_q(call_id)
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":$cid,\"kind\":\"search\",\"title\":\"Web search\",\"status\":\"in_progress\",\"rawInput\":{\"type\":\"webSearch\",\"id\":$cid,\"query\":\"\",\"action\":null}}")
+        fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":$cid,\"title\":\"Web search: acp の仕様\",\"status\":\"completed\",\"rawInput\":{\"type\":\"webSearch\",\"id\":$cid,\"query\":\"acp の仕様\",\"action\":{\"type\":\"search\",\"query\":\"acp の仕様\",\"queries\":[\"acp の仕様\"]}}}")
+        fk_cx_finish(mut w, p, "調べました", "end_turn")
+    } else if gasho.js.trim(text) == "/compact" {
+        if w.procs[p].compaction {
+            fk_update(mut w, p, session, "{\"sessionUpdate\":\"compaction_update\",\"compactionId\":\"item_c\",\"status\":\"in_progress\"}")
+            fk_update(mut w, p, session, "{\"sessionUpdate\":\"compaction_update\",\"compactionId\":\"item_c\",\"status\":\"completed\"}")
+        }
+        fk_cx_finish(mut w, p, "", "end_turn")
+    } else {
+        fk_cx_finish(mut w, p, "応答：$text（$kinds）", "end_turn")
+    }
+}
+
+priv fn fk_cx_answer(mut w: FkWorld, p: u64, id: gasho.json.Value, m: gasho.json.Value) needs { gasho.c.C } {
+    let key: str = match id.as_str() { .Some(s) => s.clone(), .None => gasho.json.write(id) }
+    let result: gasho.json.Value = match m.get("result") { .Some(r) => r.clone(), .None => gasho.json.Value.Null }
+    if w.cx is .Some(x) {
+        let y = x.clone()
+        y.answers.push(gasho.json.write(result))
+        let login: Option<(gasho.json.Value, bool)> = .None
+        if y.asked_login is .Some(a) {
+            if a.0 == p && a.1 == key { login = .Some((a.2.clone(), y.approved)) }
+        }
+        if login is .Some(l) {
+            y.asked_login = .None
+            let accept = result.str_at("action") == .Some("accept".clone())
+            let request = l.0.clone()
+            if !accept {
+                w.cx = .Some(move y)
+                fk_cx_complete(mut w, p)
+                fk_error(mut w, p, request, -32000, "Sign-in did not complete")
+                return
+            }
+            if l.1 {
+                y.approved = false
+                w.cx = .Some(move y)
+                fk_cx_logged_in(mut w, p, request)
+                return
+            }
+            y.login = .Some((p, request))
+            w.cx = .Some(move y)
+            return
+        }
+        w.cx = .Some(move y)
+    }
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    let session = turn.session.clone()
+    match turn.stage {
+        .Permission { ask, call } => {
+            if ask != key { return }
+            let picked: str = match result.get("outcome") { .Some(o) => o.str_at("optionId") ?? "".clone(), .None => "".clone() }
+            let ran = picked != "decline" && picked != "cancel" && !picked.is_empty()
+            let (status, out, code) = if ran { ("completed", "", 0i64) } else { ("failed", "declined", 1i64) }
+            fk_update(mut w, p, session, "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":${fk_q(call)},\"status\":\"$status\",\"rawOutput\":{\"formatted_output\":\"$out\",\"exit_code\":$code}}")
+            fk_cx_finish(mut w, p, "答え：$picked", "end_turn")
+        }
+        .Question { ask, call: _ } => {
+            if ask != key { return }
+            let content: str = match result.get("content") { .Some(c) => gasho.json.write(c), .None => "null".clone() }
+            fk_cx_finish(mut w, p, "答え：$content", "end_turn")
+        }
+        _ => {}
+    }
+}
+
+priv fn fk_cx_new_id(mut w: FkWorld) -> str {
+    w.next += 1
+    let tail = "000000000000${w.next}"
+    "019b0000-0000-7000-8000-${tail[(tail.len() - 12)..tail.len()]}"
+}
+
+priv fn fk_cx_unknown(mut w: FkWorld, p: u64, id: gasho.json.Value, session: str) needs { gasho.c.C } {
+    fk_error(mut w, p, id, -32002, "Session not found: $session")
+}
+
+priv fn fk_cx_open(mut w: FkWorld, p: u64, session: str) {
+    if !w.procs[p].open.contains(session) { w.procs[p].open.push(session.clone()) }
+}
+
+fn fk_cx_message(mut w: FkWorld, p: u64, m: gasho.json.Value) needs { gasho.c.C } {
+    let id: gasho.json.Value = match m.get("id") { .Some(i) => i.clone(), .None => gasho.json.Value.Null }
+    let method: str = match m.str_at("method") {
+        .Some(s) => s.clone()
+        .None => {
+            fk_cx_answer(mut w, p, id, m)
+            return
+        }
+    }
+    let params: gasho.json.Value = match m.get("params") { .Some(x) => x.clone(), .None => gasho.json.object_new() }
+    let session = params.str_at("sessionId") ?? "".clone()
+    let cx = match w.cx { .Some(x) => x.clone(), .None => { return } }
+    if method == "initialize" {
+        let caps: gasho.json.Value = match params.get("clientCapabilities") { .Some(c) => c.clone(), .None => gasho.json.object_new() }
+        let sess: gasho.json.Value = match caps.get("session") { .Some(c) => c.clone(), .None => gasho.json.object_new() }
+        let (forms, urls) = match caps.get("elicitation") {
+            .Some(e) => (e.get("form").is_some(), e.get("url").is_some())
+            .None => (false, false)
+        }
+        w.procs[p].forms = forms
+        w.procs[p].urls = urls
+        w.procs[p].subagents = match caps.get("subagents") { .Some(s) => gasho.json.is_object(s), .None => false }
+        w.procs[p].compaction = match sess.get("compaction") { .Some(s) => gasho.json.is_object(s), .None => false }
+        w.procs[p].cursors = match sess.get("cursors") { .Some(s) => gasho.json.is_object(s), .None => false }
+        let scaps: Vec<str> = ["\"resume\":{}".clone(), "\"list\":{}".clone(), "\"delete\":{}".clone(), "\"fork\":{}".clone(), "\"title\":{}".clone(), "\"additionalDirectories\":{}".clone(), "\"systemPrompt\":{}".clone()]
+        if !cx.without_close { scaps.push("\"close\":{}".clone()) }
+        if !cx.without_options { scaps.push("\"options\":{}".clone()) }
+        let methods = if urls {
+            "[{\"id\":\"chat-gpt\",\"name\":\"Login with ChatGPT\"},{\"id\":\"chat-gpt-device-code\",\"name\":\"Login with a device code\"}]"
+        } else {
+            "[{\"id\":\"chat-gpt\",\"name\":\"Login with ChatGPT\"}]"
+        }
+        fk_result(mut w, p, id, "{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"@agentclientprotocol/codex-acp\",\"title\":\"Codex\",\"version\":\"2.16.1\"},\"agentCapabilities\":{\"auth\":{\"logout\":{},\"status\":{}},\"quota\":{},\"loadSession\":true,\"promptCapabilities\":{\"embeddedContext\":true,\"image\":true},\"sessionCapabilities\":{${std.text.join(scaps, ",")}},\"mcpCapabilities\":{\"http\":true,\"sse\":false}},\"authMethods\":$methods}")
+    } else if method == "auth/status" {
+        if cx.slow_status || cx.never_status {
+            fk_result(mut w, p, id, "{\"state\":\"unknown\"}")
+            if !cx.never_status { fk_cx_status_update(mut w, p) }
+            return
+        }
+        let status = fk_cx_status(w)
+        fk_result(mut w, p, id, status)
+    } else if method == "authenticate" {
+        if params.str_at("methodId") != .Some("chat-gpt-device-code".clone()) {
+            fk_error(mut w, p, id, -32602, "Unknown authentication method")
+            return
+        }
+        if !w.procs[p].urls {
+            fk_error(mut w, p, id, -32600, "Device code authentication requires URL elicitation support")
+            return
+        }
+        if w.logged_in {
+            fk_result(mut w, p, id, "{}")
+            return
+        }
+        let ask = fk_cx_ask(mut w, p, "elicitation/create", "{\"mode\":\"url\",\"requestId\":${gasho.json.write(id)},\"elicitationId\":\"L1\",\"url\":\"$FK_DEVICE_URL\",\"message\":\"Sign in to ChatGPT and enter this code: $FK_DEVICE_CODE\"}")
+        let y = cx.clone()
+        y.asked_login = .Some((p, ask, id.clone()))
+        w.cx = .Some(move y)
+    } else if method == "$$/cancel_request" {
+        let wanted: str = match params.get("requestId") { .Some(r) => gasho.json.write(r), .None => "".clone() }
+        let y = cx.clone()
+        let cancelled: Option<(u64, gasho.json.Value)> = .None
+        if y.login is .Some(l) {
+            if l.0 == p && gasho.json.write(l.1) == wanted { cancelled = .Some((l.0, l.1.clone())) }
+        }
+        if cancelled is .Some(l) {
+            y.login = .None
+            w.cx = .Some(move y)
+            fk_cx_complete(mut w, p)
+            fk_error(mut w, p, l.1.clone(), -32800, "Request cancelled")
+        }
+    } else if method == "logout" {
+        w.logged_in = false
+        fk_result(mut w, p, id, "{}")
+        fk_cx_status_update(mut w, p)
+    } else if method == "quota/status" {
+        match cx.quota {
+            .Some(q) => fk_result(mut w, p, id, q)
+            .None => fk_error(mut w, p, id, -32603, "Codex returned an incomplete rate-limit response")
+        }
+    } else if method == "session/options" {
+        let config = fk_cx_config_of("gpt-5.2-codex", "medium", "")
+        fk_result(mut w, p, id, "{\"configOptions\":$config}")
+    } else if method == "session/new" {
+        if !w.logged_in {
+            fk_error(mut w, p, id, -32000, "Authentication required")
+            return
+        }
+        let sid = fk_cx_new_id(mut w)
+        w.convs.push(FkConv { id: sid.clone(), cwd: params.str_at("cwd") ?? "".clone(), title: .None, said: Vec.new(), model: "gpt-5.2-codex".clone(), level: "medium".clone(), append: fk_cx_system_prompt(params), mode: "".clone() })
+        fk_cx_mcp(mut w, sid, params)
+        fk_cx_open(mut w, p, sid)
+        let c = w.convs.len() - 1
+        fk_cx_apply(mut w, c, params)
+        let config = fk_cx_config(w, c)
+        fk_result(mut w, p, id, "{\"sessionId\":${fk_q(sid)},\"configOptions\":$config}")
+        fk_cx_after_setup(mut w, p, sid)
+    } else if method == "session/load" {
+        let c = match fk_conv_at(w, session) {
+            .Some(c) => c
+            .None => {
+                fk_cx_unknown(mut w, p, id, session)
+                return
+            }
+        }
+        if fk_cx_system_prompt(params) is .Some(sp) { w.convs[c].append = .Some(sp.clone()) }
+        fk_cx_mcp(mut w, session, params)
+        // The conversation is replayed before the answer.
+        let cursors = w.procs[p].cursors
+        fk_cx_replay(mut w, p, c, cursors)
+        fk_cx_open(mut w, p, session)
+        fk_cx_apply(mut w, c, params)
+        let config = fk_cx_config(w, c)
+        fk_result(mut w, p, id, "{\"configOptions\":$config}")
+        fk_cx_after_setup(mut w, p, session)
+    } else if method == "session/list" {
+        let cwd = params.str_at("cwd")
+        let all: Vec<str> = []
+        let n = w.convs.len()
+        for i in 0..n {
+            let c = n - 1 - i
+            if cwd is .Some(x) { if w.convs[c].cwd != x { continue } }
+            // Codex's preview when the thread has no name: its first message.
+            let first: Option<str> = .None
+            for s in w.convs[c].said {
+                if s.0 == "user" {
+                    first = .Some(s.1.clone())
+                    break
+                }
+            }
+            let title: str = match w.convs[c].title { .Some(t) => fk_q(t), .None => match first { .Some(f) => fk_q(f), .None => "null".clone() } }
+            let updated: str = match cx.updated.lookup(w.convs[c].id) { .Some(u) => fk_q(u.clone()), .None => "null".clone() }
+            all.push("{\"sessionId\":${fk_q(w.convs[c].id)},\"cwd\":${fk_q(w.convs[c].cwd)},\"title\":$title,\"updatedAt\":$updated}")
+        }
+        fk_result(mut w, p, id, "{\"sessions\":[${std.text.join(all, ",")}],\"nextCursor\":null}")
+    } else if method == "_session/read" {
+        if w.procs[p].open.contains(session) {
+            fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${gasho.json.write(id)},\"error\":{\"code\":-32600,\"message\":\"Invalid request\",\"data\":{\"reason\":\"session_already_open\"}}}")
+            return
+        }
+        let c = match fk_conv_at(w, session) {
+            .Some(c) => c
+            .None => {
+                fk_cx_unknown(mut w, p, id, session)
+                return
+            }
+        }
+        fk_cx_replay(mut w, p, c, false)
+        fk_result(mut w, p, id, "{}")
+    } else if method == "session/fork" {
+        let c = match fk_conv_at(w, session) {
+            .Some(c) => c
+            .None => {
+                fk_cx_unknown(mut w, p, id, session)
+                return
+            }
+        }
+        let source = w.convs[c].clone()
+        let said = match params.str_at("cursorId") {
+            .Some(cursor) => match fk_cx_said_at(source.said, cursor) {
+                .Some(s) => s.clone()
+                .None => {
+                    fk_error(mut w, p, id, -32602, "Invalid params")
+                    return
+                }
+            }
+            .None => source.said.clone()
+        }
+        let sid = fk_cx_new_id(mut w)
+        w.convs.push(FkConv { id: sid.clone(), cwd: params.str_at("cwd") ?? source.cwd.clone(), title: .None, said: move said, model: source.model.clone(), level: source.level.clone(), append: fk_cx_system_prompt(params), mode: "".clone() })
+        fk_cx_mcp(mut w, sid, params)
+        if w.cx is .Some(x) {
+            let y = x.clone()
+            y.forked.push((session.clone(), sid.clone()))
+            w.cx = .Some(move y)
+        }
+        fk_cx_open(mut w, p, sid)
+        let config = fk_cx_config(w, w.convs.len() - 1)
+        fk_result(mut w, p, id, "{\"sessionId\":${fk_q(sid)},\"configOptions\":$config}")
+        fk_cx_after_setup(mut w, p, sid)
+    } else if method == "session/set_title" {
+        let words: Vec<str> = []
+        for x in std.text.split(params.str_at("title") ?? "".clone(), " ") {
+            if !x.is_empty() { words.push(x.clone()) }
+        }
+        let title = std.text.join(words, " ")
+        if title.is_empty() {
+            fk_error(mut w, p, id, -32602, "Invalid params")
+            return
+        }
+        let c = match fk_conv_at(w, session) {
+            .Some(c) => c
+            .None => {
+                fk_cx_unknown(mut w, p, id, session)
+                return
+            }
+        }
+        w.convs[c].title = .Some(title.clone())
+        if w.procs[p].open.contains(session) {
+            fk_update(mut w, p, session, "{\"sessionUpdate\":\"session_info_update\",\"title\":${fk_q(title)}}")
+        }
+        fk_result(mut w, p, id, "{\"title\":${fk_q(title)}}")
+    } else if method == "session/close" {
+        if cx.without_close {
+            fk_error(mut w, p, id, -32601, "Method not found: session/close")
+            return
+        }
+        let left: Vec<str> = []
+        for x in w.procs[p].open { if x != session { left.push(x.clone()) } }
+        w.procs[p].open = move left
+        w.closed.push(session.clone())
+        fk_result(mut w, p, id, "{}")
+    } else if method == "session/set_config_option" {
+        let value = params.str_at("value") ?? "".clone()
+        let config = params.str_at("configId") ?? "".clone()
+        let ok = match fk_conv_at(w, session) {
+            .Some(c) => fk_cx_set_option(mut w, c, config, value)
+            .None => false
+        }
+        if !ok {
+            fk_error(mut w, p, id, -32602, "Invalid params")
+            return
+        }
+        if fk_conv_at(w, session) is .Some(c) {
+            let options = fk_cx_config(w, c)
+            fk_result(mut w, p, id, "{\"configOptions\":$options}")
+        }
+    } else if method == "session/cancel" {
+        let long = match w.procs[p].turn { .Some(t) => match t.stage { .Long => true, _ => false }, .None => false }
+        if long { fk_cx_finish(mut w, p, "", "cancelled") }
+    } else if method == "session/prompt" {
+        if !w.procs[p].open.contains(session) {
+            fk_cx_unknown(mut w, p, id, session)
+            return
+        }
+        let text = std.bytes.Bytes.new()
+        let kinds: Vec<str> = []
+        if params.get("prompt") is .Some(.Arr(blocks)) {
+            for b in blocks {
+                if b.str_at("text") is .Some(t) { text.push_str(t) }
+                if b.str_at("type") is .Some(t) { kinds.push(t.clone()) }
+            }
+        }
+        fk_cx_turn(mut w, p, id, session, std.text.from_utf8_lossy(text.view_of()), std.text.join(kinds, ","))
+    } else {
+        fk_error(mut w, p, id, -32601, "Method not found: $method")
+    }
+}

@@ -76,10 +76,14 @@ pub fn FkSetup.of(flavor: Flavor) -> FkSetup needs { std.sys.Fs, std.sys.Threads
     let cwd = "${dir.path()}/work"
     let _ = try gasho.fsx.make_dirs(cwd, 0o777u32)
     let file = "${dir.path()}/antigravity-sessions.json"
-    let fk = Fk.start()
+    FkSetup.over(flavor, move dir, Fk.start(), file, cwd)
+}
+
+/// Sessions of `flavor` over `fk`, kept in `file` of `dir`, with the folder `cwd` to run in.
+pub fn FkSetup.over(flavor: Flavor, move dir: std.test.TempDir, move fk: Fk, file: str, cwd: str) -> FkSetup needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     let relay: Vec<FkHost> = Vec.new()
     let (s, heard) = fk_sessions(flavor, file, fk, relay, .None)
-    FkSetup { dir: move dir, fk: move fk, s: move s, heard: move heard, events: Vec.new(), appended: Vec.new(), turns: Vec.new(), ended: Vec.new(), commands: Vec.new(), logged_out: 0, file: file, cwd: cwd, flavor: flavor.clone(), relay: move relay, keep: .None }
+    FkSetup { dir: move dir, fk: move fk, s: move s, heard: move heard, events: Vec.new(), appended: Vec.new(), turns: Vec.new(), ended: Vec.new(), commands: Vec.new(), logged_out: 0, file: file.clone(), cwd: cwd.clone(), flavor: flavor.clone(), relay: move relay, keep: .None }
 }
 
 /// The same, with the setting acp-relay on: the sessions' agents run in relays, hosted in this process.

@@ -50,6 +50,12 @@ pub struct FkProc {
     turn: Option<FkTurn>
     next_ask: u64
     forms: bool
+    /// What codex-acp was told the client takes, and the sessions open in this process (fake_codex_tests.blood).
+    urls: bool
+    subagents: bool
+    compaction: bool
+    cursors: bool
+    open: Vec<str>
 }
 
 pub struct FkStart {
@@ -97,6 +103,8 @@ pub struct FkWorld {
     /// The processes are the mock of agy's (mock_agents/agy.blood), which keeps its conversations in this folder, and
     /// not this stand-in.
     pub mock: Option<str> = .None
+    /// It stands for codex-acp, and this is what that keeps.
+    pub cx: Option<FkCx> = .None
 }
 
 priv struct FkMock {
@@ -151,9 +159,9 @@ priv linear struct FkBridge {
     asked: std.sync.Channel<PipeRequest>
 }
 
-priv fn fk_ends(packed: i64) -> (i32, i32) { ((packed & 0xffffffff).to_i32(), (packed >> 32).to_i32()) }
+fn fk_ends(packed: i64) -> (i32, i32) { ((packed & 0xffffffff).to_i32(), (packed >> 32).to_i32()) }
 
-priv fn fk_poke(wake: i32) needs { gasho.c.C } {
+fn fk_poke(wake: i32) needs { gasho.c.C } {
     let byte: Vec<u8> = [1]
     let _ = gasho.c.C.fd_write(wake, byte)
 }
@@ -214,7 +222,7 @@ priv fn fk_process(world: std.sync.Shared<std.sync.Mutex<FkWorld>>, wake: i32, m
             while mine.try_pop() is .Some(s) { w.starts.push(move s) }
             w.started += 1
             w.running += 1
-            w.procs.push(FkProc { input: agent_in, output: agent_out, rx: std.bytes.Bytes.new(), alive: true, turn: .None, next_ask: 1, forms: false })
+            w.procs.push(FkProc { input: agent_in, output: agent_out, rx: std.bytes.Bytes.new(), alive: true, turn: .None, next_ask: 1, forms: false, urls: false, subagents: false, compaction: false, cursors: false, open: Vec.new() })
             out = (client_in, client_out)
         }
     }
@@ -348,7 +356,7 @@ pub fn Fk.keep(f: Fk, id: str, cwd: str, title: str, said: Vec<(str, str)>) {
     }
 }
 
-priv fn fk_latest(w: FkWorld) -> Option<u64> {
+fn fk_latest(w: FkWorld) -> Option<u64> {
     let latest: Option<u64> = .None
     for p in 0..w.procs.len() {
         if w.procs[p].output >= 0 { latest = .Some(p) }
@@ -415,37 +423,37 @@ pub fn Fk.end_latest(f: Fk) needs { gasho.c.C } {
 
 // ---- the agent ------------------------------------------------------------------------------------------------------
 
-priv fn fk_q(s: str) -> str { gasho.json.write(gasho.json.Value.Str(s.clone())) }
+fn fk_q(s: str) -> str { gasho.json.write(gasho.json.Value.Str(s.clone())) }
 
-priv fn fk_json(text: str) -> gasho.json.Value {
+fn fk_json(text: str) -> gasho.json.Value {
     match try gasho.json.parse(text) {
         .Ok(v) => v.clone()
         .Err(_) => gasho.json.Value.Null
     }
 }
 
-priv fn fk_line(mut w: FkWorld, p: u64, line: str) needs { gasho.c.C } {
+fn fk_line(mut w: FkWorld, p: u64, line: str) needs { gasho.c.C } {
     if w.procs[p].output < 0 { return }
     let _ = gasho.tn.write_all(w.procs[p].output, std.bytes.of_str("$line\n"))
 }
 
-priv fn fk_result(mut w: FkWorld, p: u64, id: gasho.json.Value, value: str) needs { gasho.c.C } {
+fn fk_result(mut w: FkWorld, p: u64, id: gasho.json.Value, value: str) needs { gasho.c.C } {
     fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${gasho.json.write(id)},\"result\":$value}")
 }
 
-priv fn fk_error(mut w: FkWorld, p: u64, id: gasho.json.Value, code: i64, message: str) needs { gasho.c.C } {
+fn fk_error(mut w: FkWorld, p: u64, id: gasho.json.Value, code: i64, message: str) needs { gasho.c.C } {
     fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${gasho.json.write(id)},\"error\":{\"code\":$code,\"message\":${fk_q(message)}}}")
 }
 
-priv fn fk_update(mut w: FkWorld, p: u64, session: str, body: str) needs { gasho.c.C } {
+fn fk_update(mut w: FkWorld, p: u64, session: str, body: str) needs { gasho.c.C } {
     fk_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":${fk_q(session)},\"update\":$body}}")
 }
 
-priv fn fk_chunk(mut w: FkWorld, p: u64, session: str, kind: str, text: str) needs { gasho.c.C } {
+fn fk_chunk(mut w: FkWorld, p: u64, session: str, kind: str, text: str) needs { gasho.c.C } {
     fk_update(mut w, p, session, "{\"sessionUpdate\":${fk_q(kind)},\"content\":{\"type\":\"text\",\"text\":${fk_q(text)}}}")
 }
 
-priv fn fk_conv_at(w: FkWorld, session: str) -> Option<u64> {
+fn fk_conv_at(w: FkWorld, session: str) -> Option<u64> {
     for i in 0..w.convs.len() {
         if w.convs[i].id == session { return .Some(i) }
     }
@@ -736,6 +744,10 @@ priv fn fk_open_conv(mut w: FkWorld, p: u64, id: gasho.json.Value, method: str, 
 }
 
 priv fn fk_on_message(mut w: FkWorld, p: u64, m: gasho.json.Value) needs { gasho.c.C } {
+    if w.cx.is_some() {
+        fk_cx_message(mut w, p, m)
+        return
+    }
     let id: gasho.json.Value = match m.get("id") { .Some(i) => i.clone(), .None => gasho.json.Value.Null }
     let method: str = match m.str_at("method") {
         .Some(s) => s.clone()
@@ -868,7 +880,7 @@ priv fn fk_answer_request(mut w: FkWorld, p: u64, m: gasho.json.Value, method: s
     }
 }
 
-priv fn fk_close_output(mut w: FkWorld, p: u64) needs { gasho.c.C } {
+fn fk_close_output(mut w: FkWorld, p: u64) needs { gasho.c.C } {
     if w.procs[p].output >= 0 {
         gasho.c.C.fd_close(w.procs[p].output)
         w.procs[p].output = -1i32
@@ -909,8 +921,12 @@ priv fn fk_step(mut w: FkWorld, ready: Vec<u64>, mut buf: Vec<u8>) needs { gasho
         if gated && w.gate_open > 0 {
             w.gate_open -= 1
             let session = match w.procs[p].turn { .Some(t) => t.session.clone(), .None => "".clone() }
-            fk_chunk(mut w, p, session, "agent_message_chunk", "書きおわり。")
-            fk_after_gate(mut w, p)
+            if w.cx.is_some() {
+                fk_cx_after_gate(mut w, p)
+            } else {
+                fk_chunk(mut w, p, session, "agent_message_chunk", "書きおわり。")
+                fk_after_gate(mut w, p)
+            }
         }
     }
     for p in ready {
@@ -933,6 +949,7 @@ priv fn fk_step(mut w: FkWorld, ready: Vec<u64>, mut buf: Vec<u8>) needs { gasho
             let m = fk_json(line)
             if !m.is_null() {
                 w.received.push(m.clone())
+                fk_cx_received(mut w, p)
                 fk_on_message(mut w, p, m)
             }
         }
