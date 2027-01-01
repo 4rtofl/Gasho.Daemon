@@ -854,8 +854,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(crate::util::LOGGED.lock().unwrap().iter().any(has));
-        let kept = crate::util::KEPT.lock().unwrap();
-        assert!(!kept.iter().any(|(_, _, l)| l.contains("Contoso")));
+        assert_eq!(crate::util::kept_with("the person asked about"), Vec::<String>::new());
     }
 
     #[tokio::test]

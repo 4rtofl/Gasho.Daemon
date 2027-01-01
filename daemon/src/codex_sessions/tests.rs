@@ -755,7 +755,7 @@ async fn an_input_that_codex_refuses_is_said_to_be_refused_and_does_not_wait() {
 // 4rtofl/Gasho.Daemon#637: an app-server may say what it was given in its error.
 #[tokio::test]
 async fn what_codex_says_of_an_input_it_refuses_is_on_stdout_and_to_the_person_and_not_in_the_files_of_the_log() {
-    const TYPED: &str = "Merger with Contoso, to Codex";
+    const TYPED: &str = "Merger with Northwind, to Codex";
     let t = Setup::new();
     t.launch().await;
     t.server.handle("turn/start", |p, _| {

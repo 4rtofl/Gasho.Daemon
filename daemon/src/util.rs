@@ -160,8 +160,12 @@ pub fn write_log_as(level: Option<Level>, module: &str, shown: &str, kept: &str)
     let from = module.split_once("::").map_or("main", |(_, m)| m);
     #[cfg(test)]
     {
-        LOGGED.lock().unwrap().push(shown.into());
-        KEPT.lock().unwrap().push((level, from.into(), kept.into()));
+        // A test that failed while it looked at them does not have the others fail too.
+        let logged = LOGGED.lock();
+        logged.unwrap_or_else(|e| e.into_inner()).push(shown.into());
+        let all = KEPT.lock();
+        all.unwrap_or_else(|e| e.into_inner())
+            .push((level, from.into(), kept.into()));
     }
     match gasho_log::global() {
         Some(log) => log.write_as(level, from, kept, shown),
@@ -173,7 +177,7 @@ pub fn write_log_as(level: Option<Level>, module: &str, shown: &str, kept: &str)
 pub fn show_log(line: &str) {
     let line = shown(line);
     #[cfg(test)]
-    LOGGED.lock().unwrap().push(line.clone());
+    LOGGED.lock().unwrap_or_else(|e| e.into_inner()).push(line.clone());
     match gasho_log::global() {
         Some(log) => log.only_mirror(level_of(&line), &line),
         None => print_log(&line),
@@ -207,14 +211,14 @@ pub static KEPT: std::sync::Mutex<Vec<(Level, String, String)>> = std::sync::Mut
 /// The lines of LOGGED with `what`.
 #[cfg(test)]
 pub fn shown_with(what: &str) -> Vec<String> {
-    let all = LOGGED.lock().unwrap();
+    let all = LOGGED.lock().unwrap_or_else(|e| e.into_inner());
     all.iter().filter(|l| l.contains(what)).cloned().collect()
 }
 
 /// The lines of KEPT with `what`.
 #[cfg(test)]
 pub fn kept_with(what: &str) -> Vec<String> {
-    let all = KEPT.lock().unwrap();
+    let all = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     all.iter()
         .map(|(_, _, l)| l)
         .filter(|l| l.contains(what))

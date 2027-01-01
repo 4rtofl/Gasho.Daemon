@@ -128,7 +128,7 @@ async fn a_close_that_comes_right_after_a_render_leaves_no_view() {
 // 4rtofl/Gasho.Daemon#637: what a plugin says of its own failure may be of a conversation.
 #[tokio::test]
 async fn an_internal_error_of_a_plugin_is_on_stdout_and_not_in_the_files_of_the_log() {
-    const SAID: &str = "Merger with Contoso, of the plugin";
+    const SAID: &str = "Merger with Fabrikam, of the plugin";
     let Some(mut f) = Fixture::new().await else { return };
     let id = f.say(json!({
         "type": "plugin.request", "method": "fail-inside", "params": {"what": SAID}, "timeoutMs": 10_000,

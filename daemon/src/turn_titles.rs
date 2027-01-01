@@ -492,10 +492,10 @@ mod tests {
     // 4rtofl/Gasho.Daemon#637: a failure of Claude Code may say what it was asked.
     #[tokio::test]
     async fn what_claude_code_says_of_a_title_it_did_not_give_is_on_stdout_and_not_in_the_files_of_the_log() {
-        const REPLY: &str = "Merger with Contoso, to be titled";
+        const REPLY: &str = "Merger with Tailspin, to be titled";
         let dir = tempfile::tempdir().unwrap();
         let claude = dir.path().join("claude");
-        crate::util::write_program(&claude, "#!/bin/sh\ngrep Contoso >&2\nexit 41\n");
+        crate::util::write_program(&claude, "#!/bin/sh\ngrep Tailspin >&2\nexit 41\n");
         let titles = TurnTitles::new(
             claude.to_string_lossy().into(),
             dir.path().join("titles"),

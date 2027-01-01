@@ -1059,11 +1059,11 @@ mod tests {
     // 4rtofl/Gasho.Daemon#637: a reason in words of its own is not kept in the files of the log, which have its code.
     #[tokio::test]
     async fn why_the_gasho_server_closed_is_kept_in_the_files_of_the_log_only_as_one_of_its_fixed_reasons() {
-        const OWN: &str = "full, as of the merger with Contoso";
+        const OWN: &str = "full, as of the merger with Litware";
         for (code, reason, kept) in [
             (1013, OWN, "…"),
             (1008, "hello first", "hello first"),
-            (1008, "hello first, Contoso", "…"),
+            (1008, "hello first, Litware", "…"),
             (4002, "replaced by a new connection", "replaced by a new connection"),
         ] {
             let (hub_url, hellos, _) = fake_hub(vec![Answer::CloseSaying(code, reason)]).await;
@@ -1075,7 +1075,7 @@ mod tests {
             };
             crate::util::assert_logged(&line(reason), &line(kept));
         }
-        assert_eq!(crate::util::kept_with("Contoso"), Vec::<String>::new());
+        assert_eq!(crate::util::kept_with("Litware"), Vec::<String>::new());
     }
 
     // The registration is refused: the daemon ends, and says why (daemon.rs).
@@ -1083,7 +1083,7 @@ mod tests {
     async fn the_reason_of_a_rejection_is_told_as_it_is_and_kept_only_as_one_of_its_fixed_reasons() {
         for (reason, kept) in [
             ("invalid credentials", "invalid credentials"),
-            ("gone, says Contoso", "…"),
+            ("gone, says Litware", "…"),
         ] {
             let (hub_url, _, _) = fake_hub(vec![Answer::CloseSaying(CLOSE_INVALID_CREDENTIALS, reason)]).await;
             let (_hub, mut rx, _) = start(&hub_url);
