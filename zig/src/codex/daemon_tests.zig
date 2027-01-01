@@ -27,6 +27,9 @@ const session_args = @import("../session/session_args.zig");
 const codex_area = @import("area.zig");
 const accounts_area = @import("../system/accounts_area.zig");
 const orchestration_area = @import("../system/orchestration_area.zig");
+const orchestration_call = @import("../system/orchestration_call.zig");
+const managed = @import("../session/managed.zig");
+const mcp = @import("../visual/mcp.zig");
 const fake = @import("fake_server.zig");
 
 const io = testing.io;
@@ -173,6 +176,7 @@ const Fixture = struct {
         l.plugin_dir = try f.path("claude-plugin");
         l.mcp_program = f.mcp_program;
         f.d.session.wiring = try wiring_mod.Wiring.create(l);
+        try f.d.session.wiring.?.startScreens();
         try accounts_area.init(f.d);
         try orchestration_area.init(f.d);
         try codex_area.init(f.d);
@@ -1605,4 +1609,277 @@ test "an_app_server_started_again_apart_from_gasho_daemon_is_left_running" {
     try untilResumed(&f, own);
     try f.expect("true", (try f.ask(LOGOUT_OF_WORK)).get("ok"));
     for (try o.asked()) |x| try testing.expect(!std.mem.eql(u8, x, "stop"));
+}
+
+// ---- the orchestration of Codex's sessions (4rtofl/Gasho.Daemon#500, #511, #512) ---------------------------------
+
+const MCP = "/opt/gasho/current/gasho-daemon";
+
+/// orchestration.call of `tool` with the key `key`: the text of its answer, which is no error.
+fn orchestrate(f: *Fixture, key: []const u8, tool: []const u8) !Value {
+    const al = f.a();
+    const req = try json.parse(al, try std.fmt.allocPrint(al, "{{\"op\":\"orchestration.call\",\"key\":\"{s}\",\"tool\":\"{s}\",\"arguments\":{{}}}}", .{ key, tool }));
+    const r = try orchestration_call.orchestrationCall(f.d, al, req);
+    const result = r.get("result").?;
+    const text = str(result.get("content").?.array.items[0], "text");
+    if (result.get("isError").?.bool) {
+        std.debug.print("{s}\n", .{text});
+        return error.TestToolFailed;
+    }
+    return json.parse(al, text);
+}
+
+/// The session "claude-1" of Claude Code, which was given the orchestration tools, with the key "k".
+fn claudeGiver(f: *Fixture) !void {
+    const l = f.d.session.launched.?;
+    var m = managed.ManagedSession.init("claude-1", "t-1", 1, f.folder, "作業");
+    m.orchestration = true;
+    {
+        l.lock();
+        defer l.unlock();
+        try l.managed.add(m);
+    }
+    try l.screens.?.bindKey("k", "claude-1");
+}
+
+fn startWithOrchestration(f: *Fixture) !void {
+    const r = try f.ask(.{ .type = "session.launch", .requestId = "on", .cwd = f.folder, .agent = "codex", .orchestration = true });
+    try f.expect("true", r.get("ok"));
+}
+
+test "a_session_of_codex_started_with_orchestration_is_told_the_models_codex_lists_with_their_effort_levels" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.mcp_program = MCP;
+    try f.answers("model/list", SOL);
+    try f.daemon();
+    try startWithOrchestration(&f);
+    const start = f.called("thread/start")[0];
+    const server = start.get("config").?.get("mcp_servers.gasho").?;
+    try f.expect("[\"mcp\",\"--tools\",\"visuals,steps,orchestration\"]", server.get("args"));
+    try testing.expect(std.mem.endsWith(u8, str(start, "developerInstructions"), mcp.ORCHESTRATION_RULE_TEXT));
+    var w: Fixture.Wait = .{};
+    while (f.d.codex.sessions.?.models(f.a()) == null) try w.tick("the models");
+
+    const roster = try orchestrate(&f, str(server.get("env").?, "GASHO_SCREEN_KEY"), "orchestration_roster");
+    const models = roster.get("models").?.array.items;
+    try testing.expectEqual(1, models.len);
+    try testing.expectEqualStrings("codex", str(models[0], "agent"));
+    try testing.expectEqualStrings("gpt-6.2-sol", str(models[0], "model"));
+    try f.expect("[\"low\",\"high\"]", models[0].get("efforts"));
+}
+
+// 4rtofl/Gasho.Daemon#512
+test "the_person_is_asked_about_a_session_of_codex_with_orchestration_that_stops_at_its_usage_limit" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    f.mcp_program = MCP;
+    try f.answers("model/list", SOL);
+    try f.daemon();
+    try startWithOrchestration(&f);
+    f.server.notify("turn/completed", "{\"turn\":{\"id\":\"turn-1\",\"status\":\"failed\",\"error\":{\"message\":\"x\",\"codexErrorInfo\":\"usageLimitExceeded\"}}}");
+    var w: Fixture.Wait = .{};
+    const h = while (true) {
+        if (try toldOf(&f)) |x| if (x.get("handoff")) |h| if (h == .object) break h;
+        try w.tick("the question");
+    };
+    const limit = h.get("limit").?;
+    try testing.expectEqualStrings("codex", str(limit, "agent"));
+    try testing.expectEqualStrings("reached", str(limit, "kind"));
+    // All the models of Codex are under its limit, and no other agent is here.
+    try testing.expectEqual(0, h.get("candidates").?.array.items.len);
+    try testing.expectEqual(1, f.called("thread/start").len);
+}
+
+test "the_models_of_codex_are_read_for_the_roster_before_any_session_of_codex_has_run" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.fails("model/list", "no models");
+    try f.daemon();
+    try claudeGiver(&f);
+    try f.d.refreshCodex();
+    try testing.expectEqual(null, f.d.codex.sessions.?.models(f.a()));
+
+    // Codex does not say them: it is told of, with why.
+    var roster = try orchestrate(&f, "k", "orchestration_roster");
+    try testing.expectEqual(0, roster.get("models").?.array.items.len);
+    const unread = roster.get("unread").?.array.items[0];
+    try testing.expectEqualStrings("codex", str(unread, "agent"));
+    try testing.expect(str(unread, "reason").len > 0);
+
+    try f.answers("model/list", SOL);
+    roster = try orchestrate(&f, "k", "orchestration_roster");
+    try testing.expectEqual(null, roster.get("unread"));
+    const models = roster.get("models").?.array.items;
+    try testing.expectEqual(1, models.len);
+    try testing.expectEqualStrings("codex", str(models[0], "agent"));
+    try testing.expectEqualStrings("gpt-6.2-sol", str(models[0], "model"));
+    try testing.expectEqual(0, f.called("thread/start").len);
+}
+
+fn launchSubtask(f: *Fixture, options: @import("sessions.zig").StartOptions, parent: ?protocol.SessionParent) !void {
+    var why: @import("../base/why.zig").Why = .{};
+    _ = try f.d.codex.sessions.?.launch(f.a(), .{ .cwd = f.folder, .launched_by = parent, .options = options }, &why);
+}
+
+fn userItem(f: *Fixture, id: []const u8, text: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(f.a(), "{{\"type\":\"userMessage\",\"id\":\"{s}\",\"content\":[{{\"type\":\"text\",\"text\":\"{s}\"}}]}}", .{ id, text });
+}
+
+fn agentItem(f: *Fixture, id: []const u8, text: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(f.a(), "{{\"type\":\"agentMessage\",\"id\":\"{s}\",\"text\":\"{s}\"}}", .{ id, text });
+}
+
+fn notify(f: *Fixture, method: []const u8, comptime format: []const u8, args: anytype) !void {
+    f.server.notify(method, try std.fmt.allocPrint(f.a(), format, args));
+}
+
+fn toldOfSubtask(f: *Fixture) !Value {
+    return (try orchestrate(f, "k", "orchestration_collect")).get("subtasks").?.array.items[0];
+}
+
+/// A subtask on Codex that said something in `turn`, the first one, is told as failed for `why` with it, and as done
+/// once it went on.
+fn toldAsFailedUntilItGoesOn(turn: []const u8, why: []const u8) !void {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.daemon();
+    try claudeGiver(&f);
+    try f.answers("config/read", "{\"config\":{}}");
+    try launchSubtask(&f, .{ .subtask = .{ .access = .read, .isolation = .read } }, .{ .session_id = "claude-1", .cwd = f.folder });
+    try f.answers("thread/items/list", try std.fmt.allocPrint(f.a(), "{{\"data\":[{{\"turnId\":\"turn-1\",\"item\":{s}}},{{\"turnId\":\"turn-1\",\"item\":{s}}}],\"nextCursor\":null}}", .{ try userItem(&f, "u1", "調べて"), try agentItem(&f, "m1", "調べはじめました。") }));
+    try f.answers("thread/turns/list", try std.fmt.allocPrint(f.a(), "{{\"data\":[{s}],\"nextCursor\":null}}", .{turn}));
+    const cut = try toldOfSubtask(&f);
+    try testing.expectEqualStrings("failed", str(cut, "status"));
+    try testing.expectEqualStrings("調べはじめました。", str(cut, "reply"));
+    try testing.expect(std.mem.find(u8, str(cut, "error"), why) != null);
+
+    // The person has it go on.
+    try notify(&f, "turn/started", "{{\"turn\":{{\"id\":\"turn-2\"}}}}", .{});
+    try notify(&f, "item/completed", "{{\"item\":{s}}}", .{try userItem(&f, "u2", "続けて") });
+    // Not of its reply (4rtofl/Gasho.Daemon#571).
+    try notify(&f, "item/completed", "{{\"item\":{s}}}", .{try agentItem(&f, "m2", "続きを調べます。") });
+    try notify(&f, "item/completed", "{{\"item\":{s}}}", .{try agentItem(&f, "m3", "調べおわりました。") });
+    try notify(&f, "turn/completed", "{{\"turn\":{{\"id\":\"turn-2\",\"status\":\"completed\",\"items\":[]}}}}", .{});
+    var w: Fixture.Wait = .{};
+    ended: while (true) {
+        try f.sentNow();
+        for (f.seen.items) |m| {
+            if (!std.mem.eql(u8, str(m, "type"), "hook")) continue;
+            const event = m.get("event") orelse continue;
+            if (std.mem.eql(u8, str(event, "event"), "Stop")) break :ended;
+        }
+        try w.tick("the end of the turn");
+    }
+    const done = try toldOfSubtask(&f);
+    try testing.expectEqualStrings("done", str(done, "status"));
+    try testing.expectEqualStrings("調べおわりました。", str(done, "reply"));
+}
+
+// 4rtofl/Gasho.Daemon#511: what it had said until then was told as its answer.
+test "a_subtask_on_codex_whose_turn_was_cut_is_told_as_failed_with_what_it_had_said_and_as_done_once_it_went_on" {
+    try toldAsFailedUntilItGoesOn("{\"id\":\"turn-1\",\"status\":\"interrupted\"}", "途中で中断");
+}
+
+// 4rtofl/Gasho.Daemon#563: the same.
+test "a_subtask_on_codex_whose_turn_failed_is_told_as_failed_with_the_error_and_as_done_once_it_went_on" {
+    try toldAsFailedUntilItGoesOn(
+        "{\"id\":\"turn-1\",\"status\":\"failed\",\"error\":{\"message\":\"stream disconnected before completion\",\"codexErrorInfo\":\"other\"}}",
+        "stream disconnected before completion",
+    );
+}
+
+/// The session as the screens are told it now.
+fn toldOf(f: *Fixture) !?Value {
+    f.d.session.central.?.emitSessions();
+    try f.sentNow();
+    return f.listed(THREAD);
+}
+
+/// Its SessionInfo.subtask.
+fn markOf(f: *Fixture) !?Value {
+    const s = try toldOf(f) orelse return null;
+    const mark = s.get("subtask") orelse return null;
+    return if (mark == .object) mark else null;
+}
+
+// 4rtofl/Gasho.Daemon#554
+test "a_subtask_on_codex_is_marked_as_failed_once_it_was_stopped_and_as_done_once_the_next_turn_ended" {
+    // Stopped with a part of its answer written, and before any of it was; and ended with an error (#563).
+    const cases = [_]struct { begun: bool, stopped: []const u8 }{
+        .{ .begun = true, .stopped = "interrupted" },
+        .{ .begun = false, .stopped = "interrupted" },
+        .{ .begun = true, .stopped = "failed" },
+    };
+    for (cases) |c| {
+        var f: Fixture = undefined;
+        try f.init();
+        defer f.deinit();
+        // As orchestration_delegate keeps it.
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try f.path("subtasks.json"), .data = try std.fmt.allocPrint(
+            f.a(),
+            "{{{s}:{{\"task\":{{\"prompt\":\"調べて\",\"isolation\":\"read\"}},\"name\":\"調査\",\"cwd\":\"{s}\",\"on\":{{\"agent\":\"codex\",\"model\":\"gpt-6.3-astra\"}},\"tried\":[],\"rerouted\":[],\"before\":[]}}}}",
+            .{ T, f.folder },
+        ) });
+        try f.daemon();
+        try launchSubtask(&f, .{}, null);
+
+        const Steps = struct {
+            /// What the thread has, for when it is read; what it gains is told too.
+            fn said(x: *Fixture, turn: []const u8, items: []const []const u8) !void {
+                var all: std.ArrayList(u8) = .empty;
+                for (items, 0..) |i, n| {
+                    if (n > 0) try all.append(x.a(), ',');
+                    try all.appendSlice(x.a(), try std.fmt.allocPrint(x.a(), "{{\"turnId\":\"{s}\",\"item\":{s}}}", .{ turn, i }));
+                }
+                try x.answers("thread/items/list", try std.fmt.allocPrint(x.a(), "{{\"data\":[{s}],\"nextCursor\":null}}", .{all.items}));
+                for (items) |i| try notify(x, "item/completed", "{{\"item\":{s}}}", .{i});
+            }
+            /// Codex tells the status by itself, before the start of a turn and after its end.
+            fn isNow(x: *Fixture, status: []const u8) !void {
+                try notify(x, "thread/status/changed", "{{\"status\":{s}}}", .{status});
+            }
+            fn starts(x: *Fixture, turn: []const u8) !void {
+                try isNow(x, "{\"type\":\"active\",\"activeFlags\":[]}");
+                try notify(x, "turn/started", "{{\"turn\":{{\"id\":\"{s}\"}}}}", .{turn});
+                var w: Fixture.Wait = .{};
+                while (x.sessionsNow()[0].status != .busy) try w.tick("the turn");
+                var wm: Fixture.Wait = .{};
+                const mark = while (true) {
+                    if (try markOf(x)) |m| if (m.get("outcome") == null) break m;
+                    try wm.tick("the mark");
+                };
+                try testing.expectEqualStrings(THREAD, str(mark, "firstSessionId"));
+            }
+            fn ends(x: *Fixture, turn: []const u8, status: []const u8) !void {
+                const err = if (std.mem.eql(u8, status, "failed")) "{\"message\":\"stream disconnected\"}" else "null";
+                const t = try std.fmt.allocPrint(x.a(), "{{\"id\":\"{s}\",\"status\":\"{s}\",\"items\":[],\"error\":{s}}}", .{ turn, status, err });
+                try x.answers("thread/turns/list", try std.fmt.allocPrint(x.a(), "{{\"data\":[{s}],\"nextCursor\":null}}", .{t}));
+                try notify(x, "turn/completed", "{{\"turn\":{s}}}", .{t});
+                try isNow(x, "{\"type\":\"idle\"}");
+            }
+            fn outcome(x: *Fixture, want: []const u8) !void {
+                var w: Fixture.Wait = .{};
+                while (true) {
+                    if (try markOf(x)) |m| if (std.mem.eql(u8, str(m, "outcome"), want)) return;
+                    try w.tick(want);
+                }
+            }
+        };
+        try Steps.starts(&f, "turn-1");
+        const user1 = try userItem(&f, "u1", "調べて");
+        const reply1 = try agentItem(&f, "m1", "調べました。");
+        try Steps.said(&f, "turn-1", if (c.begun) &.{ user1, reply1 } else &.{user1});
+        try Steps.ends(&f, "turn-1", c.stopped);
+        try Steps.outcome(&f, "failed");
+
+        try Steps.starts(&f, "turn-2");
+        try Steps.said(&f, "turn-2", &.{ try userItem(&f, "u2", "調べて"), try agentItem(&f, "m2", "調べました。") });
+        try Steps.ends(&f, "turn-2", "completed");
+        try Steps.outcome(&f, "done");
+    }
 }
