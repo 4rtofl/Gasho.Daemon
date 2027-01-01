@@ -160,6 +160,8 @@ fn code_like(w: &str) -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     #[test]

@@ -9,6 +9,7 @@
 //
 // A repository as wide as the person's home folder (their dotfiles in ~/.git) or wider does not count: every file of
 // theirs, such as ~/.ssh, would be in it. The repositories inside it do, and its git folder.
+use std::fs::Metadata;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
@@ -135,14 +136,15 @@ impl Files {
         if !self.in_repository(&real, m.is_dir()) {
             return Err(OUTSIDE.into());
         }
-        let ms = m
-            .mtime()
-            .saturating_mul(1000)
-            .saturating_add(m.mtime_nsec() / 1_000_000);
+        // 0 for one from before 1970.
+        let modified = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
         Ok(Some(FileInfo {
             kind: kind_of(m.file_type()),
             size: m.len(),
-            modified: u64::try_from(ms).unwrap_or(0),
+            modified: modified.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
             stamp: gasho_os::fs::stamp_of(&m),
         }))
     }

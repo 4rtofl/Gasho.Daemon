@@ -255,5 +255,5 @@ fn unzip(zip: &Path, into: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) mod tests;

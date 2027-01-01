@@ -2,6 +2,10 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+use std::os::unix::fs::PermissionsExt;
+
+use gasho_os::fs::is_program;
+
 use super::*;
 use crate::release::fake::{Answer, Server, sha256};
 

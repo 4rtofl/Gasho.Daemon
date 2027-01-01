@@ -124,6 +124,7 @@ fn signal(pid: Option<u32>, sig: i32) {
 fn spawn_with_socket(
     cmd: &mut tokio::process::Command,
 ) -> std::io::Result<(tokio::process::Child, OwnedReadHalf, OwnedWriteHalf)> {
+    use std::os::fd::AsRawFd;
     let (parent, child_end) = std::os::unix::net::UnixStream::pair()?;
     let child_fd = child_end.as_raw_fd();
     // SAFETY: only dup2 and fcntl, which are async-signal-safe, run between fork and exec.
@@ -675,6 +676,7 @@ mod tests {
     use super::testing::*;
     use super::*;
     use serde_json::json;
+    use std::os::fd::AsRawFd;
 
     fn settings(v: Value) -> Map<String, Value> {
         v.as_object().cloned().unwrap()

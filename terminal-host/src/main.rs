@@ -754,6 +754,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::screen::{key_bytes, paste_bytes};
+    #[cfg(unix)]
     use super::*;
 
     // 4rtofl/Gasho.Epic#1366: gasho-daemon took a host that was slow to answer for one that is gone.

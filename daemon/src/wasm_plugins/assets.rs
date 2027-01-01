@@ -8,7 +8,7 @@
 // 100 MB, those not used for the longest going first; all of them go with the plugin. Only what is a PNG, a JPEG, a GIF
 // or a WebP by its own bytes is kept, and given.
 use std::collections::HashSet;
-use std::fs::{DirBuilder, File, FileTimes};
+use std::fs::{File, FileTimes};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
