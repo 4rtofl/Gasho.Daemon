@@ -125,6 +125,12 @@ use crate::util::home_dir;
 /// `gasho-daemon setting`'s lines of the usage.
 const SETTING_USAGE: &str = settings::USAGE;
 
+/// `gasho-daemon uninstall`'s lines of the usage: on Windows alone.
+const UNINSTALL_USAGE: &str =
+    "  uninstall                                        take away what install put in place (docs/windows.md); the
+                                                   registration stays
+";
+
 fn usage(command: &str) -> String {
     format!(
         "usage: {command} <command>
@@ -132,7 +138,7 @@ fn usage(command: &str) -> String {
                                                    install this release in a folder of its own and keep it running
                                                    (a systemd user service on Linux, a launchd agent on macOS),
                                                    taking over from the version installed; install.sh runs it
-  register --server URL --code CODE [--name NAME] [--allow-http]
+{}  register --server URL --code CODE [--name NAME] [--allow-http]
                                                    register this working server with the Gasho server; an http URL of
                                                    a public IP address only with --allow-http
   run                                              start the daemon
@@ -167,6 +173,7 @@ install and register take the code from {CODE_ENV} too, when there is no --code.
 The registration is stored in {} (GASHO_DAEMON_CONFIG to change).
 Settings such as {SECRET_ENV} can go in daemon.env beside it (NAME=value per line); every command reads it.
 The hooks send {SECRET_ENV} (if set) as daemon.env has it when they run; the daemon checks it.",
+        if cfg!(windows) { UNINSTALL_USAGE } else { "" },
         credentials_path().display()
     )
 }
@@ -227,6 +234,10 @@ fn service_node() -> String {
 /// The service's file (a systemd unit, a launchd agent) that runs gasho-daemon as `how` says.
 fn service_text(how: &Install, layout: &Layout, command: &str) -> Result<String, String> {
     let home = home_dir();
+    if cfg!(windows) {
+        let (argv, cwd) = install::service_command(how, "", &home, layout);
+        return Ok(setup::service_json(&argv, &cwd));
+    }
     let node = service_node();
     let (argv, cwd) = install::service_command(how, &node, &home, layout);
     let path = setup::service_path(&node, std::env::var("PATH").ok().as_deref());
@@ -304,7 +315,7 @@ fn service_install(install: &Install, layout: &Layout, command: &str) -> Result<
 fn register_with(server: &str, code: &str, name: Option<String>, allow_http: bool) -> Result<(), String> {
     let name = name
         .or_else(|| std::env::var("GASHO_MACHINE").ok())
-        .unwrap_or_else(hostname);
+        .unwrap_or_else(gasho_os::machine::hostname);
     let creds = register(server, code, &name, allow_http)?;
     let file = credentials_path();
     save_credentials(&file, &creds).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -360,30 +371,7 @@ async fn install_release(args: &[String], env_code: Option<String>, layout: &Lay
     let dir = installer::place_release(layout, version, &from)?;
     self_update::check_version(&dir, version, &node).await?;
 
-    match installer::link_bin(layout, &home).map_err(|e| format!("{}: {e}", installer::bin_dir(&home).display()))? {
-        installer::BinLink::Linked(link) => println!(
-            "linked {} to {}",
-            link.display(),
-            install::binary_in(&layout.current).display()
-        ),
-        installer::BinLink::Taken(link) => println!(
-            "left {} as it is (it is not a link); run {} instead",
-            link.display(),
-            install::binary_in(&layout.current).display()
-        ),
-    }
-    let bin = installer::bin_dir(&home);
-    if !installer::on_path(&bin, &std::env::var("PATH").unwrap_or_default()) {
-        let shell = std::env::var("SHELL").unwrap_or_default();
-        let zdotdir = std::env::var("ZDOTDIR").ok();
-        let (rc, line) = installer::rc_for(&home, &shell, zdotdir.as_deref(), cfg!(target_os = "macos"));
-        match installer::add_line(&rc, &line) {
-            Ok(true) => println!("added {} to PATH in {}", bin.display(), rc.display()),
-            Ok(false) => println!("{} puts {} on PATH already", rc.display(), bin.display()),
-            Err(e) => println!("could not add {} to PATH in {}: {e}", bin.display(), rc.display()),
-        }
-        println!("open a new shell to use gasho-daemon (or run: {line})");
-    }
+    installer::put_on_path(layout, &home)?;
 
     let managed = installer::managed(version);
     let text = service_text(&managed, layout, command)?;
@@ -736,6 +724,19 @@ fn main() -> ExitCode {
             }
             Ok(ExitCode::SUCCESS)
         })(),
+        #[cfg(windows)]
+        "uninstall" => {
+            let claude_dir =
+                std::env::var_os("GASHO_CLAUDE_DIR").map_or_else(|| home_dir().join(".claude"), PathBuf::from);
+            let hooks = || match hooks::remove_hooks(&claude_dir.join("settings.json"), config::hook_port()?)? {
+                true => Ok(println!("took the hooks out of Claude Code's settings")),
+                false => Ok(()),
+            };
+            installer::uninstall(&layout, &hooks).map(|()| {
+                println!("kept the registration and the state in {}", state_dir().display());
+                ExitCode::SUCCESS
+            })
+        }
         "install" => runtime().and_then(|rt| rt.block_on(install_release(&args[1..], env_code, &layout))),
         "run" => {
             if cfg!(target_os = "macos") && matches!(install, Install::Managed { .. }) && self_update::run_as_service()

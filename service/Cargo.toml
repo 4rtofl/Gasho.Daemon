@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2027 4rtofl
+#
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "gasho-daemon-service"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Keeps gasho-daemon running on Windows while its user is signed in, as systemd and launchd do elsewhere"
+
+[dependencies]
+gasho-os = { path = "../os" }
+serde_json = "1"

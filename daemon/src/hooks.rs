@@ -209,6 +209,20 @@ pub fn install_hooks(settings_file: &Path, program: &Path, port: u16) -> Result<
     merge_hooks(settings_file, &hooks_config(program, port), port)
 }
 
+/// Takes Gasho's hooks for the hook server on `port` out of a Claude Code settings file, with a backup next to it.
+/// Returns whether it had any.
+#[cfg(any(windows, test))]
+pub fn remove_hooks(settings_file: &Path, port: u16) -> Result<bool, String> {
+    let text = std::fs::read_to_string(settings_file).unwrap_or_default();
+    if [HookForm::Command, HookForm::Http]
+        .iter()
+        .all(|f| installed_hook_events(&text, port, *f).is_empty())
+    {
+        return Ok(false);
+    }
+    merge_hooks(settings_file, &json!({}), port).map(|_| true)
+}
+
 /// Puts `ours` (a `hooks` object) in place of the Gasho hooks of a Claude Code settings file for the hook server on
 /// `port`, of either form, as install_hooks; returns the backup's path ("" when there was no file). Another's hook in
 /// one group with Gasho's stays there.
@@ -247,7 +261,11 @@ fn merge_hooks(settings_file: &Path, ours: &Value, port: u16) -> Result<String, 
             })
             .collect();
         kept.extend(ours[event].as_array().cloned().unwrap_or_default());
-        hooks.insert(event.into(), Value::Array(kept));
+        if kept.is_empty() {
+            hooks.shift_remove(event);
+        } else {
+            hooks.insert(event.into(), Value::Array(kept));
+        }
     }
     obj.insert("hooks".into(), Value::Object(hooks));
     let mut backup = String::new();
@@ -818,6 +836,7 @@ fn serve_port(listener: TcpListener, secret: Option<String>, on: OnReceived) {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
@@ -833,7 +852,7 @@ mod tests {
     }
 
     /// Posts a hook to the hook socket.
-    async fn post(socket: &Path, body: &Value) -> UnixStream {
+    async fn post(socket: &Path, body: &Value) -> LocalStream {
         post_on(LocalStream::connect(socket).await.unwrap(), "/hooks", body).await
     }
 
@@ -1236,6 +1255,15 @@ mod tests {
         }
         assert!(installed_hook_events(&text, 7741, HookForm::Http).is_empty());
         assert!(!text.contains("s3"));
+        // Taken out again: someone else's stay alone.
+        assert!(!remove_hooks(&file, 7742).unwrap());
+        assert!(remove_hooks(&file, 7741).unwrap());
+        let left: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            left,
+            json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }] }, "model": "opus" })
+        );
+        assert!(!remove_hooks(&file, 7741).unwrap());
     }
 
     #[test]

@@ -49,10 +49,15 @@ pub struct Layout {
     pub service_copy: PathBuf,
 }
 
-/// The layout under GASHO_DAEMON_HOME, else under $XDG_DATA_HOME/gasho/daemon (~/.local/share/gasho/daemon).
+/// The layout under GASHO_DAEMON_HOME, else under $XDG_DATA_HOME/gasho/daemon (~/.local/share/gasho/daemon); on Windows
+/// under %LOCALAPPDATA%\\gasho\\daemon, which no other machine of the user's gets.
 pub fn layout_of() -> Layout {
     let root = match std::env::var("GASHO_DAEMON_HOME") {
         Ok(r) if !r.is_empty() => PathBuf::from(r),
+        _ if cfg!(windows) => std::env::var_os("LOCALAPPDATA")
+            .map_or_else(|| home_dir().join("AppData").join("Local"), PathBuf::from)
+            .join("gasho")
+            .join("daemon"),
         _ => match std::env::var("XDG_DATA_HOME") {
             Ok(x) if !x.is_empty() => PathBuf::from(x),
             _ => home_dir().join(".local").join("share"),
@@ -292,6 +297,9 @@ pub fn releases_base() -> String {
 
 /// What runs on the working server to install gasho-daemon, to switch from the TypeScript one, or to set it up again.
 pub fn install_command() -> String {
+    if cfg!(windows) {
+        return format!("irm {}/install.ps1 | iex", releases_base());
+    }
     format!("curl -fsSL {}/install.sh | sh", releases_base())
 }
 
@@ -339,6 +347,10 @@ pub fn service_command_on(os: &str, i: &Install, node: &str, home: &Path, layout
     match i {
         Install::Repo { program } => (vec![program.to_string_lossy().into_owned()], home.to_path_buf()),
         Install::Managed { .. } if os == "macos" => (copy_argv(layout), home.to_path_buf()),
+        Install::Managed { .. } if os == "windows" => (
+            vec![binary_in(&layout.current).to_string_lossy().into_owned()],
+            home.to_path_buf(),
+        ),
         Install::Managed { .. } => (managed_argv(node, layout), home.to_path_buf()),
     }
 }

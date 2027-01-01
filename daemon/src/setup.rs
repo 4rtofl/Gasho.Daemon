@@ -723,8 +723,12 @@ pub const LAUNCHD_LABEL: &str = "local.gasho.daemon";
 /// The name of the systemd user service.
 pub const SYSTEMD_UNIT: &str = "gasho-daemon.service";
 
-/// Where `service install` writes the service's file: None on a system without systemd or launchd.
+/// Where `service install` writes the service's file: on Windows, what gasho-daemon-service runs (service_json). None on
+/// a system without systemd or launchd.
 pub fn service_file(home: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return Some(crate::install::layout_of().root.join("service.json"));
+    }
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     service_file_on(home, std::env::consts::OS, xdg.as_deref())
 }
@@ -746,6 +750,14 @@ pub fn service_file_on(home: &Path, os: &str, xdg_config: Option<&str>) -> Optio
         ),
         _ => None,
     }
+}
+
+/// What gasho-daemon-service runs on Windows (service/src/main.rs), and in which folder. No PATH: it has the user's, as
+/// it is when they sign in.
+pub fn service_json(argv: &[String], cwd: &Path) -> String {
+    let argv: Vec<&str> = argv.iter().map(String::as_str).chain(["run"]).collect();
+    let v = serde_json::json!({ "argv": argv, "cwd": cwd.to_string_lossy() });
+    format!("{}\n", crate::js::stringify_pretty(&v))
 }
 
 /// How long launchd's agent may take to go after `launchctl bootout`, in steps of LAUNCHD_POLL_S seconds (10 s).
@@ -773,9 +785,10 @@ fn step(argv: &[&str], may_fail: bool) -> ServiceStep {
 /// which start a release of the Rust gasho-daemon and the TypeScript one alike; TsScript runs TS_SERVICE_SCRIPT on
 /// current's package, as the TypeScript `service install` writes since 0.41.0, and Cli runs Node.js on current's
 /// lib/cli.js, as it wrote before: neither starts a release of the Rust one. None: none of them (changed by hand, or
-/// not managed).
+/// not managed). Current, on Windows, starts current's gasho-daemon as it is (service_json).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ServiceForm {
+    Current,
     Copy,
     Script,
     TsScript,
@@ -787,6 +800,10 @@ pub fn service_form(text: &str, layout: &Layout) -> Option<ServiceForm> {
     let at = |i: usize| argv.get(i).map(String::as_str);
     if argv == [copy_argv(layout), vec!["run".into()]].concat() {
         return Some(ServiceForm::Copy);
+    }
+    let binary = crate::install::binary_in(&layout.current);
+    if argv.len() == 2 && at(0) == Some(&*binary.to_string_lossy()) && at(1) == Some("run") {
+        return Some(ServiceForm::Current);
     }
     let shell = at(0) == Some("/bin/sh") && at(1) == Some("-c");
     let current = layout.current.to_string_lossy().into_owned();
@@ -943,8 +960,16 @@ fn unescape_xml(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// The command a service's file runs: the words of systemd's ExecStart, or launchd's ProgramArguments.
+/// The command a service's file runs: the words of systemd's ExecStart, launchd's ProgramArguments, or service_json's.
 pub fn service_argv(text: &str) -> Option<Vec<String>> {
+    if text.starts_with('{') {
+        let v: serde_json::Value = serde_json::from_str(text).ok()?;
+        return v["argv"]
+            .as_array()?
+            .iter()
+            .map(|a| a.as_str().map(String::from))
+            .collect();
+    }
     let exec = regex::Regex::new(r"(?m)^ExecStart=(.*)$").expect("a pattern");
     if let Some(m) = exec.captures(text) {
         let word = regex::Regex::new(r#""((?:[^"\\]|\\.)*)"|(\S+)"#).expect("a pattern");
@@ -980,9 +1005,11 @@ pub fn service_node(text: &str) -> Option<String> {
     {
         return argv.get(4).cloned();
     }
-    argv.into_iter()
-        .next()
-        .filter(|p| Path::new(p).file_name().is_none_or(|n| n != crate::install::PROGRAM))
+    argv.into_iter().next().filter(|p| {
+        Path::new(p)
+            .file_name()
+            .is_none_or(|n| n != crate::install::PROGRAM && *n != *gasho_os::fs::program_file(crate::install::PROGRAM))
+    })
 }
 
 /// The value of `key` in a launchd agent: the <string> after <key>key</key> (the first one).

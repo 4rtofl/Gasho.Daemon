@@ -15,7 +15,9 @@ use std::process::ExitStatus;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -25,13 +27,15 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateEventW,
-    EVENT_MODIFY_STATE, INFINITE, OpenEventW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, QueryFullProcessImageNameW, SetEvent, TerminateProcess, WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CreateEventW, EVENT_MODIFY_STATE, INFINITE,
+    OpenEventW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, SetEvent, TerminateProcess, WaitForSingleObject,
 };
 
 use super::security::Private;
 use super::{done, owned, wide};
+
+pub use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 pub const SIGHUP: i32 = 1;
 pub const SIGINT: i32 = 2;
@@ -179,6 +183,27 @@ pub fn spawn_session(c: &mut tokio::process::Command) -> io::Result<tokio::proce
             }
             Ok(child)
         }
+    }
+}
+
+/// Starts `c` for good: without a window, out of the job this process may be in, and with nothing of this process's
+/// (what reads this one's output would wait for it to end).
+pub fn spawn_apart(c: &mut std::process::Command) -> io::Result<std::process::Child> {
+    use std::process::Stdio;
+    for h in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        // SAFETY: changes only whether what this process starts gets the handle; one that is none is refused.
+        unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
+    }
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+    match c.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
+        // As in spawn_session.
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => c.creation_flags(flags).spawn(),
+        r => r,
     }
 }
 
@@ -348,7 +373,7 @@ pub fn git_bash() -> Option<PathBuf> {
         .and_then(|git| Some(git.parent()?.parent()?.join(r"bin\bash.exe")));
     let installed = ["ProgramFiles", "ProgramFiles(x86)"]
         .iter()
-        .filter_map(|v| std::env::var_os(v))
+        .filter_map(std::env::var_os)
         .map(|d| Path::new(&d).join(r"Git\bin\bash.exe"));
     let own = std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join(r"Programs\Git\bin\bash.exe"));
     beside.into_iter().chain(installed).chain(own).find(|b| b.is_file())

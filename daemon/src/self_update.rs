@@ -562,6 +562,13 @@ pub fn run_as_service() -> bool {
         let parent = gasho_os::process::parent();
         return std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(LAUNCHD_LABEL) && parent == 1;
     }
+    if cfg!(windows) {
+        // Told by gasho-daemon-service (service/src/windows.rs), which starts it itself.
+        let told = std::env::var("GASHO_DAEMON_SERVICE")
+            .ok()
+            .and_then(|pid| pid.parse().ok());
+        return told.is_some_and(|pid: i32| pid > 0 && pid == gasho_os::process::parent());
+    }
     false
 }
 
@@ -940,7 +947,7 @@ impl Updater {
         if text.is_some_and(|t| {
             matches!(
                 service_form(&t, self.layout()),
-                Some(ServiceForm::Script | ServiceForm::Copy)
+                Some(ServiceForm::Script | ServiceForm::Copy | ServiceForm::Current)
             )
         }) {
             return Ok(());
