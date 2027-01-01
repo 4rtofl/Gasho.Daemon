@@ -1585,8 +1585,7 @@ test "with_the_setting_codex_acp_on_a_session_of_codex_over_codex_acp_is_forked_
     try ok(try f.ask(.{ .type = "session.rename", .requestId = "rename", .sessionId = id, .name = "調べもの" }));
     const set = acpParams(&f, "session/set_title");
     try testing.expectEqual(1, set.len);
-    try testing.expectEqualStrings(id, str(set[0], "sessionId"));
-    try testing.expectEqualStrings("調べもの", str(set[0], "title"));
+    try expectJson(&f, try std.fmt.allocPrint(f.a(), "{{\"sessionId\":\"{s}\",\"title\":\"調べもの\"}}", .{id}), set[0]);
 }
 
 // 7

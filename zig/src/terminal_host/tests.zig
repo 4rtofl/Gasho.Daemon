@@ -270,6 +270,12 @@ fn allLines(a: Allocator, t: term_mod.Term) ![]const u8 {
     return out.items;
 }
 
+fn hasLine(text: []const u8, want: []const u8) bool {
+    var all = std.mem.splitScalar(u8, text, '\n');
+    while (all.next()) |l| if (std.mem.eql(u8, l, want)) return true;
+    return false;
+}
+
 // terminal.test.ts:194
 test "a viewer gets the screen as it is and what follows, types into it, and the terminal takes its size while it is there" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
@@ -292,7 +298,8 @@ test "a viewer gets the screen as it is and what follows, types into it, and the
     defer r.deinit();
     const drawn = try screen.dumpScreen(a, r);
     try expectString(try it.screenText(), drawn);
-    try expect(std.mem.find(u8, try allLines(a, r), "dim red 日本語\n") != null);
+    // A whole line of its own, not the end of another.
+    try expect(hasLine(try allLines(a, r), "dim red 日本語"));
     try expect(r.info().mode & term_mod.mode.bracketed_paste != 0);
     try expect(r.info().mode & term_mod.mode.app_cursor != 0);
     try expectEqual(@as(i64, 1), try it.viewers());

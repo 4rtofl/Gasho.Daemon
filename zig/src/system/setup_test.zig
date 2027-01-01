@@ -202,7 +202,6 @@ test "doctor_takes_gasho_daemon_for_running_by_its_hook_socket_and_tells_what_ke
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const socket = "/state/hooks-7741.sock";
     const of = struct {
         fn of(al: Allocator, answers: bool, status: ?[]const u8) ![]const setup.Check {
             var list: std.ArrayList(setup.Check) = .empty;
@@ -210,7 +209,6 @@ test "doctor_takes_gasho_daemon_for_running_by_its_hook_socket_and_tells_what_ke
             return list.items;
         }
     }.of;
-    _ = socket;
     var c = try of(a, true, "{\"ok\":true,\"hookSocketError\":null,\"hookPortError\":null}");
     try t.expectEqual(1, c.len);
     try t.expectEqual(Level.ok, c[0].level);
@@ -218,6 +216,8 @@ test "doctor_takes_gasho_daemon_for_running_by_its_hook_socket_and_tells_what_ke
     // Another program has the port: the hooks arrive, and only the sessions an older version started lose something.
     c = try of(a, true, "{\"ok\":true,\"hookPortError\":\"Address already in use\"}");
     try t.expectEqual(2, c.len);
+    try t.expectEqual(Level.ok, c[0].level);
+    try eql("動いています（/state/hooks-7741.sock）", c[0].detail);
     try t.expectEqual(Level.warn, c[1].level);
     try eql("127.0.0.1:7741 が使えません（Address already in use）", c[1].detail);
     // It runs, without its hook socket.

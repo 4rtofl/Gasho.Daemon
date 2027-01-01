@@ -129,3 +129,16 @@ test "a cause of several lines is told by its first, and the limits keep their w
     try std.testing.expectEqualStrings("component を始められませんでした：missing import", missing.said);
     try std.testing.expectEqualStrings(missing.said, missing.logged);
 }
+
+// wasm-host/tests/errors.rs: a trap of the component's start function comes from the shim as the part's own code.
+test "a trap as the part starts is told the same" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const why = try Why.notStarted(gpa, try json.parse(arena.allocator(),
+        \\{"exceeded":false,"cut":false,"copied":false,"guest":true,"rootCause":"wasm trap: wasm `unreachable` instruction executed","message":"error while executing at wasm backtrace:\n    0: m!t: wasm trap: wasm `unreachable` instruction executed"}
+    ));
+    defer why.deinit(gpa);
+    try std.testing.expectEqualStrings("プラグインの中でエラーが起きたので、止まりました（wasm trap: wasm `unreachable` instruction executed）。", why.said);
+    try std.testing.expect(std.mem.find(u8, why.logged, "error while executing at wasm backtrace:\n") != null);
+}
