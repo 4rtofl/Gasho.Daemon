@@ -336,7 +336,7 @@ pub fn Book.logout_apply(mut b: Book, ran: LogoutRan) -> bool needs { std.sys.Fs
             let _ = try std.sys.Fs.remove(b.dir(agent, names[i]))
         }
         let dir = b.dir(agent, id)
-        match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $dir ${e.kind}") }
+        match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $dir ${gasho.fsx.rust_error(e.kind)}") }
     }
     gasho.util.log("logged ${agent.label()} out of $id")
     b.changed = true
