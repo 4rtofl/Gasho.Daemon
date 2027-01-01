@@ -3318,6 +3318,10 @@ fn a_subtask_on_claude_code_that_ended_goes_on_with_what_session_send_sends_and_
                 (t["status"].clone(), t["reply"].clone())
             };
             let working = (json!("working"), Value::Null);
+            let wrote = |status: &str, at: i64| {
+                f.registry(own_pid(), json!({ "pid": own_pid(), "sessionId": SID, "status": status, "statusUpdatedAt": at }));
+            };
+            wrote("idle", now_ms() - 60_000);
             says("user", "実装して", now_ms() - 120_000);
             says("assistant", "実装しました。", now_ms() - 60_000);
             assert_eq!(told().await, (json!("done"), json!("実装しました。")));
@@ -3328,13 +3332,13 @@ fn a_subtask_on_claude_code_that_ended_goes_on_with_what_session_send_sends_and_
             assert_eq!(c.submitted(), ["指摘を直して"]);
             assert_eq!(told().await, working, "just after it was sent ({at_once})");
 
-            status(&f, "busy");
+            wrote("busy", now_ms());
             says("user", "指摘を直して", now_ms());
             says("assistant", "直しはじめます。", now_ms());
             assert_eq!(told().await, working, "on the way ({at_once})");
 
             says("assistant", "直しました。", now_ms());
-            status(&f, "idle");
+            wrote("idle", now_ms());
             assert_eq!(told().await, (json!("done"), json!("直しました。")));
         }
     });

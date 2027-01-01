@@ -1393,12 +1393,22 @@ async fn read_whole(d: &Arc<Daemon>, first: &Value) -> String {
 
 // 4rtofl/Gasho.Daemon#622: until its status told of the new turn, it was told as done with the reply of the one before.
 #[tokio::test]
-async fn a_subtask_on_claude_code_is_told_as_working_from_when_it_is_sent_more_until_it_answers_that() {
+async fn a_subtask_on_claude_code_is_told_as_working_from_when_it_is_sent_more_until_that_turn_ends() {
     let dir = tempfile::tempdir().unwrap();
     let (d, _sent) = make(dir.path());
     session(&d, true);
     let mut said = turn_ending_with("実装しました。");
     child_said(&d, dir.path(), &said);
+    let pid = i64::from(std::process::id());
+    d.managed().get_mut(CHILD).unwrap().pid = Int(pid);
+    // What its Claude Code wrote of itself last. The daemon has read the first of them only.
+    let wrote = |status: &str, at: i64| {
+        let sessions = dir.path().join("claude-dir/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let state = json!({ "pid": pid, "sessionId": CHILD, "status": status, "statusUpdatedAt": at });
+        std::fs::write(sessions.join(format!("{pid}.json")), state.to_string()).unwrap();
+    };
+    wrote("idle", now_ms() - 120_000);
     let told = async || {
         let t = told_of_child(&d, json!({ "waitSeconds": 0 })).await;
         (t["status"].clone(), t["reply"].clone())
@@ -1417,7 +1427,7 @@ async fn a_subtask_on_claude_code_is_told_as_working_from_when_it_is_sent_more_u
     };
     assert_eq!(told().await, done("実装しました。"));
 
-    // What is answered by nothing (/rename) does not keep it at work for long.
+    // What begins no turn (/rename) does not keep it at work for long.
     typed(now_ms() - 60_000);
     d.managed().typed(CHILD);
     assert_eq!(told().await, done("実装しました。"));
@@ -1427,10 +1437,15 @@ async fn a_subtask_on_claude_code_is_told_as_working_from_when_it_is_sent_more_u
     d.managed().typed(CHILD);
     assert_eq!(told().await, working, "before the turn tells of itself");
 
-    let mut reply = line("assistant", json!({ "type": "text", "text": "直しました。" }));
-    reply["timestamp"] = json!(crate::util::iso_time(now_ms()));
-    said.extend([line("user", json!({ "type": "text", "text": "指摘を直して" })), reply]);
+    let text = |role: &str, text: &str| line(role, json!({ "type": "text", "text": text }));
+    wrote("busy", now_ms());
+    said.extend([text("user", "指摘を直して"), text("assistant", "直しはじめます。")]);
     child_wrote(dir.path(), &said);
+    assert_eq!(told().await, working, "on the way");
+
+    said.push(text("assistant", "直しました。"));
+    child_wrote(dir.path(), &said);
+    wrote("idle", now_ms());
     assert_eq!(told().await, done("直しました。"));
 }
 

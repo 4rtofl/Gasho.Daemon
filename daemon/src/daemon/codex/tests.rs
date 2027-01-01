@@ -3245,6 +3245,7 @@ async fn a_subtask_on_codex_that_ended_goes_on_with_what_session_send_sends_and_
             "turn/completed",
             json!({ "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
         ),
+        ("thread/status/changed", json!({ "status": { "type": "idle" } })),
     ] {
         f.server.notify(method, params);
     }

@@ -190,10 +190,10 @@ impl Daemon {
         is_silent_since(&self.said_in(id, REPLIES).await.unwrap_or_default(), at)
     }
 
-    /// Whether the session `id` of Claude Code has yet to answer the input sent to it last. Its status, as last read, is
-    /// that from before the turn while the input is typed and for a moment after: what was said last is then the reply of
-    /// the turn before, or something said on the way (4rtofl/Gasho.Daemon#622).
-    async fn is_yet_to_answer(self: &Arc<Self>, id: &str) -> bool {
+    /// Whether the session `id` of Claude Code has yet to end the turn of the input sent to it last. Its status, as last
+    /// read, is that from before the turn while the input is typed and for a moment after: what was said last is then the
+    /// reply of the turn before, or something said on the way (4rtofl/Gasho.Daemon#622).
+    async fn is_yet_to_end(self: &Arc<Self>, id: &str) -> bool {
         let (pid, sent_at) = {
             let m = self.managed();
             if m.is_typing(id) {
@@ -204,25 +204,24 @@ impl Daemon {
             };
             (s.pid, at)
         };
-        if is_alive(pid.0)
-            && let Some(reg) = read_registry(&self.cfg.claude_dir, pid).await
-            && matches!(
-                session_status(None, Some(&reg)),
-                SessionStatus::Busy | SessionStatus::Waiting
-            )
-        {
-            return true;
+        if !is_alive(pid.0) {
+            return false;
         }
-        // Not for longer: some are answered by nothing, such as /rename.
-        now_ms() - sent_at < SILENT_MS
-            && is_silent_since(&self.each_said_in(id, REPLIES).await.unwrap_or_default(), sent_at)
+        let Some(reg) = read_registry(&self.cfg.claude_dir, pid).await else {
+            return false;
+        };
+        match session_status(None, Some(&reg)) {
+            SessionStatus::Busy | SessionStatus::Waiting => true,
+            // Not for longer: some begin no turn, such as /rename.
+            _ => reg.status_at.is_some_and(|at| (at as i64) < sent_at) && now_ms() - sent_at < SILENT_MS,
+        }
     }
 
     /// How the session goes whose status says nothing (state_of): how its last turn ended, or that it goes on after a
     /// usage limit or has yet to begin.
     pub(super) async fn state_at_end(self: &Arc<Self>, info: &SessionInfo) -> State {
         let id = &info.session_id;
-        if self.is_yet_to_answer(id).await {
+        if self.is_yet_to_end(id).await {
             return State::Working;
         }
         if let Some(s) = self.after_limit(id).await {
