@@ -797,7 +797,9 @@ test "a chat a subtask and a reactions conversation are not given the orchestrat
     chat.profile = "chat";
     var given = m;
     given.subtask = .{ .access = .edit, .isolation = .read };
-    for ([_]struct { m: managed.ManagedSession, why: []const u8 }{ .{ .m = chat, .why = "チャット" }, .{ .m = given, .why = "任された" } }) |c| {
+    var reaction = m;
+    reaction.cwd = try std.fmt.allocPrint(w.al(), "{s}/abc123", .{w.t.d.cfg.reactions_dir});
+    for ([_]struct { m: managed.ManagedSession, why: []const u8 }{ .{ .m = chat, .why = "チャット" }, .{ .m = given, .why = "任された" }, .{ .m = reaction, .why = "Reaction" } }) |c| {
         {
             w.l.lock();
             defer w.l.unlock();
@@ -808,7 +810,7 @@ test "a chat a subtask and a reactions conversation are not given the orchestrat
         try has(r.warning, c.why);
         try testing.expect(!record_(&w).orchestration);
     }
-    try expectTexts(&.{ "チャット", "任された" }, w.submitted());
+    try expectTexts(&.{ "チャット", "任された", "Reaction" }, w.submitted());
     {
         w.l.lock();
         defer w.l.unlock();
