@@ -850,6 +850,9 @@ async fn without_a_login_the_launch_says_how_to_log_in_and_nothing_is_kept() {
     let s = Setup::new();
     s.agy.world.lock().unwrap().logged_in = false;
     let e = s.sessions.launch(&s.cwd, None, None, None).await.unwrap_err();
+    // What was asked of agy, and its code, for the files of the log (4rtofl/Gasho.Daemon#637).
+    assert_eq!(crate::util::kept(&e), "session/new: … (code -32000)");
+    let e = crate::util::shown(&e);
     assert_eq!(e, LOGIN);
     assert!(e.contains("agy acp --login"));
     assert_eq!(s.logged_out.load(Ordering::SeqCst), 1);
@@ -870,13 +873,14 @@ async fn qwen_code_without_its_api_key_says_where_the_key_goes_and_without_a_mod
         );
     }
     let e = s.sessions.launch(&s.cwd, None, None, None).await.unwrap_err();
+    let e = crate::util::shown(&e);
     assert_eq!(e, QWEN_NO_KEY);
     assert!(e.contains("~/.qwen/.env"));
     assert_eq!(s.logged_out.load(Ordering::SeqCst), 1);
     s.agy.world.lock().unwrap().login_message =
         Some("Authentication required: Use /auth to sign in or configure a model first.");
     let e = s.sessions.launch(&s.cwd, None, None, None).await.unwrap_err();
-    assert_eq!(e, QWEN_LOGIN);
+    assert_eq!(crate::util::shown(&e), QWEN_LOGIN);
 }
 
 #[tokio::test]

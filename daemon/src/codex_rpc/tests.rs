@@ -303,6 +303,35 @@ async fn it_introduces_itself_then_asks_and_gets_the_answer_or_the_error() {
     );
 }
 
+// 4rtofl/Gasho.Daemon#637
+#[tokio::test]
+async fn why_the_app_server_cannot_be_connected_to_has_in_the_files_of_the_log_how_far_it_came() {
+    use crate::util::{kept, shown};
+    let dir = tempfile::tempdir().unwrap();
+    let why = async |socket: &std::path::Path| {
+        let r = CodexRpc::connect(socket.to_str().unwrap(), "0.0.0", heard().0).await;
+        r.err().unwrap().to_string()
+    };
+    // Nobody listens on its socket.
+    let none = dir.path().join("none.sock");
+    let e = why(&none).await;
+    assert!(shown(&e).starts_with(&format!("connect {}: ", none.display())), "{e}");
+    assert_eq!(kept(&e), shown(&e));
+    // Who does is no app-server.
+    let other = dir.path().join("other.sock");
+    let listener = UnixListener::bind(&other).unwrap();
+    tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+    let e = why(&other).await;
+    assert!(!shown(&e).contains("handshake: "), "{e}");
+    assert_eq!(kept(&e), format!("WebSocket handshake: {}", shown(&e)));
+    // It refuses this client.
+    let server = FakeAppServer::start(dir.path().join("s.sock"));
+    server.handle("initialize", |_, _| Err("no seat for VanArsdel".into()));
+    let e = why(&server.socket).await;
+    assert_eq!(shown(&e), "no seat for VanArsdel");
+    assert_eq!(kept(&e), "initialize: … (code -32600)");
+}
+
 #[tokio::test]
 async fn what_the_app_server_says_and_asks_is_heard_and_an_ended_connection_fails_what_waits() {
     let dir = tempfile::tempdir().unwrap();

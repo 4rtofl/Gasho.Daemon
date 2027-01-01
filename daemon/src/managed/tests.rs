@@ -218,6 +218,11 @@ fn the_saved_file_keeps_the_last_state_and_an_unreadable_one_is_none() {
         assert_eq!(read_saved(&file), None);
         assert!(saved_of(&file).is_err(), "{broken}");
     }
+    // 4rtofl/Gasho.Daemon#637: a value that does not fit is quoted in why, and not in the files of the log.
+    std::fs::write(&file, r#"[{"sessionId": "s1", "pid": "Munson の買収"}]"#).unwrap();
+    let why = saved_of(&file).unwrap_err();
+    assert!(crate::util::shown(&why).contains("Munson の買収"), "{why}");
+    assert_eq!(crate::util::kept(&why), "… (a value that does not fit)");
     std::fs::remove_file(&file).unwrap();
     assert_eq!(read_saved(&file), None);
     assert_eq!(saved_of(&file), Ok(None));

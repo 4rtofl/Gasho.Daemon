@@ -1149,12 +1149,15 @@ mod tests {
         ws.send(Message::text(r#"{"type":"welcome"}"#)).await.unwrap();
         assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
         drop(ws);
+        // stdout as it was before there were files of the log, which have why it was cut.
+        const CUT: &str = "hub: disconnected (1006 ";
         until("why it was cut", || {
-            logged("hub: disconnected (1006 ")
+            crate::util::kept_with(CUT)
                 .iter()
                 .any(|l| l.len() > "hub: disconnected (1006 )".len())
         })
         .await;
+        assert!(logged(CUT).iter().all(|l| l == "hub: disconnected (1006 )"));
     }
 
     #[test]

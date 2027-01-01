@@ -2483,6 +2483,10 @@ async fn a_hibernated_session_stays_unloaded_after_a_restart_until_it_is_woken_a
     })
     .await;
     let s = Setup::info_of(&again);
+    assert_eq!(
+        s.resume_error.as_deref(),
+        Some("Codex のスレッドを読み込み直せませんでした：the thread is busy loading")
+    );
     assert_eq!(s.hibernation, Some(SessionInfoHibernation::Hibernated));
     assert_eq!(s.pending_inputs.map(|p| p.0), Some(1));
     assert_eq!(again.waiting_inputs(), 0);
@@ -5099,4 +5103,44 @@ async fn an_input_that_waited_is_not_said_to_go_without_the_orchestration_tools_
     assert_eq!(text_of_input(&t.server.called("turn/start")[1]), "続けて");
     assert_eq!(t.server.called("thread/unsubscribe").len(), 1);
     assert_eq!(t.sessions.orchestration(THREAD), Some(true));
+}
+
+// 4rtofl/Gasho.Daemon#637: what Codex says is for the person; how far it came is for the files of the log.
+#[tokio::test]
+async fn a_thread_whose_app_server_does_not_start_again_says_why_and_the_files_of_the_log_have_how_it_ended() {
+    use crate::util::RunError;
+    const WHY: &str = "no seat for Blue Yonder";
+    let t = Setup::new();
+    t.launch().await;
+    t.sessions.input(THREAD, said("最初の発言")).await;
+    finish_turn(&t, "turn-1").await;
+    t.sessions.hibernate_idle(0).await;
+    t.server.drop_clients();
+    // As start_codex_server gives it.
+    let failed = RunError {
+        message: WHY.into(),
+        code: Some(7),
+        ..RunError::default()
+    };
+    let (again, _, _) = sessions_starting(&t, Err(failed.logged()));
+    again.load().await;
+    again.wake(THREAD);
+    until("the failed start", 5000, || {
+        Setup::info_of(&again).resume_error.is_some()
+    })
+    .await;
+    assert_eq!(
+        Setup::info_of(&again).resume_error,
+        Some(format!("Codex のスレッドを読み込み直せませんでした：{WHY}"))
+    );
+    crate::util::assert_logged(
+        &format!("could not load the thread {THREAD} {WHY}"),
+        &format!("could not load the thread {THREAD} … (exit code 7)"),
+    );
+    // Nor do the other ways to the person have the marks of the log.
+    let (entries, _, _, why) = again.page(THREAD, None, 80).await;
+    assert_eq!((entries.len(), why.as_deref()), (0, Some(WHY)));
+    let why = again.whole_texts(THREAD, &["m".into()]).await.unwrap_err();
+    assert_eq!(why, WHY);
+    assert_eq!(again.skills(THREAD).await.error.as_deref(), Some(WHY));
 }

@@ -397,6 +397,46 @@ fn a_host_that_does_not_answer_in_time_is_ended_with_the_start_that_gave_it_up()
     });
 }
 
+// 4rtofl/Gasho.Daemon#637: the name of a terminal holds the start of its session's, and its host may say anything.
+#[test]
+fn why_a_terminal_did_not_start_has_its_hosts_exit_code_in_the_files_of_the_log_but_not_its_name_nor_what_the_host_said()
+ {
+    use crate::util::{kept, shown};
+    rt().block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("host");
+        crate::util::write_program(
+            &host,
+            "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\necho 'no room for Proseware' >&2\nexit 3\n",
+        );
+        let t = Terminals::new(dir.path(), own_clean_env(), host.clone(), false);
+        let why = async |t: &Terminals, name: &str| t.start_terminal(shell(name, "exec cat")).await.unwrap_err();
+        let e = why(&t, "gasho-deal-0014").await;
+        assert_eq!(
+            shown(&e),
+            "the terminal gasho-deal-0014 did not start (it exited (code 3)):\nno room for Proseware"
+        );
+        assert_eq!(
+            kept(&e),
+            "the terminal gasho-…-0014 did not start (it exited (code 3)):\n…"
+        );
+
+        let _runs = std::os::unix::net::UnixListener::bind(t.socket_of("gasho-deal-0015")).unwrap();
+        let e = why(&t, "gasho-deal-0015").await;
+        assert_eq!(shown(&e), "the terminal gasho-deal-0015 runs already");
+        assert_eq!(kept(&e), "the terminal gasho-…-0015 runs already");
+
+        let far = Terminals::new(&dir.path().join("x".repeat(100)), own_clean_env(), host, false);
+        let e = why(&far, "gasho-deal-0016").await;
+        let socket = far.socket_of("gasho-deal-0016").display().to_string();
+        assert_eq!(
+            shown(&e),
+            format!("the path of the terminal's socket is too long: {socket}")
+        );
+        assert_eq!(kept(&e), shown(&e).replace("deal", "…"));
+    });
+}
+
 #[test]
 fn where_systemd_runs_for_the_user_a_terminal_gets_a_scope_of_its_own_and_its_paths_reach_it_as_they_are() {
     let Some(host) = built_host() else { return };

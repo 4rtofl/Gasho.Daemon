@@ -2124,6 +2124,35 @@ fn when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed
     });
 }
 
+// 4rtofl/Gasho.Daemon#637
+#[test]
+fn a_picker_that_could_not_be_read_is_told_by_the_name_of_the_session_on_stdout_and_by_its_id_in_the_files_of_the_log()
+{
+    rt().block_on(async {
+        let tries = [
+            (
+                "Adatum との合併",
+                Esc::Taken,
+                "; trying again in a day",
+                "; trying again in a day",
+            ),
+            ("Adatum の買収", Esc::Fails, " no terminal", " …"),
+        ];
+        for (name, esc, shown, kept) in tries {
+            let s = setup().await;
+            s.d.state.lock().unwrap().models = None;
+            s.d.managed().get_mut(SID).unwrap().name = name.into();
+            s.term.t().esc = esc;
+            s.d.probe_models_when_stale(&HashSet::new()).await;
+            crate::util::assert_logged(
+                &format!("could not read the model names in {name}{shown}"),
+                &format!("could not read the model names in … ({SID}){kept}"),
+            );
+        }
+        assert_eq!(crate::util::kept_with("Adatum"), Vec::<String>::new());
+    });
+}
+
 // ---- Claude's question and hibernation (hibernate.test.ts) ----
 
 /// Claude's question (AskUserQuestion), left unanswered hours ago, as Claude Code writes it in the transcript.

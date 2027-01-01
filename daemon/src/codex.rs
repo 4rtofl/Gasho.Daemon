@@ -257,6 +257,56 @@ mod tests {
         );
     }
 
+    // 4rtofl/Gasho.Daemon#637
+    #[tokio::test]
+    async fn why_the_app_server_did_not_start_or_stop_has_which_it_was_and_the_exit_code_in_the_files_of_the_log() {
+        use crate::util::{kept, shown};
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("codex");
+        crate::util::write_program(&codex, "#!/bin/sh\necho 'no seat for Humongous' >&2\nexit 7\n");
+        let command = [codex.to_string_lossy().into_owned(), "app-server".into()];
+        let said = format!(
+            "Command failed: {} app-server\nno seat for Humongous\n",
+            codex.display()
+        );
+        let e = start_codex_server(&command, &[]).await.unwrap_err();
+        assert_eq!(shown(&e), said);
+        assert_eq!(kept(&e), "codex app-server daemon start: … (exit code 7)");
+        let e = stop_codex_server(&command, &[]).await.unwrap_err();
+        assert_eq!(shown(&e), said);
+        assert_eq!(kept(&e), "codex app-server daemon stop: … (exit code 7)");
+        // One that could not be run has nothing of Codex's.
+        let gone = [dir.path().join("none").to_string_lossy().into_owned()];
+        let e = start_codex_server(&gone, &[]).await.unwrap_err();
+        assert_eq!(kept(&e), format!("codex app-server daemon start: {}", shown(&e)));
+    }
+
+    // 4rtofl/Gasho.Daemon#637: serde quotes the value that does not fit.
+    #[test]
+    fn a_file_with_a_value_that_does_not_fit_is_told_of_in_the_files_of_the_log_by_where_it_is_and_not_by_the_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("codex-app-servers.json");
+        let line = format!("cannot read {}; Codex's app-servers are left running ", file.display());
+        std::fs::write(&file, "{\n\"home\": \"the seat of Relecloud\"}").unwrap();
+        assert!(StartedServers::load(file.clone()).accounts().is_empty());
+        let shown = crate::util::shown_with(&line);
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].contains("\"the seat of Relecloud\""), "{shown:?}");
+        let kept = crate::util::kept_with(&line);
+        assert_eq!(kept.len(), 1);
+        assert!(
+            kept[0].starts_with(&format!("{line}… (a value that does not fit, at line 2 column ")),
+            "{kept:?}"
+        );
+        // What is no JSON has nothing of the file in its error.
+        std::fs::write(&file, "{\n\"home\": the seat of Relecloud}").unwrap();
+        StartedServers::load(file);
+        let kept = crate::util::kept_with(&line);
+        assert_eq!(kept.len(), 2);
+        assert!(kept[1].contains(" at line 2 column "), "{kept:?}");
+        assert_eq!(crate::util::kept_with("Relecloud"), Vec::<String>::new());
+    }
+
     #[test]
     fn a_process_is_in_the_scope_that_its_cgroup_ends_with() {
         let own = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/gasho-codex-app-server-7bfe4583.scope\n";

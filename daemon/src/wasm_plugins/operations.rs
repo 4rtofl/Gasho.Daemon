@@ -112,19 +112,20 @@ mod tests {
 
     #[test]
     fn the_log_has_what_was_done_and_where_and_its_files_not_the_name_of_the_session() {
-        let of = |s: &str| {
-            let line = logged(s);
-            assert_eq!(crate::util::shown(&line), s);
-            crate::util::kept(&line)
+        let of = |name: Option<&str>| {
+            let line = launched(&LaunchOptions {
+                cwd: "/src/app".into(),
+                name: name.map(String::from),
+                ..Default::default()
+            });
+            (crate::util::shown(&line), crate::util::kept(&line))
         };
+        let told = |who: &str| format!("セッションを起動：{who}");
         assert_eq!(
-            of("セッションを起動：#7 を（急いで）レビュー（/src/app）"),
-            "セッションを起動：…（/src/app）"
+            of(Some("#7 を（急いで）レビュー")),
+            (told("#7 を（急いで）レビュー（/src/app）"), told("…（/src/app）"))
         );
-        assert_eq!(of("セッションに送信：/src/app"), "セッションに送信：…");
-        assert_eq!(
-            of("worktree を削除：/w（feat/7-login）"),
-            "worktree を削除：/w（feat/7-login）"
-        );
+        // Without a name, the folder stands for it.
+        assert_eq!(of(None), (told("/src/app"), told("/src/app")));
     }
 }

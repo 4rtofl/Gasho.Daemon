@@ -3426,3 +3426,85 @@ async fn a_command_to_codex_is_no_goal_and_runs_as_it_is() {
     assert_eq!(f.server.called("thread/shellCommand")[0]["command"], "ls");
     assert!(f.server.called("thread/goal/set").is_empty());
 }
+
+// ---- why Codex does not start, in the log (4rtofl/Gasho.Daemon#637) ----
+
+/// Checks that `r` failed with `error`, and that the log has `line` with why: `shown` on stdout, `kept` in its files.
+fn refused(r: &gasho_protocol::CommandResult, error: &str, line: &str, shown: &str, kept: &str) {
+    assert_eq!(r.error.as_deref(), Some(error));
+    crate::util::assert_logged(&format!("{line} {shown}"), &format!("{line} {kept}"));
+}
+
+async fn launched_in(f: &Fixture, d: &Arc<Daemon>) -> gasho_protocol::CommandResult {
+    let cwd = f.folder.to_string_lossy().into_owned();
+    let (kind, options) = (AgentKind::Codex, StartOptions::default());
+    d.launch_agent(kind, &cwd, None, None, None, None, None, None, None, options)
+        .await
+}
+
+#[tokio::test]
+async fn why_codex_does_not_start_has_in_the_files_of_the_log_what_was_asked_of_it_and_the_code_of_its_answer() {
+    const WHY: &str = "no seat for Margie";
+    const LINE: &str = "could not start a session of Codex";
+    let error = format!("Codex のセッションを起動できませんでした：{WHY}");
+    // The app-server takes no thread.
+    let f = Fixture::new();
+    f.server.handle("thread/start", |_, _| Err(WHY.into()));
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    refused(&r, &error, LINE, WHY, "thread/start: … (code -32600)");
+    // It takes no client.
+    let f = Fixture::new();
+    f.server.handle("initialize", |_, _| Err(WHY.into()));
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    refused(&r, &error, LINE, WHY, "initialize: … (code -32600)");
+    // It does not start.
+    let f = Fixture::new();
+    let codex = f.tmp.path().join("codex");
+    crate::util::write_program(
+        &codex,
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.170.0';;\nlogin) echo 'Logged in using ChatGPT' >&2;;\napp-server) echo '{WHY}' >&2; exit 7;;\nesac\n"
+        ),
+    );
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    let why = format!("Command failed: {} app-server daemon start\n{WHY}\n", codex.display());
+    let error = format!("Codex のセッションを起動できませんでした：{why}");
+    refused(&r, &error, LINE, &why, "codex app-server daemon start: … (exit code 7)");
+    assert_eq!(crate::util::kept_with("Margie"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn why_a_thread_is_not_forked_nor_opened_again_has_the_code_of_codexs_answer_in_the_files_of_the_log() {
+    const WHY: &str = "no seat for Southridge";
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    let r = launched_in(&f, &d).await;
+    assert!(r.ok, "{r:?}");
+    f.server.handle("thread/fork", |_, _| Err(WHY.into()));
+    let r = d.fork(THREAD, Some("写し"), None, None).await;
+    let error = format!("Codex のセッションをフォークできませんでした：{WHY}");
+    let line = format!("could not fork Codex's thread {THREAD}");
+    refused(&r, &error, &line, WHY, "thread/fork: … (code -32600)");
+    f.server.handle("thread/resume", |_, _| Err(WHY.into()));
+    let r = d.resume_codex("southridge-old", None).await;
+    let line = "could not open Codex's thread southridge-old again";
+    refused(&r, WHY, line, WHY, "thread/resume: … (code -32600)");
+    assert_eq!(crate::util::kept_with("no seat for Southridge"), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn why_codex_acp_does_not_start_a_session_has_what_was_asked_of_it_in_the_files_of_the_log() {
+    let mut f = Fixture::new();
+    let (acp, _) = with_codex_acp(&mut f);
+    codex_acp_on(&f);
+    let (d, _sent) = f.daemon();
+    d.refresh_codex().await;
+    acp.world.lock().unwrap().logged_in = false;
+    let r = launched_in(&f, &d).await;
+    let login = crate::codex_acp::LOGIN;
+    let line = "could not start a session of Codex over codex-acp";
+    refused(&r, login, line, login, "session/new: … (code -32000)");
+}
