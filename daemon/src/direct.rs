@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The direct way (4rtofl/Gasho.Epic#2164, docs/direct-connection.md): a screen on the same machine, of the same user,
-// connects to gasho-daemon without a Gasho server, over a Unix socket in the state folder (listen.rs), and is answered
+// connects to gasho-daemon without a Gasho server, over a socket in the state folder (listen.rs), and is answered
 // as the Gasho server answers it (serve.rs, relay.rs). It is open only where it was enabled (`gasho-daemon direct
 // enable`), and only while this machine is not registered: gasho-daemon is connected to one of the two at a time.
 //
@@ -13,7 +13,7 @@
 // of this machine's id is said to too many parts to change it while they run. Until then it is tried again.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use gasho_protocol::{DirectRegisterRequest, DirectRegisterResponse};
@@ -27,6 +27,7 @@ use crate::hub_client::{Connector, HubEvent, said_by_hub};
 use crate::util::shown;
 use crate::{log, log_warn};
 
+mod anew;
 mod commands;
 mod listen;
 mod notify;
@@ -34,6 +35,7 @@ mod record;
 mod relay;
 mod serve;
 
+pub use anew::{exec, take_children, wait_for_children};
 use record::Record;
 pub use record::enabled;
 use relay::{Out, Relay};
@@ -108,7 +110,7 @@ impl Direct {
         // That of this process, where none is kept yet.
         record.machine_id = daemon.cfg.machine_id.clone();
         let enabled = record.enabled;
-        let name = crate::hostname();
+        let name = gasho_os::machine::hostname();
         let d = Arc::new_cyclic(|me: &Weak<Direct>| Direct {
             relay: Mutex::new(Relay::new(
                 me.clone(),
@@ -317,7 +319,7 @@ impl Direct {
             .name
             .filter(|n| !n.trim().is_empty())
             .or_else(|| std::env::var("GASHO_MACHINE").ok())
-            .unwrap_or_else(crate::hostname);
+            .unwrap_or_else(gasho_os::machine::hostname);
         let allow_http = asked.allow_http == Some(true);
         let c = tokio::task::spawn_blocking(move || config::register(&server, &code, &name, allow_http))
             .await
@@ -450,7 +452,7 @@ fn give(c: &Credentials, body: &str) -> Result<(), String> {
 // ---- the command ----
 
 pub const USAGE: &str = "  direct enable|disable                            let Gasho's app on this machine connect to gasho-daemon without a
-                                                   Gasho server, over a Unix socket of this user's (for a machine that
+                                                   Gasho server, over a socket of this user's (for a machine that
                                                    is not registered), or no longer
   direct status                                    say whether it is enabled, and why it is not open";
 
@@ -478,7 +480,7 @@ pub async fn command(credentials: &Path, args: &[String]) -> Result<(bool, Strin
         _ => return Err(format!("usage:\n{USAGE}")),
     };
     let control = crate::control::control_socket_of(state_dir);
-    if tokio::net::UnixStream::connect(&control).await.is_ok() {
+    if gasho_os::ipc::LocalStream::connect(&control).await.is_ok() {
         let op = format!("direct.{}", args[0]);
         let s = crate::control::control_request(&control, &json!({ "op": op }), Duration::from_secs(60)).await?;
         return match s["error"].as_str() {
@@ -511,59 +513,6 @@ pub fn control_registered(op: &str, server: Option<&str>) -> Value {
         "direct.enable" => crate::control::failure(&registered_with(server.unwrap_or_default())),
         _ => json!({ "ok": true, "enabled": false, "open": false }),
     }
-}
-
-// ---- running anew ----
-
-/// The processes this one has started and did not wait for (the relays of the agents, the terminals), handed to itself
-/// run anew, which waits for them: to the kernel they are still its children.
-const CHILDREN_ENV: &str = "GASHO_CHILDREN";
-
-static CHILDREN: OnceLock<Vec<i32>> = OnceLock::new();
-
-/// Takes the children of the gasho-daemon before out of the environment. At the start of main.
-pub fn take_children() {
-    let Ok(text) = std::env::var(CHILDREN_ENV) else { return };
-    // SAFETY: called at the start of main, before any other thread runs.
-    unsafe { std::env::remove_var(CHILDREN_ENV) };
-    let _ = CHILDREN.set(text.split(',').filter_map(|p| p.parse().ok()).collect());
-}
-
-/// Waits for those children as they end: one that ended and is not waited for looks as if it still ran.
-pub async fn wait_for_children() {
-    let mut left = CHILDREN.get().cloned().unwrap_or_default();
-    while !left.is_empty() {
-        // SAFETY: waitpid(2) of a process by its id, without waiting; the status is not asked for.
-        left.retain(|pid| unsafe { libc::waitpid(*pid, std::ptr::null_mut(), libc::WNOHANG) } == 0);
-        tokio::time::sleep(LOOK_EVERY).await;
-    }
-}
-
-/// The processes whose parent this one is, as `ps` lists them.
-async fn children() -> Vec<String> {
-    let listed = tokio::process::Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid="])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .await;
-    let Ok(listed) = listed else { return Vec::new() };
-    let own = std::process::id().to_string();
-    String::from_utf8_lossy(&listed.stdout)
-        .lines()
-        .filter_map(|l| l.trim().split_once(char::is_whitespace))
-        .filter(|(_, parent)| parent.trim() == own)
-        .map(|(pid, _)| pid.to_string())
-        .collect()
-}
-
-/// Runs this program anew in the place of this process, with the same arguments. Returns only when it cannot.
-pub async fn exec() -> std::io::Error {
-    use std::os::unix::process::CommandExt;
-    let children = children().await.join(",");
-    std::process::Command::new(crate::install::this_program())
-        .args(std::env::args_os().skip(1))
-        .env(CHILDREN_ENV, children)
-        .exec()
 }
 
 #[cfg(test)]

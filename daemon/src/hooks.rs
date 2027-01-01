@@ -12,11 +12,11 @@
 // Claude's questions and the status line.
 use std::io::{Read, Write};
 use std::net::SocketAddr;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gasho_os::ipc::{LocalListener, LocalStream, blocking};
 use gasho_protocol::{HookEvent, Int};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -25,9 +25,10 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpListener, UnixListener, UnixStream};
+use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
+use crate::agent_commands::program_before;
 use crate::log;
 use crate::util::{aside, clip, input_summary, non_empty, str_of};
 
@@ -38,7 +39,10 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 /// The hook socket's path, in the environment of the sessions gasho-daemon starts.
 pub const SOCKET_ENV: &str = "GASHO_HOOK_SOCKET";
 /// A Unix socket's path is at most 103 bytes on macOS (107 on Linux).
+#[cfg(unix)]
 const MAX_SOCKET_PATH: usize = 103;
+#[cfg(windows)]
+const MAX_SOCKET_PATH: usize = gasho_os::ipc::MAX_PATH_BYTES;
 
 /// The socket the hooks arrive on, in the state folder. The hooks in Claude Code's settings tell the gasho-daemons of
 /// one user apart by the port of their URL (gasho_hook), so the socket's name has it: the hooks for another port do not
@@ -86,17 +90,17 @@ fn relay_words(url: &str) -> [String; 3] {
     ["hooks".into(), "relay".into(), url.into()]
 }
 
-/// The command of the hooks: `program` (a path an update keeps, see install.rs) relaying to the hook server.
-pub fn relay_command(program: &Path, port: u16) -> String {
+/// The words of the hooks: `program` (a path an update keeps, see install.rs) relaying to the hook server.
+fn relay_command_words(program: &Path, port: u16) -> Vec<String> {
     let mut words = vec![program.to_string_lossy().into_owned()];
     words.extend(relay_words(&hook_url(port)));
-    crate::session_args::command_of(&words)
+    words
 }
 
 /// The `hooks` object to merge into ~/.claude/settings.json. It holds no secret: the command sends the one it finds
 /// when it runs (GASHO_HOOK_SECRET, in Claude Code's environment or daemon.env).
 pub fn hooks_config(program: &Path, port: u16) -> Value {
-    hooks_of(serde_json::json!({ "type": "command", "command": relay_command(program, port), "timeout": 5 }))
+    hooks_of(crate::agent_commands::hook(&relay_command_words(program, port), 5))
 }
 
 /// The `hooks` object of the form "hooks install" wrote before `hooks relay` (HTTP hooks, the secret in a header), for
@@ -138,13 +142,7 @@ pub enum HookForm {
 fn gasho_hook(h: &Value, url: &str) -> Option<HookForm> {
     match h.get("type").and_then(Value::as_str) {
         Some("http") => (h.get("url").and_then(Value::as_str) == Some(url)).then_some(HookForm::Http),
-        Some("command") => {
-            let tail = format!(" {}", crate::session_args::command_of(&relay_words(url)));
-            h.get("command")
-                .and_then(Value::as_str)
-                .is_some_and(|c| c.ends_with(&tail))
-                .then_some(HookForm::Command)
-        }
+        Some("command") => program_before(h, &relay_words(url)).map(|_| HookForm::Command),
         _ => None,
     }
 }
@@ -180,7 +178,6 @@ pub fn relay_programs(settings_text: &str, port: u16) -> Vec<String> {
         return Vec::new();
     };
     let url = hook_url(port);
-    let tail = format!(" {}", crate::session_args::command_of(&relay_words(&url)));
     let mut programs: Vec<String> = Vec::new();
     let groups = settings
         .get("hooks")
@@ -196,14 +193,9 @@ pub fn relay_programs(settings_text: &str, port: u16) -> Vec<String> {
         if gasho_hook(h, &url) != Some(HookForm::Command) {
             continue;
         }
-        let Some(word) = h
-            .get("command")
-            .and_then(Value::as_str)
-            .and_then(|c| c.strip_suffix(&tail))
-        else {
+        let Some(program) = program_before(h, &relay_words(&url)) else {
             continue;
         };
-        let program = unquote(word.trim());
         if !programs.contains(&program) {
             programs.push(program);
         }
@@ -211,18 +203,24 @@ pub fn relay_programs(settings_text: &str, port: u16) -> Vec<String> {
     programs
 }
 
-/// A word as shell_quote wrote it ('…', a ' in it as '\''), else as it is.
-fn unquote(word: &str) -> String {
-    match word.strip_prefix('\'').and_then(|w| w.strip_suffix('\'')) {
-        Some(inner) => inner.replace("'\\''", "'"),
-        None => word.to_string(),
-    }
-}
-
 /// Merges Gasho's hooks into a Claude Code settings file, replacing the earlier Gasho hooks for the same hook server
 /// (HTTP ones too). Writes a backup next to the file first; returns its path ("" when there was no file).
 pub fn install_hooks(settings_file: &Path, program: &Path, port: u16) -> Result<String, String> {
     merge_hooks(settings_file, &hooks_config(program, port), port)
+}
+
+/// Takes Gasho's hooks for the hook server on `port` out of a Claude Code settings file, with a backup next to it.
+/// Returns whether it had any.
+#[cfg(any(windows, test))]
+pub fn remove_hooks(settings_file: &Path, port: u16) -> Result<bool, String> {
+    let text = std::fs::read_to_string(settings_file).unwrap_or_default();
+    if [HookForm::Command, HookForm::Http]
+        .iter()
+        .all(|f| installed_hook_events(&text, port, *f).is_empty())
+    {
+        return Ok(false);
+    }
+    merge_hooks(settings_file, &Value::Object(Default::default()), port).map(|_| true)
 }
 
 /// Puts `ours` (a `hooks` object) in place of the Gasho hooks of a Claude Code settings file for the hook server on
@@ -263,7 +261,11 @@ fn merge_hooks(settings_file: &Path, ours: &Value, port: u16) -> Result<String, 
             })
             .collect();
         kept.extend(ours[event].as_array().cloned().unwrap_or_default());
-        hooks.insert(event.into(), Value::Array(kept));
+        if kept.is_empty() {
+            hooks.shift_remove(event);
+        } else {
+            hooks.insert(event.into(), Value::Array(kept));
+        }
     }
     obj.insert("hooks".into(), Value::Object(hooks));
     let mut backup = String::new();
@@ -321,7 +323,7 @@ pub fn replace_http_hooks(settings_file: &Path, program: &Path, port: u16, log: 
 /// the mode it had.
 pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     // A link to a file not there yet is written through too.
-    let real = std::fs::canonicalize(file).unwrap_or_else(|_| match std::fs::read_link(file) {
+    let real = gasho_os::fs::real_path(file).unwrap_or_else(|_| match std::fs::read_link(file) {
         Ok(to) => file.parent().map_or(to.clone(), |d| d.join(&to)),
         Err(_) => file.to_path_buf(),
     });
@@ -454,7 +456,7 @@ pub fn request(
         "{what} HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{secret}connection: close\r\n\r\n",
         body.len()
     );
-    let mut c = std::os::unix::net::UnixStream::connect(socket)?;
+    let mut c = blocking::LocalStream::connect(socket)?;
     c.set_write_timeout(limit)?;
     c.set_read_timeout(limit)?;
     c.write_all(head.as_bytes())?;
@@ -771,12 +773,12 @@ pub async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnRece
         )));
     }
     own_folder(socket.parent().unwrap_or(Path::new("/"))).map_err(SocketError::Other)?;
-    if UnixStream::connect(socket).await.is_ok() {
+    if LocalStream::connect(socket).await.is_ok() {
         return Err(SocketError::Taken);
     }
     let _ = std::fs::remove_file(socket);
-    let listener = UnixListener::bind(socket).map_err(other)?;
-    if let Err(e) = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600)) {
+    let listener = LocalListener::bind(socket).map_err(other)?;
+    if let Err(e) = gasho_os::fs::make_private(socket) {
         let _ = std::fs::remove_file(socket);
         return Err(other(e));
     }
@@ -793,15 +795,16 @@ pub async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnRece
 }
 
 /// Makes sure that only this user can enter `dir`: narrows its mode, and refuses another user's.
-fn own_folder(dir: &Path) -> Result<(), String> {
+pub(crate) fn own_folder(dir: &Path) -> Result<(), String> {
     let of = |e: std::io::Error| format!("{}: {e}", dir.display());
-    let m = std::fs::metadata(dir).map_err(of)?;
-    if m.uid() != crate::claude_tmp::uid() {
+    // Where the folder is reached through a link, the folder it leads to is asked.
+    let dir = &gasho_os::fs::real_path(dir).map_err(of)?;
+    if !gasho_os::fs::is_own(dir).map_err(of)? {
         return Err(format!("{} belongs to another user", dir.display()));
     }
-    let mode = m.permissions().mode() & 0o777;
-    if mode & 0o077 != 0 {
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(of)?;
+    if !gasho_os::fs::is_private(dir).map_err(of)? {
+        let mode = gasho_os::fs::mode_of(&std::fs::metadata(dir).map_err(of)?);
+        crate::config::close_state_dir(dir).map_err(of)?;
         log!("{} was {mode:o}; it is 700 now", dir.display());
     }
     Ok(())
@@ -832,10 +835,11 @@ fn serve_port(listener: TcpListener, secret: Option<String>, on: OnReceived) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
@@ -851,8 +855,8 @@ mod tests {
     }
 
     /// Posts a hook to the hook socket.
-    async fn post(socket: &Path, body: &Value) -> UnixStream {
-        post_on(UnixStream::connect(socket).await.unwrap(), "/hooks", body).await
+    async fn post(socket: &Path, body: &Value) -> LocalStream {
+        post_on(LocalStream::connect(socket).await.unwrap(), "/hooks", body).await
     }
 
     async fn answer_of(mut c: impl AsyncRead + Unpin) -> String {
@@ -871,6 +875,11 @@ mod tests {
 
     fn nothing() -> OnReceived {
         Arc::new(|_| None)
+    }
+
+    /// The command of the hook that relays to the hook server on `port`.
+    fn relay_command(program: &Path, port: u16) -> String {
+        crate::session_args::command_of(&relay_command_words(program, port))
     }
 
     // 4rtofl/Gasho.Epic#1425
@@ -895,7 +904,7 @@ mod tests {
         // One that answers is another gasho-daemon's, and is left alone.
         let second = start_hook_socket(&socket, None, nothing()).await;
         assert!(matches!(second, Err(SocketError::Taken)), "{second:?}");
-        assert!(UnixStream::connect(&socket).await.is_ok());
+        assert!(LocalStream::connect(&socket).await.is_ok());
 
         // A path too long for a socket, and a folder that is not this user's: no socket.
         let long = dir.path().join("x".repeat(100));
@@ -1065,7 +1074,7 @@ mod tests {
             ("/hooks", "s1", ""),
         ] {
             let hook = json!({ "hook_event_name": "UserPromptSubmit", "session_id": id });
-            let c = post_on(UnixStream::connect(&socket).await.unwrap(), path, &hook).await;
+            let c = post_on(LocalStream::connect(&socket).await.unwrap(), path, &hook).await;
             assert_eq!(body_of(c).await, answer, "{path} {id}");
         }
     }
@@ -1249,6 +1258,15 @@ mod tests {
         }
         assert!(installed_hook_events(&text, 7741, HookForm::Http).is_empty());
         assert!(!text.contains("s3"));
+        // Taken out again: someone else's stay alone.
+        assert!(!remove_hooks(&file, 7742).unwrap());
+        assert!(remove_hooks(&file, 7741).unwrap());
+        let left: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            left,
+            json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }] }, "model": "opus" })
+        );
+        assert!(!remove_hooks(&file, 7741).unwrap());
     }
 
     #[test]

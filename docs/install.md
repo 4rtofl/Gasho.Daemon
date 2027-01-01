@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # gasho-daemon の入れ方
 
-gasho-daemon（Rust 版、1.x）は、working server（Claude Code のセッションを動かすマシン）で install.sh を流して入れます。TS 版（npm の `@4rtofl/gasho-daemon`、0.x）からの切り替えも、同じ install.sh で行います。動くのは macOS（Apple シリコン）と Linux（x86_64）です。
+gasho-daemon（Rust 版、1.x）は、working server（Claude Code のセッションを動かすマシン）で install.sh を流して入れます。TS 版（npm の `@4rtofl/gasho-daemon`、0.x）からの切り替えも、同じ install.sh で行います。動くのは macOS（Apple シリコン）と Linux（x86_64）です。Windows（x64）は、install.ps1 で入れます（[windows.md](windows.md)）。
 
 ```sh
 curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http://<Gasho サーバー>:7742 --code <登録コード>
@@ -189,4 +189,4 @@ node scripts/serve-releases.ts dist/releases --port 17760   # http://127.0.0.1:1
 echo GASHO_DAEMON_RELEASES=http://127.0.0.1:17760/daemon >> ~/.config/gasho/daemon.env
 ```
 
-`scripts/check-update.sh` は、これを使って、install.sh で入れた版から `gasho-daemon update` で次の版に更新して戻すまでを確かめます（PR の CI の `darwin-arm64` の update の step）。`scripts/check-direct-update.ts` は、登録していないマシンで、直接の通り道（[direct-connection.md](direct-connection.md)）につないだ画面から更新し、途中で止めた新しい版が前の版に戻ること、セッションとターミナルが続くことを確かめます。
+`scripts/check-update.sh` は、これを使って、install.sh で入れた版から `gasho-daemon update` で次の版に更新して戻すまでを確かめます（PR の CI の `darwin-arm64` の update の step）。`scripts/check-direct-update.ts` は、登録していないマシンで、直接の通り道（[direct-connection.md](direct-connection.md)）につないだ画面から更新し、途中で止めた新しい版が前の版に戻ること、セッションとターミナルが続くことを確かめます（`darwin-arm64` と、Windows の `install.ps1 (windows-x64)`）。

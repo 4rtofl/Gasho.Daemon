@@ -8,9 +8,10 @@
 use std::io::{Read, Write};
 use std::path::Path;
 
+use gasho_os::ipc::LocalStream;
+use gasho_os::tty;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
 use crate::terminal::{HostHello, Terminals, terminals_dir};
@@ -31,40 +32,7 @@ pub async fn list_terminals(state_dir: &Path) -> Vec<HostHello> {
 
 /// The size of this terminal: columns and rows.
 fn window_size() -> (u16, u16) {
-    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
-    // SAFETY: TIOCGWINSZ writes a winsize into `ws`.
-    if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 {
-        (ws.ws_col, ws.ws_row)
-    } else {
-        (80, 24)
-    }
-}
-
-/// This terminal in raw mode until dropped.
-struct RawMode(libc::termios);
-
-impl RawMode {
-    fn on() -> Option<RawMode> {
-        let mut t: libc::termios = unsafe { std::mem::zeroed() };
-        // SAFETY: tcgetattr fills `t` for standard input, a terminal (checked by the caller).
-        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut t) } != 0 {
-            return None;
-        }
-        let saved = t;
-        // SAFETY: cfmakeraw only changes the struct; tcsetattr applies it to standard input.
-        unsafe {
-            libc::cfmakeraw(&mut t);
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &t);
-        }
-        Some(RawMode(saved))
-    }
-}
-
-impl Drop for RawMode {
-    fn drop(&mut self) {
-        // SAFETY: the settings read before.
-        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.0) };
-    }
+    tty::size().unwrap_or((80, 24))
 }
 
 /// The text of what was read so far: the valid UTF-8 at its start (a character cut by the read waits for the rest).
@@ -83,12 +51,11 @@ fn take_text(buf: &mut Vec<u8>) -> String {
 /// Shows a session's terminal in this one and passes its keys on (`gasho-daemon attach <name>`), until Ctrl+] or the
 /// end of the session.
 pub async fn attach(state_dir: &Path, name: &str) -> Result<(), String> {
-    // SAFETY: isatty only looks at the descriptors.
-    if unsafe { libc::isatty(libc::STDIN_FILENO) == 0 || libc::isatty(libc::STDOUT_FILENO) == 0 } {
+    if !tty::is_terminal() {
         return Err("attach needs a terminal".into());
     }
     let socket = terminals_dir(state_dir).join(format!("{name}.sock"));
-    let c = UnixStream::connect(&socket)
+    let c = LocalStream::connect(&socket)
         .await
         .map_err(|e| format!("{}: {e}", socket.display()))?;
     let (read, mut write) = c.into_split();
@@ -98,7 +65,7 @@ pub async fn attach(state_dir: &Path, name: &str) -> Result<(), String> {
         .write_all(send_line(json!({ "op": "attach", "cols": cols, "rows": rows })).as_bytes())
         .await
         .map_err(|e| e.to_string())?;
-    let raw = RawMode::on();
+    let raw = tty::Raw::on();
 
     // Standard input on a thread of its own: a read that blocks would keep the runtime from ending.
     let (keys_tx, mut keys) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -111,8 +78,7 @@ pub async fn attach(state_dir: &Path, name: &str) -> Result<(), String> {
             }
         }
     });
-    let mut resized =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change()).map_err(|e| e.to_string())?;
+    let mut resized = tty::Resized::new().map_err(|e| e.to_string())?;
     let mut lines = BufReader::new(read).lines();
     let mut ended = String::new();
     let mut pending: Vec<u8> = Vec::new();
@@ -155,7 +121,7 @@ pub async fn attach(state_dir: &Path, name: &str) -> Result<(), String> {
                     let _ = write.write_all(send_line(json!({ "in": text })).as_bytes()).await;
                 }
             }
-            _ = resized.recv() => {
+            _ = resized.changed() => {
                 let (cols, rows) = window_size();
                 let _ = write.write_all(send_line(json!({ "resize": [cols, rows] })).as_bytes()).await;
             }

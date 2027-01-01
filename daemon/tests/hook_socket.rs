@@ -8,6 +8,8 @@
 // when gasho-daemon starts (4rtofl/Gasho.Epic#1555), in a settings file of the test's own (GASHO_CLAUDE_DIR). And its
 // log, which goes to the stdout of the process, where the tests of the crate have the test harness's
 // (4rtofl/Gasho.Epic#1626).
+#![cfg(unix)]
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};

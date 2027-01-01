@@ -161,7 +161,8 @@ pub fn decide_chat(input: Option<&Value>) -> Value {
 fn write_target(input: &Value) -> Option<(PathBuf, Vec<PathBuf>)> {
     let cwd = input.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty());
     let path = input.pointer("/toolCall/args/Path").and_then(Value::as_str)?;
-    let path = path.strip_prefix("file://").unwrap_or(path);
+    let scheme = if cfg!(windows) { "file:///" } else { "file://" };
+    let path = path.strip_prefix(scheme).unwrap_or(path);
     if path.is_empty() {
         return None;
     }
@@ -205,7 +206,7 @@ pub fn real_path(path: &Path) -> PathBuf {
             Component::Normal(part) => {
                 out.push(part);
                 if there {
-                    match std::fs::canonicalize(&out) {
+                    match gasho_os::fs::real_path(&out) {
                         Ok(real) => out = real,
                         Err(_) => there = false,
                     }
@@ -421,5 +422,5 @@ fn change(file: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> bool) -> Re
     Ok(Changed::Written { backup })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

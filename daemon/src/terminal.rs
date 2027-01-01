@@ -18,11 +18,12 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use futures_util::future::join_all;
+use gasho_os::ipc::{LocalStream, MAX_PATH_BYTES};
+use gasho_os::process;
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::OnceCell;
 
 use crate::log;
@@ -113,7 +114,7 @@ pub fn terminals_dir(state_dir: &Path) -> PathBuf {
 pub fn native_host() -> PathBuf {
     crate::install::this_release_program()
         .parent()
-        .map(|d| d.join("gasho-terminal-host"))
+        .map(|d| d.join(gasho_os::fs::program_file("gasho-terminal-host")))
         .unwrap_or_else(|| PathBuf::from("gasho-terminal-host"))
 }
 
@@ -145,7 +146,7 @@ impl From<RequestError> for String {
 /// A request to a terminal host (or the daemon's control socket), answered with one line of JSON.
 pub async fn request(socket: &Path, req: &Value, timeout: Duration) -> Result<Value, RequestError> {
     let go = async {
-        let mut c = UnixStream::connect(socket).await.map_err(|e| RequestError {
+        let mut c = LocalStream::connect(socket).await.map_err(|e| RequestError {
             kind: Some(e.kind()),
             message: format!("{}: {e}", socket.display()),
         })?;
@@ -235,15 +236,10 @@ impl Terminals {
 
     /// `start_terminal` with the name of its systemd scope, and the size the terminal has while nobody is attached.
     pub async fn start_sized(&self, o: TerminalStart, scope: &str, cols: u16, rows: u16) -> Result<i64, String> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.dir)
-            .map_err(|e| e.to_string())?;
+        use gasho_os::fs::OpenPrivate;
+        gasho_os::fs::create_private_dir_all(&self.dir).map_err(|e| e.to_string())?;
         let socket = self.socket_of(&o.name);
-        // Unix sockets take a path of about 100 bytes at most (104 on macOS).
-        if socket.as_os_str().len() > 100 {
+        if socket.as_os_str().len() > MAX_PATH_BYTES {
             let label = terminal_label(&o.name);
             return Err(format!(
                 "the path of the terminal's socket is too long: {}/{label}.sock",
@@ -251,7 +247,7 @@ impl Terminals {
             ));
         }
         // Before any of the files is written: they are that terminal's.
-        match UnixStream::connect(&socket).await {
+        match LocalStream::connect(&socket).await {
             Err(e) if nobody_listens(e.kind()) => {}
             _ => return Err(format!("the terminal {} runs already", terminal_label(&o.name))),
         }
@@ -271,7 +267,7 @@ impl Terminals {
         let out = std::fs::OpenOptions::new()
             .append(true)
             .create(true)
-            .mode(0o600)
+            .private()
             .open(&log_file)
             .map_err(|e| e.to_string())?;
         if !*self.host_runs.get_or_init(|| host_runs(&self.host)).await {
@@ -296,16 +292,9 @@ impl Terminals {
             .stdin(std::process::Stdio::null())
             .stdout(out.try_clone().map_err(|e| e.to_string())?)
             .stderr(out);
-        // SAFETY: setsid() in the child before exec: the terminal is a session of its own (`detached` in Node.js), so
-        // that it outlives the daemon.
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
         let mut failed: Option<String> = None;
-        let mut child = match cmd.spawn() {
+        // A session of its own (`detached` in Node.js), so that it outlives the daemon.
+        let mut child = match process::spawn_session(&mut cmd) {
             Ok(c) => Some(c),
             Err(e) => {
                 failed = Some(e.to_string());
@@ -322,8 +311,7 @@ impl Terminals {
             if let Some(c) = child.as_mut()
                 && let Ok(Some(status)) = c.try_wait()
             {
-                use std::os::unix::process::ExitStatusExt;
-                failed = Some(match (status.code(), status.signal()) {
+                failed = Some(match (status.code(), process::signal_of(&status)) {
                     (Some(code), _) => format!("it exited (code {code})"),
                     (None, Some(sig)) => format!("it exited (signal {sig})"),
                     _ => "it exited".to_string(),
@@ -341,7 +329,7 @@ impl Terminals {
             && let Some(c) = child.as_mut()
             && let Some(pid) = c.id()
         {
-            signal(pid.into(), libc::SIGTERM);
+            signal(pid.into(), process::SIGTERM);
             if tokio::time::timeout(HOST_END, c.wait()).await.is_err() {
                 let _ = c.kill().await;
             }
@@ -511,13 +499,13 @@ async fn host_runs(host: &Path) -> bool {
 
 /// Writes a file only its owner can read (0600), replacing what was there.
 pub fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
+    use gasho_os::fs::OpenPrivate;
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
+        .private()
         .open(file)?;
     f.write_all(text.as_bytes())
 }
@@ -693,5 +681,5 @@ impl SessionTerminal for SessionTerminals {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

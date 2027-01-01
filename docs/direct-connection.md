@@ -29,11 +29,20 @@ gasho-daemon direct status   # 有効か、開いているか、開いていな�
 
 ## つながる相手
 
-- 状態のフォルダー（既定は `~/.config/gasho`）の `direct.sock` という Unix ソケットで待ちます。ネットワークの口は開きません
-- ソケットの権限は 0600 です。つないだ相手の uid も見て、gasho-daemon と違えば、何も答えずに切ります
+- 状態のフォルダー（既定は `~/.config/gasho`）の `direct.sock` という Unix ソケット（Windows では名前付きパイプ。下の「Windows」）で待ちます。ネットワークの口は開きません
+- ソケットの権限は 0600 です。つないだ相手の uid も見て、gasho-daemon と違えば、何も答えずに切ります（Windows のほか）
 - 同じ利用者で動くものは、どれもつなげます。エージェントが動かすコマンドも同じなので、有効にしたマシンでだけ開きます
 - パスは 100 バイトまでです。超えるときは開かず、`direct status` がわけを言います
-- Windows の名前付きパイプは、まだありません。足すときは `direct/listen.rs` に並べます
+
+### Windows
+
+- `%USERPROFILE%\.config\gasho\direct.sock` は、パイプの名前（`\\.\pipe\gasho-` と 16 進の 32 桁）を 1 行だけ書いたファイルです。画面のアプリは、つなぐたびにこれを読み、その名前のパイプを開きます。名前は、gasho-daemon が待ちはじめるたびに変わります。やり取りは、バイトの流れとしてほかの OS と同じです
+- ファイルが無い、名前のパイプが無い（前の gasho-daemon が止められて、ファイルだけ残った）ときは、開いていません。どのパイプも使われている（`ERROR_PIPE_BUSY`）ときは、少し待ってやり直します
+- ファイルとパイプを開けるのは、gasho-daemon と同じ利用者と SYSTEM だけです（DACL）。ほかの利用者は、パイプを開くところで Windows が断ります。ネットワークからも開けません（`PIPE_REJECT_REMOTE_CLIENTS`）
+- 状態のフォルダーが無ければ、gasho-daemon が、同じく本人と SYSTEM だけが入れる権限で作ります。上のフォルダーの権限は引き継ぎません
+- ターミナルと gasho-daemon の更新も、ほかの OS と同じに使えます。ターミナルのシェルは PowerShell です
+- パスの長さの決まりはありません
+- パイプは片側だけを閉じられません。読み書きのどちらかを終えるときは、つなぎごと閉じます
 
 ## やり取り
 
@@ -81,7 +90,7 @@ gasho-hub のような SQLite ではなく、JSON のファイルです。小さ
 1. 登録を見つける。`POST /api/direct/register` のほか、`gasho-daemon register` での登録も、約 2 秒ごとに見つける
 2. `direct.json` の中身を `POST /api/handover` で渡す（Gasho.Hub の `docs/direct-handover.md`）。渡すあいだ、設定の変更は断る
 3. 受け取られたら、画面を 4010（理由は gasho-hub の URL）で閉じ、直接の通り道を閉じる
-4. 自分を同じプロセスで起動し直し（exec）、gasho-hub につなぐ。続いているセッションは止まらない
+4. 自分を同じプロセスで起動し直し（exec）、gasho-hub につなぐ。続いているセッションは止まらない。Windows には exec が無いので、75 で終わり、gasho-daemon-service が起動し直す（ターミナルで `gasho-daemon run` したものは、自分で起動し直す）
 
 受け取られなければ、何も変えず、直接の通り道も開いたままです。5 秒後から、間を 60 秒まで延ばしながら試し直します。わけは `direct status` が言います。
 

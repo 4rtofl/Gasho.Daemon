@@ -430,7 +430,7 @@ fn sent_of(input: Option<&Value>, cwd: Option<&str>, meta: &mut TranscriptMeta) 
     let remembered = meta.sent_files.get_or_insert_with(IndexSet::new);
     for f in &files {
         // A path kept as the call gave it (not absolute) cannot be found, so is never read.
-        if !f.path.starts_with('/') {
+        if !std::path::Path::new(&f.path).is_absolute() {
             continue;
         }
         remembered.shift_remove(&f.path);
@@ -1624,6 +1624,7 @@ pub async fn find_transcript(claude_dir: &Path, session_id: &str) -> Option<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::here;
     use serde_json::json;
 
     fn parse(records: &[Value]) -> (Vec<TranscriptEntry>, TranscriptMeta) {
@@ -1876,10 +1877,12 @@ mod tests {
 
     #[test]
     fn files_claude_sent_and_questions() {
-        let (entries, meta) = parse(&[json!({"type": "assistant", "cwd": "/work", "message": {"content": [
-            {"type": "tool_use", "id": "f1", "name": "SendUserFile", "input": {"files": ["shot.png", "/tmp/a.pdf"], "caption": " look ", "display": "attach"}},
-            {"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": []}}
-        ]}})]);
+        let (entries, meta) = parse(&[
+            json!({"type": "assistant", "cwd": here("/work"), "message": {"content": [
+                {"type": "tool_use", "id": "f1", "name": "SendUserFile", "input": {"files": ["shot.png", here("/tmp/a.pdf")], "caption": " look ", "display": "attach"}},
+                {"type": "tool_use", "id": "q1", "name": "AskUserQuestion", "input": {"questions": []}}
+            ]}}),
+        ]);
         let TranscriptBlock::ToolUse { sent: Some(sent), .. } = &entries[0].blocks[0] else {
             panic!()
         };
@@ -1887,7 +1890,7 @@ mod tests {
         // Any file, not only an image or a video: the screen may download it.
         assert_eq!(
             meta.sent_files.unwrap().into_iter().collect::<Vec<_>>(),
-            ["/work/shot.png", "/tmp/a.pdf"]
+            [here("/work/shot.png"), here("/tmp/a.pdf")]
         );
         assert_eq!(meta.question.map(|q| q.tool_use_id), Some("q1".into()));
         assert_eq!(meta.open_calls.map(|c| c.len()), Some(2));
@@ -2820,12 +2823,13 @@ mod tests {
             Some(Some(TranscriptBlock::ToolUse { sent, .. })) => (true, sent.map(|s| serde_json::to_value(s).unwrap())),
             _ => (false, None),
         };
-        let here = Some("/home/rg/repos/Gasho");
+        let (folder, out) = (here("/home/rg/repos/Gasho"), here("/w/out.png"));
+        let here = Some(folder.as_str());
         let mut meta = TranscriptMeta::default();
         let attach = parse_record(
             &send_call(
                 "t1",
-                json!({ "files": ["/w/out.png"], "status": "normal", "display": "attach" }),
+                json!({ "files": [out], "status": "normal", "display": "attach" }),
                 here,
             ),
             &mut meta,
@@ -2834,7 +2838,7 @@ mod tests {
             sent_by(attach),
             (
                 true,
-                Some(json!({ "files": [{ "path": "/w/out.png", "kind": "image" }], "attach": true }))
+                Some(json!({ "files": [{ "path": out, "kind": "image" }], "attach": true }))
             )
         );
         for input in [
@@ -2858,7 +2862,7 @@ mod tests {
             &mut meta,
         );
         assert_eq!(sent_by(other).1, None);
-        assert_eq!(meta.sent_files.unwrap().into_iter().collect::<Vec<_>>(), ["/w/out.png"]);
+        assert_eq!(meta.sent_files.unwrap().into_iter().collect::<Vec<_>>(), [out]);
     }
 
     // ---- background.test.ts: work that Claude runs in the background, as the transcript tells it ----

@@ -4,7 +4,7 @@
 
 // The GPUs of this machine. On Linux, /sys/class/drm lists the cards, and the driver of AMD's and of Intel's tells
 // there what it lets anyone read. The values of NVIDIA's come from nvidia-smi (smi.rs), which also tells of GPUs that
-// have no card there (WSL). On macOS, IOKit tells (macos.rs).
+// have no card there (WSL). On macOS, IOKit tells (macos.rs). On Windows, nothing does yet (windows.rs).
 //
 // A value is told only when it was read this time. What could not be read has the reason in its place (`unreadable`).
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -35,7 +35,11 @@ impl Gpus {
         {
             super::macos::gpus()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            super::windows::gpus()
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             self.cards(
                 Path::new("/sys/class/drm"),
@@ -255,5 +259,6 @@ pub fn with_nvidia(
     Some(gpus)
 }
 
-#[cfg(test)]
+// The stand-ins of the cards are links and files nobody may read.
+#[cfg(all(test, unix))]
 mod tests;

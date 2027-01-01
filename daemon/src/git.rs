@@ -107,7 +107,7 @@ pub async fn worktree_of(cwd: &Path) -> Option<SessionWorktree> {
     // The common folder is given relative to `cwd` in the main worktree ("../.git") and may go through a symbolic link,
     // so the worktrees of one repository would name it differently. `cwd` may be a link too: its ".." is that of the
     // folder it leads to.
-    let shared = tokio::fs::canonicalize(cwd.join(common)).await.ok()?;
+    let shared = gasho_os::fs::real_path_async(cwd.join(common)).await.ok()?;
     let branch = branch_of(cwd).await;
     let repo = if shared.file_name().is_some_and(|n| n == ".git") {
         shared.parent().map(Path::to_path_buf).unwrap_or(shared)
@@ -115,7 +115,7 @@ pub async fn worktree_of(cwd: &Path) -> Option<SessionWorktree> {
         shared
     };
     Some(SessionWorktree {
-        path: top.to_string(),
+        path: gasho_os::fs::native(top),
         repo: repo.to_string_lossy().into_owned(),
         branch,
     })
@@ -143,7 +143,7 @@ pub fn parse_worktree_list(out: &str) -> Vec<RepoWorktree> {
                 .find_map(|l| l.strip_prefix("branch refs/heads/"))
                 .map(str::to_string);
             Some(RepoWorktree {
-                path: top.to_string(),
+                path: gasho_os::fs::native(top),
                 branch,
             })
         })
@@ -171,7 +171,7 @@ pub async fn list_worktrees(repo: &Path) -> Result<Vec<RepoWorktree>, RunError> 
 pub async fn list_worktrees_with(repo: &Path, env: &[(&str, &str)]) -> Result<Vec<RepoWorktree>, RunError> {
     let listed = parse_worktree_list(&git_with(repo, &["worktree", "list", "--porcelain"], env).await?);
     let found = join_all(listed.into_iter().map(|w| async move {
-        let top = tokio::fs::canonicalize(&w.path).await.ok()?;
+        let top = gasho_os::fs::real_path_async(&w.path).await.ok()?;
         Some(RepoWorktree {
             path: top.to_string_lossy().into_owned(),
             branch: w.branch,
@@ -255,7 +255,7 @@ pub async fn nested_repos(cwd: &Path) -> Option<Vec<SessionRepo>> {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

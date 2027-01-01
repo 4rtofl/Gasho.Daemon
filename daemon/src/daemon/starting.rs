@@ -22,7 +22,7 @@ pub(crate) struct StartingHere {
 impl Starting {
     pub(crate) fn begin(&self, cwd: &str) -> StartingHere {
         // As git names a worktree's folder.
-        let folder = Arc::new(std::fs::canonicalize(cwd).unwrap_or_else(|_| resolve(Path::new(cwd))));
+        let folder = Arc::new(gasho_os::fs::real_path(cwd).unwrap_or_else(|_| resolve(Path::new(cwd))));
         self.0.lock().unwrap().push(Arc::downgrade(&folder));
         StartingHere { _folder: folder }
     }
@@ -40,7 +40,7 @@ impl Starting {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

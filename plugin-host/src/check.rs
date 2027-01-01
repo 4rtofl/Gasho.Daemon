@@ -19,27 +19,15 @@ use serde_json::json;
 
 use crate::parts::{HubParts, Start};
 
-/// The most memory this process has had, in bytes.
-fn max_rss() -> u64 {
-    // SAFETY: getrusage fills the struct it is given.
-    let mut u: libc::rusage = unsafe { std::mem::zeroed() };
-    if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) } != 0 {
-        return 0;
-    }
-    let rss = u64::try_from(u.ru_maxrss).unwrap_or(0);
-    // Bytes on macOS, KiB on Linux.
-    if cfg!(target_os = "macos") { rss } else { rss * 1024 }
-}
-
 /// A new folder under `parent` for check to run in, that only this user can enter, removed when dropped: it holds the
 /// compiled code check loads, which runs as native code, so no folder another put there before (under $TMPDIR, where
 /// all may write) is taken.
 fn work_dir(parent: &Path) -> std::io::Result<tempfile::TempDir> {
-    use std::os::unix::fs::PermissionsExt as _;
-    tempfile::Builder::new()
+    let dir = tempfile::Builder::new()
         .prefix("gasho-plugin-host-check-")
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in(parent)
+        .tempdir_in(parent)?;
+    gasho_os::fs::make_private_dir(dir.path())?;
+    Ok(dir)
 }
 
 pub fn main(args: &[String]) -> Result<ExitCode, String> {
@@ -56,7 +44,7 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let before = max_rss();
+    let before = gasho_os::machine::max_memory();
     let r = rt.block_on(async {
         let parts = HubParts::new(dir.join("cache"), Arc::new(|_| {}));
         parts.start(Start {
@@ -116,7 +104,7 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
         parts.stop_all().await;
         Ok(json!({"echo": echo, "tree": tree, "startedInMs": ran.as_millis() as u64}))
     });
-    let after = max_rss();
+    let after = gasho_os::machine::max_memory();
     drop(work);
     let mut out = r?;
     out["maxRssBefore"] = json!(before);
@@ -127,8 +115,6 @@ pub fn main(args: &[String]) -> Result<ExitCode, String> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     // The folder check runs in holds the compiled code it loads (run as native code): it is a new one each time, that
@@ -141,8 +127,7 @@ mod tests {
         assert_ne!(a.path(), b.path());
         for d in [&a, &b] {
             assert_eq!(d.path().parent(), Some(tmp.path()));
-            let mode = std::fs::metadata(d.path()).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o700);
+            assert!(gasho_os::fs::is_private(d.path()).unwrap());
         }
         let (a_path, b_path) = (a.path().to_path_buf(), b.path().to_path_buf());
         drop((a, b));

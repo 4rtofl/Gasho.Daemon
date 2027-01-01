@@ -6,6 +6,8 @@
 // in place of Claude Code. The host is started as gasho-daemon starts it (`gasho-terminal-host <config.json>`, the size
 // of TERMINAL_COLS and TERMINAL_ROWS in daemon/src/terminal.rs), and its screen is drawn again in a terminal of the
 // test's own, as the viewer's terminal draws it.
+#![cfg(unix)]
+
 #[allow(dead_code)]
 #[path = "../src/screen.rs"]
 mod screen;

@@ -1507,5 +1507,5 @@ fn still_runs(pid: i64, id: &str, rows: &[AgentRow]) -> bool {
 mod merge;
 mod orchestrate;
 mod switch;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -26,8 +26,8 @@ use tokio::sync::{OnceCell, oneshot};
 use tokio::time::Instant;
 
 use crate::claude_tmp::{
-    CLAUDE_TMP_MAX_AGE, PROCESS_TMP_DIR, is_process_tmp_name, is_session_id, made_for_running, prepare_claude_tmp,
-    remove_session_tmp, sweep_claude_tmp, uid,
+    CLAUDE_TMP_MAX_AGE, PROCESS_TMP_DIR, is_process_tmp_name, is_session_id, made_for_running, own_dir,
+    prepare_claude_tmp, remove_session_tmp, sweep_claude_tmp, uid,
 };
 use crate::control::{Handler, control_socket_of, failure, start_control_server};
 use crate::daemon::Daemon;
@@ -465,9 +465,8 @@ impl Daemon {
         };
         self.accounts.note_conversations(ran);
         let write = || -> std::io::Result<()> {
-            use std::os::unix::fs::DirBuilderExt;
             if let Some(dir) = file.parent() {
-                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+                gasho_os::fs::create_private_dir_all(dir)?;
             }
             let tmp = PathBuf::from(format!("{}.{}.tmp", file.display(), std::process::id()));
             crate::terminal::write_private(&tmp, &text)?;
@@ -883,7 +882,7 @@ impl Daemon {
     // ---- starting a session ----
 
     /// An ordinary session with the default account (launch_with_profile without a profile or an account).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
@@ -2051,14 +2050,10 @@ impl Daemon {
 
     /// Saves files sent with an input into the session's attachment folder; returns their paths.
     pub(crate) fn save_attachments(&self, session_id: &str, files: &[InputFile]) -> Result<Vec<PathBuf>, String> {
+        use gasho_os::fs::OpenPrivate;
         use std::io::Write;
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         let dir = self.attachments_of(session_id);
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| e.to_string())?;
+        gasho_os::fs::create_private_dir_all(&dir).map_err(|e| e.to_string())?;
         // 20261112T130512
         let iso = crate::util::iso_time(now_ms()).replace(['-', ':'], "");
         let stamp: String = iso.chars().take(15).collect();
@@ -2076,7 +2071,7 @@ impl Daemon {
             let mut out = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(0o600)
+                .private()
                 .open(&file)
                 .map_err(|e| e.to_string())?;
             out.write_all(&data).map_err(|e| e.to_string())?;
@@ -3076,7 +3071,7 @@ impl Daemon {
             }
         }
         for (_, pid) in &signalled {
-            signal(*pid, libc::SIGTERM);
+            signal(*pid, gasho_os::process::SIGTERM);
         }
         let mut waited = Duration::ZERO;
         while waited < self.l().end_wait && signalled.iter().any(|(_, p)| is_alive(*p)) {
@@ -3212,7 +3207,7 @@ impl Daemon {
             self.l().own_pids.lock().unwrap().remove(&m.pid.0);
         }
         if ours {
-            signal(m.pid.0, libc::SIGTERM);
+            signal(m.pid.0, gasho_os::process::SIGTERM);
             let mut waited = Duration::ZERO;
             while waited < REMOVE_WAIT && is_alive(m.pid.0) {
                 sleep(Duration::from_millis(250)).await;
@@ -3222,7 +3217,7 @@ impl Daemon {
         self.l().terminals.kill(&m.terminal).await;
         if ours && is_alive(m.pid.0) {
             log!("{} did not end; stopping it", by_name(&m.name, session_id));
-            signal(m.pid.0, libc::SIGKILL);
+            signal(m.pid.0, gasho_os::process::SIGKILL);
         }
     }
 
@@ -3282,14 +3277,14 @@ impl Daemon {
                 let scratchpads = self.tmp_of_tracked_scratchpads().await;
                 let d = self.clone();
                 let swept = tokio::task::spawn_blocking(move || {
-                    let own = d.cfg.claude_tmp_dir.join(format!("claude-{}", uid()));
+                    let own = own_dir(&d.cfg.claude_tmp_dir, uid());
                     let keep = |id: &str| {
                         if running.contains(id) || scratchpads.contains(id) {
                             return true;
                         }
                         if id
                             .strip_prefix(PROCESS_TMP_DIR)
-                            .and_then(|n| n.strip_prefix('/'))
+                            .and_then(|n| n.strip_prefix(std::path::is_separator))
                             .is_some_and(is_process_tmp_name)
                             && made_for_running(&own.join(id), &started)
                         {
@@ -3405,7 +3400,7 @@ impl Daemon {
     ///
     /// The screens are read all at once, each for REFRESH_SCREEN_WAIT at most. A session whose terminal does not answer
     /// in time (its host stopped or swapped out) keeps what its screen showed last, until it answers again.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn read_managed_screens(self: &Arc<Self>) {
         self.read_managed_screens_of(None).await;
     }
@@ -4005,7 +4000,7 @@ impl Daemon {
         if !Path::new(dir).is_absolute() {
             return failure("フォルダーを絶対パスで指定してください。");
         }
-        let Ok(real) = tokio::fs::canonicalize(dir).await else {
+        let Ok(real) = gasho_os::fs::real_path_async(dir).await else {
             return failure(&format!("フォルダーがありません：{dir}"));
         };
         let top = match worktree_of(&real).await {
@@ -4403,5 +4398,5 @@ impl Switches {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

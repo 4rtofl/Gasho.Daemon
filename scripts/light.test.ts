@@ -273,7 +273,7 @@ const LIGHT_RUN = { result: "success", light: "true" };
 /** The checks main's ruleset requires of ci.yml, by the job. */
 const REQUIRED = { fmt: "fmt", clippy: "clippy (linux-x64)", test: "test (linux-x64)", darwin: "darwin-arm64", protocol: "protocol" };
 /** The jobs (check's two apart) that leave everything out. */
-const HEAVY = ["clippy", "test", "log", "darwin", "native", "package", "tarball", "install"];
+const HEAVY = ["clippy", "test", "log", "darwin", "windows", "native", "package", "tarball", "install"];
 const ALWAYS = ["fmt", "install-worker", "protocol"];
 const checks = (ran: Record<string, Ran>) => Object.fromEntries(Object.keys(REQUIRED).map((j) => [j, ran[j]?.check]));
 
@@ -283,7 +283,7 @@ function everything(run: Run): void {
   assert.deepEqual(checks(ran), REQUIRED);
   assert.equal(ran.darwin.runner, "macos-15");
   for (const name of HEAVY) assert.ok(name in ran, name);
-  for (const name of ["log", "darwin", "native", "package", "tarball", "install"]) assert.equal(ran[name].steps.length, steps(job(CI, name)).length, name);
+  for (const name of ["log", "darwin", "windows", "native", "package", "tarball", "install"]) assert.equal(ran[name].steps.length, steps(job(CI, name)).length, name);
   assert.ok(ran.clippy.steps.includes("clippy"));
   assert.ok(ran.test.steps.includes("the tests' components") && ran.test.steps.includes("test"));
 }
@@ -338,7 +338,7 @@ test("6. light: every required check is there, under its name, and leaves out th
   assert.deepEqual(ran.clippy.steps, []);
   assert.deepEqual(ran.darwin.steps, []);
   // Not required, and they wait for each other's files, if for any: skipped as jobs.
-  for (const name of ["log", "native", "package", "tarball", "install"]) assert.ok(!(name in ran), name);
+  for (const name of ["log", "windows", "native", "package", "tarball", "install"]) assert.ok(!(name in ran), name);
   // No paths of on: would take the checks away from a pull request.
   assert.doesNotMatch(CI, /^ +paths(-ignore)?:/m);
   // A draft still has no check darwin-arm64, so that it does not merge without macOS's.

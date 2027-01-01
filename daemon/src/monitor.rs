@@ -15,6 +15,8 @@ pub mod gpu;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod smi;
+#[cfg(windows)]
+mod windows;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -247,8 +249,10 @@ impl LoadReader {
         Some(MonitorSampleCpu {
             usage: percent(system.global_cpu_usage()),
             cores: Some(cores),
-            load1: sysinfo::System::load_average()
-                .ok()
+            // Windows has none: sysinfo would count one of its own, from now on.
+            load1: cfg!(unix)
+                .then(sysinfo::System::load_average)
+                .and_then(Result::ok)
                 .map(|l| (l.one * 100.0).round() / 100.0)
                 .filter(|l| l.is_finite()),
         })
@@ -273,7 +277,9 @@ impl LoadReader {
 fn read_disk_io(meter: &mut Meter) -> Option<MonitorSampleDiskIo> {
     #[cfg(target_os = "macos")]
     let now = macos::disk_counters()?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let now = windows::disk_counters()?;
+    #[cfg(not(any(target_os = "macos", windows)))]
     let now = disks::counters(Path::new("/sys/block"))?;
     Some(disk_io_of(&meter.per_second(Instant::now(), now)?))
 }
@@ -298,7 +304,9 @@ impl NetReader {
     fn read(&mut self) -> Option<MonitorSampleNet> {
         #[cfg(target_os = "macos")]
         let now = macos::net_counters(&mut self.networks);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let now = windows::net_counters()?;
+        #[cfg(not(any(target_os = "macos", windows)))]
         let now = interfaces(Path::new("/sys/class/net"));
         Some(net_of(self.meter.per_second(Instant::now(), now)?))
     }
@@ -307,7 +315,7 @@ impl NetReader {
 /// What each interface that is told has received and sent since it is there, in bytes, as `net` (/sys/class/net) tells.
 /// Without one whose counters cannot be read this time: sysinfo has them as 0 then, and all that it ever received would
 /// come as received at once the next time.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn interfaces(net: &Path) -> Counters {
     let names: Vec<String> = std::fs::read_dir(net)
         .into_iter()

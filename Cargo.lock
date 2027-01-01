@@ -646,6 +646,7 @@ dependencies = [
  "g2rusl",
  "gasho-log",
  "gasho-machine",
+ "gasho-os",
  "gasho-protocol",
  "gasho-wasm-host",
  "http-body-util",
@@ -670,6 +671,25 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "gasho-daemon-service"
+version = "0.1.0"
+dependencies = [
+ "gasho-os",
+ "serde_json",
+]
+
+[[package]]
+name = "gasho-os"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -695,6 +715,7 @@ name = "gasho-plugin-host"
 version = "0.1.0"
 dependencies = [
  "futures-util",
+ "gasho-os",
  "gasho-protocol",
  "gasho-wasm-host",
  "indexmap",
@@ -720,8 +741,10 @@ name = "gasho-terminal-host"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "gasho-os",
  "libc",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

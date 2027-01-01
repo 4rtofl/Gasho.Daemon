@@ -60,7 +60,7 @@ impl Daemon {
         let dir = crate::util::resolve(Path::new(dir));
         let parent = dir.parent()?;
         let inside = |root: &Path| {
-            parent == crate::util::resolve(root) || std::fs::canonicalize(root).is_ok_and(|r| r == parent)
+            parent == crate::util::resolve(root) || gasho_os::fs::real_path(root).is_ok_and(|r| r == parent)
         };
         let id = dir.file_name()?.to_str()?;
         ((inside(&self.cfg.reactions_dir) || inside(&self.cfg.old_reactions_dir())) && is_id(id))
@@ -467,12 +467,8 @@ impl Daemon {
     async fn start_chat(self: &Arc<Self>, id: &str, name: &str, resume_from: Option<&str>) -> Result<String, String> {
         let dir = self.cfg.reactions_dir.join(id);
         {
-            use std::os::unix::fs::DirBuilderExt;
             let make = |d: &Path| {
-                std::fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(d)
+                gasho_os::fs::create_private_dir_all(d)
                     .map_err(|e| format!("会話のフォルダーを作れませんでした（{}）：{e}", d.display()))
             };
             make(&self.cfg.reactions_dir)?;

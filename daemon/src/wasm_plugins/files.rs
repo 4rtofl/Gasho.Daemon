@@ -11,9 +11,9 @@
 // theirs, such as ~/.ssh, would be in it. The repositories inside it do, and its git folder.
 use std::fs::Metadata;
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+use gasho_os::fs::{OpenCarefully, real_path};
 use gasho_wasm_host::bindings::import::files::{self, FileInfo, FileKind, FolderEntry};
 use gasho_wasm_host::bindings::import::types::PluginError;
 use gasho_wasm_host::wasmtime::Result as Trap;
@@ -64,10 +64,7 @@ fn has_git(dir: &Path) -> bool {
 /// Opens a file to read it: never waiting for one that is no ordinary file, and not one that became a link since its
 /// links were followed.
 fn open(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)
+    std::fs::OpenOptions::new().read(true).without_following().open(path)
 }
 
 fn absolute(path: &str) -> Result<&Path, String> {
@@ -91,20 +88,6 @@ fn kind_of(t: std::fs::FileType) -> FileKind {
     }
 }
 
-/// Another text once the file is written anew (its size, when it was written and changed) or replaced (its inode).
-fn stamp_of(m: &Metadata) -> String {
-    format!(
-        "{:x}-{:x}-{:x}-{}.{:09}-{}.{:09}",
-        m.dev(),
-        m.ino(),
-        m.size(),
-        m.mtime(),
-        m.mtime_nsec(),
-        m.ctime(),
-        m.ctime_nsec()
-    )
-}
-
 /// The reader of the repositories' files.
 pub struct Files {
     /// The person's home folder, its links followed.
@@ -114,7 +97,7 @@ pub struct Files {
 impl Files {
     pub fn new(home: &Path) -> Self {
         Files {
-            home: home.canonicalize().unwrap_or_else(|_| home.to_path_buf()),
+            home: real_path(home).unwrap_or_else(|_| home.to_path_buf()),
         }
     }
 
@@ -129,7 +112,7 @@ impl Files {
 
     /// `path` with its links followed, when it is in a repository.
     fn real(&self, path: &str) -> Result<(PathBuf, Metadata), String> {
-        let real = absolute(path)?.canonicalize().map_err(|e| why(&e))?;
+        let real = real_path(absolute(path)?).map_err(|e| why(&e))?;
         let m = real.symlink_metadata().map_err(|e| why(&e))?;
         if !self.in_repository(&real, m.is_dir()) {
             return Err(OUTSIDE.into());
@@ -141,8 +124,8 @@ impl Files {
         let path = absolute(path)?;
         // The links of the folders above it are followed, not the last one's.
         let itself = match (path.parent(), path.file_name()) {
-            (Some(parent), Some(name)) => parent.canonicalize().map(|p| p.join(name)),
-            _ => path.canonicalize(),
+            (Some(parent), Some(name)) => real_path(parent).map(|p| p.join(name)),
+            _ => real_path(path),
         };
         let found = itself.and_then(|p| p.symlink_metadata().map(|m| (p, m)));
         let (real, m) = match found {
@@ -153,15 +136,16 @@ impl Files {
         if !self.in_repository(&real, m.is_dir()) {
             return Err(OUTSIDE.into());
         }
-        let ms = m
-            .mtime()
-            .saturating_mul(1000)
-            .saturating_add(m.mtime_nsec() / 1_000_000);
+        // 0 for one from before 1970.
+        let modified = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
         Ok(Some(FileInfo {
             kind: kind_of(m.file_type()),
             size: m.len(),
-            modified: u64::try_from(ms).unwrap_or(0),
-            stamp: stamp_of(&m),
+            modified: modified.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            stamp: gasho_os::fs::stamp_of(&m),
         }))
     }
 
@@ -252,5 +236,5 @@ impl<T: Send + 'static> files::HostWithStore<T> for PartData {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

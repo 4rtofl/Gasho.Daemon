@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+use gasho_os::fs::is_program;
+
 use super::*;
 use crate::release::fake::{Answer, Server, sha256};
 
@@ -150,6 +152,7 @@ fn an_archive_that_would_write_elsewhere_or_holds_a_link_is_refused() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_browser_in_path_is_found_and_one_from_a_snap_is_not() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let put = |d: &str, name: &str, body: &str| {
         let d = dir.path().join(d);

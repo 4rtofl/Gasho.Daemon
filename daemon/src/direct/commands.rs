@@ -5,6 +5,7 @@
 // What a screen connected directly asks of the working server, checked before gasho-daemon is given it: as the Gasho
 // server checks it (Gasho.Hub's go/internal/relay/check.go and client.go), in the same words, but for what gasho-daemon
 // says itself. Also what the record of what the screens asked says of it, and how long its answer is waited for.
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -118,10 +119,10 @@ fn has_control(s: &str) -> bool {
     s.chars().any(char::is_control)
 }
 
-/// An absolute path on the working server.
+/// An absolute path on the working server, as this system has them.
 pub fn folder(v: &Value) -> Result<(), String> {
     match v.as_str() {
-        Some(d) if d.starts_with('/') && js_len(d) <= MAX_PATH && !has_control(d) => Ok(()),
+        Some(d) if Path::new(d).is_absolute() && js_len(d) <= MAX_PATH && !has_control(d) => Ok(()),
         _ => Err("フォルダーを絶対パスで指定してください。".into()),
     }
 }
@@ -392,7 +393,7 @@ pub fn summary(kind: &str, cmd: &Value, machine: &Value) -> String {
                 300,
             );
         }
-        "folder.create" => vec![format!("{}/{}", text("parent").trim_end_matches('/'), text("name"))],
+        "folder.create" => vec![Path::new(text("parent")).join(text("name")).to_string_lossy().into()],
         "repo.clone" => vec![
             text("repo").into(),
             "→".into(),
@@ -455,6 +456,28 @@ mod tests {
         );
         assert!(check("session.input", &json!({ "sessionId": "s", "text": "x" }), &none).is_ok());
         assert!(refused("file.write", json!({ "sessionId": "s", "path": "../x", "content": "" })).contains("中のパス"));
+    }
+
+    #[test]
+    fn a_folder_is_an_absolute_path_of_this_system() {
+        let (good, wrong) = if cfg!(windows) {
+            ([r"C:\作業 フォルダー", r"\\server\share\x"], ["/home/x", r"C:x", r"\x"])
+        } else {
+            (["/", "/home/x y"], [r"C:\x", "~/x", "x/y"])
+        };
+        for p in good {
+            assert_eq!(folder(&json!(p)), Ok(()), "{p}");
+        }
+        for p in wrong {
+            assert!(folder(&json!(p)).is_err(), "{p}");
+        }
+        let (parent, made) = if cfg!(windows) {
+            (r"C:\w", r"C:\w\x")
+        } else {
+            ("/w/", "/w/x")
+        };
+        let cmd = json!({ "parent": parent, "name": "x" });
+        assert_eq!(summary("folder.create", &cmd, &Value::Null), made);
     }
 
     #[test]

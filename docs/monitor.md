@@ -38,6 +38,7 @@ gasho-daemon がつながる先は、直接の画面か gasho-hub のどちら�
 - `daemon/src/monitor.rs`：読むスレッドと、CPU・メモリ（sysinfo）、Linux のネットワーク
 - `monitor/gpu.rs`：GPU。`monitor/smi.rs`：`nvidia-smi` のプロセス
 - `monitor/disks.rs`：ディスクの使用量と、物理ディスクの読み書き（Linux）
+- `monitor/windows.rs`：Windows でまだ読まないもの（下の「Windows」）
 - `monitor/macos.rs`：macOS の GPU・ネットワーク（どちらも sysinfo）・ディスクの使用量・物理ディスクの読み書き
 - `mock_agents/monitor.rs`：モックの値（[mock-agents.md](mock-agents.md)）
 
@@ -91,6 +92,10 @@ gasho-daemon がつながる先は、直接の画面か gasho-hub のどちら�
 - 合計と、インターフェースごと（8 つまで）の、受信と送信の速さ
 - Linux は、`/sys/class/net/<名前>/device` があるものだけ。トンネル（tailscale0 など）やブリッジを通るものは、物理のインターフェースも通るので、足すと二重になる。1 つも無いとき（コンテナの中）は、`lo` のほかの全部
 - macOS は `en0`・`en1` など
+
+## Windows
+
+CPU とメモリだけを読みます。GPU・ディスク（使用量と読み書き）・ネットワークは、まだ読まず、読めない項目として省きます（「無い」とは言いません）。1 分の平均の負荷（`load1`）は、Windows に無いので送りません。
 
 ## コンテナの中
 

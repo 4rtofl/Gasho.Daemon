@@ -278,7 +278,7 @@ fn held_to_its_folder(giver: &Giver, folder: &str) -> String {
 
 /// Whether `folder` is inside a git work tree and outside git's metadata (`.git`, submodule git dirs, bare repos).
 pub(super) async fn in_git_worktree(folder: &Path) -> bool {
-    let Ok(real) = tokio::fs::canonicalize(folder).await else {
+    let Ok(real) = gasho_os::fs::real_path_async(folder).await else {
         return false;
     };
     let Ok(out) = crate::git::git(&real, &["rev-parse", "--is-inside-work-tree", "--is-inside-git-dir"]).await else {
@@ -293,8 +293,8 @@ async fn other_folder(giver: &Giver, folder: &str) -> Result<Option<String>, Str
     if !Path::new(folder).is_absolute() {
         return Err(format!("folder は、絶対パスで渡してください：{folder}"));
     }
-    let real = tokio::fs::canonicalize(folder).await.ok();
-    if real.is_some() && real == tokio::fs::canonicalize(&giver.at.cwd).await.ok() {
+    let real = gasho_os::fs::real_path_async(folder).await.ok();
+    if real.is_some() && real == gasho_os::fs::real_path_async(&giver.at.cwd).await.ok() {
         return Ok(None);
     }
     if !giver.leaves_its_folder(true) {
@@ -987,7 +987,9 @@ impl Daemon {
 
 /// `cwd` by its real path, as git names the top folder, and that of its repository (itself outside of one).
 async fn real_folders(cwd: &Path) -> (PathBuf, PathBuf) {
-    let folder = tokio::fs::canonicalize(cwd).await.unwrap_or_else(|_| cwd.to_path_buf());
+    let folder = gasho_os::fs::real_path_async(cwd)
+        .await
+        .unwrap_or_else(|_| cwd.to_path_buf());
     let top = match crate::git::worktree_of(&folder).await {
         Some(w) => PathBuf::from(w.path),
         None => folder.clone(),

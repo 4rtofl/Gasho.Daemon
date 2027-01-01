@@ -316,7 +316,7 @@ fn without_bold(title: &str) -> &str {
     if inner.contains("**") { title } else { js::trim(inner) }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use gasho_protocol::{TurnTitle, TurnTitleBy, TurnTitleState};
 

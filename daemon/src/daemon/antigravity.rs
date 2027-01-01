@@ -149,7 +149,7 @@ pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAc
             crate::codex_acp::CODEX.name,
             &bin,
             &[],
-            "/",
+            gasho_os::fs::root(),
             env,
             handler,
         ))
@@ -1093,5 +1093,5 @@ impl Daemon {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -36,7 +36,7 @@ mod agy;
 mod claude;
 mod codex;
 mod proc;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 /// The copies that run at once, of all the plugins together: the others wait for their turn, within their time.
@@ -267,13 +267,11 @@ impl AskCopies {
 
     /// Makes the folder of a copy: its real path, and its lock, held until the copy is cleaned up.
     fn make(&self) -> std::io::Result<(PathBuf, std::fs::File)> {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700).create(&self.root)?;
-        let root = self.root.canonicalize()?;
+        gasho_os::fs::create_private_dir_all(&self.root)?;
+        let root = gasho_os::fs::real_path(&self.root)?;
         let _ = self.real_root.set(root.clone());
         let dir = root.join(random_uuid());
-        builder.recursive(false).create(&dir)?;
+        gasho_os::fs::create_private_dir(&dir)?;
         let locked = std::fs::File::create(dir.join(LOCK)).and_then(|lock| {
             lock.try_lock().map_err(std::io::Error::from)?;
             Ok(lock)
@@ -473,7 +471,7 @@ impl Daemon {
     /// Removes what the copies left that a gasho-daemon ended in the middle of (when this one starts). A folder that is
     /// not of a copy's shape, or whose copy runs, is left as it is.
     pub(super) async fn sweep_copies(&self) {
-        let Ok(root) = self.ask_copies.root.canonicalize() else {
+        let Ok(root) = gasho_os::fs::real_path(&self.ask_copies.root) else {
             return;
         };
         let _ = self.ask_copies.real_root.set(root.clone());

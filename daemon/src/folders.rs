@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+use gasho_os::{errno, process};
 use gasho_protocol::CloneableRepo;
 use regex::Regex;
 use serde_json::Value;
@@ -49,6 +50,9 @@ pub fn folder_name_problem(name: &str) -> Option<&'static str> {
     }
     if name.contains('/') {
         return Some("フォルダーの名前に / は使えません。");
+    }
+    if gasho_os::fs::bad_name(name) {
+        return Some("この名前は、このマシンでは使えません。");
     }
     if re!(r"\p{Cc}").is_match(name) {
         return Some("フォルダーの名前に改行や制御文字は使えません。");
@@ -121,7 +125,7 @@ pub async fn create_folder(parent: &str, name: &str) -> Result<String, String> {
         )),
         Err(e)
             if e.kind() == std::io::ErrorKind::PermissionDenied
-                || matches!(e.raw_os_error(), Some(libc::EPERM | libc::EROFS)) =>
+                || matches!(errno::of(&e), Some(errno::EPERM | errno::EROFS)) =>
         {
             Err(format!(
                 "このフォルダーの中には作れません（書き込めません）：{}",
@@ -209,9 +213,8 @@ async fn run_quietly(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) ->
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("SSH_ASKPASS_REQUIRE", "never")
-        .env("NO_COLOR", "1")
-        .process_group(0);
-    let mut child = c.spawn().map_err(|e| RunError {
+        .env("NO_COLOR", "1");
+    let mut child = process::spawn_group_async(&mut c).map_err(|e| RunError {
         code: (e.kind() == std::io::ErrorKind::NotFound).then(|| "ENOENT".to_string()),
         message: e.to_string(),
         ..RunError::default()
@@ -236,10 +239,7 @@ async fn run_quietly(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) ->
     // Never the group 0, which is this daemon's own: a child that did not start has no pid.
     let signal_group = |sig: i32| {
         if let Some(p) = pid {
-            // SAFETY: a signal to the child's own process group.
-            unsafe {
-                libc::kill(-p, sig);
-            }
+            process::signal_group(p, sig);
         }
     };
     let mut timed_out = false;
@@ -247,11 +247,11 @@ async fn run_quietly(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) ->
         Ok(s) => s,
         Err(_) => {
             timed_out = true;
-            signal_group(libc::SIGTERM);
+            signal_group(process::SIGTERM);
             match tokio::time::timeout(KILL_GRACE, child.wait()).await {
                 Ok(s) => s,
                 Err(_) => {
-                    signal_group(libc::SIGKILL);
+                    signal_group(process::SIGKILL);
                     child.wait().await
                 }
             }
@@ -266,11 +266,9 @@ async fn run_quietly(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) ->
     if status.success() && !timed_out {
         return Ok(());
     }
-    use std::os::unix::process::ExitStatusExt;
-    let code = status
-        .code()
-        .map(|c| c.to_string())
-        .or_else(|| status.signal().map(signal_name));
+    let code = process::signal_of(&status)
+        .map(signal_name)
+        .or_else(|| status.code().map(|c| c.to_string()));
     Err(RunError {
         message: format!("{cmd} ended with {}", code.clone().unwrap_or_default()),
         code,
@@ -281,10 +279,10 @@ async fn run_quietly(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) ->
 
 fn signal_name(sig: i32) -> String {
     match sig {
-        libc::SIGTERM => "SIGTERM".into(),
-        libc::SIGKILL => "SIGKILL".into(),
-        libc::SIGINT => "SIGINT".into(),
-        libc::SIGHUP => "SIGHUP".into(),
+        process::SIGTERM => "SIGTERM".into(),
+        process::SIGKILL => "SIGKILL".into(),
+        process::SIGINT => "SIGINT".into(),
+        process::SIGHUP => "SIGHUP".into(),
         _ => format!("signal {sig}"),
     }
 }
@@ -438,7 +436,7 @@ fn cloneable_error(e: &ExecError) -> String {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

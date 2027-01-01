@@ -139,6 +139,7 @@ impl FakeCodexAcp {
     }
 
     /// The person finished the device-code login on its page: Codex is logged in.
+    #[cfg(unix)]
     pub fn approve_login(&self) {
         let mut w = self.world.lock().unwrap();
         match w.login.take() {
@@ -148,6 +149,7 @@ impl FakeCodexAcp {
     }
 
     /// Tells every open connection `method` (quota/status_update, auth/status_update), as codex-acp tells its clients.
+    #[cfg(unix)]
     pub fn notify(&self, method: &str, params: Value) {
         let line = format!("{}\n", json!({ "jsonrpc": "2.0", "method": method, "params": params }));
         self.world.lock().unwrap().outs.retain(|o| o.send(line.clone()).is_ok());
@@ -155,6 +157,7 @@ impl FakeCodexAcp {
 
     /// The quota of a plan with a five-hour and a weekly window, `used` of the first used, as codex-acp's
     /// AccountQuota.ts makes it of Codex's rate limits.
+    #[cfg(unix)]
     pub fn quota_of(used: f64) -> Value {
         json!({ "pools": [
             { "poolId": "codex", "meters": [

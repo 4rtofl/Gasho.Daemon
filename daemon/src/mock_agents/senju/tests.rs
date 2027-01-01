@@ -295,6 +295,7 @@ async fn a_mock_says_hello_its_status_after_welcome_and_answers_screen_requests(
 
 /// Runs the mock that can be used against the Gasho server at `server`, with a `gasho-hub` that is the sh script
 /// `script`, until it says it could not register: the program, and what the mocks' folder says.
+#[cfg(unix)]
 async fn not_registered(server: &str, script: &str) -> (PathBuf, String) {
     let dir = tempfile::tempdir().unwrap();
     let (home, hub) = (dir.path().to_path_buf(), dir.path().join("gasho-hub"));
@@ -314,6 +315,7 @@ async fn not_registered(server: &str, script: &str) -> (PathBuf, String) {
 }
 
 // 4rtofl/Gasho.Daemon#637
+#[cfg(unix)]
 #[tokio::test]
 async fn why_a_mock_is_not_registered_is_told_whole_to_the_person_and_by_its_codes_in_the_files_of_the_log() {
     let line = |why: &str| format!("mock senju: could not register {READY}: {why}");

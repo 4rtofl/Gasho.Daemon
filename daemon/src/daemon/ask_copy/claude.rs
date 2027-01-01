@@ -113,7 +113,7 @@ pub(super) async fn ask(job: &Job) -> Result<String, Failed> {
     job.mark(|left| left.claude_project = Some(project.clone()))?;
     let link = project.join(format!("{}.jsonl", job.session_id));
     std::fs::create_dir(&project)
-        .and_then(|()| std::os::unix::fs::symlink(&transcript, link))
+        .and_then(|()| gasho_os::fs::link_file(&transcript, &link))
         .map_err(|e| Failed::log("could not link the transcript of a session", e))?;
 
     let args = args(&job.prompt, &job.session_id, model.as_deref(), &job.effort);

@@ -12,6 +12,7 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gasho_log::Level;
+use gasho_os::process;
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -289,7 +290,7 @@ pub fn kept_with(what: &str) -> Vec<String> {
 
 /// Checks that `line` was logged with `why`, which ends with what an agent offers, and that the files of the log have it
 /// without that.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn assert_logged_without_offers(line: &str, why: &str) {
     let (before, offered) = why.rsplit_once("のは ").unwrap_or_else(|| panic!("{why}"));
     assert!(offered.contains('・') && offered.ends_with(" です。"), "{why}");
@@ -313,13 +314,18 @@ pub fn assert_logged(shown: &str, kept: &str) {
 
 /// The end of a test's program (sh) whose stderr a test needs: it goes past this only once what it wrote there before has
 /// been read, as no pipe holds so much. `plan_usage::run_claude` does not wait for what is not read when it ends.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub const UNTIL_READ: &str = "head -c 200000 /dev/zero | tr '\\0' ' ' >&2";
 
 /// Writes `text` to `file`, as a program that a test runs at once. Another process writes it: what this one has open to
 /// write, a child that another test starts has open too, until its exec, and Linux runs no program that is open to
 /// write ("Text file busy", 4rtofl/Gasho.Epic#1590).
-#[cfg(test)]
+#[cfg(all(test, windows))]
+pub fn write_program(file: &Path, text: &str) {
+    std::fs::write(file, text).unwrap();
+}
+
+#[cfg(all(test, unix))]
 pub fn write_program(file: &Path, text: &str) {
     use std::io::Write;
     let mut sh = std::process::Command::new("/bin/sh")
@@ -335,7 +341,7 @@ pub fn write_program(file: &Path, text: &str) {
 /// Runs the test `name` of `module` (module_path!()) again, in a process that writes at most `blocks` blocks of a file
 /// (ulimit -f; with 0 it makes files, but writes not one byte): the write past them fails, as on a full disk, or ends
 /// the process with `cut_short` (SIGXFSZ). `folder`, a variable and its value, tells the test that it is that process.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn test_again_with_little_room(
     module: &str,
     name: &str,
@@ -377,17 +383,29 @@ pub fn test_is_alone(module: &str, name: &str) -> bool {
 
 /// For sh: a line for each descriptor it has besides its stdin, stdout and stderr, with its number and what it is (p: a
 /// pipe, t: a terminal, o: another).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub const SAY_HELD: &str = "i=3; while [ $i -lt 100 ]; do if [ -e /dev/fd/$i ]; then \
     if [ -p /dev/fd/$i ]; then echo $i p; elif [ -t $i ]; then echo $i t; else echo $i o; fi; \
     fi; i=$((i+1)); done";
 
+/// `path`, written as an absolute one of Unix, as an absolute one of this system, for the tests.
+#[cfg(test)]
+pub fn here(path: &str) -> String {
+    if cfg!(windows) {
+        gasho_os::fs::native(&format!("C:{path}"))
+    } else {
+        path.into()
+    }
+}
+
 /// The soft limit of open files that the daemon runs with. launchd starts a service with 256, and the pipes of the
 /// agents' commands started at once go past it now and then; setting it here raises it under a plist written before.
+#[cfg(unix)]
 const OPEN_FILES: libc::rlim_t = 4096;
 
 /// The soft limit of open files to set, from the soft and hard ones now: OPEN_FILES, within the hard one, and never
 /// lower than it is.
+#[cfg(unix)]
 fn raised_open_files(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t> {
     let to = OPEN_FILES.min(hard);
     (to > soft).then_some(to)
@@ -395,6 +413,7 @@ fn raised_open_files(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rli
 
 /// Raises this process's soft limit of open files (what it starts inherits it): the limit before and after, or None
 /// when it is already that high.
+#[cfg(unix)]
 pub fn raise_open_files() -> Result<Option<(libc::rlim_t, libc::rlim_t)>, String> {
     let mut l = libc::rlimit {
         rlim_cur: 0,
@@ -464,7 +483,14 @@ pub fn input_summary(input: Option<&Value>, max: usize) -> String {
     }
 }
 
+/// `os.tmpdir()`.
+#[cfg(windows)]
+pub fn tmp_dir() -> PathBuf {
+    std::env::temp_dir().components().collect()
+}
+
 /// `os.tmpdir()`: TMPDIR without its trailing slash, else /tmp.
+#[cfg(unix)]
 pub fn tmp_dir() -> PathBuf {
     match std::env::var("TMPDIR") {
         Ok(t) if !t.is_empty() => {
@@ -477,9 +503,9 @@ pub fn tmp_dir() -> PathBuf {
 
 /// `os.homedir()`.
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+        .unwrap_or_else(|| PathBuf::from(gasho_os::fs::root()))
 }
 
 /// `path.resolve(p)`: absolute, without `.` and `..`, as text (no symbolic link is followed).
@@ -489,9 +515,11 @@ pub fn resolve(p: &Path) -> PathBuf {
     } else {
         std::env::current_dir().unwrap_or_default().join(p)
     };
-    let mut out = PathBuf::from("/");
-    for c in joined.components() {
+    let mut out = PathBuf::from(if cfg!(windows) { "" } else { "/" });
+    for c in gasho_os::fs::plain(&joined).components() {
         match c {
+            // "C:", and the "\\" after it.
+            Component::Prefix(_) | Component::RootDir if cfg!(windows) => out.push(c),
             Component::ParentDir => {
                 out.pop();
             }
@@ -593,8 +621,11 @@ impl Default for Run<'_> {
 fn signal(pid: Option<u32>, group: bool, sig: i32) {
     if let Some(pid) = pid {
         let pid = pid as i32;
-        // SAFETY: kill(2) with a pid of our child (or its group); it only sends a signal.
-        unsafe { libc::kill(if group { -pid } else { pid }, sig) };
+        if group {
+            process::signal_group(pid, sig);
+        } else {
+            process::signal(pid, sig);
+        }
     }
 }
 
@@ -606,7 +637,7 @@ pub async fn run(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<String, RunErr
 
 /// `run`, with what the command wrote to stderr too when it ends with 0.
 pub async fn run_both(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<(String, String), RunError> {
-    let mut c = Command::new(cmd);
+    let mut c = Command::new(process::program(cmd));
     c.args(args)
         .stdin(if o.stdin.is_some() {
             Stdio::piped()
@@ -625,10 +656,12 @@ pub async fn run_both(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<(String, 
     for (k, v) in o.env {
         c.env(k, v);
     }
-    if o.own_group {
-        c.process_group(0);
-    }
-    let mut child = match c.spawn() {
+    let started = if o.own_group {
+        process::spawn_group_async(&mut c)
+    } else {
+        c.spawn()
+    };
+    let mut child = match started {
         Ok(child) => child,
         Err(e) => {
             return Err(RunError {
@@ -674,13 +707,13 @@ pub async fn run_both(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<(String, 
     let (stdout, stderr, killed, status) = match tokio::time::timeout(o.timeout, read).await {
         Ok((so, se, too_much)) => {
             if too_much {
-                signal(pid, o.own_group, libc::SIGTERM);
+                signal(pid, o.own_group, process::SIGTERM);
             }
             let status = wait_or_kill(&mut child, pid, o.own_group).await;
             (so, se, too_much, status)
         }
         Err(_) => {
-            signal(pid, o.own_group, libc::SIGTERM);
+            signal(pid, o.own_group, process::SIGTERM);
             let status = wait_or_kill(&mut child, pid, o.own_group).await;
             (Vec::new(), Vec::new(), true, status)
         }
@@ -705,13 +738,13 @@ async fn wait_or_kill(child: &mut tokio::process::Child, pid: Option<u32>, group
     match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
         Ok(Ok(s)) => s.code(),
         _ => {
-            signal(pid, group, libc::SIGKILL);
+            signal(pid, group, process::SIGKILL);
             child.wait().await.ok().and_then(|s| s.code())
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

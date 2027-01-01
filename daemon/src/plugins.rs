@@ -1013,9 +1013,11 @@ fn stop_notification(plugin: &str, said: Option<&Value>) -> Option<PluginStopNot
 
 /// Makes a plugin's own folder (0700).
 async fn make_private_dir(dir: &Path) -> Result<(), String> {
-    let mut b = tokio::fs::DirBuilder::new();
-    b.recursive(true).mode(0o700);
-    b.create(dir).await.map_err(|e| e.to_string())
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || gasho_os::fs::create_private_dir_all(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 /// Keeps the code of the newest versions of a plugin.

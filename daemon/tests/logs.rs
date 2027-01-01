@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // What `gasho-daemon run` leaves in the files of its log (docs/logs.md, 4rtofl/Gasho.Daemon#637), each as a process of
-// its own with a home of its own, and no Gasho server to reach.
+// its own with a home of its own, and no Gasho server to reach. On Windows, tests/windows.rs has its own.
+#![cfg(unix)]
+
 use std::fs::File;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};

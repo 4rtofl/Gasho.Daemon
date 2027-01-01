@@ -1643,7 +1643,7 @@ impl AgySessions {
             }
         }
         // In no folder of a session's: each session says its own.
-        let (relay, rpc, _) = self.spawn_agent("/", chat, account, "", false).await?;
+        let (relay, rpc, _) = self.spawn_agent(gasho_os::fs::root(), chat, account, "", false).await?;
         let closing = CloseOnDrop::new(&rpc);
         // What it says of a session before the session is known here is kept for it (take_early).
         self.lock().early.push(Early {
@@ -3590,24 +3590,18 @@ impl AgySessions {
             (s.info.cwd.clone(), s.serial)
         };
         let env = crate::managed::own_clean_env();
-        let shell = env
-            .get("SHELL")
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .unwrap_or_else(|| "/bin/sh".into());
-        let mut cmd = tokio::process::Command::new(&shell);
-        cmd.arg("-lc")
-            .arg(&command)
-            .current_dir(&cwd)
+        let shell = env.get("SHELL").filter(|s| !s.is_empty());
+        let mut cmd =
+            tokio::process::Command::from(gasho_os::process::shell_command(shell.map(String::as_str), &command));
+        cmd.current_dir(&cwd)
             .env_clear()
             .envs(env)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            // Its own group, ended whole by "止める" (with what it started).
-            .process_group(0)
             .kill_on_drop(true);
-        let child = match cmd.spawn() {
+        // Its own group, ended whole by "止める" (with what it started).
+        let child = match gasho_os::process::spawn_group_async(&mut cmd) {
             Ok(c) => c,
             Err(e) => return error(format!("コマンドを走らせられませんでした：{e}")),
         };
@@ -3641,7 +3635,7 @@ impl AgySessions {
                 Ok(o) => (
                     String::from_utf8_lossy(&o.stdout).into_owned(),
                     String::from_utf8_lossy(&o.stderr).into_owned(),
-                    std::os::unix::process::ExitStatusExt::signal(&o.status).is_some(),
+                    gasho_os::process::signal_of(&o.status).is_some(),
                 ),
                 Err(e) => (String::new(), e.to_string(), false),
             };
@@ -4836,7 +4830,7 @@ impl AgySessions {
         let dir = cwd
             .as_deref()
             .filter(|c| std::path::Path::new(c).is_dir())
-            .unwrap_or("/");
+            .unwrap_or(gasho_os::fs::root());
         let rpc = (self.o.start)(dir, false, account.as_deref(), "", false, handler)?;
         let _closing = CloseOnDrop::new(&rpc);
         let read = async {
@@ -5036,7 +5030,7 @@ impl AgySessions {
             let dir = if std::path::Path::new(folder).is_dir() {
                 folder
             } else {
-                "/"
+                gasho_os::fs::root()
             };
             // Only listed, with the default account: no conversation goes on in it.
             let rpc = (self.o.start)(dir, false, None, "", false, Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
@@ -5103,7 +5097,7 @@ impl AgySessions {
         let found = match found {
             Some(f) => Some(f),
             None if self.o.flavor.as_codex => self
-                .list("/", None, account.as_deref())
+                .list(gasho_os::fs::root(), None, account.as_deref())
                 .await
                 .ok()
                 .and_then(|l| l.into_iter().find(|c| str_at(c, "sessionId") == Some(id))),
@@ -5335,11 +5329,7 @@ async fn write_over(file: &std::path::Path, text: String) {
     let tmp = file.with_extension("json.tmp");
     let write = async {
         tokio::fs::write(&tmp, text).await?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await?;
-        }
+        gasho_os::fs::make_private(&tmp)?;
         tokio::fs::rename(&tmp, file).await
     };
     if let Err(e) = write.await {
@@ -5675,13 +5665,8 @@ fn cancelled(ask: &Ask) -> Value {
 
 /// Ends a process group (a command after "!" and what it started).
 fn kill_group(group: u32) {
-    if let Ok(pid) = i32::try_from(group)
-        && pid > 0
-    {
-        // SAFETY: kill(2) with a negative pid signals the group; it reads no memory of ours.
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
+    if let Ok(pid) = i32::try_from(group) {
+        gasho_os::process::signal_group(pid, gasho_os::process::SIGKILL);
     }
 }
 
@@ -5695,11 +5680,22 @@ async fn read_images(input: &mut AgyInput) -> Result<(), String> {
     Ok(())
 }
 
-/// A path as a file: URI, its bytes other than the unreserved ones and "/" percent-encoded (RFC 3986).
+/// A path as a file: URI, its bytes other than the unreserved ones and "/" percent-encoded (RFC 3986). On Windows,
+/// file:///C:/… of a drive, and file://server/… of a share (RFC 8089).
 fn file_uri(path: &str) -> String {
     let mut uri = String::from("file://");
+    let path = if cfg!(windows) {
+        let path = path.replace('\\', "/");
+        match path.strip_prefix("//") {
+            Some(share) => share.to_string(),
+            None if path.starts_with('/') => path,
+            None => format!("/{path}"),
+        }
+    } else {
+        path.to_string()
+    };
     for b in path.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) || (cfg!(windows) && b == b':') {
             uri.push(b as char);
         } else {
             uri.push_str(&format!("%{b:02X}"));

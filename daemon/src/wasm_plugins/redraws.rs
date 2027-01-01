@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use gasho_protocol::DaemonToHub;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub use gasho_wasm_host::redraws::GATHER;
 use gasho_wasm_host::redraws::Redraw;
 pub use gasho_wasm_host::redraws::Redraws;

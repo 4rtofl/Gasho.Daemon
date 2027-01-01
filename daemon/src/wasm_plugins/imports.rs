@@ -151,7 +151,7 @@ impl PartCtx {
     /// Whether `command` is one of wasm.commands: a name without "/", looked for on PATH (or as gasho-daemon finds
     /// it: PartHost::program).
     fn command_allowed(&self, command: &str) -> bool {
-        !command.is_empty() && !command.contains('/') && self.commands.iter().any(|c| c == command)
+        !command.is_empty() && !command.contains(std::path::is_separator) && self.commands.iter().any(|c| c == command)
     }
 
     /// The folder `cwd` leads to, where a command may run: the data-dir, a folder Gasho offers (or one inside them), or
@@ -515,7 +515,6 @@ fn command(
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .process_group(0)
         .kill_on_drop(true);
     match path {
         Some(p) => c.env("PATH", p),
@@ -655,9 +654,8 @@ impl process::Host for PartState {
         let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let stopped = group.clone();
         tokio::spawn(async move {
-            use std::os::unix::process::ExitStatusExt as _;
             let end = match child.wait().await {
-                Ok(s) => (s.code(), s.signal()),
+                Ok(s) => (s.code(), gasho_os::process::signal_of(&s)),
                 Err(_) => (None, None),
             };
             group.ended();
