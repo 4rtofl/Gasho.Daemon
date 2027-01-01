@@ -4,9 +4,9 @@ what_a_plugin_knows	ported	blood/src/wasm/lib_tests.blood
 an_error_is_cut_only_when_it_is_long	ported	blood/src/wasm/lib_tests.blood
 the_limits_keep_their_words	ported	blood/src/wasm/lib_tests.blood
 a_cause_of_several_lines_is_told_by_its_first	ported	blood/src/wasm/lib_tests.blood
-a_trap_is_told_in_one_line_and_logged_with_where_it_was	ported	blood/src/wasm/lib_tests.blood（人への文。wasmtime の事実は wasm-shim の試験）
-a_trap_as_the_part_starts_is_told_the_same	ported	blood/src/wasm/lib_tests.blood（人への文。wasmtime の事実は wasm-shim の試験）
-a_component_that_cannot_be_started_says_what_it_lacks	ported	blood/src/wasm/lib_tests.blood（人への文。wasmtime の事実は wasm-shim の試験）
+a_trap_is_told_in_one_line_and_logged_with_where_it_was	ported	blood/src/wasm/lib_tests.blood（人への文。wasmtime の事実は wasm-shim の試験）; wasm-shim/tests/host.c（texts・daemon_probe。shim が渡す事実だけ。文は host）
+a_trap_as_the_part_starts_is_told_the_same	ported	blood/src/wasm/lib_tests.blood（人への文。wasmtime の事実は wasm-shim の試験）; wasm-shim/tests/host.c（texts・daemon_probe。shim が渡す事実だけ。文は host）
+a_component_that_cannot_be_started_says_what_it_lacks	ported	blood/src/wasm/lib_tests.blood（人への文。wasmtime の事実は wasm-shim の試験）; wasm-shim/tests/host.c（texts・daemon_probe。shim が渡す事実だけ。文は host）
 a_component_whose_sha256_does_not_match_is_not_taken	ported	blood/src/wasm/cache_tests.blood
 the_same_hash_is_compiled_once_and_loaded_from_the_cache_after	ported	blood/src/wasm/cache_tests.blood
 the_smallest_of_those_that_wait_is_next	ported	blood/src/wasm/turns_tests.blood
