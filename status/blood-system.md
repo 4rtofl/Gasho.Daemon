@@ -24,7 +24,7 @@ SPDX-License-Identifier: MPL-2.0
 - 突き合わせ：automations・orchestration・control-requests・cli・hub-commands・lifecycle・managed・tokens・question・session-cli・claude-status・hooks の 52 場面。そのまま通るのは 8。残り 44 の内訳：
   - 34：違いは capabilities の `agents.antigravity`・`agents.qwen`・`canReadAntigravityUsage` だけ（Antigravity・Qwen が未移植）
   - cli/hooks・hook-commands・usage：`antigravity-hook(s)`・`mock-agent` が未移植
-  - orchestration/delegate-read・delegate-worktree・roster：Codex・Antigravity・Qwen に任せる場面（下の「unported」）
+  - orchestration/delegate-read・delegate-worktree・roster：capabilities の 2 回目の通知（Antigravity・Qwen のモデルが読めたとき）と、Antigravity・Qwen に任せる分。Codex に任せる分は一致する（delegate-worktree は capabilities だけが違う。roster の答えの文は Antigravity・Qwen のモデルを含むので、Codex の分だけは突き合わせられない）
   - hub-commands/unknown-session：誤りの文の後ろに「（unported: Codex と Antigravity の会話は開き直せません）」が付く（sessions_asleep_flows.blood）
   - hub-commands/settings-messages：`ultracode: false` が出ず、`sessions.changed` が 1 回多い（セッションの側。原因は調べていない）
   - managed/595：下の「Rust 版との違い」
@@ -36,10 +36,15 @@ SPDX-License-Identifier: MPL-2.0
 
 ほかの作業を待つ動き：
 
-- オーケストレーションの Codex・ACP：任せる先にすること、まとめる、渡す側になること。`offered()`・roster に Codex のモデルを足していない（足すと delegate が Codex を選んで `unported: the sessions of Codex` で失敗する）
-  - 要るもの：起動・入力・削除は、流れの `Ask` を Codex の接続がある主ループで受ける。会話の読み取り（`said`・ページ・`was_turn_cut`・`whole_texts`）は daemon/sessions_said.blood が未移植
-- ACP のモデルの読み取り（`read_acp_models`）、ACP のセッションのアカウントの移し替えと使用量：ACP のセッション層（AgySessions）が要る
-- `session run`（プラグイン）の ACP のセッションのアカウント
+- ACP のセッション層（AgySessions）が要るもの：オーケストレーションの Antigravity・Qwen・codex-acp（任せる先・まとめる・引き継ぐ・roster のモデル）、ACP のモデルの読み取り（`read_acp_models`）、ACP のセッションのアカウントの移し替えと使用量、`session run`（プラグイン）の ACP のセッションのアカウント
+- 設定 `codex-acp` が on のときの Codex の起動（ACP の道）。いまは app-server で起動する
+
+## Codex のオーケストレーション
+
+- Codex のハンドルは主ループだけが持つので、流れは `codex_call`（daemon/sessions_codex.blood）で `Call` を `d.codex.calls` に積み、結果を待つ。`flush` がスレッドで流す
+- 起動・入力・名前変更・削除・中断は `session launch/send` などの制御ソケットからも同じ道を通る
+- 判定に使うスレッドの値（オーケストレーション・サブタスク・使用量の上限・権限・アカウントなど）は、`d.codex.facts`（`Sessions.facts`）の写し
+- 会話は、判定の直前に流れが読み（`Call.Read`、`d.codex.said`）、読めるまでは作業中として扱う。出来事が届くと読んだ分は捨てる
 
 ## Rust 版との違い
 

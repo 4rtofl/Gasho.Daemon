@@ -43,9 +43,12 @@ pub fn acp_has(d: gasho.daemon.Daemon, id: str) -> bool {
     false
 }
 
-/// The turns of a session of Codex or an agent over ACP.
+/// The turns of a session of Codex or an agent over ACP: Codex's as its last turn that ended left them.
 pub fn agent_turns(mut d: gasho.daemon.Daemon, id: str) -> Option<Vec<gasho.proto.TranscriptTurn>> {
-    note_unported(mut d, "the turns of Codex and ACP sessions")
+    if codex_has(d, id) {
+        return d.codex.turns.get_cloned_str(id)
+    }
+    note_unported(mut d, "the turns of ACP sessions")
     .None
 }
 

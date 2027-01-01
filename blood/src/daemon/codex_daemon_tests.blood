@@ -66,6 +66,18 @@ priv fn cd_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
     gasho.json.Value.Null
 }
 
+/// Waits for a message of `kind` sent since `from` whose `field` is `value`.
+priv fn cd_told(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, from: u64, kind: str, field: str, value: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    for _ in 0..2000u64 {
+        for m in lt_since(d, from, kind) {
+            if lt_at(m, field) == value { return m.clone() }
+        }
+        cd_pump(mut d, mut l, c, 5u64)
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
 /// session.launch of Codex from Gasho's screen, with the fields of `more`: its result.
 priv fn cd_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, f: LtFix, more: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     cd_ask(mut d, mut l, c, "{\"type\":\"session.launch\",\"requestId\":\"launch\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\"$more}")
@@ -387,6 +399,74 @@ test "a subtask on codex is marked as failed once it was stopped and as done onc
             gasho.daemon.codex.close(move c)
             fake.stop()
         }
+    }
+}
+
+// Rust: daemon::codex::tests::a_session_of_codex_has_its_turns_their_titles_and_its_inputs_waiting_as_claude_codes_do
+test "a session of codex has its turns their titles and its inputs waiting as claude codes do" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ",\"name\":\"めくる\",\"trust\":true"), "ok") == "true"
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"transcript.get\",\"requestId\":\"page\",\"sessionId\":\"thread-1\",\"limit\":80,\"turns\":true}")
+        let page = cd_told(mut d, mut l, c, from, "transcript.page", "requestId", "\"page\"")
+        assert lt_at(page, "turns") == "[]"
+
+        let input = "{\"type\":\"session.input\",\"sessionId\":\"thread-1\""
+        assert lt_at(cd_ask(mut d, mut l, c, "$input,\"requestId\":\"i1\",\"text\":\"挨拶して\"}"), "queued") == "false"
+        // Sent while the thread works: it waits, listed, and may be cancelled.
+        assert lt_at(cd_ask(mut d, mut l, c, "$input,\"requestId\":\"i2\",\"text\":\"あとで\"}"), "queued") == "true"
+        assert lt_at(cd_ask(mut d, mut l, c, "$input,\"requestId\":\"i3\",\"text\":\"それから\"}"), "queued") == "true"
+        let waiting = gasho.json.Value.Null
+        for _ in 0..1000u64 {
+            waiting = cd_info(mut d, gasho.codex.fake.THREAD).get("queuedInputs") ?? gasho.json.Value.Null
+            if lt_at(waiting, "1.id") == "\"i3\"" { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert lt_at(waiting, "0.id") == "\"i2\""
+        assert lt_at(waiting, "0.text") == "\"あとで\""
+        assert lt_at(waiting, "0.next") == "true"
+        assert lt_at(waiting, "1.text") == "\"それから\""
+        let cancel = "{\"type\":\"session.cancelInput\",\"sessionId\":\"thread-1\",\"inputId\":\"i2\""
+        assert lt_at(cd_ask(mut d, mut l, c, "$cancel,\"requestId\":\"cancel\"}"), "ok") == "true"
+        assert lt_at(cd_ask(mut d, mut l, c, "$cancel,\"requestId\":\"again\"}"), "ok") == "false"
+
+        // The turn begins with the person's message, and ends with a reply whose mark titles it (without Claude Code).
+        let from = lt_mark(d)
+        fake.notify("item/completed", "{\"item\":{\"type\":\"userMessage\",\"id\":\"u1\",\"content\":[{\"type\":\"text\",\"text\":\"挨拶して\"}]}}")
+        fake.notify("item/completed", "{\"item\":{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"✅ 完了: 挨拶した\\n\\nこんにちは！\"}}")
+        fake.notify("turn/completed", "{\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}")
+        let titled = gasho.json.Value.Null
+        for _ in 0..2000u64 {
+            for m in lt_since(d, from, "transcript.turn") {
+                if lt_at(m, "turn.title") != "null" { titled = m.clone() }
+            }
+            if !(titled is .Null) { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        let first = lt_since(d, from, "transcript.turn")[0].clone()
+        assert lt_at(first, "sessionId") == "\"thread-1\""
+        assert lt_at(first, "turn.uuid") == "\"u1\""
+        assert lt_at(first, "turn.prompt") == "\"挨拶して\""
+        assert lt_at(first, "turn.title") == "null"
+        assert lt_at(titled, "turn.title.text") == "\"挨拶した\""
+        assert lt_at(titled, "turn.title.state") == "\"done\""
+        assert lt_at(titled, "turn.title.by") == "\"mark\""
+        assert lt_at(titled, "turn.answer") == "\"✅ 完了: 挨拶した\""
+        // A page asked for again has the title.
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"transcript.get\",\"requestId\":\"page2\",\"sessionId\":\"thread-1\",\"limit\":80,\"turns\":true}")
+        let page = cd_told(mut d, mut l, c, from, "transcript.page", "requestId", "\"page2\"")
+        assert lt_at(page, "turns.0.title.text") == "\"挨拶した\""
+        gasho.daemon.codex.close(move c)
+        fake.stop()
     }
 }
 

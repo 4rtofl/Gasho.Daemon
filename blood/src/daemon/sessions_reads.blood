@@ -553,7 +553,7 @@ priv fn sessions_line(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> 
 
 /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
 pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> Vec<gasho.json.Value> needs { std.sys.Fs } {
-    // unported: the sessions of Codex and the agents over ACP.
+    // unported: the sessions of Antigravity, Qwen Code and codex-acp.
     note_unported(mut d, "the other agents in session.list")
     let copy = d.sessions.tracked.clone()
     // What the files say now is what the sessions wait on now.
@@ -609,6 +609,31 @@ pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSay
         if d.sessions.managed.list[k].launched_by is .Some(lb) { o.set("launchedBy", gasho.json.text(gasho.managed.parent_now(d.sessions.managed, lb).session_id)) }
         if d.sessions.awaiting.get_view(id) is .Some(a) { o.set("awaiting", gasho.proto.SessionAwaiting.write(a)) }
         let requests = match asked.remove(id.clone()) { .Some(r) => move r, .None => Vec.new() }
+        if listed_asks(mut d, id, requests) is .Some(a) { o.set("asks", gasho.json.Value.Arr(a.clone())) }
+        out.push(move o)
+    }
+    for k in 0..d.codex.infos.len() {
+        let s = d.codex.infos[k].clone()
+        let id = s.session_id.clone()
+        let o = gasho.json.object_new()
+        o.set("sessionId", gasho.json.text(id))
+        let name: str = match s.name {
+            .Some(n) => n.clone()
+            .None => {
+                let parts = s.cwd.split("/")
+                parts[parts.len() - 1].clone()
+            }
+        }
+        o.set("name", gasho.json.text(name))
+        o.set("cwd", gasho.json.text(s.cwd))
+        o.set("agent", gasho.json.text("codex"))
+        o.set("status", gasho.proto.SessionStatus.write(s.status))
+        if s.pending_inputs is .Some(p) { o.set("pendingInputs", gasho.json.num(p)) }
+        if !gasho.fsx.exists(s.cwd) { o.set("cwdMissing", gasho.json.Value.Bool(true)) }
+        if s.launched_by is .Some(lb) { o.set("launchedBy", gasho.json.text(gasho.managed.parent_now(d.sessions.managed, lb).session_id)) }
+        if s.profile is .Some(p) { o.set("profile", gasho.json.text(gasho.sessions.chat.word_of(p))) }
+        if d.sessions.awaiting.get_view(id) is .Some(a) { o.set("awaiting", gasho.proto.SessionAwaiting.write(a)) }
+        let requests = match s.permission_requests { .Some(r) => r.clone(), .None => Vec.new() }
         if listed_asks(mut d, id, requests) is .Some(a) { o.set("asks", gasho.json.Value.Arr(a.clone())) }
         out.push(move o)
     }

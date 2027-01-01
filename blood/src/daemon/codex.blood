@@ -100,6 +100,8 @@ pub struct State {
     pub done: Map<str, gasho.proto.CommandResult>
     pub call_count: u64
     pub said: Map<str, Conversation>
+    /// The turns of the conversations as the last turn that ended left them, for its title.
+    pub turns: Map<str, Vec<gasho.proto.TranscriptTurn>>
     /// What an input of the screen's could not switch before it was sent, by its request.
     pub left: Map<str, Left>
 }
@@ -124,7 +126,7 @@ pub enum AccountTask {
 }
 
 pub fn new() -> State {
-    State { infos: Vec.new(), models: .None, info: .None, requests: Vec.new(), changed: false, models_changed: false, due: Vec.new(), accounts: "".clone(), tasks: Vec.new(), facts: Vec.new(), calls: Vec.new(), waiting: Set.new(), done: Map.new(), call_count: 0u64, said: Map.new(), left: Map.new() }
+    State { infos: Vec.new(), models: .None, info: .None, requests: Vec.new(), changed: false, models_changed: false, due: Vec.new(), accounts: "".clone(), tasks: Vec.new(), facts: Vec.new(), calls: Vec.new(), waiting: Set.new(), done: Map.new(), call_count: 0u64, said: Map.new(), turns: Map.new(), left: Map.new() }
 }
 
 pub fn has(s: State, session_id: str) -> bool {
@@ -230,6 +232,7 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         .SessionRename(q) => has(d.codex, q.session_id)
         .SessionRemove(q) => has(d.codex, q.session_id)
         .SessionFork(q) => has(d.codex, q.session_id)
+        .SessionCancelInput(q) => has(d.codex, q.session_id)
         _ => false
     }
     if mine {
@@ -892,6 +895,14 @@ priv fn hub_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             result_of(post, q.request_id, move r)
         }
         .SessionRemove(q) => result_of(post, q.request_id, s.remove(q.session_id))
+        .SessionCancelInput(q) => {
+            if s.cancel_input(q.session_id, q.input_id) {
+                gasho.util.log("cancelled an input waiting for ${q.session_id}")
+                result_of(post, q.request_id, success(.None))
+            } else {
+                result_of(post, q.request_id, failure("この指示は、もう送ったため取り消せません。".clone()))
+            }
+        }
         .SessionFork(q) => result_of(post, q.request_id, fork(s, q.session_id, q.name.clone(), q.account.clone()))
         other => { let _ = other }
     }
@@ -989,7 +1000,14 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         }
         .Read { session_id, said } => { let _ = d.codex.said.put(session_id.clone(), move said) }
         .PlanLimits { account, result } => gasho.daemon.orchestration.codex_limits_read(mut d, account, result)
-        .Page(p) => d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(move p))
+        .Page(p) => {
+            // The titles of the turns are the main thread's.
+            let turns: Option<Vec<gasho.proto.TranscriptTurn>> = match p.turns {
+                .Some(t) => .Some(gasho.daemon.sessions.titled(mut d, p.session_id, t))
+                .None => .None
+            }
+            d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(gasho.proto.DaemonToHubTranscriptPage { entries: p.entries.clone(), error: p.error.clone(), request_id: p.request_id.clone(), session_id: p.session_id.clone(), start: p.start, total: p.total, turns: move turns }))
+        }
         .Loaded => d.codex.changed = true
         .ModelsRead => d.codex.models_changed = true
         .Detected(info) => {
@@ -1030,7 +1048,10 @@ priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         }
         .Append { id, entries } => d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptAppend(gasho.proto.DaemonToHubTranscriptAppend { entries: move entries, session_id: move id }))
         .Turn { id, turn } => d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptTurn(gasho.proto.DaemonToHubTranscriptTurn { session_id: move id, turn: move turn }))
-        .TurnEnded { id, reply } => provide { std.mem.Arena } { gasho.daemon.sessions.title_agent_turn(mut d, mut l, id, reply) }
+        .TurnEnded { id, reply } => {
+            if c.sessions.known_turns(id) is .Some(turns) { let _ = d.codex.turns.put(id.clone(), turns.clone()) }
+            provide { std.mem.Arena } { gasho.daemon.sessions.title_agent_turn(mut d, mut l, id, reply) }
+        }
         .Command { id, command } => gasho.daemon.sessions.command_started(mut d, id, command)
         .ModelsChanged => d.codex.models_changed = true
         .Tokens { id, days } => gasho.daemon.sessions.record_token_days(mut d, id, move days)
