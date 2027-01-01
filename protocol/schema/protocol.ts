@@ -1836,6 +1836,55 @@ export interface PairingCode {
   expiresAt: Int;
 }
 
+/**
+ * POST /api/handover, with the registration of the working server as `Authorization: Bearer <machineId>.<token>`: what
+ * gasho-daemon kept while the screens were connected to it directly, without a Gasho server (4rtofl/Gasho.Epic#2164),
+ * handed to the Gasho server it was registered with. The Gasho server keeps all of it or none, what it has already stays
+ * as it is, and the same one taken twice changes nothing more (Gasho.Hub's docs/direct-handover.md). A Gasho server
+ * without it answers 404, and gasho-daemon keeps what it has.
+ */
+export interface HandoverRequest {
+  /**
+   * The settings, by the keys the Gasho server keeps them under (its table meta), as it writes them: a key it does not
+   * take is left out.
+   */
+  meta: Record<string, string>;
+  /** The headings of the sidebar's worktrees, in their order (ServerInfo.headings). */
+  headings: WorktreeHeading[];
+  /** The heading each worktree of this working server was put under, by its folder (MachineInfo.worktreeHeadings). */
+  worktreeHeadings: Record<string, string>;
+  /** The names of its worktrees, by their folder (MachineInfo.worktreeNames). */
+  worktreeNames: Record<string, string>;
+  /** Absent while nobody has changed them. */
+  sidebarItems?: SidebarItemsPrefs;
+}
+
+/**
+ * POST /api/direct/register, answered by gasho-daemon on its direct way alone (daemon/src/direct): a screen connected
+ * directly has this working server registered with a Gasho server, by a code it made there for a working server, and what
+ * gasho-daemon kept handed to it.
+ */
+export interface DirectRegisterRequest {
+  /** The Gasho server's URL (http(s)://host:port). */
+  server: string;
+  /** Not needed when this working server is registered with `server` already: what is kept is handed over again. */
+  code?: string;
+  /** The working server's name; its host name without one. */
+  name?: string;
+  /** As `register --allow-http`: also over http to a public IP address. */
+  allowHttp?: boolean;
+}
+
+/**
+ * Response of POST /api/direct/register. Once `handedOver`, gasho-daemon closes its direct way and connects to the Gasho
+ * server. Otherwise `error` says why, the direct way stays open, and it may be asked again.
+ */
+export interface DirectRegisterResponse {
+  registered: boolean;
+  handedOver: boolean;
+  error?: string;
+}
+
 /** A branch or tag that points at a commit. */
 export interface GitRef {
   name: string;
