@@ -130,7 +130,7 @@ priv fn t_shows(file: str, name: str) needs { std.sys.Fs } {
     t_write(file, "{\"oauthAccount\":{\"planDisplayName\":\"$name\"}}")
 }
 
-priv fn t_plan(mut b: Book, id: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+priv fn t_plan(mut b: Book, id: str) -> Option<str> needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     let _ = t_refresh(mut b, .Claude)
     t_row(b, .Claude, id).plan
 }
@@ -227,7 +227,7 @@ test "a claude login relays the url and the code saves the account and switching
 }
 
 /// Logs a new account of Claude Code in with the code `code`; its id ("" when it was not added).
-pub fn t_claude_in(mut t: Setup, code: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+pub fn t_claude_in(mut t: Setup, code: str) -> Result<(), str> needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
     let u = t_login_start(mut t.book, .Claude)?
     let r = t_code(mut t.book, mut u, code)
     t_end(move u)
@@ -423,7 +423,7 @@ test "what a login s cli said is logged without the code typed into it nor the u
     assert said("visit https://claude.ai/oauth/authorize?code=true&state=abc\r\n", .None) == "visit https://claude.ai/oauth/authorize?…"
 }
 
-priv fn t_used(b: Book, id: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+priv fn t_used(b: Book, id: str) -> str needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     match try { read_codex_limits_of(b.o, b.env(.Codex, id))? } {
         .Ok(r) => match r.get("rateLimits") {
             .Some(l) => match l.get("primary") {
@@ -467,7 +467,7 @@ test "what agy login status says keeps only its login and email address" {
 }
 
 /// Logs a new account of Antigravity in with the code `code`; its id.
-pub fn t_agy_in(mut t: Setup, code: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+pub fn t_agy_in(mut t: Setup, code: str) -> str needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
     let u = t_login_start(mut t.book, .Antigravity)?
     assert u.shown.needs_code && u.shown.user_code.is_none()
     assert u.shown.url.starts_with("https://accounts.google.com/o/oauth2/auth?")

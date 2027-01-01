@@ -23,12 +23,12 @@ priv fn ag_folders(t: Setup, agent: Agent) -> str needs { std.sys.Fs } {
 }
 
 /// Logs in to Claude Code's account `account` of the organization `org`, always with the same email address.
-priv fn ag_claude_in(mut t: Setup, account: str, org: str, token: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+priv fn ag_claude_in(mut t: Setup, account: str, org: str, token: str) -> Result<(), str> needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
     t_claude_in(mut t, "id:$account:$org:$token")?
 }
 
 /// The login a session of Claude Code started now with the account `id` has, as its CLI finds it.
-priv fn ag_claude_login(t: Setup, b: Book, id: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+priv fn ag_claude_login(t: Setup, b: Book, id: str) -> str needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let env = b.prepare(.Claude, id)
     let args: Vec<str> = ["auth".clone(), "token".clone()]
     match try { account_command(t.path("bin/claude"), args, env)? } {
@@ -43,7 +43,7 @@ priv fn ag_home_is(t: Setup, account: str, org: str) needs { std.sys.Fs } {
 }
 
 /// Logs in to Codex with what `auth` holds, and waits until the login is over.
-priv fn ag_codex_in(mut t: Setup, auth: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+priv fn ag_codex_in(mut t: Setup, auth: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
     let _ = try std.sys.Fs.remove(t.path("bin/approve"))
     let u = t_login_start(mut t.book, .Codex)?
     // In one step: the fake reads it as soon as it is there.
@@ -72,7 +72,7 @@ priv fn ag_nothing_was_logged_out(t: Setup) needs { std.sys.Fs } {
     for c in t_calls(t, "agy") { assert !c.starts_with("logout") }
 }
 
-priv fn ag_logged_in(t: Setup, b: Book, agent: Agent, id: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+priv fn ag_logged_in(t: Setup, b: Book, agent: Agent, id: str) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     logged_in(b.o, agent, b.row(agent, id))
 }
 
@@ -105,7 +105,7 @@ test "logging in again to an added claude account renews its login and adds no r
     }
 }
 
-priv fn ag_kept(t: Setup, b: Book, id: str, other: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+priv fn ag_kept(t: Setup, b: Book, id: str, other: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     assert b.default_id(.Claude) == id
     assert b.cvp(id) && !b.cvp(other) && !b.cvp(HOME)
     // A session keeps its account by its id: the same one, still there, with a login that works.
@@ -304,7 +304,7 @@ test "logging in again to an added antigravity account renews its login and adds
 }
 
 /// The id of the login of Antigravity with `code`, when it adds no row: the row renewed, as the listed one.
-priv fn ag_agy_home(mut t: Setup, code: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+priv fn ag_agy_home(mut t: Setup, code: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
     let u = t_login_start(mut t.book, .Antigravity)?
     assert t_code(mut t.book, mut u, code) is .Ok(_)
     t_end(move u)

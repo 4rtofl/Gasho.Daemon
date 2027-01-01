@@ -389,7 +389,7 @@ pub fn intercept(mut d: gasho.daemon.Daemon, move flow: gasho.daemon.sessions.Fl
             .StopTasks { id, task_id: _, to: _ } => has(d.antigravity, id)
             .Fork { id, name: _, chrome: _, account: _, to: _ } => has(d.antigravity, id)
             // A conversation Claude Code has no transcript for may be theirs, or Codex's.
-            .Resume { id, account: _, open, to: _ } => !open && gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, id).is_none()
+            .Resume { id, account: _, open, to: _ } => !open && others_available(d) && gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, id).is_none()
             .HibernateIdle { after_ms } => {
                 d.antigravity.requests.push(Request.Hibernate { after_ms: after_ms })
                 d.codex.asked.push(.Hibernate { after_ms: after_ms })
@@ -548,6 +548,15 @@ priv fn request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
             run_job(mut d, mut l, a, .CodexModels { on: on, bin: bin, home: home, account: account })
         }
     }
+}
+
+/// Whether an agent other than Claude Code could have a conversation: Codex, Antigravity or Qwen Code is usable.
+priv fn others_available(d: gasho.daemon.Daemon) -> bool {
+    usable(d.antigravity.agy_info) || usable(d.antigravity.qwen_info) || usable(d.codex.info)
+}
+
+priv fn usable(info: Option<gasho.proto.AgentInfo>) -> bool {
+    match info { .Some(i) => i.status == .Available, .None => false }
 }
 
 /// Codex's past conversations are asked of codex-acp while its sessions start over it: with what it takes. None while
@@ -1466,7 +1475,7 @@ priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         }
         .Append { id, entries } => {
             let had: Vec<gasho.proto.TranscriptEntry> = match d.antigravity.records.remove(id.clone()) { .Some(x) => move x, .None => Vec.new() }
-            let _ = d.antigravity.records.put(id.clone(), gasho.daemon.sessions.add_records(move had, entries, RECORDS_KEPT))
+            let _ = d.antigravity.records.put(id.clone(), gasho.daemon.sessions.keep_records(move had, entries, RECORDS_KEPT))
             d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptAppend(gasho.proto.DaemonToHubTranscriptAppend { entries: move entries, session_id: move id }))
         }
         .Turn { id, turn } => {

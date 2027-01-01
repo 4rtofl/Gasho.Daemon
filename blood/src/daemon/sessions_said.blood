@@ -283,7 +283,7 @@ pub fn last_steps(entries: [gasho.proto.TranscriptEntry]) -> Option<gasho.json.V
 // ---- of a session ---------------------------------------------------------------------------------------------------
 
 /// The entries of a session's conversation just before the entry `before` (its last ones without it), and where they
-/// start. Codex's and the agents' over ACP are read from the entries kept of them (add_records).
+/// start. Codex's and the agents' over ACP are read from the entries kept of them (keep_records).
 priv fn page_before(mut d: gasho.daemon.Daemon, id: str, before: Option<i64>) -> Result<ReadPage, str> needs { std.sys.Fs, std.sys.Clock } {
     if codex_has(d, id) { return .Ok(record_page(d.codex.records, id, before)) }
     if acp_has(d, id) { return .Ok(record_page(d.antigravity.records, id, before)) }
@@ -303,7 +303,7 @@ pub fn was_turn_cut(mut d: gasho.daemon.Daemon, id: str) -> bool needs { std.sys
 }
 
 /// `entries` added to what is kept of a conversation, each in the place of one with its id, and at most `kept` of them.
-pub fn add_records(move had: Vec<gasho.proto.TranscriptEntry>, entries: Vec<gasho.proto.TranscriptEntry>, kept: u64) -> Vec<gasho.proto.TranscriptEntry> {
+pub fn keep_records(move had: Vec<gasho.proto.TranscriptEntry>, entries: Vec<gasho.proto.TranscriptEntry>, kept: u64) -> Vec<gasho.proto.TranscriptEntry> {
     let all = move had
     for e in entries {
         let at: Option<u64> = .None

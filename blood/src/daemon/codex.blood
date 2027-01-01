@@ -801,7 +801,14 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
                 gasho.daemon.sessions.emit_capabilities(mut d)
                 // Its models, once it is found: not at each look, which would start the app-server of a Codex that does
                 // not say them again and again.
-                if available { d.codex.due.push("codex.models".clone()) }
+                // Over codex-acp, its models are read first (the app-server's when it does not say them).
+                if available {
+                    if gasho.settings.read(d.cfg.state_dir).codex_acp {
+                        d.antigravity.requests.push(.CodexModels)
+                    } else {
+                        d.codex.due.push("codex.models".clone())
+                    }
+                }
             }
         }
         .ChatFolder(dir) => gasho.daemon.sessions.add_chat_folder(mut d, dir)
@@ -826,7 +833,7 @@ priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         }
         .Append { id, entries } => {
             let had: Vec<gasho.proto.TranscriptEntry> = match d.codex.records.remove(id.clone()) { .Some(x) => move x, .None => Vec.new() }
-            let _ = d.codex.records.put(id.clone(), gasho.daemon.sessions.add_records(move had, entries, 600u64))
+            let _ = d.codex.records.put(id.clone(), gasho.daemon.sessions.keep_records(move had, entries, 600u64))
             d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptAppend(gasho.proto.DaemonToHubTranscriptAppend { entries: move entries, session_id: move id }))
         }
         .Turn { id, turn } => {
