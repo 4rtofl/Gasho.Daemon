@@ -85,6 +85,11 @@ pub struct Asleep {
     /// the look at their inputs that gives them.
     pub(crate) reopening: Mutex<HashSet<String>>,
     sweeping_idle: AtomicBool,
+    /// The rows of Claude Code's accounts that are one account are being made one (merge.rs), and may be.
+    merging: AtomicBool,
+    merge_ready: AtomicBool,
+    /// The sessions that did not come back with the account kept of two that are one: they stay with theirs.
+    stays: Mutex<HashSet<String>>,
     /// No look at the /model picker just for the model names before this time (ms; models.rs).
     pub(crate) next_models_probe: Mutex<i64>,
     /// Sessions where a /model picker may still open from a look at the model names, and until when (ms) to watch them.
@@ -875,32 +880,39 @@ impl Daemon {
         else {
             return asleep_result(session_id);
         };
-        // The account it was started with.
-        if account
-            .as_ref()
-            .is_some_and(|a| !self.accounts.has(crate::accounts::Agent::Claude, a))
-        {
+        // The account it was started with, or the one that is now.
+        if account.as_ref().is_some_and(|a| {
+            !self
+                .accounts
+                .has(crate::accounts::Agent::Claude, &self.accounts.kept(a))
+        }) {
             return self.wake_failed(session_id, ACCOUNT_GONE).await;
         }
         let id = session_id.to_string();
-        let start = |claude_args: Vec<String>| ClaudeStart {
+        let start = |claude_args: Vec<String>, account: Option<String>, trust: bool| ClaudeStart {
             claude_args,
             resuming: true,
+            trust,
             chrome: m.chrome,
             chat: m.is_chat(),
             options: m.start_options(),
-            account: account.clone(),
+            account,
             accept: Some({
                 let id = id.clone();
                 Arc::new(move |s: &str| s == id)
             }),
-            ..ClaudeStart::default()
         };
         let running = self.asleep().interrupted.lock().unwrap().remove(session_id);
         let started = if let Some((terminal, pid)) = running {
             log!("going on with bringing {} ({session_id}) back in {terminal}", m.name);
-            self.claude_listed(&terminal, pid, &m.cwd, &m.name, &start(Vec::new()))
-                .await
+            self.claude_listed(
+                &terminal,
+                pid,
+                &m.cwd,
+                &m.name,
+                &start(Vec::new(), account.clone(), m.trusted),
+            )
+            .await
         } else {
             let rows = match self.list_claude(self.claude_account_of(session_id).as_deref()).await {
                 Ok(r) => r,
@@ -942,6 +954,10 @@ impl Daemon {
                         .await;
                 }
             }
+            // From here it is started anew: with the one kept, where its account is one of two that are one (merge.rs).
+            let account = account.map(|a| self.account_to_wake(session_id, &a));
+            self.give_account(session_id, account.clone());
+            let trust = self.managed().get(session_id).is_some_and(|m| m.trusted);
             let resuming_in = terminal_name(&m.name, None);
             if let Some(h) = self.managed().get_mut(session_id).and_then(|m| m.hibernated.as_mut()) {
                 h.resuming_in = Some(resuming_in.clone());
@@ -956,7 +972,8 @@ impl Daemon {
             if h.unused == Some(true) {
                 args[0] = "--session-id".into();
             }
-            self.start_claude(&m.cwd, &m.name, start(args), Some(resuming_in)).await
+            self.start_claude(&m.cwd, &m.name, start(args, account, trust), Some(resuming_in))
+                .await
         };
         let started = match started {
             Ok(s) => s,
@@ -1019,6 +1036,7 @@ impl Daemon {
                 // What was scheduled ended with the Claude Code before this one.
                 s.set_scheduled_at(None);
                 s.hibernated = None;
+                s.trusted = false;
                 if kept {
                     s.woken_from = Some(Hibernated {
                         resuming_in: None,
@@ -1160,12 +1178,18 @@ impl Daemon {
             return error("チャットのセッションは、Claude in Chrome つきではフォークできません。");
         }
         let source_id = session_id.to_string();
+        // As the session itself would come back (merge.rs).
+        let trust = source
+            .account
+            .as_ref()
+            .is_some_and(|own| (source.trusted && *own == account) || self.trusted_before(own, &account, &source.cwd));
         let started = self
             .start_claude(
                 &source.cwd,
                 &checked,
                 ClaudeStart {
                     claude_args: vec!["--resume".into(), session_id.into(), "--fork-session".into()],
+                    trust,
                     chrome: with_chrome,
                     chat,
                     // The copy gets its own id; never take the session it was forked from for it.
@@ -1173,7 +1197,6 @@ impl Daemon {
                     resuming: true,
                     account: Some(account.clone()),
                     options: source.start_options(),
-                    ..ClaudeStart::default()
                 },
                 None,
             )
@@ -1300,9 +1323,7 @@ impl Daemon {
                     Ok(a) => a,
                     Err(e) => return error(e),
                 };
-                if let Some(m) = self.managed().get_mut(session_id) {
-                    m.account = Some(picked);
-                }
+                self.give_account(session_id, Some(picked));
                 self.save_managed().await;
             }
             return self.wake_asked(session_id);
@@ -1450,6 +1471,7 @@ fn still_runs(pid: i64, id: &str, rows: &[AgentRow]) -> bool {
             .any(|r| r.pid == Some(Int(pid)) && r.session_id.as_deref() == Some(id))
 }
 
+mod merge;
 mod orchestrate;
 mod switch;
 #[cfg(test)]

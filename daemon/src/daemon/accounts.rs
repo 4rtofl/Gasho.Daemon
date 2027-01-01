@@ -312,6 +312,11 @@ impl Daemon {
         if let Some(api) = own.as_ref().filter(|a| self.accounts.is_api(a)) {
             return Some(api.clone());
         }
+        // Its account may be another's row by now (accounts/merge.rs).
+        let own = own.map(|a| match self.accounts.has(Agent::Claude, &a) {
+            true => a,
+            false => self.accounts.kept(&a),
+        });
         Some(
             own.filter(|a| self.accounts.has(Agent::Claude, a))
                 .unwrap_or_else(|| self.accounts.default_id(Agent::Claude)),
@@ -332,8 +337,13 @@ impl Daemon {
             Some(AgentKind::Antigravity) => Agent::Antigravity,
             _ => Agent::Claude,
         };
+        // Of two rows of one account, the one kept (accounts/merge.rs).
+        let kept = |id: String| match of {
+            Agent::Claude => self.accounts.kept(&id),
+            _ => id,
+        };
         let Some(asked) = asked else {
-            return Ok(otherwise.unwrap_or_else(|| self.accounts.default_id(of)));
+            return Ok(kept(otherwise.unwrap_or_else(|| self.accounts.default_id(of))));
         };
         if !matches!(
             agent,
@@ -341,10 +351,28 @@ impl Daemon {
         ) {
             return Err(NO_PICK_HERE.into());
         }
-        if !self.accounts.has(of, asked) {
+        let asked = kept(asked.to_string());
+        if !self.accounts.has(of, &asked) {
             return Err(UNKNOWN_ACCOUNT.into());
         }
-        Ok(asked.to_string())
+        Ok(asked)
+    }
+
+    /// The account `gone` of Claude Code is `into` now (accounts/merge.rs): what is kept by its id goes by that.
+    pub(crate) fn account_renamed(&self, gone: &str, into: &str) {
+        self.limits.rename(Agent::Claude, gone, into);
+        self.handoffs.rename_account(gone, into);
+        self.reroutes.rename_account(gone, into);
+    }
+
+    /// Whether no copy of a session is asked, nor waits to be (ask_copy.rs).
+    pub(crate) fn copies_idle(&self) -> bool {
+        self.ask_copies.is_idle()
+    }
+
+    /// Whether this version was just started by an update, and may still be taken back (trial.rs).
+    pub(crate) fn is_on_trial(&self) -> bool {
+        self.updater.get().is_some_and(|u| u.on_trial())
     }
 
     /// What `claude agents` runs with besides gasho-daemon's environment: the account `account` (while saved, else the

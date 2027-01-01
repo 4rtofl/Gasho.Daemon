@@ -151,6 +151,10 @@ pub struct ManagedSession {
     /// before gasho-daemon kept it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The person trusted its folder with the account it had before `account`, which is the same one: Claude Code's
+    /// question about it is answered as the session next comes back (Daemon::trusted_before).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trusted: bool,
     /// The ids the session had before, oldest first: /clear (and /resume) make Claude Code go on in the same process
     /// under a new id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -301,6 +305,7 @@ impl ManagedSession {
             prompt_hook: true,
             simplify: false,
             account: None,
+            trusted: false,
             previous_ids: None,
             released_ids: None,
             hibernated: None,

@@ -27,6 +27,11 @@ impl Starting {
         StartingHere { _folder: folder }
     }
 
+    /// Whether any session is starting.
+    pub(crate) fn any(&self) -> bool {
+        self.0.lock().unwrap().iter().any(|f| f.strong_count() > 0)
+    }
+
     /// Whether a session is starting in `top` or in a folder inside it.
     pub(crate) fn inside(&self, top: &Path) -> bool {
         let mut all = self.0.lock().unwrap();
@@ -47,14 +52,16 @@ mod tests {
         std::fs::create_dir_all(w.join("sub")).unwrap();
         std::os::unix::fs::symlink(&w, top.join("link")).unwrap();
         let s = Starting::default();
+        assert!(!s.any());
         let a = s.begin(&w.join("sub").to_string_lossy());
         // By the folder a link leads to.
         let b = s.begin(&top.join("link").to_string_lossy());
         assert!(s.inside(&w) && !s.inside(&other));
         drop(a);
         assert!(s.inside(&w) && !s.inside(&w.join("sub")));
+        assert!(s.any());
         drop(b);
-        assert!(!s.inside(&w));
+        assert!(!s.inside(&w) && !s.any());
         // One that is not there does not start, and is told by the name it was given.
         let _c = s.begin(&other.to_string_lossy());
         assert!(s.inside(&other));

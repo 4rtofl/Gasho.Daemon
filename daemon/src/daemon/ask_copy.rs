@@ -245,6 +245,11 @@ pub(crate) struct AskCopies {
 }
 
 impl AskCopies {
+    /// Whether none is asked, nor waits to be.
+    pub(super) fn is_idle(&self) -> bool {
+        self.slots.available_permits() == MAX_COPIES
+    }
+
     pub(super) fn new(plugin_data_dir: &Path) -> AskCopies {
         AskCopies {
             root: plugin_data_dir.join(FOLDER),

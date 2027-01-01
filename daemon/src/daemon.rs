@@ -726,6 +726,7 @@ impl Daemon {
         d.refresh_now.notify_one();
         d.wake_interrupted();
         d.trial_started(on_trial);
+        d.start_merging();
 
         // Stopped by the service manager, kill or Ctrl+C: main.rs's signal task ends it (`quit`).
         let code = loop {
@@ -1679,6 +1680,7 @@ impl Daemon {
     pub(crate) async fn refresh_claude(self: &Arc<Self>) {
         self.refresh_claude_cli().await;
         self.refresh_model_catalogs().await;
+        self.merge_accounts_now_read().await;
     }
 
     /// Reads the models Claude Code offers each account (Accounts::refresh_catalogs); tells the Gasho server when they,
@@ -1691,7 +1693,7 @@ impl Daemon {
     }
 
     /// Looks at Claude Code and its accounts' logins.
-    async fn refresh_claude_cli(self: &Arc<Self>) {
+    pub(crate) async fn refresh_claude_cli(self: &Arc<Self>) {
         use crate::accounts::Agent;
         let read = self.claude_read.fetch_add(1, Ordering::SeqCst) + 1;
         let default = self.accounts.default_id(Agent::Claude);

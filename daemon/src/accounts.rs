@@ -22,7 +22,8 @@
 // An account of Claude Code may also be an API connection (api.rs): a folder of its own as above, without a login,
 // whose sessions reach the API at its URL with its key.
 //
-// Logging in to an account that is listed already adds none: its login is renewed (again.rs).
+// Logging in to an account that is listed already adds none: its login is renewed (again.rs). Rows that are one account
+// of Claude Code all the same are made one (merge.rs).
 //
 // Antigravity's CLI (agy) has no variable for its folder: it keeps its login in ~/.gemini/antigravity-cli/ (4rtofl/
 // Gasho.Daemon#231). An account added from Gasho is a folder given to its agy as HOME, which holds a .gemini/ of its own
@@ -57,6 +58,7 @@ mod api;
 mod codex_acp;
 mod guard;
 mod memory;
+mod merge;
 mod pty;
 mod stdio_rpc;
 #[cfg(test)]
@@ -250,6 +252,9 @@ pub struct SavedAgent {
     /// it, beside it (Claude Code's only; again.rs).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub names: BTreeMap<String, Vec<String>>,
+    /// The rows made one with another, by the id they had (Claude Code's only; merge.rs).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub merged: BTreeMap<String, merge::Merged>,
 }
 
 impl Default for SavedAgent {
@@ -261,6 +266,7 @@ impl Default for SavedAgent {
             cvp: BTreeSet::new(),
             identities: BTreeMap::new(),
             names: BTreeMap::new(),
+            merged: BTreeMap::new(),
         }
     }
 }
@@ -308,6 +314,13 @@ impl Saved {
             a.names.retain(|id, names| {
                 names.retain(|n| is_account_id(n) && !accounts.contains(n));
                 agent == Agent::Claude && accounts.contains(id) && !names.is_empty()
+            });
+            // Also where the one it went to is gone since: the row's folder may still be there.
+            a.merged.retain(|id, m| {
+                agent == Agent::Claude
+                    && is_account_id(id)
+                    && !accounts.contains(id)
+                    && (m.into == HOME || is_account_id(&m.into))
             });
         }
         self
@@ -650,6 +663,10 @@ pub struct Accounts {
     catalog_people: Mutex<HashMap<String, Option<String>>>,
     /// The accounts of Claude Code logged in again (login_renewed), whose models are asked again at once.
     catalog_again: Mutex<HashSet<String>>,
+    /// The rows that wait to be made one with another (merge.rs).
+    waiting: Mutex<merge::Waiting>,
+    /// One login kept, logout or merge of rows at a time.
+    arranging: tokio::sync::Mutex<()>,
 }
 
 /// The login the models of an account were read for: its email address and plan.
@@ -700,6 +717,8 @@ impl Accounts {
             catalog_reading: tokio::sync::Mutex::new(()),
             catalog_people: Mutex::new(HashMap::new()),
             catalog_again: Mutex::new(HashSet::new()),
+            waiting: Mutex::default(),
+            arranging: tokio::sync::Mutex::new(()),
         });
         for agent in Agent::ALL {
             let listed: Vec<String> = {
@@ -712,7 +731,8 @@ impl Accounts {
             };
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if is_account_id(&name) && !listed.contains(&name) {
+                if is_account_id(&name) && !listed.contains(&name) && (agent != Agent::Claude || me.clear_merged(&name))
+                {
                     let _ = std::fs::remove_dir_all(entry.path());
                 }
             }
@@ -1328,6 +1348,9 @@ impl Accounts {
 
     /// Makes `id` the default of `agent`. Gives whether it changed.
     pub async fn set_default(&self, agent: Agent, id: &str) -> Result<bool, String> {
+        // A screen may still have a row that goes.
+        let kept = (agent == Agent::Claude).then(|| self.kept(id));
+        let id = kept.as_deref().unwrap_or(id);
         if !self.ids(agent).iter().any(|i| i == id) {
             return Err(NO_ACCOUNT.into());
         }
@@ -1384,6 +1407,7 @@ impl Accounts {
     /// Logs an account out with the agent's CLI. One added from Gasho is then forgotten, with its folder. Gives whether
     /// the default changed (to "home").
     pub async fn logout(&self, agent: Agent, id: &str) -> Result<bool, String> {
+        let _arranging = self.arranging.lock().await;
         if !self.ids(agent).iter().any(|i| i == id) {
             return Err(NO_ACCOUNT.into());
         }
@@ -1675,6 +1699,7 @@ impl Accounts {
     /// Saves the account a login logged in, with a link for each entry of "home"; or, when that account is listed
     /// already, renews its login (again.rs).
     async fn keep_login(&self, agent: Agent, login_id: &str) -> Result<(), String> {
+        let _arranging = self.arranging.lock().await;
         let (id, dir) = {
             let mut logins = self.logins.lock().unwrap();
             let l = logins

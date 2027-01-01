@@ -96,6 +96,11 @@ struct Term {
     live: IndexMap<String, i64>,
     /// What the screen shows in place of the prompt box drawn from the rest.
     screen: Option<String>,
+    /// The Claude Codes started ask whether to trust the folder, and are listed once that is answered with "Yes": whether
+    /// the cursor is there.
+    asks_trust: Option<bool>,
+    /// How `claude agents` lists the one that asks, once it is answered.
+    listed_then: Option<Value>,
     /// A file read as a terminal starts, and what it held then.
     read_at_start: Option<PathBuf>,
     read: Vec<String>,
@@ -151,9 +156,14 @@ impl SessionTerminal for FakeTerm {
             }
             t.started.push(o);
             t.procs.push(c);
-            drop(t);
             let id = self.listed_as.lock().unwrap().clone();
-            self.agents(json!([row(pid, &id, &self.folder)]));
+            let listed = json!([row(pid, &id, &self.folder)]);
+            if t.asks_trust.is_some() {
+                t.listed_then = Some(listed);
+                self.agents(json!([]));
+            } else {
+                self.agents(listed);
+            }
             Ok(pid)
         };
         Box::pin(async move { r })
@@ -162,6 +172,10 @@ impl SessionTerminal for FakeTerm {
     fn screen<'a>(&'a self, _: &'a str) -> TBoxFuture<'a, Result<Screen, String>> {
         let t = self.t();
         if let Some(text) = t.screen.clone() {
+            return Box::pin(async move { Ok(plain_screen(&text)) });
+        }
+        if let Some(on_yes) = t.asks_trust.filter(|_| t.listed_then.is_some()) {
+            let text = crate::screen::tests::trust_screen(on_yes, &[]);
             return Box::pin(async move { Ok(plain_screen(&text)) });
         }
         let rule = "─".repeat(50);
@@ -187,6 +201,13 @@ impl SessionTerminal for FakeTerm {
         let mut hold = None;
         for k in keys {
             match *k {
+                "Up" | "Down" if t.asks_trust.is_some() => t.asks_trust = Some(true),
+                "Enter" if t.asks_trust == Some(true) => {
+                    t.asks_trust = None;
+                    if let Some(listed) = t.listed_then.take() {
+                        self.agents(listed);
+                    }
+                }
                 "Esc" if t.esc == Esc::Fails => return Box::pin(async { Err("no terminal".to_string()) }),
                 "Esc" if t.esc == Esc::Taken && t.footer == AT_LIMIT => t.footer = "  ? for shortcuts".into(),
                 "Ctrl u" | "Backspace" => t.typed.clear(),
@@ -295,6 +316,19 @@ fn make(
     end_wait: Duration,
     mcp_program: Option<PathBuf>,
 ) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    make_hibernating(dir, claude_dir, claude, term, end_wait, mcp_program, Some(HOUR))
+}
+
+/// `make`, with how long the sessions are left alone before they hibernate (none: they never do by themselves).
+fn make_hibernating(
+    dir: &Path,
+    claude_dir: &Path,
+    claude: &str,
+    term: &Arc<FakeTerm>,
+    end_wait: Duration,
+    mcp_program: Option<PathBuf>,
+    hibernate_after_ms: Option<i64>,
+) -> (Arc<Daemon>, tokio::sync::mpsc::UnboundedReceiver<String>) {
     let cfg = DaemonConfig {
         hub_url: "ws://127.0.0.1:1".into(),
         server: None,
@@ -322,8 +356,9 @@ fn make(
         gh_bin: "gh".into(),
         attachments_dir: dir.join("attachments"),
         claude_tmp_dir: dir.join("claude-tmp"),
-        hibernate_after_ms: Some(HOUR),
-        mock_home: None,
+        hibernate_after_ms,
+        // The .claude.json of "home" is in `claude_dir`: not the one of who runs the tests.
+        mock_home: Some(dir.join("mocks")),
     };
     let mut launched = Launched::new(term.clone(), dir.join("managed.json"), "/x/host".into(), None);
     launched.enter_wait = Duration::from_millis(400);
@@ -899,6 +934,9 @@ fn the_effort_level_and_the_work_claude_scheduled_are_kept_for_after_clear() {
 }
 
 // ---- forks and conversations opened again (launch.test.ts) ----
+
+/// The rows of one account made one (4rtofl/Gasho.Epic#2156).
+mod merge;
 
 const FORK: &str = "33333333-2222-3333-4444-777777777777";
 

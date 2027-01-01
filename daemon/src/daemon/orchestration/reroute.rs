@@ -110,6 +110,19 @@ impl Reroutes {
         }
     }
 
+    /// The account `gone` of Claude Code is `into` now.
+    pub(in crate::daemon) fn rename_account(&self, gone: &str, into: &str) {
+        let of_it = |g: &Given| g.rerouted.iter().any(|r| r.limit.account.as_deref() == Some(gone));
+        if !self.given.lock().unwrap().values().any(of_it) {
+            return;
+        }
+        self.change(|all| {
+            for r in all.values_mut().flat_map(|g| &mut g.rerouted) {
+                super::handoff::rename_in(&mut r.limit, gone, into);
+            }
+        });
+    }
+
     pub(super) fn forget(&self, id: &str) {
         self.change(|all| {
             all.remove(id);
