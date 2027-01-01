@@ -213,7 +213,13 @@ fn pageBefore(c: *Central, arena: Allocator, id: []const u8, before: ?i64, why: 
         if (p.why) |e| return notRead(arena, why, e);
         return .{ .entries = p.entries, .start = p.start };
     }
-    const p = try reading.transcriptPage(c, arena, id, before, page) orelse return why.fail(arena, "{s}", .{orchestration.no_session});
+    const got = reading.transcriptPage(c, arena, id, before, page) catch |e| switch (e) {
+        error.Canceled => return error.Canceled,
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return notRead(arena, why, try @import("../base/why.zig").osError(arena, e)),
+    };
+    // A conversation not followed, or without a transcript yet, has nothing said in it.
+    const p = got orelse return .{ .entries = &.{}, .start = 0 };
     return .{ .entries = p.entries, .start = p.start };
 }
 
@@ -279,4 +285,22 @@ test "a conversation ends cut until something is said after the mark of it" {
     defer std.testing.allocator.free(ran[2].blocks);
     try std.testing.expect(try endsCut(a, &ran));
     try std.testing.expect(!try endsCut(a, &.{}));
+}
+
+test "the steps of a session whose transcript went away are none" {
+    const daemon_test = @import("daemon_test.zig");
+    var t: daemon_test.Test = undefined;
+    try t.init(.{});
+    defer t.deinit();
+    _ = try t.projects();
+    const file = try t.transcriptOf("s1");
+    try t.write(file, "{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"content\":\"直して\"}}\n");
+    try t.track("s1", t.dir);
+    try t.follow("s1");
+    try std.Io.Dir.cwd().deleteFile(std.testing.io, file);
+    try std.testing.expect(try stepsIn(t.c, t.alloc(), "s1") == null);
+    var why: Why = .{};
+    try std.testing.expectError(error.Failed, pageBefore(t.c, t.alloc(), "s1", null, &why));
+    // A session not followed has nothing said in it.
+    try std.testing.expectEqual(0, (try pageBefore(t.c, t.alloc(), "s2", null, &why)).entries.len);
 }

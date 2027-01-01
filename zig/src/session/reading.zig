@@ -822,8 +822,13 @@ fn makeTitleOf(c: *Central, id: []const u8, reply: []const u8, poll: bool) !void
     const turns = try turnsNow(c, a, id) orelse return;
     if (turns.len == 0) return;
     const turn = turns[turns.len - 1];
+    // A turn of Claude Code's (`poll`) is titled with the session's account; Codex's and Antigravity's, whose ids say
+    // nothing of Claude Code's accounts, with the default's.
     const env = if (accounts_area.of(c.d)) |x|
-        try x.prepare(a, .claude, try accounts_area.claudeAccountOf(c.d, a, id))
+        if (poll)
+            try x.prepare(a, .claude, try accounts_area.claudeAccountOf(c.d, a, id))
+        else
+            try x.env(a, .claude, try x.defaultId(a, .claude))
     else
         try c.defaultClaudeEnv(a);
     try makeTitle(c, id, turn, reply, env);
@@ -1088,9 +1093,10 @@ pub fn screenShows(
     defer c.mutex.unlock(c.io);
     const t = c.tracked.get(session_id) orelse return false;
     var info = t.info;
-    var changed = false;
+    // Compared at the end: the line above the prompt box and the rule above it may say different things.
+    const before = .{ info.effort, info.ultracode, info.fast };
+    var named = false;
     if (status) |s| {
-        changed = changed or info.effort != s.effort or info.ultracode != s.ultracode;
         info.effort = s.effort;
         conv.shown_effort = s.effort;
         conv.shown_ultracode = s.ultracode;
@@ -1098,20 +1104,17 @@ pub fn screenShows(
     }
     if (ultracode != null) {
         conv.shown_ultracode = ultracode;
-        changed = changed or info.ultracode != ultracode;
         info.ultracode = ultracode;
     }
-    if (fast) {
-        changed = changed or info.fast != true;
-        info.fast = true;
-    }
+    if (fast) info.fast = true;
     if (conv.meta.model == null) if (banner) |b| {
         const own = try c.gpa.dupe(u8, b);
         if (conv.banner_model) |old| c.gpa.free(old);
         conv.banner_model = own;
-        changed = changed or info.model == null or !std.mem.eql(u8, info.model.?, b);
+        named = info.model == null or !std.mem.eql(u8, info.model.?, b);
         info.model = own;
     };
+    const changed = named or before[0] != info.effort or before[1] != info.ultracode or before[2] != info.fast;
     try t.set(info);
     return changed;
 }
@@ -1184,4 +1187,18 @@ pub fn tmpOfTrackedScratchpads(c: *Central, arena: Allocator) !std.array_hash_ma
         }
     }
     return named;
+}
+
+// ---- tests ----------------------------------------------------------------------------------------------------------
+
+test "a screen whose line and rule disagree leaves the session as it was" {
+    const daemon_test = @import("daemon_test.zig");
+    var t: daemon_test.Test = undefined;
+    try t.init(.{});
+    defer t.deinit();
+    try t.track("s1", t.dir);
+    t.setRefreshed();
+    try std.testing.expect(try screenShows(t.c, "s1", .{ .effort = .high, .ultracode = false }, null, false, null));
+    // The line says ultracode, the rule that it is off: what the session had.
+    try std.testing.expect(!try screenShows(t.c, "s1", .{ .effort = .high, .ultracode = true }, false, false, null));
 }
