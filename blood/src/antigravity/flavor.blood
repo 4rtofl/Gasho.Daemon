@@ -2,8 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// What the sessions of an agent over ACP differ in (antigravity.rs's Flavor), and how a version is read. The sessions
-// themselves are not ported yet.
+// What the sessions of an agent over ACP differ in (antigravity.rs's Flavor), and how a version is read.
 namespace gasho.antigravity
 
 pub struct Flavor {

@@ -1,0 +1,198 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the tests of Antigravity's subtasks and hand-offs share (daemon/antigravity/tests.rs).
+namespace gasho.daemon.antigravity
+
+const AG_QUOTA: str = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h20m47s.\n"
+const AG_CARBON: str = "gemini-4-carbon"
+const AG_NEON: str = "gemini-4-neon"
+
+/// The text at `path` of `v`: "" when there is no text there.
+priv fn ag_str(v: gasho.json.Value, path: str) -> str {
+    match ag_value(ag_at(v, path)) { .Str(t) => t.clone(), _ => "".clone() }
+}
+
+priv fn ag_quoted(s: str) -> str { gasho.json.write(gasho.json.Value.Str(s.clone())) }
+
+/// A session of Antigravity that gives subtasks, in a fixture built with its server: its id, and the server's key.
+priv fn ag_giving(mut f: AgFix) -> (str, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let id = ag_giver(mut f, "giver")
+    let key = ag_key(f, 0u64)
+    (id, key)
+}
+
+/// A session of Claude Code with the orchestration tools, so that none of agy has run: their server's key.
+priv fn ag_claude(mut f: AgFix) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    gasho.daemon.sessions.lt_add(mut f.d, "claude-1", "t-1", gasho.daemon.sessions.lt_own_pid(), f.folder, "作業")
+    f.d.sessions.managed.list[0].orchestration = true
+    gasho.daemon.screen.bind_screen_key(mut f.d, "claude-key", "claude-1")
+    "claude-key".clone()
+}
+
+/// orchestration_collect with `args`: its answer, its text, and whether it was refused.
+priv fn ag_collect(mut f: AgFix, key: str, args: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let (v, text, error) = ag_call(mut f, key, "orchestration_collect", args)
+    assert !error
+    v
+}
+
+/// The subtask of the session `session` in an answer of orchestration_collect.
+priv fn ag_sub(r: gasho.json.Value, session: str) -> gasho.json.Value {
+    for i in 0..64u64 {
+        let s = ag_value(ag_at(r, "subtasks.$i"))
+        if s is .Null { break }
+        if ag_str(s, "session") == session { return s }
+    }
+    gasho.json.Value.Null
+}
+
+/// The only subtask of the session of `key`, as orchestration_collect tells it once it has ended.
+priv fn ag_only(mut f: AgFix, key: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let r = ag_collect(mut f, key, "{}")
+    assert ag_at(r, "subtasks.0") != "null" && ag_at(r, "subtasks.1") == "null"
+    ag_value(ag_at(r, "subtasks.0"))
+}
+
+/// The `i`th task started by a call of orchestration_delegate.
+priv fn ag_task(told: gasho.json.Value, i: u64) -> gasho.json.Value { ag_value(ag_at(told, "tasks.$i")) }
+
+/// Waits until the subtask `id` has begun to write its reply ("区切り" and "長く" have it stay there).
+priv fn ag_writing(mut f: AgFix, id: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    ag_until(mut f, { x => gasho.antigravity.fk_written_of(x.a.agy, id) == "書きはじめ。" || gasho.antigravity.fk_written_of(x.a.qwen, id) == "書きはじめ。" })
+}
+
+/// The session `id` as the screens are told it, as JSON.
+priv fn ag_shown(mut f: AgFix, id: str) -> gasho.json.Value needs { std.sys.Clock } {
+    let found = gasho.json.Value.Null
+    for s in gasho.daemon.sessions.plugin_sessions(mut f.d) {
+        if s.session_id == id { found = gasho.proto.SessionInfo.write(s) }
+    }
+    found
+}
+
+/// Its SessionInfo.subtask; "null" without one.
+priv fn ag_mark(mut f: AgFix, id: str) -> str needs { std.sys.Clock } { ag_at(ag_shown(mut f, id), "subtask") }
+
+/// Waits until the session `id` is marked as a subtask whose turn ended so.
+priv fn ag_ended(mut f: AgFix, id: str, outcome: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    for _ in 0..2000u64 {
+        if ag_str(ag_shown(mut f, id), "subtask.outcome") == outcome { return true }
+        ag_pump(mut f, 5u64)
+    }
+    false
+}
+
+/// Sends `text` to the session `id` from the screen, and waits for the end of its turn.
+priv fn ag_said_to(mut f: AgFix, id: str, text: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    f.next += 1
+    let rid = "in-${f.next}"
+    let from = gasho.daemon.sessions.lt_mark(f.d)
+    let r = ag_ask(mut f, rid, "{\"type\":\"session.input\",\"requestId\":\"$rid\",\"sessionId\":\"$id\",\"text\":${ag_quoted(text)}}")
+    if ag_at(r, "ok") != "true" { return false }
+    for _ in 0..4000u64 {
+        for m in gasho.daemon.sessions.lt_since(f.d, from, "hook") {
+            if ag_at(m, "event.event") == "\"Stop\"" && ag_at(m, "event.sessionId") == "\"$id\"" { return true }
+        }
+        ag_pump(mut f, 5u64)
+    }
+    false
+}
+
+/// Waits until the subtask `id` asks the person for something, and refuses it on the screen.
+priv fn ag_refuse(mut f: AgFix, id: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    if !ag_until(mut f, { x => ag_asked(x, id) != "" }) { return false }
+    let p = ag_asked(f, id)
+    f.next += 1
+    let rid = "refuse-${f.next}"
+    let r = ag_ask(mut f, rid, "{\"type\":\"permission.answer\",\"requestId\":\"$rid\",\"sessionId\":\"$id\",\"permissionId\":\"$p\",\"decision\":\"deny\"}")
+    ag_at(r, "ok") == "true"
+}
+
+/// The limits of agy's models as usage.get has read them just now: of each, its name, the share used of its five hours,
+/// and in how many hours they are reset.
+priv fn ag_used(mut f: AgFix, models: Vec<(str, f64, i64)>) needs { std.sys.Clock, gasho.c.C } {
+    let now = gasho.time.now_ms()
+    let groups: Vec<str> = []
+    for m in models {
+        let (name, percent, hours) = m.clone()
+        groups.push("{\"name\":\"$name\",\"models\":[\"$name\"],\"fiveHour\":{\"percent\":$percent,\"resetsAt\":${now + hours * 3600000i64}}}")
+    }
+    let v = ag_value("{\"at\":$now,\"groups\":[${std.text.join(groups, ",")}]}")
+    let account = f.d.accounts.book.default_id(.Antigravity)
+    match try gasho.proto.AntigravityUsage.read(v) {
+        .Ok(u) => gasho.daemon.orchestration.agy_limits_read(mut f.d, account, u)
+        .Err(_) => assert false
+    }
+}
+
+/// The ids of the sessions of Antigravity that `parent` started, in their order.
+priv fn ag_started_by(f: AgFix, parent: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in f.a.agy.sessions() {
+        if s.launched_by is .Some(p) {
+            if p.session_id == parent { out.push(s.session_id.clone()) }
+        }
+    }
+    out
+}
+
+/// Makes `dir` a git repository with one commit.
+priv fn ag_repository_in(dir: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    gasho.daemon.sessions.lt_mkdirs(dir)
+    let _ = ag_git(dir, "git init -q -b main && git config user.name t && git config user.email t@example.com && git commit -q --allow-empty -m first")
+}
+
+/// How many worktrees the repository `dir` has, itself among them.
+priv fn ag_worktrees(dir: str) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let n: u64 = 0
+    for line in ag_git(dir, "git worktree list --porcelain").split("\n") {
+        if line.starts_with("worktree ") { n += 1 }
+    }
+    n
+}
+
+/// The first message the conversation `id` was given.
+priv fn ag_first(mut f: AgFix, id: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let _ = ag_until(mut f, { x => ag_said_count(x, id) > 0u64 })
+    match f.fk.conv(id) {
+        .Some(c) => if c.said.is_empty() { "".clone() } else { c.said[0].1.clone() }
+        .None => "".clone()
+    }
+}
+
+priv fn ag_cwd(f: AgFix, id: str) -> str { match f.fk.conv(id) { .Some(c) => c.cwd.clone(), .None => "".clone() } }
+priv fn ag_model_on(f: AgFix, id: str) -> str { match f.fk.conv(id) { .Some(c) => c.model.clone(), .None => "".clone() } }
+priv fn ag_level(f: AgFix, id: str) -> str { match f.fk.conv(id) { .Some(c) => c.level.clone(), .None => "".clone() } }
+priv fn ag_mode(f: AgFix, id: str) -> str { match f.fk.conv(id) { .Some(c) => c.mode.clone(), .None => "".clone() } }
+
+priv fn ag_fails(mut f: AgFix, model: str, error: str) {
+    f.fk.set({ w => { let _ = w.fails.put(model.clone(), error.clone()) } })
+}
+
+priv fn ag_spent(mut f: AgFix, model: str, text: str) {
+    f.fk.set({ w => { let _ = w.spent.put(model.clone(), text.clone()) } })
+}
+
+/// The relays that run for agy.
+priv fn ag_relays(f: AgFix) -> Vec<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if f.hosts.is_empty() { return Vec.new() }
+    let r = f.hosts[0].relays("${f.d.cfg.state_dir}/acp-relays/antigravity", .None)
+    let names = r.names()
+    r.release()
+    names
+}
+
+priv fn ag_role_task(role: str, effort: str) -> str { "{\"prompt\":\"調べる\",\"isolation\":\"read\",\"role\":\"$role\"$effort}" }
+
+/// The subtask named `name` in an answer of orchestration_collect.
+priv fn ag_named(r: gasho.json.Value, name: str) -> gasho.json.Value {
+    let found = gasho.json.Value.Null
+    for i in 0..64u64 {
+        let s = ag_value(ag_at(r, "subtasks.$i"))
+        if s is .Null { break }
+        if ag_str(s, "name") == name { found = s.clone() }
+    }
+    found
+}

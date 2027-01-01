@@ -381,9 +381,13 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
     .Some(move m)
 }
 
+priv fn codex_over_acp(d: gasho.daemon.Daemon) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    provide { std.mem.Arena } { gasho.settings.read(d.cfg.state_dir).codex_acp }
+}
+
 /// A launch of one of these agents, or what a flow would do to one of their sessions: taken from the flows of Claude
 /// Code's sessions. Gives back the rest.
-pub fn intercept(mut d: gasho.daemon.Daemon, move flow: gasho.daemon.sessions.Flow) -> Option<gasho.daemon.sessions.Flow> needs { std.sys.Fs } {
+pub fn intercept(mut d: gasho.daemon.Daemon, move flow: gasho.daemon.sessions.Flow) -> Option<gasho.daemon.sessions.Flow> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
     let mine = match flow {
         .Launch { r, to: _ } => match r.agent {
             .Some(.Antigravity) => !r.chrome
@@ -397,8 +401,9 @@ pub fn intercept(mut d: gasho.daemon.Daemon, move flow: gasho.daemon.sessions.Fl
             .Interrupt { id, to: _ } => has(d.antigravity, id)
             .StopTasks { id, task_id: _, to: _ } => has(d.antigravity, id)
             .Fork { id, name: _, chrome: _, account: _, to: _ } => has(d.antigravity, id)
-            // A conversation Claude Code has no transcript for may be theirs, or Codex's.
-            .Resume { id, account: _, open, to: _ } => !open && others_available(d) && gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, id).is_none()
+            // A conversation Claude Code has no transcript for may be theirs, or Codex's over codex-acp. Codex's
+            // app-server opens its own without this part.
+            .Resume { id, account: _, open, to: _ } => !open && (usable(d.antigravity.agy_info) || usable(d.antigravity.qwen_info) || usable(d.codex.info) && codex_over_acp(d)) && gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, id).is_none()
             .HibernateIdle { after_ms } => {
                 d.antigravity.requests.push(Request.Hibernate { after_ms: after_ms })
                 d.codex.tasks.push(gasho.daemon.codex.AccountTask.Hibernate { after_ms: after_ms })
@@ -570,7 +575,8 @@ priv fn request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         }
         .CodexLaunch { a: launch, dir, chat, to } => {
             let bin: str = d.cfg.codex_acp_bin.clone()
-            run_job(mut d, mut l, a, .CodexLaunch { a: move launch, dir: dir, chat: chat, bin: bin, to: move to })
+            let starting = d.sessions.launch.starting.begin(dir)
+            run_job(mut d, mut l, a, .CodexLaunch { a: move launch, dir: dir, chat: chat, bin: bin, starting: starting, to: move to })
         }
         .CodexFork { id, name, chrome, account, to } => {
             if chrome {
@@ -595,11 +601,6 @@ priv fn request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
             run_job(mut d, mut l, a, .CodexModels { on: on, bin: bin, home: home, account: account })
         }
     }
-}
-
-/// Whether an agent other than Claude Code could have a conversation: Codex, Antigravity or Qwen Code is usable.
-priv fn others_available(d: gasho.daemon.Daemon) -> bool {
-    usable(d.antigravity.agy_info) || usable(d.antigravity.qwen_info) || usable(d.codex.info)
 }
 
 priv fn usable(info: Option<gasho.proto.AgentInfo>) -> bool {
@@ -828,7 +829,10 @@ priv fn launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
     }
     let default_account = gasho.daemon.accounts.agy_account(d, .None)
     let picked = gasho.daemon.accounts.agy_account(d, .Some(account.clone()))
+    // A worktree is used while a session starts in it (daemon.rs launch_agent).
+    let starting = d.sessions.launch.starting.begin(dir)
     let l1 = LaunchJob {
+        starting: starting,
         qwen: qwen,
         dir: dir,
         name: name,
@@ -852,6 +856,8 @@ priv fn launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
 }
 
 pub struct LaunchJob {
+    /// The ticket of the folder being started in (Starting).
+    pub starting: u64
     pub qwen: bool
     pub dir: str
     pub name: Option<str>
@@ -1026,7 +1032,7 @@ enum Work {
     Details
     Detect { agy: str, qwen: str, env: Vec<str>, before: Option<gasho.proto.AgentInfo>, check_login: bool }
     Launch(LaunchJob)
-    CodexLaunch { a: gasho.codex.sessions.Launch, dir: str, chat: bool, bin: str, to: gasho.daemon.sessions.ReplyTo }
+    CodexLaunch { a: gasho.codex.sessions.Launch, dir: str, chat: bool, bin: str, starting: u64, to: gasho.daemon.sessions.ReplyTo }
     CodexModels { on: bool, bin: str, home: str, account: str }
     Fork { id: str, name: Option<str>, account: str, source: Option<gasho.proto.SessionInfo>, to: gasho.daemon.sessions.ReplyTo }
     Input { id: str, who: Who, input: gasho.antigravity.AgyInput, switch: gasho.antigravity.AgySwitch, unapplied: Vec<gasho.proto.SwitchField>, left: Vec<(gasho.proto.SwitchField, str)>, to: gasho.daemon.sessions.ReplyTo }
@@ -1124,9 +1130,14 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, move a: Acps, move wor
         }
         .Launch(j) => {
             let s = if j.qwen { a.qwen.share() } else { a.agy.share() }
+            let starting = j.starting
             start_one(post, s, move j)
+            tell(post, .Started(starting))
         }
-        .CodexLaunch { a: launch, dir, chat, bin, to } => start_codex(post, a.codex.share(), move launch, dir, chat, bin, move to)
+        .CodexLaunch { a: launch, dir, chat, bin, starting, to } => {
+            start_codex(post, a.codex.share(), move launch, dir, chat, bin, move to)
+            tell(post, .Started(starting))
+        }
         .CodexModels { on, bin, home, account } => {
             if on && a.codex.models().is_none() && detect_codex_acp(bin).is_some() {
                 if a.codex.read_models(home, .Some(account)) is .Err(e) { gasho.util.log("could not read codex-acp's models $e") }
@@ -1358,7 +1369,7 @@ priv fn start_codex(post: gasho.rt.Post<gasho.daemon.Event>, move s: gasho.antig
 /// launch_antigravity: looks for the agent again when it was not found usable, puts Gasho's hook in agy's hooks file, and
 /// starts the session.
 priv fn start_one(post: gasho.rt.Post<gasho.daemon.Event>, move s: gasho.antigravity.Sessions, move j: LaunchJob) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
-    let LaunchJob { qwen, dir, name, effort, model, defaults, parent, chat, options, account, other_account, known, agy_bin, qwen_bin, env, hooks_file, state_dir, to } = move j
+    let LaunchJob { starting: _, qwen, dir, name, effort, model, defaults, parent, chat, options, account, other_account, known, agy_bin, qwen_bin, env, hooks_file, state_dir, to } = move j
     let flavor = s.flavor_of()
     let info: Option<gasho.proto.AgentInfo> = known.clone()
     let status: Option<gasho.proto.AgentStatus> = match info { .Some(i) => .Some(i.status), .None => .None }
@@ -1454,6 +1465,8 @@ pub enum Event {
     Loaded
     /// A session was started: the folders are read again.
     Launched
+    /// The start with this ticket is over.
+    Started(u64)
     DetectedAgy(Option<gasho.proto.AgentInfo>)
     DetectedQwen(Option<gasho.proto.AgentInfo>)
     /// A folder where a chat was started.
@@ -1495,6 +1508,7 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
             d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(move p))
         }
         .Loaded => d.antigravity.changed = true
+        .Started(ticket) => d.sessions.launch.starting.done(ticket)
         .Launched => {
             d.antigravity.changed = true
             gasho.daemon.sessions.refresh_folders(mut d, mut l)

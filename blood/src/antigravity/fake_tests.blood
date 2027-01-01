@@ -109,6 +109,8 @@ priv fn fk_run_mock(move m: FkMock) needs { std.sys.Fs, std.sys.Clock, std.sys.R
     provide { std.mem.Arena } {
         let FkMock { dir, input, output } = move m
         let app = gasho.mock.acp_app_new(gasho.mock.agy_store_in(dir), false)
+        // Without the waits between steps a person would see (GASHO_MOCK_AGENTS_DELAY_MS): the tests poll for ends.
+        app.server.pace_ms = 5u64
         let held = std.bytes.Bytes.new()
         loop {
             let open = app.poll(input, mut held, 100u64)

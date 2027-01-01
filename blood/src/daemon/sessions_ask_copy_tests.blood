@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // daemon/ask_copy/tests.rs, with stand-ins for claude, codex and agy: shell scripts that write down what they were run
-// with. The agents' own CLIs never run. unported: the sessions of Codex and Antigravity, so their copies are asked
+// with. The agents' own CLIs never run. No session of Codex or Antigravity is started here: their copies are asked
 // with a job made from s1's (ac_job).
 
 namespace gasho.daemon.sessions
@@ -531,7 +531,7 @@ test "the clean up at the start removes only what has the shape of a copys" {
         lt_mkdirs(no_copy)
         lt_write("$no_copy/notes.txt", "")
         lt_mkdirs("$copies/notes")
-        // unported: the sessions of ACP agents (sweep_job has none): the Antigravity session a1 is given here.
+        // No session of agy is started here: the Antigravity session a1 is given to the job.
         let job = sweep_job(d)
         job.sessions.push("a1".clone())
         gasho.ask_copy.sweep(move job)

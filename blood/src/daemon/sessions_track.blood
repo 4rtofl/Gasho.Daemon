@@ -627,7 +627,7 @@ priv fn claude_lost(move job: ClaudeJob) {
 }
 
 pub fn refresh_claude(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Random, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Threads, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    // unported: codex, antigravity and qwen in refresh of the agents (their states of the accounts are read).
+    // The other agents are looked for on timers of their own (codex.detect, antigravity.detect).
     // The accounts' states are read beside it, and their models once those are (StatesRead).
     d.sessions.claude_read += 1
     let default = d.accounts.book.default_id(.Claude)

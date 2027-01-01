@@ -144,12 +144,14 @@ fn read_unknown_models() -> Vec<gasho.json.Value> needs { gasho.daemon.sessions.
         .None
     }
     // So are Antigravity and Qwen Code.
-    let others: Vec<u64> = []
+    let others: Vec<(u64, str)> = []
+    let others_why: Vec<(str, str)> = []
     for who in [gasho.daemon.antigravity.Who.Agy, gasho.daemon.antigravity.Who.Qwen] {
         if !asked_yes(Ask.AcpModelsWanted(who)) { continue }
         let ticket = gasho.daemon.sessions.num(gasho.daemon.sessions.Ask.NewCall).to_u64()
         let _ = gasho.daemon.sessions.Main.ask(gasho.daemon.sessions.Ask.Acp(.ReadModels { who: who, to: .CodexCall(gasho.daemon.codex.call_key(ticket)) }))
-        others.push(ticket)
+        let word: str = if who == gasho.daemon.antigravity.Who.Qwen { "qwen".clone() } else { "antigravity".clone() }
+        others.push((ticket, word))
     }
     let late = false
     let codex_why: Option<str> = .None
@@ -165,21 +167,31 @@ fn read_unknown_models() -> Vec<gasho.json.Value> needs { gasho.daemon.sessions.
                 }
             }
         }
-        let waiting: Vec<u64> = []
-        for ticket in others {
-            let answered = match gasho.daemon.sessions.Main.ask(gasho.daemon.sessions.Ask.CodexDone(ticket)) { .Result(r) => r.is_some(), _ => true }
-            if !answered { waiting.push(ticket) }
+        let waiting: Vec<(u64, str)> = []
+        for o in others {
+            let (ticket, word) = o.clone()
+            let answered = match gasho.daemon.sessions.Main.ask(gasho.daemon.sessions.Ask.CodexDone(ticket)) {
+                .Result(r) => {
+                    if r is .Some(result) {
+                        if result.error is .Some(e) { others_why.push((word.clone(), e.clone())) }
+                    }
+                    r.is_some()
+                }
+                _ => true
+            }
+            if !answered { waiting.push((ticket, word)) }
         }
         others = move waiting
         if !busy && codex_done && others.is_empty() { break }
         if passed_since(from, MODELS_WAIT_MS) {
             late = busy
             if !codex_done { codex_why = .Some(gasho.daemon.orchestration.MODELS_LATE.clone()) }
+            for o in others { others_why.push((o.1.clone(), gasho.daemon.orchestration.MODELS_LATE.clone())) }
             break
         }
         gasho.daemon.sessions.Tty.sleep(100u64)
     }
-    match ask(Ask.Unread { asked: asked, late: late, codex: codex_why }) { .Jsons(v) => v, _ => Vec.new() }
+    match ask(Ask.Unread { asked: asked, late: late, codex: codex_why, others: others_why }) { .Jsons(v) => v, _ => Vec.new() }
 }
 
 // ---- delegating -----------------------------------------------------------------------------------------------------
@@ -721,12 +733,14 @@ fn collect(me: str, move call: gasho.orchestration.Collect) -> Result<gasho.json
 /// not be written yet.
 fn limit_hit(id: str, ended: bool) -> Option<gasho.orchestration.Hit> needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty } {
     // A thread of Codex says it itself: there is nothing to wait for.
-    let looks = if ended && !gasho.daemon.sessions.is_codex(id) { LOOKS } else { 1u64 }
+    // Of the other agents too, the session knows it once its turn has ended (reroute.rs limit_hit).
+    let claude = !gasho.daemon.sessions.is_codex(id) && !gasho.daemon.sessions.is_acp(id)
+    let looks = if ended && claude { LOOKS } else { 1u64 }
     for _ in 0..looks {
         if ask(Ask.LimitHit(id.clone())) is .Hit(h) {
             if h.is_some() { return h }
         }
-        if ended { gasho.daemon.sessions.Tty.sleep(LOOK_STEP_MS) }
+        if ended && claude { gasho.daemon.sessions.Tty.sleep(LOOK_STEP_MS) }
     }
     .None
 }

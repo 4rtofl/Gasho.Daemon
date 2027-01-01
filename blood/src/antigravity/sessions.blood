@@ -934,7 +934,10 @@ pub fn Sessions.set_parent(s: Sessions, ids: Vec<str>, parent: gasho.proto.Sessi
             }
         }
     }
-    if any { s.save() }
+    if any {
+        s.save()
+        s.say(Happened.Changed)
+    }
 }
 
 /// The sessions that run with the account of Antigravity `account`.
