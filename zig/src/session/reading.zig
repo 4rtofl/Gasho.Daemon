@@ -11,6 +11,7 @@
 //! sessions' lock (`Central.mutex`) may be taken while a `Conv`'s is held, never the other way round.
 
 const std = @import("std");
+const accounts_area = @import("../system/accounts_area.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
@@ -804,8 +805,11 @@ fn makeTitleOf(c: *Central, id: []const u8, reply: []const u8, poll: bool) !void
     const turns = try turnsNow(c, a, id) orelse return;
     if (turns.len == 0) return;
     const turn = turns[turns.len - 1];
-    // The account of a session, and the accounts' environments, are the system area's.
-    try makeTitle(c, id, turn, reply, try c.defaultClaudeEnv(a));
+    const env = if (accounts_area.of(c.d)) |x|
+        try x.prepare(a, .claude, try accounts_area.claudeAccountOf(c.d, a, id))
+    else
+        try c.defaultClaudeEnv(a);
+    try makeTitle(c, id, turn, reply, env);
 }
 
 /// Makes the title of a turn that ended with `reply` (with Claude Code's environment `env`), keeps it and tells it.

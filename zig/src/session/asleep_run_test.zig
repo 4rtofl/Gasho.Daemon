@@ -15,6 +15,8 @@ const util = @import("../base/util.zig");
 const Why = @import("../base/why.zig").Why;
 const protocol = @import("../proto/protocol.zig");
 const Screen = @import("../visual/screen.zig").Screen;
+const accounts = @import("../system/accounts.zig");
+const accounts_area = @import("../system/accounts_area.zig");
 const answering = @import("answering.zig");
 const asleep = @import("asleep.zig");
 const history = @import("history.zig");
@@ -117,6 +119,7 @@ const Fake = struct {
     killed: std.ArrayList([]const u8) = .empty,
     started: std.ArrayList(terminal.TerminalStart) = .empty,
     fail_start: bool = false,
+    fail_once: bool = false,
     procs: std.ArrayList(*Proc) = .empty,
     live_terminals: std.array_hash_map.String(i64) = .empty,
     /// What the screen shows in place of the prompt box drawn from the rest.
@@ -188,6 +191,10 @@ const Fake = struct {
             f.lock();
             defer f.unlock();
             if (f.fail_start) return why.fail(al, "no terminal", .{});
+            if (f.fail_once) {
+                f.fail_once = false;
+                return why.fail(al, "端末を用意できませんでした", .{});
+            }
         }
         const p = f.spawn() catch return why.fail(al, "cannot spawn", .{});
         f.lock();
@@ -198,7 +205,9 @@ const Fake = struct {
         var kept = o;
         kept.name = f.dupe(o.name);
         kept.args = copy;
-        kept.env = &.{};
+        const env = try f.a().alloc(util.EnvVar, o.env.len);
+        for (o.env, env) |x, *y| y.* = .{ f.dupe(x[0]), f.dupe(x[1]) };
+        kept.env = env;
         try f.started.append(f.a(), kept);
         f.writeAgents(&.{.{ p.pid, f.listed_as }}, "idle") catch return why.fail(al, "cannot write", .{});
         return p.pid;
@@ -740,6 +749,56 @@ test "a fork of a chat is a chat and cannot have claude in chrome" {
     try testing.expect(r.ok);
     try startedAsChat(&w, w.f.args(0), true);
     try testing.expect((try w.record(FORK)).?.isChat());
+}
+
+test "a session a reaction started stays its, hibernated, after a restart and woken" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    w.edit(SID).reaction_id = REACTION;
+    w.done();
+    try w.hibernate();
+    try w.agents(null, SID);
+    try w.refresh();
+    try testing.expectEqualStrings(REACTION, str(try w.shown(), "reactionId"));
+    try testing.expectEqualStrings(REACTION, str((try w.saved()).array.items[0], "reactionId"));
+    // A restart of gasho-daemon keeps it.
+    try w.reload();
+    try w.refresh();
+    try testing.expectEqualStrings(REACTION, str(try w.shown(), "reactionId"));
+    const listed = @import("control_session.zig").sessions;
+    try testing.expectEqualStrings(REACTION, str((try listed(w.l, w.al())).array.items[0], "reactionId"));
+    // Woken, it is still the Reaction's.
+    try testing.expect((try w.input_(SID, "続き")).ok);
+    try w.waking(SID);
+    try w.untilEntered("続き");
+    try w.refresh();
+    try testing.expectEqualStrings(REACTION, str(try w.shown(), "reactionId"));
+    try testing.expectEqualStrings(REACTION, (try w.record(SID)).?.reaction_id.?);
+}
+
+test "a conversation a reaction started is opened again as its, after its session was removed" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    const old = "55555555-2222-3333-4444-777777777777";
+    const other = "66666666-2222-3333-4444-777777777777";
+    try w.conversation(old, try w.userLine("朝のまとめ"));
+    try w.conversation(other, try w.userLine("前の作業"));
+    // The run that started it, as gasho-daemon keeps it (its record of Gasho's session is gone).
+    const at = util.nowMs() - HOUR;
+    try w.t.write(try w.t.path("automation-runs.json", .{}), try std.fmt.allocPrint(w.al(), "{{\"runs\":[{{\"id\":\"r1\",\"automationId\":\"{s}\",\"name\":\"朝のまとめ\",\"at\":{d},\"event\":{{\"kind\":\"schedule\",\"at\":{d}}},\"cwd\":\"{s}\",\"sessionId\":\"{s}\"}}]}}", .{ REACTION, at, at, w.folder, old }));
+    try w.reload();
+    try @import("../system/automations_area.zig").init(w.t.d);
+    w.f.listed_as = old;
+    var r = try asleep.@"resume"(w.l, w.al(), old, null);
+    try testing.expect(r.ok);
+    try testing.expectEqualStrings(REACTION, (try w.record(old)).?.reaction_id.?);
+    // One that no run started is a person's.
+    w.f.listed_as = other;
+    r = try asleep.@"resume"(w.l, w.al(), other, null);
+    try testing.expect(r.ok);
+    try testing.expect((try w.record(other)).?.reaction_id == null);
 }
 
 test "a fork of a session a reaction started is not the reactions" {
@@ -1610,4 +1669,379 @@ test "a session whose hibernation cannot be saved goes on running and takes what
     try testing.expect((try w.shown()).get("hibernation") == null);
     try w.poll();
     try w.untilEntered("保存できなかったときの発言");
+}
+
+// ---- the accounts (system/accounts.zig) ------------------------------------------------------------------------------
+
+const ACCOUNT = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+/// The accounts of the daemon of `w`, in its folder: "home" and ACCOUNT, which is saved.
+fn withAccounts(w: *World) !*accounts.Accounts {
+    try fs.makeDirs(io, try w.t.path("accounts/claude/" ++ ACCOUNT, .{}), 0o700);
+    try w.t.write(try w.t.path("accounts.json", .{}), "{\"claude\":{\"default\":\"home\",\"accounts\":[\"" ++ ACCOUNT ++ "\"]}}");
+    const x = try accounts.Accounts.load(w.t.d.gpa, io, .{
+        .state_dir = w.t.dir,
+        .claude_home = try w.t.path("claude", .{}),
+        .claude_json = try w.t.path(".claude.json", .{}),
+        .codex_home = try w.t.path("codex-home", .{}),
+        .agy_home = try w.t.path("agy-home", .{}),
+        .claude_bin = w.claude,
+        .codex_bin = "/nonexistent/gasho-test-codex",
+        .agy_bin = "/nonexistent/gasho-test-agy",
+        .codex_acp = null,
+    });
+    // Freed with the daemon.
+    w.t.d.system.accounts.accounts = x;
+    return x;
+}
+
+/// The fake `claude` answering `auth status` too: logged in, unless the account's folder holds a file `logged-out`.
+fn switching(w: *World) !void {
+    try util.writeProgram(io, w.claude, try std.fmt.allocPrint(w.al(),
+        \\#!/bin/sh
+        \\if [ "$1" = auth ]; then
+        \\  if [ -e "$CLAUDE_CONFIG_DIR/logged-out" ]; then echo '{{"loggedIn":false}}'; exit 1; fi
+        \\  echo '{{"loggedIn":true}}'; exit 0
+        \\fi
+        \\cat '{s}'
+        \\
+    , .{w.f.agents_file}));
+}
+
+fn startEnv(w: *World, n: usize, key: []const u8) ?[]const u8 {
+    w.f.lock();
+    defer w.f.unlock();
+    for (w.f.started.items[n].env) |e| if (std.mem.eql(u8, e[0], key)) return e[1];
+    return null;
+}
+
+fn configDir(w: *World, n: usize) ?[]const u8 {
+    return startEnv(w, n, "CLAUDE_CONFIG_DIR");
+}
+
+fn accountDir(w: *World) ![]const u8 {
+    return w.t.path("accounts/claude/" ++ ACCOUNT, .{});
+}
+
+fn accountOf(w: *World, id: []const u8) !?[]const u8 {
+    return (try w.record(id)).?.account;
+}
+
+fn setAccount(w: *World, account: []const u8) void {
+    const m = w.edit(SID);
+    defer w.done();
+    m.account = account;
+}
+
+/// An API connection saved on the daemon (with a key made up for the tests): its id.
+fn apiAccount(w: *World, x: *accounts.Accounts) ![]const u8 {
+    var why: Why = .{};
+    const conn = try accounts.ApiConn.checked(w.al(), "Local", "https://api.example.com", "qwen", null, &why);
+    return x.addApi(w.al(), conn, "sk-gasho-test-not-real", &why);
+}
+
+/// Hibernated, its Claude Code gone from the list.
+fn asleepNow(w: *World) !void {
+    try w.hibernate();
+    try w.agents(null, SID);
+    try w.refresh();
+}
+
+fn wakeUp(w: *World) !void {
+    const r = try asleep.wakeAsked(w.l, w.al(), SID);
+    try testing.expect(r.ok);
+    try w.waking(SID);
+}
+
+fn forkOf(w: *World, listed_as: []const u8, name: ?[]const u8, account: ?[]const u8) !void {
+    w.f.listed_as = listed_as;
+    const r = try asleep.fork(w.l, w.al(), SID, name, null, account);
+    if (!r.ok) {
+        std.debug.print("fork: {s}\n", .{r.@"error" orelse ""});
+        return error.TestForkFailed;
+    }
+}
+
+const OTHER_FORK = "44444444-2222-3333-4444-777777777777";
+
+test "a hibernated session wakes with the account it was started with though the default changed" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    const x = try withAccounts(&w);
+    setAccount(&w, "home");
+    try asleepNow(&w);
+    var why: Why = .{};
+    _ = try x.setDefault(w.al(), .claude, ACCOUNT, &why);
+    try wakeUp(&w);
+    try testing.expect((try w.hibernatedOf(SID)) == null);
+    try testing.expect(configDir(&w, 0) == null);
+    try testing.expectEqualStrings("home", (try accountOf(&w, SID)).?);
+}
+
+test "a fork runs with its sources account unless another is picked" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try withAccounts(&w);
+    setAccount(&w, ACCOUNT);
+    try forkOf(&w, FORK, null, null);
+    try testing.expectEqualStrings(try accountDir(&w), configDir(&w, 0).?);
+    try testing.expectEqualStrings(ACCOUNT, (try accountOf(&w, FORK)).?);
+
+    try forkOf(&w, OTHER_FORK, "ほかで", "home");
+    try testing.expect(configDir(&w, 1) == null);
+    try testing.expectEqualStrings("home", (try accountOf(&w, OTHER_FORK)).?);
+}
+
+test "a hibernated session of an api connection wakes and forks with it" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    const x = try withAccounts(&w);
+    const api = try apiAccount(&w, x);
+    setAccount(&w, api);
+    try asleepNow(&w);
+    // What runs for it keeps to its API.
+    try testing.expectEqualStrings(api, try accounts_area.claudeAccountOf(w.t.d, w.al(), SID));
+    try testing.expect(try accounts_area.runsOnApi(w.t.d, w.al(), SID));
+
+    try wakeUp(&w);
+    try testing.expect((try w.hibernatedOf(SID)) == null);
+    try testing.expectEqualStrings("https://api.example.com", startEnv(&w, 0, "ANTHROPIC_BASE_URL").?);
+    try testing.expectEqualStrings(api, (try accountOf(&w, SID)).?);
+
+    // A fork runs with it too.
+    try forkOf(&w, FORK, null, null);
+    try testing.expectEqualStrings("https://api.example.com", startEnv(&w, 1, "ANTHROPIC_BASE_URL").?);
+    try testing.expectEqualStrings(api, (try accountOf(&w, FORK)).?);
+}
+
+test "a conversation of an api connection is opened again with it after its session was removed" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    const x = try withAccounts(&w);
+    const api = try apiAccount(&w, x);
+    try w.conversation(OLD, try w.userLine("前の作業"));
+    w.f.listed_as = OLD;
+    var r = try asleep.@"resume"(w.l, w.al(), OLD, api);
+    try testing.expect(r.ok);
+    try w.agents(null, SID);
+    try testing.expect((try launch.remove(w.l, w.al(), OLD)).ok);
+    try w.refresh();
+    try testing.expect((try w.record(OLD)) == null);
+
+    // Opened again without an account asked for: with it, never with the default in its place.
+    r = try asleep.@"resume"(w.l, w.al(), OLD, null);
+    try testing.expect(r.ok);
+    try testing.expectEqualStrings("https://api.example.com", startEnv(&w, 1, "ANTHROPIC_BASE_URL").?);
+
+    // Once it ran with another account, that is its last; and one no longer saved is none.
+    try x.noteConversations(&.{.{ .session_id = OLD, .account = "home" }});
+    try testing.expect((try x.apiOfConversation(w.al(), OLD)) == null);
+    try x.noteConversations(&.{.{ .session_id = OLD, .account = api }});
+    try testing.expectEqualStrings(api, (try x.apiOfConversation(w.al(), OLD)).?);
+    var why: Why = .{};
+    try x.removeApi(w.al(), api, &why);
+    try testing.expect((try x.apiOfConversation(w.al(), OLD)) == null);
+}
+
+// ---- going on with another account (session.switchAccount, 4rtofl/Gasho.Daemon#301) ----
+
+test "an idle session goes on with another account as the same conversation and keeps it once hibernated and forked" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try withAccounts(&w);
+    try switching(&w);
+    const r = try asleep.switchAccount(w.l, w.al(), SID, ACCOUNT);
+    try testing.expect(r.ok);
+    try testing.expectEqualStrings(SID, r.session_id.?);
+    // Its Claude Code ended, and the same conversation came back with the account, as the same session.
+    try testing.expect(w.first.signalled());
+    try testing.expectEqualStrings("--resume", w.f.args(0)[1]);
+    try testing.expectEqualStrings(SID, w.f.args(0)[2]);
+    try testing.expect(pair(w.f.args(0), "--permission-mode", "auto"));
+    try testing.expectEqualStrings(try accountDir(&w), configDir(&w, 0).?);
+    try testing.expect((try w.hibernatedOf(SID)) == null);
+    try testing.expectEqualStrings(ACCOUNT, (try accountOf(&w, SID)).?);
+    try testing.expectEqualStrings(ACCOUNT, str((try w.saved()).array.items[0], "account"));
+
+    // Hibernated and woken again, it goes on with it; so does a fork.
+    try asleep.hibernate(w.l, SID, "auto");
+    try wakeUp(&w);
+    try testing.expect((try w.hibernatedOf(SID)) == null);
+    try testing.expectEqualStrings(try accountDir(&w), configDir(&w, 1).?);
+    try forkOf(&w, FORK, null, null);
+    try testing.expectEqualStrings(try accountDir(&w), configDir(&w, 2).?);
+    try testing.expectEqualStrings(ACCOUNT, (try accountOf(&w, FORK)).?);
+}
+
+// The staging stage's sessions are the mock's (4rtofl/Gasho.Epic#995): what it draws under the box lets them switch.
+test "a mock claude codes session is switched and comes back in the mode it started in" {
+    // mock_agents/claude.rs's footers.
+    for ([_][2][]const u8{
+        .{ "⏸ manual mode on · ? for shortcuts", "manual" },
+        .{ "⏵⏵ auto mode on (shift+tab to cycle)", "auto" },
+        .{ "⏵⏵ accept edits on (shift+tab to cycle)", "acceptEdits" },
+        .{ "⏸ plan mode on (shift+tab to cycle)", "plan" },
+    }) |case| {
+        var w: World = undefined;
+        try w.init();
+        defer w.deinit();
+        _ = try withAccounts(&w);
+        try switching(&w);
+        w.f.footer = try std.fmt.allocPrint(w.al(), "  {s}", .{case[0]});
+        const r = try asleep.switchAccount(w.l, w.al(), SID, ACCOUNT);
+        try testing.expect(r.ok);
+        try testing.expect(pair(w.f.args(0), "--permission-mode", case[1]));
+        try testing.expectEqualStrings(ACCOUNT, (try accountOf(&w, SID)).?);
+    }
+}
+
+test "a switch is refused while a turn runs or an input waits and the session runs on as it was" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try withAccounts(&w);
+    try switching(&w);
+    const status = struct {
+        fn set(world: *World, s: protocol.SessionStatus) void {
+            world.t.c.mutex.lockUncancelable(io);
+            defer world.t.c.mutex.unlock(io);
+            world.t.c.tracked.get(SID).?.info.status = s;
+        }
+    };
+    status.set(&w, .busy);
+    var r = try asleep.switchAccount(w.l, w.al(), SID, ACCOUNT);
+    try testing.expectEqualStrings(@import("hibernate.zig").SWITCH_IN_TURN, r.@"error".?);
+    status.set(&w, .idle);
+    {
+        w.l.lock();
+        defer w.l.unlock();
+        _ = try w.l.managed.enqueue(SID, .{ .text = "待っている" });
+    }
+    r = try asleep.switchAccount(w.l, w.al(), SID, ACCOUNT);
+    try testing.expectEqualStrings(@import("hibernate.zig").SWITCH_INPUT_WAITS, r.@"error".?);
+    try testing.expect(!w.first.signalled());
+    try testing.expectEqual(0, w.f.startedCount());
+    try testing.expect((try w.hibernatedOf(SID)) == null);
+    try testing.expect((try accountOf(&w, SID)) == null);
+}
+
+test "a session that cannot come back with the account comes back with its own and says why" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try withAccounts(&w);
+    try switching(&w);
+    w.f.fail_once = true;
+    const r = try asleep.switchAccount(w.l, w.al(), SID, ACCOUNT);
+    const said = r.@"error" orelse "";
+    try testing.expect(std.mem.startsWith(u8, said, asleep.NOT_SWITCHED));
+    try expectContains(said, "端末を用意できませんでした");
+    // Back with "home", which it ran with.
+    try testing.expect(configDir(&w, 0) == null);
+    try testing.expect((try w.hibernatedOf(SID)) == null);
+    try testing.expect((try accountOf(&w, SID)) == null);
+    try testing.expect((try w.saved()).array.items[0].get("account") == null);
+}
+
+test "a switch is told always and answered only for gashos sessions" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try withAccounts(&w);
+    // With no Beta feature to enable (4rtofl/Gasho.Daemon#343).
+    try switching(&w);
+    w.t.d.emitCapabilities();
+    const sent = try w.t.sentOf(&.{"capabilities"});
+    try testing.expectEqual(true, sent[sent.len - 1].get("canSwitchAccount").?.bool);
+    const r = try asleep.switchAccount(w.l, w.al(), OLD, ACCOUNT);
+    try testing.expectEqualStrings(asleep.NOT_GASHOS, r.@"error".?);
+    try testing.expect(!w.first.signalled());
+}
+
+/// The autoMemoryDirectory the `n`th Claude Code started was given, if any.
+fn memoryDirOf(w: *World, n: usize) !?[]const u8 {
+    const args = w.f.args(n);
+    for (args, 0..) |x, i| if (std.mem.eql(u8, x, "--settings")) {
+        const settings = try json.parse(w.al(), args[i + 1]);
+        return util.strOf(settings.get("autoMemoryDirectory"));
+    };
+    return error.TestNoSettings;
+}
+
+// 4rtofl/Gasho.Epic#1744
+test "a session of another account is told the same memory folder when it wakes and when it is forked" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try withAccounts(&w);
+    const name = try w.al().dupe(u8, w.folder);
+    for (name) |*c| if (!std.ascii.isAlphanumeric(c.*)) {
+        c.* = '-';
+    };
+    const want = try w.t.path("claude/projects/{s}/memory", .{name});
+    setAccount(&w, ACCOUNT);
+    try asleepNow(&w);
+    try wakeUp(&w);
+    try testing.expect(has(w.f.args(0), "--resume"));
+    try testing.expectEqualStrings(want, (try memoryDirOf(&w, 0)).?);
+
+    try forkOf(&w, FORK, null, null);
+    try testing.expectEqualStrings(want, (try memoryDirOf(&w, 1)).?);
+    // One of "home" is told none.
+    try forkOf(&w, OTHER_FORK, "ほかで", "home");
+    try testing.expect((try memoryDirOf(&w, 2)) == null);
+}
+
+const Going = struct {
+    w: *World,
+    done: std.atomic.Value(bool) = .init(false),
+    ok: bool = false,
+
+    fn run(o: *Going) void {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const r = asleep.switchAccount(o.w.l, arena.allocator(), SID, ACCOUNT) catch null;
+        o.ok = if (r) |x| x.ok else false;
+        o.done.store(true, .seq_cst);
+    }
+
+    pub fn check(o: *Going) bool {
+        return !o.done.load(.seq_cst);
+    }
+};
+
+test "the folder of a session is told to have one starting while it goes to another account or wakes" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    _ = try withAccounts(&w);
+    try switching(&w);
+    var o: Going = .{ .w = &w };
+    var going = try io.concurrent(Going.run, .{&o});
+    defer going.cancel(io);
+    try testing.expect(try toldAsStarting(&w, &o));
+    going.await(io);
+    try testing.expect(o.ok);
+    try testing.expect((try inUse(&w)) == null);
+
+    try asleep.hibernate(w.l, SID, "auto");
+    try w.agents(null, SID);
+    try w.refresh();
+    // Hibernated, it does not use its folder.
+    try testing.expect((try inUse(&w)) == null);
+    try testing.expect((try asleep.wakeAsked(w.l, w.al(), SID)).ok);
+    const Waiting = struct {
+        w: *World,
+        pub fn check(s: @This()) bool {
+            return asleep.isWaking(s.w.l, SID);
+        }
+    };
+    try testing.expect(try toldAsStarting(&w, Waiting{ .w = &w }));
+    try testing.expect((try w.hibernatedOf(SID)) == null);
+    try testing.expect((try inUse(&w)) == null);
 }

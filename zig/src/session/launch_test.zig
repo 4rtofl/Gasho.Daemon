@@ -33,6 +33,9 @@ const control_session = @import("control_session.zig");
 const wiring = @import("wiring.zig");
 const claude_tmp = @import("claude_tmp.zig");
 const Test = @import("daemon_test.zig").Test;
+const accounts = @import("../system/accounts.zig");
+const accounts_area = @import("../system/accounts_area.zig");
+const model_catalog = @import("model_catalog.zig");
 
 const io = testing.io;
 const gpa = testing.allocator;
@@ -81,6 +84,9 @@ const Fake = struct {
     no_status: bool = false,
     blank_for_ms: ?i64 = null,
     blank_until: i64 = 0,
+    /// What is in the input box of the prompt, and what was entered from it.
+    box: []const u8 = "",
+    entered: std.ArrayList([]const u8) = .empty,
 
     fn lock(f: *Fake) void {
         f.mutex.lockUncancelable(io);
@@ -140,6 +146,11 @@ const Fake = struct {
             .mcp => try fixtures.mcpScreen(a),
             .chrome => try fixtures.chromeScreen(a),
             .repl => blk: {
+                if (f.box.len > 0) {
+                    const rule = "──────────────────────────────";
+                    const typed = try std.fmt.allocPrint(a, "{s}\n❯ {s}\n{s}\n  ? for shortcuts\n", .{ rule, f.box, rule });
+                    return .{ .plain = typed, .typed = typed };
+                }
                 const s = try fixtures.replScreen(a, &.{});
                 break :blk if (f.quiet) try fixtures.replaced(a, s, "◐ medium · /effort", "") else s;
             },
@@ -166,12 +177,21 @@ const Fake = struct {
                     f.to(.exited);
                 },
                 .mcp, .chrome => if (eql(u8, k, "Esc") or eql(u8, k, "Enter")) f.to(.repl),
+                .repl => if (f.box.len > 0 and eql(u8, k, "Enter")) {
+                    try f.entered.append(f.w.al(), f.box);
+                    f.box = "";
+                },
                 else => {},
             }
         }
     }
 
-    fn pasteFn(_: *anyopaque, _: Allocator, _: []const u8, _: []const u8, _: *Why) terminal.Error!void {}
+    fn pasteFn(ctx: *anyopaque, _: Allocator, _: []const u8, text: []const u8, _: *Why) terminal.Error!void {
+        const f = of(ctx);
+        f.lock();
+        defer f.unlock();
+        f.box = try f.w.al().dupe(u8, text);
+    }
     fn killFn(ctx: *anyopaque, _: Allocator, name: []const u8) terminal.Error!void {
         const f = of(ctx);
         f.lock();
@@ -744,6 +764,35 @@ test "the question about the folders mcp servers that follows is answered with e
     const m = (try w.record(SID)).?;
     try testing.expectEqualStrings("cloned-gasho", m.name);
     try testing.expect(m.auto_name);
+}
+
+test "an automation whose text starts with an exclamation mark starts a session that gets it as a message" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    w.f.trusted = true;
+    const automations_area = @import("../system/automations_area.zig");
+    try automations_area.init(w.t.d);
+    const a = w.al();
+    const added = @import("../system/automations_run.zig").onControl(w.t.d, a, "automation.add", try json.parse(a, w.fmt("{{\"automation\":{{\"name\":\"朝のまとめ\",\"trigger\":{{\"type\":\"schedule\",\"at\":\"09:00\"}},\"folder\":{{\"type\":\"path\",\"path\":\"{s}\"}},\"prompt\":\"!git status を見て\"}}}}", .{w.folder})));
+    try testing.expectEqual(true, json.Value.asBool(added.get("ok")).?);
+    // Run from a screen: its session starts, and the text is typed into it.
+    try w.t.fromHub(.{ .type = "automation.run", .requestId = "r", .id = added.get("automation").?.get("id").?.string });
+    const end = nowMs() + 20_000;
+    while (true) {
+        const n = blk: {
+            w.f.lock();
+            defer w.f.unlock();
+            break :blk w.f.entered.items.len;
+        };
+        if (n > 0) break;
+        if (nowMs() > end) return error.TestTimedOut;
+        try io.sleep(.fromMilliseconds(20), .awake);
+    }
+    w.f.lock();
+    defer w.f.unlock();
+    try testing.expectEqual(1, w.f.entered.items.len);
+    try testing.expectEqualStrings(" !git status を見て", w.f.entered.items[0]);
 }
 
 test "with chrome claude code starts with chrome its explanation is closed with enter and the session keeps it" {
@@ -2055,4 +2104,525 @@ test "session list while a refresh runs waits for its end and not for another" {
     try ok(try w.control("{\"op\":\"session.list\"}"));
     try testing.expect(!refreshRunning(&w));
     try testing.expectEqual(before + 1, agentsRuns(&w));
+}
+
+// ---- the accounts (system/accounts.zig) ------------------------------------------------------------------------------
+
+const ACCOUNT = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+/// The accounts of the daemon of `w`, read from its folder.
+fn loadAccounts(w: *World) !*accounts.Accounts {
+    const x = try accounts.Accounts.load(w.t.d.gpa, io, .{
+        .state_dir = w.t.dir,
+        .claude_home = try w.t.path("claude", .{}),
+        .claude_json = try w.t.path(".claude.json", .{}),
+        .codex_home = try w.t.path("codex-home", .{}),
+        .agy_home = try w.t.path("agy-home", .{}),
+        .claude_bin = w.claude,
+        .codex_bin = "/nonexistent/gasho-test-codex",
+        .agy_bin = "/nonexistent/gasho-test-agy",
+        .codex_acp = null,
+    });
+    // Freed with the daemon.
+    w.t.d.system.accounts.accounts = x;
+    return x;
+}
+
+/// A saved account of Claude Code besides "home": listed in accounts.json, with a folder of its own. Gives its folder.
+fn savedAccount(w: *World, default: []const u8) ![]const u8 {
+    const dir = try w.t.path("accounts/claude/" ++ ACCOUNT, .{});
+    try fs.makeDirs(io, dir, 0o700);
+    try w.t.write(try w.t.path("accounts.json", .{}), w.fmt("{{\"claude\":{{\"default\":\"{s}\",\"accounts\":[\"" ++ ACCOUNT ++ "\"]}}}}", .{default}));
+    return dir;
+}
+
+test "a session starts with the default account its claude config dir linking to the rest of home" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    const dir = try savedAccount(&w, ACCOUNT);
+    try w.t.write(try w.t.path("accounts/claude/" ++ ACCOUNT ++ "/.credentials.json", .{}), "{}");
+    const x = try loadAccounts(&w);
+    const r = try w.trusted("account-test");
+    try testing.expect(r.ok);
+    try testing.expectEqualStrings(dir, envOf(w.started(0), "CLAUDE_CONFIG_DIR").?);
+    // Its conversations go where gasho-daemon reads them.
+    var buf: [std.c.PATH_MAX]u8 = undefined;
+    const n = try Io.Dir.cwd().readLink(io, w.fmt("{s}/sessions", .{dir}), &buf);
+    try testing.expectEqualStrings(try w.t.path("claude/sessions", .{}), buf[0..n]);
+    // The capabilities tell the accounts, the default among them.
+    const listed = (try x.machine(w.al(), true, false, false)).claude.?.accounts;
+    try testing.expectEqual(2, listed.len);
+    try testing.expectEqualStrings("home", listed[0].id);
+    try testing.expect(!listed[0].default);
+    try testing.expectEqualStrings(ACCOUNT, listed[1].id);
+    try testing.expect(listed[1].default);
+}
+
+test "a session starts with the account asked for keeps it and says it" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    const dir = try savedAccount(&w, "home");
+    const x = try loadAccounts(&w);
+    // Also before the Gasho server tells any Beta feature (Stable).
+    w.t.d.emitCapabilities();
+    const caps = try w.t.sentOf(&.{"capabilities"});
+    try testing.expectEqual(true, caps[caps.len - 1].get("canPickAccount").?.bool);
+    try has((try w.run(.{ .cwd = w.folder, .name = "acc", .trust = true, .account = "nope" })).@"error", "保存されていません");
+    // Launching Codex is not ported: what would refuse Claude Code's account to it is asked itself.
+    var why: Why = .{};
+    try testing.expectError(error.Failed, accounts_area.accountToStart(w.t.d, w.al(), .codex, ACCOUNT, null, &why));
+    const r = try w.run(.{ .cwd = w.folder, .name = "acc", .trust = true, .account = ACCOUNT });
+    try testing.expectEqualStrings(SID, r.session_id.?);
+    try testing.expectEqualStrings(dir, envOf(w.started(0), "CLAUDE_CONFIG_DIR").?);
+    try testing.expectEqualStrings(ACCOUNT, (try w.record(SID)).?.account.?);
+    try testing.expectEqualStrings(ACCOUNT, str((try w.readJson("managed.json")).array.items[0], "account"));
+    var info = [_]protocol.SessionInfo{state.newSession(.{ .session_id = SID, .cwd = w.folder })};
+    try testing.expectEqualStrings(ACCOUNT, launch.view(w.l, w.al(), &info)[0].account.?);
+    try testing.expectEqualStrings(ACCOUNT, str((try w.listed())[0], "account"));
+    // What runs for it runs with its account: its turns' titles, `claude agents`, its skills' claude.ai account.
+    try testing.expectEqualStrings(ACCOUNT, try accounts_area.claudeAccountOf(w.t.d, w.al(), SID));
+    const env = try accounts_area.claudeListEnv(w.t.d, w.al(), ACCOUNT);
+    try testing.expectEqual(1, env.len);
+    try testing.expectEqualStrings("CLAUDE_CONFIG_DIR", env[0][0]);
+    try testing.expectEqualStrings(dir, env[0][1]);
+    try testing.expectEqualStrings(w.fmt("{s}/.claude.json", .{dir}), try x.claudeJson(w.al(), ACCOUNT));
+
+    // An account in use is logged out only once that is confirmed: the sessions are named.
+    try w.t.fromHub(.{ .type = "account.logout", .requestId = "out", .agent = "claude", .account = ACCOUNT });
+    const answer = (try w.t.next("command.result")).get("result").?;
+    try testing.expect(!answer.get("ok").?.bool);
+    try testing.expectEqualStrings("[\"" ++ SID ++ "\"]", try json.stringifyAlloc(w.al(), answer.get("inUse").?));
+    try testing.expect(World.exists(dir));
+}
+
+test "without an account asked for a session starts with the default as before and records it" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    _ = try savedAccount(&w, "home");
+    _ = try loadAccounts(&w);
+    try testing.expect((try w.trusted("plain")).ok);
+    try testing.expect(envOf(w.started(0), "CLAUDE_CONFIG_DIR") == null);
+    try testing.expectEqualStrings("home", (try w.record(SID)).?.account.?);
+}
+
+fn controlAccounts(w: *World, req: []const u8) !json.Value {
+    const v = try json.parse(w.al(), req);
+    return accounts_area.onControl(w.t.d, w.al(), str(v, "op"), v).?;
+}
+
+fn resultOf(w: *World, request_id: []const u8) !json.Value {
+    while (true) {
+        const m = try w.t.next("command.result");
+        if (std.mem.eql(u8, str(m, "requestId"), request_id)) return m.get("result").?;
+    }
+}
+
+// 4rtofl/Gasho.Epic#715
+test "an api connection added from the control socket starts sessions with its api and stays while used" {
+    const KEY = "sk-gasho-test-key-not-real";
+    const URL = "https://api.example.com/anthropic";
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    const x = try loadAccounts(&w);
+    // Added, also before the Gasho server tells any Beta feature (Stable): listed, never with its URL nor its key.
+    const add = "{{\"op\":\"account.add-api\",\"name\":\"Local\",\"url\":\"{s}\",\"model\":\"qwen\",\"key\":\"" ++ KEY ++ "\"}}";
+    const refused = try controlAccounts(&w, w.fmt(add, .{"http://api.example.com"}));
+    try testing.expect(!refused.get("ok").?.bool);
+    const added = try controlAccounts(&w, w.fmt(add, .{URL}));
+    try testing.expect(added.get("ok").?.bool);
+    try testing.expect(added.get("active").?.bool);
+    const id = str(added, "id");
+    const listed = try controlAccounts(&w, "{\"op\":\"account.list\"}");
+    var api: ?json.Value = null;
+    for (listed.get("accounts").?.array.items) |v| if (std.mem.eql(u8, str(v, "id"), id)) {
+        api = v;
+    };
+    try testing.expectEqualStrings("{\"model\":\"qwen\",\"name\":\"Local\"}", try json.stringifyAlloc(w.al(), api.?.get("api").?));
+    try testing.expect(api.?.get("active").?.bool);
+    for ([_]json.Value{ refused, added, listed }) |v| {
+        const text = try json.stringifyAlloc(w.al(), v);
+        try testing.expect(std.mem.find(u8, text, KEY) == null and std.mem.find(u8, text, "api.example.com") == null);
+    }
+
+    // Started with it: its API in its environment, neither the URL nor the key in its arguments.
+    const r = try w.run(.{ .cwd = w.folder, .name = "api", .trust = true, .account = id });
+    try testing.expectEqualStrings(SID, r.session_id.?);
+    const started = w.started(0);
+    try testing.expectEqualStrings(URL, envOf(started, "ANTHROPIC_BASE_URL").?);
+    try testing.expectEqualStrings(KEY, envOf(started, "ANTHROPIC_AUTH_TOKEN").?);
+    try testing.expectEqualStrings("qwen", envOf(started, "ANTHROPIC_MODEL").?);
+    try testing.expect(envOf(started, "ANTHROPIC_API_KEY") == null);
+    for (started.args) |arg| try testing.expect(std.mem.find(u8, arg, KEY) == null and std.mem.find(u8, arg, "api.example.com") == null);
+    try testing.expect(try accounts_area.runsOnApi(w.t.d, w.al(), SID));
+    try testing.expectEqualStrings(id, try accounts_area.claudeAccountOf(w.t.d, w.al(), SID));
+
+    // In use, it is neither removed nor logged out (forced or not), and never made the default.
+    const remove = w.fmt("{{\"op\":\"account.remove\",\"id\":\"{s}\"}}", .{id});
+    var answer = try controlAccounts(&w, remove);
+    try testing.expect(!answer.get("ok").?.bool);
+    try testing.expectEqualStrings("[{\"sessionId\":\"" ++ SID ++ "\",\"name\":\"api\"}]", try json.stringifyAlloc(w.al(), answer.get("inUse").?));
+    try has(str(answer, "error"), "session remove");
+    for ([_]?bool{ null, true }) |force| {
+        try w.t.fromHub(.{ .type = "account.logout", .requestId = "out", .agent = "claude", .account = id, .force = force });
+        const out = try resultOf(&w, "out");
+        try testing.expect(!out.get("ok").?.bool);
+        try has(str(out, "error"), "account remove");
+    }
+    try w.t.fromHub(.{ .type = "account.default.set", .requestId = "default", .agent = "claude", .account = id });
+    try testing.expect(!(try resultOf(&w, "default")).get("ok").?.bool);
+    try testing.expectEqualStrings("home", try x.defaultId(w.al(), .claude));
+    // Its API has no plan to read the usage of.
+    try w.t.fromHub(.{ .type = "usage.get", .account = id });
+    try has(str(try w.t.next("usage"), "error"), "API 接続");
+    try testing.expect(x.isApi(id));
+
+    // A session started without an account gets nothing of it.
+    w.drop(SID);
+    const plain_result = try w.trusted("api");
+    try testing.expect(plain_result.ok);
+    for (w.started(1).env) |e| try testing.expect(!std.mem.startsWith(u8, e[0], "ANTHROPIC_"));
+
+    // Once no session runs with it, it goes with its key.
+    try testing.expectEqual(0, (try accounts_area.sessionsWithAccount(w.t.d, w.al(), id)).len);
+    answer = try controlAccounts(&w, remove);
+    try testing.expect(answer.get("ok").?.bool);
+    try testing.expect(!x.has(.claude, id));
+    try testing.expect(!World.exists(w.fmt("{s}/accounts/api-keys/{s}", .{ w.t.dir, id })));
+}
+
+/// The last capabilities and the last list of sessions sent since the last look, if any.
+fn told(w: *World) !struct { caps: ?json.Value, sessions: ?json.Value } {
+    var caps: ?json.Value = null;
+    var sessions: ?json.Value = null;
+    for (try w.t.sentOf(&.{ "capabilities", "sessions" })) |m| {
+        if (std.mem.eql(u8, str(m, "type"), "capabilities")) caps = m else sessions = m.get("sessions").?;
+    }
+    return .{ .caps = caps, .sessions = sessions };
+}
+
+fn cvpOf(sessions: json.Value, id: []const u8) ?json.Value {
+    for (sessions.array.items) |s| if (std.mem.eql(u8, str(s, "sessionId"), id)) return s.get("cvp");
+    return null;
+}
+
+// 4rtofl/Gasho.Epic#1069, 4rtofl/Gasho.Epic#1442
+test "the capabilities and the sessions are sent again when an account is judged in or out of the cvp" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    // A Claude Code logged in to "home" while the file `plan` is there, on the plan it holds, that offers the models
+    // in the file `models`.
+    const plan = try w.t.path("plan", .{});
+    const models = try w.t.path("models", .{});
+    try util.writeProgram(io, w.claude, w.fmt(
+        \\#!/bin/sh
+        \\case "$1 $2" in
+        \\"--version ") echo '2.1.355 (Claude Code)';;
+        \\"auth status") if [ -f '{s}' ]; then
+        \\  printf '{{"loggedIn":true,"email":"home@example.com","subscriptionType":"%s"}}\n' "$(cat '{s}')"
+        \\  else echo '{{"loggedIn":false}}'; exit 1; fi;;
+        \\"auth logout") rm '{s}';;
+        \\"-p --input-format") IFS= read -r line; cat '{s}';;
+        \\*) cat '{s}';;
+        \\esac
+        \\
+    , .{ plan, plan, plan, models, w.agents }));
+    try w.t.write(plan, "max");
+    try w.t.write(models, w.fmt("{s}\n", .{try model_catalog.reply(w.al(), "[{\"value\": \"opus\", \"resolvedModel\": \"claude-opus-5-5\", \"displayName\": \"Opus 5.5\"}]")}));
+    try w.t.write(try w.t.path("accounts.json", .{}), "{\"claude\":{\"default\":\"home\",\"cvp\":[\"home\"]}}");
+    const x = try loadAccounts(&w);
+    var m = managed.ManagedSession.init(SID, "t-cvp", ownPid(), w.folder, "cvp");
+    m.account = "home";
+    try w.add(m);
+    const outside = ACCOUNT;
+    const line = "{{\"pid\":{d},\"sessionId\":\"{s}\",\"cwd\":\"{s}\",\"status\":\"idle\"}}";
+    try w.writeAgents(w.fmt("[{s},{s}]", .{ w.fmt(line, .{ ownPid(), SID, w.folder }), w.fmt(line, .{ ownPid(), outside, w.folder }) }));
+    // Without a tier (4rtofl/Gasho.Epic#1080 brings it, with the status read from a refusal).
+    const ON = "{\"enabled\":true,\"source\":\"account\"}";
+
+    // Started, before any model is read: as it was last judged. A session started outside Gasho has no account known.
+    try w.t.c.refreshWait();
+    var t = try told(&w);
+    try testing.expectEqualStrings(ON, try json.stringifyAlloc(w.al(), cvpOf(t.sessions.?, SID).?));
+    try testing.expect(cvpOf(t.sessions.?, outside) == null);
+
+    // Offered no Mythos: out.
+    try w.t.d.refreshClaude();
+    t = try told(&w);
+    const first = t.caps.?.get("accounts").?.get("claude").?.get("accounts").?.array.items[0];
+    try testing.expect(!first.get("cvp").?.bool);
+    try testing.expect(t.caps.?.get("canSetAccountCvp") == null);
+    try testing.expect(cvpOf(t.sessions.?, SID) == null);
+
+    // Offered Mythos (read again at once, as the plan changed): in.
+    try w.t.write(models, w.fmt("{s}\n", .{try model_catalog.reply(w.al(), model_catalog.MODELS_2_1_353)}));
+    try w.t.write(plan, "team");
+    try w.t.d.refreshClaude();
+    t = try told(&w);
+    try testing.expect(t.caps.?.get("accounts").?.get("claude").?.get("accounts").?.array.items[0].get("cvp").?.bool);
+    try testing.expectEqualStrings(ON, try json.stringifyAlloc(w.al(), cvpOf(t.sessions.?, SID).?));
+
+    // Logged out from Gasho: out at once.
+    try w.t.fromHub(.{ .type = "account.logout", .requestId = "out", .agent = "claude", .account = "home", .force = true });
+    const end = nowMs() + 30_000;
+    while (x.cvp("home")) {
+        try testing.expect(nowMs() < end);
+        try pause(20);
+    }
+    while (true) {
+        if ((try told(&w)).sessions) |s| if (cvpOf(s, SID) == null) break;
+        try testing.expect(nowMs() < end);
+        try pause(20);
+    }
+}
+
+// ---- where the sessions of an account besides "home" keep their memory (accounts/memory.rs, 4rtofl/Gasho.Epic#1744) ----
+
+fn git(w: *World, dir: []const u8, args: []const []const u8) !void {
+    var all: std.ArrayList([]const u8) = .empty;
+    try all.appendSlice(w.al(), &.{ "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always" });
+    try all.appendSlice(w.al(), args);
+    const env = [_]util.EnvVar{ .{ "PATH", util.getenv("PATH") orelse "/bin:/usr/bin" }, .{ "GIT_CONFIG_GLOBAL", "/dev/null" }, .{ "GIT_CONFIG_NOSYSTEM", "1" } };
+    var failure: util.RunError = .{};
+    _ = util.run(w.al(), io, "git", all.items, .{ .env = &env, .clear_env = true }, &failure) catch |e| {
+        std.debug.print("git: {s}\n", .{failure.stderr});
+        return e;
+    };
+}
+
+/// A repository with one commit at `name` in the test's folder.
+fn repository(w: *World, name: []const u8) ![]const u8 {
+    const repo = w.fmt("{s}/{s}", .{ w.t.dir, name });
+    try fs.makeDirs(io, repo, 0o700);
+    try git(w, repo, &.{ "init", "-q" });
+    try git(w, repo, &.{ "commit", "-q", "--allow-empty", "-m", "a" });
+    return repo;
+}
+
+/// A repository with a submodule in libs/Sub.x: the submodule's folder.
+fn submodule(w: *World) ![]const u8 {
+    const source = try repository(w, "source");
+    const repo = try repository(w, "Foo.Bar");
+    try git(w, repo, &.{ "submodule", "--quiet", "add", source, "libs/Sub.x" });
+    return w.fmt("{s}/libs/Sub.x", .{repo});
+}
+
+/// The memory folder of "home" that Claude Code names after `of`.
+fn memoryOf(w: *World, of: []const u8) []const u8 {
+    const name = w.al().dupe(u8, of) catch unreachable;
+    // One '-' for a character, however many bytes it has.
+    var out: std.ArrayList(u8) = .empty;
+    var it = (std.unicode.Utf8View.init(name) catch unreachable).iterator();
+    while (it.nextCodepoint()) |c| {
+        out.append(w.al(), if (c < 128 and std.ascii.isAlphanumeric(@intCast(c))) @intCast(c) else '-') catch unreachable;
+    }
+    return w.fmt("{s}/claude/projects/{s}/memory", .{ w.t.dir, out.items });
+}
+
+/// The autoMemoryDirectory a session of `account` is started with in `folder`, if any.
+fn memoryGiven(w: *World, folder: []const u8, account: []const u8, options: managed.StartOptions) !?[]const u8 {
+    _ = try savedAccount(w, "home");
+    if (w.t.d.system.accounts.accounts == null) _ = try loadAccounts(w);
+    w.folder = folder;
+    const r = try w.run(.{ .cwd = folder, .name = "memory", .trust = true, .account = account, .options = options });
+    if (!r.ok) {
+        std.debug.print("launch: {s}\n", .{r.@"error" orelse ""});
+        return error.TestLaunchFailed;
+    }
+    const args = w.started(w.f.started.items.len - 1).args;
+    const given = (try settingsOf(w, args)).get("autoMemoryDirectory") orelse return null;
+    return given.string;
+}
+
+/// A world of its own for a memory test.
+fn memoryWorld(w: *World) !void {
+    try w.init(.{});
+}
+
+test "a session of another account in a repository keeps its memory in homes folder named after the repository" {
+    {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        const repo = try repository(&w, "Foo.Bar");
+        const given = (try memoryGiven(&w, repo, ACCOUNT, .{})).?;
+        try testing.expectEqualStrings(memoryOf(&w, repo), given);
+        try testing.expect(std.mem.endsWith(u8, given, "-Foo-Bar/memory"));
+        // Not through the account's own folder, whose projects/ is a link.
+        try testing.expect(std.mem.find(u8, given, ACCOUNT) == null);
+    }
+    // A folder in it, and a link to it, are the same project.
+    {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        const repo = try repository(&w, "Foo.Bar");
+        const inner = w.fmt("{s}/a/b", .{repo});
+        try fs.makeDirs(io, inner, 0o700);
+        try testing.expectEqualStrings(memoryOf(&w, repo), (try memoryGiven(&w, inner, ACCOUNT, .{})).?);
+    }
+    {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        const repo = try repository(&w, "Foo.Bar");
+        const link = try w.t.path("link", .{});
+        try Io.Dir.cwd().symLink(io, repo, link, .{});
+        try testing.expectEqualStrings(memoryOf(&w, repo), (try memoryGiven(&w, link, ACCOUNT, .{})).?);
+    }
+}
+
+test "a session of home is not told where its memory is" {
+    var w: World = undefined;
+    try memoryWorld(&w);
+    defer w.deinit();
+    const repo = try repository(&w, "Foo.Bar");
+    try testing.expect((try memoryGiven(&w, repo, "home", .{})) == null);
+}
+
+// 4rtofl/Gasho.Daemon#500: told the folder, Claude Code writes there without asking, which the session that gave it could
+// not have done.
+test "a subtask that another agents session gave is told the memory only when that session could write there" {
+    const Case = struct { access: @FieldType(managed.Subtask, "access"), foreign: bool, told: bool };
+    for ([_]Case{
+        .{ .access = .ask, .foreign = true, .told = false },
+        .{ .access = .edit, .foreign = true, .told = false },
+        .{ .access = .auto, .foreign = true, .told = true },
+        // Claude Code's own session is told the folder too.
+        .{ .access = .edit, .foreign = false, .told = true },
+    }) |case| {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        const repo = try repository(&w, "Foo.Bar");
+        const given = try memoryGiven(&w, repo, ACCOUNT, .{ .subtask = .{ .access = case.access, .isolation = .worktree, .foreign = case.foreign } });
+        if (case.told) try testing.expectEqualStrings(memoryOf(&w, repo), given.?) else try testing.expect(given == null);
+    }
+}
+
+test "in a worktree the memory is named after the repository it was made from" {
+    {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        const repo = try repository(&w, "Foo.Bar");
+        try git(&w, repo, &.{ "worktree", "add", "-q", "../trees/w1" });
+        try testing.expectEqualStrings(memoryOf(&w, repo), (try memoryGiven(&w, try w.t.path("trees/w1", .{}), ACCOUNT, .{})).?);
+    }
+    // One of a bare repository: after the bare repository's folder.
+    {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        _ = try repository(&w, "source");
+        try git(&w, w.t.dir, &.{ "clone", "-q", "--bare", "source", "bare.git" });
+        try git(&w, try w.t.path("bare.git", .{}), &.{ "worktree", "add", "-q", "../w1" });
+        try testing.expectEqualStrings(memoryOf(&w, try w.t.path("bare.git", .{})), (try memoryGiven(&w, try w.t.path("w1", .{}), ACCOUNT, .{})).?);
+    }
+}
+
+test "in a submodule the memory is named after its folder and in a worktree of one after its git folder" {
+    {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        const sub = try submodule(&w);
+        try testing.expectEqualStrings(memoryOf(&w, sub), (try memoryGiven(&w, sub, ACCOUNT, .{})).?);
+    }
+    {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        const sub = try submodule(&w);
+        const tree = try w.t.path("trees/s1", .{});
+        try git(&w, sub, &.{ "worktree", "add", "-q", tree });
+        try testing.expectEqualStrings(memoryOf(&w, try w.t.path("Foo.Bar/.git/modules/libs/Sub.x", .{})), (try memoryGiven(&w, tree, ACCOUNT, .{})).?);
+    }
+}
+
+test "in a folder outside git the memory is named after the folder" {
+    var w: World = undefined;
+    try memoryWorld(&w);
+    defer w.deinit();
+    const plain = try w.t.path("日本語 plain/é_x", .{});
+    try fs.makeDirs(io, plain, 0o700);
+    try testing.expectEqualStrings(memoryOf(&w, plain), (try memoryGiven(&w, plain, ACCOUNT, .{})).?);
+}
+
+test "a memory folder the person set is left as it is" {
+    const set = "{\"autoMemoryDirectory\":\"~/notes\"}";
+    {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        const repo = try repository(&w, "repo");
+        try w.t.write(try w.t.path("claude/settings.json", .{}), set);
+        try testing.expect((try memoryGiven(&w, repo, ACCOUNT, .{})) == null);
+    }
+    for ([_][]const u8{ "settings.json", "settings.local.json" }) |file| {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        const repo = try repository(&w, "repo");
+        try fs.makeDirs(io, w.fmt("{s}/.claude", .{repo}), 0o700);
+        try w.t.write(w.fmt("{s}/.claude/{s}", .{ repo, file }), set);
+        try testing.expect((try memoryGiven(&w, repo, ACCOUNT, .{})) == null);
+    }
+    // Settings that say nothing of it change nothing.
+    var w: World = undefined;
+    try memoryWorld(&w);
+    defer w.deinit();
+    const repo = try repository(&w, "repo");
+    try w.t.write(try w.t.path("claude/settings.json", .{}), "{\"model\":\"opus\"}");
+    try testing.expectEqualStrings(memoryOf(&w, repo), (try memoryGiven(&w, repo, ACCOUNT, .{})).?);
+}
+
+test "where claude codes name for the folder is not sure no memory folder is given" {
+    // A name of 200 characters is whole; a longer one is cut, with a hash after it.
+    for ([_]struct { usize, bool }{ .{ 200, true }, .{ 201, false } }) |case| {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        var long: []const u8 = w.t.dir;
+        const xs = &@as([99]u8, @splat('x'));
+        while (case[0] - long.len > 101) long = w.fmt("{s}/{s}", .{ long, xs });
+        const ys = try w.al().alloc(u8, case[0] - long.len - 1);
+        @memset(ys, 'y');
+        long = w.fmt("{s}/{s}", .{ long, ys });
+        try testing.expectEqual(case[0], long.len);
+        try fs.makeDirs(io, long, 0o700);
+        const given = try memoryGiven(&w, long, ACCOUNT, .{});
+        if (case[1]) try testing.expectEqualStrings(memoryOf(&w, long), given.?) else try testing.expect(given == null);
+    }
+    // A worktree moved by hand: its repository does not know it there.
+    {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        const repo = try repository(&w, "repo");
+        try git(&w, repo, &.{ "worktree", "add", "-q", "../w1" });
+        try fs.rename(io, try w.t.path("w1", .{}), try w.t.path("moved", .{}));
+        try testing.expect((try memoryGiven(&w, try w.t.path("moved", .{}), ACCOUNT, .{})) == null);
+    }
+    // A `.git` that git did not write.
+    {
+        var w: World = undefined;
+        try memoryWorld(&w);
+        defer w.deinit();
+        try fs.makeDirs(io, try w.t.path("odd", .{}), 0o700);
+        try w.t.write(try w.t.path("odd/.git", .{}), "odd\n");
+        try testing.expect((try memoryGiven(&w, try w.t.path("odd", .{}), ACCOUNT, .{})) == null);
+    }
+    // A `.git` that is a link.
+    var w: World = undefined;
+    try memoryWorld(&w);
+    defer w.deinit();
+    const repo = try repository(&w, "repo");
+    try fs.makeDirs(io, try w.t.path("linked", .{}), 0o700);
+    try Io.Dir.cwd().symLink(io, w.fmt("{s}/.git", .{repo}), try w.t.path("linked/.git", .{}), .{});
+    try testing.expect((try memoryGiven(&w, try w.t.path("linked", .{}), ACCOUNT, .{})) == null);
 }

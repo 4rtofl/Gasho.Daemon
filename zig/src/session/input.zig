@@ -9,9 +9,10 @@
 //! The screen texts that decide, and the order they are looked at, are the Rust version's.
 //!
 //! Codex's, Antigravity's and Qwen's conversations are none yet, so the branches for them are not there; handoffs
-//! (orchestration) and automations' reactions are not ported, so no session was handed on or started by one.
+//! (orchestration) are not ported, so no session was handed on.
 
 const std = @import("std");
+const accounts_area = @import("../system/accounts_area.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
@@ -512,14 +513,15 @@ fn hostModels(ctx: *anyopaque, a: Allocator) Allocator.Error!?machine.Models {
     return try l.names.current(l.io, a) orelse l.d.models;
 }
 
-/// Accounts are not ported: no catalog of one is read.
-fn hostCatalog(_: *anyopaque, _: Allocator, _: []const u8) Allocator.Error!?[]const protocol.CatalogModel {
-    return null;
+fn hostCatalog(ctx: *anyopaque, a: Allocator, id: []const u8) Allocator.Error!?[]const protocol.CatalogModel {
+    return accounts_area.catalogOfSession(of(ctx).d, a, id);
 }
 
-/// Accounts are not ported: every session runs with this machine's login.
-fn hostRunsOnApi(_: *anyopaque, _: []const u8) bool {
-    return false;
+fn hostRunsOnApi(ctx: *anyopaque, id: []const u8) bool {
+    const d = of(ctx).d;
+    var arena: std.heap.ArenaAllocator = .init(d.gpa);
+    defer arena.deinit();
+    return accounts_area.runsOnApi(d, arena.allocator(), id) catch false;
 }
 
 fn hostRememberModels(ctx: *anyopaque, a: Allocator, screen: []const u8) (Allocator.Error || Io.Cancelable)!bool {
@@ -564,10 +566,11 @@ fn hostFastRecord(ctx: *anyopaque, a: Allocator, id: []const u8) (Allocator.Erro
     };
 }
 
-/// The user's settings of the account the session runs with, where Claude Code saves fast mode: the default account's
-/// (accounts are not ported).
-fn hostFastSettings(ctx: *anyopaque, a: Allocator, _: []const u8) Allocator.Error!?[]const u8 {
-    return try std.fs.path.join(a, &.{ of(ctx).d.cfg.claude_dir, "settings.json" });
+/// The user's settings of the account the session runs with, where Claude Code saves fast mode.
+fn hostFastSettings(ctx: *anyopaque, a: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
+    const d = of(ctx).d;
+    if (accounts_area.of(d)) |x| return try x.claudeSettings(a, try accounts_area.claudeAccountOf(d, a, id));
+    return try std.fs.path.join(a, &.{ d.cfg.claude_dir, "settings.json" });
 }
 
 fn hostSetFast(ctx: *anyopaque, id: []const u8, on: bool) void {
@@ -976,13 +979,15 @@ pub fn input(
     return inputFrom(l, a, request_id, session_id, text, switches, files, .screen);
 }
 
-/// Why the session cannot be given the orchestration tools (orchestration_refused). Automations' reactions are not
-/// ported, so none is one's.
+const REACTION_NO_ORCHESTRATION = "Reaction の会話では、オーケストレーションを使えません。";
+
+/// Why the session cannot be given the orchestration tools (orchestration_refused).
 pub fn orchestrationRefused(l: *Launched, a: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
     const m = try l.found(a, id) orelse return null;
     if (m.isChat()) return CHAT_NO_ORCHESTRATION;
     // One that went on with the work of another (commander) gives subtasks itself.
     if (m.subtask) |sub| if (!sub.commander) return SUBTASK_NO_ORCHESTRATION;
+    if (try @import("../system/reactions.zig").reactionOfFolder(l.d, a, m.cwd) != null) return REACTION_NO_ORCHESTRATION;
     return null;
 }
 

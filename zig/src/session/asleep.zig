@@ -11,6 +11,7 @@
 //! Codex's, Antigravity's and Qwen Code's areas have no session yet, so those branches of asleep.rs are not here.
 
 const std = @import("std");
+const accounts_area = @import("../system/accounts_area.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const clone = @import("../base/clone.zig").clone;
@@ -238,16 +239,15 @@ pub fn hibernatedIds(l: *Launched, a: Allocator) Allocator.Error![]const []const
 
 /// The account a session was started with; null: the default one.
 pub fn claudeAccountOf(l: *Launched, a: Allocator, session_id: []const u8) Allocator.Error!?[]const u8 {
+    if (accounts_area.of(l.d) != null) return try accounts_area.claudeAccountOf(l.d, a, session_id);
     const m = try l.found(a, session_id) orelse return null;
     return m.account;
 }
 
-/// `claude agents --json` with the account `account`. No account but the default is kept until accounts are ported, and
-/// one not saved lists with the default, as here.
+/// `claude agents --json` with the account `account` (while saved, else the default).
 pub fn listClaude(l: *Launched, a: Allocator, account: ?[]const u8) !Listed {
-    _ = account;
     var why: Why = .{};
-    const rows = sessions.listAgents(a, l.io, l.d.cfg.claude_bin, try l.c.defaultClaudeEnv(a), &why) catch |e| switch (e) {
+    const rows = sessions.listAgents(a, l.io, l.d.cfg.claude_bin, try accounts_area.claudeListEnv(l.d, a, account), &why) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
         error.Failed => return .{ .rows = null },

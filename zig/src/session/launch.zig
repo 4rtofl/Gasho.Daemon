@@ -17,6 +17,7 @@ const osError = @import("../base/why.zig").osError;
 const protocol = @import("../proto/protocol.zig");
 const screen = @import("../visual/screen.zig");
 const system_accounts = @import("../system/accounts.zig");
+const accounts_area = @import("../system/accounts_area.zig");
 const Central = @import("state.zig").Central;
 const launched = @import("launched.zig");
 const Launched = launched.Launched;
@@ -440,9 +441,11 @@ pub fn startClaude(
     }
     var env: std.array_hash_map.String([]const u8) = .empty;
     for (try terminal_env.ownCleanEnv(a)) |e| try env.put(a, e[0], e[1]);
-    // Its account: "home" (the machine's login) sets nothing. Other accounts wait for system/accounts.
-    const account = o.account orelse "home";
-    if (!std.mem.eql(u8, account, "home")) @panic("unported: accounts (start with another account)");
+    // Its account (its CLAUDE_CONFIG_DIR, none for "home"): a switch of the default changes only the sessions started
+    // from now on.
+    const accounts = accounts_area.of(l.d);
+    const account: []const u8 = o.account orelse if (accounts) |x| try x.defaultId(a, .claude) else "home";
+    if (accounts) |x| for (try x.prepare(a, .claude, account)) |e| try env.put(a, e[0], e[1]);
     // Claude Code does not start with a folder it cannot use: it then uses its default one.
     if (claude_tmp.prepareClaudeTmp(a, io, cfg.claude_tmp_dir, claude_tmp.uid())) |_| {
         try env.put(a, "CLAUDE_CODE_TMPDIR", cfg.claude_tmp_dir);
@@ -470,6 +473,12 @@ pub fn startClaude(
     try json.put(a, &more, "fastModePerSessionOptIn", .{ .bool = true });
     // It would go on by itself once its usage limit is reset, beside the session that went on with its work.
     if (o.options.subtask) |s| if (!s.commander) try json.put(a, &more, "autoContinueAtUsageLimit", .{ .bool = false });
+    // An account's session writes its memory in "home"'s folder itself: through its own, Claude Code asks each time. A
+    // confined subtask goes on being asked, as the session that gave it could not write there.
+    const confined = if (o.options.subtask) |s| s.confined() else false;
+    if (!confined) if (accounts) |x| if (try x.claudeMemoryDir(a, account, dir, &env)) |memory| {
+        try json.put(a, &more, system_accounts.MEMORY_SETTING, .{ .string = memory });
+    };
     const status = try session_args.statusLineLaunch(a, hook_socket, cfg.hook_secret, user, commands.status_line, more);
     for (status.env) |e| try env.put(a, e[0], e[1]);
     // One argument: a name starting with "-" given on its own would be read as Claude Code's options.
@@ -479,7 +488,8 @@ pub fn startClaude(
     try args.appendSlice(a, status.args);
     // Gasho's MCP server and the rule on its tools. The screen tools are given as they are now (unless it was started
     // without them), and neither they nor the orchestration tools to a chat; their key is made for this start.
-    const reaction: ?[]const u8 = null; // automations are not ported: no folder is a Reaction's (system area).
+    // A Reaction's conversation (in its folder, also opened again or woken): told which automation it changes.
+    const reaction: ?[]const u8 = if (o.chat) null else try @import("../system/reactions.zig").reactionRule(l.d, a, dir);
     var tools = mcpTools(l).asked(o.options);
     if (o.chat or reaction != null) {
         tools = tools.withoutScreen();
@@ -601,8 +611,11 @@ pub fn launch(l: *Launched, a: Allocator, q: Launch) !CommandResult {
             options.g2rusl = options.g2rusl or m.g2rusl;
         }
     }
-    const account = q.account orelse "home";
-    if (!std.mem.eql(u8, account, "home")) @panic("unported: accounts (account_to_start)");
+    var account_why: Why = .{};
+    const account = accounts_area.accountToStart(l.d, a, q.agent, q.account, null, &account_why) catch |e| switch (e) {
+        error.Failed => return failed(account_why.text),
+        else => return e,
+    };
     const is_chat = try isChatStart(l, a, q.profile, q.cwd);
     if (is_chat and q.chrome) return failed("チャットのセッションは、Claude in Chrome つきでは起動できません。");
     if (options.orchestration and is_chat) return failed(CHAT_NO_ORCHESTRATION);
@@ -1096,12 +1109,14 @@ const Slept = struct { at: usize, h: managed_zig.Hibernated };
 
 fn viewFailing(l: *Launched, a: Allocator, list: []protocol.SessionInfo) ![]protocol.SessionInfo {
     var slept: std.ArrayList(Slept) = .empty;
-    const out = try viewLocked(l, a, list, &slept);
+    // Before the sessions' lock: the automations' is never taken inside it the other way round.
+    const ids = try @import("../system/reactions.zig").automationIds(l.d, a);
+    const out = try viewLocked(l, a, list, &slept, ids);
     for (slept.items) |x| try asleep.hibernatedInfo(l, a, out[x.at].session_id, x.h, &out[x.at]);
     return out;
 }
 
-fn viewLocked(l: *Launched, a: Allocator, list: []protocol.SessionInfo, slept: *std.ArrayList(Slept)) ![]protocol.SessionInfo {
+fn viewLocked(l: *Launched, a: Allocator, list: []protocol.SessionInfo, slept: *std.ArrayList(Slept), ids: []const []const u8) ![]protocol.SessionInfo {
     l.lock();
     defer l.unlock();
     var n: usize = 0;
@@ -1131,6 +1146,9 @@ fn viewLocked(l: *Launched, a: Allocator, list: []protocol.SessionInfo, slept: *
             i.simplify = if (m.simplify) true else null;
             i.orchestration = if (m.orchestration and !m.switched.off) true else null;
             i.account = if (m.account) |x| try a.dupe(u8, x) else null;
+            i.cvp = accounts_area.sessionCvp(l.d, m.account);
+            // A Reaction's conversation (reactions.zig): known by its folder.
+            i.automation_id = try @import("../system/reactions.zig").conversationOf(l.d, a, ids, m.cwd);
             i.reaction_id = if (m.reaction_id) |x| try a.dupe(u8, x) else null;
             if (m.hibernated) |h| {
                 try slept.append(a, .{ .at = n, .h = try @import("../base/clone.zig").clone(a, h) });

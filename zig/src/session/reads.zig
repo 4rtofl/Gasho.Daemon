@@ -7,6 +7,7 @@
 //! `mediaFolder` here); Codex's and Antigravity's usage are theirs.
 
 const std = @import("std");
+const accounts_area = @import("../system/accounts_area.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const util = @import("../base/util.zig");
@@ -50,7 +51,10 @@ fn sendSkills(c: *Central, request_id: []const u8, session_id: []const u8) !void
         return c.d.hub.send(.{ .@"command.result" = .{ .request_id = request_id, .result = .{ .ok = false, .@"error" = no_session } } });
     };
     // The claude.ai account of the session's account, while sessions pick theirs; else home's, as before.
-    const claude_json = try std.fs.path.join(a, &.{ util.homeDir(), ".claude.json" });
+    const claude_json = if (accounts_area.of(c.d)) |x|
+        try x.claudeJson(a, try accounts_area.claudeAccountOf(c.d, a, session_id))
+    else
+        try std.fs.path.join(a, &.{ util.homeDir(), ".claude.json" });
     const list = try skills.listSkills(a, c.io, .{
         .claude_dir = c.d.cfg.claude_dir,
         .claude_json = claude_json,
@@ -70,16 +74,25 @@ fn sendUsage(c: *Central, agent: ?protocol.UsageAgent, account: ?[]const u8) !vo
     if (agent != null and agent.? != .claude) {
         // unported: Codex's and Antigravity's usage limits are their areas'.
         failed = "この種類のエージェントの使用量は読めません。";
-    } else if (account != null and !std.mem.eql(u8, account.?, home_account)) {
-        failed = "このアカウントは保存されていません。";
     } else {
-        usage = c.plan_usage.read(a, account orelse home_account, try c.defaultClaudeEnv(a), &why) catch |e| switch (e) {
-            error.Canceled => return error.Canceled,
-            else => u: {
-                failed = if (e == error.Failed) why.text else @errorName(e);
-                break :u null;
-            },
-        };
+        const accounts = accounts_area.of(c.d);
+        const id = account orelse if (accounts) |x| try x.defaultId(a, .claude) else home_account;
+        const saved = if (accounts) |x| x.has(.claude, id) else std.mem.eql(u8, id, home_account);
+        if (!saved) {
+            failed = "このアカウントは保存されていません。";
+        } else if (accounts != null and accounts.?.isApi(id)) {
+            // Its API has no plan of claude.ai to read.
+            failed = "API 接続には、プランの使用量がありません。";
+        } else {
+            const env = if (accounts) |x| try x.env(a, .claude, id) else try c.defaultClaudeEnv(a);
+            usage = c.plan_usage.read(a, id, env, &why) catch |e| switch (e) {
+                error.Canceled => return error.Canceled,
+                else => u: {
+                    failed = if (e == error.Failed) why.text else @errorName(e);
+                    break :u null;
+                },
+            };
+        }
     }
     if (failed) |f| log("could not read the plan's usage limits {s}", .{f});
     c.d.hub.send(.{ .usage = .{ .agent = agent, .account = account, .usage = usage, .@"error" = failed } });

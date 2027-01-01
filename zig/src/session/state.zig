@@ -8,6 +8,7 @@
 //! `Central.mutex` guards what Rust's `State` holds. Nothing is awaited while it is held.
 
 const std = @import("std");
+const accounts_area = @import("../system/accounts_area.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -344,12 +345,9 @@ pub const Central = struct {
         return out;
     }
 
-    /// The account's environment of Claude Code: the default account is this machine's own login (the accounts are the
-    /// system area's).
+    /// The environment of Claude Code's default account.
     pub fn defaultClaudeEnv(c: *Central, a: Allocator) Allocator.Error![]const util.EnvVar {
-        _ = c;
-        _ = a;
-        return &.{};
+        return accounts_area.claudeListEnv(c.d, a, null);
     }
 
     // ---- hooks and status lines ---------------------------------------------------------------------------------

@@ -13,6 +13,7 @@ const fs = @import("../base/fs.zig");
 const util = @import("../base/util.zig");
 const Why = @import("../base/why.zig").Why;
 const ask_copy = @import("ask_copy.zig");
+const accounts = @import("../system/accounts.zig");
 const session_run = @import("session_run.zig");
 const transcript = @import("transcript.zig");
 const codex = @import("ask_copy_codex.zig");
@@ -75,6 +76,9 @@ const Fixture = struct {
     agy_account: ?[]const u8 = null,
     /// Codex's session c1 and Antigravity's a1 are there.
     others: bool = false,
+    /// The real accounts, and the account s1 runs with, where a test has them.
+    accounts: ?*accounts.Accounts = null,
+    saved: ?[]const u8 = null,
     copies: *ask_copy.AskCopies,
 
     /// Without any agent, and with the transcript of Claude Code's session s1 of /work/app.
@@ -85,6 +89,8 @@ const Fixture = struct {
         f.dir = try fs.canonicalize(a, io, f.tmp.path);
         f.agy_account = null;
         f.others = false;
+        f.accounts = null;
+        f.saved = null;
         for ([_][]const u8{ "ran", "bin", "claude-dir/projects/-work-app" }) |d| try fs.makeDirs(io, try f.path(d), 0o755);
         f.claude_bin = try f.path("bin/claude");
         f.codex_bin = try f.path("bin/codex");
@@ -181,14 +187,17 @@ const Fixture = struct {
     fn isTracked(_: *anyopaque, id: []const u8) bool {
         return std.mem.eql(u8, id, "s1") or std.mem.eql(u8, id, "s9");
     }
-    fn claudeAccountOf(_: *anyopaque, _: Allocator, _: []const u8) Allocator.Error!?[]const u8 {
-        return null;
+    fn claudeAccountOf(ctx: *anyopaque, _: Allocator, _: []const u8) Allocator.Error!?[]const u8 {
+        return of(ctx).saved;
     }
     fn defaultAccount(_: *anyopaque, _: Allocator, _: Agent) Allocator.Error![]const u8 {
         return "home";
     }
-    fn usable(_: *anyopaque, _: Allocator, _: Agent, _: []const u8, _: *Why) error{ Failed, OutOfMemory }!void {}
+    fn usable(ctx: *anyopaque, arena: Allocator, _: Agent, account: []const u8, why: *Why) error{ Failed, OutOfMemory }!void {
+        if (of(ctx).accounts) |x| return x.usable(arena, .claude, account, why);
+    }
     fn prepare(ctx: *anyopaque, arena: Allocator, _: Agent, account: []const u8) Allocator.Error![]const util.EnvVar {
+        if (of(ctx).accounts) |x| return x.env(arena, .claude, account);
         if (std.mem.eql(u8, account, "home")) return &.{};
         const home = try std.fmt.allocPrint(arena, "{s}/accounts/antigravity/{s}", .{ of(ctx).dir, account });
         const out = try arena.alloc(util.EnvVar, 1);
@@ -369,6 +378,44 @@ fn expectNames(want: []const []const u8, got: []const []const u8) !void {
 
 fn expectArgs(want: []const []const u8, got: []const []const u8) !void {
     try expectNames(want, got);
+}
+
+test "a copy runs with the api connection of its session" {
+    const KEY = "sk-gasho-test-key-not-real";
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const a = f.arena.allocator();
+    try f.agent("claude", ANSWERS);
+    const x = try accounts.Accounts.load(gpa, io, .{
+        .state_dir = f.dir,
+        .claude_home = f.claude_dir,
+        .claude_json = try f.path(".claude.json"),
+        .codex_home = try f.path("codex-home"),
+        .agy_home = f.agy_home,
+        .claude_bin = f.claude_bin,
+        .codex_bin = f.codex_bin,
+        .agy_bin = f.agy_bin,
+        .codex_acp = null,
+    });
+    defer x.deinit();
+    var why: Why = .{};
+    const conn = try accounts.ApiConn.checked(a, "Local", "https://api.example.com", "qwen", null, &why);
+    const id = try x.addApi(a, conn, KEY, &why);
+    f.accounts = x;
+    f.saved = id;
+    _ = try f.ask("s1");
+    const ran = try f.only("claude", "-p");
+    try testing.expectEqualStrings("https://api.example.com", (try f.env(ran, "ANTHROPIC_BASE_URL")).?);
+    try testing.expectEqualStrings(KEY, (try f.env(ran, "ANTHROPIC_AUTH_TOKEN")).?);
+    try testing.expect(std.mem.endsWith(u8, (try f.env(ran, "CLAUDE_CONFIG_DIR")).?, id));
+    try f.expectNothingLeft();
+
+    // Without its key: why, as ctx.session.run says it, and nothing runs.
+    try std.Io.Dir.cwd().deleteFile(io, try f.fmt("{s}/accounts/api-keys/{s}", .{ f.dir, id }));
+    try testing.expectError(error.Failed, session_run.pluginRun(f.host().run, a, "s1", &why));
+    try testing.expectEqualDeep(Outcome{ .say = why.text }, try f.ask("s1"));
+    try testing.expectEqual(1, (try f.ran("claude", "-p")).len);
 }
 
 test "claude code forks the session from a link to its transcript without tools or a saved session" {

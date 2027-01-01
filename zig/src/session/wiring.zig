@@ -10,6 +10,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const log = @import("../base/log.zig").log;
 const Why = @import("../base/why.zig").Why;
+const accounts_area = @import("../system/accounts_area.zig");
 const protocol = @import("../proto/protocol.zig");
 const launched = @import("launched.zig");
 const Launched = launched.Launched;
@@ -91,33 +92,31 @@ fn switchingOf(ctx: *anyopaque) *const switching.Host {
     return &of(ctx).host;
 }
 
-/// Only the machine's own login ("home") is used until accounts are ported (system area).
 fn accountToStart(ctx: *anyopaque, a: Allocator, kind: protocol.AgentKind, asked: ?[]const u8, had: ?[]const u8, why: *Why) anyerror![]const u8 {
-    _ = .{ ctx, kind };
-    const id = asked orelse had orelse "home";
-    if (std.mem.eql(u8, id, "home")) return "home";
-    return why.fail(a, "unported: accounts", .{});
+    return accounts_area.accountToStart(of(ctx).l.d, a, kind, asked, had, why);
 }
 
 fn hasAccount(ctx: *anyopaque, id: []const u8) bool {
-    _ = ctx;
-    return std.mem.eql(u8, id, "home");
+    const x = accounts_area.of(of(ctx).l.d) orelse return std.mem.eql(u8, id, "home");
+    return x.has(.claude, id);
 }
 
 fn isApi(ctx: *anyopaque, id: []const u8) bool {
-    _ = .{ ctx, id };
-    return false;
+    const x = accounts_area.of(of(ctx).l.d) orelse return false;
+    return x.isApi(id);
 }
 
 fn loggedIn(ctx: *anyopaque, id: []const u8) anyerror!bool {
-    _ = .{ ctx, id };
-    return true;
+    const d = of(ctx).l.d;
+    const x = accounts_area.of(d) orelse return true;
+    var arena: std.heap.ArenaAllocator = .init(d.gpa);
+    defer arena.deinit();
+    return x.loggedIn(arena.allocator(), .claude, id);
 }
 
-/// No automation runs until they are ported (system area), so none started a session.
 fn reactionThatStarted(ctx: *anyopaque, a: Allocator, id: []const u8) anyerror!?[]const u8 {
-    _ = .{ ctx, a, id };
-    return null;
+    const w: *Wiring = @ptrCast(@alignCast(ctx));
+    return @import("../system/automations_run.zig").reactionThatStarted(w.l.d, a, id);
 }
 
 /// Codex's sessions are not ported: there is no Codex to have the conversation (daemon/codex.rs without one).
