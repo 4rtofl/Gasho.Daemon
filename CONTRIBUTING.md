@@ -23,6 +23,24 @@ main のルールセットは、PR に次のチェックを求めます。すべ
   - fork からの PR には付かないので、マージできません（fork からは PR を出さない決まりです）
   - 中身は、`.github/workflows/sub-pr-auto-merge.yml` が呼ぶ Gasho.Epic の `scripts/sub-pr/` にあります。決まりは [Gasho.Epic の README の「承認の要る Epic の sub PR」](https://github.com/4rtofl/Gasho.Epic#承認の要る-epic-の-sub-prepic-approved)にあります
 
+### 製品コードに触れない PR
+
+PR が変えるファイルが、次の一覧に入るものだけのときは、重いビルドと試験を省きます（[4rtofl/Gasho.Epic#2221](https://github.com/4rtofl/Gasho.Epic/issues/2221)）。
+
+- 根の `README.md`・`CONTRIBUTING.md`・`AGENTS.md`・`CLAUDE.md`・`REUSE.toml`
+- `docs/`・`LICENSES/`・`infra/install/`
+- `.github/` の `ISSUE_TEMPLATE/`・`chusai.json`・`workflows/chusai.yml`・`workflows/release.yml`・`workflows/sub-pr-auto-merge.yml`
+
+一覧は `scripts/light.ts` の `LIGHT` にあり、CI の `changes` が判定します。
+
+- **省くもの**：`clippy (linux-x64)`・`test (linux-x64)`・`darwin-arm64` の中身（必須のチェックは、同じ名前で付いて成功する。`darwin-arm64` は macOS のランナーを使わない）と、`native (linux-x64)`・`package`・`tarball (linux-x64)`・`install.sh (linux-x64)`（job ごと飛ばす）
+- **省かないもの**：`fmt`（`reuse lint` も）・`install-worker`・`protocol`。`scripts/*.test.ts` は、省いたときは `test (linux-x64)` の中で流す
+- **すべて流すとき**：一覧に無いファイルを 1 つでも変えた・足した・消した・移したとき（移したファイルは、前と後の両方の名前を見る）、変えたファイルを決められないとき、判定が落ちたとき、main への push、base が main でない PR
+- base が main でない PR（ほかの PR に積んだ PR）では判定しません。下の PR との差だけで省くと、base を main に変えたあとも（CI は流れ直さない）、下のコードを確かめていない成功のチェックが残るためです
+- 判定には、main にある `scripts/light.ts` を使います。一覧を変えた PR は、変える前の一覧で判定されます
+- 一覧に足すのは、製品のビルドにも、省く試験にも読まれないと、コードを検索して確かめたファイルだけです。`scripts/`（`install.sh` は配布物で、Rust の試験も読む）・`claude-plugin/`（`.md` も製品に入る）・PR をビルドする workflow（`ci.yml`・`build.yml`）は入れません
+- `ci.yml` の重い job に手順を足すときは、`if` に `needs.changes.outputs.light != 'true'` を付けます。忘れると `scripts/light.test.ts` が落ちます
+
 必須のチェックや、下の「手元で確かめる」のコマンドを変えたときは、このファイルを同じ PR で直します。[Gasho.Epic の CONTRIBUTING.md](https://github.com/4rtofl/Gasho.Epic/blob/main/CONTRIBUTING.md) の必須のチェックの表も、同じ親の Issue の中で直します（[この決まりを変えるとき](https://github.com/4rtofl/Gasho.Epic/blob/main/CONTRIBUTING.md#この決まりを変えるとき)）。
 
 ## 手元で確かめる
