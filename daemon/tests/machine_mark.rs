@@ -4,6 +4,8 @@
 
 // The conditions of 4rtofl/Gasho.Daemon#641: what a Gasho server is told of the machine gasho-daemon runs on. Each
 // gasho-daemon is a process of its own, with a home folder that is thrown away.
+// On Windows, tests/windows.rs has its own.
+#![cfg(unix)]
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};

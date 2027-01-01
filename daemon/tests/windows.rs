@@ -480,6 +480,44 @@ fn a_registered_machine_connects_at_each_start_and_its_registration_is_this_user
     hub.connected(2);
 }
 
+/// The mark and the OS that the Gasho server is told of this machine, which the next start tells again.
+fn host_told(hub: &Hub) -> Value {
+    hub.got("what it runs on", |m| m["type"] == "capabilities")["host"].clone()
+}
+
+// The conditions of 4rtofl/Gasho.Daemon#641 on Windows (tests/machine_mark.rs on the others): the Gasho server is told
+// the mark that %LOCALAPPDATA%\gasho\machine-mark holds, where gasho-senju and gasho-hub read it too, and a start or
+// another registration leaves it as it is. Nobody but this user reads it.
+#[test]
+fn the_mark_of_the_machine_is_told_kept_and_this_users_alone() {
+    let hub = Hub::start();
+    let (m, mut d) = Machine::connected("mark", &hub);
+    let host = host_told(&hub);
+    assert_eq!(host["os"], "windows", "{host}");
+    let mark = host["mark"].as_str().expect("a mark").to_string();
+    assert!(
+        mark.len() == 32 && mark.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{mark}"
+    );
+    let file = m.home.join("AppData").join("Local").join("gasho").join("machine-mark");
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), mark);
+    assert!(fs::is_private(&file).unwrap());
+    for (times, machine) in [(2, "m1"), (3, "m2")] {
+        d.kill();
+        let mut r: Value = serde_json::from_str(&std::fs::read_to_string(m.registration()).unwrap()).unwrap();
+        r["machineId"] = json!(machine);
+        std::fs::write(m.registration(), r.to_string()).unwrap();
+        hub.lock().got.clear();
+        d = m.run();
+        hub.connected(times);
+        hub.got("the registration", |h| {
+            h["type"] == "hello" && h["machineId"] == machine
+        });
+        assert_eq!(host_told(&hub), host, "{machine}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap().trim(), mark);
+}
+
 // 2, 7
 #[test]
 fn a_session_of_claude_code_answers_and_asks_in_a_folder_with_spaces_and_japanese() {

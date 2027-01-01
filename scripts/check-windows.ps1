@@ -14,7 +14,9 @@
 #   5  update to a release that does not match its manifest.json: 1, and nothing changes
 #   6  update to <to>, which cannot start: 1, and <from> runs again
 #   7  update to the latest (<to>): 0, confirmed
-#   8  uninstall: refused while a session runs; then nothing is left but the registration
+#   8  uninstall: refused while a session runs; then nothing is left but the registration and the mark of the machine
+#
+# The mark (%LOCALAPPDATA%\gasho\machine-mark), which gasho-senju and gasho-hub read too, stays the same from 2 to 8.
 #
 #   pwsh scripts/check-windows.ps1 <releases> <from> <to>
 #
@@ -27,6 +29,7 @@ $state = Join-Path $HOME '.config\gasho'
 $root = Join-Path $env:LOCALAPPDATA 'gasho\daemon'
 $bin = Join-Path $root 'current\gasho-daemon.exe'
 $log = Join-Path $root 'gasho-daemon.log'
+$markFile = Join-Path $env:LOCALAPPDATA 'gasho\machine-mark'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $runName = 'GashoDaemon'
 
@@ -47,6 +50,7 @@ function Current { Split-Path -Leaf ([string](Get-Item (Join-Path $root 'current
 function Registered { if (Test-Path $runKey) { (Get-Item $runKey).GetValue($runName) } }
 function OnPath { @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains (Join-Path $root 'current') }
 function Answers { & $bin session list *> $null; $LASTEXITCODE -eq 0 }
+function Mark { if (Test-Path $markFile) { (Get-Content -Raw $markFile).Trim() } }
 function Said { [string](& $bin version) }
 
 if (-not (Test-Path (Join-Path $state 'daemon.json'))) { Fail "no registration in $state" }
@@ -100,6 +104,8 @@ try {
     $want = "`"$root\current\gasho-daemon-service.exe`" `"$root\service.json`""
     if ($starts -ne $want) { Fail "the sign-in starts $starts, not $want" }
     Wait-For 'the service' { Answers }
+    $mark = Mark
+    if ($mark -cnotmatch '^[0-9a-f]{32}$') { Fail "$markFile holds no mark of the machine: $mark" }
 
     '--- 3 signed out and in again'
     Processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -107,6 +113,7 @@ try {
     if (Answers) { Fail 'something answers with every process of gasho-daemon ended' }
     (New-Object -ComObject WScript.Shell).Run($starts, 0, $false) | Out-Null
     Wait-For 'the service, from the command of the registry' { Answers }
+    if ((Mark) -cne $mark) { Fail 'the mark of the machine changed with the sign-in' }
 
     '--- 4 a session'
     $folder = Join-Path $work '作業 フォルダー'
@@ -160,6 +167,7 @@ try {
     if (Test-Path (Join-Path $root 'trial.json')) { Fail "trial.json is left: $To is not confirmed" }
     if ((Registered) -ne $starts) { Fail 'what the sign-in starts changed with the update' }
     Goes-On
+    if ((Mark) -cne $mark) { Fail 'the mark of the machine changed with an update' }
 
     '--- 8 uninstall'
     & $bin uninstall
@@ -175,6 +183,7 @@ try {
     if (@(Processes).Count) { Fail 'a process of gasho-daemon is left' }
     if (Test-Path $root) { Fail "$root is left: $((Get-ChildItem -Recurse -Name $root) -join ', ')" }
     if (-not (Test-Path (Join-Path $state 'daemon.json'))) { Fail 'the registration is gone' }
+    if ((Mark) -cne $mark) { Fail 'uninstall took the mark of the machine, which is not of gasho-daemon alone' }
     "✓ gasho-daemon ${From}: installed, started as the sign-in does, updated to $To and back, and taken away"
 }
 finally {

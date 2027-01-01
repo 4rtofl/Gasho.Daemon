@@ -31,6 +31,7 @@ irm https://gasho.4rtofl.org/daemon/install.ps1 | iex
 | 自動起動 | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` の `GashoDaemon`。動かすものは `%LOCALAPPDATA%\gasho\daemon\service.json` |
 | ログ | `%LOCALAPPDATA%\gasho\daemon\gasho-daemon.log`（8 MiB を超えたら、次の起動で `.1` に移す） |
 | 登録・設定・状態 | `%USERPROFILE%\.config\gasho\`（ほかの OS の `~/.config/gasho` と同じ） |
+| マシンの印 | `%LOCALAPPDATA%\gasho\machine-mark`（同じマシンの gasho-senju・gasho-hub と共に使う。`../machine/`） |
 
 ## 取り除く
 
@@ -38,7 +39,7 @@ irm https://gasho.4rtofl.org/daemon/install.ps1 | iex
 gasho-daemon uninstall
 ```
 
-自動起動、動いている gasho-daemon、Claude Code の設定に入れたフック、PATH、`%LOCALAPPDATA%\gasho\daemon` を取り除きます。登録と状態（`%USERPROFILE%\.config\gasho`）は残します。セッションのターミナルが動いているあいだは、何も変えずに断ります。このコマンドは Windows だけにあります。
+自動起動、動いている gasho-daemon、Claude Code の設定に入れたフック、PATH、`%LOCALAPPDATA%\gasho\daemon` を取り除きます。登録と状態（`%USERPROFILE%\.config\gasho`）と、gasho-senju・gasho-hub も使うマシンの印は残します。セッションのターミナルが動いているあいだは、何も変えずに断ります。このコマンドは Windows だけにあります。
 
 ## 自動起動
 
