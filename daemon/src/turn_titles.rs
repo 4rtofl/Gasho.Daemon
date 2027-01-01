@@ -497,7 +497,8 @@ mod tests {
         const REPLY: &str = "Merger with Tailspin, to be titled";
         let dir = tempfile::tempdir().unwrap();
         let claude = dir.path().join("claude");
-        crate::util::write_program(&claude, "#!/bin/sh\ngrep Tailspin >&2\nexit 41\n");
+        let program = format!("#!/bin/sh\ngrep Tailspin >&2\n{}\nexit 41\n", crate::util::UNTIL_READ);
+        crate::util::write_program(&claude, &program);
         let titles = TurnTitles::new(
             claude.to_string_lossy().into(),
             dir.path().join("titles"),

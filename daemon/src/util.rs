@@ -272,6 +272,11 @@ pub fn assert_logged(shown: &str, kept: &str) {
     }
 }
 
+/// The end of a test's program (sh) whose stderr a test needs: it goes past this only once what it wrote there before has
+/// been read, as no pipe holds so much. `plan_usage::run_claude` does not wait for what is not read when it ends.
+#[cfg(test)]
+pub const UNTIL_READ: &str = "head -c 200000 /dev/zero | tr '\\0' ' ' >&2";
+
 /// Writes `text` to `file`, as a program that a test runs at once. Another process writes it: what this one has open to
 /// write, a child that another test starts has open too, until its exec, and Linux runs no program that is open to
 /// write ("Text file busy", 4rtofl/Gasho.Epic#1590).

@@ -237,7 +237,8 @@ async fn missing_claude_or_haiku_failure_returns_error() {
     assert!(invalid.is_err(), "{invalid:?}");
 
     let err_script = dir.path().join("claude-err");
-    crate::util::write_program(&err_script, "#!/bin/sh\ngrep Wingtip >&2\nexit 42\n");
+    let program = format!("#!/bin/sh\ngrep Wingtip >&2\n{}\nexit 42\n", crate::util::UNTIL_READ);
+    crate::util::write_program(&err_script, &program);
     const TEXT: &str = "#10 of the merger with Wingtip";
     let asked = ResolveRequest { text: TEXT, ..req };
     let failed = resolver.resolve(err_script.to_str().unwrap(), &asked, &[]).await;
