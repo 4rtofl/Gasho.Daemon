@@ -7,13 +7,12 @@
 // Linux's are here; macos.rs has macOS's.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
-use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::path::Path;
 
 use gasho_protocol::{Int, MonitorDisk};
 
-use super::MAX_DISKS;
+use super::{Counters, MAX_DISKS};
 
 /// The bytes of a sector in /sys/block/*/stat, whatever the disk's own are.
 const SECTOR: u64 = 512;
@@ -149,8 +148,8 @@ fn wide(n: impl TryInto<u64>) -> u64 {
 
 /// What each physical disk has read and written since it is there, in bytes, as `block` (/sys/block) tells. None
 /// without one. A volume (LVM, RAID, an image) is on them, and would count the same bytes again.
-pub(super) fn counters(block: &Path) -> Option<BTreeMap<String, (u64, u64)>> {
-    let mut found = BTreeMap::new();
+pub(super) fn counters(block: &Path) -> Option<Counters> {
+    let mut found = Counters::new();
     for disk in std::fs::read_dir(block).ok()?.flatten() {
         let dir = disk.path();
         // A hidden one is a path to another (NVMe's multipath).

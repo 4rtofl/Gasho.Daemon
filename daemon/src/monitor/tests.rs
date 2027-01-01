@@ -2,7 +2,6 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -12,7 +11,7 @@ use gasho_protocol::{Int, MonitorDisk, MonitorGpu, MonitorSample};
 
 use super::*;
 
-fn counted(all: &[(&str, u64, u64)]) -> BTreeMap<String, (u64, u64)> {
+fn counted(all: &[(&str, u64, u64)]) -> Counters {
     all.iter().map(|(name, a, b)| (name.to_string(), (*a, *b))).collect()
 }
 

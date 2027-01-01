@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // What macOS tells in its own way: the GPU, how full the disks are, and what they read and wrote.
-use std::collections::BTreeMap;
 use std::ffi::{CStr, c_char, c_void};
 
 use gasho_protocol::{MonitorDisk, MonitorGpu, MonitorGpuUnreadable, MonitorGpuVendor};
@@ -13,7 +12,7 @@ use objc2_io_kit::{
     IOServiceGetMatchingServices, IOServiceMatching,
 };
 
-use super::{MAX_GPUS, cut, int, percent};
+use super::{Counters, MAX_GPUS, cut, int, percent};
 
 /// The main port that IOKit takes for its own (kIOMasterPortDefault).
 const MAIN_PORT: libc::mach_port_t = 0;
@@ -115,8 +114,8 @@ fn text(chars: &[c_char]) -> String {
 }
 
 /// What each physical disk has read and written since it is there, in bytes. None without one.
-pub(super) fn disk_counters() -> Option<BTreeMap<String, (u64, u64)>> {
-    let mut found = BTreeMap::new();
+pub(super) fn disk_counters() -> Option<Counters> {
+    let mut found = Counters::new();
     let mut drivers = 0;
     // SAFETY: the name ends with a 0. IOServiceGetMatchingServices takes the dictionary over, and writes an iterator
     // that is released below.

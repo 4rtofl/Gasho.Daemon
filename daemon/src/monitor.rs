@@ -241,7 +241,7 @@ impl LoadReader {
                 Path::new("/sys/class/net").join(name).join("device").exists()
             }
         });
-        let now: BTreeMap<String, (u64, u64)> = networks
+        let now: Counters = networks
             .iter()
             .map(|(name, d)| (name.to_string_lossy(), d))
             .filter(|(name, _)| physical.iter().any(|p| p == name))
@@ -297,16 +297,19 @@ struct Rate {
     so_far: u64,
 }
 
-/// Turns counters of bytes, which only grow, into rates.
+/// Counters of bytes, which only grow, two for each name: received and sent, or read and written.
+type Counters = BTreeMap<String, (u64, u64)>;
+
+/// Turns counters into rates.
 #[derive(Default)]
 struct Meter {
-    last: Option<(Instant, BTreeMap<String, (u64, u64)>)>,
+    last: Option<(Instant, Counters)>,
 }
 
 impl Meter {
     /// What each gained since the last time; none the first time. One that was not there then is left out, and one that
     /// began again from 0 gained nothing.
-    fn per_second(&mut self, at: Instant, now: BTreeMap<String, (u64, u64)>) -> Option<Vec<Rate>> {
+    fn per_second(&mut self, at: Instant, now: Counters) -> Option<Vec<Rate>> {
         let (before, old) = self.last.replace((at, now.clone()))?;
         let seconds = at.checked_duration_since(before)?.as_secs_f64();
         if seconds <= 0.0 {
