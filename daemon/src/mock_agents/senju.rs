@@ -344,6 +344,8 @@ async fn connect(
     let (mut write, mut read) = ws.split();
     let hello = SenjuToHub::Hello {
         device_id: r.device_id.clone(),
+        // A machine of its own: it is not on the one gasho-daemon runs on.
+        host: None,
         platform: mock.platform,
         senju_version: VERSION.to_string(),
         token: r.token.clone(),
