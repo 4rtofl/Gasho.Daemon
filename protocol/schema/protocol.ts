@@ -1245,6 +1245,26 @@ export interface SetupTool {
   identity?: GitIdentity;
 }
 
+/** The kind of a machine's OS. */
+export type MachineOs = "macos" | "linux" | "windows";
+
+/**
+ * The machine a gasho-daemon, a gasho-senju or a gasho-hub runs on (4rtofl/Gasho.Epic#2165), so that a screen shows
+ * those of one machine as one. Each is told by what runs there (the capabilities, gasho-senju's hello), and passed on by
+ * the Gasho server to the browsers and the apps, never to a gasho-daemon.
+ */
+export interface MachineHost {
+  /**
+   * The same for what runs on the same machine as the same person, and no other's: 32 lowercase hexadecimal digits,
+   * random, kept in a file on the machine (the crate gasho-machine). Nothing of the machine can be read from it. Absent
+   * when it could not be kept.
+   */
+  mark?: string;
+  os?: MachineOs;
+  /** What a Linux calls itself ("Ubuntu": NAME of its os-release). */
+  osName?: string;
+}
+
 /** A working server: a machine that runs Claude Code and gasho-daemon. */
 export interface MachineInfo {
   /** Id issued when the machine was registered. */
@@ -1254,6 +1274,8 @@ export interface MachineInfo {
   connected: boolean;
   lastSeen: Int;
   daemonVersion?: string;
+  /** The machine it runs on, as it last told, also while it is offline. Absent from an older gasho-daemon or Gasho server. */
+  host?: MachineHost;
   /** The plugin API gasho-daemon serves (plugin.status). Absent until it says it, while offline, and from one that knows no plugins. */
   pluginApi?: string;
   /**
@@ -1767,6 +1789,8 @@ export interface ServerInfo {
    * says so while something is being written in it.
    */
   web?: string;
+  /** The machine it runs on: a working server whose `host` has the same mark is on it. Absent from an older one. */
+  host?: MachineHost;
   update: HubUpdateInfo;
   /** The agent a new session starts with, the same for every browser (absent from an older Gasho server: Claude Code). */
   defaultAgent?: AgentKind;
@@ -2169,6 +2193,11 @@ export interface SenjuInfo {
   version?: string;
   platform?: SenjuPlatform;
   /**
+   * The machine it runs on, as it last told. Absent from an older gasho-senju or Gasho server. Only for the browsers and
+   * the apps, as `update`.
+   */
+  host?: MachineHost;
+  /**
    * Its stop switch is on: every call is refused, and every grant of its screens is gone, both those the Gasho server
    * recorded and those of gasho-daemons (SessionInfo.screenGrants); they are asked for again once it is back.
    */
@@ -2318,7 +2347,15 @@ export interface ScreenResult {
 
 // gasho-senju -> gasho-hub (over the WebSocket it connects with its device's token, as gasho-daemon does)
 export type SenjuToHub =
-  | { type: "hello"; deviceId: string; token: string; senjuVersion: string; platform: SenjuPlatform }
+  /** `host`: the machine it runs on. A Gasho server that does not know it passes it by. */
+  | {
+      type: "hello";
+      deviceId: string;
+      token: string;
+      senjuVersion: string;
+      platform: SenjuPlatform;
+      host?: MachineHost;
+    }
   /**
    * Its state: sent after welcome, and whenever it changes. `commands`: as SenjuInfo.commands. `update`: as
    * SenjuInfo.update, from a gasho-senju that takes update (also one that cannot be updated: canUpdate false, with the
@@ -4427,6 +4464,8 @@ export type DaemonToHub =
       canReadFileEncodings?: boolean;
       /** Answers browser.open and the messages of its views (IntegratedBrowser). */
       canBrowser?: boolean;
+      /** The machine it runs on. A Gasho server that does not know it passes it by. */
+      host?: MachineHost;
     }
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */

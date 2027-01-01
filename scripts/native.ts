@@ -48,6 +48,8 @@ export const SOURCES = [
   "g2rusl/fixtures/good",
   "terminal-host/Cargo.toml",
   "terminal-host/src",
+  "machine/Cargo.toml",
+  "machine/src",
   "protocol/Cargo.toml",
   "protocol/src",
   "wasm-host/Cargo.toml",

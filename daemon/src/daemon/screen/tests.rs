@@ -22,6 +22,7 @@ fn senju(policy: SenjuPolicy) -> SenjuInfo {
     SenjuInfo {
         commands: None,
         connected: true,
+        host: None,
         id: "dev-1".into(),
         last_seen: None,
         name: "pc".into(),

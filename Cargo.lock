@@ -644,6 +644,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "g2rusl",
+ "gasho-machine",
  "gasho-protocol",
  "gasho-wasm-host",
  "http-body-util",
@@ -665,6 +666,15 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "url",
+]
+
+[[package]]
+name = "gasho-machine"
+version = "0.1.0"
+dependencies = [
+ "gasho-protocol",
+ "getrandom 0.3.4",
+ "tempfile",
 ]
 
 [[package]]
