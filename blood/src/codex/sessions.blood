@@ -137,6 +137,10 @@ pub enum Happened {
     Tokens { id: str, days: Vec<(str, i64)> }
     /// A key of the screen tools made for a thread, to bind to it.
     BindKey { key: str, id: str }
+    /// A thread is being started, forked or opened again in `cwd`, until `Started` of the same `key`: its worktree is
+    /// not removed as unused meanwhile (worktrees.remove-unused).
+    Starting { key: str, cwd: str }
+    Started { key: str }
 }
 
 /// An input waiting for a thread, as codex-threads.json saves it.
@@ -621,6 +625,14 @@ pub fn Sessions.say(s: Sessions, move h: Happened) {
 
 pub fn Sessions.changed(s: Sessions) {
     s.say(Happened.Changed)
+}
+
+/// The accounts whose app-servers can be started, and the default one.
+pub fn Sessions.set_accounts(s: Sessions, move commands: Vec<AccountCommand>, default: str) {
+    s.host.with_mutex { mut h =>
+        h.starter = .Commands(move commands)
+        h.default_account = default.clone()
+    }
 }
 
 pub fn Sessions.default_account(s: Sessions) -> str {

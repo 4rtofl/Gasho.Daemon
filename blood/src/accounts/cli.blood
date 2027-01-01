@@ -86,20 +86,6 @@ priv fn codex_server_state(o: Options, id: str, env: Vec<str>) -> AccountState n
     }
 }
 
-/// Whether codex-acp is to be used for Codex's accounts: the setting codex-acp is on and it is found.
-priv fn codex_acp_wanted(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
-    gasho.settings.read(o.state_dir).codex_acp && gasho.machine.found(o.codex_acp_bin)
-}
-
-/// Logs that codex-acp cannot be used (its ACP client is not written), where it would be.
-pub fn note_codex_acp(o: Options, env: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    if !codex_acp_wanted(o) { return }
-    match try { open_codex_acp(env)? } {
-        .Ok(_) => {}
-        .Err(e) => gasho.util.log("could not start codex-acp for an account; Codex's app-server is used ${redacted(e.message)}")
-    }
-}
-
 /// What the CLI says of an account.
 pub fn read_state(o: Options, agent: Agent, row: Row) -> AccountState needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     match agent {
@@ -115,8 +101,10 @@ pub fn read_state(o: Options, agent: Agent, row: Row) -> AccountState needs { st
             st
         }
         .Codex => {
-            note_codex_acp(o, row.env)
-            codex_server_state(o, row.id, row.env)
+            match codex_acp_state(o, row.id, row.env) {
+                .Some(st) => st
+                .None => codex_server_state(o, row.id, row.env)
+            }
         }
         .Antigravity => match try { account_command(o.agy_bin, ["login", "--status"], row.env)? } {
             .Ok(out) => agy_state_of(out, .Some(0i64))
@@ -275,9 +263,18 @@ pub fn run_logout(job: LogoutJob) -> LogoutRan needs { std.sys.Fs, std.sys.Proce
         .Codex => (o.codex_bin.clone(), ["logout".clone()])
         .Antigravity => (o.agy_bin.clone(), ["logout".clone()])
     }
-    if job.agent == Agent.Codex { note_codex_acp(o, job.env) }
     let error: Option<str> = .None
-    if (try account_command(bin, args, job.env)) is .Err(e) { error = .Some(e.message.clone()) }
+    // Over codex-acp, its logout.
+    let over_acp: Option<Rpc> = if job.agent == Agent.Codex { open_codex_acp(o, job.env) } else { .None }
+    match move over_acp {
+        .Some(rpc) => {
+            if (try rpc.request("logout", gasho.json.object_new(), COMMAND_TIMEOUT_MS)) is .Err(e) { error = .Some(e.message.clone()) }
+            rpc.close()
+        }
+        .None => {
+            if (try account_command(bin, args, job.env)) is .Err(e) { error = .Some(e.message.clone()) }
+        }
+    }
     // agy logs "home" out of the OS's keyring first, and fails where there is none even when its login is the file: then
     // the file's is taken away.
     if job.agent == Agent.Antigravity && job.id == HOME && error.is_some() {

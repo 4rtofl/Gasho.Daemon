@@ -21,9 +21,9 @@ pub fn parent_at(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.Sess
     if d.sessions.managed.find(id) is .Some(k) {
         return .Some(gasho.proto.SessionParent { session_id: d.sessions.managed.list[k].session_id.clone(), cwd: d.sessions.managed.list[k].cwd.clone() })
     }
-    // unported: the folders of the sessions of the agents over ACP (cwd_of).
-    if gasho.daemon.codex.cwd_of(d.codex, id) is .Some(cwd) {
-        return .Some(gasho.proto.SessionParent { session_id: id.clone(), cwd: move cwd })
+    // unported: the folders of the sessions of the agents over ACP (blood-agents).
+    if gasho.daemon.codex.facts_at(d.codex, id) is .Some(k) {
+        return .Some(gasho.proto.SessionParent { session_id: id.clone(), cwd: d.codex.facts[k].cwd.clone() })
     }
     if tracked_index(d, id) is .Some(t) {
         if !d.sessions.tracked[t].cwd.is_empty() {

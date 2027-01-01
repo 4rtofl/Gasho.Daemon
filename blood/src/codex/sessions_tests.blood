@@ -90,6 +90,8 @@ priv fn Setup.drain(mut t: Setup) {
                     .BindKey { key, id } => t.keys.push((move key, move id))
                     .Changed => {}
                     .ModelsChanged => {}
+                    .Starting { key: _, cwd: _ } => {}
+                    .Started { key: _ } => {}
                 }
             }
             .Err(_) => { break }

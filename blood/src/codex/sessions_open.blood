@@ -88,21 +88,6 @@ priv fn Sessions.start_server(s: Sessions, account: str) -> gasho.codex.server.C
     server
 }
 
-/// The tools of Gasho's MCP server a thread started from here on may be given (the screen's change as Senju comes and
-/// goes).
-pub fn Sessions.set_mcp_tools(s: Sessions, tools: gasho.mcp.Tools) {
-    s.host.with_mutex { mut h => h.mcp_tools = tools }
-}
-
-/// The accounts of Codex as they are now: how each one's app-server is started, and the default. An account added or
-/// removed while gasho-daemon runs is known from here on.
-pub fn Sessions.set_accounts(s: Sessions, move commands: Vec<AccountCommand>, default_account: str) {
-    s.host.with_mutex { mut h =>
-        h.default_account = default_account.clone()
-        if h.starter is .Commands(_) { h.starter = .Commands(commands.clone()) }
-    }
-}
-
 /// Stops the app-server that start_server started for an account, in this gasho-daemon or an earlier one; not one
 /// started apart from it since.
 pub fn Sessions.stop_server(s: Sessions, account: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {

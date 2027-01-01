@@ -177,17 +177,24 @@ priv fn history_lost(move job: HistoryJob) {
 }
 
 /// session.history: the conversations of a folder that no session has open (asleep.rs history).
-pub fn history(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, request_id: str, cwd: str, subfolders: bool) needs { std.sys.Fs, std.sys.Threads, gasho.c.C } {
+pub fn history(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, request_id: str, cwd: str, subfolders: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
     let open: Set<str> = Set.new()
     for t in d.sessions.tracked {
         let _ = open.insert(t.session_id.clone())
+    }
+    // Codex's are asked of its handle, which a flow waits on.
+    if d.codex.info is .Some(i) {
+        if i.status == .Available {
+            spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.History { request_id: request_id.clone(), folder: gasho.util.resolve(cwd), subfolders: subfolders, open: move open }))
+            return
+        }
     }
     let job = HistoryJob { post: gasho.rt.post(l), request_id: request_id.clone(), claude_dir: d.cfg.claude_dir.clone(), folder: gasho.util.resolve(cwd), subfolders: subfolders, open: move open }
     let _ = gasho.rt.spawn(mut l, move job, history_work, history_lost)
 }
 
 pub fn history_done(mut d: gasho.daemon.Daemon, request_id: str, move conversations: Vec<gasho.proto.PastConversation>) needs { std.sys.Stdio, std.sys.Clock } {
-    note_unported(mut d, "the past conversations of Codex and Antigravity (codex_history, antigravity_history)")
+    note_unported(mut d, "the past conversations of Antigravity (antigravity_history)")
     let none: Vec<gasho.proto.PastConversation> = []
     let result = ok_result()
     result.history = .Some(gasho.sessions.history.merged(move conversations, none, gasho.sessions.history.HISTORY_LIMIT))
@@ -243,10 +250,43 @@ struct LimitsJob {
     agy: bool
     env: Vec<str>
     o: gasho.accounts.Options
+    /// Codex's: the plan kept of the account.
+    plan: Option<str>
+}
+
+/// What usage.get tells of Codex's account `id` from its app-server's answer to account/rateLimits/read.
+pub fn codex_told(id: str, answer: Result<gasho.json.Value, str>) -> (Option<gasho.proto.CodexLimits>, Option<str>) needs { std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    match answer {
+        .Ok(a) => match gasho.accounts.limits_of_snapshot(gasho.accounts.snapshot_of_read(a), .None, gasho.time.now_ms()) {
+            .Some(l) => (.Some(l.clone()), .None)
+            .None => (.None, .Some(CODEX_NO_LIMITS.clone()))
+        }
+        .Err(e) => {
+            gasho.util.log("Codex did not tell the usage limits of the account $id $e")
+            (.None, .Some(CODEX_NOT_READ.clone()))
+        }
+    }
+}
+
+/// The same from codex-acp's quota (accounts.rs read_codex_quota); none when codex-acp is not used.
+pub fn codex_quota_told(o: gasho.accounts.Options, env: Vec<str>, plan: Option<str>, id: str) -> Option<(Option<gasho.proto.CodexLimits>, Option<str>)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    match gasho.accounts.read_codex_quota(o, env, plan) {
+        .Some(read) => match read {
+            .Ok(found) => match found {
+                .Some(l) => .Some((.Some(l.clone()), .None))
+                .None => .Some((.None, .Some(CODEX_NO_LIMITS.clone())))
+            }
+            .Err(e) => {
+                gasho.util.log("codex-acp did not tell the usage limits of the account $id $e")
+                .Some((.None, .Some(CODEX_NOT_READ.clone())))
+            }
+        }
+        .None => .None
+    }
 }
 
 priv fn limits_work(move job: LimitsJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
-    let LimitsJob { post, agent, account, id, agy, env, o } = move job
+    let LimitsJob { post, agent, account, id, agy, env, o, plan } = move job
     let codex: Option<gasho.proto.CodexLimits> = .None
     let antigravity: Option<gasho.proto.AntigravityUsage> = .None
     let error: Option<str> = .None
@@ -261,16 +301,16 @@ priv fn limits_work(move job: LimitsJob) needs { std.sys.Fs, std.sys.Process, st
             }
             antigravity = .Some(gasho.accounts.agy_usage_of(out, gasho.time.now_ms()))
         } else {
-            match try gasho.accounts.read_codex_limits_of(o, env) {
-                .Ok(answer) => match gasho.accounts.limits_of_snapshot(gasho.accounts.snapshot_of_read(answer), .None, gasho.time.now_ms()) {
-                    .Some(l) => codex = .Some(l.clone())
-                    .None => error = .Some(CODEX_NO_LIMITS.clone())
-                }
-                .Err(e) => {
-                    gasho.util.log("Codex did not tell the usage limits of the account $id ${e.message}")
-                    error = .Some(CODEX_NOT_READ.clone())
-                }
+            let told: (Option<gasho.proto.CodexLimits>, Option<str>) = match codex_quota_told(o, env, plan, id) {
+                .Some(t) => t
+                .None => codex_told(id, match try gasho.accounts.read_codex_limits_of(o, env) {
+                    .Ok(v) => Result.Ok(v.clone())
+                    .Err(e) => Result.Err(e.message.clone())
+                })
             }
+            let (c, e) = told
+            codex = c
+            error = e
         }
     }
     let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Limits { agent: agent, account: account, id: id.clone(), codex: codex, antigravity: antigravity, error: error }), { move e => gasho.daemon.drop_event(move e) })
@@ -278,7 +318,7 @@ priv fn limits_work(move job: LimitsJob) needs { std.sys.Fs, std.sys.Process, st
 }
 
 priv fn limits_lost(move job: LimitsJob) {
-    let LimitsJob { post, agent: _, account: _, id: _, agy: _, env: _, o: _ } = move job
+    let LimitsJob { post, agent: _, account: _, id: _, agy: _, env: _, o: _, plan: _ } = move job
     gasho.rt.done(move post)
 }
 
@@ -353,10 +393,12 @@ pub fn usage_get(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
                     return
                 }
             }
-        } else {
-            gasho.accounts.note_codex_acp(d.accounts.book.o, d.accounts.book.env(kind, id))
+        } else if !gasho.daemon.codex.sessions_with_account(d.codex, id).is_empty() {
+            // Read by Codex's part, which has the app-server its sessions are connected to.
+            d.codex.tasks.push(gasho.daemon.codex.AccountTask.Usage { agent: move agent, account: move account, id: id.clone(), env: d.accounts.book.env(kind, id), o: d.accounts.book.o.clone(), plan: d.accounts.book.plan(kind, id) })
+            return
         }
-        let job = LimitsJob { post: gasho.rt.post(l), agent: move agent, account: move account, id: id.clone(), agy: agy, env: d.accounts.book.env(kind, id), o: d.accounts.book.o.clone() }
+        let job = LimitsJob { post: gasho.rt.post(l), agent: move agent, account: move account, id: id.clone(), agy: agy, env: d.accounts.book.env(kind, id), o: d.accounts.book.o.clone(), plan: d.accounts.book.plan(kind, id) }
         let _ = gasho.rt.spawn(mut l, move job, limits_work, limits_lost)
         return
     }
@@ -518,7 +560,7 @@ priv fn sessions_line(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> 
 
 /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
 pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> Vec<gasho.json.Value> needs { std.sys.Fs } {
-    // unported: the sessions of Codex and the agents over ACP.
+    // unported: the sessions of Antigravity, Qwen Code and codex-acp.
     note_unported(mut d, "the other agents in session.list")
     let copy = d.sessions.tracked.clone()
     // What the files say now is what the sessions wait on now.
@@ -574,6 +616,31 @@ pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSay
         if d.sessions.managed.list[k].launched_by is .Some(lb) { o.set("launchedBy", gasho.json.text(gasho.managed.parent_now(d.sessions.managed, lb).session_id)) }
         if d.sessions.awaiting.get_view(id) is .Some(a) { o.set("awaiting", gasho.proto.SessionAwaiting.write(a)) }
         let requests = match asked.remove(id.clone()) { .Some(r) => move r, .None => Vec.new() }
+        if listed_asks(mut d, id, requests) is .Some(a) { o.set("asks", gasho.json.Value.Arr(a.clone())) }
+        out.push(move o)
+    }
+    for k in 0..d.codex.infos.len() {
+        let s = d.codex.infos[k].clone()
+        let id = s.session_id.clone()
+        let o = gasho.json.object_new()
+        o.set("sessionId", gasho.json.text(id))
+        let name: str = match s.name {
+            .Some(n) => n.clone()
+            .None => {
+                let parts = s.cwd.split("/")
+                parts[parts.len() - 1].clone()
+            }
+        }
+        o.set("name", gasho.json.text(name))
+        o.set("cwd", gasho.json.text(s.cwd))
+        o.set("agent", gasho.json.text("codex"))
+        o.set("status", gasho.proto.SessionStatus.write(s.status))
+        if s.pending_inputs is .Some(p) { o.set("pendingInputs", gasho.json.num(p)) }
+        if !gasho.fsx.exists(s.cwd) { o.set("cwdMissing", gasho.json.Value.Bool(true)) }
+        if s.launched_by is .Some(lb) { o.set("launchedBy", gasho.json.text(gasho.managed.parent_now(d.sessions.managed, lb).session_id)) }
+        if s.profile is .Some(p) { o.set("profile", gasho.json.text(gasho.sessions.chat.word_of(p))) }
+        if d.sessions.awaiting.get_view(id) is .Some(a) { o.set("awaiting", gasho.proto.SessionAwaiting.write(a)) }
+        let requests = match s.permission_requests { .Some(r) => r.clone(), .None => Vec.new() }
         if listed_asks(mut d, id, requests) is .Some(a) { o.set("asks", gasho.json.Value.Arr(a.clone())) }
         out.push(move o)
     }

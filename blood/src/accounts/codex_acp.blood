@@ -2,12 +2,20 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The accounts of Codex asked of codex-acp (accounts/codex_acp.rs), when the settings have the sessions of Codex run on
-// it. Only reading what its auth status says is here: a process of codex-acp is an ACP client (AcpRpc), which belongs
-// to the task "Codex と ACP" and is not written yet. `open_codex_acp` says so, and what would have used it falls back to
-// Codex's app-server.
+// Codex's accounts over codex-acp (accounts/codex_acp.rs): while the setting codex-acp is on and codex-acp is found, an
+// account's login, logout, state and usage limits are read with a process of codex-acp of its own, started for the
+// account's CODEX_HOME and ended once done, as they are with Codex's app-server on stdio otherwise (stdio_rpc.blood).
+// codex-acp runs Codex's own login (chat-gpt-device-code): it gives the page and the one-time code in a URL
+// elicitation, which Gasho shows as it shows Codex's now. Gasho never reads Codex's credentials: what it tells of an
+// account is what auth/status says (its email address, and its plan in its label).
 
 namespace gasho.accounts
+
+/// How long codex-acp may take to start and answer initialize.
+const ACP_START_TIMEOUT_MS: u64 = 20000
+/// What precedes the code in codex-acp's message of a device-code login ("Sign in to ChatGPT and enter this code:
+/// ABCD-1234").
+const CODE_AFTER: str = "code:"
 
 /// What codex-acp's auth status says of an account; None when it does not say.
 pub fn codex_acp_state_of(status: gasho.json.Value) -> Option<AccountState> {
@@ -44,8 +52,160 @@ pub fn codex_acp_state_of(status: gasho.json.Value) -> Option<AccountState> {
     }
 }
 
-/// unported: a process of codex-acp for one account (AcpRpc, owned by the task "Codex と ACP"). Fails with why, so that
-/// the caller logs it and uses Codex's app-server instead.
-pub fn open_codex_acp(env: Vec<str>) fails { Refused } {
-    fail Refused { message: "unported: codex-acp for the accounts of Codex (its ACP client is not written)" }
+/// The clientCapabilities codex-acp is given here: Codex's (antigravity.rs's hello), and URL elicitations, which its
+/// device-code login needs. Only these processes take them: the sessions' are not changed.
+priv fn acp_hello() -> gasho.json.Value {
+    let text = r#"{"protocolVersion":1,"clientInfo":{"name":"gasho-daemon","title":"Gasho"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"elicitation":{"form":{},"url":{}},"auth":{"terminal":true},"subagents":{},"session":{"compaction":{},"cursors":{}}}}"#
+    let hello = match try gasho.json.parse(text) { .Ok(v) => v.clone(), .Err(_) => gasho.json.object_new() }
+    let client = gasho.json.object_new()
+    client.set_str("name", "gasho-daemon")
+    client.set_str("title", "Gasho")
+    client.set_str("version", gasho.daemon.DAEMON_VERSION)
+    hello.set("clientInfo", move client)
+    hello
+}
+
+/// A process of codex-acp with the environment `env` of an account, initialized. None while it is not to be used (the
+/// setting codex-acp is off, codex-acp is not found) or could not start (logged).
+pub fn open_codex_acp(o: Options, env: Vec<str>) -> Option<Rpc> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    if !(gasho.settings.read(o.state_dir).codex_acp && gasho.machine.found(o.codex_acp_bin)) { return .None }
+    match try { start_acp(o.codex_acp_bin, cli_env(env), acp_hello(), ACP_START_TIMEOUT_MS)? } {
+        .Ok(rpc) => .Some(move rpc)
+        .Err(e) => {
+            gasho.util.log("could not start codex-acp for an account; Codex's app-server is used ${redacted(e.message)}")
+            .None
+        }
+    }
+}
+
+/// The state of the account's login (auth/status): when it says "unknown", the state auth/status_update tells,
+/// `status_wait_ms` at most. None when it tells none in time.
+priv fn acp_state(mut rpc: Rpc, status_wait_ms: u64) -> Option<AccountState> needs { std.sys.Process, std.sys.Clock } fails { Refused } {
+    let status = rpc.request("auth/status", gasho.json.object_new(), COMMAND_TIMEOUT_MS)?
+    if codex_acp_state_of(status) is .Some(st) { return .Some(st) }
+    let end = std.sys.Clock.now() + status_wait_ms * 1000000u64
+    while std.sys.Clock.now() < end {
+        let left = (end - std.sys.Clock.now()) / 1000000u64
+        match rpc.notification(left) {
+            .Some(n) => {
+                if n.method == "auth/status_update" && n.id.is_none() {
+                    if codex_acp_state_of(n.params) is .Some(st) { return .Some(st) }
+                }
+            }
+            .None => { if rpc.has_ended() { break } }
+        }
+    }
+    .None
+}
+
+/// What codex-acp says of the account `id`: None when it is not used, or tells nothing in time (Codex's app-server is
+/// read then).
+pub fn codex_acp_state(o: Options, id: str, env: Vec<str>) -> Option<AccountState> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let rpc = match open_codex_acp(o, env) { .Some(r) => move r, .None => { return .None } }
+    let told: Option<AccountState> = match try { acp_state(mut rpc, o.codex_acp_status_wait_ms)? } {
+        .Ok(st) => match st {
+            .Some(s) => .Some(s.clone())
+            .None => {
+                gasho.util.log("codex-acp did not tell the login of Codex's account $id in time; its app-server is read")
+                .None
+            }
+        }
+        .Err(e) => {
+            gasho.util.log("could not read Codex's account $id with codex-acp ${redacted(e.message)}")
+            .None
+        }
+    }
+    rpc.close()
+    told
+}
+
+/// The plan's usage limits of an account of Codex read with codex-acp (quota/status, and the plan its auth/status
+/// names, else `plan`): None while codex-acp is not used. Ok(None): it tells none (a login with an API key).
+pub fn read_codex_quota(o: Options, env: Vec<str>, plan: Option<str>) -> Option<Result<Option<gasho.proto.CodexLimits>, str>> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let rpc = match open_codex_acp(o, env) { .Some(r) => move r, .None => { return .None } }
+    let told_plan: Option<str> = match try { acp_state(mut rpc, o.codex_acp_status_wait_ms)? } {
+        .Ok(st) => match st { .Some(s) => s.plan.clone(), .None => plan.clone() }
+        .Err(_) => plan.clone()
+    }
+    let out: Result<Option<gasho.proto.CodexLimits>, str> = match try { rpc.request("quota/status", gasho.json.object_new(), COMMAND_TIMEOUT_MS)? } {
+        .Ok(q) => Result.Ok(limits_of_quota(q, told_plan, gasho.time.now_ms()))
+        .Err(e) => Result.Err(e.message.clone())
+    }
+    rpc.close()
+    .Some(out)
+}
+
+/// A device-code login under way in a process of codex-acp: its authenticate waits for the person.
+pub struct AcpLogin {
+    pub url: str
+    pub code: str
+    /// The id of the authenticate request.
+    pub request: u64
+}
+
+/// Starts a device-code login (authenticate with chat-gpt-device-code) on `rpc`, and waits `wait_ms` at most for the
+/// page and the code to show. Why not, in what the person is told.
+pub fn acp_start_login(mut rpc: Rpc, wait_ms: u64) -> Result<AcpLogin, str> needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let params = gasho.json.object_new()
+    params.set_str("methodId", "chat-gpt-device-code")
+    let request = match try { rpc.begin("authenticate", move params)? } {
+        .Ok(id) => id
+        .Err(e) => {
+            gasho.util.log("codex-acp gave no device code ${redacted(e.message)}")
+            return .Err("Codex がログインの URL を出しませんでした。".clone())
+        }
+    }
+    let end = std.sys.Clock.now() + wait_ms * 1000000u64
+    while std.sys.Clock.now() < end {
+        let answered = rpc.step(request, 20u64)
+        if answered is .Some(a) {
+            let why: str = match a { .Ok(_) => "codex-acp said it was logged in already".clone(), .Err(e) => e.clone() }
+            gasho.util.log("codex-acp gave no device code ${redacted(why)}")
+            return .Err("Codex がログインの URL を出しませんでした。".clone())
+        }
+        while rpc.notification(0u64) is .Some(n) {
+            if n.method != "elicitation/create" { continue }
+            let id = match n.id { .Some(i) => i.clone(), .None => { continue } }
+            let url: Option<str> = match n.params.str_at("url") {
+                .Some(u) => if u.starts_with("https://") { .Some(u.clone()) } else { .None }
+                .None => .None
+            }
+            let code: Option<str> = match n.params.str_at("message") {
+                .Some(m) => code_in(m)
+                .None => .None
+            }
+            let reply = gasho.json.object_new()
+            let is_url = (n.params.str_at("mode") ?? "".clone()) == "url"
+            if is_url && url.is_some() && code.is_some() {
+                // The page is shown to the person, as codex-acp asks.
+                reply.set_str("action", "accept")
+                rpc.respond(id, move reply)
+                let u: str = match url { .Some(x) => x.clone(), .None => "".clone() }
+                let c: str = match code { .Some(x) => x.clone(), .None => "".clone() }
+                return .Ok(AcpLogin { url: u, code: c, request: request })
+            }
+            reply.set_str("action", "decline")
+            rpc.respond(id, move reply)
+            gasho.util.log("codex-acp asked for an elicitation that is no device code")
+        }
+        if rpc.output_closed() { return .Err("Codex のログインが途中で終わりました。".clone()) }
+    }
+    .Err("Codex がログインの URL を出しませんでした。".clone())
+}
+
+/// The code at the end of codex-acp's message, if that is one.
+priv fn code_in(message: str) -> Option<str> {
+    let at: Option<u64> = .None
+    if message.len() >= CODE_AFTER.len() {
+        for i in 0..(message.len() - CODE_AFTER.len() + 1) {
+            if std.bytes.of_str(message)[i..i + CODE_AFTER.len()] == std.bytes.of_str(CODE_AFTER) { at = .Some(i) }
+        }
+    }
+    let from = match at { .Some(i) => i + CODE_AFTER.len(), .None => { return .None } }
+    let code = gasho.js.trim(message[from..message.len()].clone())
+    if code.is_empty() || code.len() > 64 { return .None }
+    for c in std.bytes.of_str(code) {
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' { return .None }
+    }
+    .Some(code)
 }

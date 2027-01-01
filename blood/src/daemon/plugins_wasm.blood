@@ -182,6 +182,10 @@ pub fn after_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon
         look(mut d, sessions.clone())
         d.plugins.wasm.sessions_now()
     }
+    while d.plugins.said_due.try_pop() is .Some(due) {
+        let (req, session, max) = move due
+        tell_messages(mut d, req, session, max)
+    }
     drive(mut d, mut l)
 }
 
@@ -843,6 +847,16 @@ priv fn say(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.sys.Stdio } {
     for m in out { d.hub.send(m.clone()) }
 }
 
+/// Answers a plugin's sessions.messages.
+priv fn tell_messages(mut d: gasho.daemon.Daemon, req: u64, session: str, max: u32) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let most = gasho.plugins.msg_limit(max)
+    let said = match gasho.daemon.sessions.said_in(mut d, session, most) {
+        .Ok(s) => Result<Vec<gasho.daemon.sessions.Said>, str>.Ok(gasho.plugins.msg_newest(s.clone(), most))
+        .Err(e) => Result<Vec<gasho.daemon.sessions.Said>, str>.Err(e.clone())
+    }
+    d.plugins.wasm.messages(req, move said)
+}
+
 priv fn want(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move w: gasho.daemon.components.Want) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move w {
         .Fetch { plugin, serial, sha256 } => {
@@ -881,12 +895,11 @@ priv fn want(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
             ask_copy(mut d, mut l, req, session, prompt, move options)
         }
         .Messages { req, session, max } => {
-            let most = gasho.plugins.msg_limit(max)
-            let said = match gasho.daemon.sessions.said_in(mut d, session, most) {
-                .Ok(s) => Result<Vec<gasho.daemon.sessions.Said>, str>.Ok(gasho.plugins.msg_newest(s.clone(), most))
-                .Err(e) => Result<Vec<gasho.daemon.sessions.Said>, str>.Err(e.clone())
+            if gasho.daemon.sessions.codex_has(d, session) {
+                gasho.daemon.sessions.spawn_flow(mut d, mut l, gasho.daemon.sessions.Flow.PluginMessages { req: req, session: session, max: max })
+            } else {
+                tell_messages(mut d, req, session, max)
             }
-            d.plugins.wasm.messages(req, move said)
         }
     }
 }

@@ -13,6 +13,8 @@ pub enum AsleepFlow {
     Kill { terminal: str }
     Fork { id: str, name: Option<str>, chrome: Option<bool>, account: Option<str>, to: ReplyTo }
     Resume { id: str, account: Option<str>, open: bool, to: ReplyTo }
+    /// session.history of a folder while Codex is available: Claude Code's conversations and Codex's.
+    History { request_id: str, folder: str, subfolders: bool, open: Set<str> }
     Switch { id: str, had: Option<str>, account: str, to: ReplyTo }
     Interrupt { id: str, to: ReplyTo }
     StopTasks { id: str, task_id: Option<str>, to: ReplyTo }
@@ -24,12 +26,29 @@ pub fn run_asleep_flow(c: Ctx, move flow: AsleepFlow) needs { Main, Tty, std.sys
         .Wake { id, run } => { let _ = run_wake(c, id, run) }
         .Kill { terminal } => Tty.kill(terminal)
         .Fork { id, name, chrome, account, to } => {
-            let result = fork_flow(c, id, move name, chrome, move account)
+            let result = if is_codex(id) {
+                codex_fork(id, move name, chrome == .Some(true), move account)
+            } else {
+                fork_flow(c, id, move name, chrome, move account)
+            }
             done(Ask.Reply { to: to, result: move result })
         }
         .Resume { id, account, open, to } => {
-            let result = resume_flow(c, id, move account, open)
+            let result = if is_codex(id) {
+                // Hibernated, it is loaded again.
+                codex_call(.Wake { session_id: id.clone(), account: move account })
+            } else {
+                resume_flow(c, id, move account, open)
+            }
             done(Ask.Reply { to: to, result: move result })
+        }
+        .History { request_id, folder, subfolders, open } => {
+            let claude = gasho.sessions.history.past_conversations(c.claude_dir, folder, subfolders, open, gasho.sessions.history.HISTORY_LIMIT)
+            let told = codex_call(.History { folder: folder.clone(), subfolders: subfolders })
+            let codex: Vec<gasho.proto.PastConversation> = match told.history { .Some(h) => h.clone(), .None => [] }
+            let result = ok_result()
+            result.history = .Some(gasho.sessions.history.merged(move claude, codex, gasho.sessions.history.HISTORY_LIMIT))
+            done(Ask.Reply { to: .Hub(request_id.clone()), result: move result })
         }
         .Switch { id, had, account, to } => {
             let result = switch_flow(c, id, move had, account)
@@ -500,8 +519,9 @@ priv fn fork_source(c: Ctx, session_id: str, source: gasho.managed.ManagedSessio
 pub fn resume_flow(c: Ctx, session_id: str, move account: Option<str>, open: bool) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let file = gasho.sessions.transcript.find_transcript(c.claude_dir, session_id)
     if file.is_none() && !open {
-        // unported: resume_antigravity and resume_codex: a conversation Claude Code has no transcript for is theirs.
-        return failed("${gasho.sessions.history.NO_RECORD}（unported: Codex と Antigravity の会話は開き直せません）")
+        // unported: resume_antigravity (blood-agents): a conversation Claude Code has no transcript for is looked for
+        // among Codex's threads.
+        return codex_call(.Resume { thread_id: session_id.clone(), account: move account })
     }
     if !yes(Ask.CanLaunch) { return failed(NO_TERMINAL) }
     // Open in two processes, the conversation would be written by both.
