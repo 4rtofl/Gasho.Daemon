@@ -4894,6 +4894,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///          "description": "Answers account.* for agent \"antigravity\", and sends `accounts.antigravity`.",
 ///          "type": "boolean"
 ///        },
+///        "canMonitor": {
+///          "description": "Takes monitor.set, and sends monitor while it is on (4rtofl/Gasho.Epic#2234).",
+///          "type": "boolean"
+///        },
 ///        "canPickAccount": {
 ///          "description": "Takes session.launch, session.fork and session.resume's `account` for Claude Code.",
 ///          "type": "boolean"
@@ -5607,6 +5611,23 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///        "type": {
 ///          "type": "string",
 ///          "const": "memory"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "sample",
+///        "type"
+///      ],
+///      "properties": {
+///        "sample": {
+///          "$ref": "#/definitions/MonitorSample"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "monitor"
 ///        }
 ///      },
 ///      "additionalProperties": false
@@ -6382,6 +6403,13 @@ pub enum DaemonToHub {
             skip_serializing_if = "::std::option::Option::is_none"
         )]
         can_manage_antigravity_accounts: ::std::option::Option<bool>,
+        ///Takes monitor.set, and sends monitor while it is on (4rtofl/Gasho.Epic#2234).
+        #[serde(
+            rename = "canMonitor",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        can_monitor: ::std::option::Option<bool>,
         ///Takes session.launch, session.fork and session.resume's `account` for Claude Code.
         #[serde(
             rename = "canPickAccount",
@@ -6741,6 +6769,8 @@ pub enum DaemonToHub {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
         memory: ::std::option::Option<MachineMemory>,
     },
+    #[serde(rename = "monitor")]
+    Monitor { sample: MonitorSample },
     #[serde(rename = "usage")]
     Usage {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -10499,6 +10529,23 @@ impl ::std::convert::From<&HubPartWorktree> for HubPartWorktree {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "on",
+///        "type"
+///      ],
+///      "properties": {
+///        "on": {
+///          "type": "boolean"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "monitor.set"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "type"
 ///      ],
 ///      "properties": {
@@ -13113,6 +13160,8 @@ pub enum HubToDaemon {
     HubFeatures { features: ::std::vec::Vec<HubFeature> },
     #[serde(rename = "sessions.get")]
     SessionsGet,
+    #[serde(rename = "monitor.set")]
+    MonitorSet { on: bool },
     #[serde(rename = "launch.defaults")]
     LaunchDefaults {
         #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -15335,6 +15384,674 @@ pub struct ModelOption {
 }
 impl ::std::convert::From<&ModelOption> for ModelOption {
     fn from(value: &ModelOption) -> Self {
+        value.clone()
+    }
+}
+///A file system of a working server, in bytes.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A file system of a working server, in bytes.",
+///  "type": "object",
+///  "required": [
+///    "mount",
+///    "total",
+///    "used"
+///  ],
+///  "properties": {
+///    "fs": {
+///      "description": "Its kind (\"ext4\", \"apfs\").",
+///      "type": "string"
+///    },
+///    "mount": {
+///      "description": "Where it is mounted (\"/\"). Up to 100 characters.",
+///      "type": "string"
+///    },
+///    "total": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "used": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorDisk {
+    ///Its kind ("ext4", "apfs").
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub fs: ::std::option::Option<::std::string::String>,
+    ///Where it is mounted ("/"). Up to 100 characters.
+    pub mount: ::std::string::String,
+    pub total: crate::int::Int,
+    pub used: crate::int::Int,
+}
+impl ::std::convert::From<&MonitorDisk> for MonitorDisk {
+    fn from(value: &MonitorDisk) -> Self {
+        value.clone()
+    }
+}
+///A GPU of a working server, as the hardware monitor reads it (4rtofl/Gasho.Epic#2234). Only what was read this time is here: gasho-daemon never repeats an earlier value.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A GPU of a working server, as the hardware monitor reads it (4rtofl/Gasho.Epic#2234). Only what was read this time is here: gasho-daemon never repeats an earlier value.",
+///  "type": "object",
+///  "required": [
+///    "id"
+///  ],
+///  "properties": {
+///    "clockMaxMhz": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "clockMhz": {
+///      "description": "The clock it runs at now and the highest it may: for an Intel one, whose usage cannot be read.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "id": {
+///      "description": "The same GPU's in every sample: its PCI address on Linux (\"0000:01:00.0\", lowercase), \"apple\" on Apple silicon.",
+///      "type": "string"
+///    },
+///    "memoryTotal": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "memoryUsed": {
+///      "description": "Its own memory, in bytes.",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "name": {
+///      "description": "Up to 100 characters.",
+///      "type": "string"
+///    },
+///    "unreadable": {
+///      "description": "Why there is no `usage`. driver: the vendor's driver or its tool is not there, or failed. permission: reading it takes an administrator. unsupported: this GPU, or its driver, does not tell it.",
+///      "type": "string",
+///      "enum": [
+///        "driver",
+///        "permission",
+///        "unsupported"
+///      ]
+///    },
+///    "usage": {
+///      "description": "How busy it is, 0 to 100.",
+///      "type": "number"
+///    },
+///    "vendor": {
+///      "type": "string",
+///      "enum": [
+///        "nvidia",
+///        "amd",
+///        "intel",
+///        "apple",
+///        "other"
+///      ]
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorGpu {
+    #[serde(
+        rename = "clockMaxMhz",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub clock_max_mhz: ::std::option::Option<crate::int::Int>,
+    ///The clock it runs at now and the highest it may: for an Intel one, whose usage cannot be read.
+    #[serde(rename = "clockMhz", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub clock_mhz: ::std::option::Option<crate::int::Int>,
+    ///The same GPU's in every sample: its PCI address on Linux ("0000:01:00.0", lowercase), "apple" on Apple silicon.
+    pub id: ::std::string::String,
+    #[serde(
+        rename = "memoryTotal",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub memory_total: ::std::option::Option<crate::int::Int>,
+    ///Its own memory, in bytes.
+    #[serde(
+        rename = "memoryUsed",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub memory_used: ::std::option::Option<crate::int::Int>,
+    ///Up to 100 characters.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+    ///Why there is no `usage`. driver: the vendor's driver or its tool is not there, or failed. permission: reading it takes an administrator. unsupported: this GPU, or its driver, does not tell it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub unreadable: ::std::option::Option<MonitorGpuUnreadable>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub usage: ::std::option::Option<f64>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub vendor: ::std::option::Option<MonitorGpuVendor>,
+}
+impl ::std::convert::From<&MonitorGpu> for MonitorGpu {
+    fn from(value: &MonitorGpu) -> Self {
+        value.clone()
+    }
+}
+///Why there is no `usage`. driver: the vendor's driver or its tool is not there, or failed. permission: reading it takes an administrator. unsupported: this GPU, or its driver, does not tell it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Why there is no `usage`. driver: the vendor's driver or its tool is not there, or failed. permission: reading it takes an administrator. unsupported: this GPU, or its driver, does not tell it.",
+///  "type": "string",
+///  "enum": [
+///    "driver",
+///    "permission",
+///    "unsupported"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum MonitorGpuUnreadable {
+    #[serde(rename = "driver")]
+    Driver,
+    #[serde(rename = "permission")]
+    Permission,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for MonitorGpuUnreadable {
+    fn from(value: &MonitorGpuUnreadable) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for MonitorGpuUnreadable {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Driver => f.write_str("driver"),
+            Self::Permission => f.write_str("permission"),
+            Self::Unsupported => f.write_str("unsupported"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for MonitorGpuUnreadable {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "driver" => Ok(Self::Driver),
+            "permission" => Ok(Self::Permission),
+            "unsupported" => Ok(Self::Unsupported),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for MonitorGpuUnreadable {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for MonitorGpuUnreadable {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for MonitorGpuUnreadable {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`MonitorGpuVendor`
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "type": "string",
+///  "enum": [
+///    "nvidia",
+///    "amd",
+///    "intel",
+///    "apple",
+///    "other"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum MonitorGpuVendor {
+    #[serde(rename = "nvidia")]
+    Nvidia,
+    #[serde(rename = "amd")]
+    Amd,
+    #[serde(rename = "intel")]
+    Intel,
+    #[serde(rename = "apple")]
+    Apple,
+    #[serde(rename = "other")]
+    Other,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for MonitorGpuVendor {
+    fn from(value: &MonitorGpuVendor) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for MonitorGpuVendor {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Nvidia => f.write_str("nvidia"),
+            Self::Amd => f.write_str("amd"),
+            Self::Intel => f.write_str("intel"),
+            Self::Apple => f.write_str("apple"),
+            Self::Other => f.write_str("other"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for MonitorGpuVendor {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "nvidia" => Ok(Self::Nvidia),
+            "amd" => Ok(Self::Amd),
+            "intel" => Ok(Self::Intel),
+            "apple" => Ok(Self::Apple),
+            "other" => Ok(Self::Other),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for MonitorGpuVendor {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for MonitorGpuVendor {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for MonitorGpuVendor {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A network interface of a working server.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A network interface of a working server.",
+///  "type": "object",
+///  "required": [
+///    "name",
+///    "rxBytesPerSec",
+///    "txBytesPerSec"
+///  ],
+///  "properties": {
+///    "name": {
+///      "type": "string"
+///    },
+///    "rxBytesPerSec": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "txBytesPerSec": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorNet {
+    pub name: ::std::string::String,
+    #[serde(rename = "rxBytesPerSec")]
+    pub rx_bytes_per_sec: crate::int::Int,
+    #[serde(rename = "txBytesPerSec")]
+    pub tx_bytes_per_sec: crate::int::Int,
+}
+impl ::std::convert::From<&MonitorNet> for MonitorNet {
+    fn from(value: &MonitorNet) -> Self {
+        value.clone()
+    }
+}
+///What the hardware monitor read of a working server at a time (4rtofl/Gasho.Epic#2234). A part that could not be read is absent; the others are there all the same. As JSON, at most 16 KB: the Gasho server drops a larger one.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What the hardware monitor read of a working server at a time (4rtofl/Gasho.Epic#2234). A part that could not be read is absent; the others are there all the same. As JSON, at most 16 KB: the Gasho server drops a larger one.",
+///  "type": "object",
+///  "required": [
+///    "at"
+///  ],
+///  "properties": {
+///    "at": {
+///      "description": "When it was read (ms since the epoch, the working server's clock).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "cpu": {
+///      "description": "`usage`: of all the cores together, `cores`: of each (up to 256), both 0 to 100. `load1`: the load average of 1 minute.",
+///      "type": "object",
+///      "required": [
+///        "usage"
+///      ],
+///      "properties": {
+///        "cores": {
+///          "type": "array",
+///          "items": {
+///            "type": "number"
+///          }
+///        },
+///        "load1": {
+///          "type": "number"
+///        },
+///        "usage": {
+///          "type": "number"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "diskIo": {
+///      "description": "What the physical disks read and write, all together.",
+///      "type": "object",
+///      "required": [
+///        "readBytesPerSec",
+///        "writeBytesPerSec"
+///      ],
+///      "properties": {
+///        "readBytesPerSec": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "writeBytesPerSec": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "disks": {
+///      "description": "The largest first, up to 8. Neither those in memory nor those over the network.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/MonitorDisk"
+///      }
+///    },
+///    "gpus": {
+///      "description": "Up to 16. Absent: they could not be told; []: there is none.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/MonitorGpu"
+///      }
+///    },
+///    "memory": {
+///      "description": "In bytes. `used` is MachineMemory.used.",
+///      "type": "object",
+///      "required": [
+///        "total",
+///        "used"
+///      ],
+///      "properties": {
+///        "swapTotal": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "swapUsed": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "total": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "used": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    "net": {
+///      "description": "What the physical interfaces receive and send: all together, and each (up to 8).",
+///      "type": "object",
+///      "required": [
+///        "rxBytesPerSec",
+///        "txBytesPerSec"
+///      ],
+///      "properties": {
+///        "interfaces": {
+///          "type": "array",
+///          "items": {
+///            "$ref": "#/definitions/MonitorNet"
+///          }
+///        },
+///        "rxBytesPerSec": {
+///          "$ref": "#/definitions/Int"
+///        },
+///        "txBytesPerSec": {
+///          "$ref": "#/definitions/Int"
+///        }
+///      },
+///      "additionalProperties": false
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorSample {
+    ///When it was read (ms since the epoch, the working server's clock).
+    pub at: crate::int::Int,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub cpu: ::std::option::Option<MonitorSampleCpu>,
+    #[serde(rename = "diskIo", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub disk_io: ::std::option::Option<MonitorSampleDiskIo>,
+    ///The largest first, up to 8. Neither those in memory nor those over the network.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub disks: ::std::option::Option<::std::vec::Vec<MonitorDisk>>,
+    ///Up to 16. Absent: they could not be told; []: there is none.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub gpus: ::std::option::Option<::std::vec::Vec<MonitorGpu>>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub memory: ::std::option::Option<MonitorSampleMemory>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub net: ::std::option::Option<MonitorSampleNet>,
+}
+impl ::std::convert::From<&MonitorSample> for MonitorSample {
+    fn from(value: &MonitorSample) -> Self {
+        value.clone()
+    }
+}
+///`usage`: of all the cores together, `cores`: of each (up to 256), both 0 to 100. `load1`: the load average of 1 minute.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "`usage`: of all the cores together, `cores`: of each (up to 256), both 0 to 100. `load1`: the load average of 1 minute.",
+///  "type": "object",
+///  "required": [
+///    "usage"
+///  ],
+///  "properties": {
+///    "cores": {
+///      "type": "array",
+///      "items": {
+///        "type": "number"
+///      }
+///    },
+///    "load1": {
+///      "type": "number"
+///    },
+///    "usage": {
+///      "type": "number"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorSampleCpu {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub cores: ::std::option::Option<::std::vec::Vec<f64>>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub load1: ::std::option::Option<f64>,
+    pub usage: f64,
+}
+impl ::std::convert::From<&MonitorSampleCpu> for MonitorSampleCpu {
+    fn from(value: &MonitorSampleCpu) -> Self {
+        value.clone()
+    }
+}
+///What the physical disks read and write, all together.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What the physical disks read and write, all together.",
+///  "type": "object",
+///  "required": [
+///    "readBytesPerSec",
+///    "writeBytesPerSec"
+///  ],
+///  "properties": {
+///    "readBytesPerSec": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "writeBytesPerSec": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorSampleDiskIo {
+    #[serde(rename = "readBytesPerSec")]
+    pub read_bytes_per_sec: crate::int::Int,
+    #[serde(rename = "writeBytesPerSec")]
+    pub write_bytes_per_sec: crate::int::Int,
+}
+impl ::std::convert::From<&MonitorSampleDiskIo> for MonitorSampleDiskIo {
+    fn from(value: &MonitorSampleDiskIo) -> Self {
+        value.clone()
+    }
+}
+///In bytes. `used` is MachineMemory.used.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "In bytes. `used` is MachineMemory.used.",
+///  "type": "object",
+///  "required": [
+///    "total",
+///    "used"
+///  ],
+///  "properties": {
+///    "swapTotal": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "swapUsed": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "total": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "used": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorSampleMemory {
+    #[serde(
+        rename = "swapTotal",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub swap_total: ::std::option::Option<crate::int::Int>,
+    #[serde(rename = "swapUsed", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub swap_used: ::std::option::Option<crate::int::Int>,
+    pub total: crate::int::Int,
+    pub used: crate::int::Int,
+}
+impl ::std::convert::From<&MonitorSampleMemory> for MonitorSampleMemory {
+    fn from(value: &MonitorSampleMemory) -> Self {
+        value.clone()
+    }
+}
+///What the physical interfaces receive and send: all together, and each (up to 8).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What the physical interfaces receive and send: all together, and each (up to 8).",
+///  "type": "object",
+///  "required": [
+///    "rxBytesPerSec",
+///    "txBytesPerSec"
+///  ],
+///  "properties": {
+///    "interfaces": {
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/MonitorNet"
+///      }
+///    },
+///    "rxBytesPerSec": {
+///      "$ref": "#/definitions/Int"
+///    },
+///    "txBytesPerSec": {
+///      "$ref": "#/definitions/Int"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MonitorSampleNet {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub interfaces: ::std::option::Option<::std::vec::Vec<MonitorNet>>,
+    #[serde(rename = "rxBytesPerSec")]
+    pub rx_bytes_per_sec: crate::int::Int,
+    #[serde(rename = "txBytesPerSec")]
+    pub tx_bytes_per_sec: crate::int::Int,
+}
+impl ::std::convert::From<&MonitorSampleNet> for MonitorSampleNet {
+    fn from(value: &MonitorSampleNet) -> Self {
         value.clone()
     }
 }

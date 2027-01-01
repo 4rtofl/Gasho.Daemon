@@ -627,6 +627,60 @@ fn a_screen_connected_directly_starts_a_session_reads_its_reply_and_answers_what
     assert_eq!(refused["ok"], json!(false));
 }
 
+// 4rtofl/Gasho.Daemon#639: as the Gasho server does, for the screens that show the hardware monitor.
+#[test]
+fn a_screen_that_shows_the_hardware_monitor_and_no_other_is_told_what_is_read() {
+    let home = Home::new("monitor");
+    home.enable();
+    let _d = home.run();
+    home.opened();
+    let (mut shows, mut other) = (Screen::open(&home), Screen::open(&home));
+    shows.machine_is("the monitor", |m| m["canMonitor"] == json!(true));
+    let machine = shows.id();
+    let is_sample = |m: &Value| m["type"] == "machine.monitor";
+
+    shows.say(json!({ "type": "monitor.watch", "machine": machine }));
+    for _ in 0..2 {
+        let m = shows.wait("a sample", is_sample);
+        assert_eq!(m["machine"], json!(machine));
+        assert!(m["sample"]["cpu"]["usage"].is_number(), "{m}");
+    }
+    // Another one shows it too; the first goes, and it is still read for the other.
+    other.say(json!({ "type": "ping" }));
+    other.wait("the pong", |m| m["type"] == "pong");
+    assert!(!other.told.iter().any(is_sample), "it does not show it");
+    other.say(json!({ "type": "monitor.watch", "machine": machine }));
+    other.wait("a sample", is_sample);
+    drop(shows);
+    other.told.clear();
+    other.wait("a sample", is_sample);
+
+    // None shows it: nothing comes for longer than the time between two samples.
+    other.say(json!({ "type": "monitor.watch" }));
+    other.say(json!({ "type": "ping" }));
+    other.wait("the pong", |m| m["type"] == "pong");
+    other.told.clear();
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        assert!(other.read().is_none(), "closed");
+    }
+    assert!(!other.told.iter().any(is_sample), "{:?}", other.told);
+
+    // Closed, none follows; opened again, it is read for who shows it then.
+    other.say(json!({ "type": "monitor.watch", "machine": machine }));
+    other.wait("a sample", is_sample);
+    assert!(home.direct("disable").status.success());
+    other.closed();
+    let last = other.told.iter().rfind(|m| is_sample(m)).unwrap();
+    assert_eq!(last.get("sample"), None, "{last}");
+    home.enable();
+    home.opened();
+    let mut again = Screen::open(&home);
+    again.say(json!({ "type": "monitor.watch", "machine": machine }));
+    let m = again.wait("a sample", is_sample);
+    assert!(m["sample"]["cpu"]["usage"].is_number(), "{m}");
+}
+
 // 4
 #[cfg(target_os = "linux")]
 #[test]

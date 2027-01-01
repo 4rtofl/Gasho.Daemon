@@ -21,6 +21,7 @@ mod browser;
 pub(crate) mod busy;
 pub(crate) mod codex;
 pub(crate) mod conversation;
+mod monitor;
 mod orchestration;
 pub(crate) mod pins;
 pub(crate) mod plugin_work;
@@ -316,6 +317,8 @@ pub struct Daemon {
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
     /// The installations of the agents, Git and the GitHub CLI asked for from Gasho (daemon/tools.rs).
     pub(crate) tools: tools::Tools,
+    /// The hardware monitor (monitor.rs).
+    monitor: monitor::Monitor,
     /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
     github_refs: crate::github_refs::GitHubRefs,
     /// Resolves bare `#number` references from conversation context using Haiku (github_ref_resolve.rs).
@@ -562,6 +565,7 @@ impl Daemon {
             cfg.state_dir.join("github-ref-resolutions"),
             cfg.plugin_data_dir.join("_ref_resolve"),
         );
+        let mocked = cfg.mock_home.is_some();
         let d = Arc::new(Daemon {
             codex,
             antigravity,
@@ -596,6 +600,7 @@ impl Daemon {
             browsers,
             accounts,
             tools: tools::Tools::default(),
+            monitor: monitor::Monitor::new(mocked),
             github_refs: crate::github_refs::GitHubRefs::default(),
             github_ref_resolver,
             awaiting: awaiting::Awaiting::default(),
@@ -712,7 +717,7 @@ impl Daemon {
             hub_client::connect(connector, url, hello, events_tx, follow);
         }
         tokio::spawn(crate::direct::wait_for_children());
-        every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
+        d.tell_memory();
         every(&d, automations::AUTOMATIONS_EVERY, |d| async move {
             d.look_at_automations().await
         });
@@ -895,9 +900,11 @@ impl Daemon {
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
     /// command run from a panel, does not stay behind, and the tokens per day are saved. The copies of sessions being
-    /// asked (ask_copy.rs) and the sessions' browsers (browser.rs) stop too. The app-servers of Codex and the agents that
-    /// run in relays (acp_relay.rs) do not.
+    /// asked (ask_copy.rs), the sessions' browsers (browser.rs) and nvidia-smi (monitor/smi.rs) stop too. The app-servers
+    /// of Codex and the agents that run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
+        // At once: the messages that come meanwhile are still taken, and would have it start again.
+        self.monitor.close();
         if let Some(d) = self.direct.get() {
             d.stop();
         }
@@ -909,6 +916,7 @@ impl Daemon {
         // Together: launchd kills what has not ended 20 s after it was asked to.
         tokio::join!(
             self.browsers.stop_all(),
+            self.monitor.end(),
             self.codex.detach_all(),
             self.antigravity.detach_all(),
             self.qwen.detach_all(),
@@ -995,6 +1003,8 @@ impl Daemon {
         // The terminals belonged to the connection before: the browsers open them again.
         self.shells.close_all();
         self.browsers.close_views();
+        // So did whoever looked at the hardware monitor: the Gasho server says again whether someone does.
+        self.monitor.stop();
         self.launch_on_ready();
         self.automations_on_ready();
         self.scheduled_on_ready();
@@ -1724,6 +1734,11 @@ impl Daemon {
         self.hub.send(DaemonToHub::Repos { repos });
     }
 
+    /// Tells how much of the memory is used, every MEMORY_REFRESH from now on.
+    fn tell_memory(self: &Arc<Self>) {
+        every(self, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
+    }
+
     async fn emit_memory(&self) {
         let memory = machine::read_memory().await;
         self.hub.send(DaemonToHub::Memory { memory });
@@ -1911,6 +1926,7 @@ impl Daemon {
             can_senju: Some(true),
             can_switch_account: Some(true),
             can_browser: Some(true),
+            can_monitor: Some(true),
             can_launch_tables: Some(true),
             can_launch_g2rusl: Some(true),
             can_launch_agent_model: Some(true),
@@ -1952,6 +1968,8 @@ impl Daemon {
         // session runs.
         let Some(m) = self.on_screen_message(m) else { return };
         let Some(m) = self.on_browser_message(m) else { return };
+        // Whether someone looks at the hardware monitor (monitor.rs).
+        let Some(m) = self.on_monitor_message(m) else { return };
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };
@@ -2152,6 +2170,8 @@ impl Daemon {
             | H::BrowserControl { .. }
             | H::BrowserInstall { .. }
             | H::BrowserRefused { .. } => return,
+            // Answered by on_monitor_message.
+            H::MonitorSet { .. } => return,
             // Answered by on_view_message.
             H::PluginViewRender { .. }
             | H::PluginViewContributions { .. }
