@@ -6,6 +6,8 @@
 //
 // install.sh runs here against a release made up in a temporary folder (GASHO_DAEMON_RELEASES=file://…), whose
 // gasho-daemon only prints what it was given: nothing is installed. uname is faked through PATH for other machines.
+// Folders are mounted noexec in a mount namespace of the test's own, which takes root: elsewhere than in CI, those
+// tests are skipped where sudo asks for a password.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
@@ -46,8 +48,8 @@ interface Made {
 }
 
 /** A release of `version` for this machine in <dir>/releases/<version>/, and its install.sh. */
-function makeRelease(version: string, o: { exit?: number; badSha?: boolean } = {}): Made {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gasho-install-test-"));
+function makeRelease(version: string, o: { exit?: number; badSha?: boolean; in?: string } = {}): Made {
+  const dir = fs.mkdtempSync(path.join(o.in ?? os.tmpdir(), "gasho-install-test-"));
   made.push(dir);
   const log = path.join(dir, "ran.log");
   const code = path.join(dir, "code.log");
@@ -117,6 +119,83 @@ test("install.sh ends as gasho-daemon install ends, and cleans up", { skip: !sup
   assert.equal(r.status, 2);
   assert.deepEqual(fs.readFileSync(m.log, "utf8").split("\n"), ["install", ""]);
   assert.deepEqual(fs.readdirSync(path.join(m.dir, "tmp")), []);
+});
+
+const namespace = [...(process.getuid?.() === 0 ? [] : ["sudo", "-n"]), "unshare", "-m"];
+const mounts = here === "linux-x64" && (Boolean(process.env.CI) || spawnSync(namespace[0], [...namespace.slice(1), "true"]).status === 0);
+
+/** A release outside /tmp, and a home for it. */
+function makeReleaseWithHome() {
+  const m = makeRelease("1.0.0", { in: "/var/tmp" });
+  const home = path.join(m.dir, "home");
+  fs.mkdirSync(home);
+  return { m, home };
+}
+
+/** Runs install.sh, with no TMPDIR but the one in `env`, where the folders `noexec` are mounted so. `left`: what it left in /tmp. */
+function runWithNoexec(m: Made, home: string, noexec: string[], env: Record<string, string> = {}) {
+  const left = path.join(m.dir, "left.log");
+  const all = { PATH: process.env.PATH ?? "", HOME: home, GASHO_DAEMON_RELEASES: `file://${m.releases}`, ...env };
+  const script = `
+    for dir in "$@"; do mount -t tmpfs -o noexec,mode=1777 tmpfs "$dir" || exit 99; done
+    setpriv --reuid=${process.getuid?.()} --regid=${process.getgid?.()} --clear-groups sh -s
+    code=$?
+    ls -A /tmp >"${left}"
+    exit $code`;
+  const r = spawnSync(
+    namespace[0],
+    [...namespace.slice(1), "env", "-i", ...Object.entries(all).map(([k, v]) => `${k}=${v}`), "sh", "-c", script, "sh", ...noexec],
+    { input: fs.readFileSync(m.script), encoding: "utf8" },
+  );
+  return { ...r, left: fs.existsSync(left) ? fs.readFileSync(left, "utf8") : undefined };
+}
+
+test("where programs cannot run in /tmp, install.sh unpacks the release beside where it is installed, and cleans up", { skip: !mounts }, () => {
+  const { m, home } = makeReleaseWithHome();
+  const share = path.join(home, ".local/share/gasho");
+  const r = runWithNoexec(m, home, ["/tmp"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes(`programs cannot run in /tmp, so the release is unpacked in ${share}`), r.stdout);
+  assert.equal(r.stderr, "");
+  assert.deepEqual(fs.readFileSync(m.log, "utf8").split("\n"), ["install", ""]);
+  assert.equal(r.left, "");
+  assert.deepEqual(fs.readdirSync(share), []);
+
+  // Where GASHO_DAEMON_HOME puts it.
+  const other = path.join(m.dir, "other");
+  const moved = runWithNoexec(m, home, ["/tmp"], { GASHO_DAEMON_HOME: path.join(other, "daemon") });
+  assert.equal(moved.status, 0, moved.stderr);
+  assert.ok(moved.stdout.includes(`so the release is unpacked in ${other}`), moved.stdout);
+  assert.deepEqual(fs.readdirSync(other), []);
+});
+
+test("where programs can run neither in /tmp nor there, install.sh says so", { skip: !mounts }, () => {
+  const { m, home } = makeReleaseWithHome();
+  const r = runWithNoexec(m, home, ["/tmp", home]);
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes(`programs can run neither in /tmp nor in ${home}/.local/share/gasho (are they mounted noexec?)`), r.stderr);
+  assert.doesNotMatch(r.stderr, /has no gasho-daemon/);
+  assert.equal(fs.existsSync(m.log), false);
+  assert.equal(r.left, "");
+});
+
+test("install.sh keeps to TMPDIR when it is given", { skip: !mounts }, () => {
+  const { m, home } = makeReleaseWithHome();
+  const tmp = path.join(m.dir, "tmp");
+  fs.mkdirSync(tmp);
+  const runs = runWithNoexec(m, home, ["/tmp"], { TMPDIR: tmp });
+  assert.equal(runs.status, 0, runs.stderr);
+  assert.doesNotMatch(runs.stdout, /programs cannot run/);
+  assert.deepEqual(fs.readdirSync(tmp), []);
+  fs.rmSync(m.log);
+
+  const r = runWithNoexec(m, home, [tmp], { TMPDIR: tmp });
+  assert.equal(r.status, 1);
+  assert.ok(r.stderr.includes(`programs cannot run in ${tmp} (is it mounted noexec?)`), r.stderr);
+  assert.match(r.stderr, /set TMPDIR to a folder where they can/);
+  assert.equal(fs.existsSync(m.log), false);
+  // Nothing is made elsewhere.
+  assert.deepEqual(fs.readdirSync(home), []);
 });
 
 test("a tarball whose SHA-256 does not match is not unpacked nor run", { skip: !supported }, () => {
