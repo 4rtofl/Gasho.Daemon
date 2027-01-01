@@ -392,9 +392,55 @@ pub fn power_shell() -> PathBuf {
 /// what it says in UTF-8.
 pub fn shell_command(_shell: Option<&str>, line: &str) -> std::process::Command {
     let mut c = std::process::Command::new(power_shell());
-    c.args(["-NoLogo", "-NonInteractive", "-Command"])
-        .arg(format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; {line}"));
+    c.args(["-NoLogo", "-NonInteractive", "-Command"]).arg(format!(
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
+             if ($PSStyle) {{ $PSStyle.OutputRendering = 'PlainText' }}; {line}"
+    ));
     c
+}
+
+/// What of the environment the system itself and its programs need: every program is started with these. Without
+/// SystemRoot nothing connects, without USERPROFILE no program finds its settings, and without TEMP they write into
+/// Windows' own folder.
+pub const SYSTEM_VARIABLES: [&str; 33] = [
+    "ALLUSERSPROFILE",
+    "APPDATA",
+    "CLAUDE_CODE_GIT_BASH_PATH",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "CommonProgramW6432",
+    "COMPUTERNAME",
+    "ComSpec",
+    "DriverData",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROCESSOR_IDENTIFIER",
+    "PROCESSOR_LEVEL",
+    "PROCESSOR_REVISION",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "PSModulePath",
+    "PUBLIC",
+    "SystemDrive",
+    "SystemRoot",
+    "TEMP",
+    "TMP",
+    "USERDOMAIN",
+    "USERNAME",
+    "USERPROFILE",
+    "windir",
+];
+
+/// Whether two names of the environment are the same one: PATH is mostly "Path".
+pub fn same_variable(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
 }
 
 /// The process group a process leads: of another that is in one, none is told.

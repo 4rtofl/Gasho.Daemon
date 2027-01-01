@@ -164,6 +164,14 @@ pub fn shell_command(shell: Option<&str>, line: &str) -> std::process::Command {
     c
 }
 
+/// What of the environment the system itself and its programs need: every program is started with these.
+pub const SYSTEM_VARIABLES: [&str; 0] = [];
+
+/// Whether two names of the environment are the same one.
+pub fn same_variable(a: &str, b: &str) -> bool {
+    a == b
+}
+
 /// The process group a process is in.
 pub fn group_of(pid: i32) -> Option<i32> {
     // SAFETY: only asks.

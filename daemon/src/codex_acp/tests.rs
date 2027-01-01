@@ -774,7 +774,11 @@ async fn an_image_goes_as_an_image_and_a_file_as_a_resource_link() {
     assert_eq!(prompt[1]["type"], json!("resource_link"));
     assert_eq!(
         prompt[1]["uri"],
-        json!(format!("file://{}/%E3%83%A1%E3%83%A2%201.txt", s.cwd))
+        json!(if cfg!(windows) {
+            format!("file:///{}/%E3%83%A1%E3%83%A2%201.txt", s.cwd.replace('\\', "/"))
+        } else {
+            format!("file://{}/%E3%83%A1%E3%83%A2%201.txt", s.cwd)
+        })
     );
     assert_eq!(prompt[1]["name"], json!("メモ 1.txt"));
     assert_eq!(prompt[2], json!({ "type": "text", "text": "見て" }));
@@ -973,8 +977,13 @@ async fn the_sessions_kept_come_back_hibernated_after_a_restart_and_open_again_w
 async fn a_command_after_an_exclamation_mark_runs_in_the_folder_and_goes_with_the_next_message() {
     let s = Setup::new();
     let id = s.launch().await;
+    let line = if cfg!(windows) {
+        "(Get-Location).Path; echo おわり"
+    } else {
+        "pwd; echo おわり"
+    };
     let bang = AgyInput {
-        text: "!pwd; echo おわり".into(),
+        text: format!("!{line}"),
         shell: true,
         ..AgyInput::default()
     };
@@ -982,12 +991,10 @@ async fn a_command_after_an_exclamation_mark_runs_in_the_folder_and_goes_with_th
     until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("<bash-stdout>"))).await;
     s.idle(&id).await;
     let texts = s.texts(&id);
-    assert!(texts.contains(&(
-        TranscriptEntryRole::User,
-        "<bash-input>pwd; echo おわり</bash-input>".into()
-    )));
+    assert!(texts.contains(&(TranscriptEntryRole::User, format!("<bash-input>{line}</bash-input>"))));
+    let end = if cfg!(windows) { "\r\n" } else { "\n" };
     let out = format!(
-        "<bash-stdout>{}\nおわり\n</bash-stdout><bash-stderr></bash-stderr>",
+        "<bash-stdout>{}{end}おわり{end}</bash-stdout><bash-stderr></bash-stderr>",
         s.cwd
     );
     assert!(texts.contains(&(TranscriptEntryRole::User, out.clone())), "{texts:?}");
@@ -999,7 +1006,7 @@ async fn a_command_after_an_exclamation_mark_runs_in_the_folder_and_goes_with_th
     let prompt = last_prompt(&s.acp);
     let text = prompt[0]["text"].as_str().unwrap();
     assert!(
-        text.starts_with("<bash-input>pwd; echo おわり</bash-input>\n"),
+        text.starts_with(&format!("<bash-input>{line}</bash-input>\n")),
         "{text}"
     );
     assert!(text.contains(&out), "{text}");
@@ -1248,7 +1255,7 @@ fn entry(role: TranscriptEntryRole, text: &str) -> TranscriptEntry {
 impl Setup {
     /// A folder inside the session's.
     fn inside(&self) -> String {
-        let sub = format!("{}/sub", self.cwd);
+        let sub = format!("{}{}sub", self.cwd, std::path::MAIN_SEPARATOR);
         std::fs::create_dir_all(&sub).unwrap();
         sub
     }

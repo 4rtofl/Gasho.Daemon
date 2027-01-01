@@ -161,7 +161,8 @@ pub fn decide_chat(input: Option<&Value>) -> Value {
 fn write_target(input: &Value) -> Option<(PathBuf, Vec<PathBuf>)> {
     let cwd = input.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty());
     let path = input.pointer("/toolCall/args/Path").and_then(Value::as_str)?;
-    let path = path.strip_prefix("file://").unwrap_or(path);
+    let scheme = if cfg!(windows) { "file:///" } else { "file://" };
+    let path = path.strip_prefix(scheme).unwrap_or(path);
     if path.is_empty() {
         return None;
     }

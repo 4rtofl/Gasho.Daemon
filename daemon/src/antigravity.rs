@@ -5643,11 +5643,18 @@ async fn read_images(input: &mut AgyInput) -> Result<(), String> {
     Ok(())
 }
 
-/// A path as a file: URI, its bytes other than the unreserved ones and "/" percent-encoded (RFC 3986).
+/// A path as a file: URI, its bytes other than the unreserved ones and "/" percent-encoded (RFC 3986). On Windows,
+/// file:///C:/… of a drive, and file://server/… of a share (RFC 8089).
 fn file_uri(path: &str) -> String {
     let mut uri = String::from("file://");
+    let path = if cfg!(windows) {
+        let path = path.replace('\\', "/");
+        path.strip_prefix("//").map_or_else(|| format!("/{path}"), String::from)
+    } else {
+        path.to_string()
+    };
     for b in path.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) || (cfg!(windows) && b == b':') {
             uri.push(b as char);
         } else {
             uri.push_str(&format!("%{b:02X}"));
