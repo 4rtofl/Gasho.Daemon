@@ -801,7 +801,7 @@ impl Daemon {
                 text,
                 send_at,
             } => {
-                let r = self.schedule_create(&session_id, &text, *send_at);
+                let r = self.schedule_create(&session_id, &text, *send_at, InputFrom::Scheduled);
                 (request_id, Box::pin(async move { r }))
             }
             H::ScheduleEdit {
@@ -1760,8 +1760,8 @@ impl Daemon {
             .await
     }
 
-    /// `input`, saying where the input came from: a command for Codex's shell is taken from Gasho's screen alone, and an
-    /// automation's text is a message for the agent, whatever it starts with.
+    /// `input`, saying where the input came from: a command for the shell is taken from Gasho's screen alone (for Claude
+    /// Code, also at the time picked there).
     pub async fn input_from(
         self: &Arc<Self>,
         request_id: &str,
@@ -1840,10 +1840,11 @@ impl Daemon {
         if js_len(body) > MAX_INPUT {
             return error(TOO_LONG);
         }
-        // A chat has no shell (4rtofl/Gasho.Epic#208), and an automation's text is for the agent
-        // (4rtofl/Gasho.Epic#1424): a text that starts with "!" goes to the model as a message.
-        let automation = from == InputFrom::Automation;
-        let message_only = chat || automation;
+        // A chat has no shell (4rtofl/Gasho.Epic#208), an automation's text is for the agent (4rtofl/Gasho.Epic#1424),
+        // and a model in another session may have sent what the control socket was sent (4rtofl/Gasho.Daemon#622): a
+        // text that starts with "!" goes to the model as a message.
+        let as_message = matches!(from, InputFrom::Automation | InputFrom::Control);
+        let message_only = chat || as_message;
         let shell = (!message_only)
             .then(|| shell_input_problem(body, files.len()))
             .flatten();
@@ -1901,7 +1902,7 @@ impl Daemon {
                 plan: switches.plan,
                 orchestration,
                 while_busy: plain,
-                as_message: automation,
+                as_message,
                 ..QueuedInput::default()
             },
         );
@@ -3871,11 +3872,12 @@ impl Daemon {
                     .await
             }
             "session.list" => json!({ "ok": true, "sessions": self.listed_now(flag("fresh")).await }),
-            // `gasho-daemon session send --at`, as from a screen.
+            // `gasho-daemon session send --at`.
             "schedule.create" => answer(self.schedule_create(
                 &s("sessionId").unwrap_or_default(),
                 &s("text").unwrap_or_default(),
                 req.get("sendAt").and_then(Value::as_i64).unwrap_or_default(),
+                InputFrom::Control,
             )),
             "schedule.list" => json!({ "ok": true, "messages": self.scheduled_messages() }),
             "schedule.cancel" => answer(self.schedule_cancel(&s("id").unwrap_or_default())),
@@ -4275,12 +4277,14 @@ pub(crate) fn launch_model(model: Option<SessionModel>) -> Option<String> {
         .filter(|m| m != "default" && crate::model_catalog::is_value(m))
 }
 
-/// Where an input came from: Gasho's screen (through the Gasho server), the control socket (`gasho-daemon session
-/// send`, `session launch --prompt`), which a model working in a session can reach too, or a run of an automation
-/// (daemon/automations.rs), whose text is always a message for the agent.
+/// Where an input came from: Gasho's screen (through the Gasho server), at once or at the time picked there
+/// (daemon/scheduled.rs); the control socket (`gasho-daemon session send`, `session launch --prompt`), which a model
+/// working in a session can reach too; or a run of an automation (daemon/automations.rs). The text of the last two is
+/// always a message for the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputFrom {
     Screen,
+    Scheduled,
     Control,
     Automation,
 }

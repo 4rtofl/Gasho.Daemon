@@ -9,6 +9,8 @@ use std::process::{Child, Command, Stdio};
 
 use super::*;
 use crate::config::DaemonConfig;
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
 use crate::screen::read_screen;
 use crate::screen::tests::{
     PARAGRAPH, YES_AND_HOME, chrome_screen, mcp_screen, repl_screen, trust_screen_2_1_358, trust_screen_in,
@@ -3240,24 +3242,157 @@ fn an_automations_text_is_typed_only_into_a_box_that_takes_messages() {
 }
 
 #[test]
-fn a_command_for_the_shell_from_a_screen_from_session_send_and_scheduled_still_runs() {
+fn a_command_for_the_shell_from_a_screen_still_runs_also_when_it_was_scheduled_there() {
     rt().block_on(async {
         let f = fixture();
         let c = FakeClaude::new();
         let d = typing(&f, c.clone());
         let r = d.input("r", SID, "!git status", Switches::default(), Vec::new()).await;
         assert!(r.ok, "{:?}", r.error);
-        // `gasho-daemon session send`, as the control socket has it.
-        let r = d
-            .on_control(json!({ "op": "session.input", "sessionId": SID, "text": "!git log" }))
-            .await;
-        assert_eq!(r["ok"], json!(true), "{r}");
         d.start_scheduled();
-        let r = d.schedule_create(SID, "!git diff", crate::util::now_ms() + 200);
-        assert!(r.ok, "{:?}", r.error);
-        until("the scheduled command to run", || c.ran().len() == 3).await;
-        assert_eq!(c.ran(), ["git status", "git log", "git diff"]);
+        d.on_hub_message(gasho_protocol::HubToDaemon::ScheduleCreate {
+            request_id: "r".into(),
+            session_id: SID.into(),
+            text: "!git diff".into(),
+            send_at: (now_ms() + 200).into(),
+        });
+        until("the scheduled command to run", || c.ran().len() == 2).await;
+        assert_eq!(c.ran(), ["git status", "git diff"]);
         assert_eq!(c.submitted(), Vec::<String>::new());
+    });
+}
+
+// 4rtofl/Gasho.Daemon#622: a model that works in one session reaches the control socket, and ran commands in the folder
+// of another one by it.
+#[test]
+fn what_gasho_daemon_session_sends_to_claude_code_is_a_message_also_one_that_starts_with_an_exclamation_mark() {
+    use crate::control::{SessionCliIo, boxed, session_command};
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        d.start_scheduled();
+        let folder = folder_of(&f);
+        // The session that starts is the one there is: what is then asked of the daemon is what the command asks.
+        let started = json!({ "ok": true, "sessionId": SID });
+        let list = json!({ "ok": true, "sessions": [{ "sessionId": SID, "name": "fake", "cwd": folder }] });
+        let io = SessionCliIo {
+            request: Box::new(|req| {
+                let (d, started, list) = (d.clone(), started.clone(), list.clone());
+                boxed(async move {
+                    Ok(match req["op"].as_str().unwrap() {
+                        "session.launch" | "session.fork" => started,
+                        "session.list" => list,
+                        _ => d.on_control(req).await,
+                    })
+                })
+            }),
+            read_file: Box::new(|_| Err("no file".into())),
+            read_stdin: Box::new(|_| Err("no input".into())),
+            out: Box::new(|_| {}),
+            note: Box::new(|_| {}),
+            sleep: Box::new(|_| boxed(async {})),
+            caller_session_id: None,
+            rename_wait: Duration::ZERO,
+            poll: Duration::ZERO,
+        };
+        let run = async |args: &[&str]| {
+            let before = c.submitted().len() + c.ran().len();
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            session_command(&args, &io).await.unwrap();
+            until("the text to be sent", || c.submitted().len() + c.ran().len() > before).await;
+        };
+        run(&["send", SID, "--text", "!touch a"]).await;
+        run(&["launch", "--cwd", &folder, "--prompt", "!touch b"]).await;
+        run(&["fork", SID, "--prompt", "!touch c"]).await;
+        let at = crate::util::iso_time(now_ms() + 500);
+        run(&["send", SID, "--text", "!touch d", "--at", &at]).await;
+        assert_eq!(c.ran(), Vec::<String>::new());
+        assert_eq!(c.submitted(), [" !touch a", " !touch b", " !touch c", " !touch d"]);
+        // A command of Claude Code's goes as it is.
+        run(&["send", SID, "--text", "/epic-review 12"]).await;
+        assert_eq!(c.submitted().last().unwrap(), "/epic-review 12");
+    });
+}
+
+// 4rtofl/Gasho.Daemon#622: the reply of the turn before, or what was said on the way, was told as the answer.
+#[test]
+fn a_subtask_on_claude_code_that_ended_goes_on_with_what_session_send_sends_and_is_told_by_that_turn() {
+    rt().block_on(async {
+        // Claude Code's file tells of the new turn as it takes the Enter, or only later.
+        for at_once in [true, false] {
+            let f = fixture();
+            let opens = [("指摘を直して", Opens::Work)];
+            let (c, d) = with_panels(&f, if at_once { &opens } else { &[] });
+            {
+                let mut mg = d.managed();
+                let mut giver = ManagedSession::new("giver", "g", 1, &folder_of(&f), "作業");
+                giver.orchestration = true;
+                mg.add(giver);
+                let m = mg.get_mut(SID).unwrap();
+                m.launched_by = Some(SessionParent {
+                    session_id: "giver".into(),
+                    cwd: folder_of(&f),
+                });
+                m.subtask = Some(Subtask {
+                    access: Access::Ask,
+                    isolation: Isolation::Read,
+                    foreign: false,
+                    elsewhere: false,
+                    base: None,
+                    commander: false,
+                });
+            }
+            d.bind_screen_key("k", "giver");
+            // As it was read last, when the first turn had ended: it is not read again here.
+            let mut info = crate::daemon::new_session_for_tests(SID, &folder_of(&f));
+            info.status = SessionStatus::Idle;
+            d.state.lock().unwrap().tracked.insert(SID.into(), info);
+            let project = f
+                .claude_dir
+                .join("projects")
+                .join(crate::history::project_dir_name(&folder_of(&f)));
+            std::fs::create_dir_all(&project).unwrap();
+            let transcript = Mutex::new(String::new());
+            let says = |role: &str, text: &str, at: i64| {
+                let content = json!([{ "type": "text", "text": text }]);
+                let line = json!({ "type": role, "timestamp": crate::util::iso_time(at), "message": { "role": role, "content": content } });
+                let mut all = transcript.lock().unwrap();
+                *all += &format!("{line}\n");
+                std::fs::write(project.join(format!("{SID}.jsonl")), &*all).unwrap();
+            };
+            let told = async || {
+                let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": { "waitSeconds": 0 } });
+                let r = d.on_control(call).await;
+                let answer: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+                let t = &answer["subtasks"][0];
+                assert_eq!(t["session"], SID, "{answer}");
+                (t["status"].clone(), t["reply"].clone())
+            };
+            let working = (json!("working"), Value::Null);
+            let wrote = |status: &str, at: i64| {
+                f.registry(own_pid(), json!({ "pid": own_pid(), "sessionId": SID, "status": status, "statusUpdatedAt": at }));
+            };
+            wrote("idle", now_ms() - 60_000);
+            says("user", "実装して", now_ms() - 120_000);
+            says("assistant", "実装しました。", now_ms() - 60_000);
+            assert_eq!(told().await, (json!("done"), json!("実装しました。")));
+
+            let send = json!({ "op": "session.input", "sessionId": SID, "text": "指摘を直して" });
+            let r = d.on_control(send).await;
+            assert_eq!(r["ok"], json!(true), "{r}");
+            assert_eq!(c.submitted(), ["指摘を直して"]);
+            assert_eq!(told().await, working, "just after it was sent ({at_once})");
+
+            wrote("busy", now_ms());
+            says("user", "指摘を直して", now_ms());
+            says("assistant", "直しはじめます。", now_ms());
+            assert_eq!(told().await, working, "on the way ({at_once})");
+
+            says("assistant", "直しました。", now_ms());
+            wrote("idle", now_ms());
+            assert_eq!(told().await, (json!("done"), json!("直しました。")));
+        }
     });
 }
 
@@ -4860,7 +4995,7 @@ fn a_scheduled_message_is_typed_into_its_session_at_its_time_as_session_send_typ
         let f = fixture();
         let (c, d) = with_panels(&f, &[]);
         d.start_scheduled();
-        let r = d.schedule_create(SID, "続けて", crate::util::now_ms() + 300);
+        let r = d.schedule_create(SID, "続けて", crate::util::now_ms() + 300, InputFrom::Scheduled);
         assert!(r.ok, "{:?}", r.error);
         // Kept, it types nothing and starts nothing: no agent is asked anything until its time.
         sleep(Duration::from_millis(100)).await;
@@ -4881,8 +5016,14 @@ fn a_scheduled_message_whose_time_was_changed_is_typed_then_and_a_cancelled_one_
         let (c, d) = with_panels(&f, &[]);
         d.start_scheduled();
         let now = crate::util::now_ms();
-        let moved = d.schedule_create(SID, "あとで", now + 200).scheduled_id.unwrap();
-        let cancelled = d.schedule_create(SID, "取り消し", now + 200).scheduled_id.unwrap();
+        let moved = d
+            .schedule_create(SID, "あとで", now + 200, InputFrom::Scheduled)
+            .scheduled_id
+            .unwrap();
+        let cancelled = d
+            .schedule_create(SID, "取り消し", now + 200, InputFrom::Scheduled)
+            .scheduled_id
+            .unwrap();
         assert!(d.schedule_edit(&moved, now + 600).ok);
         assert!(d.schedule_cancel(&cancelled).ok);
         sleep(Duration::from_millis(400)).await;

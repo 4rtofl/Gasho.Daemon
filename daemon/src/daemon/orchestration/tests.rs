@@ -21,11 +21,12 @@ use super::limits::KnownLimits;
 use super::{Offer, model_of};
 use crate::accounts::{Agent, ApiConn, HOME};
 use crate::machine::{ClaudeInfo, Models};
-use crate::managed::ManagedSession;
+use crate::managed::{ManagedSession, QueuedInput};
 use crate::orchestration::access::{Access, Subtask};
 use crate::orchestration::limits::{self, Window};
 use crate::orchestration::profiles::{Guide, Role};
 use crate::orchestration::{Collect, Isolation, Task};
+use crate::util::now_ms;
 
 const SID: &str = "s-1";
 
@@ -1312,13 +1313,41 @@ fn child_is(d: &Arc<Daemon>, id: &str, status: SessionStatus) {
 
 /// Has CHILD end its turn with these lines in its transcript.
 fn child_said(d: &Arc<Daemon>, dir: &std::path::Path, lines: &[Value]) {
+    child_wrote(dir, lines);
+    child_is(d, CHILD, SessionStatus::Idle);
+}
+
+/// The transcript of CHILD has these lines.
+fn child_wrote(dir: &std::path::Path, lines: &[Value]) {
     let project = dir
         .join("claude-dir/projects")
         .join(crate::history::project_dir_name("/work"));
     std::fs::create_dir_all(&project).unwrap();
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
     std::fs::write(project.join(format!("{CHILD}.jsonl")), text).unwrap();
-    child_is(d, CHILD, SessionStatus::Idle);
+}
+
+/// The Claude Code of CHILD, which is this process, wrote that it is in `status` at `at`. The daemon has not read it: its
+/// session stays as child_is made it.
+fn child_state(d: &Arc<Daemon>, dir: &std::path::Path, status: &str, at: i64) {
+    let pid = i64::from(std::process::id());
+    d.managed().get_mut(CHILD).unwrap().pid = Int(pid);
+    let sessions = dir.join("claude-dir/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let state = json!({ "pid": pid, "sessionId": CHILD, "status": status, "statusUpdatedAt": at });
+    std::fs::write(sessions.join(format!("{pid}.json")), state.to_string()).unwrap();
+}
+
+/// An input begins to be typed into CHILD at `at`, as what `gasho-daemon session send` sends.
+fn sent_to_child(d: &Arc<Daemon>, at: i64) -> QueuedInput {
+    let input = QueuedInput {
+        text: "指摘を直して".into(),
+        typing_at: Some(Int(at)),
+        ..QueuedInput::default()
+    };
+    let mut m = d.managed();
+    m.enqueue(CHILD, input);
+    m.next(CHILD, false).unwrap()
 }
 
 fn line(role: &str, block: Value) -> Value {
@@ -1383,6 +1412,79 @@ async fn read_whole(d: &Arc<Daemon>, first: &Value) -> String {
         next = reads_on(&t);
     }
     whole
+}
+
+// 4rtofl/Gasho.Daemon#622: until its status told of the new turn, it was told as done with the reply of the one before.
+#[tokio::test]
+async fn a_subtask_on_claude_code_is_told_as_working_from_when_it_is_sent_more_until_that_turn_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    let mut said = turn_ending_with("実装しました。");
+    child_said(&d, dir.path(), &said);
+    let wrote = |status: &str, at: i64| child_state(&d, dir.path(), status, at);
+    wrote("idle", now_ms() - 120_000);
+    let told = async || {
+        let t = told_of_child(&d, json!({ "waitSeconds": 0 })).await;
+        (t["status"].clone(), t["reply"].clone())
+    };
+    let done = |reply: &str| (json!("done"), json!(reply));
+    let working = (json!("working"), Value::Null);
+    let typed = |at: i64| sent_to_child(&d, at);
+    assert_eq!(told().await, done("実装しました。"));
+
+    // What begins no turn (/rename) does not keep it at work for long.
+    typed(now_ms() - 60_000);
+    d.managed().typed(CHILD);
+    assert_eq!(told().await, done("実装しました。"));
+
+    typed(now_ms());
+    assert_eq!(told().await, working, "while it is typed");
+    d.managed().typed(CHILD);
+    assert_eq!(told().await, working, "before the turn tells of itself");
+
+    let text = |role: &str, text: &str| line(role, json!({ "type": "text", "text": text }));
+    wrote("busy", now_ms());
+    said.extend([text("user", "指摘を直して"), text("assistant", "直しはじめます。")]);
+    child_wrote(dir.path(), &said);
+    assert_eq!(told().await, working, "on the way");
+
+    said.push(text("assistant", "直しました。"));
+    child_wrote(dir.path(), &said);
+    wrote("idle", now_ms());
+    assert_eq!(told().await, done("直しました。"));
+}
+
+#[tokio::test]
+async fn a_subtask_on_claude_code_sent_more_is_told_as_waiting_for_the_person_and_as_it_was_once_that_is_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    child_said(&d, dir.path(), &turn_ending_with("実装しました。"));
+    let told = async || told_of_child(&d, json!({ "waitSeconds": 0 })).await;
+    let is_now = |status: SessionStatus| d.state.lock().unwrap().tracked.get_mut(CHILD).unwrap().status = status;
+
+    child_state(&d, dir.path(), "waiting", now_ms());
+    sent_to_child(&d, now_ms());
+    d.managed().typed(CHILD);
+    is_now(SessionStatus::Waiting);
+    let t = told().await;
+    assert_eq!(t["status"], "waiting", "{t}");
+
+    // It could not be typed, and waits to be typed again until the person takes it back.
+    is_now(SessionStatus::Idle);
+    child_state(&d, dir.path(), "idle", now_ms() - 120_000);
+    let input = sent_to_child(&d, now_ms());
+    d.managed().unshift(CHILD, input);
+    let t = told().await;
+    assert_eq!(t["status"], "working", "{t}");
+    assert_eq!(d.managed().drop_where(CHILD, |_| true), 1);
+    let t = told().await;
+    assert_eq!(
+        (&t["status"], &t["reply"]),
+        (&json!("done"), &json!("実装しました。")),
+        "{t}"
+    );
 }
 
 // 4rtofl/Gasho.Daemon#571: it began with what was said on the way, its own beginning was left out, and the answer said

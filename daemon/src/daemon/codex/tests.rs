@@ -3097,11 +3097,8 @@ async fn a_subtask_on_codex_whose_turn_failed_is_told_as_failed_with_the_error_a
     told_as_failed_until_it_goes_on(turn, "stream disconnected before completion").await;
 }
 
-/// A subtask on Codex that said something in `turn`, the first one, is told as failed for `why` with it, and as done
-/// once it went on.
-async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
-    let f = Fixture::new();
-    let (d, mut sent) = f.daemon();
+/// Starts THREAD as a subtask on Codex that a session of Claude Code, with the screen key "k", gave.
+async fn given_to_codex(f: &Fixture, d: &Arc<Daemon>) {
     let folder = f.folder.to_string_lossy().into_owned();
     let mut giver = crate::managed::ManagedSession::new("claude-1", "t-1", 1, &folder, "作業");
     giver.orchestration = true;
@@ -3127,6 +3124,23 @@ async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
         .launch(&folder, None, None, None, None, Some(parent), false, &options, None)
         .await
         .unwrap();
+}
+
+/// What orchestration_collect, with `arguments`, tells the session that gave it of that subtask.
+async fn told_of_codex(d: &Arc<Daemon>, arguments: Value) -> Value {
+    let call =
+        json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": arguments });
+    let r = d.on_control(crate::control::parse_request(&call).unwrap()).await;
+    let answer: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    answer["subtasks"][0].clone()
+}
+
+/// A subtask on Codex that said something in `turn`, the first one, is told as failed for `why` with it, and as done
+/// once it went on.
+async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
+    let f = Fixture::new();
+    let (d, mut sent) = f.daemon();
+    given_to_codex(&f, &d).await;
     let user = |id: &str, text: &str| json!({ "type": "userMessage", "id": id, "content": [{ "type": "text", "text": text }] });
     let agent = |id: &str, text: &str| json!({ "type": "agentMessage", "id": id, "text": text });
     let items = json!([
@@ -3139,12 +3153,7 @@ async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
     f.server.handle("thread/turns/list", move |_, _| {
         Ok(json!({ "data": [turn], "nextCursor": null }))
     });
-    let told = async || {
-        let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": {} });
-        let r = d.on_control(crate::control::parse_request(&call).unwrap()).await;
-        let answer: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        answer["subtasks"][0].clone()
-    };
+    let told = async || told_of_codex(&d, json!({})).await;
     let cut = told().await;
     assert_eq!(
         (&cut["status"], &cut["reply"]),
@@ -3179,6 +3188,72 @@ async fn told_as_failed_until_it_goes_on(turn: Value, why: &str) {
         (&done["status"], &done["reply"]),
         (&json!("done"), &json!("調べおわりました。")),
         "{done}"
+    );
+}
+
+// 4rtofl/Gasho.Daemon#622
+#[tokio::test]
+async fn a_subtask_on_codex_that_ended_goes_on_with_what_session_send_sends_and_is_told_by_that_turn() {
+    let f = Fixture::new();
+    let (d, _sent) = f.daemon();
+    given_to_codex(&f, &d).await;
+    let user = |id: &str, text: &str| json!({ "type": "userMessage", "id": id, "content": [{ "type": "text", "text": text }] });
+    let agent = |id: &str, text: &str| json!({ "type": "agentMessage", "id": id, "text": text });
+    let items = json!([
+        { "turnId": "turn-0", "item": user("u1", "実装して") },
+        { "turnId": "turn-0", "item": agent("m1", "実装しました。") },
+    ]);
+    f.server.handle("thread/items/list", move |_, _| {
+        Ok(json!({ "data": items, "nextCursor": null }))
+    });
+    f.server.handle("thread/turns/list", |_, _| {
+        Ok(json!({ "data": [{ "id": "turn-0", "status": "completed" }], "nextCursor": null }))
+    });
+    let first = told_of_codex(&d, json!({})).await;
+    assert_eq!(
+        (&first["status"], &first["reply"]),
+        (&json!("done"), &json!("実装しました。")),
+        "{first}"
+    );
+
+    let send = json!({ "op": "session.input", "sessionId": THREAD, "text": "指摘を直して" });
+    let r = d.on_control(send).await;
+    assert_eq!(r["ok"], json!(true), "{r}");
+    let started = f.server.called("turn/start");
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0]["threadId"], THREAD);
+    let working = async |when: &str| {
+        let t = told_of_codex(&d, json!({ "waitSeconds": 0 })).await;
+        assert_eq!(
+            (&t["status"], &t["reply"]),
+            (&json!("working"), &Value::Null),
+            "{when}: {t}"
+        );
+    };
+    working("just after it was sent").await;
+    for (method, params) in [
+        ("turn/started", json!({ "turn": { "id": "turn-1" } })),
+        ("item/completed", json!({ "item": user("u2", "指摘を直して") })),
+        ("item/completed", json!({ "item": agent("m2", "直しはじめます。") })),
+    ] {
+        f.server.notify(method, params);
+    }
+    working("on the way").await;
+    for (method, params) in [
+        ("item/completed", json!({ "item": agent("m3", "直しました。") })),
+        (
+            "turn/completed",
+            json!({ "turn": { "id": "turn-1", "status": "completed", "items": [] } }),
+        ),
+        ("thread/status/changed", json!({ "status": { "type": "idle" } })),
+    ] {
+        f.server.notify(method, params);
+    }
+    let then = told_of_codex(&d, json!({})).await;
+    assert_eq!(
+        (&then["status"], &then["reply"]),
+        (&json!("done"), &json!("直しました。")),
+        "{then}"
     );
 }
 

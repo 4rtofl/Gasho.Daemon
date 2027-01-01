@@ -1876,6 +1876,59 @@ async fn the_replies_of_the_subtasks_that_ended_are_collected_with_what_their_wo
     }
 }
 
+// 4rtofl/Gasho.Daemon#622
+#[tokio::test]
+async fn a_subtask_over_acp_that_ended_goes_on_with_what_session_send_sends_and_is_told_by_that_turn() {
+    for agent in ["antigravity", "qwen"] {
+        let mut f = Fixture::with_qwen();
+        f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+        let (d, _sent) = f.daemon(Some(AgentStatus::Available));
+        d.refresh_qwen().await;
+        let key = claude_giver(&f, &d);
+        let task = json!([{ "prompt": "実装して", "isolation": "read", "agent": agent, "model": "gemini-4-carbon" }]);
+        let started = delegated(&d, &key, task).await.remove(0);
+        assert_eq!(started["agent"], agent, "{started}");
+        let id = started["session"].as_str().unwrap();
+        let told = async |arguments: Value| {
+            let r = collected(&d, &key, arguments).await.unwrap();
+            assert_eq!(r["subtasks"][0]["session"], id, "{r}");
+            r["subtasks"][0].clone()
+        };
+        let first = told(json!({})).await;
+        assert_eq!(first["status"], "done", "{first}");
+        assert!(first["reply"].as_str().unwrap().contains("実装して"), "{first}");
+
+        let send = json!({ "op": "session.input", "sessionId": id, "text": "区切り：指摘を直して" });
+        let r = d.on_control(send).await;
+        assert_eq!(r["ok"], json!(true), "{r}");
+        let at_once = told(json!({ "waitSeconds": 0 })).await;
+        assert_eq!(
+            (&at_once["status"], &at_once["reply"]),
+            (&json!("working"), &Value::Null),
+            "{at_once}"
+        );
+        writing(&d, id).await;
+        let on_the_way = told(json!({ "waitSeconds": 0 })).await;
+        assert_eq!(on_the_way["status"], "working", "{on_the_way}");
+
+        f.agy.release();
+        let then = told(json!({})).await;
+        assert_eq!(then["status"], "done", "{then}");
+        assert!(then["reply"].as_str().unwrap().contains("指摘を直して"), "{then}");
+        // The same conversation has both.
+        let said = f.agy.conversation(id).unwrap().said;
+        let asked: Vec<&str> = said
+            .iter()
+            .filter(|(r, _)| *r == "user")
+            .map(|(_, t)| t.as_str())
+            .collect();
+        assert!(
+            matches!(asked[..], [first, "区切り：指摘を直して"] if first.contains("実装して")),
+            "{asked:?}"
+        );
+    }
+}
+
 /// Waits until the subtask `id` has begun to write its reply ("区切り" and "長く" have it stay there).
 async fn writing(d: &Arc<Daemon>, id: &str) {
     let writes = || d.acp_of(id).unwrap().being_written(id);

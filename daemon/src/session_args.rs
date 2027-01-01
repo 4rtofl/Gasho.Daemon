@@ -68,9 +68,9 @@ pub fn system_prompt(tools: Tools) -> String {
 /// plugin nor the hook, so the rule names the skill's file. Codex's sandbox stops connections to the control socket
 /// (EPERM under read-only, and workspace-write without network), hence the approval to run outside it: of
 /// gasho-daemon's commands, asked for `session launch` alone, written out whole, and without a rule to allow it from
-/// then on. An approval "from now on" is a prefix rule kept for every thread of Codex, and `session send` (whose "!"
-/// runs a shell), `session remove` and `worktree remove` outside the sandbox would let a thread get round its sandbox
-/// and its approvals.
+/// then on. An approval "from now on" is a prefix rule kept for every thread of Codex, and `session send` (to a session
+/// that may do more), `session remove` and `worktree remove` outside the sandbox would let a thread get round its
+/// sandbox and its approvals.
 pub fn codex_instructions(plugin_dir: Option<&Path>, tools: Tools) -> String {
     let skill = match plugin_dir {
         Some(dir) => {
@@ -785,8 +785,8 @@ pub(crate) mod tests {
     }
 
     // Outside the sandbox, a thread of Codex runs `session launch` alone, written out whole, with no rule to allow
-    // commands like it from then on: `session send` ("!" runs a shell), `session remove` and `worktree remove` would let
-    // it get round its sandbox and approvals (4rtofl/Gasho.Daemon#117's review).
+    // commands like it from then on: `session send` (to a session that may do more), `session remove` and `worktree
+    // remove` would let it get round its sandbox and approvals (4rtofl/Gasho.Daemon#117's review).
     #[test]
     fn codex_asks_to_run_outside_its_sandbox_only_the_launch_of_a_session_written_out_whole() {
         let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), NONE);
