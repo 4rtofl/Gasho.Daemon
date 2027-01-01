@@ -21,6 +21,10 @@ pub enum Reply {
     Said { says: Vec<(str, str)>, hold_ms: u64, result: str }
     /// `first` for a request without a cursor, `rest` for one with it.
     Paged { first: str, rest: str }
+    /// By the thread asked about: a result, or (starting with "!") an error; `rest` for the others.
+    ByThread { cases: Vec<(str, str)>, rest: str }
+    /// Sets other answers (method, result), ends every connection when `drop`, else answers `result`.
+    Install { handlers: Vec<(str, str)>, notify: Vec<(str, str)>, drop: bool, result: str }
 }
 
 priv enum Cmd {
@@ -487,6 +491,35 @@ priv fn on_message(mut said: Said, fd: i32, text: str, seen: std.sync.Sink<Seen>
                 for x in says { send_text(fd, said_of(x.0, .None, x.1.replace("{n}", n), true)) }
                 if hold_ms > 0 { gasho.testhost.sleep_ms(hold_ms) }
                 reply.set("result", parsed(result.replace("{n}", n)))
+            }
+            .ByThread { cases, rest } => {
+                let id: str = match params.str_at("threadId") { .Some(x) => x.clone(), .None => "".clone() }
+                let chosen = rest.clone()
+                for c in cases { if c.0 == id { chosen = c.1.clone() } }
+                if chosen.starts_with("!") {
+                    let err = gasho.json.object_new()
+                    err.set("code", gasho.json.num(-32600))
+                    err.set_str("message", chosen[1..chosen.len()])
+                    reply.set("error", move err)
+                } else {
+                    reply.set("result", parsed(chosen))
+                }
+            }
+            .Install { handlers, notify, drop, result } => {
+                for h in handlers {
+                    let kept: Vec<(str, Vec<Reply>)> = Vec.new()
+                    for old in said.handlers { if old.0 != h.0 { kept.push((old.0.clone(), old.1.clone())) } }
+                    let replies: Vec<Reply> = Vec.new()
+                    if h.1.starts_with("~") {
+                        replies.push(Reply.Said { says: notify.clone(), hold_ms: 0, result: h.1[1..h.1.len()].clone() })
+                    } else {
+                        replies.push(Reply.Result(h.1.clone()))
+                    }
+                    kept.push((h.0.clone(), move replies))
+                    said.handlers = move kept
+                }
+                if drop { return true }
+                reply.set("result", parsed(result))
             }
             .Paged { first, rest } => {
                 let none = match params.get("cursor") { .Some(v) => v.same(gasho.json.Value.Null), .None => true }
