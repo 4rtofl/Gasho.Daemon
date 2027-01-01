@@ -16,7 +16,7 @@ const Why = @import("../../base/why.zig").Why;
 const acp_rpc = @import("../../codex/acp_rpc.zig");
 const agy_pure = @import("../agy_pure.zig");
 const agy_usage = @import("../agy_usage.zig");
-const pending_system = @import("../pending_system.zig");
+const orchestration_limits = @import("../../system/orchestration_limits.zig");
 const awaiting = @import("../../session/awaiting.zig");
 const session_args = @import("../../session/session_args.zig");
 const mcp = @import("../../visual/mcp.zig");
@@ -334,7 +334,7 @@ test "as_qwen_code_it_ends_a_turn_with_an_error_that_tells_a_usage_limit_from_an
         const e = (try c.prompt(id, case[0])).err.failed;
         try testing.expectEqual(-32603, e.code.?);
         // As the real one's are told.
-        const hit = pending_system.qwenHit(e.message, e.data);
+        const hit = orchestration_limits.qwenHit(e.message, e.data);
         try testing.expectEqual(case[1], hit != null);
         if (!case[1]) {
             try testing.expectEqualStrings("Internal error", e.message);

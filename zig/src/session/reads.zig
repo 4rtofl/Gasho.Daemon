@@ -87,14 +87,13 @@ fn sendUsage(c: *Central, agent: ?protocol.UsageAgent, account: ?[]const u8) !vo
         };
         if (codex) |x| @import("../system/orchestration_known.zig").codexUsageRead(c.d, id, x) catch |e| log("a task failed: {t}", .{e});
     } else if (agent != null and agent.? == .antigravity) {
-        const saved = if (accounts_area.of(c.d)) |x|
-            x.has(.antigravity, account orelse try x.defaultId(a, .antigravity))
-        else
-            std.mem.eql(u8, account orelse home_account, home_account);
+        const id = account orelse try accounts_area.agyAccount(c.d, a, null);
+        const saved = if (accounts_area.of(c.d)) |x| x.has(.antigravity, id) else std.mem.eql(u8, id, home_account);
         if (!saved) {
             failed = "このアカウントは保存されていません。";
         } else {
-            antigravity = try agents.usageLimits(c.d, a);
+            antigravity = try agents.usageLimits(c.d, a, id);
+            @import("../system/orchestration_known.zig").antigravityUsageRead(c.d, id, antigravity.?) catch |e| log("a task failed: {t}", .{e});
         }
     } else if (agent != null and agent.? != .claude) {
         failed = "この種類のエージェントの使用量は読めません。";

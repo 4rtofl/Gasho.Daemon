@@ -23,6 +23,7 @@ const util = @import("../base/util.zig");
 const Why = @import("../base/why.zig").Why;
 const log = @import("../base/log.zig").log;
 const Daemon = @import("../core/daemon.zig").Daemon;
+const agents_daemon = @import("../agents/daemon.zig");
 const p = @import("../proto/protocol.zig");
 const codec = @import("../proto/codec.zig");
 const said = @import("../session/said.zig");
@@ -574,7 +575,7 @@ fn seeOutcome(d: *Daemon, _: Allocator, id: []const u8) anyerror!void {
 /// Whether Gasho has the session `id`, started by it.
 pub fn isKnown(d: *Daemon, id: []const u8) bool {
     if (d.codex.sessions) |s| if (s.has(id)) return true;
-    // The other agents' are their areas'.
+    if (agents_daemon.has(d, id)) return true;
     const l = d.session.launched orelse return false;
     l.lock();
     defer l.unlock();
@@ -602,6 +603,7 @@ pub fn keepGiven(d: *Daemon, a: Allocator, id: []const u8, given: Given) Allocat
 pub fn limitHit(d: *Daemon, a: Allocator, id: []const u8, ended: bool) !?limits.Hit {
     // Codex's sessions tell it themselves.
     if (d.codex.sessions) |s| if (s.has(id)) return if (s.stoppedAtLimit(id)) .{} else null;
+    if (agents_daemon.of(d, id)) |x| return x.stoppedAtLimit(id);
     const c = d.session.central.?;
     const looks: usize = if (ended) LOOKS else 1;
     for (0..looks) |_| {

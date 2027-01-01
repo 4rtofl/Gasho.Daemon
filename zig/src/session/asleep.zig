@@ -1340,7 +1340,7 @@ pub fn @"resume"(l: *Launched, a: Allocator, session_id: []const u8, account: ?[
         var picked: ?[]const u8 = null;
         if (account != null) picked = try accountToStart(l, a, .codex, account, null, &why) orelse return failed(why.text);
         // Antigravity's conversations are those agy listed last (session/list); the rest may be Codex's.
-        if (try agents.resumeConversation(l.d, a, session_id)) |r| return r;
+        if (try agents.resumeConversation(l.d, a, session_id, account)) |r| return r;
         return hs.vtable.resumeCodex(hs.ctx, a, session_id, picked);
     }
     if (!canLaunch(l)) return failed(NO_TERMINAL);

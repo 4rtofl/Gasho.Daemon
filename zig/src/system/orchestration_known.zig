@@ -16,6 +16,7 @@ const Daemon = @import("../core/daemon.zig").Daemon;
 const p = @import("../proto/protocol.zig");
 const accounts = @import("accounts.zig");
 const accounts_area = @import("accounts_area.zig");
+const agents_daemon = @import("../agents/daemon.zig");
 const codex_daemon = @import("../codex/daemon.zig");
 const limits = @import("orchestration_limits.zig");
 const state = @import("orchestration_state.zig");
@@ -205,6 +206,14 @@ pub fn codexUsageRead(d: *Daemon, account: []const u8, read_limits: p.CodexLimit
     try o.limits.told(.{ .agent = .codex, .account = account }, try limits.windowsOfCodex(arena.allocator(), read_limits), util.nowMs());
 }
 
+/// usage.get read the limits of Antigravity's account `account`.
+pub fn antigravityUsageRead(d: *Daemon, account: []const u8, usage: p.AntigravityUsage) !void {
+    const o = state.of(d) orelse return;
+    var arena: std.heap.ArenaAllocator = .init(o.gpa);
+    defer arena.deinit();
+    try o.limits.told(.{ .agent = .antigravity, .account = account }, try limits.windowsOfAntigravity(arena.allocator(), usage), util.nowMs());
+}
+
 /// The id of the account that `agent` runs with unless another is asked for.
 pub fn defaultAccount(d: *Daemon, a: Allocator, agent: Agent) Allocator.Error![]const u8 {
     if (accounts_area.of(d)) |x| return x.defaultId(a, agent);
@@ -308,8 +317,11 @@ fn readUsage(d: *Daemon, a: Allocator, agent: Agent, account: []const u8, why: *
         const read_limits = try codex_daemon.usageLimits(d, a, account, why);
         return codexUsageRead(d, account, read_limits);
     }
-    // Antigravity's plan is its area's; none of its models is offered until it is ported.
-    if (agent == .antigravity) @panic("unported: usage limits of Antigravity");
+    if (agent == .antigravity) {
+        const saved = if (accounts_area.of(d)) |y| y.has(.antigravity, account) else std.mem.eql(u8, account, accounts.HOME);
+        if (!saved) return why.fail(a, "このアカウントは保存されていません。", .{});
+        return antigravityUsageRead(d, account, try agents_daemon.usageLimits(d, a, account));
+    }
     const c = d.session.central.?;
     const x = accounts_area.of(d);
     const saved = if (x) |y| y.has(.claude, account) else std.mem.eql(u8, account, accounts.HOME);

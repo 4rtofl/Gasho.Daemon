@@ -36,6 +36,8 @@ const chat_mod = @import("../session/chat.zig");
 const history_mod = @import("../session/history.zig");
 const install = @import("../system/install.zig");
 const codex_daemon = @import("../codex/daemon.zig");
+const accounts_area = @import("../system/accounts_area.zig");
+const orchestration_state = @import("../system/orchestration_state.zig");
 const acp_rpc = @import("../codex/acp_rpc.zig");
 const acp_relay = @import("../codex/acp_relay.zig");
 const agy = @import("agy.zig");
@@ -53,7 +55,6 @@ pub const REFRESH: Io.Duration = .fromSeconds(5 * 60);
 /// How long a folder's past conversations wait for an agent's listing.
 const HISTORY_WAIT: Io.Duration = .fromSeconds(8);
 
-const HOME = "home";
 
 const NOT_INSTALLED = "この working server には Antigravity CLI（agy）が入っていません。https://antigravity.google/ の手順で入れてください。";
 const UNKNOWN = "Antigravity の状態を確かめられませんでした。working server の端末で agy models を実行して確かめてください。";
@@ -216,9 +217,20 @@ fn agentCommand(
             args = &.{"acp"};
         },
     }
-    // Accounts other than "home" are not ported (system area): "home" adds nothing for agy, and CODEX_HOME for Codex.
-    _ = account;
-    const account_env: []const util.EnvVar = if (p.flavor.kind == .codex) try codex_daemon.accountEnv(d, a) else &.{};
+    // The account's HOME (agy's) or CODEX_HOME (Codex's), its folder made ready. Qwen Code has no accounts.
+    const account_env: []const util.EnvVar = switch (p.flavor.kind) {
+        .qwen => &.{},
+        .codex => if (accounts_area.of(d)) |x| x.prepare(a, .codex, account orelse try x.defaultId(a, .codex)) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Canceled => return error.Canceled,
+            error.Failed => return why.fail(a, "Codex のアカウントのフォルダーを使えませんでした。", .{}),
+        } else try codex_daemon.accountEnv(d, a),
+        else => accounts_area.agyEnv(d, a, account) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Canceled => return error.Canceled,
+            error.Failed => return why.fail(a, "Antigravity のアカウントのフォルダーを使えませんでした。", .{}),
+        },
+    };
     const env = try agentEnv(a, p.flavor.kind, try terminal_env.ownCleanEnv(a), account_env, chat);
     const vars = try a.alloc(proc.EnvVar, env.len);
     for (env, vars) |v, *o| o.* = .{ .name = v[0], .value = v[1] };
@@ -334,6 +346,7 @@ fn loggedOut(ctx: *anyopaque, account: ?[]const u8) void {
     const p = Parts.of(ctx);
     const d = p.d;
     switch (p.flavor.kind) {
+        .antigravity => antigravityLoggedOut(d, account),
         // Codex's login is read again, as for its app-server.
         .codex => {
             log("Codex said it is not logged in ({s})", .{account orelse "the default account"});
@@ -341,6 +354,31 @@ fn loggedOut(ctx: *anyopaque, account: ?[]const u8) void {
         },
         else => acpLoggedOut(d, p.flavor),
     }
+}
+
+/// agy said it is not logged in (-32000): told at once, without asking agy again. That of an account other than the
+/// default is read again.
+fn antigravityLoggedOut(d: *Daemon, account: ?[]const u8) void {
+    var arena: std.heap.ArenaAllocator = .init(d.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const id = accounts_area.agyAccount(d, a, account) catch return;
+    const default = accounts_area.agyAccount(d, a, null) catch return;
+    if (!std.mem.eql(u8, id, default)) {
+        log("Antigravity's account {s} is not logged in", .{id});
+        d.tasks.concurrent(d.io, refreshAgyAccountsTask, .{d}) catch {};
+        return;
+    }
+    acpLoggedOut(d, &agy.ANTIGRAVITY);
+}
+
+fn refreshAgyAccountsTask(d: *Daemon) Io.Cancelable!void {
+    const x = accounts_area.of(d) orelse return;
+    const changed_ = x.refresh(.antigravity) catch |e| switch (e) {
+        error.Canceled => return error.Canceled,
+        else => return,
+    };
+    if (changed_) d.emitCapabilities();
 }
 
 fn refreshCodexTask(d: *Daemon) Io.Cancelable!void {
@@ -542,7 +580,8 @@ pub fn refreshQwen(d: *Daemon) error{ OutOfMemory, Canceled }!void {
 }
 
 /// Looks for agy, and tells the Gasho server when what it found changed. `check_login`: asks agy whether it is logged
-/// in even when it was before (see detectAntigravity). (The accounts of Antigravity are not ported.)
+/// in even when it was before (see detectAntigravity). Its login is the default account's; while the accounts of
+/// Antigravity are managed, each is read again too.
 pub fn refreshAntigravity(d: *Daemon, check_login: bool) error{ OutOfMemory, Canceled }!void {
     const read = d.agents.agy_read.fetchAdd(1, .seq_cst) + 1;
     var arena: std.heap.ArenaAllocator = .init(d.gpa);
@@ -553,8 +592,26 @@ pub fn refreshAntigravity(d: *Daemon, check_login: bool) error{ OutOfMemory, Can
         defer d.agents.mutex.unlock(d.io);
         break :before if (d.agents.antigravity_info) |x| try clone(a, x) else null;
     };
-    const found = try machine.detectAntigravity(a, d.io, d.cfg.agy_bin, &.{}, before, check_login);
-    if (!keepFound(d, &agy.ANTIGRAVITY, read, found)) return;
+    const env: []const util.EnvVar = accounts_area.agyEnv(d, a, null) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Canceled => return error.Canceled,
+        error.Failed => &.{},
+    };
+    const found = try machine.detectAntigravity(a, d.io, d.cfg.agy_bin, env, before, check_login);
+    var accounts_changed = false;
+    if (accounts_area.of(d)) |x| {
+        if (found != null) {
+            accounts_changed = x.refresh(.antigravity) catch |e| switch (e) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Canceled => return error.Canceled,
+                error.Failed => false,
+            };
+        } else x.forgetStates(.antigravity);
+    }
+    if (!keepFound(d, &agy.ANTIGRAVITY, read, found)) {
+        if (accounts_changed and read == d.agents.agy_read.load(.seq_cst)) d.emitCapabilities();
+        return;
+    }
     if (found) |x| log("Antigravity CLI {s}: {t}", .{ x.version orelse "(version unknown)", x.status }) else log("Antigravity CLI is not installed", .{});
     d.emitCapabilities();
 }
@@ -640,7 +697,10 @@ pub fn onMessage(d: *Daemon, in: *hubs.Incoming) bool {
             const acp = of(d, m.session_id) orelse return false;
             var arena: std.heap.ArenaAllocator = .init(d.gpa);
             defer arena.deinit();
+            const at = util.nowMs();
             const failed = acp.answer(arena.allocator(), m.session_id, m.permission_id, m.decision, m.answers);
+            // A subtask that a person refused a thing to is not given to a model again: it may be what was refused.
+            if (failed == null and m.decision == .deny) if (orchestration_state.of(d)) |o| o.reroutes.refused(m.session_id, at);
             reply(d, m.request_id, if (failed) |text| launched_mod.failed(text) else launched_mod.result(true));
         },
         else => return false,
@@ -707,6 +767,7 @@ pub fn launch(d: *Daemon, a: Allocator, flavor: *const agy.Flavor, q: Launch) er
     const qwen = flavor.kind == .qwen;
     if (qwen and q.chat) return launched_mod.failed(QWEN_NO_CHAT);
     const account: ?[]const u8 = if (qwen) null else q.account;
+    const picked = try accounts_area.agyAccount(d, a, account);
     if (qwen) {
         // Qwen Code says whether it has a model only when a session starts: it is tried then.
         const s = status(d, flavor);
@@ -715,7 +776,7 @@ pub fn launch(d: *Daemon, a: Allocator, flavor: *const agy.Flavor, q: Launch) er
             .available, .loginRequired => {},
             else => return launched_mod.failed(QWEN_UNKNOWN),
         }
-    } else {
+    } else if (std.mem.eql(u8, picked, try accounts_area.agyAccount(d, a, null))) {
         // It may have been installed or logged in to since it was last looked for.
         if (!available(d, flavor)) try refreshAntigravity(d, true);
         switch (status(d, flavor) orelse return launched_mod.failed(NOT_INSTALLED)) {
@@ -723,6 +784,9 @@ pub fn launch(d: *Daemon, a: Allocator, flavor: *const agy.Flavor, q: Launch) er
             .available => {},
             else => return launched_mod.failed(UNKNOWN),
         }
+    } else if (status(d, flavor) == null) {
+        // Another account's login is told by agy itself, when the session starts.
+        return launched_mod.failed(NOT_INSTALLED);
     }
     const l = d.session.launched orelse return launched_mod.failed(NOT_INSTALLED);
     const parent: ?protocol.SessionParent = if (q.launched_by) |id| try launch_zig.parentAt(l, a, id) else null;
@@ -738,7 +802,7 @@ pub fn launch(d: *Daemon, a: Allocator, flavor: *const agy.Flavor, q: Launch) er
         .parent = parent,
         .chat = q.chat,
         .options = q.options,
-        .account = if (account != null) HOME else null,
+        .account = if (account != null) picked else null,
     }, &why) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
@@ -814,15 +878,15 @@ const Folders = struct {
     }
 };
 
-/// Opens a past conversation of Antigravity or Qwen Code again; null when it is not one of their last listings. The
-/// account it runs with is "home" (the other accounts are not ported).
-pub fn resumeConversation(d: *Daemon, a: Allocator, session_id: []const u8) error{ OutOfMemory, Canceled }!?CommandResult {
+/// Opens a past conversation of Antigravity or Qwen Code again; null when it is not one of their last listings.
+/// `asked`: the account of Antigravity to run it with.
+pub fn resumeConversation(d: *Daemon, a: Allocator, session_id: []const u8, asked: ?[]const u8) error{ OutOfMemory, Canceled }!?CommandResult {
     var folders: Folders = .{ .d = d };
     for ([_]?*AgySessions{ d.agents.antigravity, d.agents.qwen }) |maybe| {
         const s = maybe orelse continue;
         if (!available(d, s.flavor())) continue;
         const name = s.flavor().name;
-        const account: ?[]const u8 = if (s.flavor().kind == .antigravity) HOME else null;
+        const account: ?[]const u8 = if (s.flavor().kind == .antigravity) try accounts_area.agyAccount(d, a, asked) else null;
         var why: Why = .{};
         const id = s.reopen(a, session_id, .{ .ctx = &folders, .call = Folders.isChatFolder }, account, &why) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -1001,9 +1065,19 @@ pub fn pluginSession(
 
 const AgyRead = struct {
     d: *Daemon,
+    account: []const u8,
 
     fn call(ctx: *anyopaque, a: Allocator) error{ OutOfMemory, Canceled }!agy_usage.Output {
         const r: *AgyRead = @ptrCast(@alignCast(ctx));
+        if (accounts_area.of(r.d)) |x| {
+            var why: Why = .{};
+            const out = x.readAgyUsage(a, r.account, &why) catch |e| switch (e) {
+                error.Failed => return .{ .err = why.text },
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Canceled => return error.Canceled,
+            };
+            return .{ .ok = out };
+        }
         var failure: util.RunError = .{};
         const out = util.run(a, r.d.io, r.d.cfg.agy_bin, &.{ "usage", "--json" }, .{ .timeout_ms = 15_000 }, &failure) catch |e| switch (e) {
             error.Failed => return .{ .err = js.trim(if (failure.stderr.len == 0) failure.message else failure.stderr) },
@@ -1013,9 +1087,9 @@ const AgyRead = struct {
     }
 };
 
-/// usage.get of Antigravity's account "home" (accounts.rs's read_agy_usage): what `agy usage --json` tells, kept for a
-/// while.
-pub fn usageLimits(d: *Daemon, a: Allocator) error{ OutOfMemory, Canceled }!protocol.AntigravityUsage {
-    var read: AgyRead = .{ .d = d };
-    return d.agents.agy_usage.read(a, HOME, .{ .ctx = &read, .call = AgyRead.call });
+/// usage.get of Antigravity's account `account` (accounts.rs's read_agy_usage): what `agy usage --json` tells, kept for
+/// a while.
+pub fn usageLimits(d: *Daemon, a: Allocator, account: []const u8) error{ OutOfMemory, Canceled }!protocol.AntigravityUsage {
+    var read: AgyRead = .{ .d = d, .account = account };
+    return d.agents.agy_usage.read(a, account, .{ .ctx = &read, .call = AgyRead.call });
 }

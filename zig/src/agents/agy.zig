@@ -21,7 +21,9 @@ const clone = @import("../base/clone.zig").clone;
 const p = @import("../proto/protocol.zig");
 const pure = @import("agy_pure.zig");
 const session_mod = @import("agy_session.zig");
-const system = @import("pending_system.zig");
+const access_zig = @import("../system/orchestration_access.zig");
+const plan_limits = @import("../system/orchestration_limits.zig");
+const accounts_codex_acp = @import("../system/accounts/codex_acp.zig");
 const acp = @import("../codex/acp_rpc.zig");
 const acp_relay = @import("../codex/acp_relay.zig");
 const rpc_mod = @import("../codex/rpc.zig");
@@ -642,7 +644,7 @@ pub const AgySessions = struct {
     pub fn takePlan(s: *AgySessions, account_name: ?[]const u8, status: Value) bool {
         var arena = s.scratch();
         defer arena.deinit();
-        const state = (system.codexAcpStateOf(arena.allocator(), status) catch oom()) orelse return false;
+        const state = (accounts_codex_acp.codexAcpStateOf(arena.allocator(), status) catch oom()) orelse return false;
         const plan = state.plan orelse return false;
         s.lock();
         defer s.unlock();
@@ -701,8 +703,8 @@ pub const AgySessions = struct {
         const of = s.accountOfProcess(a, rpc);
         if (!of.known) return;
         if (s.takePlan(of.account, status)) s.changed();
-        if (system.codexAcpStateOf(a, status) catch oom()) |state| {
-            if (state.login_required) s.o.vtable.loggedOut(s.o.ctx, of.account);
+        if (accounts_codex_acp.codexAcpStateOf(a, status) catch oom()) |state| {
+            if (state.status == .loginRequired) s.o.vtable.loggedOut(s.o.ctx, of.account);
         }
     }
 
@@ -971,7 +973,7 @@ pub const AgySessions = struct {
     }
 
     /// The usage limit that the last turn of the session `id` stopped at, as far as its agent told it.
-    pub fn stoppedAtLimit(s: *AgySessions, id: []const u8) ?system.Hit {
+    pub fn stoppedAtLimit(s: *AgySessions, id: []const u8) ?plan_limits.Hit {
         s.lock();
         defer s.unlock();
         const x = s.get(id) orelse return null;
@@ -987,7 +989,7 @@ pub const AgySessions = struct {
             if (last.blocks[i] == .text) break last.blocks[i].text.text;
         } else return null;
         const at: ?i64 = if (last.ts) |ts| js.dateParse(ts) else null;
-        return system.antigravityHit(said, at orelse util.nowMs());
+        return plan_limits.antigravityHit(said, at orelse util.nowMs());
     }
 
     /// Whether the session `id` is a subtask in a mode that may go further than what it is kept to, after its own could
@@ -998,7 +1000,7 @@ pub const AgySessions = struct {
         s.lock();
         defer s.unlock();
         const x = s.get(id) orelse return false;
-        const asks = if (x.mode(arena.allocator())) |m| system.asksAboutEach(m) else false;
+        const asks = if (x.mode(arena.allocator())) |m| access_zig.asksAboutEach(m) else false;
         return x.saved.subtask != null and !asks;
     }
 
@@ -1008,8 +1010,8 @@ pub const AgySessions = struct {
         defer arena.deinit();
         s.lock();
         defer s.unlock();
-        const x = s.get(id) orelse return system.ofAcp(null);
-        return system.ofAcp(x.mode(arena.allocator()));
+        const x = s.get(id) orelse return access_zig.ofAcp(null);
+        return access_zig.ofAcp(x.mode(arena.allocator()));
     }
 
     /// Whether the session `id` was started with the tables of a reply.

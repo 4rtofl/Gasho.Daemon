@@ -97,8 +97,7 @@ pub fn readModels(d: *Daemon, arena: Allocator, folder: []const u8, account: ?[]
 pub const Quota = struct { limits: ?p.CodexLimits };
 
 /// daemon.rs's quota of an account, read on codex-acp's process of it while one runs. Null: none does, and the usage
-/// limits are read on Codex's app-server. (unported: accounts (Accounts::read_codex_quota reads them on a process of
-/// codex-acp of the account's own first; that is the accounts' to start.))
+/// limits are read on a process of codex-acp of the account's own (Accounts.readCodexQuota).
 pub fn readCodexQuota(d: *Daemon, arena: Allocator, account: []const u8, why: *Why) Error!?Quota {
     const s = made(d) orelse return null;
     const read = try s.readLimitsNow(arena, account, why) orelse return null;

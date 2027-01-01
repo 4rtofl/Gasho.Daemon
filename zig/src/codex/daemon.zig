@@ -338,6 +338,15 @@ fn readOwnLimits(d: *Daemon, a: Allocator, account: []const u8, why: *Why) error
     return stdio_rpc.ask(a, d.io, d.cfg.codex_bin, vars, "account/rateLimits/read", .null, why);
 }
 
+/// codex-acp's quota of the account: on the sessions' process of it while one runs, else on a process of its own. Null:
+/// codex-acp is not used.
+fn acpQuota(d: *Daemon, a: Allocator, account: []const u8, why: *Why) error{ Failed, OutOfMemory, Canceled }!?struct { limits: ?protocol.CodexLimits } {
+    if (try acp.readCodexQuota(d, a, account, why)) |q| return .{ .limits = q.limits };
+    const x = accounts_area.of(d) orelse return null;
+    const read = try x.readCodexQuota(a, account, why) orelse return null;
+    return .{ .limits = limits.limitsOfQuota(read.quota, read.plan, util.nowMs()) };
+}
+
 /// The limits of the account `account` (usage.get, agent codex): read on the app-server of the account when the
 /// sessions have one running, else on one of its own. error.Failed with the text for the person in `why`.
 pub fn usageLimits(d: *Daemon, a: Allocator, account: []const u8, why: *Why) error{ Failed, OutOfMemory, Canceled }!protocol.CodexLimits {
@@ -346,7 +355,7 @@ pub fn usageLimits(d: *Daemon, a: Allocator, account: []const u8, why: *Why) err
     // Over codex-acp (the setting codex-acp): its quota, read on a process of codex-acp.
     if (try acpUsed(d, a)) {
         var failure: Why = .{};
-        const quota = acp.readCodexQuota(d, a, account, &failure) catch |e| switch (e) {
+        const quota = acpQuota(d, a, account, &failure) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return error.Canceled,
             error.Failed => {

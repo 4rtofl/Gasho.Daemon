@@ -16,6 +16,7 @@ const util = @import("../base/util.zig");
 const Why = @import("../base/why.zig").Why;
 const log = @import("../base/log.zig").log;
 const Daemon = @import("../core/daemon.zig").Daemon;
+const agents_daemon = @import("../agents/daemon.zig");
 const p = @import("../proto/protocol.zig");
 const codec = @import("../proto/codec.zig");
 const said = @import("../session/said.zig");
@@ -629,8 +630,7 @@ fn handOn(d: *Daemon, a: Allocator, id: []const u8, asked: p.SessionHandoff, to:
         .said = said_last,
     };
     const kept = try l.record(a, id);
-    var options: managed.StartOptions = .{};
-    if (kept) |m| options = .{ .no_screen = m.no_screen, .tables = m.tables, .g2rusl = m.g2rusl };
+    var options = startOptionsOf(d, id, kept);
     options.orchestration = true;
     var sub = before.keeps(.worktree, offer.agent, null);
     sub.commander = true;
@@ -683,8 +683,25 @@ fn handOn(d: *Daemon, a: Allocator, id: []const u8, asked: p.SessionHandoff, to:
     };
 }
 
+/// What the start of the session `id` asked for besides the orchestration tools and what a subtask is kept to (launch.rs
+/// start_options_of): one that goes on with its work starts with the same.
+fn startOptionsOf(d: *Daemon, id: []const u8, kept: ?managed.ManagedSession) managed.StartOptions {
+    var out: managed.StartOptions = .{};
+    if (kept) |m| out = .{ .no_screen = m.no_screen, .tables = m.tables, .g2rusl = m.g2rusl };
+    if (d.codex.sessions) |s| {
+        out.no_screen = out.no_screen or s.hasNoScreen(id);
+        out.tables = out.tables or s.hasTables(id);
+        out.g2rusl = out.g2rusl or s.hasG2rusl(id);
+    }
+    out.no_screen = out.no_screen or agents_daemon.hasNoScreen(d, id);
+    out.tables = out.tables or agents_daemon.hasTables(d, id);
+    out.g2rusl = out.g2rusl or agents_daemon.hasG2rusl(d, id);
+    return out;
+}
+
 /// The subtasks that the session `me` gave, as the one that goes on with its work is told of them.
 fn toldSubtasks(d: *Daemon, a: Allocator, me: []const u8) ![]const story.Given {
+    const CUT = "途中で中断している（作業は終わっていない）。利用者が止めた場合もあるので、やり直す前に、利用者に確かめてください";
     const REFUSED = "利用者が許可（または質問への答え）を断り、そのあとの返答がないまま止まっている（作業は終わっていない）。やり直す前に、利用者に確かめてください";
     const o = state.of(d).?;
     var all: std.ArrayList(story.Given) = .empty;
@@ -699,7 +716,7 @@ fn toldSubtasks(d: *Daemon, a: Allocator, me: []const u8) ![]const story.Given {
                 .failed => |x| break :how try std.fmt.allocPrint(a, "止まっている（{s}）", .{x}),
                 .done, .cut => {},
             } else if (try collect.wasRefused(d, a, i.session_id)) break :how REFUSED;
-            // A turn that is marked as cut is Codex's or an agent's over ACP, whose areas those are.
+            if (try said.wasTurnCut(o.central(), a, i.session_id)) break :how CUT;
             if (try said.turnError(o.central(), a, i.session_id)) |err| {
                 break :how try std.fmt.allocPrint(a, "エラーで止まっている（作業は終わっていない。エラー：{s}）", .{try util.clip(a, err, collect.MAX_ERROR)});
             }
@@ -749,6 +766,6 @@ pub fn giveTo(d: *Daemon, a: Allocator, ids: []const []const u8, to: []const u8)
         break :any any;
     };
     if (any) l.save();
-    // The other agents' sessions are their areas'.
     if (d.codex.sessions) |s| try s.setParent(ids, parent);
+    for (agents_daemon.all(d)) |s| if (s) |x| try x.setParent(ids, parent);
 }

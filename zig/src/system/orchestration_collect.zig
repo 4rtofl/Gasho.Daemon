@@ -14,6 +14,7 @@ const util = @import("../base/util.zig");
 const js = @import("../base/js.zig");
 const Why = @import("../base/why.zig").Why;
 const Daemon = @import("../core/daemon.zig").Daemon;
+const agents_daemon = @import("../agents/daemon.zig");
 const p = @import("../proto/protocol.zig");
 const said = @import("../session/said.zig");
 const launch = @import("../session/launch.zig");
@@ -39,6 +40,7 @@ const REPLY_AT_LEAST: usize = 1_500;
 /// about to start.
 pub const SILENT_MS: i64 = 30_000;
 /// Whether the person stopped it is not told: Codex marks a turn that stopped with its app-server alike.
+const CUT = "ターンが途中で中断され、作業は終わっていません。利用者が止めた場合もあるので、やり直す前に、利用者に確かめてください。reply があれば、中断するまでの途中の返答です。";
 const REFUSED = "利用者が許可（または質問への答え）を断り、そのあとの返答がないまま止まりました。作業は終わっていません。やり直す前に、利用者に確かめてください。reply があれば、断られるまでの途中の返答です。";
 /// How much of the error that a turn ended with is told: it may be a whole page that a server answered with.
 pub const MAX_ERROR: usize = 500;
@@ -176,9 +178,9 @@ fn readOn(a: Allocator, id: []const u8, from: usize) Allocator.Error![]const u8 
 /// What the session `id` is kept to, as a subtask that another session gave or as one that went on with another's work.
 pub fn keptTo(d: *Daemon, a: Allocator, id: []const u8) Allocator.Error!?Subtask {
     if (d.session.launched) |l| if (try l.record(a, id)) |m| if (m.subtask) |s| return s;
-    // The other agents' are their areas'.
-    const s = d.codex.sessions orelse return null;
-    return s.subtask(a, id);
+    if (d.codex.sessions) |s| if (s.subtask(a, id)) |t| return t;
+    if (agents_daemon.of(d, id)) |x| return x.subtask(a, id);
+    return null;
 }
 
 /// What the session `id` is kept to, as a subtask that another session gave.
@@ -268,7 +270,7 @@ pub fn stateAtEnd(d: *Daemon, a: Allocator, info: p.SessionInfo) !State {
         break :until if (std.mem.eql(u8, last.role, "assistant")) last.text else null;
     };
     if (try wasRefused(d, a, id)) return .{ .cut = .{ .why = REFUSED, .until_then = until_then } };
-    // A turn that is marked as cut is Codex's or an agent's over ACP, whose areas those are.
+    if (try said.wasTurnCut(d.session.central.?, a, id)) return .{ .cut = .{ .why = CUT, .until_then = until_then } };
     if (try said.turnError(d.session.central.?, a, id)) |err| {
         const text = try std.fmt.allocPrint(a, "ターンがエラーで終わり、作業は終わっていません（エラー：{s}）。reply があれば、エラーになるまでの途中の返答です。", .{try util.clip(a, err, MAX_ERROR)});
         // Claude Code has the error as the last of what it said.
@@ -291,7 +293,7 @@ pub fn collect(d: *Daemon, a: Allocator, me_given: []const u8, q: tools.Collect,
     if (q.reply_from != null and (q.sessions == null or q.sessions.?.len != 1)) {
         return why.fail(a, "replyFrom は、sessions に ID を 1 つだけ渡したときに使えます。", .{});
     }
-    const longest = delegate.longestWait(me_given);
+    const longest = delegate.longestWait(d, me_given);
     const wait: i64 = if (q.wait_seconds) |s| @min(longest, @as(i64, @intCast(@min(s, 1_000_000))) * 1000) else longest;
     const until = util.nowMs() + wait;
     const l = o.launched();

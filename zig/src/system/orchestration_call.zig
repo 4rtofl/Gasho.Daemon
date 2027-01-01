@@ -21,6 +21,7 @@ const model_catalog = @import("../session/model_catalog.zig");
 const accounts = @import("accounts.zig");
 const accounts_area = @import("accounts_area.zig");
 const codex_daemon = @import("../codex/daemon.zig");
+const agents_daemon = @import("../agents/daemon.zig");
 const profiles = @import("orchestration_profiles.zig");
 const tools = @import("orchestration_tools.zig");
 const limits = @import("orchestration_limits.zig");
@@ -210,8 +211,9 @@ pub fn orchestration(d: *Daemon, id: []const u8) ?bool {
         if (l.managed.find(id)) |m| return if (m.orchestration) !m.switched.off else null;
     }
     // The other agents' sessions are their areas'.
-    const s = d.codex.sessions orelse return null;
-    return s.orchestration(id);
+    if (d.codex.sessions) |s| if (s.orchestration(id)) |on| return on;
+    if (agents_daemon.of(d, id)) |x| return x.orchestration(id);
+    return null;
 }
 
 /// A call of an orchestration tool from `gasho-daemon mcp`: the answer to tools/call, as `{ok: true, result}`.
@@ -271,91 +273,117 @@ const Agents = struct { claude: bool, subscription: ?[]const u8, codex: bool, an
 
 /// Which agents are found and logged in here.
 fn agentsAvailable(d: *Daemon, a: Allocator) Allocator.Error!Agents {
-    d.mutex.lockUncancelable(d.io);
-    defer d.mutex.unlock(d.io);
     var out: Agents = .{ .claude = false, .subscription = null, .codex = false, .antigravity = false, .qwen = false };
-    if (d.claude) |c| if (d.can_launch) {
-        out.claude = c.status == .available;
-        out.subscription = if (c.subscription_type) |x| try a.dupe(u8, x) else null;
-    };
-    if (d.codex_info) |c| out.codex = c.status == .available;
-    // Antigravity and Qwen Code are looked for by their areas, which are not ported.
+    {
+        d.mutex.lockUncancelable(d.io);
+        defer d.mutex.unlock(d.io);
+        if (d.claude) |c| if (d.can_launch) {
+            out.claude = c.status == .available;
+            out.subscription = if (c.subscription_type) |x| try a.dupe(u8, x) else null;
+        };
+        if (d.codex_info) |c| out.codex = c.status == .available;
+    }
+    d.agents.mutex.lockUncancelable(d.io);
+    defer d.agents.mutex.unlock(d.io);
+    if (d.agents.antigravity_info) |x| out.antigravity = x.status == .available;
+    if (d.agents.qwen_info) |x| out.qwen = x.status == .available;
     return out;
 }
+
+const Reading = state.Detached(?[]const u8);
 
 /// Asks the agents available here for the models they offer when those are not known yet: most say them only once a
 /// session of theirs runs, and none may have. Gives those that did not say them, each with why (`unread` of the
 /// answers): none of their models is among `offered`.
 pub fn readUnknownModels(d: *Daemon, a: Allocator) ![]const json.Value {
     const available = try agentsAvailable(d, a);
-    var unread: std.ArrayList(json.Value) = .empty;
-    if (available.codex) {
-        var why: Why = .{};
-        const failure: ?[]const u8 = read: {
-            codex_daemon.readModels(d, a, &why) catch |e| switch (e) {
-                error.Failed => break :read why.text,
-                else => |other| return other,
-            };
-            break :read if (try codex_daemon.models(d, a) == null) "モデルの一覧を答えませんでした。" else null;
+    const agents = [_]struct { kind: p.AgentKind, ask: bool }{
+        .{ .kind = .claude, .ask = available.claude },
+        .{ .kind = .codex, .ask = available.codex },
+        .{ .kind = .antigravity, .ask = available.antigravity },
+        .{ .kind = .qwen, .ask = available.qwen },
+    };
+    // Each of its own: what is read after the call is answered is there for the next one.
+    var readings: [agents.len]?*Reading = @splat(null);
+    defer for (readings) |x| if (x) |r| r.release();
+    for (agents, &readings) |agent, *reading| {
+        if (!agent.ask) continue;
+        const r = try Reading.create(d.gpa, d.io);
+        reading.* = r;
+        d.tasks.concurrent(d.io, readModelsOf, .{ d, agent.kind, r }) catch |e| {
+            r.finish(null);
+            return e;
         };
-        if (failure) |reason| {
-            log("could not read the models of codex {s}", .{reason});
-            var one: json.Value = json.empty_object;
-            try json.put(a, &one, "agent", .{ .string = "codex" });
-            try json.put(a, &one, "reason", .{ .string = reason });
-            try unread.append(a, one);
-        }
     }
-    if (available.claude) {
-        if (try readClaudeModels(d, a)) |why| {
-            log("could not read the models of claude {s}", .{why});
-            var one: json.Value = json.empty_object;
-            try json.put(a, &one, "agent", .{ .string = "claude" });
-            try json.put(a, &one, "reason", .{ .string = why });
-            try unread.append(a, one);
-        }
+    const until = state.deadline(d.io, MODELS_WAIT_MS);
+    var unread: std.ArrayList(json.Value) = .empty;
+    for (agents, readings) |agent, reading| {
+        const r = reading orelse continue;
+        const why: []const u8 = if (try r.wait(until)) |done|
+            try a.dupe(u8, done orelse continue)
+        else
+            try std.fmt.allocPrint(a, "{d} 秒待っても、モデルの一覧を答えませんでした。", .{@divTrunc(MODELS_WAIT_MS, 1000)});
+        log("could not read the models of {s} {s}", .{ @tagName(agent.kind), why });
+        var one: json.Value = json.empty_object;
+        try json.put(a, &one, "agent", .{ .string = @tagName(agent.kind) });
+        try json.put(a, &one, "reason", .{ .string = why });
+        try unread.append(a, one);
     }
     return unread.items;
 }
 
-const Reading = state.Detached(?[]const u8);
+const NO_MODELS = "モデルの一覧を答えませんでした。";
 
-/// Why the models of Claude Code, which is available here, are not known; none when they are.
-fn readClaudeModels(d: *Daemon, a: Allocator) !?[]const u8 {
-    const unknown = unknown: {
-        const x = accounts_area.of(d) orelse break :unknown false;
-        const id = try x.defaultId(a, .claude);
-        break :unknown try x.catalog(a, id) == null;
-    };
-    if (unknown) {
-        // Of its own: what is read after the call is answered is there for the next one.
-        const reading = try Reading.create(d.gpa, d.io);
-        d.tasks.concurrent(d.io, refresh, .{ d, reading }) catch |e| {
-            reading.finish(null);
-            reading.release();
-            return e;
-        };
-        defer reading.release();
-        const done = try reading.wait(state.deadline(d.io, MODELS_WAIT_MS)) orelse
-            return try std.fmt.allocPrint(a, "{d} 秒待っても、モデルの一覧を答えませんでした。", .{@divTrunc(MODELS_WAIT_MS, 1000)});
-        if (done) |why| return try a.dupe(u8, why);
-    }
-    // Those of the /model picker do too.
-    for (try offered(d, a)) |o| if (o.agent == .claude) return null;
-    return "モデルの一覧を答えませんでした。";
-}
-
-fn refresh(d: *Daemon, reading: *Reading) Io.Cancelable!void {
-    const x = accounts_area.of(d) orelse return reading.finish(@as(?[]const u8, null));
-    const changed = x.refreshCatalogs(util.nowMs()) catch |e| {
-        reading.finish(@as(?[]const u8, std.fmt.allocPrint(reading.arena.allocator(), "{t}", .{e}) catch "OutOfMemory"));
+fn readModelsOf(d: *Daemon, agent: p.AgentKind, reading: *Reading) Io.Cancelable!void {
+    const a = reading.arena.allocator();
+    const why: ?[]const u8 = whyNoModels(d, a, agent) catch |e| {
+        reading.finish(@errorName(e));
         return if (e == error.Canceled) error.Canceled;
     };
-    if (changed) {
-        d.emitCapabilities();
-        if (d.session.central) |c| c.emitSessions();
+    reading.finish(why);
+}
+
+/// Why the models of `agent`, which is available here, are not known; none when they are. In `a`.
+fn whyNoModels(d: *Daemon, a: Allocator, agent: p.AgentKind) !?[]const u8 {
+    var why: Why = .{};
+    switch (agent) {
+        .claude => {
+            if (accounts_area.of(d)) |x| {
+                const id = try x.defaultId(a, .claude);
+                if (try x.catalog(a, id) == null and try x.refreshCatalogs(util.nowMs())) {
+                    d.emitCapabilities();
+                    if (d.session.central) |c| c.emitSessions();
+                }
+            }
+            // Those of the /model picker do too.
+            for (try offered(d, a)) |o| if (o.agent == .claude) return null;
+            return NO_MODELS;
+        },
+        .codex => {
+            codex_daemon.readModels(d, a, &why) catch |e| switch (e) {
+                error.Failed => return why.text,
+                else => |other| return other,
+            };
+            return if (try codex_daemon.models(d, a) == null) NO_MODELS else null;
+        },
+        else => {
+            const sessions = (if (agent == .qwen) d.agents.qwen else d.agents.antigravity) orelse return null;
+            if (sessions.models(a) == null) {
+                // In a folder of gasho-daemon's own, so that the conversation opened for it is not one of a folder the
+                // person works in.
+                const folder = try std.fs.path.join(a, &.{ d.cfg.state_dir, accounts.CATALOG_DIR });
+                model_catalog.makeFolder(a, d.io, folder, &why) catch |e| switch (e) {
+                    error.Failed => return why.text,
+                    else => |other| return other,
+                };
+                sessions.readModels(folder, null, a, &why) catch |e| switch (e) {
+                    error.Failed => return why.text,
+                    else => |other| return other,
+                };
+            }
+            return if (sessions.models(a) == null) NO_MODELS else null;
+        },
     }
-    reading.finish(@as(?[]const u8, null));
 }
 
 /// `on` as it is offered, also by the name that Claude Code's sessions say their model as ("Opus 5.5"); when it is not
@@ -378,9 +406,8 @@ pub fn offered(d: *Daemon, a: Allocator) Allocator.Error![]const Offer {
         defer d.mutex.unlock(d.io);
         break :claude d.claude != null and d.can_launch;
     };
-    // The models of Antigravity and Qwen Code are known by their areas, which are not ported.
     if (!claude) {
-        try offerCodex(d, a, available.codex, &out);
+        try offerOthers(d, a, available, &out);
         return out.items;
     }
     const x = accounts_area.of(d);
@@ -423,14 +450,18 @@ pub fn offered(d: *Daemon, a: Allocator) Allocator.Error![]const Offer {
         const api = account.api orelse continue;
         try out.append(a, .{ .agent = .claude, .model = api.model, .name = api.name, .account = account.id });
     };
-    try offerCodex(d, a, available.codex, &out);
+    try offerOthers(d, a, available, &out);
     return out.items;
 }
 
-/// The models Codex offers, once known.
-fn offerCodex(d: *Daemon, a: Allocator, available: bool, out: *std.ArrayList(Offer)) Allocator.Error!void {
-    if (!available) return;
-    for (try codex_daemon.models(d, a) orelse return) |m| {
-        try out.append(a, .{ .agent = .codex, .model = m.id, .name = m.name, .efforts = m.efforts });
-    }
+/// The models that Codex, Antigravity and Qwen Code offer, once known.
+fn offerOthers(d: *Daemon, a: Allocator, available: Agents, out: *std.ArrayList(Offer)) Allocator.Error!void {
+    const each = [_]struct { kind: p.AgentKind, models: ?[]const p.AgentModel }{
+        .{ .kind = .codex, .models = if (available.codex) try codex_daemon.models(d, a) else null },
+        .{ .kind = .antigravity, .models = if (available.antigravity) (if (d.agents.antigravity) |s| s.models(a) else null) else null },
+        .{ .kind = .qwen, .models = if (available.qwen) (if (d.agents.qwen) |s| s.models(a) else null) else null },
+    };
+    for (each) |agent| for (agent.models orelse continue) |m| {
+        try out.append(a, .{ .agent = agent.kind, .model = m.id, .name = m.name, .efforts = m.efforts });
+    };
 }

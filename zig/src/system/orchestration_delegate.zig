@@ -18,6 +18,7 @@ const js = @import("../base/js.zig");
 const Why = @import("../base/why.zig").Why;
 const log = @import("../base/log.zig").log;
 const Daemon = @import("../core/daemon.zig").Daemon;
+const agents_daemon = @import("../agents/daemon.zig");
 const settings = @import("../core/settings.zig");
 const p = @import("../proto/protocol.zig");
 const dialogs = @import("../session/dialogs.zig");
@@ -432,6 +433,7 @@ pub fn message(a: Allocator, prompt: []const u8, place: Place) Allocator.Error![
 /// How far the session `id` goes without asking the person, now.
 pub fn accessOf(d: *Daemon, a: Allocator, id: []const u8) !Access {
     if (d.codex.sessions) |s| if (s.has(id)) return s.access(id);
+    if (agents_daemon.of(d, id)) |x| return x.access(id);
     const l = d.session.launched orelse return .read;
     const m = try l.record(a, id) orelse return .read;
     if (m.hibernated) |h| return access.ofClaude(h.permission_mode);
@@ -470,7 +472,7 @@ pub fn giverOf(d: *Daemon, a: Allocator, me: []const u8, why: *Why) !Giver {
     const at = try launch.parentAt(l, a, me) orelse return why.fail(a, "このセッションのフォルダーが分かりません。", .{});
     return .{
         .at = at,
-        .agent = if (d.codex.sessions != null and d.codex.sessions.?.has(me)) .codex else .claude,
+        .agent = if (d.codex.sessions != null and d.codex.sessions.?.has(me)) .codex else if (agents_daemon.of(d, me)) |x| x.flavor().kind else .claude,
         .access = try accessOf(d, a, me),
         .foreign = if (try collect.keptTo(d, a, me)) |k| k.foreign else false,
     };
@@ -502,9 +504,9 @@ pub fn pickNow(d: *Daemon, a: Allocator, giver: Giver, task: tools.Task, cwd: []
 }
 
 /// How long a call of the session `id` is answered in at the latest (ms). codex-acp takes no other limit than Codex's
-/// default for a tool, a minute; its sessions are their area's.
-pub fn longestWait(id: []const u8) i64 {
-    _ = id;
+/// default for a tool, a minute.
+pub fn longestWait(d: *Daemon, id: []const u8) i64 {
+    if (d.agents.codex_acp) |s| if (s.has(id)) return tools.SHORT_WAIT_SECONDS * 1000;
     return tools.MAX_WAIT_SECONDS * 1000;
 }
 
@@ -520,7 +522,7 @@ const Running = struct { name: []const u8, number: u64, start: *Start };
 /// call must be answered go on. In `a`.
 pub fn delegate(d: *Daemon, a: Allocator, me: []const u8, q: tools.Delegate, why: *Why) !json.Value {
     const o = state.of(d).?;
-    const until = state.deadline(d.io, longestWait(me));
+    const until = state.deadline(d.io, longestWait(d, me));
     if (q.tasks.len == 0 or q.tasks.len > tools.MAX_TASKS) {
         return why.fail(a, "サブタスクは、1 回に 1 つから {d} つまで渡してください。", .{tools.MAX_TASKS});
     }

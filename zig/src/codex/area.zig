@@ -50,24 +50,29 @@ pub fn init(d: *Daemon) !void {
     };
 }
 
-// What the accounts ask of Codex's sessions (accounts_area.Sessions). codex-acp's sessions are not ported (agents).
+// What the accounts ask of Codex's sessions (accounts_area.Sessions): those over its app-server and over codex-acp.
 
 fn sessionsWithAccount(ctx: *anyopaque, a: Allocator, account: []const u8) anyerror![]const []const u8 {
     const d: *Daemon = @ptrCast(@alignCast(ctx));
-    const s = d.codex.sessions orelse return &.{};
-    return s.sessionsWithAccount(a, account);
+    var out: std.ArrayList([]const u8) = .empty;
+    if (d.codex.sessions) |s| try out.appendSlice(a, s.sessionsWithAccount(a, account));
+    if (d.agents.codex_acp) |s| try out.appendSlice(a, s.sessionsWithAccount(a, account));
+    return out.items;
 }
 
 fn stopAccount(ctx: *anyopaque, account: []const u8) usize {
     const d: *Daemon = @ptrCast(@alignCast(ctx));
-    const s = d.codex.sessions orelse return 0;
-    return s.stopAccount(account) catch 0;
+    var n: usize = 0;
+    if (d.codex.sessions) |s| n += s.stopAccount(account) catch 0;
+    // codex-acp's sessions go on with the same account: its processes only are ended.
+    if (d.agents.codex_acp) |s| n += s.moveAccount(account, account) catch 0;
+    return n;
 }
 
 fn moveAccount(ctx: *anyopaque, from: []const u8, to: []const u8) usize {
     const d: *Daemon = @ptrCast(@alignCast(ctx));
-    const s = d.codex.sessions orelse return 0;
-    s.moveAccount(from, to) catch {};
+    if (d.codex.sessions) |s| s.moveAccount(from, to) catch {};
+    if (d.agents.codex_acp) |s| return s.moveAccount(from, to) catch 0;
     return 0;
 }
 

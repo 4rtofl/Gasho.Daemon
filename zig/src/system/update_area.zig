@@ -20,6 +20,7 @@ const task = @import("../base/task.zig");
 const codec = @import("../proto/codec.zig");
 const Why = @import("../base/why.zig").Why;
 const Daemon = @import("../core/daemon.zig").Daemon;
+const agents = @import("../agents/daemon.zig");
 const daemon_mod = @import("../core/daemon.zig");
 const control = @import("../core/control.zig");
 const hooks = @import("../core/hooks.zig");
@@ -166,7 +167,9 @@ pub fn inputsToType(d: *Daemon) usize {
         n += l.managed.pendingInputs(id);
     }
     if (d.codex.sessions) |s| n += s.waitingInputs();
-    // unported: the inputs waiting for Antigravity, Qwen Code and codex-acp, whose areas are not ported.
+    for (agents.all(d)) |s| if (s) |x| {
+        n += x.waitingInputs();
+    };
     return n;
 }
 

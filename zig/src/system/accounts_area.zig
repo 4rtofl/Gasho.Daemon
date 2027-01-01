@@ -23,6 +23,7 @@ const hub = @import("../core/hub.zig");
 const protocol = @import("../proto/protocol.zig");
 const busy = @import("../session/busy.zig");
 const accounts = @import("accounts.zig");
+const codex_acp_accounts = @import("../agents/codex_acp_accounts.zig");
 const Accounts = accounts.Accounts;
 const Agent = accounts.Agent;
 const HOME = accounts.HOME;
@@ -65,7 +66,7 @@ pub fn init(d: *Daemon) !void {
         .codex_bin = cfg.codex_bin,
         .agy_bin = cfg.agy_bin,
         // codex-acp's connection is the agents' part's.
-        .codex_acp = null,
+        .codex_acp = codex_acp_accounts.start(d),
         .changed = changed,
         .changed_ctx = d,
     });
@@ -99,8 +100,12 @@ pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonTo
         claude = d.claude != null;
         codex = d.codex_info != null;
     }
-    // Antigravity's accounts are told once its CLI is looked at by the agents' part.
-    c.accounts = try x.machine(arena, claude, codex, false);
+    const antigravity = antigravity: {
+        d.agents.mutex.lockUncancelable(d.io);
+        defer d.agents.mutex.unlock(d.io);
+        break :antigravity d.agents.antigravity_info != null;
+    };
+    c.accounts = try x.machine(arena, claude, codex, antigravity);
     c.model_catalog = try x.catalog(arena, try x.defaultId(arena, .claude));
     c.can_manage_accounts = true;
     c.can_manage_antigravity_accounts = true;
@@ -109,7 +114,8 @@ pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonTo
     c.can_pick_account = true;
     c.can_switch_account = true;
     c.can_pick_codex_account = true;
-    // Not canPickAntigravityAccount (its sessions are not started yet), nor canReadAntigravityUsage (agy_usage.rs's).
+    // canReadAntigravityUsage is the agents' part's.
+    c.can_pick_antigravity_account = true;
 }
 
 pub fn onReady(d: *Daemon) void {

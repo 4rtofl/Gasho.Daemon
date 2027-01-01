@@ -42,6 +42,31 @@ pub const State = struct {
 
 pub fn init(d: *Daemon) !void {
     try daemon.create(d);
+    d.system.accounts.antigravity = .{
+        .ctx = d,
+        .sessionsWithAccount = sessionsWithAccount,
+        .stopAccount = stopAccount,
+        .moveAccount = moveAccount,
+    };
+}
+
+// What the accounts ask of Antigravity's sessions (accounts_area.Sessions).
+
+fn sessionsWithAccount(ctx: *anyopaque, a: Allocator, account: []const u8) anyerror![]const []const u8 {
+    const d: *Daemon = @ptrCast(@alignCast(ctx));
+    const s = d.agents.antigravity orelse return &.{};
+    return s.sessionsWithAccount(a, account);
+}
+
+/// agy's processes are not kept apart from the sessions' turns: there is nothing to stop before the logout.
+fn stopAccount(_: *anyopaque, _: []const u8) usize {
+    return 0;
+}
+
+fn moveAccount(ctx: *anyopaque, from: []const u8, to: []const u8) usize {
+    const d: *Daemon = @ptrCast(@alignCast(ctx));
+    const s = d.agents.antigravity orelse return 0;
+    return s.moveAccount(from, to) catch 0;
 }
 
 /// Loads the sessions kept from before, looks for agy and Qwen Code, and reads the sessions' folders again now and

@@ -259,6 +259,22 @@ const Proc = struct {
         return .{ .pid = pid, .waiter = try io.concurrent(run, .{child}) };
     }
 
+    /// A shell that runs `script`, which prints "ready" once it does what it is meant to.
+    fn run_script(script: []const u8) !Proc {
+        var child = try std.process.spawn(io, .{ .argv = &.{ "/bin/sh", "-c", script }, .stdin = .ignore, .stdout = .pipe });
+        const pid: i64 = child.id.?;
+        var byte: [6]u8 = undefined;
+        var got: usize = 0;
+        while (got < byte.len) {
+            const n = std.c.read(child.stdout.?.handle, byte[got..].ptr, byte.len - got);
+            if (n <= 0) break;
+            got += @intCast(n);
+        }
+        child.stdout.?.close(io);
+        child.stdout = null;
+        return .{ .pid = pid, .waiter = try io.concurrent(run, .{child}) };
+    }
+
     fn end(p: *Proc) void {
         managed.signal(p.pid, .KILL);
         p.waiter.await(io);
@@ -2849,4 +2865,491 @@ test "codex is never started with Claude in Chrome nor where it is not installed
     try testing.expectEqual(0, w.f.started.items.len);
     r = try w.run(.{ .cwd = "/nonexistent/folder", .name = "x", .trust = true });
     try testing.expect(std.mem.indexOf(u8, r.@"error".?, "フォルダーがありません") != null);
+}
+
+// ---- what a plugin's component does with sessions and worktrees (daemon/plugin_work.rs) ------------------------------
+
+const parts_host = @import("../plugins/daemon/parts_host.zig");
+const imports = @import("../plugins/daemon/imports.zig");
+const repo_area = @import("../repo/area.zig");
+const repo_remove = @import("../repo/remove.zig");
+const repo_testing = @import("../repo/testing.zig");
+
+const NOT_CONNECTED_PART = "Gasho サーバーとつながっていない";
+const UNLISTED = "一覧に出ていない";
+const STARTING = "起動している途中";
+
+/// sessions.launch of a plugin's component, in the folder of `w`.
+fn pluginLaunch(w: *World, o: imports.LaunchOptions) !launched.CommandResult {
+    var h: parts_host.Host = undefined;
+    h.d = w.t.d;
+    var q = o;
+    q.cwd = w.folder;
+    q.name = "p";
+    q.trust = true;
+    return parts_host.launchForPlugin(&h, w.al(), q);
+}
+
+test "a session a plugin starts has the models picked in gasho unless it says another" {
+    const Case = struct { model: ?[]const u8 = null, effort: ?[]const u8 = null, args: [2][]const u8, says: []const []const u8 = &.{} };
+    const cases = [_]Case{
+        .{ .args = .{ "opus", "high" } },
+        .{ .model = "claude-mythos-5-2", .args = .{ "claude-mythos-5-2", "high" } },
+        .{ .effort = "low", .args = .{ "opus", "low" } },
+        // One that is not in the account's list is tried, and the person told.
+        .{ .model = "claude-gone-1", .args = .{ "claude-gone-1", "high" }, .says = &.{"claude-gone-1"} },
+        // What Claude Code could not be given is left, for what the person picked.
+        .{ .model = "a b", .effort = "huge", .args = .{ "opus", "high" }, .says = &.{ "a b", "huge" } },
+    };
+    for (cases) |case| {
+        var w: World = undefined;
+        try w.init(.{});
+        defer w.deinit();
+        const x = try loadAccounts(&w);
+        try x.setCatalogForTests("home", &.{.{ .value = "claude-mythos-5-2", .display_name = "Mythos 5.2" }});
+        try w.t.fromHub(try json.parse(w.al(), "{\"type\":\"launch.defaults\",\"effort\":\"high\",\"model\":\"opus\"}"));
+        const r = try pluginLaunch(&w, .{ .cwd = "", .model = case.model, .effort = case.effort });
+        try testing.expectEqualStrings(SID, r.session_id.?);
+        const args = w.started(0).args;
+        try testing.expectEqualStrings(case.args[0], after(args, "--model").?);
+        try testing.expectEqualStrings(case.args[1], after(args, "--effort").?);
+        if (case.says.len == 0) try testing.expectEqual(null, r.warning);
+        for (case.says) |s| try has(r.warning, s);
+    }
+}
+
+test "a plugin starts no agent nor profile that is not known" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    for ([_]imports.LaunchOptions{ .{ .cwd = "", .agent = "newer" }, .{ .cwd = "", .profile = "poem" } }) |o| {
+        const r = try pluginLaunch(&w, o);
+        try has(r.@"error", "更新してください");
+    }
+    try testing.expectEqual(0, w.f.started.items.len);
+}
+
+test "a session a plugin starts with tables has the guide to them" {
+    for ([_]bool{ true, false }) |tables| {
+        var w: World = undefined;
+        try w.init(.{ .mcp = true });
+        defer w.deinit();
+        const r = try pluginLaunch(&w, .{ .cwd = "", .tables = tables });
+        try testing.expectEqualStrings(SID, r.session_id.?);
+        try testing.expectEqual(tables, std.mem.indexOf(u8, promptOf(w.started(0).args), visual_mcp.TABLE_RULE_TEXT) != null);
+        try testing.expectEqual(tables, (try w.record(SID)).?.tables);
+    }
+}
+
+test "a session a plugin starts has no orchestration tools" {
+    var w: World = undefined;
+    try w.init(.{ .mcp = true });
+    defer w.deinit();
+    const r = try pluginLaunch(&w, .{ .cwd = "" });
+    try testing.expectEqualStrings(SID, r.session_id.?);
+    for (w.started(0).args) |a| try testing.expect(std.mem.indexOf(u8, a, "orchestration") == null);
+    const m = (try w.record(SID)).?;
+    try testing.expect(!m.orchestration and m.subtask == null);
+}
+
+/// Worktrees to remove as unused: the repo area of `w`'s daemon, and a repository with the worktrees "done" and "wip".
+const Unused = struct {
+    w: *World,
+    t: repo_testing.Repo,
+
+    fn init(u: *Unused, w: *World) !void {
+        u.w = w;
+        u.t = try .init();
+        errdefer u.t.deinit();
+        try repo_area.init(w.t.d);
+        w.t.d.repo.sessions = repo_side.of(w.t.c);
+    }
+
+    /// As sessions.remove-unused of a plugin (parts_host.zig): the sessions read again first.
+    fn remove(u: *Unused) !repo_remove.Outcome {
+        try u.w.t.c.refreshWait();
+        return repo_remove.removeWorktreeIf(u.w.t.d.repo.service.?, u.w.al(), u.t.done, null, false, &.{}, 0);
+    }
+
+    fn usedBy(u: *Unused) ![]const u8 {
+        return switch (try u.remove()) {
+            .used => |why| why,
+            .result => |r| {
+                std.debug.print("removed or refused: {?s}\n", .{r.@"error"});
+                return error.NotUsed;
+            },
+        };
+    }
+
+    fn result(u: *Unused) !launched.CommandResult {
+        return switch (try u.remove()) {
+            .result => |r| r,
+            .used => |why| {
+                std.debug.print("used: {s}\n", .{why});
+                return error.Used;
+            },
+        };
+    }
+
+    fn removed(u: *Unused) !launched.CommandResult {
+        const r = try u.result();
+        try testing.expect(r.ok and !World.exists(u.t.done));
+        return r;
+    }
+
+    fn row(u: *Unused, pid: i64, id: []const u8, cwd: []const u8) []const u8 {
+        return u.w.fmt("\"pid\":{d},\"sessionId\":\"{s}\",\"cwd\":\"{s}\",\"name\":\"外の作業\",\"status\":\"idle\"", .{ pid, id, cwd });
+    }
+
+    fn listAs(u: *Unused, pid: i64, id: []const u8, cwd: []const u8) !void {
+        try u.w.writeAgents(u.w.fmt("[{{{s}}}]", .{u.row(pid, id, cwd)}));
+    }
+
+    /// Has git wait as it counts the changes of "done", from when the first file is there until the second is: to count
+    /// them, it reads a file whose time has changed through a filter, which waits.
+    fn counting(u: *Unused) ![2][]const u8 {
+        const counts = u.w.fmt("{s}/counts", .{u.t.dir});
+        const go = u.w.fmt("{s}/go", .{u.t.dir});
+        const filter = u.w.fmt("{s}/filter", .{u.t.dir});
+        try util.writeProgram(io, filter, u.w.fmt("#!/bin/sh\n: >'{s}'\nwhile [ ! -e '{s}' ]; do sleep 0.05; done\nexec cat\n", .{ counts, go }));
+        _ = try u.t.env.git(u.t.repo, &.{ "config", "filter.wait.clean", filter });
+        try fs.makeDirs(io, u.w.fmt("{s}/.git/info", .{u.t.repo}), 0o755);
+        try u.w.t.write(u.w.fmt("{s}/.git/info/attributes", .{u.t.repo}), "*.txt filter=wait\n");
+        const f = try Io.Dir.cwd().openFile(io, u.w.fmt("{s}/done-work.txt", .{u.t.done}), .{ .mode = .read_write });
+        defer f.close(io);
+        const old = Io.Timestamp.now(io, .real).addDuration(.fromSeconds(-3600));
+        try f.setTimestamps(io, .{ .modify_timestamp = .{ .new = old } });
+        return .{ counts, go };
+    }
+
+    fn deinit(u: *Unused) void {
+        u.t.deinit();
+    }
+};
+
+fn removeTask(u: *Unused) anyerror!repo_remove.Outcome {
+    return u.remove();
+}
+
+test "a worktree that is used is not removed and one that is not goes with its sessions" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var u: Unused = undefined;
+    try u.init(&w);
+    defer u.deinit();
+    var mine = try Proc.start(false);
+    defer mine.end();
+    try w.writeAgents(w.fmt("[{{\"pid\":{d},\"sessionId\":\"mine\",\"cwd\":\"{s}\",\"name\":\"done-impl\",\"status\":\"idle\"}}]", .{ mine.pid, u.t.done }));
+    try w.registry(mine.pid, w.fmt("\"pid\":{d},\"sessionId\":\"mine\",\"status\":\"busy\"", .{mine.pid}));
+    try w.add(managed.ManagedSession.init("mine", "t-mine", mine.pid, u.t.done, "done-impl"));
+    try has(try u.usedBy(), "作業中");
+    try w.registry(mine.pid, w.fmt("\"pid\":{d},\"sessionId\":\"mine\",\"status\":\"idle\"", .{mine.pid}));
+    try w.l.scheduled.add(.{ .id = "m", .session_id = "mine", .text = "続けて", .send_at = nowMs() + 600_000, .created_at = 1, .state = .waiting });
+    try has(try u.usedBy(), "予約");
+    try testing.expect(World.exists(u.t.done) and managed.isAlive(mine.pid));
+    try testing.expect(w.l.scheduled.cancel("m"));
+    // As remove: refused for its changes, then removed with its session.
+    const new = w.fmt("{s}/new.txt", .{u.t.done});
+    try w.t.write(new, "x");
+    try testing.expectEqual(1, (try u.result()).changes.?.uncommitted);
+    try Io.Dir.cwd().deleteFile(io, new);
+    const r = try u.removed();
+    try strings(&.{"mine"}, r.ended.?);
+    try testing.expect(!managed.isAlive(mine.pid));
+}
+
+test "a worktree is not removed as unused without the gasho server" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var u: Unused = undefined;
+    try u.init(&w);
+    defer u.deinit();
+    const hub = w.t.d.hub;
+    hub.ready.store(false, .seq_cst);
+    try has(try u.usedBy(), NOT_CONNECTED_PART);
+    try testing.expect(World.exists(u.t.done));
+
+    const files = try u.counting();
+    hub.ready.store(true, .seq_cst);
+    hub.since = Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(-31));
+    var removing = try io.concurrent(removeTask, .{&u});
+    try until(World.exists, .{files[0]});
+    hub.ready.store(false, .seq_cst);
+    try w.t.write(files[1], "");
+    try has((try removing.await(io)).used, NOT_CONNECTED_PART);
+    try testing.expect(World.exists(u.t.done));
+
+    // Counting takes less than what is left of the 30 seconds.
+    hub.ready.store(true, .seq_cst);
+    hub.since = Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(-5));
+    try has(try u.usedBy(), "つながり直したばかり");
+    try testing.expect(World.exists(u.t.done));
+
+    hub.since = Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(-31));
+    _ = try u.removed();
+}
+
+test "a worktree is not removed as unused when the sessions could not be read" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var u: Unused = undefined;
+    try u.init(&w);
+    defer u.deinit();
+    // Never read since gasho-daemon started.
+    try w.writeAgents("not json");
+    try has(try u.usedBy(), "セッションの一覧を読めなかった");
+    // Read: what keeps it is its changes.
+    try w.writeAgents("[]");
+    const new = w.fmt("{s}/new.txt", .{u.t.done});
+    try w.t.write(new, "x");
+    try testing.expectEqual(1, (try u.result()).changes.?.uncommitted);
+    try Io.Dir.cwd().deleteFile(io, new);
+    // Read before, and not this time.
+    try w.writeAgents("not json");
+    try has(try u.usedBy(), "セッションの一覧を読めなかった");
+    try testing.expect(World.exists(u.t.done));
+    w.t.d.hub.ready.store(false, .seq_cst);
+    const r = try repo_remove.removeWorktree(w.t.d.repo.service.?, w.al(), u.t.done, null, false, &.{});
+    try testing.expect(r.ok and !World.exists(u.t.done));
+}
+
+test "a worktree that is not used is removed where there is no claude code" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var u: Unused = undefined;
+    try u.init(&w);
+    defer u.deinit();
+    try Io.Dir.cwd().deleteFile(io, w.claude);
+    _ = try u.removed();
+}
+
+test "a session that runs but is not listed keeps its worktree" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var u: Unused = undefined;
+    try u.init(&w);
+    defer u.deinit();
+    var theirs = try Proc.start(false);
+    defer theirs.end();
+    // One elsewhere, and one that has ended, keep nothing.
+    var other = try Proc.start(false);
+    defer other.end();
+    try w.registry(other.pid, u.row(other.pid, "other", u.t.wip));
+    var gone = try Proc.start(false);
+    try w.registry(gone.pid, u.row(gone.pid, "gone", u.t.done));
+    gone.end();
+
+    try w.registry(theirs.pid, u.row(theirs.pid, "theirs", w.fmt("{s}/sub", .{u.t.done})));
+    var why = try u.usedBy();
+    try has(why, UNLISTED);
+    try has(why, "外の作業");
+    // Listed a moment ago, and left out since: it is still tracked, as one that may be listed again.
+    try u.listAs(theirs.pid, "theirs", u.t.done);
+    try w.t.c.refreshWait();
+    try w.writeAgents("[]");
+    why = try u.usedBy();
+    try has(why, UNLISTED);
+    try testing.expect(World.exists(u.t.done) and managed.isAlive(theirs.pid));
+
+    // Listed, it goes with the worktree, as before.
+    try u.listAs(theirs.pid, "theirs", u.t.done);
+    const r = try u.removed();
+    try strings(&.{"theirs"}, r.ended.?);
+    try testing.expect(!managed.isAlive(theirs.pid) and managed.isAlive(other.pid));
+}
+
+test "a session gasho started that runs but is not listed keeps its worktree" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var u: Unused = undefined;
+    try u.init(&w);
+    defer u.deinit();
+    var mine = try Proc.start(false);
+    try w.add(managed.ManagedSession.init("mine", "t-mine", mine.pid, u.t.done, "done-impl"));
+    const why = try u.usedBy();
+    try has(why, UNLISTED);
+    try has(why, "done-impl");
+    try testing.expect(World.exists(u.t.done) and managed.isAlive(mine.pid) and (try w.record("mine")) != null);
+    // Once it has ended, nothing uses the worktree.
+    mine.end();
+    _ = try u.removed();
+}
+
+test "a session left out of the list while the changes are counted keeps its worktree" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var u: Unused = undefined;
+    try u.init(&w);
+    defer u.deinit();
+    var theirs = try Proc.start(false);
+    defer theirs.end();
+    try w.registry(theirs.pid, u.row(theirs.pid, "theirs", u.t.done));
+    try u.listAs(theirs.pid, "theirs", u.t.done);
+    const files = try u.counting();
+    var removing = try io.concurrent(removeTask, .{&u});
+    try until(World.exists, .{files[0]});
+    try w.writeAgents("[]");
+    try w.t.write(files[1], "");
+    try has((try removing.await(io)).used, UNLISTED);
+    try testing.expect(World.exists(u.t.done) and managed.isAlive(theirs.pid));
+    const r = try repo_remove.removeWorktree(w.t.d.repo.service.?, w.al(), u.t.done, null, false, &.{});
+    try testing.expect(r.ok and !World.exists(u.t.done));
+}
+
+/// A start of a Claude Code in "done" that shows nothing until `shows`, with the process it runs as. Returns once it
+/// runs.
+const Slow = struct {
+    p: Proc,
+    starting: Io.Future(anyerror!launched.CommandResult),
+
+    fn init(s: *Slow, u: *Unused, trust: bool) !void {
+        const w = u.w;
+        s.p = try Proc.start(false);
+        w.folder = u.t.done;
+        w.f.lock();
+        w.f.pid = s.p.pid;
+        w.f.blank_for_ms = 600_000;
+        const before = w.f.started.items.len;
+        w.f.unlock();
+        s.starting = try io.concurrent(launchTask, .{ w, launch.Launch{ .cwd = u.t.done, .name = "新しい作業", .trust = trust } });
+        try until(startedMore, .{ w, before });
+    }
+
+    fn startedMore(w: *World, before: usize) bool {
+        w.f.lock();
+        defer w.f.unlock();
+        return w.f.started.items.len > before;
+    }
+
+    fn shows(w: *World) void {
+        w.f.lock();
+        defer w.f.unlock();
+        w.f.blank_until = 0;
+    }
+};
+
+test "a worktree a session is starting in is not removed" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var u: Unused = undefined;
+    try u.init(&w);
+    defer u.deinit();
+    var s: Slow = undefined;
+    try s.init(&u, true);
+    defer s.p.end();
+    try has(try u.usedBy(), STARTING);
+    try testing.expect(World.exists(u.t.done) and managed.isAlive(s.p.pid));
+    Slow.shows(&w);
+    const started = try s.starting.await(io);
+    try testing.expect(started.ok);
+    const r = try u.removed();
+    try strings(&.{SID}, r.ended.?);
+    try testing.expect(!managed.isAlive(s.p.pid));
+}
+
+test "a worktree a session did not start in is removed" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var u: Unused = undefined;
+    try u.init(&w);
+    defer u.deinit();
+    var given_up: Slow = undefined;
+    try given_up.init(&u, false);
+    defer given_up.p.end();
+    _ = try u.usedBy();
+    try testing.expectError(error.Canceled, given_up.starting.cancel(io));
+    try testing.expectEqual(null, try repo_side.of(w.t.c).in_use(w.t.c, w.al(), u.t.done, 0));
+
+    var s: Slow = undefined;
+    try s.init(&u, false);
+    defer s.p.end();
+    _ = try u.usedBy();
+    Slow.shows(&w);
+    try testing.expectEqual(true, (try s.starting.await(io)).needs_trust.?);
+    _ = try u.removed();
+}
+
+test "a worktree a session begins to start in while its changes are counted is not removed" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var u: Unused = undefined;
+    try u.init(&w);
+    defer u.deinit();
+    const files = try u.counting();
+    var removing = try io.concurrent(removeTask, .{&u});
+    try until(World.exists, .{files[0]});
+    var s: Slow = undefined;
+    try s.init(&u, true);
+    defer s.p.end();
+    try w.t.write(files[1], "");
+    try has((try removing.await(io)).used, STARTING);
+    Slow.shows(&w);
+    const r = try s.starting.await(io);
+    try testing.expect(r.ok and World.exists(u.t.done) and managed.isAlive(s.p.pid));
+}
+
+test "a worktree a session begins to start in while the others are ended is not removed" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var u: Unused = undefined;
+    try u.init(&w);
+    defer u.deinit();
+    const asked = w.fmt("{s}/asked", .{u.t.dir});
+    const go = w.fmt("{s}/go", .{u.t.dir});
+    // A Claude Code that takes its time to end: asked to (SIGTERM), it makes `asked`, and ends once `go` is there.
+    const script = w.fmt("ends() {{ : >'{s}'; while [ ! -e '{s}' ]; do sleep 0.05; done; exit 0; }}\ntrap ends TERM; echo ready; while :; do sleep 0.05; done", .{ asked, go });
+    var theirs = try Proc.run_script(script);
+    defer theirs.end();
+    try w.registry(theirs.pid, u.row(theirs.pid, "theirs", u.t.done));
+    try u.listAs(theirs.pid, "theirs", u.t.done);
+    var removing = try io.concurrent(removeTask, .{&u});
+    try until(World.exists, .{asked});
+    var s: Slow = undefined;
+    try s.init(&u, true);
+    defer s.p.end();
+    try testing.expect(managed.isAlive(theirs.pid));
+    try w.t.write(go, "");
+    const r = (try removing.await(io)).result;
+    try testing.expect(!r.ok);
+    try has(r.@"error", STARTING);
+    try has(r.@"error", "worktree は削除していません。");
+    try strings(&.{"theirs"}, r.ended.?);
+    try testing.expect(World.exists(u.t.done) and managed.isAlive(s.p.pid) and !managed.isAlive(theirs.pid));
+    Slow.shows(&w);
+    const started = try s.starting.await(io);
+    try testing.expect(started.ok and World.exists(u.t.done) and managed.isAlive(s.p.pid));
+}
+
+test "a plugin is told a session gasho started is managed with the name it was given" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    // The branch of a session is what its transcript says.
+    const project = w.fmt("{s}/claude/projects/{s}", .{ w.t.dir, try history.projectDirName(w.al(), w.folder) });
+    try fs.makeDirs(io, project, 0o700);
+    try w.t.write(w.fmt("{s}/mine.jsonl", .{project}), w.fmt("{{\"type\":\"user\",\"cwd\":\"{s}\",\"gitBranch\":\"main\",\"message\":{{\"role\":\"user\",\"content\":\"前の会話\"}}}}\n", .{w.folder}));
+    try w.add(managed.ManagedSession.init("mine", "t", ownPid(), w.folder, "given"));
+    try w.writeAgents(w.fmt("[{{\"pid\":{d},\"sessionId\":\"mine\",\"cwd\":\"{s}\",\"name\":\"claude-name\",\"status\":\"idle\"}},{{\"pid\":1,\"sessionId\":\"outside\",\"cwd\":\"{s}\",\"name\":\"outside-name\",\"status\":\"idle\"}}]", .{ ownPid(), w.folder, w.folder }));
+    try w.t.c.refreshWait();
+    var h: parts_host.Host = undefined;
+    h.d = w.t.d;
+    const mine = (try parts_host.pluginSessionOf(&h, w.al(), "mine")).?;
+    try testing.expect(mine.managed);
+    try testing.expectEqualStrings("given", mine.name.?);
+    try testing.expectEqualStrings("main", mine.git_branch.?);
+    const outside = (try parts_host.pluginSessionOf(&h, w.al(), "outside")).?;
+    try testing.expect(!outside.managed);
+    try testing.expectEqualStrings("outside-name", outside.name.?);
+    try testing.expectEqual(null, try parts_host.pluginSessionOf(&h, w.al(), "unknown"));
 }

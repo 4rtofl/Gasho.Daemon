@@ -20,7 +20,8 @@ const clone = @import("../base/clone.zig").clone;
 const p = @import("../proto/protocol.zig");
 const pure = @import("agy_pure.zig");
 const session_mod = @import("agy_session.zig");
-const system = @import("pending_system.zig");
+const access_zig = @import("../system/orchestration_access.zig");
+const limits = @import("../system/orchestration_limits.zig");
 const agy = @import("agy.zig");
 const acp = @import("../codex/acp_rpc.zig");
 const acp_relay = @import("../codex/acp_relay.zig");
@@ -770,7 +771,7 @@ pub fn setMode(s: *AgySessions, arena: Allocator, id: []const u8, serial: u64, w
         s.lock();
         defer s.unlock();
         const one = s.session(id, serial) orelse return why.fail(arena, "{s}", .{pure.NO_SESSION});
-        const kept: ?[]const u8 = if (one.saved.subtask) |t| system.acpMode(t, s.o.flavor.kind) else null;
+        const kept: ?[]const u8 = if (one.saved.subtask) |t| access_zig.acpMode(t, s.o.flavor.kind) else null;
         const m = kept orelse s.o.flavor.mode orelse return;
         if (one.saved.profile != null) return;
         break :mode m;
@@ -786,7 +787,7 @@ pub fn setPlan(s: *AgySessions, arena: Allocator, id: []const u8, serial: u64, o
         const one = s.session(id, serial) orelse return why.fail(arena, "{s}", .{pure.NO_SESSION});
         if (on) break :mode pure.PLAN;
         if (!one.saved.plan) return;
-        if (one.saved.subtask) |sub| break :mode system.acpMode(sub, s.o.flavor.kind);
+        if (one.saved.subtask) |sub| break :mode access_zig.acpMode(sub, s.o.flavor.kind);
         // Not known of one that was in Plan already when Gasho first heard of its mode: one that asks.
         break :mode arena.dupe(u8, one.saved.before_plan orelse "default") catch oom();
     };
@@ -1808,12 +1809,12 @@ pub fn turnEnded(s: *AgySessions, id: []const u8, serial: u64, prompt: u64, answ
     s.changed();
 }
 
-fn spentOf(s: *AgySessions, e: pure.Failure) ?system.Hit {
+fn spentOf(s: *AgySessions, e: pure.Failure) ?limits.Hit {
     if (e != .failed) return null;
     const f = e.failed;
     return switch (s.o.flavor.kind) {
-        .codex => if (f.code == system.CODEX_ACP_SPENT) .{} else null,
-        .qwen => system.qwenHit(f.message, f.data),
+        .codex => if (f.code == limits.CODEX_ACP_SPENT) .{} else null,
+        .qwen => limits.qwenHit(f.message, f.data),
         else => null,
     };
 }

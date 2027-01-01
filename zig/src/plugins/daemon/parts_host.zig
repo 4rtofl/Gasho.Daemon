@@ -360,7 +360,9 @@ pub fn launchForPlugin(h: *Host, arena: Allocator, o: imports.LaunchOptions) any
         if (passed == null) {
             try warnings.append(arena, try std.fmt.allocPrint(arena, "モデル「{s}」は、Claude Code に渡せない名前のため、使わずに起動しました。", .{m}));
         }
-        // Accounts are not ported: no catalog of one is read, so no model is told to be missing from it.
+        if (passed != null and !try claudeLists(h.d, arena, m)) {
+            try warnings.append(arena, try std.fmt.allocPrint(arena, "モデル「{s}」は、この working server の Claude Code のモデルの一覧にありません。", .{m}));
+        }
         break :model passed orelse launchModel(default_model);
     };
     var effort = default_effort;
@@ -379,6 +381,15 @@ pub fn launchForPlugin(h: *Host, arena: Allocator, o: imports.LaunchOptions) any
         r.warning = try std.mem.join(arena, "\n", warnings.items);
     }
     return r;
+}
+
+/// Whether the default account's list of Claude Code's models has `model`, or may have it: an alias, or no list read.
+fn claudeLists(d: *Daemon, arena: Allocator, model: []const u8) Allocator.Error!bool {
+    if (model_catalog.alias(model) != null) return true;
+    const x = accounts_area.of(d) orelse return true;
+    const all = try x.catalog(arena, try x.defaultId(arena, .claude)) orelse return true;
+    for (all) |m| if (std.mem.eql(u8, m.value, model)) return true;
+    return false;
 }
 
 const Removed = union(enum) { result: protocol.CommandResult, used: []const u8 };
@@ -531,7 +542,7 @@ fn pluginSession(ctx: *anyopaque, arena: Allocator, id: []const u8) error{ OutOf
 }
 
 /// daemon.rs's plugin_session.
-fn pluginSessionOf(h: *Host, arena: Allocator, id: []const u8) error{ OutOfMemory, Canceled }!?protocol.SessionWire {
+pub fn pluginSessionOf(h: *Host, arena: Allocator, id: []const u8) error{ OutOfMemory, Canceled }!?protocol.SessionWire {
     if (codex_daemon.has(h.d, id)) {
         return codex_daemon.pluginSession(h.d, arena, id, try session_run.pluginRunWire(h.runHost(), arena, id));
     }

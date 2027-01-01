@@ -86,7 +86,14 @@ fn orchestrating(text: []const u8, on: bool) h.Input {
 }
 
 fn expectOrder(t: *Setup, methods: []const []const u8, from: usize, expected: []const []const u8) !void {
-    const got = t.server.order(t.arena, methods)[from..];
+    // The stand records what it reads on its own task: under load it may be behind the caller.
+    var all = t.server.order(t.arena, methods);
+    for (0..1000) |_| {
+        if (all.len >= from + expected.len) break;
+        try std.testing.io.sleep(.fromMilliseconds(5), .awake);
+        all = t.server.order(t.arena, methods);
+    }
+    const got = all[@min(from, all.len)..];
     try expectEqual(expected.len, got.len);
     for (expected, got) |x, m| try expectEqualStrings(x, m);
 }

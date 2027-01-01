@@ -19,7 +19,7 @@ const clone = @import("../base/clone.zig").clone;
 const p = @import("../proto/protocol.zig");
 const int = @import("../proto/int.zig");
 const pure = @import("agy_pure.zig");
-const system = @import("pending_system.zig");
+const limits = @import("../system/orchestration_limits.zig");
 const map = @import("../codex/map.zig");
 const acp = @import("../codex/acp_rpc.zig");
 const kept = @import("../codex/sessions_kept.zig");
@@ -241,7 +241,7 @@ pub const Session = struct {
     /// What the turn said last, for its Stop.
     last_said: ?[]const u8 = null,
     /// The usage limit that the last turn stopped at, as codex-acp and Qwen Code say with an error.
-    spent: ?system.Hit = null,
+    spent: ?limits.Hit = null,
     pending: std.array_hash_map.String(Pending) = .empty,
     /// ask_question's calls not ended yet, and the answers given to them: agy ends the call with nothing in its
     /// result, so the result recorded says the question and its answer (as Claude Code's AskUserQuestion does).
