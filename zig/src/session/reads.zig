@@ -85,8 +85,12 @@ fn sendUsage(c: *Central, agent: ?protocol.UsageAgent, account: ?[]const u8) !vo
         };
         if (codex) |x| @import("../system/orchestration_known.zig").codexUsageRead(c.d, id, x) catch |e| log("a task failed: {t}", .{e});
     } else if (agent != null and agent.? != .claude) {
-        // unported: Antigravity's usage limits are the agents' area's.
-        failed = "この種類のエージェントの使用量は読めません。";
+        const saved = if (agent.? != .antigravity) false else if (accounts_area.of(c.d)) |x|
+            x.has(.antigravity, account orelse try x.defaultId(a, .antigravity))
+        else
+            std.mem.eql(u8, account orelse home_account, home_account);
+        // unported: reading Antigravity's usage limits (agy_usage.rs) is the agents' area's.
+        failed = if (agent.? == .antigravity and !saved) "このアカウントは保存されていません。" else "この種類のエージェントの使用量は読めません。";
     } else {
         const accounts = accounts_area.of(c.d);
         const id = account orelse if (accounts) |x| try x.defaultId(a, .claude) else home_account;
