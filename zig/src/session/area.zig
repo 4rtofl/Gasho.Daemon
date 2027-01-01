@@ -170,7 +170,7 @@ pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonTo
     c.can_read_usage = true;
     c.can_launch = d.can_launch;
     c.can_terminal = d.can_launch;
-    // Not canSenju: what a Senju may be used for (visual/senju.zig, the visual area's) is not ported.
+    c.can_senju = true;
     c.can_end = true;
     c.can_cancel_input = true;
     c.can_schedule_messages = true;

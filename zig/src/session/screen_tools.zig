@@ -75,7 +75,9 @@ pub const ScreenTools = struct {
     keys_file: []const u8,
     /// Guards what follows. Nothing is awaited while it is held.
     mutex: Io.Mutex = .init,
-    access: senju.Access = .{},
+    access: senju.Access,
+    /// How long a call waits for the person's answer (the tests shorten it).
+    answer_wait: Io.Duration = tools.ANSWER_WAIT,
     keys: std.array_hash_map.String([]const u8) = .empty,
     results: std.array_hash_map.String(*Slot) = .empty,
     late: std.array_hash_map.String(void) = .empty,
@@ -100,6 +102,7 @@ pub const ScreenTools = struct {
             .state_dir = state_dir,
             .machine_id = machine_id,
             .keys_file = try std.fs.path.join(gpa, &.{ state_dir, KEYS_FILE }),
+            .access = .init(gpa, io),
         };
         errdefer s.destroy();
         try s.load();
@@ -449,7 +452,7 @@ pub const ScreenTools = struct {
             const decided = decided: {
                 s.mutex.lockUncancelable(s.io);
                 defer s.mutex.unlock(s.io);
-                break :decided try s.access.decide(me, device, level, util.nowMs());
+                break :decided try s.access.decide(arena, me, device, level, util.nowMs());
             };
             const permission_id: ?[]const u8 = switch (decided) {
                 .refused => |r| return refused(r),
@@ -460,7 +463,7 @@ pub const ScreenTools = struct {
                         s.host.vtable.emitSessions(s.host.ctx);
                     }
                     defer q.answer.release();
-                    const answer = q.answer.wait(s.io, arena, tools.ANSWER_WAIT) catch |e| switch (e) {
+                    const answer = q.answer.wait(s.io, arena, s.answer_wait) catch |e| switch (e) {
                         error.Timeout => {
                             var name = device;
                             {

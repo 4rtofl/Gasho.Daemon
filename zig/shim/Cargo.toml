@@ -21,6 +21,7 @@ chardetng = "=1.0.0"
 encoding_rs = "=0.8.44"
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
 unicode-normalization = "=0.1.26"
+url = "=2.5.9"
 gasho-wasm-shim = { path = "../../wasm-shim" }
 
 # A workspace of its own: the root Cargo.toml is the Rust version's and stays as it is.

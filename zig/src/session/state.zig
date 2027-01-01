@@ -34,6 +34,7 @@ const pins_zig = @import("pins.zig");
 const awaiting_zig = @import("awaiting.zig");
 const plan_usage = @import("plan_usage.zig");
 const claude_tmp = @import("claude_tmp.zig");
+const visual = @import("../visual/area.zig");
 const write_side = @import("write_side.zig");
 const orchestration_state = @import("../system/orchestration_state.zig");
 const orchestration_reroute = @import("../system/orchestration_reroute.zig");
@@ -551,6 +552,7 @@ pub const Central = struct {
         orchestration_handoff.withHandoff(c.d, a, shown);
         for (shown) |*i| i.pinned = if (c.pins.has(i.session_id)) true else null;
         write_side.withScreen(c, a, shown);
+        visual.withBrowsers(c.d, shown);
         return shown;
     }
 

@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
 const util = @import("../base/util.zig");
 const fs = @import("../base/fs.zig");
+const visual = @import("../visual/area.zig");
 const log = @import("../base/log.zig").log;
 const Why = @import("../base/why.zig").Why;
 const osError = @import("../base/why.zig").osError;
@@ -869,7 +870,7 @@ pub fn remove(l: *Launched, a: Allocator, session_id: []const u8) !CommandResult
     const r = try removeSession(l, a, session_id);
     if (r.ok) {
         l.c.pins.set(session_id, false);
-        // Browsers are the visual area's, which is not ported: none to close.
+        visual.removeSession(l.d, session_id);
     }
     return r;
 }
@@ -1008,7 +1009,7 @@ pub fn followNewIds(l: *Launched, rows: []const sessions.AgentRow) !void {
             if (l.settle_until.remove(l.gpa, mv.from)) |v| try l.settle_until.put(l.gpa, mv.to, v);
         }
         l.c.pins.rekey(mv.from, mv.to);
-        // Browsers are the visual area's, which is not ported: none to hand over.
+        visual.rekey(l.d, mv.from, mv.to);
         l.scheduled.rekey(mv.from, mv.to);
         l.following_new_ids.store(true, .seq_cst);
         try l.names.moveLatePicker(l.io, mv.from, mv.to);

@@ -415,6 +415,7 @@ const Parser = struct {
                     p.at += 1;
                     return .{ .array = a };
                 }
+                if (p.peek() == null) return p.fail("EOF while parsing a list", p.at);
                 while (true) {
                     try a.append(p.arena, try p.value(depth + 1));
                     p.space();
@@ -452,6 +453,7 @@ const Parser = struct {
                     if (next != ',') return p.fail("expected `,` or `}`", p.at);
                     p.space();
                     if (p.peek() == @as(u8, '}')) return p.fail("trailing comma", p.at + 1);
+                    if (p.peek() == null) return p.fail("EOF while parsing a value", p.at);
                 }
             },
             else => return p.fail("expected value", p.at + 1),
@@ -484,12 +486,19 @@ const Parser = struct {
         if (p.peek() == @as(u8, '-')) p.at += 1;
         const int_start = p.at;
         const n = p.digits();
-        if (n == 0 or (n > 1 and p.text[int_start] == '0')) return p.fail("invalid number", p.at + 1);
+        if (n == 0) {
+            if (p.at >= p.text.len) return p.fail("EOF while parsing a value", p.at);
+            return p.fail("invalid number", p.at + 1);
+        }
+        if (n > 1 and p.text[int_start] == '0') return p.fail("invalid number", int_start + 2);
         var is_float = false;
         if (p.peek() == @as(u8, '.')) {
             p.at += 1;
             is_float = true;
-            if (p.digits() == 0) return p.fail("invalid number", p.at + 1);
+            if (p.digits() == 0) {
+                if (p.at >= p.text.len) return p.fail("EOF while parsing a value", p.at);
+                return p.fail("invalid number", p.at + 1);
+            }
         }
         if (p.peek()) |c| if (c == 'e' or c == 'E') {
             p.at += 1;
@@ -497,7 +506,10 @@ const Parser = struct {
             if (p.peek()) |s| if (s == '+' or s == '-') {
                 p.at += 1;
             };
-            if (p.digits() == 0) return p.fail("invalid number", p.at + 1);
+            if (p.digits() == 0) {
+                if (p.at >= p.text.len) return p.fail("EOF while parsing a value", p.at);
+                return p.fail("invalid number", p.at + 1);
+            }
         };
         const s = p.text[start..p.at];
         if (!is_float) {
@@ -556,8 +568,11 @@ const Parser = struct {
                     var cp: u21 = try p.hex4();
                     if (cp >= 0xdc00 and cp <= 0xdfff) return p.fail("lone leading surrogate in hex escape", p.at);
                     if (cp >= 0xd800 and cp <= 0xdbff) {
-                        if (!std.mem.startsWith(u8, p.text[p.at..], "\\u")) return p.fail("unexpected end of hex escape", p.at + 1);
-                        p.at += 2;
+                        for ("\\u") |want| {
+                            const got = p.peek() orelse return p.fail("EOF while parsing a string", p.at);
+                            p.at += 1;
+                            if (got != want) return p.fail("unexpected end of hex escape", p.at);
+                        }
                         const low = try p.hex4();
                         if (low < 0xdc00 or low > 0xdfff) return p.fail("lone leading surrogate in hex escape", p.at);
                         cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);

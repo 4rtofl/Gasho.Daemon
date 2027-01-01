@@ -139,14 +139,19 @@ fn dispatch(c: *Command) anyerror!u8 {
         .{ "doctor", doctorCommand },
         .{ "service", serviceCommand },
         .{ "update", updateCommand },
+        .{ "mcp", mcpCommand },
         .{ "version", version },
         .{ "--version", version },
     };
     inline for (commands) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1](c);
-    inline for (.{ "antigravity-hooks", "mcp", "acp-relay", "mock-agent" }) |unported| {
+    inline for (.{ "antigravity-hooks", "acp-relay", "mock-agent" }) |unported| {
         if (std.mem.eql(u8, name, unported)) @panic("unported: " ++ unported);
     }
     return c.usage();
+}
+
+fn mcpCommand(c: *Command) !u8 {
+    return @import("visual/mcp.zig").main(c.gpa, c.io, c.args[1..]);
 }
 
 fn version(c: *Command) !u8 {
