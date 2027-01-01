@@ -856,6 +856,69 @@ export interface MachineMemory {
 }
 
 /**
+ * A GPU of a working server, as the hardware monitor reads it (4rtofl/Gasho.Epic#2234). Only what was read this time is
+ * here: gasho-daemon never repeats an earlier value.
+ */
+export interface MonitorGpu {
+  /** The same GPU's in every sample: its PCI address on Linux ("0000:01:00.0", lowercase), "apple" on Apple silicon. */
+  id: string;
+  /** Up to 100 characters. */
+  name?: string;
+  vendor?: "nvidia" | "amd" | "intel" | "apple" | "other";
+  /** How busy it is, 0 to 100. */
+  usage?: number;
+  /** Its own memory, in bytes. */
+  memoryUsed?: Int;
+  memoryTotal?: Int;
+  /** The clock it runs at now and the highest it may: for an Intel one, whose usage cannot be read. */
+  clockMhz?: Int;
+  clockMaxMhz?: Int;
+  /**
+   * Why there is no `usage`. driver: the vendor's driver or its tool is not there, or failed. permission: reading it
+   * takes an administrator. unsupported: this GPU, or its driver, does not tell it.
+   */
+  unreadable?: "driver" | "permission" | "unsupported";
+}
+
+/** A file system of a working server, in bytes. */
+export interface MonitorDisk {
+  /** Where it is mounted ("/"). Up to 100 characters. */
+  mount: string;
+  /** Its kind ("ext4", "apfs"). */
+  fs?: string;
+  total: Int;
+  used: Int;
+}
+
+/** A network interface of a working server. */
+export interface MonitorNet {
+  name: string;
+  rxBytesPerSec: Int;
+  txBytesPerSec: Int;
+}
+
+/**
+ * What the hardware monitor read of a working server at a time (4rtofl/Gasho.Epic#2234). A part that could not be read
+ * is absent; the others are there all the same. As JSON, at most 16 KB: the Gasho server drops a larger one.
+ */
+export interface MonitorSample {
+  /** When it was read (ms since the epoch, the working server's clock). */
+  at: Int;
+  /** `usage`: of all the cores together, `cores`: of each (up to 256), both 0 to 100. `load1`: the load average of 1 minute. */
+  cpu?: { usage: number; cores?: number[]; load1?: number };
+  /** In bytes. `used` is MachineMemory.used. */
+  memory?: { total: Int; used: Int; swapTotal?: Int; swapUsed?: Int };
+  /** Up to 16. Absent: they could not be told; []: there is none. */
+  gpus?: MonitorGpu[];
+  /** The largest first, up to 8. Neither those in memory nor those over the network. */
+  disks?: MonitorDisk[];
+  /** What the physical disks read and write, all together. */
+  diskIo?: { readBytesPerSec: Int; writeBytesPerSec: Int };
+  /** What the physical interfaces receive and send: all together, and each (up to 8). */
+  net?: { rxBytesPerSec: Int; txBytesPerSec: Int; interfaces?: MonitorNet[] };
+}
+
+/**
  * The coding agents Gasho knows. antigravity: Antigravity CLI (`agy acp`, the Agent Client Protocol). qwen: Qwen Code
  * (`qwen --acp`).
  */
@@ -1363,6 +1426,11 @@ export interface MachineInfo {
   canLaunchG2rusl?: boolean;
   /** Its gasho-daemon answers browser.open and the messages of its views (IntegratedBrowser). */
   canBrowser?: boolean;
+  /**
+   * Whether gasho-daemon reads what the hardware monitor shows (monitor.watch, 4rtofl/Gasho.Epic#2234). Absent from an
+   * older one, and from an older Gasho server.
+   */
+  canMonitor?: boolean;
   /** Whether gasho-daemon takes session.launch's `browser`. Absent from an older one, which refuses a launch with it. */
   canLaunchBrowser?: boolean;
   /**
@@ -4464,6 +4532,8 @@ export type DaemonToHub =
       canReadFileEncodings?: boolean;
       /** Answers browser.open and the messages of its views (IntegratedBrowser). */
       canBrowser?: boolean;
+      /** Takes monitor.set, and sends monitor while it is on (4rtofl/Gasho.Epic#2234). */
+      canMonitor?: boolean;
       /** The machine it runs on. A Gasho server that does not know it passes it by. */
       host?: MachineHost;
     }
@@ -4556,6 +4626,12 @@ export type DaemonToHub =
    */
   | { type: "memory"; memory?: MachineMemory }
   /**
+   * What the hardware monitor read (4rtofl/Gasho.Epic#2234): every 2 seconds while monitor.set says `on`, and never
+   * otherwise. The Gasho server passes it on to the screens that watch this working server (machine.monitor), and keeps
+   * nothing of it.
+   */
+  | { type: "monitor"; sample: MonitorSample }
+  /**
    * The answer to usage.get: the plan's usage limits, or why they could not be read. `agent` and `account` are those of
    * usage.get, absent when it had none (the default account of Claude Code). Claude Code's limits are in `usage`,
    * Codex's in `codex`, Antigravity's in `antigravity`.
@@ -4621,6 +4697,13 @@ export type HubToDaemon =
   | { type: "hub.features"; features: HubFeature[] }
   /** Sends the whole list of sessions again (sessions): a Gasho server that could not apply a sessions.changed. */
   | { type: "sessions.get" }
+  /**
+   * Reads this working server for the hardware monitor and sends it (monitor), or stops both: whether a screen watches
+   * it (monitor.watch). Sent only to a gasho-daemon that says canMonitor, and may say again what it said before.
+   * gasho-daemon starts each connection with it off, and stops by itself when it loses the Gasho server.
+   * 4rtofl/Gasho.Epic#2234.
+   */
+  | { type: "monitor.set"; on: boolean }
   /**
    * What the working server's own launches of Claude Code (`gasho-daemon session launch`, which do not pass through the
    * Gasho server) start with: its default effort level and model (ServerInfo.defaultEffort, defaultModel). Sent after
@@ -4825,6 +4908,11 @@ export type HubToClient =
   /** A working server's latest memory; `memory` is absent once it is no longer known (the server went offline, or cannot read it). */
   | { type: "machine.memory"; machine: string; memory?: MachineMemory }
   /**
+   * What the hardware monitor read of a working server, to the screens that watch it only (monitor.watch), every 2
+   * seconds; without `sample`, none follows until it connects again: gasho-daemon went offline.
+   */
+  | { type: "machine.monitor"; machine: string; sample?: MonitorSample }
+  /**
    * The answer to token.days.get: the last year's tokens per day, by machine id. `reported`: a working server has told
    * its days (an older gasho-daemon does not).
    */
@@ -4919,6 +5007,12 @@ export type ClientToHub =
    * says it is sent every transcript.append, as is one connected again until it says it again.
    */
   | { type: "transcript.watch"; sessions: { machine: string; sessionId: string }[] }
+  /**
+   * The working server whose hardware monitor the page shows now (MachineInfo.canMonitor; one at a time), in place of
+   * the one it said before; without `machine`, none. Not answered: machine.monitor follows. Said again after connecting
+   * again. An older Gasho server does not answer this. 4rtofl/Gasho.Epic#2234.
+   */
+  | { type: "monitor.watch"; machine?: string }
   /** `repo`: one of the session's `repos` (its path); omitted for the repository of the session's folder. */
   | { type: "git.graph.get"; machine: string; sessionId: string; repo?: string }
   /**

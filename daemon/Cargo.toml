@@ -44,6 +44,9 @@ sha2 = "0.10"
 # Splits a command that a session of Codex or Antigravity ran into words, as a shell does, to tell
 # `gasho-daemon session wait` (daemon/awaiting.rs).
 shlex = "1"
+# What the hardware monitor shows (monitor.rs): the CPU and the memory. Without `gpu`, which opens libraries of the
+# system (dlopen) on Linux: the release there is linked statically with musl.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # Unpacks the tarball of a release downloaded by an update (self_update.rs).
 tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
@@ -53,6 +56,19 @@ ureq = "3"
 # Reads an address as Chromium reads it, to open none but http and https ones (browser/address.rs). wasmtime-wasi
 # already brings it.
 url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# What the disks read and write, of IOKit (monitor/macos.rs). sysinfo already brings both.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "CFBase",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+    "std",
+] }
+objc2-io-kit = { version = "0.3.2", default-features = false, features = ["libc", "std"] }
+# The GPU of Apple silicon (IOKit), and the network.
+sysinfo = { version = "0.40", default-features = false, features = ["gpu", "network"] }
 
 [dev-dependencies]
 tempfile = "3"
