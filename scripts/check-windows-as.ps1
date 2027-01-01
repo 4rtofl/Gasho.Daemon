@@ -38,6 +38,7 @@ $out = "$env:RUNNER_TEMP\check.out"; $err = "$env:RUNNER_TEMP\check.err"
 $p = Start-Process pwsh -Credential $as -LoadUserProfile -WorkingDirectory $shared -PassThru -RedirectStandardOutput $out -RedirectStandardError $err `
     -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', "& '$shared\run.ps1'; if (-not `$?) { exit 1 }"
 $null = $p.Handle
-if (-not $p.WaitForExit(900000)) { Stop-Process -Id $p.Id -Force; 'it took more than 15 minutes' }
+# Before the time of CI's step is over, which would show nothing of what it said.
+if (-not $p.WaitForExit(720000)) { Stop-Process -Id $p.Id -Force; 'it took more than 12 minutes' }
 Get-Content $out, $err -ErrorAction SilentlyContinue
 if ($p.ExitCode -ne 0) { throw "check-windows.ps1 ended with $($p.ExitCode)" }

@@ -529,7 +529,7 @@ fn the_files_and_the_history_of_a_folder_with_spaces_and_japanese_are_shown() {
     // What is in the session's folder is asked for from there, with "/" on every system (rel_path_problem).
     assert_eq!(dir("中 の フォルダー").1, ["読む もの.txt"]);
     let f = hub.ask(json!({ "type": "file.get", "sessionId": id, "path": "中 の フォルダー/読む もの.txt" }));
-    assert_eq!(f["file"]["content"], "ここに\n", "{f}");
+    assert_eq!(f["file"]["text"], "ここに\n", "{f}");
     for outside in [
         work.join("中 の フォルダー").to_string_lossy().as_ref(),
         r"..\gasho",
@@ -622,7 +622,7 @@ fn a_session_that_is_ended_leaves_no_process() {
         if agent == "claude" {
             assert!(!processes_of(&m.home).is_empty());
         }
-        hub.command(json!({ "type": "session.end", "sessionIds": [id] }));
+        hub.command(json!({ "type": "session.remove", "sessionId": id }));
         // Codex's server goes on for the next session: what is left is not the session's.
         let of_session = |l: &String| !l.contains("app-server");
         until("the end of the session's processes", || {
