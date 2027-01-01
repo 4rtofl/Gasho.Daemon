@@ -6,4 +6,9 @@
 comptime {
     _ = @import("agy_usage.zig");
     _ = @import("agy_hooks.zig");
+    _ = @import("agy_tests.zig");
+    _ = @import("agy_tests_2.zig");
+    _ = @import("agy_tests_3.zig");
+    _ = @import("agy_tests_4.zig");
+    _ = @import("codex_acp_tests.zig");
 }
