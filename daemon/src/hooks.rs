@@ -890,7 +890,9 @@ mod tests {
         let socket = hook_socket_of(dir.path(), 7741);
         assert_eq!(socket, dir.path().join("hooks-7741.sock"));
         // Left by a gasho-daemon that ended: replaced.
-        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        // Made by a socket that nobody can connect to: a child that another test starts at that moment may get it, and
+        // keep it open (macOS opens no socket that a child does not get).
+        drop(std::os::unix::net::UnixDatagram::bind(&socket).unwrap());
         start_hook_socket(&socket, None, nothing()).await.unwrap();
         assert_eq!(mode(dir.path()), 0o700);
         assert_eq!(mode(&socket), 0o600);
