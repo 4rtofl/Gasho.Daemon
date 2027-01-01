@@ -66,5 +66,9 @@
   {"name": "JSON within JSON within JSON", "secrets": [], "in": "\"{\\\"a\\\":\\\"{\\\\\\\"token\\\\\\\":\\\\\\\"b c\\\\\\\",\\\\\\\"n\\\\\\\":1}\\\"}\"", "out": "\"{\\\"a\\\":\\\"{\\\\\\\"token\\\\\\\":\\\\\\\"…\\\\\\\",\\\\\\\"n\\\\\\\":1}\\\"}\""},
   {"name": "a key right after Bearer", "secrets": [], "in": "Bearer token: private-value", "out": "Bearer … …"},
   {"name": "a key right after Bearer, with its value in quotes", "secrets": [], "in": "Bearer token=\"private-value\"", "out": "Bearer …\"…\""},
-  {"name": "a secret that was told, as a URL has it in either case", "secrets": ["p@ss/word+1"], "in": "sent p%40ss%2fword%2B1 to the hub", "out": "sent … to the hub"}
+  {"name": "a secret that was told, as a URL has it in either case", "secrets": ["p@ss/word+1"], "in": "sent p%40ss%2fword%2B1 to the hub", "out": "sent … to the hub"},
+  {"name": "a colon after the port of a URL", "secrets": [], "in": "not handed over to http://host:7740: refused", "out": "not handed over to http://host:7740: refused"},
+  {"name": "a bracket and a full stop after the port of a URL", "secrets": [], "in": "(http://host:7740).", "out": "(http://host:7740)."},
+  {"name": "a password that starts as a port does", "secrets": [], "in": "https://u:12:x@host/", "out": "https://…@host/"},
+  {"name": "a key where the value of another is", "secrets": [], "in": "token: password: private-value", "out": "token: … …"}
 ]
