@@ -101,7 +101,12 @@ fn run_check(mut h: Host, dir: str, path: str, sha: str) -> gasho.json.Value nee
     loop {
         let all_running = true
         for s in h.status() {
-            if s.state is .Failed { fail gasho.wasm.Fail { message: s.error.clone() ?? "".clone() } }
+            if s.state is .Failed {
+                // The log says why first.
+                for line in h.logs { std.sys.Stdio.eprintln(line.clone()) }
+                h.logs.clear()
+                fail gasho.wasm.Fail { message: s.error.clone() ?? "".clone() }
+            }
             if !(s.state is .Running) { all_running = false }
         }
         if all_running { break }
@@ -123,7 +128,8 @@ fn run_check(mut h: Host, dir: str, path: str, sha: str) -> gasho.json.Value nee
     }
     let out = gasho.json.object_new()
     out.set("echo", echo.get("result") ?? gasho.json.Value.Null)
-    out.set("tree", tree.get("tree") ?? gasho.json.Value.Null)
+    let _ = tree
+    out.set("tree", h.drawn.clone() ?? gasho.json.Value.Null)
     out.set("startedInMs", gasho.json.num(ran.to_i64()))
     out
 }

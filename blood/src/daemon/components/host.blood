@@ -2037,7 +2037,9 @@ pub fn Host.status(h: Host) -> Vec<gasho.proto.DaemonPluginStatus> {
             .None => .None
         }
         if s.part is .Some(inst) {
-            if h.parts.get_view(inst) is .Some(p) { sha = .Some(p.version.sha256.clone()) }
+            if h.parts.get_view(inst) is .Some(p) {
+                if s.entry.run { sha = .Some(p.version.sha256.clone()) }
+            }
         }
         let error: Option<str> = .None
         let state: gasho.proto.DaemonPluginStatusState = if !s.entry.run {
@@ -2051,7 +2053,6 @@ pub fn Host.status(h: Host) -> Vec<gasho.proto.DaemonPluginStatus> {
         } else {
             .Stopped
         }
-        if !s.entry.run { sha = .None }
         out.push(gasho.proto.DaemonPluginStatus { error: move error, hash: .None, id: id.clone(), sha256: move sha, state: move state })
     }
     out

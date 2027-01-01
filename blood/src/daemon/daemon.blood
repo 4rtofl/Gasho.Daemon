@@ -159,6 +159,8 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
     // The plugins' daemon parts run their `stop` before this process ends.
     gasho.daemon.plugins.stop_all(mut state.daemon, mut l)
     link.flush(mut state.daemon.hub)
+    // The connection's thread writes what was just handed to it (what the parts answered as they stopped).
+    std.sys.Clock.sleep(std.time.millis(200))
     // As the Rust version (std::process::exit): the connection's thread may be waiting for a server that does not
     // answer, and is not waited for. What follows releases the rest and is never reached.
     std.sys.Process.exit(code)

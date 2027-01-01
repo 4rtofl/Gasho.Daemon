@@ -9,8 +9,8 @@
 // The exports of the shim are kept in this library only if it is referred to.
 pub use gasho_wasm_shim as _shim;
 
-mod shim;
 mod pty;
+mod shim;
 mod term;
 
 use std::cell::RefCell;
@@ -44,7 +44,11 @@ pub unsafe extern "C" fn gn_result_copy(out: *mut u8, cap: usize) -> u64 {
 }
 
 pub(crate) unsafe fn bytes<'a>(p: *const u8, n: usize) -> &'a [u8] {
-    if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p, n) } }
+    if n == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(p, n) }
+    }
 }
 
 pub(crate) unsafe fn text<'a>(p: *const u8, n: usize) -> &'a str {
@@ -122,7 +126,10 @@ pub unsafe extern "C" fn gn_tls_new(host: *const u8, host_len: usize, extra: *co
         }
     };
     match rustls::ClientConnection::new(Arc::new(config), name) {
-        Ok(conn) => Box::into_raw(Box::new(Tls { conn, error: String::new() })) as u64,
+        Ok(conn) => Box::into_raw(Box::new(Tls {
+            conn,
+            error: String::new(),
+        })) as u64,
         Err(e) => {
             set_result(e.to_string().into_bytes());
             0
@@ -394,7 +401,14 @@ pub unsafe extern "C" fn gn_detect(p: *const u8, n: usize, iso2022jp: u8, utf8: 
         Iso2022JpDetection::Deny
     });
     d.feed(unsafe { bytes(p, n) }, true);
-    let enc = d.guess(None, if utf8 != 0 { Utf8Detection::Allow } else { Utf8Detection::Deny });
+    let enc = d.guess(
+        None,
+        if utf8 != 0 {
+            Utf8Detection::Allow
+        } else {
+            Utf8Detection::Deny
+        },
+    );
     set_result(enc.name().as_bytes().to_vec())
 }
 
@@ -462,5 +476,8 @@ pub unsafe extern "C" fn gn_birth_ms(p: *const u8, n: usize) -> i64 {
     std::fs::symlink_metadata(unsafe { text(p, n) })
         .and_then(|m| m.created())
         .ok()
-        .map_or(-1, |t| t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64))
+        .map_or(-1, |t| {
+            t.duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64)
+        })
 }

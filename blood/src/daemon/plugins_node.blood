@@ -360,7 +360,8 @@ priv fn receive(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         .Github(g) => gh(mut d, mut l, serial, g)
         .Event(e) => {
             let n = gasho.js.utf16_len(e.topic)
-            if n > 0 && n <= 100 { part_event(mut d, mut l, serial, e.topic, e.data.clone(), e.retain) }
+            // While gasho-daemon ends, its parts' events are no longer taken (plugin_host.rs).
+            if n > 0 && n <= 100 && !d.plugins.closed { part_event(mut d, mut l, serial, e.topic, e.data.clone(), e.retain) }
         }
         .Run(r) => run_start(mut d, mut l, serial, r)
         .RunInput(m) => run_input(mut d, serial, m)
@@ -613,6 +614,8 @@ pub fn stop_all(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
             let left = false
             for i in 0..d.plugins.procs.len() {
                 if d.plugins.procs[i].exit_status.is_some() { continue }
+                // What the part answers as it stops (an aborted call) still goes to the Gasho server.
+                read_socket(mut d, mut l, d.plugins.procs[i].serial)
                 read_output(mut d, mut l, d.plugins.procs[i].serial, true)
                 read_output(mut d, mut l, d.plugins.procs[i].serial, false)
                 flush(mut d, i)

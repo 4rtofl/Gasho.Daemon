@@ -173,10 +173,12 @@ pub struct Host {
     pub out: Vec<str>
     /// Lines of the log.
     pub logs: Vec<str>
+    /// The last tree drawn, as checked (the message has its fields in the protocol's order): check says it.
+    pub drawn: Option<gasho.json.Value>
 }
 
 pub fn Host.new(cache_dir: str) -> Host {
-    Host { cache_dir: cache_dir.clone(), engine: .None, turns: gasho.wasm.Turns.new(), compiles: Map.new(), next_tag: 0, world: World.new(), asked: gasho.wasm.AskedViews.new(), slots: Vec.new(), slot: Map.new(), serial: 0, parts: Map.new(), asks: Map.new(), next_token: 0, set_asks: Map.new(), daemons_asks: Map.new(), next_ask: 0, timers: Vec.new(), deferred: Vec.new(), closed: false, out: Vec.new(), logs: Vec.new() }
+    Host { cache_dir: cache_dir.clone(), engine: .None, turns: gasho.wasm.Turns.new(), compiles: Map.new(), next_tag: 0, world: World.new(), asked: gasho.wasm.AskedViews.new(), slots: Vec.new(), slot: Map.new(), serial: 0, parts: Map.new(), asks: Map.new(), next_token: 0, set_asks: Map.new(), daemons_asks: Map.new(), next_ask: 0, timers: Vec.new(), deferred: Vec.new(), closed: false, out: Vec.new(), logs: Vec.new(), drawn: .None }
 }
 
 // ---- Telling ----------------------------------------------------------------------------------------------------------
@@ -1066,6 +1068,7 @@ fn Host.tree(mut h: Host, request_id: str, move drawn: Option<gasho.wasm.tree.Dr
     if drawn is .Some(_) {
         match move drawn {
             .Some(d) => {
+                h.drawn = .Some(d.tree.clone())
                 let r = d.revision.to_i64()
                 match try gasho.wasm.tree.protocol_tree(move d) {
                     .Ok(t) => {

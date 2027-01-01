@@ -22,7 +22,11 @@ pub unsafe extern "C" fn gn_shim_next(h: *const Host) -> u64 {
 }
 
 fn take(p: *mut u8, n: usize) -> u64 {
-    let v = if n == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(p, n) }.to_vec() };
+    let v = if n == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(p, n) }.to_vec()
+    };
     unsafe { gsw_free(p, n) };
     crate::set_result(v)
 }
@@ -71,7 +75,11 @@ pub unsafe extern "C" fn gn_shim_key(h: *const Host) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn gn_shim_error() -> u64 {
     let p = gsw_last_error();
-    let v = if p.is_null() { Vec::new() } else { unsafe { CStr::from_ptr(p) }.to_bytes().to_vec() };
+    let v = if p.is_null() {
+        Vec::new()
+    } else {
+        unsafe { CStr::from_ptr(p) }.to_bytes().to_vec()
+    };
     crate::set_result(v)
 }
 
@@ -93,7 +101,13 @@ pub extern "C" fn gn_unix_stream(fd: i32) -> i64 {
         let mut kind_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
         let unix = libc::getsockname(fd, (&raw mut addr).cast(), &mut len) == 0
             && i32::from(addr.ss_family) == libc::AF_UNIX
-            && libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_TYPE, (&raw mut kind).cast(), &mut kind_len) == 0
+            && libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_TYPE,
+                (&raw mut kind).cast(),
+                &mut kind_len,
+            ) == 0
             && kind == libc::SOCK_STREAM;
         i64::from(!unix)
     }
