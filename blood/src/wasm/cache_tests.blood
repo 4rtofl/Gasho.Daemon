@@ -1,0 +1,84 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// cache.rs's tests.
+
+namespace gasho.wasm
+
+/// An empty component.
+priv fn empty_component() -> Vec<u8> {
+    let b: Vec<u8> = [0u8, 'a', 's', 'm', 13u8, 0u8, 1u8, 0u8]
+    b
+}
+
+/// Waits for the compiled event of `tag`.
+priv fn compiled_of(engine: Engine, tag: u64) -> u64 needs { Shim, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let until = std.sys.Clock.now() + 60000000000
+    while std.sys.Clock.now() < until {
+        let e: Option<Ev> = engine.next_event()
+        match move e {
+            .Some(.Compiled { tag: t, component, error: _ }) => {
+                if t == tag { return component }
+            }
+            .Some(_) => {}
+            .None => {
+                let fds: Vec<i32> = [engine.event_fd()]
+                let events: Vec<i32> = [1i32]
+                let _ = gasho.c.C.poll(fds, mut events, 100i64)
+            }
+        }
+    }
+    0
+}
+
+test "a component whose sha256 does not match is not taken" {
+    provide { std.sys.Host, Shim, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+        defer tmp.close() catch { _ => {} }
+        let cache = ComponentCache.new(tmp.path())
+        let bytes = empty_component()
+        let wrong = sha256_hex(std.bytes.of_str("something else"))
+        match try cache.keep(wrong, bytes) {
+            .Ok(_) => { assert false }
+            .Err(e) => { assert e.message == SHA256_MISMATCH }
+        }
+        assert !gasho.fsx.exists(cache.wasm_path(wrong))
+        match try cache.keep("abc", bytes) {
+            .Ok(_) => { assert false }
+            .Err(e) => { assert e.message == SHA256_SHAPE }
+        }
+        // A kept file whose bytes changed is not given, and goes.
+        let sha = sha256_hex(bytes)
+        std.sys.Fs.write(cache.wasm_path(sha), std.bytes.of_str("changed"))?
+        assert cache.kept(sha) is .None
+        assert !gasho.fsx.exists(cache.wasm_path(sha))
+    }
+}
+
+test "the same hash is compiled once and loaded from the cache after" {
+    provide { std.sys.Host, Shim, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+        defer tmp.close() catch { _ => {} }
+        let cache = ComponentCache.new(tmp.path())
+        let engine = Engine.new()?
+        defer engine.free()
+        let bytes = empty_component()
+        let sha = sha256_hex(bytes)
+        cache.keep(sha, bytes)?
+        let kept = cache.kept(sha)
+        assert kept is .Some(_)
+        assert cache.load_compiled(engine, sha) == 0
+        assert engine.compile(1, bytes)
+        let component = compiled_of(engine, 1)
+        assert component != 0
+        cache.keep_compiled(engine, sha, component)
+        engine.component_free(component)
+        assert cache.has_compiled(engine.compat_key(), sha)
+        // Another cache over the same folder: a host started again.
+        let again = ComponentCache.new(tmp.path())
+        let loaded = again.load_compiled(engine, sha)
+        assert loaded != 0
+        engine.component_free(loaded)
+    }
+}

@@ -1,0 +1,35 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// ticket.rs: the ticket an agent places in its reply for a checked text ([g2:6tqf2d]).
+
+namespace gasho.g2rusl
+
+const TICKET_DIGITS: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+const TICKET_LENGTH: u64 = 6
+
+/// FNV-1a, then splitmix64's last steps, so that every bit of the text reaches the few digits kept.
+@overflow(wrap)
+pub fn text_hash(source: str) -> u64 {
+    let hash: u64 = 0xcbf29ce484222325
+    for i in 0..source.len() {
+        hash = hash ^ source.byte(i).to_u64()
+        hash = hash * 0x00000100000001b3
+    }
+    hash = (hash ^ (hash >> 30)) * 0xbf58476d1ce4e5b9
+    hash = (hash ^ (hash >> 27)) * 0x94d049bb133111eb
+    hash ^ (hash >> 31)
+}
+
+/// The ticket of a text: 6 letters and digits made from the whole of it, spaces and line ends too. The same text has
+/// the same ticket; it is a name, not a proof, so whoever looks a text up by it compares within one session.
+pub fn ticket(source: str) -> str {
+    let hash = text_hash(source)
+    let out = ""
+    for _ in 0..TICKET_LENGTH {
+        std.text.push_byte(mut out, TICKET_DIGITS.byte(hash % 36))
+        hash = hash / 36
+    }
+    out
+}

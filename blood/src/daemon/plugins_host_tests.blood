@@ -1,0 +1,138 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// More of what a daemon part does over the descriptor 3 (plugin_host.rs, plugins.rs); the fixture is in
+// plugins_tests.blood.
+
+namespace gasho.daemon.plugins
+
+/// `plugin.request` of `method` with more fields; gives the plugin.response.
+priv fn ask_with(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, method: str, more: str) -> str needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.native.Native, std.sys.Unix, std.sys.Env, gasho.wasm.Shim, std.sys.Dns } {
+    take_sent(mut p)
+    let from = p.sent.len()
+    let time = if more.contains("timeoutMs") { "".clone() } else { ",\"timeoutMs\":10000".clone() }
+    hub(mut p, mut l, "{\"type\":\"plugin.request\",\"requestId\":\"w$from\",\"plugin\":\"probe\",\"method\":\"$method\"$time$more}")
+    next(mut p, mut l, from, "plugin.response", ["\"w$from\""])
+}
+
+priv fn wait_for_file(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.native.Native, std.sys.Unix, std.sys.Env, gasho.wasm.Shim, std.sys.Dns } {
+    for _ in 0..500 {
+        if gasho.fsx.lexists(path) { return true }
+        turn(mut p, mut l, 20u64)
+    }
+    false
+}
+
+// Rust: a_daemon_js_of_sdk_1_32_answers_over_fd_3 (what "runs, reloads…" does not ask), an_aborted_call_stops_its_command
+test "a daemon.js of SDK 1.32 answers over fd 3" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native } {
+        if have_node() {
+            let temp = std.test.TempDir.new_in("/tmp", "gasho-plugins-")?
+            defer temp.close() catch { _ => {} }
+            let dir = gasho.fsx.canonical(temp.path())?
+            let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+            let p = probe(dir, true)
+            let s = a_session()
+            p.d.sessions.tracked.push(move s)
+            let code = sdk_with("\t\twait: (_params, ctx) => new Promise((resolve) => {\n", "\t\twait: async (_params, ctx) => {\n\t\t\tconst pid = path.join(dataDir$$1, \"pid\");\n\t\t\ttry {\n\t\t\t\tawait ctx.exec(\"/bin/sh\", [\"-c\", `sleep 60 & echo $$! > \"$${pid}\"; wait`], { timeoutMs: 120000 });\n\t\t\t} catch (e) {\n\t\t\t\tfs.writeFileSync(path.join(dataDir$$1, \"failed\"), JSON.stringify({ killed: e.killed, message: e.message }));\n\t\t\t}\n\t\t},\n\t\twaitForAbort: (_params, ctx) => new Promise((resolve) => {\n")
+            plugins(mut p, mut l, entry("probe", V1, "{}"))
+            give(mut p, mut l, "probe", V1, code)
+            assert runs(mut p, mut l, 0u64, V1)
+            let nothing = ask_with(mut p, mut l, "nothing", "")
+            assert !nothing.contains("result") && !nothing.contains("error")
+            assert ask_with(mut p, mut l, "nul", "").contains("\"result\":null")
+            let of_session = ask_with(mut p, mut l, "echo", ",\"sessionId\":\"s1\"")
+            assert of_session.contains("\"sessionId\":\"s1\"") && of_session.contains("\"cwd\":\"/w\"")
+            assert ask_with(mut p, mut l, "echo", ",\"sessionId\":\"s9\"").contains(NO_SESSION)
+            assert ask_with(mut p, mut l, "ghWrite", ",\"write\":true,\"params\":{\"args\":[\"pr\",\"merge\"]}").contains("pr merge ")
+            // New settings and folders reach the part.
+            plugins(mut p, mut l, entry("probe", V1, "{\"b\":2}"))
+            p.d.sessions.folders = ["/g".clone()]
+            p.d.plugins.folders_dirty = true
+            tell_folders(mut p.d, mut l)
+            let told = ask_with(mut p, mut l, "echo", "")
+            assert told.contains("\"settings\":{\"b\":2}") && told.contains("\"folders\":[\"/g\"]")
+            // ctx.emit, retained.
+            let from = p.sent.len()
+            let _ = ask_with(mut p, mut l, "emit", ",\"params\":{\"topic\":\"r\",\"data\":{\"n\":1},\"retain\":true}")
+            assert !next(mut p, mut l, from, "plugin.event", ["\"topic\":\"r\"", "\"retain\":true", "\"n\":1"]).is_empty()
+
+            // Past its time, a call is aborted, and what it runs with ctx.exec stops.
+            assert ask_with(mut p, mut l, "wait", ",\"timeoutMs\":2000").contains(NO_ANSWER)
+            assert wait_for_file(mut p, mut l, "$dir/data/probe/failed")
+            let failed = match try std.sys.Fs.read("$dir/data/probe/failed") { .Ok(b) => std.text.from_utf8_lossy(b), .Err(_) => "".clone() }
+            assert failed.contains("\"killed\":true") && failed.contains("stopped (took too long or was aborted)")
+            stop(mut p, mut l)
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+        }
+    }
+}
+
+// Rust: the_end_of_the_process_is_told
+test "the end of the process is told, and the calls under way are answered" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.native.Native, gasho.wasm.Shim } {
+        if have_node() {
+            let temp = std.test.TempDir.new_in("/tmp", "gasho-plugins-")?
+            defer temp.close() catch { _ => {} }
+            let dir = gasho.fsx.canonical(temp.path())?
+            let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+            let p = probe(dir, true)
+            plugins(mut p, mut l, entry("probe", V1, "{}"))
+            give(mut p, mut l, "probe", V1, fixture_code("daemon-sdk-1.32.0.mjs"))
+            assert runs(mut p, mut l, 0u64, V1)
+            hub(mut p, mut l, "{\"type\":\"plugin.request\",\"requestId\":\"held\",\"plugin\":\"probe\",\"method\":\"wait\",\"timeoutMs\":30000}")
+            assert ask_with(mut p, mut l, "exit", "").contains("exiting")
+            assert !next(mut p, mut l, 0u64, "plugin.response", ["\"held\"", STOPPED]).is_empty()
+            assert !next(mut p, mut l, 0u64, "plugin.status", ["\"state\":\"stopped\""]).is_empty()
+            stop(mut p, mut l)
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+        }
+    }
+}
+
+// Rust: a_version_taken_back_while_it_started_starts_when_it_is_asked_for_again,
+// a_long_error_of_daemon_js_leaves_plugin_status_with_every_plugin
+test "a version taken back while it started, and a long error of a daemon.js" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.native.Native, gasho.wasm.Shim } {
+        if have_node() {
+            let temp = std.test.TempDir.new_in("/tmp", "gasho-plugins-")?
+            defer temp.close() catch { _ => {} }
+            let dir = gasho.fsx.canonical(temp.path())?
+            let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+            let p = probe(dir, true)
+            let code = fixture_code("daemon-sdk-1.32.0.mjs")
+            plugins(mut p, mut l, entry("probe", V1, "{}"))
+            give(mut p, mut l, "probe", V1, code)
+            assert runs(mut p, mut l, 0u64, V1)
+            // The new version starts once the file "go" is in its data-dir.
+            let start = "\t\tdataDir$$1 = ctx.dataDir;\n"
+            let held = sdk_with(start, "$start\t\tfs.writeFileSync(path.join(dataDir$$1, \"starting\"), \"\");\n\t\twhile (!fs.existsSync(path.join(dataDir$$1, \"go\"))) await new Promise((r) => setTimeout(r, 20));\n")
+            plugins(mut p, mut l, entry("probe", V2, "{}"))
+            give(mut p, mut l, "probe", V2, held)
+            assert wait_for_file(mut p, mut l, "$dir/data/probe/starting")
+            plugins(mut p, mut l, entry("probe", V1, "{}"))
+            let _ = try std.sys.write_text("$dir/data/probe/go", "")
+            // It has started, and is stopped: it is not asked for any more.
+            assert wait_for_file(mut p, mut l, "$dir/data/probe/stopped")
+            assert ask(mut p, mut l, "echo", "1").contains("\"params\":1")
+            let from = p.sent.len()
+            plugins(mut p, mut l, entry("probe", V2, "{}"))
+            assert runs(mut p, mut l, from, V2)
+
+            let from = p.sent.len()
+            plugins(mut p, mut l, "${entry("probe", V2, "{}")},${entry("bad", V1, "{\"failStart\":true}")}")
+            let long = sdk_with("\"start failed\"", "\"x\".repeat(17 * 1024 * 1024)")
+            let end = "setTimeout(() => process.exit(1), 100);"
+            assert long.contains(end)
+            give(mut p, mut l, "bad", V1, long.replace(end, "setTimeout(() => process.exit(1), 60000);"))
+            let status = next(mut p, mut l, from, "plugin.status", ["\"id\":\"bad\"", "\"state\":\"failed\""])
+            let cut = "".clone()
+            for _ in 0..2000 { cut.push("x") }
+            assert status.contains("\"$cut\"")
+            assert status.contains("\"state\":\"running\"")
+            stop(mut p, mut l)
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+        }
+    }
+}

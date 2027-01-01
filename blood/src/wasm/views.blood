@@ -1,0 +1,418 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The views and the contributions of a part, whichever parts it draws with (views.rs). A view is made at its first
+// render, told of what changed before the next ones (ui-2 only), and dropped once it is closed and no call into it is
+// under way. Calls are numbered by the host; `done` takes what came of one of them, and may start the next.
+
+namespace gasho.wasm
+
+/// In place of a tree that the app cannot draw.
+pub const OLD_APP: str = "このプラグインの画面を出すには、Gasho を新しいバージョンに更新してください。"
+
+/// The same in Gasho.Web.
+pub const NOT_ON_WEB: str = "このプラグインの画面は、Gasho.Web では出せません。Gasho Canary で開いてください。"
+
+/// Whether `app` draws the parts of the revision `parts`; what the person is told when not.
+pub fn drawn_by(app: AppInfo, parts: u32) -> Option<str> {
+    if app.revision >= parts.to_u64() { return .None }
+    .Some(if app.kind == "web" { NOT_ON_WEB.clone() } else { OLD_APP.clone() })
+}
+
+/// The export of the views of a part, from gsw_component_info: 2 (ui-2), 1 (ui), or 0 when it exports neither.
+pub fn ui_revision(info: gasho.json.Value) -> u32 {
+    match info.get("exports") {
+        .Some(.Obj(m)) => {
+            let keys = m.keys_view()
+            let one = false
+            for i in 0..keys.len() {
+                if keys[i].starts_with("gasho:plugin/ui-2@") { return 2u32 }
+                if keys[i].starts_with("gasho:plugin/ui@") { one = true }
+            }
+            if one { 1u32 } else { 0u32 }
+        }
+        _ => 0u32
+    }
+}
+
+/// Numbers the calls of one instance and makes them.
+pub struct Calls {
+    pub engine: Engine
+    pub inst: u64
+    next: u64
+}
+
+pub fn Calls.new(engine: Engine, inst: u64) -> Calls {
+    Calls { engine: engine, inst: inst, next: 0 }
+}
+
+/// The number for a call (a call or a drop of the host's own).
+pub fn Calls.number(mut k: Calls) -> u64 {
+    k.next += 1
+    k.next
+}
+
+/// Calls `func` of `iface`; the call's number, 0 when it could not be made.
+pub fn Calls.call(mut k: Calls, iface: str, func: str, move args: Vec<gasho.json.Value>, limit_ms: u64) -> u64 needs { Shim, std.mem.Arena } {
+    let n = k.number()
+    let json = gasho.json.write(gasho.json.Value.Arr(move args))
+    if k.engine.call(k.inst, n, iface, func, std.bytes.of_str(json), limit_ms) { n } else { 0u64 }
+}
+
+struct RenderWait {
+    token: u64
+    /// The view-context to give the part, and its key.
+    context: gasho.json.Value
+    key: str
+}
+
+struct View {
+    resource: Option<u64>
+    shows: str
+    /// A constructor or an update is under way.
+    making: bool
+    waiting: Vec<RenderWait>
+    /// Calls under way into it.
+    using: u64
+    closed: bool
+}
+
+enum Step {
+    Construct { serial: u64, token: u64, key: str }
+    Update { serial: u64, token: u64, key: str }
+    Render { serial: u64, token: u64 }
+    Handle { serial: u64, token: u64 }
+    Contributions { token: u64 }
+    ContributionEvent { token: u64 }
+    Drop
+}
+
+/// What came of a request to the views.
+pub enum Outcome {
+    /// render or contributions: the tree as the part gave it, or why not.
+    Tree { token: u64, tree: gasho.json.Value, error: Option<Trap> }
+    /// handle or contribution-event: Some is the plugin's plugin-error variant.
+    Handled { token: u64, failed: Option<gasho.json.Value>, error: Option<Trap> }
+}
+
+pub struct Views {
+    /// 1 or 2: ui or ui-2.
+    pub revision: u32
+    /// By instance: the serial of the view.
+    all: Map<str, u64>
+    views: Map<u64, View>
+    pending: Map<u64, Step>
+    serial: u64
+}
+
+pub fn Views.new(revision: u32) -> Views {
+    Views { revision: revision, all: Map.new(), views: Map.new(), pending: Map.new(), serial: 0 }
+}
+
+priv fn ui_iface(revision: u32) -> str {
+    if revision == 2 { "gasho:plugin/ui-2".clone() } else { "gasho:plugin/ui".clone() }
+}
+
+priv fn resource_of(handle: u64) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("$$res", gasho.json.Value.UInt(handle))
+    o
+}
+
+/// Whether an app shows the view `instance`.
+pub fn Views.has(v: Views, instance: str) -> bool {
+    v.all.contains(instance)
+}
+
+/// The views there are now.
+pub fn Views.instances(v: Views) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let keys = v.all.keys_view()
+    for i in 0..keys.len() { out.push(keys[i].clone()) }
+    out
+}
+
+priv fn Views.of(mut v: Views, instance: str) -> u64 {
+    match v.all.get_view(instance) {
+        .Some(s) => s
+        .None => {
+            v.serial += 1
+            let s = v.serial
+            let _ = v.all.put(instance.clone(), s)
+            let _ = v.views.put(s, View { resource: .None, shows: "".clone(), making: false, waiting: Vec.new(), using: 0, closed: false })
+            s
+        }
+    }
+}
+
+/// Drops the resource of a closed view nothing is using.
+priv fn Views.let_go(mut v: Views, mut k: Calls, serial: u64) needs { Shim } {
+    let free = match v.views.get_view(serial) {
+        .Some(w) => w.closed && w.using == 0
+        .None => false
+    }
+    if !free { return }
+    if v.views.remove(serial) is .Some(w) {
+        if w.resource is .Some(h) {
+            let n = k.number()
+            if k.engine.drop_resource(k.inst, n, h) {
+                let _ = v.pending.put(n, .Drop)
+            }
+        }
+    }
+}
+
+priv fn view_failed(token: u64, message: str) -> Outcome {
+    Outcome.Tree { token: token, tree: gasho.json.Value.Null, error: .Some(Trap { exceeded: false, cut: false, copied: false, guest: false, root_cause: message.clone(), message: message.clone(), args: true, closed: false }) }
+}
+
+/// Starts what is due for a waiting render of the view `serial`: the constructor, an update, or the render.
+priv fn Views.advance(mut v: Views, mut k: Calls, serial: u64, instance: str, move w: RenderWait, mut out: Vec<Outcome>) needs { Shim, std.mem.Arena } {
+    let RenderWait { token, context, key } = move w
+    let made: Option<u64> = .None
+    let shows = "".clone()
+    if v.views.get_view(serial) is .Some(view) {
+        made = view.resource
+        shows = view.shows.clone()
+    }
+    let iface = ui_iface(v.revision)
+    match made {
+        .None => {
+            let n = k.call(iface, "[constructor]view", [gasho.json.text(instance), move context], RENDER_LIMIT_MS)
+            if n == 0 {
+                out.push(view_failed(token, last_error()))
+                v.finish(mut k, serial)
+                return
+            }
+            v.set_making(serial, true)
+            let _ = v.pending.put(n, Step.Construct { serial: serial, token: token, key: key })
+        }
+        .Some(h) => {
+            if v.revision == 2 && shows != key {
+                let n = k.call(iface, "[method]view.update", [resource_of(h), move context], RENDER_LIMIT_MS)
+                if n == 0 {
+                    out.push(view_failed(token, last_error()))
+                    v.finish(mut k, serial)
+                    return
+                }
+                v.set_making(serial, true)
+                let _ = v.pending.put(n, Step.Update { serial: serial, token: token, key: key })
+            } else {
+                v.render_call(mut k, serial, h, token, mut out)
+            }
+        }
+    }
+}
+
+priv fn Views.set_making(mut v: Views, serial: u64, making: bool) {
+    if v.views.remove(serial) is .Some(view) {
+        let next = move view
+        next.making = making
+        let _ = v.views.put(serial, move next)
+    }
+}
+
+priv fn Views.set_made(mut v: Views, serial: u64, resource: Option<u64>, key: str) {
+    if v.views.remove(serial) is .Some(view) {
+        let next = move view
+        if resource is .Some(h) { next.resource = .Some(h) }
+        next.shows = key.clone()
+        next.making = false
+        let _ = v.views.put(serial, move next)
+    }
+}
+
+/// One use of the view `serial` is over.
+priv fn Views.finish(mut v: Views, mut k: Calls, serial: u64) needs { Shim } {
+    if v.views.remove(serial) is .Some(view) {
+        let next = move view
+        if next.using > 0 { next.using -= 1 }
+        let _ = v.views.put(serial, move next)
+    }
+    v.let_go(mut k, serial)
+}
+
+priv fn Views.render_call(mut v: Views, mut k: Calls, serial: u64, handle: u64, token: u64, mut out: Vec<Outcome>) needs { Shim, std.mem.Arena } {
+    let n = k.call(ui_iface(v.revision), "[method]view.render", [resource_of(handle)], RENDER_LIMIT_MS)
+    if n == 0 {
+        out.push(view_failed(token, last_error()))
+        v.finish(mut k, serial)
+        return
+    }
+    let _ = v.pending.put(n, Step.Render { serial: serial, token: token })
+}
+
+/// view.render of the view `instance`, made first when there is none.
+pub fn Views.render(mut v: Views, mut k: Calls, token: u64, instance: str, move context: gasho.json.Value, key: str, mut out: Vec<Outcome>) needs { Shim, std.mem.Arena } {
+    let serial = v.of(instance)
+    let waiting = false
+    if v.views.remove(serial) is .Some(view) {
+        let next = move view
+        next.using += 1
+        if next.making {
+            next.waiting.push(RenderWait { token: token, context: context.clone(), key: key.clone() })
+            waiting = true
+        }
+        let _ = v.views.put(serial, move next)
+    }
+    if waiting { return }
+    v.advance(mut k, serial, instance, RenderWait { token: token, context: move context, key: key.clone() }, mut out)
+}
+
+/// ui.contributions.
+pub fn Views.contributions(mut v: Views, mut k: Calls, token: u64, place: str, move session: gasho.json.Value, move worktree: gasho.json.Value) -> bool needs { Shim, std.mem.Arena } {
+    let n = k.call(ui_iface(v.revision), "contributions", [gasho.json.text(place), move session, move worktree], RENDER_LIMIT_MS)
+    if n == 0 { return false }
+    let _ = v.pending.put(n, Step.Contributions { token: token })
+    true
+}
+
+/// view.handle of the view `instance`; false when there is no such view. The number of the call, for `may_write`.
+pub fn Views.handle(mut v: Views, mut k: Calls, token: u64, instance: str, move event: gasho.json.Value, move screen: gasho.json.Value) -> Option<u64> needs { Shim, std.mem.Arena } {
+    let serial = match v.all.get_view(instance) {
+        .Some(s) => s
+        .None => { return .None }
+    }
+    let handle = match v.views.get_view(serial) {
+        .Some(w) => match w.resource {
+            .Some(h) => h
+            .None => { return .None }
+        }
+        .None => { return .None }
+    }
+    let n = k.call(ui_iface(v.revision), "[method]view.handle", [resource_of(handle), move event, move screen], HANDLE_LIMIT_MS)
+    if n == 0 { return .None }
+    if v.views.remove(serial) is .Some(view) {
+        let next = move view
+        next.using += 1
+        let _ = v.views.put(serial, move next)
+    }
+    let _ = v.pending.put(n, Step.Handle { serial: serial, token: token })
+    .Some(n)
+}
+
+/// ui.contribution-event.
+pub fn Views.contribution_event(mut v: Views, mut k: Calls, token: u64, place: str, move event: gasho.json.Value, move screen: gasho.json.Value) -> Option<u64> needs { Shim, std.mem.Arena } {
+    let n = k.call(ui_iface(v.revision), "contribution-event", [gasho.json.text(place), move event, move screen], HANDLE_LIMIT_MS)
+    if n == 0 { return .None }
+    let _ = v.pending.put(n, Step.ContributionEvent { token: token })
+    .Some(n)
+}
+
+/// The app shows the view no more.
+pub fn Views.close(mut v: Views, mut k: Calls, instance: str) needs { Shim } {
+    let serial = match v.all.remove(instance.clone()) {
+        .Some(s) => s
+        .None => { return }
+    }
+    if v.views.remove(serial) is .Some(view) {
+        let next = move view
+        next.closed = true
+        let _ = v.views.put(serial, move next)
+    }
+    v.let_go(mut k, serial)
+}
+
+priv fn handled_of(ok: gasho.json.Value) -> Option<gasho.json.Value> {
+    ok.get("err")
+}
+
+/// Takes the answer of a call: false when it was not one of the views'. What came of it goes to `out`.
+pub fn Views.done(mut v: Views, mut k: Calls, call: u64, ok: gasho.json.Value, error: Option<Trap>, mut out: Vec<Outcome>) -> bool needs { Shim, std.mem.Arena } {
+    let step = match v.pending.remove(call) {
+        .Some(s) => s
+        .None => { return false }
+    }
+    match move step {
+        .Construct { serial, token, key } => {
+            if error is .Some(e) {
+                v.set_making(serial, false)
+                out.push(Outcome.Tree { token: token, tree: gasho.json.Value.Null, error: .Some(copy_trap(e)) })
+                v.finish(mut k, serial)
+            } else {
+                let handle = match ok.get("$$res") {
+                    .Some(h) => h.as_u64() ?? 0u64
+                    .None => 0u64
+                }
+                v.set_made(serial, .Some(handle), key)
+                v.render_call(mut k, serial, handle, token, mut out)
+            }
+            v.resume(mut k, serial, mut out)
+        }
+        .Update { serial, token, key } => {
+            if error is .Some(e) {
+                v.set_making(serial, false)
+                out.push(Outcome.Tree { token: token, tree: gasho.json.Value.Null, error: .Some(copy_trap(e)) })
+                v.finish(mut k, serial)
+            } else {
+                v.set_made(serial, .None, key)
+                let handle = match v.views.get_view(serial) {
+                    .Some(w) => w.resource ?? 0u64
+                    .None => 0u64
+                }
+                v.render_call(mut k, serial, handle, token, mut out)
+            }
+            v.resume(mut k, serial, mut out)
+        }
+        .Render { serial, token } => {
+            let e = trap_option(error)
+            out.push(Outcome.Tree { token: token, tree: ok.clone(), error: move e })
+            v.finish(mut k, serial)
+        }
+        .Handle { serial, token } => {
+            let failed: Option<gasho.json.Value> = if error is .None { handled_of(ok) } else { Option.None }
+            let e = trap_option(error)
+            out.push(Outcome.Handled { token: token, failed: move failed, error: move e })
+            v.finish(mut k, serial)
+        }
+        .Contributions { token } => {
+            let e = trap_option(error)
+            out.push(Outcome.Tree { token: token, tree: ok.clone(), error: move e })
+        }
+        .ContributionEvent { token } => {
+            let failed: Option<gasho.json.Value> = if error is .None { handled_of(ok) } else { Option.None }
+            let e = trap_option(error)
+            out.push(Outcome.Handled { token: token, failed: move failed, error: move e })
+        }
+        .Drop => {}
+    }
+    true
+}
+
+pub fn copy_trap(t: Trap) -> Trap {
+    Trap { exceeded: t.exceeded, cut: t.cut, copied: t.copied, guest: t.guest, root_cause: t.root_cause.clone(), message: t.message.clone(), args: t.args, closed: t.closed }
+}
+
+pub fn trap_option(t: Option<Trap>) -> Option<Trap> {
+    if t is .Some(x) { return .Some(copy_trap(x)) }
+    .None
+}
+
+/// The renders that waited while the view was made or told.
+priv fn Views.resume(mut v: Views, mut k: Calls, serial: u64, mut out: Vec<Outcome>) needs { Shim, std.mem.Arena } {
+    loop {
+        let next: Option<RenderWait> = .None
+        if v.views.remove(serial) is .Some(view) {
+            let back = move view
+            if !back.making && back.waiting.len() > 0 {
+                match try back.waiting.remove(0) {
+                    .Ok(w) => { next = .Some(move w) }
+                    .Err(_) => {}
+                }
+            }
+            let _ = v.views.put(serial, move back)
+        }
+        let instance = "".clone()
+        let keys = v.all.keys_view()
+        for i in 0..keys.len() {
+            if v.all.get_view(keys[i]) is .Some(s) {
+                if s == serial { instance = keys[i].clone() }
+            }
+        }
+        match move next {
+            .Some(w) => v.advance(mut k, serial, instance, move w, mut out),
+            .None => break,
+        }
+    }
+}

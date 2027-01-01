@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/browser.rs's tests: the views of the sessions' browsers, as the daemon's state has them.
+
+namespace gasho.daemon.screen
+
+priv fn br_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let v = gasho.daemon.sessions.lt_value(json)
+    match try gasho.proto.HubToDaemon.read(move v) {
+        .Ok(m) => { assert on_browser_message(mut d, mut l, move m).is_none() }
+        .Err(_) => { assert false }
+    }
+}
+
+// Rust: a_view_of_no_session_is_refused_and_the_gasho_server_is_told_of_browsers
+test "a view of no session is refused" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        d.sessions.refreshed = true
+        br_message(mut d, mut l, "{\"type\":\"browser.open\",\"view\":\"v\",\"sessionId\":\"none\",\"width\":800,\"height\":600,\"scale\":2}")
+        flush(mut d, mut l)
+        let answers = gasho.daemon.sessions.lt_since(d, 0u64, "browser.opened")
+        assert answers.len() == 1
+        assert answers[0].str_at("view") == .Some("v".clone()) && answers[0].str_at("reason") == .Some("noSession".clone())
+        // Nothing was made for it.
+        assert !gasho.fsx.exists("${d.cfg.state_dir}/browser")
+    }
+}
+
+// Rust: a_view_closed_while_its_session_is_looked_for_opens_nothing
+test "a view closed while its session is looked for opens nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        d.sessions.tracked.push(gasho.daemon.sessions.new_session("s", "/work"))
+        browsers(mut d)
+        d.screen.browsers[0].begin("v")
+        br_message(mut d, mut l, "{\"type\":\"browser.close\",\"view\":\"v\"}")
+        d.screen.browsers[0].begin("w")
+        // The connection to the Gasho server ends, and the view with it.
+        close_browser_views(mut d)
+        for view in ["v", "w"] {
+            open_found(mut d, Opened { view_id: view.clone(), session_id: "s".clone(), width: 800i64, height: 600i64, scale: 1.0, url: .None })
+        }
+        flush(mut d, mut l)
+        assert gasho.daemon.sessions.lt_since(d, 0u64, "browser.opened").len() == 0
+        assert d.screen.browsers[0].session_ids().len() == 0
+        assert !gasho.fsx.exists("${d.cfg.state_dir}/browser")
+    }
+}
+
+// daemon.rs: a session that is rekeyed or removed takes its browser with it, and SessionInfo says whether it has one.
+test "a session with no browser has none in its info" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer tmp.close() catch { _ => {} }
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        let list: Vec<gasho.proto.SessionInfo> = []
+        with_browsers(d, mut list)
+        rekey_browser(mut d, "a", "b")
+        remove_browser(mut d, "b")
+        assert d.screen.browsers.len() == 1
+        assert !gasho.fsx.exists("${d.cfg.state_dir}/browser")
+    }
+}

@@ -1,0 +1,1484 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// draw.rs: makes the tree of the screen from the text's parts and the values they calculate to.
+
+namespace gasho.g2rusl
+
+/// What a value is to be instead: where an option is gone, or a range does not take it.
+pub struct Settle {
+    slot: u64
+    /// None: the first one.
+    to: Option<Value>
+}
+
+/// A repetition that is longer than ITEMS.
+@derive(Copy)
+pub struct Omission {
+    span: Span
+    count: u64
+}
+
+/// A Slider or a Step whose state starts outside of its range.
+pub struct Outside {
+    element: u64
+    slot: u64
+    min: f64
+    max: f64
+}
+
+/// The text of a Send that something would run.
+pub struct Run0 {
+    span: Span
+    why: RefusedSend
+}
+
+pub struct FigureNode {
+    node: u64
+    span: Span
+}
+
+pub struct ChoiceCount {
+    element: u64
+    count: u64
+}
+
+/// A state whose first value is none of its options.
+pub struct Astray {
+    slot: u64
+    /// The parts that have the options.
+    parts: Vec<u64>
+}
+
+pub struct Drawn {
+    tree: gasho.g2rusl.tree.Tree
+    settles: Vec<Settle>
+    omissions: Vec<Omission>
+    /// The texts of the Sends that something would run.
+    commands: Vec<Run0>
+    outsides: Vec<Outside>
+    /// The drawings and the scenes that are held to TALL.
+    talls: Vec<u64>
+    astrays: Vec<Astray>
+    /// The nodes that are figures.
+    figures: Vec<FigureNode>
+    /// The Choices, and how many options each has.
+    choices: Vec<ChoiceCount>
+}
+
+pub fn Drawn.new() -> Drawn {
+    Drawn { tree: gasho.g2rusl.tree.Tree { nodes: Vec.new() }, settles: Vec.new(), omissions: Vec.new(), commands: Vec.new(), outsides: Vec.new(), talls: Vec.new(), astrays: Vec.new(), figures: Vec.new(), choices: Vec.new() }
+}
+
+/// Coordinates and sizes stay within this, so that no app overflows on them.
+const FAR: f64 = 10000000.0
+/// The most a drawing or a scene is wide or high.
+const LARGEST: f64 = 10000.0
+/// The values one step compares.
+const COMPARED: u64 = 16
+
+/// What the parts bound to a state offer for it.
+struct Offer {
+    values: Vec<Scalar>
+    /// The parts with options: what is chosen is to be among them.
+    parts: Vec<u64>
+    /// The first of their options.
+    first: Option<Scalar>
+    /// By a shape or a solid.
+    pressed: bool
+    /// Some options are left out.
+    omitted: bool
+}
+
+/// A state a part is bound to.
+struct Bound {
+    slot: u64
+    name: str
+    value: Val
+}
+
+struct Builder {
+    ev: Evaluator
+    state: State
+    art: bool
+    nodes: Vec<gasho.g2rusl.tree.Node>
+    keys: Set<str>
+    /// The bytes of the texts so far (`limits.TEXT`).
+    text: u64
+    shapes: u64
+    part_calls: u64
+    sends: u64
+    /// What is found on the way; its tree is made last.
+    drawn: Drawn
+    /// By slot.
+    offers: Vec<Option<Offer>>
+    /// The slots of the inputs so far, those with options apart.
+    inputs: Set<u64>
+}
+
+/// What `within` collects: which of these is used goes by the part that holds.
+@derive(Copy, Eq)
+enum Holding {
+    Options
+    Shapes
+    Solids
+    Series
+    Notes
+}
+
+struct Acc {
+    holding: Holding
+    options: Vec<gasho.g2rusl.tree.Choosable>
+    shapes: Vec<gasho.g2rusl.tree.Shape>
+    solids: Vec<gasho.g2rusl.tree.Solid>
+    series: Vec<gasho.g2rusl.tree.Series>
+    notes: Vec<gasho.g2rusl.tree.Note>
+    /// Options and series beyond ITEMS.
+    over: u64
+    /// Left out inside of groups.
+    inner: u64
+}
+
+fn Acc.new(holding: Holding) -> Acc {
+    Acc { holding: holding, options: Vec.new(), shapes: Vec.new(), solids: Vec.new(), series: Vec.new(), notes: Vec.new(), over: 0, inner: 0 }
+}
+
+/// A function that returns parts, gone into.
+@derive(Copy)
+struct Entered {
+    body: u64
+    mark: Mark
+}
+
+/// Draws `root`. `art`: the card has a drawing, a scene, a plot or a sound, so it has a theme. The steps are left in
+/// `ev`, which is given back with the tree.
+pub fn draw(doc: Document, move ev: Evaluator, root: u64, state: State, art: bool) -> Drawing {
+    let offers: Vec<Option<Offer>> = Vec.new()
+    for _ in 0..state.slots.len() {
+        offers.push(.None)
+    }
+    let b = Builder {
+        ev: move ev,
+        state: state.duplicate(),
+        art: art,
+        nodes: Vec.new(),
+        keys: Set.new(),
+        text: 0,
+        shapes: 0,
+        part_calls: 0,
+        sends: 0,
+        drawn: Drawn.new(),
+        offers: offers,
+        inputs: Set.new(),
+    }
+    let halted: Option<Halt> = match try b.all(doc, root) {
+        .Ok(_) => .None
+        .Err(h) => .Some(h)
+    }
+    let Builder { ev: used, state: _, art: _, nodes, keys: _, text: _, shapes: _, part_calls: _, sends: _, drawn, offers: _, inputs: _ } = move b
+    let out = move drawn
+    out.tree.nodes = move nodes
+    Drawing { drawn: move out, steps: used.steps, halted: halted }
+}
+
+pub struct Drawing {
+    drawn: Drawn
+    steps: u64
+    halted: Option<Halt>
+}
+
+priv fn Builder.all(mut b: Builder, doc: Document, root: u64) fails { Halt } {
+    let out: Vec<u64> = Vec.new()
+    b.part(doc, root, mut out)?
+    b.take_out(doc.elements[root].span)?
+}
+
+/// Counts a text of the tree. Texts are shared here, but whoever shows them copies each.
+priv fn Builder.say(mut b: Builder, bytes: u64, span: Span) fails { Halt } {
+    b.text = b.text + bytes
+    if b.text > gasho.g2rusl.limits.TEXT {
+        let most_kb = gasho.g2rusl.limits.TEXT / 1024
+        fail Halt { span: span, reason: StopReason.Text { most_kb: most_kb } }
+    }
+}
+
+// ---- attributes ----
+
+priv fn Builder.attr(mut b: Builder, doc: Document, el: u64, name: str) -> Option<Val> fails { Halt } {
+    let e: u64 = match doc.elements[el].value_of(name) {
+        .Some(x) => x
+        .None => { return .None }
+    }
+    let value = b.ev.value(doc, e)?
+    if value.is_text() {
+        b.say(b.ev.heap.len_of_text(value), doc.elements[el].span)?
+    }
+    if value.is_none() { .None } else { .Some(value) }
+}
+
+priv fn Builder.text_attr(mut b: Builder, doc: Document, el: u64, name: str) -> Option<str> fails { Halt } {
+    let v: Val = match b.attr(doc, el, name)? {
+        .Some(x) => x
+        .None => { return .None }
+    }
+    // Counted already.
+    if v.is_text() {
+        return .Some(b.ev.heap.str_of(v))
+    }
+    let s = b.written(v, doc.elements[el].span)?
+    .Some(s.clone())
+}
+
+/// A value as words has it, counted.
+priv fn Builder.written(mut b: Builder, value: Val, span: Span) -> str fails { Halt } {
+    let out = b.ev.written(value, span)?
+    b.say(out.len(), span)?
+    out
+}
+
+/// The attribute `unit`, which is written with each number.
+priv fn Builder.unit_attr(mut b: Builder, doc: Document, el: u64) -> Option<str> fails { Halt } {
+    let unit = b.some_text(doc, el, "unit")?
+    if unit is .Some(u) && !short_enough(u) {
+        fail long_unit(doc.elements[el].span)
+    }
+    unit
+}
+
+priv fn Builder.needed_text(mut b: Builder, doc: Document, el: u64, name: str) -> str fails { Halt } {
+    match b.text_attr(doc, el, name)? {
+        .Some(s) => s.clone()
+        .None => "".clone()
+    }
+}
+
+/// A text that says something.
+priv fn Builder.some_text(mut b: Builder, doc: Document, el: u64, name: str) -> Option<str> fails { Halt } {
+    match b.text_attr(doc, el, name)? {
+        .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+        .None => .None
+    }
+}
+
+priv fn Builder.number_attr(mut b: Builder, doc: Document, el: u64, name: str) -> Option<f64> fails { Halt } {
+    match b.attr(doc, el, name)? {
+        .Some(v) => v.as_number()
+        .None => .None
+    }
+}
+
+/// A coordinate, or a size as large.
+priv fn Builder.place(mut b: Builder, doc: Document, el: u64, name: str, otherwise: f64) -> f64 fails { Halt } {
+    std.num.clamp(b.number_attr(doc, el, name)? ?? otherwise, 0.0 - FAR, FAR)
+}
+
+priv fn Builder.size(mut b: Builder, doc: Document, el: u64, name: str, otherwise: f64) -> f64 fails { Halt } {
+    std.num.max(b.place(doc, el, name, otherwise)?, 0.0)
+}
+
+/// Degrees. Those of a clock that has gone on for long are no place: beyond FAR it is only where they have turned to.
+priv fn Builder.turn(mut b: Builder, doc: Document, el: u64, name: str, otherwise: f64) -> f64 fails { Halt } {
+    let degrees = b.number_attr(doc, el, name)? ?? otherwise
+    if degrees.abs() > FAR {
+        degrees % 360.0 + 0.0
+    } else {
+        degrees
+    }
+}
+
+priv fn Builder.part_of_one(mut b: Builder, doc: Document, el: u64, name: str, otherwise: f64) -> f64 fails { Halt } {
+    std.num.clamp(b.number_attr(doc, el, name)? ?? otherwise, 0.0, 1.0)
+}
+
+priv fn Builder.flag(mut b: Builder, doc: Document, el: u64, name: str) -> bool fails { Halt } {
+    match b.attr(doc, el, name)? {
+        .Some(v) => b.ev.heap.holds(v)
+        .None => false
+    }
+}
+
+/// The text of the attribute when it is one.
+priv fn Builder.word_attr(mut b: Builder, doc: Document, el: u64, name: str) -> Option<str> fails { Halt } {
+    match b.attr(doc, el, name)? {
+        .Some(v) => if v.is_text() { .Some(b.ev.heap.str_of(v)) } else { .None }
+        .None => .None
+    }
+}
+
+priv fn Builder.tone(mut b: Builder, doc: Document, el: u64) -> gasho.g2rusl.tree.Tone fails { Halt } {
+    b.opt_tone(doc, el)? ?? gasho.g2rusl.tree.Tone.Neutral
+}
+
+priv fn Builder.opt_tone(mut b: Builder, doc: Document, el: u64) -> Option<gasho.g2rusl.tree.Tone> fails { Halt } {
+    match b.word_attr(doc, el, "tone")? {
+        .Some(w) => gasho.g2rusl.tree.Tone.from_word(w)
+        .None => .None
+    }
+}
+
+priv fn Builder.color(mut b: Builder, doc: Document, el: u64, name: str) -> Option<gasho.g2rusl.tree.Color> fails { Halt } {
+    match b.word_attr(doc, el, name)? {
+        .Some(w) => gasho.g2rusl.tree.Color.read(w)
+        .None => .None
+    }
+}
+
+priv fn Builder.bound(mut b: Builder, doc: Document, el: u64) -> Option<Bound> fails { Halt } {
+    let state: Option<u64> = match doc.elements[el].value_of("bind") {
+        .Some(e) => b.ev.state_of(doc, e)
+        .None => .None
+    }
+    let slot: Option<u64> = match state {
+        .Some(name) => b.ev.slot(name)
+        .None => .None
+    }
+    let slot: u64 = match slot {
+        .Some(s) => s
+        .None => { return .None }
+    }
+    let name = b.state.slots[slot].name.clone()
+    let value = b.ev.slot_values[slot]
+    let texts: Vec<Val> = if value.is_list() { b.ev.heap.items(value) } else { [value] }
+    let span = doc.elements[el].span
+    b.ev.spend(texts.len(), span)?
+    let bytes: u64 = 0
+    for t in texts {
+        bytes += b.ev.heap.len_of_text(t)
+    }
+    b.say(name.len() + bytes, span)?
+    .Some(Bound { slot: slot, name: name, value: value })
+}
+
+/// Whether the value of `bound` is a guess the text says it is, and the person has left.
+priv fn Builder.assumed(mut b: Builder, doc: Document, el: u64, slot: u64) -> bool fails { Halt } {
+    b.flag(doc, el, "assumed")? && !b.state.is_set(slot)
+}
+
+/// The first value of a state, as a value of this calculation.
+priv fn Builder.first_value(mut b: Builder, slot: u64) -> Val {
+    if b.state.has_entry(slot) {
+        b.ev.heap.load(b.state.slots[slot].first)
+    } else {
+        b.ev.slot_values[slot]
+    }
+}
+
+/// Whether any value is not its first one.
+priv fn Builder.changed(mut b: Builder, span: Span) -> bool fails { Halt } {
+    let count = b.state.slots.len()
+    b.ev.spend(count / COMPARED, span)?
+    for i in 0..count {
+        if b.state.is_set(i) {
+            let now = b.ev.slot_values[i]
+            let first = b.first_value(i)
+            if !b.ev.same(now, first, span)? {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn Builder.offered(mut b: Builder, values: Vec<Scalar>, value: Val, span: Span) -> bool fails { Halt } {
+    b.ev.spend(1 + values.len() / COMPARED, span)?
+    let scalar = b.ev.heap.scalar(value)
+    for i in 0..values.len() {
+        if values[i].same(scalar) {
+            return true
+        }
+    }
+    false
+}
+
+/// Settles what is chosen where nothing bound to its state offers it any more: it is taken out of a list, of which the
+/// rest stays chosen, and one value goes back to the first, or to the first option when that is gone too.
+priv fn Builder.take_out(mut b: Builder, span: Span) fails { Halt } {
+    for slot in 0..b.offers.len() {
+        let taken: Option<Offer> = std.mem.take(mut b.offers[slot])
+        let offer: Offer = match move taken {
+            .Some(o) => move o
+            .None => { continue }
+        }
+        // One that is left out is not gone. Of the shapes, which are is not known.
+        if offer.parts.is_empty() || offer.omitted || (offer.pressed && !b.drawn.omissions.is_empty()) {
+            continue
+        }
+        let now = b.ev.slot_values[slot]
+        if !now.is_list() {
+            let first = b.first_value(slot)
+            // Nothing chosen yet is no option, and is seen as that.
+            let blank = first.is_none() || (first.is_text() && b.ev.heap.len_of_text(first) == 0)
+            let stays = if blank { true } else { b.offered(offer.values, first, span)? }
+            if !stays && !b.state.is_set(slot) {
+                b.drawn.astrays.push(Astray { slot: slot, parts: offer.parts.clone() })
+            }
+            if b.state.is_other(slot) || b.offered(offer.values, now, span)? {
+                continue
+            }
+            let to: Option<Value> = match offer.first {
+                .Some(s) => if stays { .None } else { .Some(s.value()) }
+                .None => .None
+            }
+            if to.is_some() || !b.ev.same(now, first, span)? {
+                b.drawn.settles.push(Settle { slot: slot, to: to })
+            }
+            continue
+        }
+        let chosen = b.ev.heap.items(now)
+        let left: Vec<Value> = Vec.new()
+        for value in chosen {
+            if b.offered(offer.values, value, span)? {
+                left.push(b.ev.heap.store(value))
+            }
+        }
+        if left.len() < chosen.len() {
+            b.drawn.settles.push(Settle { slot: slot, to: Value.list(move left) })
+        }
+    }
+}
+
+// ---- nodes ----
+
+priv fn Builder.put(mut b: Builder, move part: gasho.g2rusl.tree.Part, move key: Option<str>, span: Span) -> u64 fails { Halt } {
+    if b.nodes.len() >= gasho.g2rusl.limits.NODES {
+        fail Halt { span: span, reason: StopReason.Parts { most: gasho.g2rusl.limits.NODES } }
+    }
+    let bytes: u64 = match key {
+        .Some(k) => k.len()
+        .None => 0
+    }
+    b.say(bytes, span)?
+    let kept: Option<str> = .None
+    if key is .Some(k) {
+        if b.keys.insert(k.clone()) {
+            kept = .Some(k.clone())
+        }
+    }
+    b.nodes.push(gasho.g2rusl.tree.Node { part: move part, key: move kept })
+    b.nodes.len() - 1
+}
+
+priv fn Builder.put_text(mut b: Builder, move text: str, span: Span) -> u64 fails { Halt } {
+    b.put(gasho.g2rusl.tree.Part.Text(gasho.g2rusl.tree.Text { text: move text, style: gasho.g2rusl.tree.Look.Normal, tone: gasho.g2rusl.tree.Tone.Neutral }), .None, span)?
+}
+
+/// The words between its tags.
+priv fn Builder.words(mut b: Builder, doc: Document, el: u64) -> str fails { Halt } {
+    let out = "".clone()
+    for i in 0..doc.elements[el].children.len() {
+        match doc.elements[el].children[i] {
+            .Words { text, span } => {
+                b.say(text.len(), span)?
+                out.push(text)
+            }
+            .Value(e) => {
+                let value = b.ev.value(doc, e)?
+                out.push(b.written(value, doc.exprs[e].span)?)
+            }
+            .Part(_) => {}
+        }
+    }
+    trim_both(out)
+}
+
+/// Goes into the function `e` calls when it returns parts.
+priv fn Builder.enter_parts(mut b: Builder, doc: Document, e: u64) -> Option<Entered> fails { Halt } {
+    let call: CallExpr = match doc.exprs[e].kind {
+        .Call(c) => c.clone()
+        _ => { return .None }
+    }
+    let lambda: Lambda = match b.ev.function(doc, call.name) {
+        .Some(l) => l
+        .None => { return .None }
+    }
+    if !lambda.part {
+        return .None
+    }
+    b.part_calls += 1
+    if b.part_calls > gasho.g2rusl.limits.PART_CALLS {
+        fail Halt { span: doc.exprs[e].span, reason: StopReason.PartCalls { most: gasho.g2rusl.limits.PART_CALLS } }
+    }
+    let mark = b.ev.mark()
+    b.ev.enter(doc, lambda, call.arguments)?
+    .Some(Entered { body: lambda.body, mark: mark })
+}
+
+/// Goes over what an If or an Each shows: its children as nodes into `out`, or collected into `acc`. How many are left
+/// out here, and inside.
+priv fn Builder.repeat(mut b: Builder, doc: Document, el: u64, children: bool, mut acc: Acc, mut out: Vec<u64>) -> u64 fails { Halt } {
+    let inner: u64 = 0
+    if doc.elements[el].name == "If" {
+        if b.flag(doc, el, "test")? {
+            if children {
+                b.children_into(doc, el, mut out)?
+            } else {
+                inner += b.within(doc, el, mut acc)?
+            }
+        }
+        return inner
+    }
+    let of = b.attr(doc, el, "of")?
+    let item: Option<Item> = doc.elements[el].item
+    let of: Val = match of {
+        .Some(v) => v
+        .None => { return 0 }
+    }
+    let item: Item = match item {
+        .Some(i) => i
+        .None => { return 0 }
+    }
+    let items = b.ev.heap.items(of)
+    let span = doc.elements[el].span
+    for i in 0..std.num.min(items.len(), gasho.g2rusl.limits.ITEMS) {
+        b.ev.spend(1, span)?
+        let mark = b.ev.mark()
+        b.ev.bind(item.item, items[i])
+        b.ev.bind(item.index, val_number(i.to_f64()))
+        if children {
+            b.children_into(doc, el, mut out)?
+        } else {
+            inner += b.within(doc, el, mut acc)?
+        }
+        b.ev.back(mark)
+    }
+    let omitted = if items.len() > gasho.g2rusl.limits.ITEMS { items.len() - gasho.g2rusl.limits.ITEMS } else { 0 }
+    b.leave_out(omitted, span)
+    omitted + inner
+}
+
+priv fn Builder.leave_out(mut b: Builder, count: u64, span: Span) {
+    if count > 0 {
+        b.drawn.omissions.push(Omission { span: span, count: count })
+    }
+}
+
+/// Goes over what `el` holds that is not a node of its own (shapes, options, notes…), through the repetitions,
+/// conditions and functions. How many are left out.
+priv fn Builder.within(mut b: Builder, doc: Document, el: u64, mut acc: Acc) -> u64 fails { Halt } {
+    let omitted: u64 = 0
+    for i in 0..doc.elements[el].children.len() {
+        match doc.elements[el].children[i] {
+            .Words { text: _, span: _ } => {}
+            .Part(e) => { omitted += b.one_within(doc, e, mut acc)? }
+            .Value(e) => {
+                if b.enter_parts(doc, e)? is .Some(entered) {
+                    omitted += b.one_within(doc, entered.body, mut acc)?
+                    b.ev.back(entered.mark)
+                }
+            }
+        }
+    }
+    omitted
+}
+
+priv fn Builder.one_within(mut b: Builder, doc: Document, el: u64, mut acc: Acc) -> u64 fails { Halt } {
+    let repeats = match doc.elements[el].part {
+        .Some(p) => p.group == gasho.g2rusl.catalog.Group.Repeat
+        .None => false
+    }
+    if !repeats {
+        match acc.holding {
+            .Options => b.one_option(doc, el, mut acc)?
+            .Shapes => {
+                let s = b.shape(doc, el, mut acc)?
+                acc.shapes.push(move s)
+            }
+            .Solids => {
+                let s = b.solid(doc, el, mut acc)?
+                acc.solids.push(move s)
+            }
+            .Series => b.one_series(doc, el, mut acc)?
+            .Notes => b.one_note(doc, el, mut acc)?
+        }
+        return 0
+    }
+    let none: Vec<u64> = Vec.new()
+    b.repeat(doc, el, false, mut acc, mut none)?
+}
+
+priv fn Builder.children(mut b: Builder, doc: Document, el: u64) -> Vec<u64> fails { Halt } {
+    let out: Vec<u64> = Vec.new()
+    b.children_into(doc, el, mut out)?
+    out
+}
+
+priv fn Builder.children_into(mut b: Builder, doc: Document, el: u64, mut out: Vec<u64>) fails { Halt } {
+    // Words and values side by side are one text.
+    let text = "".clone()
+    let el_span = doc.elements[el].span
+    for i in 0..doc.elements[el].children.len() {
+        match doc.elements[el].children[i] {
+            .Words { text: words, span } => {
+                b.say(words.len(), span)?
+                text.push(words)
+            }
+            .Part(e) => {
+                b.flush_words(mut text, el_span, mut out)?
+                b.part(doc, e, mut out)?
+            }
+            .Value(e) => {
+                if b.enter_parts(doc, e)? is .Some(entered) {
+                    b.flush_words(mut text, el_span, mut out)?
+                    b.part(doc, entered.body, mut out)?
+                    b.ev.back(entered.mark)
+                } else {
+                    let value = b.ev.value(doc, e)?
+                    text.push(b.written(value, doc.exprs[e].span)?)
+                }
+            }
+        }
+    }
+    b.flush_words(mut text, el_span, mut out)?
+}
+
+priv fn Builder.flush_words(mut b: Builder, mut text: str, span: Span, mut out: Vec<u64>) fails { Halt } {
+    let words = std.mem.take(mut text)
+    let trimmed = trim_both(words)
+    if !trimmed.is_empty() {
+        out.push(b.put_text(move trimmed, span)?)
+    }
+}
+
+/// Adds the nodes of a part to `out`: one, or those a repetition or a condition shows.
+priv fn Builder.part(mut b: Builder, doc: Document, el: u64, mut out: Vec<u64>) fails { Halt } {
+    let part: gasho.g2rusl.catalog.Part = match doc.elements[el].part {
+        .Some(p) => p.clone()
+        .None => { return }
+    }
+    let span = doc.elements[el].span
+    if part.group == gasho.g2rusl.catalog.Group.Repeat {
+        let unused = Acc.new(Holding.Options)
+        let omitted = b.repeat(doc, el, true, mut unused, mut out)?
+        if omitted > 0 {
+            out.push(b.put_text(left_out(omitted), span)?)
+        }
+        return
+    }
+    let key: Option<str> = .None
+    let made: gasho.g2rusl.tree.Part = if part.group == gasho.g2rusl.catalog.Group.Figure {
+        gasho.g2rusl.tree.Part.Figure(b.figure(doc, el)?)
+    } else if doc.elements[el].value_of("bind").is_some() {
+        let bound: Bound = match b.bound(doc, el)? {
+            .Some(x) => move x
+            .None => { return }
+        }
+        key = .Some(bound.name.clone())
+        b.input(doc, el, move bound)?
+    } else {
+        b.shown(doc, el, mut key)?
+    }
+    let id = b.put(move made, move key, span)?
+    if part.group == gasho.g2rusl.catalog.Group.Figure {
+        b.drawn.figures.push(FigureNode { node: id, span: span })
+    }
+    out.push(id)
+}
+
+priv fn Builder.shown(mut b: Builder, doc: Document, el: u64, mut key: Option<str>) -> gasho.g2rusl.tree.Part fails { Halt } {
+    let name = doc.elements[el].name.clone()
+    let span = doc.elements[el].span
+    match name {
+        "Card" => {
+            let theme: gasho.g2rusl.tree.Theme = match b.word_attr(doc, el, "theme")? {
+                .Some(w) => gasho.g2rusl.tree.Theme.from_word(w) ?? gasho.g2rusl.tree.Theme.Ink
+                .None => gasho.g2rusl.tree.Theme.Ink
+            }
+            let title = b.needed_text(doc, el, "title")?
+            let caption = b.some_text(doc, el, "caption")?
+            let source = b.some_text(doc, el, "source")?
+            let shown_theme: Option<gasho.g2rusl.tree.Theme> = if b.art { .Some(theme) } else { .None }
+            let children = b.children(doc, el)?
+            gasho.g2rusl.tree.Part.Card(gasho.g2rusl.tree.Card { title: move title, caption: move caption, source: move source, theme: shown_theme, children: move children })
+        }
+        "Stack" => {
+            let direction: gasho.g2rusl.tree.Direction = match b.word_attr(doc, el, "direction")? {
+                .Some(w) => gasho.g2rusl.tree.Direction.from_word(w) ?? gasho.g2rusl.tree.Direction.Column
+                .None => gasho.g2rusl.tree.Direction.Column
+            }
+            let gap: gasho.g2rusl.tree.Gap = match b.word_attr(doc, el, "gap")? {
+                .Some(w) => gasho.g2rusl.tree.Gap.from_word(w) ?? gasho.g2rusl.tree.Gap.Medium
+                .None => gasho.g2rusl.tree.Gap.Medium
+            }
+            let align: gasho.g2rusl.tree.Align = match b.word_attr(doc, el, "align")? {
+                .Some(w) => gasho.g2rusl.tree.Align.from_word(w) ?? gasho.g2rusl.tree.Align.Stretch
+                .None => gasho.g2rusl.tree.Align.Stretch
+            }
+            let spread = b.flag(doc, el, "spread")?
+            let children = b.children(doc, el)?
+            gasho.g2rusl.tree.Part.Stack(gasho.g2rusl.tree.Stack { direction: direction, gap: gap, align: align, spread: spread, children: move children })
+        }
+        "Section" => {
+            let title = b.needed_text(doc, el, "title")?
+            let children = b.children(doc, el)?
+            gasho.g2rusl.tree.Part.Section(gasho.g2rusl.tree.Section { title: move title, children: move children })
+        }
+        "Disclosure" => {
+            let summary = b.needed_text(doc, el, "summary")?
+            // No state has a name with a "#".
+            key = .Some("#$summary")
+            let open = b.flag(doc, el, "open")?
+            let children = b.children(doc, el)?
+            gasho.g2rusl.tree.Part.Disclosure(gasho.g2rusl.tree.Disclosure { summary: move summary, open: open, children: move children })
+        }
+        "Divider" => gasho.g2rusl.tree.Part.Divider
+        "Text" => {
+            let text = b.words(doc, el)?
+            let style: gasho.g2rusl.tree.Look = match b.word_attr(doc, el, "style")? {
+                .Some(w) => gasho.g2rusl.tree.Look.from_word(w) ?? gasho.g2rusl.tree.Look.Normal
+                .None => gasho.g2rusl.tree.Look.Normal
+            }
+            let tone = b.tone(doc, el)?
+            gasho.g2rusl.tree.Part.Text(gasho.g2rusl.tree.Text { text: move text, style: style, tone: tone })
+        }
+        "Value" => gasho.g2rusl.tree.Part.Value(b.shown_value(doc, el)?)
+        "Badge" => {
+            let label = b.words(doc, el)?
+            let tone = b.tone(doc, el)?
+            let icon = b.some_text(doc, el, "icon")?
+            gasho.g2rusl.tree.Part.Badge(gasho.g2rusl.tree.Badge { label: move label, tone: tone, icon: move icon })
+        }
+        "Callout" => {
+            let tone = b.tone(doc, el)?
+            let title = b.some_text(doc, el, "title")?
+            let body = b.words(doc, el)?
+            gasho.g2rusl.tree.Part.Callout(gasho.g2rusl.tree.Callout { tone: tone, title: move title, body: move body })
+        }
+        "Progress" => {
+            let label = b.needed_text(doc, el, "label")?
+            let value: Option<f64> = match b.number_attr(doc, el, "value")? {
+                .Some(n) => .Some(std.num.clamp(n, 0.0, 1.0))
+                .None => .None
+            }
+            gasho.g2rusl.tree.Part.Progress(gasho.g2rusl.tree.Progress { label: move label, value: value })
+        }
+        "Code" => {
+            let text = b.needed_text(doc, el, "text")?
+            let language = b.some_text(doc, el, "language")?
+            gasho.g2rusl.tree.Part.Code(gasho.g2rusl.tree.Code { text: move text, language: move language })
+        }
+        "Diff" => gasho.g2rusl.tree.Part.Diff(gasho.g2rusl.tree.Diff { text: b.needed_text(doc, el, "text")? })
+        "Time" => {
+            let at = b.needed_text(doc, el, "at")?
+            let format: gasho.g2rusl.tree.TimeFormat = match b.word_attr(doc, el, "format")? {
+                .Some(w) => gasho.g2rusl.tree.TimeFormat.from_word(w) ?? gasho.g2rusl.tree.TimeFormat.DateTime
+                .None => gasho.g2rusl.tree.TimeFormat.DateTime
+            }
+            gasho.g2rusl.tree.Part.Time(gasho.g2rusl.tree.Time { at: move at, format: format })
+        }
+        "Link" => {
+            let label = b.words(doc, el)?
+            let url = b.needed_text(doc, el, "href")?
+            // One that is calculated may be anything: what cannot be opened is only its words.
+            let opens = url.len() > "https://".len() && url.starts_with("https://") && !has_space_or_control(url)
+            if opens {
+                gasho.g2rusl.tree.Part.Link(gasho.g2rusl.tree.Link { label: move label, url: move url })
+            } else {
+                gasho.g2rusl.tree.Part.Text(gasho.g2rusl.tree.Text { text: move label, style: gasho.g2rusl.tree.Look.Normal, tone: gasho.g2rusl.tree.Tone.Neutral })
+            }
+        }
+        "Rows" => gasho.g2rusl.tree.Part.Rows(gasho.g2rusl.tree.Rows { children: b.children(doc, el)? })
+        "Row" => {
+            let title = b.needed_text(doc, el, "title")?
+            let subtitle = b.some_text(doc, el, "subtitle")?
+            let icon = b.some_text(doc, el, "icon")?
+            let trailing = b.children(doc, el)?
+            gasho.g2rusl.tree.Part.Row(gasho.g2rusl.tree.Row { title: move title, subtitle: move subtitle, icon: move icon, trailing: move trailing })
+        }
+        "Send" => {
+            b.sends += 1
+            if b.sends > gasho.g2rusl.limits.SENDS {
+                fail Halt { span: span, reason: StopReason.Sends { most: gasho.g2rusl.limits.SENDS } }
+            }
+            key = if b.sends == 1 {
+                .Some("#send".clone())
+            } else {
+                let n = b.sends
+                .Some("#send-$n")
+            }
+            let raw = b.needed_text(doc, el, "text")?
+            let text = send_trimmed(raw)
+            if refused_send(text) is .Some(why) {
+                let at: Span = match doc.elements[el].value_of("text") {
+                    .Some(e) => doc.exprs[e].span
+                    .None => span
+                }
+                b.drawn.commands.push(Run0 { span: at, why: why })
+            }
+            let when = if doc.elements[el].value_of("when").is_none() { true } else { b.flag(doc, el, "when")? }
+            let label = b.words(doc, el)?
+            let enabled = when && !text.is_empty()
+            let style: gasho.g2rusl.tree.SendStyle = match b.word_attr(doc, el, "style")? {
+                .Some(w) => gasho.g2rusl.tree.SendStyle.from_word(w) ?? gasho.g2rusl.tree.SendStyle.Primary
+                .None => gasho.g2rusl.tree.SendStyle.Primary
+            }
+            let starts = b.flag(doc, el, "starts")?
+            gasho.g2rusl.tree.Part.Send(gasho.g2rusl.tree.Send { label: move label, text: move text, style: style, enabled: enabled, starts: starts })
+        }
+        "Reset" => {
+            key = .Some("#reset".clone())
+            let label = b.words(doc, el)?
+            let enabled = b.changed(span)?
+            gasho.g2rusl.tree.Part.Reset(gasho.g2rusl.tree.Reset { label: move label, enabled: enabled })
+        }
+        "Canvas" => {
+            let acc = Acc.new(Holding.Shapes)
+            let omitted = b.shapes_of(doc, el, mut acc)?
+            let (width, height) = b.drawing(doc, el)?
+            let label = b.needed_text(doc, el, "label")?
+            gasho.g2rusl.tree.Part.Canvas(gasho.g2rusl.tree.Canvas { width: width, height: height, label: move label, shapes: std.mem.take(mut acc.shapes), omitted: omitted })
+        }
+        "Scene" => {
+            let acc = Acc.new(Holding.Solids)
+            let omitted = b.shapes_of(doc, el, mut acc)?
+            let (width, height) = b.drawing(doc, el)?
+            let size = std.num.max(b.place(doc, el, "size", 100.0)?, 0.000001)
+            let yaw = b.turn(doc, el, "yaw", 30.0)?
+            let pitch = b.turn(doc, el, "pitch", 20.0)?
+            let label = b.needed_text(doc, el, "label")?
+            gasho.g2rusl.tree.Part.Scene(gasho.g2rusl.tree.Scene { width: width, height: height, size: size, yaw: yaw, pitch: pitch, label: move label, solids: std.mem.take(mut acc.solids), omitted: omitted })
+        }
+        "Plot" => gasho.g2rusl.tree.Part.Plot(b.plot(doc, el)?)
+        _ => gasho.g2rusl.tree.Part.Divider
+    }
+}
+
+fn has_space_or_control(url: str) -> bool {
+    let i: u64 = 0
+    while i < url.len() {
+        let c = ch_at(url, i)
+        if is_white(c.c) || is_control(c.c) {
+            return true
+        }
+        i += c.len
+    }
+    false
+}
+
+priv fn Builder.shown_value(mut b: Builder, doc: Document, el: u64) -> gasho.g2rusl.tree.Shown fails { Halt } {
+    let span = doc.elements[el].span
+    let value: Val = b.attr(doc, el, "value")? ?? Val.None
+    let given = b.attr(doc, el, "format")?
+    let number = value.as_number()
+    let format: Option<Format> = match given {
+        .Some(f) => .Some(b.ev.format(f, span)?)
+        .None => .None
+    }
+    let pieces: Vec<Piece> = match value {
+        .Number(_) | .None => match format {
+            .Some(f) => format_number(number, f)
+            .None => format_number(number, Format.plain())
+        }
+        _ => [Piece { text: b.ev.written(value, span)?, unit: false }]
+    }
+    let text = join_pieces(pieces)
+    b.say(text.len(), span)?
+    let label = b.needed_text(doc, el, "label")?
+    let tone = b.tone(doc, el)?
+    let note = b.some_text(doc, el, "note")?
+    let kept: Option<Format> = if number.is_some() { move format } else { .None }
+    gasho.g2rusl.tree.Shown { label: move label, text: move text, pieces: move pieces, number: number, format: move kept, tone: tone, note: move note }
+}
+
+// ---- inputs ----
+
+struct Range {
+    min: f64
+    max: f64
+    value: f64
+}
+
+priv fn Builder.range_of(mut b: Builder, doc: Document, el: u64, slot: u64, bound_value: Val) -> Range fails { Halt } {
+    let min = b.number_attr(doc, el, "min")? ?? 0.0
+    let max = std.num.max(b.number_attr(doc, el, "max")? ?? 1.0, min)
+    // Held in silence, the input would show another value than what is calculated with.
+    if std.num.max(min.abs(), max.abs()) > gasho.g2rusl.limits.RANGE {
+        fail Halt { span: doc.elements[el].span, reason: StopReason.Bounds { most: gasho.g2rusl.limits.RANGE } }
+    }
+    let first: Option<f64> = b.state.slots[slot].first.as_number()
+    if !b.state.is_set(slot) && first is .Some(n) && (n < min || n > max) {
+        b.drawn.outsides.push(Outside { element: el, slot: slot, min: min, max: max })
+    }
+    let now = bound_value.as_number() ?? min
+    let value = std.num.clamp(now, min, max)
+    // What is seen is what is calculated with: the person's value, and the text's own first one.
+    if value != now {
+        b.drawn.settles.push(Settle { slot: slot, to: .Some(Value.number(value)) })
+    }
+    Range { min: min, max: max, value: value }
+}
+
+priv fn Builder.input(mut b: Builder, doc: Document, el: u64, move bound: Bound) -> gasho.g2rusl.tree.Part fails { Halt } {
+    let name = bound.name.clone()
+    let label = b.needed_text(doc, el, "label")?
+    let el_name = doc.elements[el].name.clone()
+    let span = doc.elements[el].span
+    let slot = bound.slot
+    let value = bound.value
+    // Those with options share what is chosen; others would each hold the value to their own.
+    let shared = el_name == "Select" || el_name == "Segment" || el_name == "Choice" || el_name == "Checklist"
+    if !shared && !b.inputs.insert(slot) {
+        fail Halt { span: span, reason: StopReason.SharedInput { name: name.clone() } }
+    }
+    match el_name {
+        "Slider" => {
+            let r = b.range_of(doc, el, slot, value)?
+            let step: f64 = match b.number_attr(doc, el, "step")? {
+                .Some(s) => if s > 0.0 { s } else { 1.0 }
+                .None => 1.0
+            }
+            let unit = b.unit_attr(doc, el)?
+            let assumed = b.assumed(doc, el, slot)?
+            gasho.g2rusl.tree.Part.Slider(gasho.g2rusl.tree.Slider { name: move name, label: move label, min: r.min, max: r.max, step: step, unit: move unit, value: r.value, assumed: assumed })
+        }
+        "Step" => {
+            let r = b.range_of(doc, el, slot, value)?
+            let unit = b.unit_attr(doc, el)?
+            gasho.g2rusl.tree.Part.Step(gasho.g2rusl.tree.Step { name: move name, label: move label, min: r.min, max: r.max, unit: move unit, value: r.value })
+        }
+        "Field" => {
+            let number = value.as_number().is_some()
+            let kind: gasho.g2rusl.tree.FieldKind = match b.word_attr(doc, el, "kind")? {
+                .Some(w) => gasho.g2rusl.tree.FieldKind.from_word(w) ?? (if number { gasho.g2rusl.tree.FieldKind.Number } else { gasho.g2rusl.tree.FieldKind.Text })
+                .None => if number { gasho.g2rusl.tree.FieldKind.Number } else { gasho.g2rusl.tree.FieldKind.Text }
+            }
+            // As it is typed, not as it is read: no commas.
+            let typed: str = match value {
+                .Number(n) => display_f64(n)
+                .Text(_) => b.ev.heap.str_of(value)
+                _ => "".clone()
+            }
+            let placeholder = b.some_text(doc, el, "placeholder")?
+            let assumed = b.assumed(doc, el, slot)?
+            gasho.g2rusl.tree.Part.Field(gasho.g2rusl.tree.Field { name: move name, label: move label, kind: kind, value: move typed, placeholder: move placeholder, assumed: assumed })
+        }
+        "Checkbox" => {
+            let checked = b.ev.heap.holds(value)
+            let switch = b.flag(doc, el, "switch")?
+            gasho.g2rusl.tree.Part.Checkbox(gasho.g2rusl.tree.Checkbox { name: move name, label: move label, checked: checked, switch: switch })
+        }
+        "Play" => {
+            let on = b.ev.heap.holds(value)
+            gasho.g2rusl.tree.Part.Play(gasho.g2rusl.tree.Play { name: move name, label: move label, on: on })
+        }
+        "Checklist" => {
+            let found = b.options_of(doc, el)?
+            b.offer(el, slot, found.options, found.omitted)
+            let chosen: Vec<Scalar> = Vec.new()
+            for v in b.ev.heap.items(value) {
+                chosen.push(b.ev.heap.scalar(v))
+            }
+            let Options { options, omitted } = move found
+            gasho.g2rusl.tree.Part.Checklist(gasho.g2rusl.tree.Checklist { name: move name, label: move label, options: move options, value: move chosen, omitted: omitted })
+        }
+        "Sound" => {
+            let on = b.ev.heap.holds(value)
+            gasho.g2rusl.tree.Part.Sound(b.sound(doc, el, move name, move label, on)?)
+        }
+        "Select" => gasho.g2rusl.tree.Part.Select(b.choices(doc, el, slot, value, move name, move label)?)
+        "Segment" => gasho.g2rusl.tree.Part.Segment(b.choices(doc, el, slot, value, move name, move label)?)
+        _ => gasho.g2rusl.tree.Part.Choice(b.choices(doc, el, slot, value, move name, move label)?)
+    }
+}
+
+struct Options {
+    options: Vec<gasho.g2rusl.tree.Choosable>
+    omitted: u64
+}
+
+priv fn Builder.one_option(mut b: Builder, doc: Document, option: u64, mut acc: Acc) fails { Halt } {
+    if acc.options.len() >= gasho.g2rusl.limits.ITEMS {
+        acc.over += 1
+        return
+    }
+    let span = doc.elements[option].span
+    let value: Val = b.attr(doc, option, "value")? ?? Val.None
+    let label: str = match b.some_text(doc, option, "label")? {
+        .Some(l) => l.clone()
+        .None => b.written(value, span)?
+    }
+    let scalar = b.ev.heap.scalar(value)
+    let note = b.some_text(doc, option, "note")?
+    let badge = b.some_text(doc, option, "badge")?
+    let tone = b.opt_tone(doc, option)?
+    let color = b.color(doc, option, "color")?
+    acc.options.push(gasho.g2rusl.tree.Choosable { value: move scalar, label: move label, note: move note, badge: move badge, tone: tone, color: color })
+}
+
+priv fn Builder.options_of(mut b: Builder, doc: Document, el: u64) -> Options fails { Halt } {
+    let acc = Acc.new(Holding.Options)
+    let omitted = b.within(doc, el, mut acc)?
+    let over = acc.over
+    b.leave_out(over, doc.elements[el].span)
+    Options { options: std.mem.take(mut acc.options), omitted: omitted + over }
+}
+
+priv fn Builder.choices(mut b: Builder, doc: Document, el: u64, slot: u64, value: Val, move name: str, move label: str) -> gasho.g2rusl.tree.Choices fails { Halt } {
+    let found = b.options_of(doc, el)?
+    b.offer(el, slot, found.options, found.omitted)
+    let el_name = doc.elements[el].name.clone()
+    if el_name == "Choice" {
+        b.drawn.choices.push(ChoiceCount { element: el, count: found.options.len() + found.omitted })
+    }
+    let takes_other = el_name == "Choice" && b.state.slots[slot].other
+    let other: Option<str> = .None
+    if b.state.is_other(slot) && value.is_text() {
+        other = .Some(b.ev.heap.str_of(value))
+    }
+    let scalar = b.ev.heap.scalar(value)
+    let assumed = b.assumed(doc, el, slot)?
+    let Options { options, omitted } = move found
+    gasho.g2rusl.tree.Choices { name: move name, label: move label, options: move options, value: move scalar, takes_other: takes_other, other: move other, assumed: assumed, omitted: omitted }
+}
+
+fn scalar_copy(s: Scalar) -> Scalar {
+    match s {
+        .None => Scalar.None
+        .Flag(x) => Scalar.Flag(x)
+        .Number(n) => Scalar.Number(n)
+        .Text(t) => Scalar.Text(t.clone())
+    }
+}
+
+priv fn Builder.offer_of(mut b: Builder, slot: u64) -> Offer {
+    match std.mem.take(mut b.offers[slot]) {
+        .Some(o) => move o
+        .None => Offer { values: Vec.new(), parts: Vec.new(), first: .None, pressed: false, omitted: false }
+    }
+}
+
+/// Adds the options of a part to what is offered for its state.
+priv fn Builder.offer(mut b: Builder, el: u64, slot: u64, options: Vec<gasho.g2rusl.tree.Choosable>, omitted: u64) {
+    let offer = b.offer_of(slot)
+    offer.parts.push(el)
+    if offer.first.is_none() && !options.is_empty() {
+        offer.first = .Some(scalar_copy(options[0].value))
+    }
+    offer.omitted = offer.omitted || omitted > 0
+    for i in 0..options.len() {
+        offer.values.push(scalar_copy(options[i].value))
+    }
+    b.offers[slot] = .Some(move offer)
+}
+
+// ---- drawings ----
+
+/// The width and the height of a drawing or a scene.
+priv fn Builder.drawing(mut b: Builder, doc: Document, el: u64) -> (f64, f64) fails { Halt } {
+    let width = std.num.clamp(b.place(doc, el, "width", 400.0)?, 1.0, LARGEST)
+    let height = std.num.clamp(b.place(doc, el, "height", 200.0)?, 1.0, LARGEST)
+    let most = width * gasho.g2rusl.limits.TALL
+    if height > most {
+        b.drawn.talls.push(el)
+    }
+    (width, std.num.min(height, most))
+}
+
+priv fn Builder.count_shape(mut b: Builder, span: Span) fails { Halt } {
+    b.shapes += 1
+    if b.shapes > gasho.g2rusl.limits.SHAPES {
+        fail Halt { span: span, reason: StopReason.Shapes { most: gasho.g2rusl.limits.SHAPES } }
+    }
+}
+
+priv fn Builder.press_of(mut b: Builder, doc: Document, el: u64) -> Option<gasho.g2rusl.tree.Press> fails { Halt } {
+    let bound: Bound = match b.bound(doc, el)? {
+        .Some(x) => move x
+        .None => { return .None }
+    }
+    let value: Val = b.attr(doc, el, "value")? ?? Val.None
+    let offer = b.offer_of(bound.slot)
+    offer.pressed = true
+    offer.values.push(b.ev.heap.scalar(value))
+    b.offers[bound.slot] = .Some(move offer)
+    // Step by step: lists of lists take long to compare.
+    let span = doc.elements[el].span
+    let on = false
+    if bound.value.is_list() {
+        for item in b.ev.heap.items(bound.value) {
+            if b.ev.same(item, value, span)? {
+                on = true
+                break
+            }
+        }
+    } else {
+        on = b.ev.same(bound.value, value, span)?
+    }
+    let scalar = b.ev.heap.scalar(value)
+    .Some(gasho.g2rusl.tree.Press { name: bound.name.clone(), value: move scalar, on: on })
+}
+
+priv fn Builder.paint(mut b: Builder, doc: Document, el: u64, line: bool) -> gasho.g2rusl.tree.Paint fails { Halt } {
+    let fill = b.color(doc, el, "fill")?
+    let stroke = b.color(doc, el, "stroke")?
+    // Nothing said: a line is drawn, and a shape is filled.
+    let bare = fill.is_none() && stroke.is_none()
+    let given = b.attr(doc, el, "dash")?
+    let dash: Vec<f64> = Vec.new()
+    if given is .Some(v) {
+        for x in b.ev.heap.items(v) {
+            if dash.len() >= 8 {
+                break
+            }
+            if x.as_number() is .Some(n) {
+                dash.push(std.num.clamp(n, 0.0, FAR))
+            }
+        }
+    }
+    let sum = 0.0
+    for x in dash {
+        sum += x
+    }
+    if sum <= 0.0 {
+        dash.clear()
+    }
+    let filled: gasho.g2rusl.tree.Color = fill ?? (if bare && !line { gasho.g2rusl.tree.Color.Ink } else { gasho.g2rusl.tree.Color.None })
+    let stroked: gasho.g2rusl.tree.Color = stroke ?? (if bare && line { gasho.g2rusl.tree.Color.Ink } else { gasho.g2rusl.tree.Color.None })
+    let width = b.size(doc, el, "width", 2.0)?
+    gasho.g2rusl.tree.Paint { fill: filled, stroke: stroked, width: width, dash: move dash }
+}
+
+fn far_field(heap: Heap, v: Val, name: str) -> f64 {
+    match heap.get(v, name) {
+        .Some(x) => std.num.clamp(x.as_number() ?? 0.0, 0.0 - FAR, FAR)
+        .None => 0.0
+    }
+}
+
+priv fn Builder.points_of(mut b: Builder, value: Val, span: Span) -> Vec<gasho.g2rusl.tree.Point> fails { Halt } {
+    let items = b.ev.heap.items(value)
+    b.ev.look_for(items, span)?
+    let out: Vec<gasho.g2rusl.tree.Point> = Vec.with_capacity(items.len())
+    for v in items {
+        let x = far_field(b.ev.heap, v, "x")
+        let y = far_field(b.ev.heap, v, "y")
+        out.push(gasho.g2rusl.tree.Point { x: x, y: y })
+    }
+    out
+}
+
+/// The shapes or the solids under `el`, into `acc`. How many are left out.
+priv fn Builder.shapes_of(mut b: Builder, doc: Document, el: u64, mut acc: Acc) -> u64 fails { Halt } {
+    let inner = acc.inner
+    acc.inner = 0
+    let omitted = b.within(doc, el, mut acc)?
+    let total = omitted + acc.inner
+    acc.inner = inner
+    total
+}
+
+priv fn Builder.shape(mut b: Builder, doc: Document, el: u64, mut acc: Acc) -> gasho.g2rusl.tree.Shape fails { Halt } {
+    let span = doc.elements[el].span
+    b.count_shape(span)?
+    let x = b.place(doc, el, "x", 0.0)?
+    let y = b.place(doc, el, "y", 0.0)?
+    let name = doc.elements[el].name.clone()
+    let form: gasho.g2rusl.tree.Form = match name {
+        "Group" => {
+            let inside = Acc.new(Holding.Shapes)
+            acc.inner += b.shapes_of(doc, el, mut inside)?
+            let scale = b.place(doc, el, "scale", 1.0)?
+            gasho.g2rusl.tree.Form.Group { x: x, y: y, scale: scale, shapes: std.mem.take(mut inside.shapes) }
+        }
+        "Path" => {
+            let given = b.attr(doc, el, "points")?
+            let points: Vec<gasho.g2rusl.tree.Point> = match given {
+                .Some(v) => b.points_of(v, span)?
+                .None => Vec.new()
+            }
+            let d = b.text_attr(doc, el, "d")?
+            let length: u64 = match d {
+                .Some(t) => t.len()
+                .None => 0
+            }
+            b.ev.spend(length, span)?
+            let paint = b.paint(doc, el, true)?
+            let path: Option<str> = .None
+            if d is .Some(t) && points.is_empty() && is_path(t) {
+                path = .Some(t.clone())
+            }
+            let close = if b.flag(doc, el, "close")? { true } else { path.is_none() && paint.fill != gasho.g2rusl.tree.Color.None }
+            gasho.g2rusl.tree.Form.Path { d: move path, points: move points, close: close, x: x, y: y, paint: move paint }
+        }
+        "Line" => {
+            let x1 = b.place(doc, el, "x1", 0.0)?
+            let y1 = b.place(doc, el, "y1", 0.0)?
+            let x2 = b.place(doc, el, "x2", 0.0)?
+            let y2 = b.place(doc, el, "y2", 0.0)?
+            let arrow = b.flag(doc, el, "arrow")?
+            let paint = b.paint(doc, el, true)?
+            gasho.g2rusl.tree.Form.Line { x1: x1, y1: y1, x2: x2, y2: y2, arrow: arrow, paint: move paint }
+        }
+        "Circle" => {
+            let r = b.size(doc, el, "r", 0.0)?
+            let ry = b.size(doc, el, "ry", r)?
+            let paint = b.paint(doc, el, false)?
+            gasho.g2rusl.tree.Form.Circle { x: x, y: y, r: r, ry: ry, paint: move paint }
+        }
+        "Rect" => {
+            let w = b.size(doc, el, "w", 0.0)?
+            let h = b.size(doc, el, "h", 0.0)?
+            let radius = b.size(doc, el, "radius", 0.0)?
+            let paint = b.paint(doc, el, false)?
+            gasho.g2rusl.tree.Form.Rect { x: x, y: y, w: w, h: h, radius: radius, paint: move paint }
+        }
+        "Label" => {
+            let size = b.size(doc, el, "size", 12.0)?
+            let align: gasho.g2rusl.tree.Anchor = match b.word_attr(doc, el, "align")? {
+                .Some(w) => gasho.g2rusl.tree.Anchor.from_word(w) ?? gasho.g2rusl.tree.Anchor.Start
+                .None => gasho.g2rusl.tree.Anchor.Start
+            }
+            let weight: gasho.g2rusl.tree.Weight = match b.word_attr(doc, el, "weight")? {
+                .Some(w) => gasho.g2rusl.tree.Weight.from_word(w) ?? gasho.g2rusl.tree.Weight.Normal
+                .None => gasho.g2rusl.tree.Weight.Normal
+            }
+            let fill: gasho.g2rusl.tree.Color = b.color(doc, el, "fill")? ?? gasho.g2rusl.tree.Color.Ink
+            let text = b.words(doc, el)?
+            gasho.g2rusl.tree.Form.Label { x: x, y: y, size: size, align: align, weight: weight, fill: fill, text: move text }
+        }
+        _ => gasho.g2rusl.tree.Form.Tag { x: x, y: y, text: b.words(doc, el)? }
+    }
+    let rotate = b.turn(doc, el, "rotate", 0.0)?
+    let opacity = b.part_of_one(doc, el, "opacity", 1.0)?
+    let press = b.press_of(doc, el)?
+    gasho.g2rusl.tree.Shape { form: move form, rotate: rotate, opacity: opacity, press: move press, at: span }
+}
+
+priv fn Builder.solid(mut b: Builder, doc: Document, el: u64, mut acc: Acc) -> gasho.g2rusl.tree.Solid fails { Halt } {
+    let span = doc.elements[el].span
+    b.count_shape(span)?
+    let x = b.place(doc, el, "x", 0.0)?
+    let y = b.place(doc, el, "y", 0.0)?
+    let z = b.place(doc, el, "z", 0.0)?
+    let color: gasho.g2rusl.tree.Color = b.color(doc, el, "color")? ?? gasho.g2rusl.tree.Color.Series(0)
+    let name = doc.elements[el].name.clone()
+    let form: gasho.g2rusl.tree.Body = match name {
+        "Body" => {
+            let inside = Acc.new(Holding.Solids)
+            acc.inner += b.shapes_of(doc, el, mut inside)?
+            let turn_x = b.turn(doc, el, "turnX", 0.0)?
+            let turn_y = b.turn(doc, el, "turnY", 0.0)?
+            let turn_z = b.turn(doc, el, "turnZ", 0.0)?
+            let scale = b.place(doc, el, "scale", 1.0)?
+            gasho.g2rusl.tree.Body.Body { x: x, y: y, z: z, turn_x: turn_x, turn_y: turn_y, turn_z: turn_z, scale: scale, solids: std.mem.take(mut inside.solids) }
+        }
+        "Sphere" => gasho.g2rusl.tree.Body.Sphere { x: x, y: y, z: z, r: b.size(doc, el, "r", 0.0)?, color: color }
+        "Box" => {
+            let w = b.size(doc, el, "w", 0.0)?
+            let h = b.size(doc, el, "h", 0.0)?
+            let d = b.size(doc, el, "d", 0.0)?
+            gasho.g2rusl.tree.Body.Box { x: x, y: y, z: z, w: w, h: h, d: d, color: color }
+        }
+        "Tube" => {
+            let r = b.size(doc, el, "r", 0.0)?
+            let x1 = b.place(doc, el, "x1", 0.0)?
+            let y1 = b.place(doc, el, "y1", 0.0)?
+            let z1 = b.place(doc, el, "z1", 0.0)?
+            let x2 = b.place(doc, el, "x2", 0.0)?
+            let y2 = b.place(doc, el, "y2", 0.0)?
+            let z2 = b.place(doc, el, "z2", 0.0)?
+            let r2 = b.size(doc, el, "r2", r)?
+            gasho.g2rusl.tree.Body.Tube { x1: x1, y1: y1, z1: z1, x2: x2, y2: y2, z2: z2, r: r, r2: r2, color: color }
+        }
+        "Surface" => {
+            let heights = b.heights(doc, el)?
+            let w = b.size(doc, el, "w", 0.0)?
+            let d = b.size(doc, el, "d", 0.0)?
+            let color2: gasho.g2rusl.tree.Color = b.color(doc, el, "color2")? ?? color
+            gasho.g2rusl.tree.Body.Surface { heights: move heights, w: w, d: d, x: x, y: y, z: z, color: color, color2: color2 }
+        }
+        _ => gasho.g2rusl.tree.Body.Mark { x: x, y: y, z: z, text: b.words(doc, el)? }
+    }
+    let opacity = b.part_of_one(doc, el, "opacity", 1.0)?
+    let press = b.press_of(doc, el)?
+    gasho.g2rusl.tree.Solid { form: move form, opacity: opacity, press: move press }
+}
+
+/// The rows of a surface, all as long as the shortest; none where they make no surface.
+priv fn Builder.heights(mut b: Builder, doc: Document, el: u64) -> Vec<Vec<f64>> fails { Halt } {
+    let value: Val = b.attr(doc, el, "heights")? ?? Val.None
+    let rows: Vec<Vec<f64>> = Vec.new()
+    let span = doc.elements[el].span
+    for row in b.ev.heap.items(value) {
+        let cells = b.ev.heap.items(row)
+        b.ev.spend(1 + cells.len(), span)?
+        let out: Vec<f64> = Vec.with_capacity(cells.len())
+        for h in cells {
+            out.push(std.num.clamp(h.as_number() ?? 0.0, 0.0 - FAR, FAR))
+        }
+        rows.push(move out)
+    }
+    let shortest: u64 = 0
+    for i in 0..rows.len() {
+        if i == 0 || rows[i].len() < shortest {
+            shortest = rows[i].len()
+        }
+    }
+    if rows.len() < 2 || shortest < 2 {
+        return Vec.new()
+    }
+    for i in 0..rows.len() {
+        while rows[i].len() > shortest {
+            let _ = rows[i].try_pop()
+        }
+    }
+    rows
+}
+
+priv fn Builder.one_series(mut b: Builder, doc: Document, e: u64, mut acc: Acc) fails { Halt } {
+    if acc.series.len() >= gasho.g2rusl.limits.ITEMS {
+        acc.over += 1
+        return
+    }
+    let span = doc.elements[e].span
+    let value: Val = b.attr(doc, e, "points")? ?? Val.None
+    let items = b.ev.heap.items(value)
+    b.ev.look_for(items, span)?
+    let points: Vec<gasho.g2rusl.tree.PlotPoint> = Vec.new()
+    for p in items {
+        match p {
+            .Record(_) => {
+                let x: Scalar = match b.ev.heap.get(p, "x") {
+                    .Some(v) => b.ev.heap.scalar(v)
+                    .None => Scalar.None
+                }
+                let y: Option<f64> = match b.ev.heap.get(p, "y") {
+                    .Some(v) => v.as_number()
+                    .None => .None
+                }
+                points.push(gasho.g2rusl.tree.PlotPoint { x: move x, y: y })
+            }
+            _ => {}
+        }
+    }
+    for i in 0..points.len() {
+        match points[i].x {
+            .Text(x) => b.say(x.len(), span)?
+            _ => {}
+        }
+    }
+    let next = gasho.g2rusl.tree.Color.Series((acc.series.len() % 6).to_u8())
+    let kind: gasho.g2rusl.tree.SeriesKind = match b.word_attr(doc, e, "kind")? {
+        .Some(w) => gasho.g2rusl.tree.SeriesKind.from_word(w) ?? gasho.g2rusl.tree.SeriesKind.Line
+        .None => gasho.g2rusl.tree.SeriesKind.Line
+    }
+    let color: gasho.g2rusl.tree.Color = b.color(doc, e, "color")? ?? next
+    let dash = b.flag(doc, e, "dash")?
+    let label = b.some_text(doc, e, "label")?
+    acc.series.push(gasho.g2rusl.tree.Series { kind: kind, color: color, dash: dash, label: move label, points: move points })
+}
+
+priv fn Builder.plot(mut b: Builder, doc: Document, el: u64) -> gasho.g2rusl.tree.Plot fails { Halt } {
+    let acc = Acc.new(Holding.Series)
+    let omitted = b.within(doc, el, mut acc)?
+    let over = acc.over
+    b.leave_out(over, doc.elements[el].span)
+    let height = std.num.clamp(b.place(doc, el, "height", 180.0)?, 40.0, 1000.0)
+    let min = b.number_attr(doc, el, "min")?
+    let max = b.number_attr(doc, el, "max")?
+    let unit = b.unit_attr(doc, el)?
+    let label = b.needed_text(doc, el, "label")?
+    gasho.g2rusl.tree.Plot { height: height, min: min, max: max, unit: move unit, label: move label, series: std.mem.take(mut acc.series), omitted: omitted + over }
+}
+
+fn too_long(span: Span) -> Halt {
+    Halt { span: span, reason: StopReason.Sound { notes: gasho.g2rusl.limits.NOTES, seconds: gasho.g2rusl.limits.SOUND_SECONDS } }
+}
+
+priv fn Builder.one_note(mut b: Builder, doc: Document, e: u64, mut acc: Acc) fails { Halt } {
+    // A pitch there is not is a rest.
+    let given = b.attr(doc, e, "pitch")?
+    let pitch: f64 = match given {
+        .Some(v) => match gasho.g2rusl.tree.pitch(b.ev.heap.store(v)) {
+            .Some(p) => p
+            .None => { return }
+        }
+        .None => { return }
+    }
+    let at = std.num.max(b.number_attr(doc, e, "at")? ?? 0.0, 0.0)
+    let length = std.num.max(b.number_attr(doc, e, "length")? ?? 0.0, 0.02)
+    if acc.notes.len() >= gasho.g2rusl.limits.NOTES || at + length > gasho.g2rusl.limits.SOUND_SECONDS {
+        fail too_long(doc.elements[e].span)
+    }
+    let wave: gasho.g2rusl.tree.Wave = match b.word_attr(doc, e, "wave")? {
+        .Some(w) => gasho.g2rusl.tree.Wave.from_word(w) ?? gasho.g2rusl.tree.Wave.Sine
+        .None => gasho.g2rusl.tree.Wave.Sine
+    }
+    let volume = b.part_of_one(doc, e, "volume", 0.5)?
+    let fade = b.flag(doc, e, "fade")?
+    acc.notes.push(gasho.g2rusl.tree.Note { pitch: pitch, at: at, length: length, wave: wave, volume: volume, fade: fade })
+}
+
+priv fn Builder.sound(mut b: Builder, doc: Document, el: u64, move name: str, move label: str, on: bool) -> gasho.g2rusl.tree.Sound fails { Halt } {
+    let acc = Acc.new(Holding.Notes)
+    let omitted = b.within(doc, el, mut acc)?
+    let length: Option<f64> = match b.number_attr(doc, el, "length")? {
+        .Some(l) => if l > 0.0 { .Some(l) } else { .None }
+        .None => .None
+    }
+    if length is .Some(l) && l > gasho.g2rusl.limits.SOUND_SECONDS {
+        fail too_long(doc.elements[el].span)
+    }
+    let repeats = b.flag(doc, el, "loop")?
+    gasho.g2rusl.tree.Sound { name: move name, label: move label, on: on, repeats: repeats, length: length, notes: std.mem.take(mut acc.notes), omitted: omitted }
+}
+
+/// gasho-ui's JSON.
+priv fn Builder.figure(mut b: Builder, doc: Document, el: u64) -> gasho.json.Value fails { Halt } {
+    let out = gasho.json.object_new()
+    out.set("v", gasho.json.num(1))
+    let component: str = match doc.elements[el].part {
+        .Some(p) => match p.figure() {
+            .Some(c) => c.clone()
+            .None => "".clone()
+        }
+        .None => "".clone()
+    }
+    out.set_str("component", component)
+    for i in 0..doc.elements[el].attributes.len() {
+        let name = doc.elements[el].attributes[i].name.clone()
+        let span = doc.elements[el].attributes[i].span
+        let value: Val = match b.attr(doc, el, name)? {
+            .Some(v) => v
+            .None => { continue }
+        }
+        let json: gasho.json.Value = if name == "format" && value.is_text() {
+            // A name alone, as Value takes it.
+            let format = b.ev.format(value, span)?
+            format.json()
+        } else {
+            b.ev.json(value, span)?
+        }
+        b.say(texts_of(json), span)?
+        out.set(name, move json)
+    }
+    out
+}
+
+pub fn left_out(count: u64) -> str {
+    "ほか $count 件は省いています"
+}
+
+/// The bytes of the texts in a figure's JSON, the names of its fields too.
+fn texts_of(json: gasho.json.Value) -> u64 {
+    match json {
+        .Str(t) => t.len()
+        .Arr(items) => {
+            let sum: u64 = 0
+            for i in 0..items.len() {
+                sum += texts_of(items[i])
+            }
+            sum
+        }
+        .Obj(m) => {
+            let sum: u64 = 0
+            let keys = m.keys_view()
+            let values = m.values_view()
+            for i in 0..keys.len() {
+                sum += keys[i].len() + texts_of(values[i])
+            }
+            sum
+        }
+        _ => 0
+    }
+}

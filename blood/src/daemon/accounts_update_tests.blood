@@ -139,7 +139,7 @@ priv fn taken_port() -> (u16, std.os.Fd) from {} needs { std.sys.Net } fails { s
 }
 
 /// Runs the loop with the hook server until the trial is over or the daemon is to end, or for `ms`.
-priv fn pump_trial(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut hooks: gasho.daemon.HookListeners, mut control: Vec<gasho.listen.Listener>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn pump_trial(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut hooks: gasho.daemon.HookListeners, mut control: Vec<gasho.listen.Listener>, ms: u64) needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     gasho.rt.after(mut l, "test.until", "", ms, 0u64)
     loop {
         match gasho.rt.next(mut l) {
@@ -190,7 +190,7 @@ test "a version on trial that fails to start ends at once and the version before
 }
 
 test "a version on trial whose start takes longer than the trial is confirmed once it has been up for the trial" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
         defer t.close() catch { _ => {} }
         let dir = t.path().clone()
@@ -220,7 +220,7 @@ test "a version on trial whose start takes longer than the trial is confirmed on
 
 // 4rtofl/Gasho.Epic#1425
 test "a version on trial whose port another program has says so and is confirmed by its hook socket" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
         defer t.close() catch { _ => {} }
         let dir = t.path().clone()
@@ -251,7 +251,7 @@ test "a version on trial whose port another program has says so and is confirmed
 
 // 4rtofl/Gasho.Epic#1425
 test "a version on trial without its hook socket ends though its port answers and the version before says why" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
         defer t.close() catch { _ => {} }
         let dir = t.path().clone()

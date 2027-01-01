@@ -1,0 +1,276 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The files of the git repositories of this working server, read only (gasho:plugin/files, with the permission
+// "files.read"; wasm_plugins/files.rs). A path is looked at once its links are followed: it is given when it is in the
+// folder of a repository (one whose `.git` is a git folder, or a file that names one: a worktree, a submodule), or in a
+// git folder itself (with its worktrees/ and modules/). Whether anything is at a path is told anywhere; nothing else is,
+// outside them.
+//
+// A repository as wide as the person's home folder (their dotfiles in ~/.git) or wider does not count: every file of
+// theirs, such as ~/.ssh, would be in it. The repositories inside it do, and its git folder.
+
+namespace gasho.plugins
+
+pub const FILES_OUTSIDE: str = "git のリポジトリの外のファイルは、プラグインから読めません。"
+pub const FILES_NOT_ABSOLUTE: str = "ファイルは、/ から始まるパスで指定してください。"
+pub const FILES_NOTHING: str = "ファイルがありません。"
+pub const FILES_NOT_A_FILE: str = "ふつうのファイルではないので、読めません。"
+pub const FILES_NOT_A_FOLDER: str = "フォルダーではありません。"
+pub const FILES_TOO_LARGE: str = "1 MB より大きいファイルは、プラグインから読めません。"
+pub const FILES_FAILED: str = "ファイルを読めませんでした。"
+/// The most a file read (read-text) may be, in bytes.
+const FILES_MAX_TEXT: u64 = 1048576
+/// The most entries of a folder.
+const FILES_MAX_ENTRIES: u64 = 10000
+
+@derive(std.Eq, Copy)
+pub enum FileNode {
+    File
+    Folder
+    Link
+    Other
+}
+
+pub struct FileStat {
+    pub kind: FileNode
+    pub size: u64
+    /// Milliseconds since the epoch.
+    pub modified: u64
+    /// Another text once the file is written anew or replaced.
+    pub stamp: str
+}
+
+pub struct FolderItem {
+    pub name: str
+    pub kind: FileNode
+}
+
+/// The reader of the repositories' files.
+pub struct RepoFiles {
+    /// The person's home folder, its links followed.
+    home: str
+}
+
+pub fn repo_files(home: str) -> RepoFiles needs { std.sys.Fs } {
+    let real = match try gasho.fsx.canonical(home) {
+        .Ok(r) => r
+        .Err(_) => home.clone()
+    }
+    RepoFiles { home: real }
+}
+
+priv fn repo_nothing(e: std.sys.IoError) -> bool {
+    match e.kind {
+        .NotFound => true
+        .NotDir => true
+        _ => false
+    }
+}
+
+/// Why a path cannot be read, for the person. Not what the system says of it: it may be outside the repositories.
+priv fn repo_why(e: std.sys.IoError) -> str {
+    if repo_nothing(e) { FILES_NOTHING.clone() } else { FILES_FAILED.clone() }
+}
+
+priv fn repo_kind_of(k: std.sys.FileKind) -> FileNode {
+    match k {
+        .Symlink => .Link
+        .Dir => .Folder
+        .File => .File
+        _ => .Other
+    }
+}
+
+/// The folder above `p`; None for "/".
+priv fn repo_parent_of(p: str) -> Option<str> {
+    if p == "/" { return .None }
+    let b = std.bytes.of_str(p)
+    let i = b.len()
+    while i > 0 && b[i - 1] != '/' { i -= 1 }
+    if i <= 1 { .Some("/".clone()) } else { .Some(p[0..i - 1].clone()) }
+}
+
+priv fn repo_name_of(p: str) -> str {
+    let b = std.bytes.of_str(p)
+    let i = b.len()
+    while i > 0 && b[i - 1] != '/' { i -= 1 }
+    p[i..p.len()].clone()
+}
+
+priv fn repo_joined(dir: str, name: str) -> str {
+    if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
+}
+
+/// Whether `p` is `base` or inside it, by components.
+priv fn repo_under(p: str, base: str) -> bool {
+    if p == base { return true }
+    p.starts_with(if base.ends_with("/") { base.clone() } else { "$base/" })
+}
+
+/// Whether `dir` is a git folder: a repository's own, or a worktree's (in worktrees/ of its repository's).
+priv fn repo_is_git_folder(dir: str) -> bool needs { std.sys.Fs } {
+    gasho.fsx.lexists(repo_joined(dir, "HEAD")) && (gasho.fsx.is_dir(repo_joined(dir, "objects")) || gasho.fsx.is_file(repo_joined(dir, "commondir")))
+}
+
+/// Whether `dir` is the folder of a repository, a worktree or a submodule.
+priv fn repo_has_git(dir: str) -> bool needs { std.sys.Fs } {
+    let git = repo_joined(dir, ".git")
+    match gasho.fsx.stat_follow(git) {
+        .Some(m) => {
+            if m.kind == .Dir { return repo_is_git_folder(git) }
+            // A link to a file is not read: the Rust version opens it without following.
+            if m.kind != .File { return false }
+            match try std.sys.Fs.stat(git) {
+                .Ok(own) => if own.kind != .File { return false },
+                .Err(_) => { return false }
+            }
+            match try std.sys.Fs.read(git) {
+                .Ok(bytes) => bytes.len() >= 8 && std.text.from_utf8_lossy(bytes[0..8]) == "gitdir: "
+                .Err(_) => false
+            }
+        }
+        .None => false
+    }
+}
+
+priv fn repo_absolute(path: str) -> Result<bool, str> {
+    if path.starts_with("/") { .Ok(true) } else { .Err(FILES_NOT_ABSOLUTE.clone()) }
+}
+
+/// Whether `real` (a path without links) is in a repository. `folder`: it is a folder, which may be a repository's own.
+priv fn repo_in_repository(f: RepoFiles, real: str, folder: bool) -> bool needs { std.sys.Fs } {
+    let at = real.clone()
+    if !folder {
+        match repo_parent_of(at) {
+            .Some(p) => at = p.clone()
+            .None => { return false }
+        }
+    }
+    loop {
+        if !repo_under(f.home, at) && (repo_has_git(at) || repo_is_git_folder(at)) { return true }
+        match repo_parent_of(at) {
+            .Some(p) => at = p.clone()
+            .None => { return false }
+        }
+    }
+    false
+}
+
+/// `path` with its links followed, when it is in a repository.
+priv fn repo_real_in(f: RepoFiles, path: str) -> Result<(str, std.sys.Stat), str> needs { std.sys.Fs } {
+    let _ = repo_absolute(path)?
+    let real = match try gasho.fsx.canonical(path) {
+        .Ok(r) => r
+        .Err(e) => { return .Err(repo_why(e)) }
+    }
+    let m = match try std.sys.Fs.stat(real) {
+        .Ok(m) => m
+        .Err(e) => { return .Err(repo_why(e)) }
+    }
+    if !repo_in_repository(f, real, m.kind == .Dir) { return .Err(FILES_OUTSIDE.clone()) }
+    .Ok((real, m))
+}
+
+priv fn repo_pad9(n: i64) -> str {
+    let s = "$n"
+    while s.len() < 9 { s = "0$s" }
+    s
+}
+
+priv fn repo_hex(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = "".clone()
+    let v = n
+    loop {
+        let d = v % 16
+        out = "${digits[d..d + 1]}$out"
+        v = v / 16
+        if v == 0 { break }
+    }
+    out
+}
+
+priv fn repo_stamp_of(m: std.sys.Stat) -> str {
+    let mt = m.modified.ns
+    let ct = m.changed.ns
+    "${repo_hex(m.dev)}-${repo_hex(m.inode)}-${repo_hex(m.len)}-${mt / 1000000000}.${repo_pad9(mt % 1000000000)}-${ct / 1000000000}.${repo_pad9(ct % 1000000000)}"
+}
+
+/// None where nothing is. The links of the folders above it are followed, not the last one's.
+pub fn RepoFiles.stat(f: RepoFiles, path: str) -> Result<Option<FileStat>, str> needs { std.sys.Fs } {
+    let _ = repo_absolute(path)?
+    let last = repo_name_of(path)
+    let by_parent = !last.is_empty() && last != "." && last != ".." && path != "/"
+    let from: str = if by_parent {
+        match repo_parent_of(path) { .Some(p) => p.clone(), .None => path.clone() }
+    } else {
+        path.clone()
+    }
+    let resolved = match try gasho.fsx.canonical(from) {
+        .Ok(p) => p
+        .Err(e) => {
+            if repo_nothing(e) {
+                let none: Option<FileStat> = .None
+                return .Ok(move none)
+            }
+            return .Err(repo_why(e))
+        }
+    }
+    let itself = if by_parent { repo_joined(resolved, last) } else { resolved }
+    let m = match try std.sys.Fs.stat(itself) {
+        .Ok(m) => m
+        .Err(e) => {
+            if repo_nothing(e) {
+                let none: Option<FileStat> = .None
+                return .Ok(move none)
+            }
+            return .Err(repo_why(e))
+        }
+    }
+    if !repo_in_repository(f, itself, m.kind == .Dir) { return .Err(FILES_OUTSIDE.clone()) }
+    let ms = m.modified.ns / 1000000
+    let modified: u64 = if ms < 0 { 0u64 } else { ms.to_u64() }
+    .Ok(.Some(FileStat { kind: repo_kind_of(m.kind), size: m.len, modified: modified, stamp: repo_stamp_of(m) }))
+}
+
+pub fn RepoFiles.read_folder(f: RepoFiles, path: str) -> Result<Vec<FolderItem>, str> needs { std.sys.Fs } {
+    let (real, m) = repo_real_in(f, path)?
+    if m.kind != .Dir { return .Err(FILES_NOT_A_FOLDER.clone()) }
+    let names: Vec<str> = Vec.new()
+    match try std.sys.Fs.list(real) {
+        .Ok(all) => {
+            for e in all { names.push(e.name.clone()) }
+        }
+        .Err(e) => { return .Err(repo_why(e)) }
+    }
+    names.sort()
+    let out: Vec<FolderItem> = Vec.new()
+    for n in names {
+        if out.len() >= FILES_MAX_ENTRIES { break }
+        let kind: FileNode = match try std.sys.Fs.stat(repo_joined(real, n)) {
+            .Ok(s) => repo_kind_of(s.kind)
+            .Err(_) => .Other
+        }
+        out.push(FolderItem { name: n.clone(), kind: kind })
+    }
+    .Ok(move out)
+}
+
+/// The text of a file; what is no UTF-8 in it is U+FFFD.
+pub fn RepoFiles.read_text(f: RepoFiles, path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let (real, m) = repo_real_in(f, path)?
+    if m.kind != .File { return .Err(FILES_NOT_A_FILE.clone()) }
+    if m.len > FILES_MAX_TEXT { return .Err(FILES_TOO_LARGE.clone()) }
+    match try std.sys.Fs.read(real) {
+        // A file that grew meanwhile.
+        .Ok(bytes) => if bytes.len() > FILES_MAX_TEXT { .Err(FILES_TOO_LARGE.clone()) } else { .Ok(std.text.from_utf8_lossy(bytes)) }
+        .Err(e) => .Err(repo_why(e))
+    }
+}
+
+pub fn RepoFiles.real_path(f: RepoFiles, path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let (real, _) = repo_real_in(f, path)?
+    .Ok(real)
+}

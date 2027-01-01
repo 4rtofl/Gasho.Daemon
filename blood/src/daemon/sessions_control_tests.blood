@@ -8,14 +8,14 @@
 namespace gasho.daemon.sessions
 
 /// The daemon has read the list of sessions once, as it has by the time it is asked.
-priv fn ct_started(f: LtFix, mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn ct_started(f: LtFix, mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let fake = LtFake.Starting(std.sync.Shared.new(std.sync.Mutex.new(lt_start_new(f))))
     lt_refresh(mut d, mut l, fake)
     lt_release(move fake)
 }
 
 /// One request to the socket, with the main loop serving it (the client's end is watched by the loop too): the answer.
-priv fn ct_ask(f: LtFix, mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut control: Vec<gasho.listen.Listener>, file: str, req: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn ct_ask(f: LtFix, mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut control: Vec<gasho.listen.Listener>, file: str, req: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let got = std.bytes.Bytes.new()
     match try std.sys.Unix.connect(file) {
         .Ok(fd) => {
@@ -85,7 +85,7 @@ priv fn ct_close(move control: Vec<gasho.listen.Listener>, mut l: gasho.rt.Loop<
 
 // Rust: the_control_socket_answers_one_json_line_per_request_only_for_its_owner_and_checks_what_it_is_sent
 test "the control socket answers one json line per request only for its owner and checks what it is sent" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -118,7 +118,7 @@ test "the control socket answers one json line per request only for its owner an
 
 // Rust: a_socket_left_behind_by_a_daemon_that_ended_is_replaced
 test "a socket left behind by a daemon that ended is replaced" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?

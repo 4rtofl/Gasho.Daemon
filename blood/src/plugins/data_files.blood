@@ -1,0 +1,188 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The texts a component gives gh as files (`--body-file`, `-F body=@file`: one argument holds 128 KiB at most)
+/// (data_files.rs). gh would open any path as gasho-daemon, past what the component may read: only a file in its
+/// data-dir is taken, opened here without following a symbolic link, and gh is given a copy the component cannot change.
+namespace gasho.plugins
+
+/// GitHub takes 65,536 characters in a body.
+pub const DATA_MAX_TEXT: u64 = 1048576u64
+
+const DATA_NOT_IN_DATA_DIR: str = "gh に渡せるのは、プラグインの data-dir の中の、普通のファイルだけです。"
+
+/// The copies made for a run of gh, and `args` with them: remove them (data_remove) once gh has ended.
+pub struct DataCopied {
+    pub args: Vec<str>
+    pub copies: Vec<str>
+}
+
+/// Removes the copies.
+pub fn data_remove(copies: Vec<str>) needs { std.sys.Fs } {
+    for f in copies {
+        std.sys.Fs.remove(f) catch { _ => {} }
+    }
+}
+
+/// `args` with a copy in the place of each of `files`, which must be in `data_dir`; or a sentence for the person. The
+/// copies are there until data_remove.
+pub fn data_copied(data_dir: str, args: Vec<str>, files: Vec<GhFile>) -> Result<DataCopied, str> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let out = args.clone()
+    let copies: Vec<str> = []
+    for f in files {
+        let arg = out[f.index].clone()
+        let before = arg[0..f.start].clone()
+        let path = arg[f.start..arg.len()].clone()
+        let text = match data_read(data_dir, path) {
+            .Ok(t) => move t
+            .Err(why) => {
+                data_remove(copies)
+                return .Err("このプラグインは、gh に「$path」を渡せません。$why")
+            }
+        }
+        let copy = match data_write(text.view_of()) {
+            .Ok(c) => c.clone()
+            .Err(e) => {
+                data_remove(copies)
+                return .Err("gh に渡すファイルを作れませんでした：$e")
+            }
+        }
+        out[f.index] = "$before$copy"
+        copies.push(move copy)
+    }
+    .Ok(DataCopied { args: move out, copies: move copies })
+}
+
+/// The parts of a path as std::path::Path has them: without empty parts and ".".
+priv fn data_parts(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in path.split("/") {
+        if !p.is_empty() && p != "." { out.push(p.clone()) }
+    }
+    out
+}
+
+priv fn data_read(data_dir: str, path: str) -> Result<std.bytes.Bytes, str> needs { std.os.Libc, std.sys.Fs } {
+    // Path::strip_prefix: by the parts.
+    let dir_parts = data_parts(data_dir)
+    let parts = data_parts(path)
+    if data_dir.starts_with("/") != path.starts_with("/") || parts.len() < dir_parts.len() { return .Err(DATA_NOT_IN_DATA_DIR.clone()) }
+    for i in 0..dir_parts.len() {
+        if parts[i] != dir_parts[i] { return .Err(DATA_NOT_IN_DATA_DIR.clone()) }
+    }
+    let inside: Vec<str> = []
+    for i in dir_parts.len()..parts.len() {
+        inside.push(parts[i].clone())
+    }
+    let fd = match data_open_inside(data_dir, inside) {
+        .Ok(fd) => move fd
+        .Err(e) => { return .Err("$DATA_NOT_IN_DATA_DIR（$e）") }
+    }
+    let text = data_read_all(fd)
+    std.sys.Fs.close_quiet(move fd)
+    let text = match text {
+        .Ok(t) => move t
+        .Err(e) => { return .Err("読めませんでした：$e") }
+    }
+    if text.len() > DATA_MAX_TEXT { return .Err("1 MiB を超えています。".clone()) }
+    .Ok(move text)
+}
+
+/// At most DATA_MAX_TEXT + 1 bytes.
+priv fn data_read_all(fd: std.os.Fd) -> Result<std.bytes.Bytes, str> needs { std.sys.Fs } {
+    let text = std.bytes.Bytes.new()
+    while text.len() <= DATA_MAX_TEXT {
+        match try std.sys.Fs.read_at(fd, text.len(), DATA_MAX_TEXT + 1 - text.len(), mut text) {
+            .Ok(n) => if n == 0 { break },
+            .Err(e) => { return .Err(gasho.fsx.rust_error(e.kind)) }
+        }
+    }
+    .Ok(move text)
+}
+
+/// An error of the system as Rust's io::Error says it.
+priv fn data_errno(e: std.os.Errno) -> str {
+    "${e.message()} (os error ${e.code})"
+}
+
+const DATA_INVALID: str = "invalid input parameter"
+
+/// The regular file `parts` of `dir`, each part opened in the one before it, none of them a symbolic link: what the
+/// component puts there meanwhile cannot lead outside.
+priv fn data_open_inside(dir: str, parts: Vec<str>) -> Result<std.os.Fd, str> needs { std.os.Libc, std.sys.Fs } {
+    for p in parts {
+        if p == ".." || p.contains("\u{0}") { return .Err(DATA_INVALID.clone()) }
+    }
+    let at = match try std.os.DirFd.open_dir(dir) {
+        .Ok(d) => move d
+        .Err(e) => { return .Err(data_errno(e)) }
+    }
+    if parts.is_empty() {
+        at.close_quiet()
+        return .Err(DATA_INVALID.clone())
+    }
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        match try at.open_dir_at_nofollow(parts[i]) {
+            .Ok(next) => {
+                let old = std.mem.replace(mut at, move next)
+                old.close_quiet()
+            }
+            .Err(e) => {
+                at.close_quiet()
+                return .Err(data_errno(e))
+            }
+        }
+        i += 1
+    }
+    // Not blocking: a FIFO waits for a writer when it is opened.
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK | std.os.O_CLOEXEC
+    let opened = try at.open_at_bytes(std.bytes.of_str(parts[i]), flags, 0u32)
+    at.close_quiet()
+    let fd = match opened {
+        .Ok(f) => move f
+        .Err(e) => { return .Err(data_errno(e)) }
+    }
+    let regular = match try std.sys.Fs.stat_fd(fd) {
+        .Ok(s) => s.kind == .File
+        .Err(_) => false
+    }
+    if !regular {
+        std.sys.Fs.close_quiet(move fd)
+        return .Err(DATA_INVALID.clone())
+    }
+    .Ok(move fd)
+}
+
+/// A new file that only this user may read, with `text`.
+priv fn data_write(text: [u8]) -> Result<str, str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let dir = gasho.util.tmp_dir()
+    let pid = gasho.c.C.getpid()
+    let n: u64 = 0
+    loop {
+        let path = gasho.util.join(dir, "gasho-gh-$pid-${gasho.time.now_ms()}-$n")
+        // CreateNew: what is there already, a symbolic link too, is not written to.
+        match try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600u32) {
+            .Ok(fd) => {
+                let wrote = try std.sys.Fs.write_all(fd, text)
+                std.sys.Fs.close_quiet(move fd)
+                match wrote {
+                    .Ok(_) => { return .Ok(move path) }
+                    .Err(e) => {
+                        std.sys.Fs.remove(path) catch { _ => {} }
+                        return .Err(gasho.fsx.rust_error(e.kind))
+                    }
+                }
+            }
+            .Err(e) => {
+                if e.kind == .Exists {
+                    n += 1
+                    continue
+                }
+                return .Err(gasho.fsx.rust_error(e.kind))
+            }
+        }
+    }
+    .Err("".clone())
+}

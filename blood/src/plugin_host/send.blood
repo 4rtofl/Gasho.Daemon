@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The lines gasho-plugin-host sends gasho-hub, none longer than it reads (send.rs): an answer too large goes as an
+// error; what answers nothing is dropped, and the log says its type and size.
+
+namespace gasho.pluginhost
+
+/// The most a line may be, in bytes, its "\n" among them: a little less than gasho-hub reads (8 MiB).
+pub const MAX_LINE_OUT: u64 = 8323072
+pub const ANSWER_TOO_LARGE: str = "答えが大きすぎます（JSON にして 8MB まで）。"
+
+/// The line for a message, or for the error that goes in its place; None when it is dropped. `say` is filled with what
+/// the log is to tell.
+pub fn line_of(m: gasho.proto.PluginHostToHub, mut say: Vec<str>) -> Option<str> {
+    let v = gasho.proto.PluginHostToHub.write(m)
+    let text = gasho.json.write(v)
+    let len = text.len() + 1
+    if len <= MAX_LINE_OUT { return .Some("$text\n") }
+    let kind = v.str_at("type") ?? "?".clone()
+    let instead: Option<gasho.proto.PluginHostToHub> = match m {
+        .PluginResponse(r) => .Some(gasho.proto.PluginHostToHub.PluginResponse(gasho.proto.PluginHostToHubPluginResponse { error: .Some(ANSWER_TOO_LARGE.clone()), request_id: r.request_id.clone(), result: .None }))
+        .PluginViewTree(r) => .Some(gasho.proto.PluginHostToHub.PluginViewTree(gasho.proto.PluginHostToHubPluginViewTree { error: .Some(ANSWER_TOO_LARGE.clone()), request_id: r.request_id.clone(), revision: .None, tree: .None }))
+        .PluginViewResult(r) => .Some(gasho.proto.PluginHostToHub.PluginViewResult(gasho.proto.PluginHostToHubPluginViewResult { error: .Some(ANSWER_TOO_LARGE.clone()), request_id: r.request_id.clone(), screen: .None }))
+        _ => .None
+    }
+    let what = if instead is .Some(_) { "an error goes instead" } else { "it is dropped" }
+    say.push("a message ($kind) of $len bytes is too large for gasho-hub: $what")
+    match move instead {
+        .Some(e) => .Some("${gasho.json.write(gasho.proto.PluginHostToHub.write(e))}\n")
+        .None => .None
+    }
+}

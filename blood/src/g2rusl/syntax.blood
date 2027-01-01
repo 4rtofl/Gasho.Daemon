@@ -1,0 +1,317 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// syntax.rs: a text's syntax tree. Every name is a number, so that a calculation compares numbers. The expressions and
+// elements are kept in the Document and named by their place in it.
+
+namespace gasho.g2rusl
+
+/// Bytes of the source.
+@derive(Copy, Eq)
+pub struct Span {
+    at: u64
+    len: u64
+}
+
+pub fn span_of(from: u64, to: u64) -> Span {
+    Span { at: from, len: if to > from { to - from } else { 0 } }
+}
+
+pub struct Names {
+    all: Vec<str>
+    of: Map<str, u64>
+}
+
+pub fn Names.new() -> Names {
+    Names { all: Vec.new(), of: Map.new() }
+}
+
+pub fn Names.add(mut n: Names, t: str) -> u64 {
+    if n.of.lookup(t) is .Some(i) {
+        return i
+    }
+    let i = n.all.len()
+    n.all.push(t.clone())
+    n.of.insert(t.clone(), i)
+    i
+}
+
+pub struct Expr {
+    span: Span
+    /// How deep it is nested, itself included.
+    height: u64
+    kind: ExprKind
+}
+
+pub struct RecordPair {
+    name: str
+    value: u64
+}
+
+pub struct CallExpr {
+    name: u64
+    /// The language's own function of this name.
+    function: Option<gasho.g2rusl.catalog.Function>
+    arguments: Vec<u64>
+}
+
+/// (x, y) => a value, or parts. `body` is an element where `part`.
+pub struct Lambda {
+    parameters: Vec<u64>
+    part: bool
+    body: u64
+}
+
+@derive(Copy, Eq)
+pub enum Operator {
+    Or
+    And
+    Equal
+    Unequal
+    AtMost
+    AtLeast
+    Less
+    More
+    Add
+    Subtract
+    Multiply
+    Divide
+    Remainder
+}
+
+pub fn Operator.written(o: Operator) -> str {
+    match o {
+        .Or => "||"
+        .And => "&&"
+        .Equal => "=="
+        .Unequal => "!="
+        .AtMost => "<="
+        .AtLeast => ">="
+        .Less => "<"
+        .More => ">"
+        .Add => "+"
+        .Subtract => "-"
+        .Multiply => "*"
+        .Divide => "/"
+        .Remainder => "%"
+    }
+}
+
+pub fn Operator.compares(o: Operator) -> bool {
+    o == Operator.AtMost || o == Operator.AtLeast || o == Operator.Less || o == Operator.More
+}
+
+pub enum ExprKind {
+    Literal(Value)
+    /// `text ${expression}`, in pieces.
+    Template(Vec<u64>)
+    List(Vec<u64>)
+    Record(Vec<RecordPair>)
+    Name(u64)
+    Field { of: u64, name: str }
+    Index { of: u64, by: u64 }
+    Not(u64)
+    Negate(u64)
+    /// condition ? then : otherwise
+    If { cond: u64, then: u64, otherwise: u64 }
+    Binary { operator: Operator, left: u64, right: u64 }
+    Call(CallExpr)
+    Method { of: u64, name: str, arguments: Vec<u64> }
+    Lambda(Lambda)
+    /// What could not be read: nothing more is said of it.
+    Lost
+}
+
+@derive(Copy)
+pub struct Item {
+    item: u64
+    index: u64
+}
+
+pub struct Element {
+    name: str
+    /// Its name in the tag.
+    span: Span
+    /// None when there is no such part.
+    part: Option<gasho.g2rusl.catalog.Part>
+    attributes: Vec<SynAttribute>
+    children: Vec<Child>
+    /// Of an Each: the item's name, and its index's.
+    item: Option<Item>
+}
+
+pub struct SynAttribute {
+    name: str
+    span: Span
+    value: u64
+}
+
+pub enum Child {
+    Words { text: str, span: Span }
+    Value(u64)
+    Part(u64)
+}
+
+@derive(Copy, Eq)
+pub enum Keyword {
+    Data
+    State
+    Let
+    Live
+}
+
+pub fn Keyword.read(word: str) -> Option<Keyword> {
+    .Some(match word {
+        "data" => Keyword.Data
+        "state" => Keyword.State
+        "let" => Keyword.Let
+        "live" => Keyword.Live
+        _ => { return .None }
+    })
+}
+
+pub fn Keyword.written(k: Keyword) -> str {
+    match k {
+        .Data => "data"
+        .State => "state"
+        .Let => "let"
+        .Live => "live"
+    }
+}
+
+pub struct Declaration {
+    keyword: Keyword
+    name: u64
+    /// The name.
+    span: Span
+    value: u64
+}
+
+pub struct Document {
+    names: Names
+    exprs: Vec<Expr>
+    elements: Vec<Element>
+    declarations: Vec<Declaration>
+    root: Option<u64>
+    /// Something could not be read, so that what seems to be missing or unused may be there.
+    lost: bool
+    /// The parts end before they are closed.
+    cut: bool
+}
+
+pub fn Document.text(d: Document, name: u64) -> str {
+    d.names.all[name].clone()
+}
+
+pub fn Document.literal_of(d: Document, e: u64) -> Option<Value> {
+    match d.exprs[e].kind {
+        .Literal(v) => .Some(v.clone())
+        _ => .None
+    }
+}
+
+pub fn Document.literal_text(d: Document, e: u64) -> Option<str> {
+    match d.exprs[e].kind {
+        .Literal(v) => match v { .Text(t) => .Some(t.clone()), _ => .None }
+        _ => .None
+    }
+}
+
+pub fn Document.literal_number(d: Document, e: u64) -> Option<f64> {
+    match d.exprs[e].kind {
+        .Literal(v) => match v { .Number(n) => .Some(n), _ => .None }
+        _ => .None
+    }
+}
+
+pub fn Document.is_literal(d: Document, e: u64) -> bool {
+    match d.exprs[e].kind {
+        .Literal(_) => true
+        _ => false
+    }
+}
+
+pub fn Document.is_lambda(d: Document, e: u64) -> bool {
+    match d.exprs[e].kind {
+        .Lambda(_) => true
+        _ => false
+    }
+}
+
+/// The expressions right under it.
+pub fn Document.under(d: Document, e: u64) -> Vec<u64> {
+    match d.exprs[e].kind {
+        .Literal(_) | .Name(_) | .Lost => Vec.new()
+        .Template(all) => all.clone()
+        .List(all) => all.clone()
+        .Record(fields) => {
+            let out: Vec<u64> = Vec.new()
+            for f in fields { out.push(f.value) }
+            out
+        }
+        .Field { of, name: _ } => [of]
+        .Not(of) => [of]
+        .Negate(of) => [of]
+        .Index { of, by } => [of, by]
+        .Binary { operator: _, left, right } => [left, right]
+        .If { cond, then, otherwise } => [cond, then, otherwise]
+        .Call(call) => call.arguments.clone()
+        .Method { of, name: _, arguments } => {
+            let out: Vec<u64> = [of]
+            for a in arguments { out.push(a) }
+            out
+        }
+        .Lambda(l) => if l.part { Vec.new() } else { [l.body] }
+    }
+}
+
+pub fn Element.attribute(el: Element, name: str) -> Option<u64> {
+    for i in 0..el.attributes.len() {
+        if el.attributes[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The expression of the attribute of this name.
+pub fn Element.value_of(el: Element, name: str) -> Option<u64> {
+    for i in 0..el.attributes.len() {
+        if el.attributes[i].name == name {
+            return .Some(el.attributes[i].value)
+        }
+    }
+    .None
+}
+
+/// The elements right between its tags.
+pub fn Element.parts_in(el: Element) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for c in el.children {
+        match c {
+            .Part(e) => out.push(e)
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The lambda a declaration is.
+pub fn Document.lambda_of(d: Document, declaration: u64) -> Option<Lambda> {
+    match d.exprs[d.declarations[declaration].value].kind {
+        .Lambda(l) => .Some(l.clone())
+        _ => .None
+    }
+}
+
+/// The call of a live value's source: its name and what it is given.
+pub fn Document.source_of(d: Document, declaration: u64) -> Option<CallExpr> {
+    if d.declarations[declaration].keyword != Keyword.Live {
+        return .None
+    }
+    match d.exprs[d.declarations[declaration].value].kind {
+        .Call(c) => .Some(c.clone())
+        _ => .None
+    }
+}

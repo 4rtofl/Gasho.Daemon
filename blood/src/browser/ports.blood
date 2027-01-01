@@ -1,0 +1,240 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/ports.rs: the TCP ports that the person's processes listen on, for the app to offer as pages. Read from the
+// system's own lists (/proc on Linux, lsof on macOS): no port is connected to, and of a process only its name is told,
+// since its arguments may hold secrets.
+
+namespace gasho.browser
+
+const PORT_LIMIT: u64 = 100u64
+const PORT_NAME: u64 = 100u64
+
+const PORTS_UNREAD: str = "待ち受けているポートを読めませんでした："
+
+/// The process that listens on a port, when it can be told.
+pub struct Owner {
+    pub pid: i32
+    pub name: str
+}
+
+/// A port, and who listens on it.
+pub struct Found {
+    pub port: u64
+    pub process: Option<Owner>
+}
+
+priv struct PortName {
+    port: u64
+    name: Option<str>
+}
+
+/// `skip` is the process groups that are left out (the browsers' Chromiums), as gasho-daemon itself is.
+pub fn listening(skip: Vec<i32>) -> Result<Vec<gasho.proto.BrowserPort>, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match found() {
+        .Ok(all) => {
+            let me = gasho.c.C.getpid()
+            let kept: Vec<Found> = []
+            for f in all {
+                let ours = match f.process {
+                    .Some(o) => {
+                        let group = gasho.c.C.getpgid(o.pid)
+                        let mine = o.pid == me
+                        for g in skip {
+                            if g == group { mine = true }
+                        }
+                        mine
+                    }
+                    .None => false
+                }
+                if !ours {
+                    let process: Option<Owner> = match f.process {
+                        .Some(o) => .Some(Owner { pid: o.pid, name: o.name.clone() })
+                        .None => .None
+                    }
+                    kept.push(Found { port: f.port, process: move process })
+                }
+            }
+            .Ok(port_list(kept))
+        }
+        .Err(e) => .Err(move e)
+    }
+}
+
+/// One entry a port, sorted, the first name that is known, at most PORT_LIMIT.
+pub fn port_list(all: Vec<Found>) -> Vec<gasho.proto.BrowserPort> {
+    let list: Vec<PortName> = []
+    for f in all {
+        let name: Option<str> = .None
+        if f.process is .Some(o) {
+            let s = tab_clip(o.name, PORT_NAME)
+            if !s.is_empty() { name = .Some(move s) }
+        }
+        // Kept in order of the port.
+        let at: u64 = 0
+        while at < list.len() && list[at].port < f.port { at += 1 }
+        if at < list.len() && list[at].port == f.port {
+            if list[at].name.is_none() { list[at].name = move name }
+        } else {
+            let _ = try list.insert(at, PortName { port: f.port, name: move name })
+        }
+    }
+    let out: Vec<gasho.proto.BrowserPort> = []
+    for p in list {
+        if out.len() == PORT_LIMIT { break }
+        out.push(gasho.proto.BrowserPort { port: p.port.to_i64(), process: p.name.clone() })
+    }
+    out
+}
+
+priv fn tab_clip(s: str, most: u64) -> str {
+    let b = std.bytes.of_str(s)
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < b.len() && n < most {
+        at += 1
+        while at < b.len() && (b[at] & 192u8) == 128u8 { at += 1 }
+        n += 1
+    }
+    s[0..at].clone()
+}
+
+pub fn found() -> Result<Vec<Found>, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    if std.os.target() is .MacOs { from_lsof_run() } else { from_proc("/proc", gasho.c.C.getuid()) }
+}
+
+/// The sockets that listen, and the process that has each (`proc` is /proc).
+pub fn from_proc(proc: str, uid: u32) -> Result<Vec<Found>, str> needs { std.sys.Fs } {
+    let me = "$uid"
+    let sockets: Vec<Socket> = []
+    for file in ["$proc/net/tcp", "$proc/net/tcp6"] {
+        match try { std.sys.Fs.read(file.clone())? } {
+            .Ok(bytes) => {
+                let text = std.text.from_utf8_lossy(bytes)
+                let first = true
+                for l in text.split("\n") {
+                    if first {
+                        first = false
+                        continue
+                    }
+                    if listener(l, me) is .Some(s) { sockets.push(move s) }
+                }
+            }
+            .Err(e) => {
+                // Without IPv6 there is no tcp6.
+                if file.ends_with("6") { continue }
+                return .Err("$PORTS_UNREAD${io_words(e)}")
+            }
+        }
+    }
+    let owners: Map<str, i32> = Map.new()
+    if try { std.sys.Fs.list(proc)? } is .Ok(entries) {
+        for p in entries {
+            let pid = match gasho.js.digits_of(p.name) { .Some(n) => n.to_i32(), .None => { continue } }
+            // Those of others cannot be read.
+            let fd_dir = "$proc/${p.name}/fd"
+            if try { std.sys.Fs.list(fd_dir)? } is .Ok(fds) {
+                for fd in fds {
+                    if try { std.sys.Fs.read_link("$fd_dir/${fd.name}")? } is .Ok(to) {
+                        if to.starts_with("socket:[") && to.ends_with("]") {
+                            let inode = to[8..(to.len() - 1)].clone()
+                            if !owners.contains(inode) { let _ = owners.put(move inode, pid) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let out: Vec<Found> = []
+    for s in sockets {
+        let process: Option<Owner> = .None
+        let found_pid: Option<i32> = try owners.get(s.inode)
+        if found_pid is .Some(pid) {
+            let name = match try { std.sys.Fs.read("$proc/$pid/comm")? } {
+                .Ok(t) => std.text.from_utf8_lossy(t).trim()
+                .Err(_) => "".clone()
+            }
+            process = .Some(Owner { pid: pid, name: move name })
+        }
+        out.push(Found { port: s.port, process: move process })
+    }
+    .Ok(move out)
+}
+
+pub struct Socket {
+    pub port: u64
+    pub inode: str
+}
+
+priv fn words_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in line.split(" ") {
+        let t = w.trim()
+        if !t.is_empty() { out.push(move t) }
+    }
+    out
+}
+
+/// The port and the inode of a line of /proc/net/tcp that is a socket of the user `uid` that listens.
+pub fn listener(line: str, uid: str) -> Option<Socket> {
+    let f = words_of(line)
+    // 0A: LISTEN.
+    if f.len() < 10u64 || f[3] != "0A" || f[7] != uid { return .None }
+    let parts = f[1].split(":")
+    if parts.len() == 0u64 { return .None }
+    let port: u64 = 0
+    let hex = std.bytes.of_str(parts[parts.len() - 1])
+    if hex.len() == 0u64 { return .None }
+    for c in hex {
+        let v: u8 = if c >= '0' && c <= '9' {
+            c - '0'
+        } else if c >= 'a' && c <= 'f' {
+            c - 'a' + 10
+        } else if c >= 'A' && c <= 'F' {
+            c - 'A' + 10
+        } else {
+            return .None
+        }
+        port = port * 16u64 + v.to_u64()
+        if port > 65535u64 { return .None }
+    }
+    .Some(Socket { port: port, inode: f[9].clone() })
+}
+
+priv fn from_lsof_run() -> Result<Vec<Found>, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let me = "${gasho.c.C.getuid()}"
+    let args: Vec<str> = ["-nP", "-a", "-u", me, "-iTCP", "-sTCP:LISTEN", "+c", "0", "-F", "pcn"]
+    match try gasho.proc.run("/usr/sbin/lsof", args, gasho.proc.Run {}) {
+        .Ok(out) => .Ok(from_lsof(out.stdout))
+        // It ends with 1 when there are none, too.
+        .Err(e) => if e.code.is_some() && !e.killed { .Ok(from_lsof(e.stdout)) } else { .Err("$PORTS_UNREAD${e.message}") }
+    }
+}
+
+/// `lsof -F pcn`: a process's ID (p) and name (c), then the address (n) of each of its sockets.
+pub fn from_lsof(text: str) -> Vec<Found> {
+    let pid: i32 = 0
+    let name = "".clone()
+    let out: Vec<Found> = []
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let kind = std.bytes.of_str(line)[0]
+        let value = line[1..line.len()].clone()
+        if kind == 'p' {
+            pid = match gasho.js.digits_of(value) { .Some(n) => n.to_i32(), .None => 0i32 }
+            name = "".clone()
+        } else if kind == 'c' {
+            // It writes a space as \x20.
+            name = value.replace("\\x20", " ")
+        } else if kind == 'n' {
+            let parts = value.split(":")
+            if parts.len() > 0u64 {
+                if gasho.js.digits_of(parts[parts.len() - 1]) is .Some(port) {
+                    if port <= 65535u64 { out.push(Found { port: port, process: .Some(Owner { pid: pid, name: name.clone() }) }) }
+                }
+            }
+        }
+    }
+    out
+}

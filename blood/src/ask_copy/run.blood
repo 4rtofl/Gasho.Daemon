@@ -156,14 +156,34 @@ pub fn run_copy(move c: CopyJob) -> CopyAnswer needs { std.sys.Fs, std.sys.Proce
 }
 
 /// A copy's folder left before that is to be cleaned up.
+pub struct SweepAgy {
+    pub account: str
+    pub agy: AgyClean
+}
+
 pub struct SweepJob {
     pub root: str
     pub claude_dir: str
-    /// The agy of "home" (the conversations agy's copies left are removed with it).
-    pub agy: gasho.session_run.RunSpec
-    pub agy_home: str
+    /// The agy of each account of Antigravity (the conversations agy's copies left are removed with the account of
+    /// their fork), and the account taken when that one is gone.
+    pub agys: Vec<SweepAgy>
+    pub agy_default: str
     /// The sessions of ACP agents: never removed.
     pub sessions: Vec<str>
+}
+
+/// The agy of `account`, else that of `otherwise` (accounts.rs agy_account).
+priv fn agy_of(agys: Vec<SweepAgy>, account: str, otherwise: str) -> Option<AgyClean> {
+    for wanted in [account.clone(), otherwise.clone()] {
+        for a in agys {
+            if a.account == wanted {
+                let homes: Vec<str> = []
+                for h in a.agy.homes { homes.push(h.clone()) }
+                return .Some(AgyClean { spec: gasho.session_run.RunSpec { program: a.agy.spec.program.clone(), env: a.agy.spec.env.clone() }, homes: move homes })
+            }
+        }
+    }
+    .None
 }
 
 /// Removes what the copies left that a gasho-daemon ended in the middle of (when this one starts). A folder that is not
@@ -190,11 +210,9 @@ pub fn sweep(move s: SweepJob) needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
             if !is_copy_id(c) || s.sessions.contains(c) { left.agy_conversation = .None }
         }
         gasho.util.log("cleaning up the copy $dir left before")
-        // unported: the account of the fork (accounts): that of "home".
+        let account = match left.agy_account { .Some(a) => a.clone(), .None => s.agy_default.clone() }
         let agy: Option<AgyClean> = if left.agy_conversation.is_some() {
-            let homes: Vec<str> = []
-            homes.push(s.agy_home.clone())
-            .Some(AgyClean { spec: gasho.session_run.RunSpec { program: s.agy.program.clone(), env: s.agy.env.clone() }, homes: move homes })
+            agy_of(s.agys, account, s.agy_default)
         } else {
             .None
         }

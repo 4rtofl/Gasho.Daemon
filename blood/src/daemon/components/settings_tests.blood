@@ -1,0 +1,360 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// wasm_plugins/tests.rs: limits of what is given and answered, the sessions that stop, shared values, and what is
+// declared anew.
+
+namespace gasho.daemon.components
+
+// Rust: an_answer_too_large_for_the_gasho_server_is_an_error (the connection puts the error in its place)
+test "an answer too large for the Gasho server is an error" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.start()
+            for (mb, large) in [(17u64, true), (14u64, false)] {
+                let id = r.send("probe", "big", "{\"mb\":$mb}", 60000i64, false)
+                let said = r.reply_of("plugin.response", id)
+                let text = gasho.json.write(said)
+                let message = match try gasho.proto.DaemonToHub.read(move said) {
+                    .Ok(m) => m.clone()
+                    .Err(e) => {
+                        assert e.message == ""
+                        continue
+                    }
+                }
+                let hub = gasho.hub.new()
+                hub.ready = true
+                hub.send(move message)
+                if large {
+                    assert text.len() > 17000000 && hub.pending() < 1000
+                } else {
+                    assert hub.pending() > 14000000
+                }
+            }
+            let (state, _) = r.state("probe")
+            assert state == "running"
+        }
+    }
+}
+
+// Rust: a_long_error_of_init_leaves_plugin_status_with_every_plugin (the connection cuts the error)
+test "a long error of init leaves plugin.status with every plugin" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            let bad = r.entry("bad", r.sha, [], [])
+            set_setting(mut bad, "initErrorMb", "17")
+            r.update([r.probe(), move bad])
+            r.running("probe")
+            let error = r.until_state("bad", "failed")
+            assert error.starts_with("xxxxxxxx")
+            let plugins: Vec<gasho.proto.DaemonPluginStatus> = Vec.new()
+            for s in r.h.status() { plugins.push(s.clone()) }
+            let hub = gasho.hub.new()
+            hub.ready = true
+            hub.send(gasho.proto.DaemonToHub.PluginStatus(gasho.proto.DaemonToHubPluginStatus { api: "1.31".clone(), plugins: move plugins, wasm_api: Option.Some(gasho.wasm.API.clone()) }))
+            assert hub.pending() > 2000 && hub.pending() < 5000
+        }
+    }
+}
+
+// Rust: a_shared_value_of_more_than_64_kb_is_an_error_and_is_not_sent
+test "a shared value of more than 64 KB is an error and is not sent" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.start()
+            // As JSON, with its quotes.
+            let over = "x".repeat(65535)
+            let said = r.call("shared-set", "{\"key\":\"k\",\"value\":\"$over\"}")
+            assert text_of(said, "user") == "値が大きすぎます（64KB まで）。"
+            let fits = "x".repeat(65534)
+            let id = r.send("probe", "shared-set", "{\"key\":\"k\",\"value\":\"$fits\"}", 15000i64, false)
+            let set = r.take("plugin.shared.set")
+            assert text_of(set, "value").len() == 65534
+            r.h.shared_result(text_of(set, "requestId"), Option<str>.None)
+            assert gasho.json.write(ok_of(r.answer_of("probe", "shared-set", id))) == "{}"
+        }
+    }
+}
+
+// Rust: what_is_given_to_the_host_in_one_call_has_a_limit
+test "what is given to the host in one call has a limit" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry("probe", r.sha, ["process"], ["claude"]), r.entry("other", r.sha, [], [])])
+            r.running("probe")
+            r.running("other")
+            let large = "x".repeat(5242880)
+            for (method, params) in [("gh-read", "{\"args\":[\"$large\"]}"), ("run", "{\"command\":\"claude\",\"args\":[],\"stdin\":\"$large\"}"), ("run", "{\"command\":\"claude\",\"args\":[\"$large\"]}"), ("spawn", "{\"command\":\"claude\",\"args\":[\"$large\"]}"), ("hub", "{\"method\":\"x\",\"params\":{\"a\":\"$large\"}}"), ("shared-set", "{\"key\":\"$large\",\"value\":1}")] {
+                let said = r.call(method, params)
+                let why = match said.get("error") { .Some(_) => text_of(said, "error"), .None => text_of(said, "user") }
+                assert why == GIVEN_TOO_MUCH
+            }
+            let said = r.write_call("gh-write", "{\"args\":[\"$large\"],\"repo\":\"o/r\"}")
+            assert text_of(said, "error") == GIVEN_TOO_MUCH
+            for m in r.sent {
+                let kind = text_of(m, "type")
+                assert kind != "plugin.hub.call" && kind != "plugin.shared.set"
+            }
+            // What the plugins give is let through: 1 MB to a command's stdin.
+            let stdin = "x".repeat(1048576)
+            let ran = r.call("run", "{\"command\":\"claude\",\"stdin\":\"$stdin\"}")
+            assert text_of(ran, "stdout").contains(stdin)
+            let (state, _) = r.state("probe")
+            assert state == "running"
+
+            assert error_of(r.call_of("probe", "big", "{\"mb\":70}", false)) == gasho.wasm.COPIED_TOO_MUCH
+            assert r.until_state("probe", "failed") == gasho.wasm.COPIED_TOO_MUCH
+            assert text_of(ok_of(r.call_of("other", "echo", "{}", false)), "caller") == "app"
+        }
+    }
+}
+
+// Rust: a_session_that_stopped_is_asked_of_the_parts
+test "a session that stopped is asked of the parts" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.start()
+            assert r.h.hears_session_stop()
+            let s = a_session("s1")
+            s.cwd = "/w".clone()
+            r.h.session_stop(move s)
+            let end = std.sys.Clock.now() + 20000000000u64
+            while r.h.stopped.len() == 0 {
+                assert std.sys.Clock.now() < end
+                r.sleep(10)
+            }
+            let (session, said) = r.h.stopped[0].clone()
+            assert session == "s1"
+            match said {
+                .Some(n) => { assert n.plugin == "probe" && n.title == "probe: s1" && (n.body ?? "".clone()) == "/w" }
+                .None => { assert false }
+            }
+        }
+    }
+}
+
+// Rust: shared_values_are_set_through_the_gasho_server_and_hub_has_no_part
+test "shared values are set through the Gasho server, and hub has no part" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            let e = r.probe()
+            set_shared(mut e, "k", "1")
+            r.update([e.clone()])
+            r.running("probe")
+            assert at(r.call("shared-get", "{\"key\":\"k\"}"), "value") == "1"
+            let id = r.send("probe", "shared-set", "{\"key\":\"k\",\"value\":2}", 15000i64, false)
+            let set = r.take("plugin.shared.set")
+            assert text_of(set, "key") == "k" && at(set, "value") == "2"
+            r.h.shared_result(text_of(set, "requestId"), Option<str>.None)
+            assert gasho.json.write(ok_of(r.answer_of("probe", "shared-set", id))) == "{}"
+            assert at(r.call("shared-get", "{\"key\":\"k\"}"), "value") == "2"
+            assert text_of(r.call("hub", "{}"), "user") == NOT_RELAYED
+            // A part is told of what it set itself too, once the Gasho server gives it to every part.
+            set_shared(mut e, "k", "2")
+            let told = r.told(move e)
+            assert told.len() == 1 && told[0] == "shared k"
+        }
+    }
+}
+
+// Rust: settings_changed_while_a_part_starts_reach_it
+test "settings changed while a part starts reach it" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            let was = r.probe()
+            set_setting(mut was, "mode", "\"a\"")
+            let now = was.clone()
+            set_setting(mut now, "mode", "\"b\"")
+            r.change_while_starting(move was, now.clone())
+            assert at(r.call("info", "{}"), "settings/mode") == "\"b\""
+            let told = r.told(move now)
+            assert told.len() == 1 && told[0] == "settings null"
+        }
+    }
+}
+
+// Rust: shared_values_changed_while_a_part_starts_reach_it
+test "shared values changed while a part starts reach it" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            let was = r.probe()
+            for k in ["kept", "changed", "removed"] { set_shared(mut was, k, "1") }
+            let now = r.probe()
+            set_shared(mut now, "kept", "1")
+            set_shared(mut now, "changed", "2")
+            set_shared(mut now, "added", "3")
+            r.change_while_starting(move was, now.clone())
+            for (k, v) in [("kept", "1"), ("changed", "2"), ("added", "3"), ("removed", "null")] {
+                let said = at(r.call("shared-get", "{\"key\":\"$k\"}"), "value")
+                assert said == v || (v == "null" && said == "")
+            }
+            let told = r.told(move now)
+            assert told.len() == 3
+            for t in ["shared added", "shared changed", "shared removed"] { assert told.contains(t.clone()) }
+        }
+    }
+}
+
+// Rust: a_part_is_told_nothing_when_nothing_changed_while_it_started
+test "a part is told nothing when nothing changed while it started" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            let e = r.probe()
+            set_setting(mut e, "mode", "\"a\"")
+            set_shared(mut e, "k", "1")
+            r.change_while_starting(e.clone(), e.clone())
+            assert r.told(move e).len() == 0
+        }
+    }
+}
+
+priv fn declared(r: Rig, permissions: [str], commands: [str], hears_stop: bool) -> gasho.proto.DaemonPluginEntry {
+    let e = r.entry("probe", r.sha, permissions, commands)
+    e.session_stop = if hears_stop { Option.Some(true) } else { Option.None }
+    e
+}
+
+// Rust: what_is_declared_anew_with_the_same_component_is_what_runs
+test "what is declared anew with the same component is what runs" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([declared(r, [], ["echo"], false)])
+            r.running("probe")
+            assert r.run("echo", "[\"a\"]") == NO_PROCESS
+            r.update([declared(r, ["process"], ["echo"], false)])
+            r.running("probe")
+            assert r.run("echo", "[\"a\"]") == "a\n"
+            assert r.run("printf", "[\"a\"]").starts_with(NOT_A_COMMAND)
+            r.update([declared(r, ["process"], ["echo", "printf"], false)])
+            r.running("probe")
+            assert r.run("printf", "[\"a\"]") == "a"
+            assert !r.h.hears_session_stop()
+            r.update([declared(r, ["process"], ["echo", "printf"], true)])
+            r.running("probe")
+            assert r.h.hears_session_stop()
+        }
+    }
+}
+
+// Rust: what_is_declared_anew_while_a_part_starts_is_what_runs
+test "what is declared anew while a part starts is what runs" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.change_while_starting(r.entry("probe", r.sha, ["process"], ["printf"]), r.entry("probe", r.sha, ["process"], ["echo"]))
+            assert r.run("echo", "[\"a\"]") == "a\n"
+            assert r.run("printf", "[\"a\"]").starts_with(NOT_A_COMMAND)
+        }
+    }
+}
+
+// Rust: a_part_that_failed_is_started_again_when_it_is_declared_anew
+test "a part that failed is started again when it is declared anew" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+        defer tmp.close() catch { _ => {} }
+        let r = rig(tmp.path(), vec_of("not the component"))
+        defer r.close_all()
+        let other = gasho.wasm.sha256_hex(std.bytes.of_str("another"))
+        r.update([r.entry("probe", other, [], [])])
+        let _ = r.until_state("probe", "failed")
+        r.update([r.entry("probe", other, [], [])])
+        r.sleep(50)
+        let (state, _) = r.state("probe")
+        assert state == "failed" && r.fetched == 1
+        r.update([r.entry("probe", other, [], ["echo"])])
+        r.until_fetched(2)
+    }
+}
+
+// Rust: settings_and_shared_values_alone_are_told_to_the_part_that_runs
+test "settings and shared values alone are told to the part that runs" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            let e = r.entry("probe", r.sha, ["process"], ["echo"])
+            r.update([e.clone()])
+            r.running("probe")
+            set_setting(mut e, "mode", "\"b\"")
+            set_shared(mut e, "k", "1")
+            r.update([e.clone()])
+            let (state, _) = r.state("probe")
+            assert state == "running"
+            assert at(r.call("info", "{}"), "settings/mode") == "\"b\""
+            let told = r.told(move e)
+            assert told.len() == 2 && told[0] == "settings null" && told[1] == "shared k"
+        }
+    }
+}
+
+// Rust: a_replaced_version_that_fails_late_leaves_the_new_one_running
+test "a replaced version that fails late leaves the new one running" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.gate = 0
+            r.other_gate = 0
+            r.update([r.entry("probe", gasho.wasm.sha256_hex(std.bytes.of_str("old")), [], [])])
+            r.until_fetched(1)
+            r.update([r.probe()])
+            r.until_fetched(2)
+            r.other_gate = 1
+            r.sleep(200)
+            let (state, error) = r.state("probe")
+            assert state == "stopped" && error == ""
+            r.gate = 1
+            r.running("probe")
+            assert text_of(r.call("info", "{}"), "version") == r.sha
+        }
+    }
+}

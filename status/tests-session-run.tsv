@@ -252,22 +252,22 @@ launch::tests::in_a_submodule_the_memory_is_named_after_its_folder_and_in_a_work
 launch::tests::in_a_folder_outside_git_the_memory_is_named_after_the_folder	ported	blood/src/daemon/sessions_accounts_launch_tests.blood "in a folder outside git the memory is named after the folder"
 launch::tests::a_memory_folder_the_person_set_is_left_as_it_is	ported	blood/src/daemon/sessions_accounts_launch_tests.blood "a memory folder the person set is left as it is"
 launch::tests::where_claude_codes_name_for_the_folder_is_not_sure_no_memory_folder_is_given	ported	blood/src/daemon/sessions_accounts_launch_tests.blood "where claude codes name for the folder is not sure no memory folder is given"
-launch::tests::in_use::a_session_that_runs_but_is_not_listed_keeps_its_worktree	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::in_use::a_session_gasho_started_that_runs_but_is_not_listed_keeps_its_worktree	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::in_use::a_session_left_out_of_the_list_while_the_changes_are_counted_keeps_its_worktree	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::in_use::a_worktree_a_session_is_starting_in_is_not_removed	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::in_use::a_worktree_a_session_did_not_start_in_is_removed	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::in_use::a_worktree_a_session_begins_to_start_in_while_its_changes_are_counted_is_not_removed	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::in_use::a_worktree_a_session_begins_to_start_in_while_the_others_are_ended_is_not_removed	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::plugins::a_session_a_plugin_starts_has_the_models_picked_in_gasho_unless_it_says_another	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::plugins::a_plugin_starts_no_agent_nor_profile_that_is_not_known	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::plugins::a_session_a_plugin_starts_with_tables_has_the_guide_to_them	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::plugins::a_session_a_plugin_starts_has_no_orchestration_tools	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::plugins::a_session_uses_its_worktree_while_it_works_waits_or_was_used_a_short_while_ago	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::plugins::a_worktree_that_is_used_is_not_removed_and_one_that_is_not_goes_with_its_sessions	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::plugins::a_worktree_is_not_removed_as_unused_without_the_gasho_server	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::plugins::a_worktree_is_not_removed_as_unused_when_the_sessions_could_not_be_read	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
-launch::tests::plugins::a_worktree_that_is_not_used_is_removed_where_there_is_no_claude_code	unported	プラグインの作業（daemon/plugin_work.rs：worktree_in_use・used_by・launch_for_plugin）が未移植
+launch::tests::in_use::a_session_that_runs_but_is_not_listed_keeps_its_worktree	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::in_use::a_session_gasho_started_that_runs_but_is_not_listed_keeps_its_worktree	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::in_use::a_session_left_out_of_the_list_while_the_changes_are_counted_keeps_its_worktree	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::in_use::a_worktree_a_session_is_starting_in_is_not_removed	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::in_use::a_worktree_a_session_did_not_start_in_is_removed	ported	blood/src/daemon/plugins_launch_tests.blood (the aborted start: a flow cannot be aborted here)
+launch::tests::in_use::a_worktree_a_session_begins_to_start_in_while_its_changes_are_counted_is_not_removed	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::in_use::a_worktree_a_session_begins_to_start_in_while_the_others_are_ended_is_not_removed	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::plugins::a_session_a_plugin_starts_has_the_models_picked_in_gasho_unless_it_says_another	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::plugins::a_plugin_starts_no_agent_nor_profile_that_is_not_known	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::plugins::a_session_a_plugin_starts_with_tables_has_the_guide_to_them	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::plugins::a_session_a_plugin_starts_has_no_orchestration_tools	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::plugins::a_session_uses_its_worktree_while_it_works_waits_or_was_used_a_short_while_ago	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::plugins::a_worktree_that_is_used_is_not_removed_and_one_that_is_not_goes_with_its_sessions	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::plugins::a_worktree_is_not_removed_as_unused_without_the_gasho_server	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::plugins::a_worktree_is_not_removed_as_unused_when_the_sessions_could_not_be_read	ported	blood/src/daemon/plugins_launch_tests.blood
+launch::tests::plugins::a_worktree_that_is_not_used_is_removed_where_there_is_no_claude_code	ported	blood/src/daemon/plugins_launch_tests.blood
 asleep::tests::a_session_left_alone_ends_with_its_terminal_stays_listed_as_it_was_and_can_still_be_read	ported	blood/src/daemon/sessions_asleep_cases_tests.blood "a session left alone ends with its terminal stays listed as it was and can still be read"
 asleep::tests::text_in_the_prompt_box_an_open_terminal_or_a_waiting_input_keep_a_session_running	ported	blood/src/daemon/sessions_asleep_cases_tests.blood "text in the prompt box an open terminal or a waiting input keep a session running"
 asleep::tests::an_input_brings_the_session_back_as_it_was_and_is_typed_once_it_runs	ported	blood/src/daemon/sessions_asleep_cases_tests.blood "an input brings the session back as it was and is typed once it runs"
@@ -351,9 +351,9 @@ asleep::tests::a_session_may_go_to_an_api_connection_but_never_leaves_one	ported
 asleep::tests::a_session_that_cannot_come_back_with_the_account_comes_back_with_its_own_and_says_why	ported	blood/src/daemon/sessions_accounts_tests.blood "a session that cannot come back with the account comes back with its own and says why"
 asleep::tests::a_switch_is_told_always_and_answered_only_for_gashos_sessions	ported	blood/src/daemon/sessions_asleep_cases_tests.blood "a switch is told always and answered only for gashos sessions"
 asleep::tests::a_session_of_another_account_is_told_the_same_memory_folder_when_it_wakes_and_when_it_is_forked	ported	blood/src/daemon/sessions_accounts_tests.blood "a session of another account is told the same memory folder when it wakes and when it is forked"
-asleep::tests::the_folder_of_a_fork_is_told_to_have_a_session_starting_until_it_is_listed_or_given_up	unported	worktree_in_use（worktrees.rs の使用中の判断）が未移植
-asleep::tests::the_folder_of_a_conversation_opened_again_is_told_to_have_a_session_starting	unported	worktree_in_use（worktrees.rs の使用中の判断）が未移植
-asleep::tests::the_folder_of_a_session_is_told_to_have_one_starting_while_it_goes_to_another_account_or_wakes	unported	worktree_in_use（worktrees.rs の使用中の判断）が未移植
+asleep::tests::the_folder_of_a_fork_is_told_to_have_a_session_starting_until_it_is_listed_or_given_up	ported	blood/src/daemon/sessions_asleep_cases_tests.blood (the aborted and failed fork: not checked)
+asleep::tests::the_folder_of_a_conversation_opened_again_is_told_to_have_a_session_starting	ported	blood/src/daemon/sessions_asleep_cases_tests.blood
+asleep::tests::the_folder_of_a_session_is_told_to_have_one_starting_while_it_goes_to_another_account_or_wakes	ported	blood/src/daemon/sessions_accounts_tests.blood "the folder of a session is told to have one starting while it goes to another account or wakes"
 asleep::tests::a_session_started_without_the_orchestration_tools_comes_back_with_them_before_the_message_that_asks	ported	blood/src/daemon/orchestration_asleep_tests.blood "a session started without the orchestration tools comes back with them before the message that asks"
 asleep::tests::a_session_nothing_was_said_in_is_started_again_under_its_id_with_the_orchestration_tools_and_the_rule	ported	blood/src/daemon/orchestration_asleep_tests.blood "a session nothing was said in is started again under its id with the orchestration tools and the rule"
 asleep::tests::a_hibernated_session_wakes_with_the_orchestration_tools_an_input_asks_for	ported	blood/src/daemon/orchestration_asleep_tests.blood "a hibernated session wakes with the orchestration tools an input asks for"
@@ -371,11 +371,11 @@ senju::tests::with_another_session_operating_allow_is_not_offered_and_always_mov
 senju::tests::an_allow_that_comes_after_its_call_stopped_waiting_lets_the_next_call_go_once	ported	blood/src/screen/senju_tests.blood "an allow that comes after its call stopped waiting lets the next call go once"
 senju::tests::grants_go_when_the_session_ends_at_revoke_when_the_senju_stops_and_when_it_is_off_or_removed	ported	blood/src/screen/senju_tests.blood "grants go when the session ends at revoke when the senju stops and when it is off or removed"
 senju::tests::pick_takes_the_only_senju_or_the_one_named	ported	blood/src/screen/senju_tests.blood "pick takes the only senju or the one named"
-senju::tools::tests::the_tools_are_listed_by_their_names_with_short_descriptions	unported	道具の一覧は gasho-daemon mcp（MCP サーバー）の担当
+senju::tools::tests::the_tools_are_listed_by_their_names_with_short_descriptions	ported	blood/src/screen/list_tests.blood "the tools are listed by their names with short descriptions"
 senju::tools::tests::a_call_becomes_the_command_of_its_tool_and_names_its_senju	ported	blood/src/screen/senju_tests.blood "a call becomes the command of its tool and names its senju"
 senju::tools::tests::the_answer_has_the_image_and_says_what_its_pixels_are	ported	blood/src/screen/senju_tests.blood "the answer has the image and says what its pixels are"
-senju::tools::tests::outside_a_session_gasho_started_a_call_is_an_error_that_says_so	unported	call_daemon は gasho-daemon mcp（MCP サーバー）の担当
-senju::tools::tests::a_call_goes_to_the_control_socket_with_the_sessions_key	unported	call_daemon は gasho-daemon mcp（MCP サーバー）の担当
+senju::tools::tests::outside_a_session_gasho_started_a_call_is_an_error_that_says_so	ported	blood/src/screen/list_tests.blood "outside a session gasho started a call is an error that says so"
+senju::tools::tests::a_call_goes_to_the_control_socket_with_the_sessions_key	ported	blood/src/screen/list_tests.blood "a call goes to the control socket with the sessions key"
 screen::tests::session_list_has_the_permission_to_use_a_screen_that_a_session_waits_for	ported	blood/src/daemon/screen_tools_tests.blood "session list has the permission to use a screen that a session waits for"
 screen::tests::allow_sends_this_call_with_the_questions_id_and_the_answer_has_the_screenshot	ported	blood/src/daemon/screen_tools_tests.blood "allow sends this call with the questions id and the answer has the screenshot"
 screen::tests::always_lets_the_rest_of_the_session_go_and_deny_tells_the_agent_and_is_not_asked_again	ported	blood/src/daemon/screen_tools_tests.blood "always lets the rest of the session go and deny tells the agent and is not asked again"
@@ -396,7 +396,7 @@ ask_copy::tests::a_copy_runs_with_the_api_connection_of_its_session	ported	blood
 ask_copy::tests::a_copy_runs_with_the_account_of_its_session_and_its_conversation_is_removed_with_it	unported	Antigravity のセッション（ACP、daemon/acp）が未移植。アカウントの環境の側（book.env）は移植済み
 ask_copy::tests::nothing_is_left_when_the_time_is_up	ported	blood/src/daemon/sessions_ask_copy_tests.blood "nothing is left when the time is up"
 ask_copy::tests::nothing_is_left_when_it_is_stopped_or_no_longer_waited_for	ported	blood/src/daemon/sessions_ask_copy_tests.blood "nothing is left when it is stopped or gasho daemon ends"（待つ側が落ちた・止める側が消えた場面は、Blood では止めるファイル 1 つになる）
-ask_copy::tests::a_plugins_component_asks_a_copy_and_letting_go_of_it_stops_the_copy	unported	plugins（sessions.ask-copy）が別の担当で未移植
+ask_copy::tests::a_plugins_component_asks_a_copy_and_letting_go_of_it_stops_the_copy	ported	blood/src/daemon/sessions_ask_copy_tests.blood
 ask_copy::tests::a_fork_antigravity_makes_while_it_is_being_stopped_is_removed_too	ported	blood/src/daemon/sessions_ask_copy_tests.blood "a fork antigravity makes while it is being stopped is removed too"
 ask_copy::tests::eight_copies_run_at_once_and_the_others_wait_for_their_turn_within_their_time	ported	blood/src/daemon/sessions_ask_copy_tests.blood "eight copies run at once and the others wait for their turn within their time"
 ask_copy::tests::what_a_gasho_daemon_that_ended_in_the_middle_left_is_removed_by_the_next	ported	blood/src/daemon/sessions_ask_copy_tests.blood "another gasho daemons clean up leaves a copy that runs"（残ったものを消す側は "the clean up at the start removes only what has the shape of a copys"。試験の中では gasho-daemon を途中で落とせない）

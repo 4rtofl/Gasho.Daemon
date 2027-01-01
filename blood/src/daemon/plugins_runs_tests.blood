@@ -1,0 +1,301 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of plugin_runs/tests.rs. The agent is /bin/sh; what the daemon is to tell the daemon part stays in the
+// buffer of a process that has no socket, and is read from there. Only the account "home" is ported, so what Rust checks
+// of an account's environment is checked of the daemon's own, cleaned.
+
+namespace gasho.daemon.plugins
+
+priv struct RnTold {
+    stdout: str
+    stderr: str
+    code: Option<i64>
+    error: Option<str>
+    ended: bool
+}
+
+priv fn runs_config(dir: str, enabled: bool) -> gasho.config.DaemonConfig {
+    gasho.config.DaemonConfig {
+        hub_url: "ws://127.0.0.1:1".clone(),
+        server: .None,
+        machine_id: "m".clone(),
+        token: "t".clone(),
+        hook_port: 0u16,
+        hook_secret: .None,
+        claude_dir: "$dir/claude",
+        claude_bin: "/bin/sh".clone(),
+        codex_bin: "$dir/no-codex",
+        agy_bin: "/nonexistent/gasho-test-agy".clone(),
+        qwen_bin: "/nonexistent/gasho-test-qwen".clone(),
+        codex_acp_bin: "/nonexistent/gasho-test-codex-acp".clone(),
+        agy_hooks_file: "$dir/agy-hooks.json",
+        agy_home: "$dir/agy-home",
+        codex_home: .None,
+        accounts_dir: .None,
+        automations_dir: .None,
+        reactions_dir: "$dir/reactions",
+        poll_interval_ms: 60000u64,
+        state_dir: dir.clone(),
+        plugin_data_dir: "$dir/data",
+        plugin_cache_dir: "$dir/cache",
+        run_plugins: enabled,
+        gh_bin: "$dir/gh",
+        attachments_dir: "$dir/attachments",
+        claude_tmp_dir: "$dir/claude-tmp",
+        hibernate_after_ms: .None,
+        mock_home: .None,
+    }
+}
+
+priv fn runs_daemon(dir: str) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let cfg = runs_config(dir, true)
+    let d = gasho.daemon.new(move cfg)
+    gasho.fsx.make_dirs("$dir/data/probe", 448u32) catch { _ => { assert false } }
+    d.sessions.tracked.push(gasho.proto.SessionInfo { cwd: "/w".clone(), pr_links: Vec.new(), rc_mode: .None, session_id: "s1".clone(), status: .Idle })
+    let none = Pipe { fd: -1, token: 0u64, rx: std.bytes.Bytes.new() }
+    let out = Pipe { fd: -1, token: 0u64, rx: std.bytes.Bytes.new() }
+    let err = Pipe { fd: -1, token: 0u64, rx: std.bytes.Bytes.new() }
+    d.plugins.procs.push(Proc { serial: 1u64, plugin: "probe".clone(), hash: "h".clone(), pid: 0, socket: move none, out: move out, err: move err, tx: std.bytes.Bytes.new(), next_id: 1i64, pending: Vec.new(), ready_told: true, heard: true, exit_status: .None, stage: 0u8, retiring: false })
+    d
+}
+
+priv fn run_ask(id: i64, script: str) -> gasho.proto.FromHostRun {
+    gasho.proto.FromHostRun { args: ["-c".clone(), script.clone()], cwd: .None, id: id, session_id: "s1".clone(), stdin: false, timeout_ms: .None }
+}
+
+priv fn rn_pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    for i in 0..d.plugins.runs.len() {
+        run_read(mut d, mut l, i, true)
+        run_read(mut d, mut l, i, false)
+    }
+    runs_look(mut d, mut l)
+    std.sys.Clock.sleep(std.time.millis(10i64))
+}
+
+/// What the run `id` was told up to now; each message once.
+priv fn take_told(mut d: gasho.daemon.Daemon, id: i64, mut t: RnTold) {
+    let text = std.text.from_utf8_lossy(d.plugins.procs[0u64].tx.view_of())
+    let kept = std.bytes.Bytes.new()
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let v = match try gasho.json.parse(line) {
+            .Ok(v) => move v
+            .Err(_) => {
+                assert false
+                gasho.json.Value.Null
+            }
+        }
+        // What comes after its end stays, to be seen.
+        if v.i64_at("id") != .Some(id) || t.ended {
+            kept.push_str(line)
+            kept.push_byte('\n')
+            continue
+        }
+        if v.str_at("t") == .Some("run.output".clone()) {
+            let data = v.str_at("data") ?? "".clone()
+            if v.str_at("stream") == .Some("stdout".clone()) { t.stdout.push(data) } else { t.stderr.push(data) }
+        } else {
+            t.code = v.i64_at("code")
+            t.error = v.str_at("error")
+            t.ended = true
+        }
+    }
+    d.plugins.procs[0u64].tx = move kept
+}
+
+/// What the run `id` told until its run.exit (within 20 s).
+priv fn rn_told(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: i64) -> RnTold needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let t = RnTold { stdout: "".clone(), stderr: "".clone(), code: .None, error: .None, ended: false }
+    let until = std.sys.Clock.now() + 20000000000u64
+    while std.sys.Clock.now() < until {
+        take_told(mut d, id, mut t)
+        if t.ended { break }
+        rn_pump(mut d, mut l)
+    }
+    assert t.ended
+    t
+}
+
+priv fn rn_gone(pid: str) -> bool needs { std.sys.Clock, gasho.c.C } {
+    let parsed: Option<u64> = try std.text.parse_u64(pid.trim())
+    let n = match parsed {
+        .Some(n) => n
+        .None => { return false }
+    }
+    for _ in 0..200 {
+        if gasho.c.C.kill(n.to_i32(), 0) != 0 { return true }
+        std.sys.Clock.sleep(std.time.millis(50i64))
+    }
+    false
+}
+
+priv fn rn_read(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? "".clone()
+}
+
+priv fn rn_finish(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    for i in 0..d.plugins.runs.len() { d.plugins.runs[i].stop_wanted = true }
+    let until = std.sys.Clock.now() + 20000000000u64
+    while !d.plugins.runs.is_empty() && std.sys.Clock.now() < until { rn_pump(mut d, mut l) }
+    assert d.plugins.runs.is_empty()
+}
+
+test "runs the agent in the plugins folder and tells its output and end, its stdin and a stop" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.native.Native, gasho.wasm.Shim } {
+        let temp = std.test.TempDir.new_in("/tmp", "gasho-runs-")?
+        defer temp.close() catch { _ => {} }
+        let dir = gasho.fsx.canonical(temp.path())?
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        let d = runs_daemon(dir)
+
+        run_start(mut d, mut l, 1u64, run_ask(1, "echo \"$$NO_COLOR $$PWD\"; echo なにか >&2; exit 3"))
+        let t = rn_told(mut d, mut l, 1)
+        assert t.stdout == "1 $dir/data/probe\n"
+        assert t.stderr == "なにか\n"
+        assert t.code == .Some(3i64) && t.error is .None
+        assert d.plugins.runs.is_empty()
+
+        let ask = run_ask(2, "echo $$PWD")
+        ask.cwd = .Some("/".clone())
+        run_start(mut d, mut l, 1u64, ask)
+        assert rn_told(mut d, mut l, 2).stdout == "/\n"
+
+        let ask = run_ask(1, "cat")
+        ask.stdin = true
+        run_start(mut d, mut l, 1u64, ask)
+        run_input(mut d, 1u64, gasho.proto.FromHostRunInput { data: .Some("一行め\n".clone()), end: .None, id: 1 })
+        run_input(mut d, 1u64, gasho.proto.FromHostRunInput { data: .Some("二行め".clone()), end: .Some(true), id: 1 })
+        let t = rn_told(mut d, mut l, 1)
+        assert t.stdout == "一行め\n二行め" && t.code == .Some(0i64)
+
+        // Without `stdin`, it is closed at once.
+        run_start(mut d, mut l, 1u64, run_ask(2, "cat; echo closed"))
+        run_input(mut d, 1u64, gasho.proto.FromHostRunInput { data: .Some("ignored".clone()), end: .Some(true), id: 2 })
+        assert rn_told(mut d, mut l, 2).stdout == "closed\n"
+
+        // A stop ends its whole group.
+        run_start(mut d, mut l, 1u64, run_ask(3, "sleep 60 & echo $$! > '$dir/pid'; wait"))
+        let until = std.sys.Clock.now() + 10000000000u64
+        while !rn_read("$dir/pid").ends_with("\n") && std.sys.Clock.now() < until { rn_pump(mut d, mut l) }
+        run_stop(mut d, 1u64, 3)
+        let t = rn_told(mut d, mut l, 3)
+        assert t.code is .None && t.error is .None
+        assert rn_gone(rn_read("$dir/pid"))
+        rn_finish(mut d, mut l)
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+test "what an agent started is stopped once it has ended, all it wrote comes before its end, and past its time it is stopped" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.native.Native, gasho.wasm.Shim } {
+        let temp = std.test.TempDir.new_in("/tmp", "gasho-runs-")?
+        defer temp.close() catch { _ => {} }
+        let dir = gasho.fsx.canonical(temp.path())?
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        let d = runs_daemon(dir)
+
+        // The sleep keeps the output open after sh has ended.
+        run_start(mut d, mut l, 1u64, run_ask(1, "sleep 60 & echo $$!"))
+        let t = rn_told(mut d, mut l, 1)
+        assert t.code == .Some(0i64)
+        assert rn_gone(t.stdout)
+
+        // One that ignores SIGTERM and holds none of its output.
+        let stubborn = "trap '' TERM; touch ready; i=0; while [ $$i -lt 600 ]; do sleep 0.1; i=$$((i+1)); done"
+        run_start(mut d, mut l, 1u64, run_ask(2, "($stubborn) </dev/null >/dev/null 2>&1 & until [ -e ready ]; do sleep 0.05; done; echo $$!"))
+        let t = rn_told(mut d, mut l, 2)
+        assert t.code == .Some(0i64)
+        assert rn_gone(t.stdout)
+
+        // More than a pipe holds and than is read at a time.
+        run_start(mut d, mut l, 1u64, run_ask(3, "yes | head -c 1000000; echo last"))
+        let t = rn_told(mut d, mut l, 3)
+        assert t.stdout.len() == 1000005 && t.code == .Some(0i64)
+        assert t.stdout.ends_with("last\n")
+
+        // 200 ms is raised to a second.
+        let started = std.sys.Clock.now()
+        let ask = run_ask(4, "sleep 60")
+        ask.timeout_ms = .Some(200i64)
+        run_start(mut d, mut l, 1u64, ask)
+        let t = rn_told(mut d, mut l, 4)
+        assert t.code is .None
+        let took = std.sys.Clock.now() - started
+        assert took >= 1000000000u64 && took < 10000000000u64
+
+        // What left its group keeps its output open: read no longer, and nothing comes after its end.
+        let script = "perl -MPOSIX=setsid -e '$$| = 1; setsid() or die; open(F, \">\", \"pid\"); print F $$$$; close(F); for (1..300) { print \"still\\n\"; select(undef, undef, undef, 0.1) }' & until [ -s pid ]; do sleep 0.05; done"
+        run_start(mut d, mut l, 1u64, run_ask(5, script))
+        let t = rn_told(mut d, mut l, 5)
+        assert t.code == .Some(0i64) && t.error is .None
+        assert t.stdout.starts_with("still\n")
+        for _ in 0..50 { rn_pump(mut d, mut l) }
+        assert d.plugins.procs[0u64].tx.len() == 0
+        assert rn_gone(rn_read("$dir/data/probe/pid"))
+        rn_finish(mut d, mut l)
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+test "what does not start tells why" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.native.Native, gasho.wasm.Shim } {
+        let temp = std.test.TempDir.new_in("/tmp", "gasho-runs-")?
+        defer temp.close() catch { _ => {} }
+        let dir = gasho.fsx.canonical(temp.path())?
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        let d = runs_daemon(dir)
+
+        let ask = run_ask(1, "echo no")
+        ask.session_id = "nobody".clone()
+        run_start(mut d, mut l, 1u64, ask)
+        let t = rn_told(mut d, mut l, 1)
+        assert t.stdout.is_empty()
+        assert t.error == .Some(gasho.daemon.sessions.NO_SESSION.clone())
+
+        for cwd in ["relative", "/no/such/folder"] {
+            let ask = run_ask(2, "echo no")
+            ask.cwd = .Some(cwd.clone())
+            run_start(mut d, mut l, 1u64, ask)
+            assert rn_told(mut d, mut l, 2).error == .Some(RUNS_BAD_CWD.clone())
+        }
+
+        d.cfg.claude_bin = "/no/such/claude".clone()
+        run_start(mut d, mut l, 1u64, run_ask(2, "echo no"))
+        assert rn_told(mut d, mut l, 2).error == .Some("claude が見つかりません（gasho-daemon の PATH か GASHO_*_BIN）。".clone())
+        d.cfg.claude_bin = "/bin/sh".clone()
+
+        // At most MAX_RUNS at once, and an id once.
+        for id in 0..MAX_RUNS { run_start(mut d, mut l, 1u64, run_ask(100i64 + id.to_i64(), "sleep 60")) }
+        run_start(mut d, mut l, 1u64, run_ask(100, "echo no"))
+        assert rn_told(mut d, mut l, 100).error == .Some(RUNS_SAME_ID.clone())
+        run_start(mut d, mut l, 1u64, run_ask(99, "echo no"))
+        assert rn_told(mut d, mut l, 99).error == .Some(RUNS_TOO_MANY.clone())
+        assert d.plugins.runs.len() == MAX_RUNS
+
+        // Once the daemon part has ended: every run is stopped, and none starts.
+        runs_stop_of(mut d, 1u64)
+        rn_finish(mut d, mut l)
+        d.plugins.closed = true
+        run_start(mut d, mut l, 1u64, run_ask(3, "echo no"))
+        let last = RnTold { stdout: "".clone(), stderr: "".clone(), code: .None, error: .None, ended: false }
+        take_told(mut d, 3, mut last)
+        assert last.error == .Some(RUNS_STOPPED.clone())
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+test "text cut in the middle of a character waits for its rest" {
+    let rest: Vec<u8> = Vec.new()
+    let bytes = std.bytes.of_str("あい")
+    assert utf8_push(mut rest, bytes[0u64..2u64]) == ""
+    assert utf8_push(mut rest, bytes[2u64..4u64]) == "あ"
+    assert utf8_push(mut rest, bytes[4u64..6u64]) == "い"
+    // Bytes that are no UTF-8 become U+FFFD, and what follows is read.
+    let bad: Vec<u8> = ['a', 0xffu8, 'b']
+    assert utf8_push(mut rest, bad) == "a\u{FFFD}b"
+    assert utf8_push(mut rest, bytes[0u64..1u64]) == ""
+    assert std.text.from_utf8_lossy(rest) == "\u{FFFD}"
+}

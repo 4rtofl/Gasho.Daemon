@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The GitHub repository, the repositories inside, and the worktree of a session's folder (daemon.rs folder_details).
+// git runs on a thread: on the one that reads `claude agents --json` for a refresh, and on one of its own otherwise; the
+// main thread only keeps what was found, for a while.
+
+namespace gasho.daemon.sessions
+
+/// A folder to look at: what of it is not known any more.
+pub struct FolderWant {
+    pub cwd: str
+    pub github: bool
+    pub repos: bool
+    pub worktree: bool
+}
+
+/// What was found of a folder; None of what was not looked at.
+pub struct FolderFound {
+    pub cwd: str
+    pub github: Option<Option<gasho.proto.GitHubRepo>>
+    pub repos: Option<Option<Vec<gasho.proto.SessionRepo>>>
+    pub worktree: Option<Option<gasho.proto.SessionWorktree>>
+}
+
+/// The folders whose details need not be read again yet.
+pub struct FreshFolders {
+    pub github: Set<str>
+    pub repos: Set<str>
+    pub worktree: Set<str>
+}
+
+pub fn fresh_folders(d: gasho.daemon.Daemon) -> FreshFolders needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let github: Set<str> = std.Set.new()
+    for k in d.sessions.github.keys_view() {
+        if d.sessions.github.get_view(k) is .Some(c) {
+            if now - c.at < GITHUB_CACHE_NS { github.insert(k.clone()) }
+        }
+    }
+    let repos: Set<str> = std.Set.new()
+    for k in d.sessions.repos.keys_view() {
+        if d.sessions.repos.get_view(k) is .Some(c) {
+            if now - c.at < REPOS_CACHE_NS { repos.insert(k.clone()) }
+        }
+    }
+    let worktree: Set<str> = std.Set.new()
+    for k in d.sessions.worktrees.keys_view() {
+        if d.sessions.worktrees.get_view(k) is .Some(c) {
+            if now - c.at < REPOS_CACHE_NS { worktree.insert(k.clone()) }
+        }
+    }
+    FreshFolders { github: move github, repos: move repos, worktree: move worktree }
+}
+
+/// What of each folder of `cwds` is to be read, once for each folder.
+pub fn wants_of(fresh: FreshFolders, cwds: Vec<str>) -> Vec<FolderWant> {
+    let seen: Set<str> = std.Set.new()
+    let out: Vec<FolderWant> = []
+    for cwd in cwds {
+        if cwd.is_empty() || seen.contains(cwd) { continue }
+        seen.insert(cwd.clone())
+        let w = FolderWant { cwd: cwd.clone(), github: !fresh.github.contains(cwd), repos: !fresh.repos.contains(cwd), worktree: !fresh.worktree.contains(cwd) }
+        if w.github || w.repos || w.worktree { out.push(move w) }
+    }
+    out
+}
+
+/// Runs git for each folder. On a thread.
+pub fn find_folders(wants: Vec<FolderWant>) -> Vec<FolderFound> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let out: Vec<FolderFound> = []
+    for w in wants {
+        let github: Option<Option<gasho.proto.GitHubRepo>> = .None
+        if w.github { github = .Some(gasho.git.github_repo_of(w.cwd)) }
+        let repos: Option<Option<Vec<gasho.proto.SessionRepo>>> = .None
+        if w.repos { repos = .Some(gasho.git.nested_repos(w.cwd)) }
+        let worktree: Option<Option<gasho.proto.SessionWorktree>> = .None
+        if w.worktree { worktree = .Some(gasho.git.worktree_of(w.cwd)) }
+        out.push(FolderFound { cwd: w.cwd.clone(), github: move github, repos: move repos, worktree: move worktree })
+    }
+    out
+}
+
+pub fn keep_folders(mut d: gasho.daemon.Daemon, found: Vec<FolderFound>) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for f in found {
+        if f.github is .Some(v) {
+            let copy: Option<gasho.proto.GitHubRepo> = match v { .Some(x) => .Some(x.clone()), .None => .None }
+            let _ = d.sessions.github.put(f.cwd.clone(), CachedGitHub { at: now, value: move copy })
+        }
+        if f.repos is .Some(v) {
+            let copy: Option<Vec<gasho.proto.SessionRepo>> = match v { .Some(x) => .Some(x.clone()), .None => .None }
+            let _ = d.sessions.repos.put(f.cwd.clone(), CachedRepos { at: now, value: move copy })
+        }
+        if f.worktree is .Some(v) {
+            let copy: Option<gasho.proto.SessionWorktree> = match v { .Some(x) => .Some(x.clone()), .None => .None }
+            let _ = d.sessions.worktrees.put(f.cwd.clone(), CachedWorktree { at: now, value: move copy })
+        }
+    }
+}
+
+/// Gives the session at `t` what is kept of its folder; what is not kept is left as it was. False when something of it
+/// was never read.
+pub fn apply_folder(mut d: gasho.daemon.Daemon, t: u64) -> bool {
+    let cwd = d.sessions.tracked[t].cwd.clone()
+    let all = true
+    if d.sessions.github.get_view(cwd) is .Some(c) {
+        d.sessions.tracked[t].github = match c.value { .Some(v) => Option.Some(v.clone()), .None => .None }
+    } else {
+        all = false
+    }
+    if d.sessions.repos.get_view(cwd) is .Some(c) {
+        d.sessions.tracked[t].repos = match c.value { .Some(v) => Option.Some(v.clone()), .None => .None }
+    } else {
+        all = false
+    }
+    if d.sessions.worktrees.get_view(cwd) is .Some(c) {
+        d.sessions.tracked[t].worktree = match c.value { .Some(v) => Option.Some(v.clone()), .None => .None }
+    } else {
+        all = false
+    }
+    all
+}
+
+struct FolderJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    wants: Vec<FolderWant>
+}
+
+priv fn folder_work(move job: FolderJob) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let FolderJob { post, wants } = move job
+    let found = find_folders(wants)
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Folders { found: move found }), { move e => gasho.daemon.drop_event(move e) })
+    gasho.rt.done(move post)
+}
+
+priv fn folder_lost(move job: FolderJob) {
+    let FolderJob { post, wants: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// Reads what is not kept of the folders asked for meanwhile (d.sessions.folders_wanted), on a thread.
+pub fn read_wanted_folders(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, gasho.c.C, std.sys.Process, std.sys.Threads, std.sys.Clock } {
+    if d.sessions.folders_wanted.is_empty() { return }
+    let cwds = std.mem.replace(mut d.sessions.folders_wanted, [])
+    let fresh = fresh_folders(d)
+    let wants = wants_of(fresh, cwds)
+    if wants.is_empty() { return }
+    let job = FolderJob { post: gasho.rt.post(l), wants: move wants }
+    if !gasho.rt.spawn(mut l, move job, folder_work, folder_lost) { d.hub.notes.push("could not start a thread to read a session's folder") }
+}
+
+/// The folders asked for were read: the sessions in them are sent with what was found.
+pub fn folders_read(mut d: gasho.daemon.Daemon, found: Vec<FolderFound>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    keep_folders(mut d, found)
+    for f in found {
+        for t in 0..d.sessions.tracked.len() {
+            if d.sessions.tracked[t].cwd == f.cwd { let _ = apply_folder(mut d, t) }
+        }
+    }
+    emit_sessions(mut d)
+}

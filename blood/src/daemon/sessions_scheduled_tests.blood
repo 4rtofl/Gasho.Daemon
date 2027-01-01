@@ -22,7 +22,7 @@ struct SmAnswer {
 }
 
 /// The result of a command from a screen.
-priv fn sm_command(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) -> SmAnswer needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sm_command(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) -> SmAnswer needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let from = lt_mark(d)
     lt_message(mut d, mut l, json)
     let list = sm_last(d, from, "scheduledMessages").get("messages") ?? gasho.json.Value.Null
@@ -42,7 +42,7 @@ priv fn sm_cancel(id: str) -> str {
 }
 
 test "a screen makes changes and cancels a message and is told the list at each change" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -98,7 +98,7 @@ test "a screen makes changes and cancels a message and is told the list at each 
 }
 
 test "a message whose session is not there at its time fails with why and is kept after a restart" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -134,7 +134,7 @@ test "a message whose session is not there at its time fails with why and is kep
 }
 
 test "a scheduled message is typed into its session at its time as session send types one and nothing before" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -166,7 +166,7 @@ test "a scheduled message is typed into its session at its time as session send 
 }
 
 test "a scheduled message whose time was changed is typed then and a cancelled one never" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -197,7 +197,7 @@ test "a scheduled message whose time was changed is typed then and a cancelled o
 }
 
 test "a session of home runs claude code with gasho daemons environment cleaned" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let f = lt_fix(tmp.path().clone())

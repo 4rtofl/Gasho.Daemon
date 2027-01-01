@@ -1,0 +1,821 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// wasm_plugins/tests/{asked_2,traps_2,sessions_2,github_2,operations_2}.rs.
+
+namespace gasho.daemon.components
+
+// ---- The views no screen shows any more (asked_2.rs) -----------------------------------------------------------------
+
+/// A rig that runs the component in `var` as "probe" with the views v1 and v2.
+priv fn with_views(dir: str, bytes: Vec<u8>) -> Rig needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let r = rig(dir, bytes)
+    r.start()
+    let _ = r.draw("v1")
+    let _ = r.draw("v2")
+    r
+}
+
+/// Whether there is a view `instance`.
+priv fn shows(mut r: Rig, instance: str) -> bool needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let id = r.send_event(instance, action("toast"))
+    match r.screen_of(id) {
+        .Ok(_) => true
+        .Err(e) => {
+            assert e == NO_VIEW
+            false
+        }
+    }
+}
+
+priv const VIEW_PROBES: [str; 2] = ["GASHO_WASM_PROBE_2_1", "GASHO_WASM_PROBE"]
+
+// Rust: a_view_not_asked_for_again_after_a_new_connection_is_closed
+test "a view not asked for again after a new connection is closed" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        for var in VIEW_PROBES {
+            if component_of(var) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = with_views(tmp.path(), bytes)
+                defer r.close_all()
+                // What came in the connection before does not count.
+                let _ = r.draw("v2")
+                let connection = r.h.connected()
+                let _ = r.draw("v1")
+                assert shows(mut r, "v1") && shows(mut r, "v2")
+                r.answers("dropped", "[]")
+                r.h.views_left(connection)
+                r.turn()
+                r.answers("dropped", "[\"v2\"]")
+                assert shows(mut r, "v1") && !shows(mut r, "v2")
+                // Nor later.
+                r.h.views_left(connection)
+                r.turn()
+                assert shows(mut r, "v1")
+                // It is made anew when it is asked for after all.
+                let _ = r.draw("v2")
+                assert shows(mut r, "v2")
+                r.answers("dropped", "[\"v2\"]")
+            }
+        }
+    }
+}
+
+// Rust: the_wait_for_the_views_starts_anew_with_each_connection
+test "the wait for the views starts anew with each connection" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        for var in VIEW_PROBES {
+            if component_of(var) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = with_views(tmp.path(), bytes)
+                defer r.close_all()
+                let before = r.h.connected()
+                let connection = r.h.connected()
+                let _ = r.draw("v1")
+                // The time of the connection before is over: nothing is closed.
+                r.h.views_left(before)
+                r.turn()
+                assert shows(mut r, "v1") && shows(mut r, "v2")
+                r.h.views_left(connection)
+                r.turn()
+                r.answers("dropped", "[\"v2\"]")
+                assert shows(mut r, "v1")
+            }
+        }
+    }
+}
+
+priv fn asked(mut r: Rig, request_id: str) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    r.h.render(request_id, "probe", "v3", view("ok"))
+}
+
+// Rust: a_view_closed_before_it_is_drawn_is_not_made
+test "a view closed before it is drawn is not made" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        for var in VIEW_PROBES {
+            if component_of(var) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = with_views(tmp.path(), bytes)
+                defer r.close_all()
+                asked(mut r, "one")
+                r.h.close_view("probe", "v3")
+                assert error_of(r.tree_of("one".clone())) == gasho.wasm.CLOSED
+                assert !shows(mut r, "v3")
+                // Also when the view is asked for again before the first one gets there.
+                asked(mut r, "before")
+                r.h.close_view("probe", "v3")
+                asked(mut r, "after")
+                let _ = ok_of(r.tree_of("after".clone()))
+                assert error_of(r.tree_of("before".clone())) == gasho.wasm.CLOSED
+                assert shows(mut r, "v3")
+                r.answers("dropped", "[]")
+                r.h.close_view("probe", "v3")
+                r.turn()
+                r.answers("dropped", "[\"v3\"]")
+            }
+        }
+    }
+}
+
+// Rust: a_view_asked_for_before_a_new_connection_and_not_after_is_not_made_later
+test "a view asked for before a new connection and not after is not made later" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        for var in VIEW_PROBES {
+            if component_of(var) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = with_views(tmp.path(), bytes)
+                defer r.close_all()
+                asked(mut r, "late")
+                let connection = r.h.connected()
+                r.h.views_left(connection)
+                assert error_of(r.tree_of("late".clone())) == gasho.wasm.CLOSED
+                assert !shows(mut r, "v3")
+            }
+        }
+    }
+}
+
+// ---- A part that panics (traps_2.rs) ---------------------------------------------------------------------------------
+
+const TRAPPED: str = "プラグインの中でエラーが起きたので、止まりました（wasm trap: wasm `unreachable` instruction executed）。"
+
+priv fn logged(r: Rig, id: str, said: str) -> bool {
+    let start = "plugin $id: $said: error while executing at wasm backtrace:\n"
+    for l in r.logs {
+        if l.contains(start) { return true }
+    }
+    false
+}
+
+// Rust: a_part_that_panics_is_told_of_in_one_line
+test "a part that panics is told of in one line" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        for probe in [("panics-2-0", "GASHO_WASM_PROBE_2_0"), ("panics-2-1", "GASHO_WASM_PROBE_2_1"), ("panics", "GASHO_WASM_PROBE")] {
+            let (id, var) = probe
+            if component_of(var) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = rig(tmp.path(), bytes)
+                defer r.close_all()
+                r.update([r.entry(id, r.sha, [], [])])
+                // In a view's handler: beside the button that was pressed.
+                r.running(id)
+                let _ = ok_of(r.render(id, "v1", view("ok")))
+                r.h.view_event("r1", id, Option.Some("v1".clone()), Option<str>.None, Option<gasho.wasm.Session>.None, Option<gasho.wasm.Worktree>.None, json_of(action("panic")))
+                assert error_of(r.screen_of("r1".clone())) == TRAPPED
+                assert r.until_state(id, "failed") == TRAPPED
+                assert logged(r, id, "its component stopped")
+                // In a method.
+                r.running(id)
+                assert error_of(r.call_of(id, "panic", "{}", false)) == TRAPPED
+                assert r.until_state(id, "failed") == TRAPPED
+            }
+        }
+    }
+}
+
+// Rust: a_part_that_panics_in_init_is_told_of_in_one_line
+test "a part that panics in init is told of in one line" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            let e = r.entry("panics-in-init", r.sha, [], [])
+            set_setting(mut e, "initPanic", "true")
+            // The component is compiled once for both.
+            r.update([r.probe()])
+            r.running("probe")
+            r.update([r.probe(), move e])
+            assert r.until_state("panics-in-init", "failed") == TRAPPED
+            assert logged(r, "panics-in-init", "its component does not run")
+        }
+    }
+}
+
+// ---- The sessions and worktrees of plugin API 2.2 (sessions_2.rs) ---------------------------------------------------
+
+priv const INFO: str = "{\"sessionId\":\"s1\",\"cwd\":\"/w\",\"status\":\"busy\",\"rcMode\":\"none\",\"prLinks\":[],\"managed\":true,\"title\":\"表を直す\",\"startedAt\":1000,\"lastActivityAt\":2000,\"pendingInputs\":3,\"background\":[{\"id\":\"b1\",\"kind\":\"shell\",\"title\":\"build\"},{\"id\":\"b2\",\"kind\":\"agent\",\"title\":\"look\"}],\"awaiting\":{\"for\":\"CI の結果\",\"then\":\"落ちたら直す\",\"at\":1500},\"previousSessionIds\":[\"s-old\",\"s-older\"],\"model\":\"Opus 5.5\"}"
+
+priv fn shown(text: str) -> gasho.wasm.Session {
+    gasho.daemon.plugins.session_of("m1", json_of(text))
+}
+
+/// The probe of plugin API 2.2 running as "probe" with `permissions`.
+priv fn running_2_2(dir: str, bytes: Vec<u8>, permissions: [str]) -> Rig needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let r = rig(dir, bytes)
+    r.update([r.entry_for("2.2", "probe", permissions)])
+    r.running("probe")
+    r
+}
+
+// Rust: a_session_says_what_the_screens_are_told_of_it
+test "a session says what the screens are told of it" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let s = shown(INFO)
+        assert s.started_at == .Some(1000u64) && s.last_activity_at == .Some(2000u64)
+        assert s.pending_inputs == 3 && s.background == 2
+        let bare = shown("{\"sessionId\":\"s2\",\"cwd\":\"/w\",\"status\":\"idle\",\"rcMode\":\"none\",\"prLinks\":[]}")
+        assert bare.title is .None && bare.started_at is .None && bare.last_activity_at is .None && bare.awaiting is .None && bare.model is .None
+        assert bare.pending_inputs == 0 && bare.background == 0 && bare.previous_ids.len() == 0
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_2_2(tmp.path(), bytes, [])
+            defer r.close_all()
+            r.h.world.sessions = [shown(INFO)]
+            let want = "{\"awaiting\":\"CI の結果\",\"background\":2,\"id\":\"s1\",\"lastActivityAt\":2000,\"model\":\"Opus 5.5\",\"pendingInputs\":3,\"previousIds\":[\"s-old\",\"s-older\"],\"startedAt\":1000,\"status\":\"busy\",\"title\":\"表を直す\"}"
+            assert gasho.json.write(r.call("session", "{\"id\":\"s1\"}")) == want
+            // So does the session of a call, which gasho-daemon knows less of.
+            let of_call = a_session("s1")
+            of_call.status = "unknown".clone()
+            r.h.request("r1", "probe", Option.Some(move of_call), "call-session", Option<gasho.json.Value>.None, 15000i64, false, "app")
+            assert gasho.json.write(ok_of(r.answer_of("probe", "call-session", "r1".clone()))) == want
+        }
+    }
+}
+
+priv fn told_of(mut r: Rig, id: str) -> u64 needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let v = ok_of(r.call_of(id, "changed", "{}", false))
+    let n: u64 = 0
+    match v {
+        .Arr(a) => {
+            for c in a {
+                if text_of(c, "what") == "sessions" { n += 1 }
+            }
+        }
+        _ => { assert id == "an array" }
+    }
+    n
+}
+
+// Rust: a_part_of_2_2_is_told_that_the_sessions_changed_once_a_second
+test "a part of 2.2 is told that the sessions changed once a second" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry_for("2.2", "probe", []), r.entry_for("2.1", "old", [])])
+            r.running("probe")
+            r.running("old")
+            let i = shown(INFO)
+            for n in 0..5u64 {
+                i.pending_inputs = n
+                r.h.world.sessions = [i.clone()]
+                r.h.sessions_now()
+            }
+            r.sleep(1500)
+            assert told_of(mut r, "probe") == 1
+            // The same sessions again are no change.
+            r.h.sessions_now()
+            r.sleep(1500)
+            assert told_of(mut r, "probe") == 1
+            i.title = Option.Some("別の題".clone())
+            r.h.world.sessions = [i.clone()]
+            r.h.sessions_now()
+            r.sleep(1500)
+            assert told_of(mut r, "probe") == 2
+            assert told_of(mut r, "old") == 0
+        }
+    }
+}
+
+// Rust: only_the_time_of_the_last_activity_is_told_less_often
+test "only the time of the last activity is told less often" {
+    let was: Vec<gasho.wasm.Session> = Vec.new()
+    was.push(shown(INFO))
+    let told = described(was, false)
+    let told_activity = described(was, true)
+    assert told_after(told, told_activity, was) is .None
+    let now = was.clone()
+    now[0].last_activity_at = Option.Some(9000u64)
+    assert told_after(told, told_activity, now) == .Some(ACTIVITY_WAIT_MS)
+    now[0].status = "idle".clone()
+    assert told_after(told, told_activity, now) == .Some(SESSIONS_WAIT_MS)
+    assert told_after(told, told_activity, Vec.new()) == .Some(SESSIONS_WAIT_MS)
+}
+
+// Rust: start_gives_the_session_and_what_did_not_work_on_the_way
+test "start gives the session and what did not work on the way" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_2_2(tmp.path(), bytes, ["session.launch"])
+            defer r.close_all()
+            r.answer = "{\"ok\":true,\"sessionId\":\"new\",\"warning\":\"モデルがありません。\"}".clone()
+            let p = "{\"cwd\":\"/w\",\"agent\":\"codex\",\"model\":\"gpt-x\",\"effort\":\"high\",\"tables\":true}"
+            let started = ok_of(r.call_of("probe", "start", p, true))
+            assert text_of(started, "id") == "new" && text_of(started, "warning") == "モデルがありません。"
+            assert gasho.json.write(ok_of(r.call_of("probe", "launch", "{\"cwd\":\"/w\"}", true))) == "{\"id\":\"new\"}"
+            assert r.launched.len() == 2
+            let first = json_of(r.launched[0])
+            let second = json_of(r.launched[1])
+            assert text_of(first, "cwd") == "/w" && text_of(first, "agent") == "codex"
+            assert text_of(first, "model") == "gpt-x" && text_of(first, "effort") == "high"
+            assert at(first, "tables") == "true" && at(second, "tables") != "true"
+            assert text_of(second, "model") == "" && text_of(second, "effort") == ""
+            r.answer = "{\"ok\":false,\"needsTrust\":true,\"trustWarnings\":[\"hooks\"]}".clone()
+            assert gasho.json.write(ok_of(r.call_of("probe", "start", "{\"cwd\":\"/w\"}", true))) == "{\"needsTrust\":[\"hooks\"]}"
+
+            let other = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer other.close() catch { _ => {} }
+            let s = running_2_2(other.path(), r.bytes.clone(), [])
+            defer s.close_all()
+            let refused = ok_of(s.call_of("probe", "start", "{\"cwd\":\"/w\"}", true))
+            assert gasho.json.write(refused).contains("session.launch")
+            assert s.launched.len() == 0
+        }
+    }
+}
+
+// Rust: remove_unused_says_what_a_worktree_is_used_by
+test "remove-unused says what a worktree is used by" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_2_2(tmp.path(), bytes, ["worktree.remove"])
+            defer r.close_all()
+            let p = "{\"path\":\"/w\",\"branch\":\"b\",\"pushed\":[\"c0\"],\"unusedForMs\":60000}"
+            r.in_use = Option.Some("セッションが作業中です。".clone())
+            assert gasho.json.write(ok_of(r.call_of("probe", "remove-unused", p, true))) == "{\"inUse\":\"セッションが作業中です。\"}"
+            r.in_use = Option.None
+            r.answer = "{\"ok\":true,\"ended\":[\"s1\"]}".clone()
+            assert gasho.json.write(ok_of(r.call_of("probe", "remove-unused", p, true))) == "{\"sessions\":[\"s1\"],\"warning\":null}"
+            r.answer = "{\"ok\":false,\"error\":\"変更があります。\",\"changes\":{\"uncommitted\":1,\"unpushed\":2}}".clone()
+            assert gasho.json.write(ok_of(r.call_of("probe", "remove-unused", p, true))) == "{\"uncommitted\":1,\"unpushed\":2}"
+            assert r.removed[0] == "/w b false [c0,] 60000"
+
+            let other = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer other.close() catch { _ => {} }
+            let s = running_2_2(other.path(), r.bytes.clone(), [])
+            defer s.close_all()
+            let refused = ok_of(s.call_of("probe", "remove-unused", p, true))
+            assert gasho.json.write(refused).contains("worktree.remove")
+            assert s.removed.len() == 0
+        }
+    }
+}
+
+/// What the running part "probe" holds of the options it made.
+priv fn options_held(mut r: Rig) -> u64 {
+    let n: u64 = 0
+    let keys = r.h.parts.keys_view()
+    for i in 0..keys.len() {
+        if r.h.parts.get_view(keys[i]) is .Some(p) { n += p.store.inputs.len() + p.store.launches.len() }
+    }
+    n
+}
+
+// Rust: the_options_a_part_gives_a_call_do_not_stay_in_the_hosts_table
+test "the options a part gives a call do not stay in the host's table" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let none: [str; 0] = []
+            for permitted in [true, false] {
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = rig(tmp.path(), bytes.clone())
+                defer r.close_all()
+                let all = r.entry_for("2.2", "probe", ["session.launch", "session.input"])
+                let nothing = r.entry_for("2.2", "probe", [])
+                r.update([if permitted { move all } else { move nothing }])
+                r.running("probe")
+                r.answer = "{\"ok\":true,\"sessionId\":\"s9\"}".clone()
+                let _ = r.call_of("probe", "start", "{\"cwd\":\"/src/app\",\"name\":\"#7\"}", true)
+                let _ = r.call_of("probe", "launch", "{\"cwd\":\"/src/app\",\"name\":\"#8\"}", true)
+                // Also send-input, with the rest.
+                let _ = r.call_of("probe", "change-all", "{}", true)
+                assert options_held(mut r) == 0
+            }
+        }
+    }
+}
+
+// ---- What a component of 2.2 changes on GitHub from its screens (github_2.rs) ----------------------------------------
+
+/// The probe built as `var`, running as "probe" of `api` with `permissions`; whether it is there.
+priv fn writes(dir: str, bytes: Vec<u8>, api: str, permissions: [str]) -> Rig needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let r = rig(dir, bytes)
+    r.update([r.entry_for(api, "probe", permissions)])
+    r.running("probe")
+    // The github.write of its lifecycle.run, which is refused.
+    let _ = wrote(mut r, 1)
+    r
+}
+
+/// The github.write called outside a method, as "from|said", once there are `count`.
+priv fn wrote(mut r: Rig, count: u64) -> Vec<str> needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let end = std.sys.Clock.now() + 20000000000u64
+    loop {
+        let v = r.call("wrote", "{}")
+        match v {
+            .Arr(a) => {
+                if a.len() >= count {
+                    let out: Vec<str> = Vec.new()
+                    for x in a {
+                        let from = text_of(x, "from")
+                        let said = text_of(x, "said")
+                        out.push("$from|$said")
+                    }
+                    return out
+                }
+            }
+            _ => { assert count == 0 }
+        }
+        assert std.sys.Clock.now() < end
+        r.sleep(50)
+    }
+    Vec.new()
+}
+
+priv fn event_at(mut r: Rig, request: str, instance: Option<str>, place: Option<str>, event: str) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    r.h.view_event(request, "probe", instance, place, Option<gasho.wasm.Session>.None, Option<gasho.wasm.Worktree>.None, json_of(event))
+    let _ = ok_of(r.screen_of(request.clone()))
+}
+
+priv fn act(mut r: Rig, request: str, name: str) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    event_at(mut r, request, Option.Some("v1".clone()), Option<str>.None, action(name))
+}
+
+/// The plugin.operation sent since the last call, as "summary|requestId".
+priv fn operations(mut r: Rig) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < r.sent.len() {
+        if text_of(r.sent[i], "type") == "plugin.operation" {
+            assert text_of(r.sent[i], "plugin") == "probe"
+            let summary = text_of(r.sent[i], "summary")
+            let request = text_of(r.sent[i], "requestId")
+            out.push("$summary|$request")
+            let _ = try r.sent.remove(i)
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn same(got: Vec<str>, want: [str]) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() {
+        if got[i] != want[i] { return false }
+    }
+    true
+}
+
+// Rust: github_is_written_to_only_from_what_the_person_did_in_a_screen
+test "GitHub is written to only from what the person did in a screen" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = writes(tmp.path(), bytes, "2.2", ["github.write"])
+            defer r.close_all()
+            let _ = ok_of(r.render("probe", "v1", view("writes")))
+            let _ = wrote(mut r, 2)
+            r.h.contributions("c1", "probe", "writes", Option<gasho.wasm.Session>.None, Option<gasho.wasm.Worktree>.None, view("").app.clone())
+            let _ = ok_of(r.tree_of("c1".clone()))
+            let _ = wrote(mut r, 3)
+            r.h.session_stop(a_session("s1"))
+            let end = std.sys.Clock.now() + 20000000000u64
+            while r.h.stopped.len() == 0 {
+                assert std.sys.Clock.now() < end
+                r.sleep(5)
+            }
+            act(mut r, "e1", "write")
+            event_at(mut r, "e2", Option<str>.None, Option.Some("session-header".clone()), action("write"))
+            act(mut r, "e3", "write-later")
+            let _ = r.call("go", "{}")
+            let got = wrote(mut r, 7)
+            let refused = ["run", "render", "contributions", "session-stopped"]
+            for i in 0..refused.len() {
+                let from = refused[i]
+                assert got[i] == "$from|$READ_ONLY_2"
+            }
+            assert got[4] == "handle|issue edit 1 --repo o/r --title handle "
+            assert got[5] == "contribution-event|issue edit 1 --repo o/r --title contribution-event "
+            assert got[6] == "later|$READ_ONLY_2"
+            assert got.len() == 7
+            let args = "{\"args\":[\"issue\",\"pin\",\"1\",\"--repo\",\"o/r\"],\"repo\":\"o/r\",\"summary\":\"変える\"}"
+            for method in ["gh-write", "gh-write-noted"] {
+                assert text_of(ok_of(r.call_of("probe", method, args, false)), "error") == READ_ONLY_2
+            }
+        }
+    }
+}
+
+// Rust: a_screen_needs_the_permission_to_write_to_github
+test "a screen needs the permission to write to GitHub" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = writes(tmp.path(), bytes, "2.2", ["github.read"])
+            defer r.close_all()
+            let _ = ok_of(r.render("probe", "v1", view("ok")))
+            act(mut r, "e1", "write")
+            act(mut r, "e2", "write-noted")
+            for said in wrote(mut r, 3) { assert said.ends_with("|このプラグインには、GitHub を変える権限（github.write）がありません。") }
+            assert operations(mut r).len() == 0
+        }
+    }
+}
+
+// Rust: the_screens_of_an_older_part_do_not_write_to_github
+test "the screens of an older part do not write to GitHub" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        for var in VIEW_PROBES {
+            if component_of(var) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = writes(tmp.path(), bytes, "2.1", ["github.write"])
+                defer r.close_all()
+                let _ = ok_of(r.render("probe", "v1", view("ok")))
+                act(mut r, "e1", "write")
+                event_at(mut r, "e2", Option<str>.None, Option.Some("session-header".clone()), action("write"))
+                for said in wrote(mut r, 3) { assert said.ends_with("|$READ_ONLY") }
+                assert operations(mut r).len() == 0
+            }
+        }
+    }
+}
+
+priv fn acts_three(mut r: Rig) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    act(mut r, "e1", "write")
+    act(mut r, "e2", "write-noted")
+    act(mut r, "e3", "write-fails")
+}
+
+// Rust: what_a_screen_wrote_to_github_is_told_for_the_operations_log
+test "what a screen wrote to GitHub is told for the operations log" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = writes(tmp.path(), bytes, "2.2", ["github.write"])
+            defer r.close_all()
+            gasho.testhost.write_program("${r.dir}/gh", "#!/bin/sh\nif [ \"$$2\" = close ]; then echo bad >&2; exit 4; fi\n")
+            let _ = ok_of(r.render("probe", "v1", view("ok")))
+            acts_three(mut r)
+            let _ = wrote(mut r, 4)
+            assert same(operations(mut r), ["gh issue edit 1 --repo o/r --title handle|e1", "#17 のラベルを変える|e2", "失敗する|e3"])
+            let got = wrote(mut r, 4)
+            assert got[2] == "handle|" && got[3].contains("bad")
+            act(mut r, "e4", "toast")
+            assert operations(mut r).len() == 0
+        }
+    }
+}
+
+priv fn in_log(r: Rig, line: str) -> bool {
+    for l in r.logs {
+        if l == line { return true }
+    }
+    false
+}
+
+// Rust: what_was_written_to_github_is_in_the_log_too_without_the_texts_it_wrote
+test "what was written to GitHub is in the log too, without the texts it wrote" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = writes(tmp.path(), bytes, "2.2", ["github.write"])
+            defer r.close_all()
+            let _ = ok_of(r.render("probe", "v1", view("ok")))
+            acts_three(mut r)
+            let _ = wrote(mut r, 4)
+            let noted = "切断中の書き込み（4rtofl/Gasho.Daemon#476）"
+            let title = "a title of the log's test"
+            let args = "{\"args\":[\"issue\",\"edit\",\"1\",\"--repo\",\"o/r\",\"--title\",\"$title\"],\"repo\":\"o/r\",\"summary\":\"$noted\"}"
+            let _ = ok_of(r.call_of("probe", "gh-write-noted", args, true))
+            for line in ["gh issue edit（o/r）", "#17 のラベルを変える", "失敗する", noted] { assert in_log(r, "plugin probe: $line") }
+            for l in r.logs { assert !l.contains("--title handle") && !l.contains(title) }
+        }
+    }
+}
+
+// Rust: a_write_method_adds_to_the_operations_log_only_what_it_notes
+test "a write method adds to the operations log only what it notes" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = writes(tmp.path(), bytes, "2.2", ["github.write"])
+            defer r.close_all()
+            let args = "{\"args\":[\"issue\",\"pin\",\"1\",\"--repo\",\"o/r\"],\"repo\":\"o/r\",\"summary\":\"#1 を変える\"}"
+            assert text_of(ok_of(r.call_of("probe", "gh-write", args, true)), "stdout") == "issue pin 1 --repo o/r "
+            assert operations(mut r).len() == 0
+            let noted = ok_of(r.call_of("probe", "gh-write-noted", args, true))
+            assert text_of(noted, "stdout") == "issue pin 1 --repo o/r "
+            let told = operations(mut r)
+            assert told.len() == 1 && told[0].starts_with("#1 を変える|r")
+            // What gh may not be asked is refused as from github.write, and not told of.
+            for args in ["{\"args\":[\"auth\",\"token\"],\"repo\":\"o/r\",\"summary\":\"#1 を変える\"}", "{\"args\":[\"issue\",\"pin\",\"1\",\"--repo\",\"o/other\"],\"repo\":\"o/r\",\"summary\":\"#1 を変える\"}"] {
+                assert text_of(ok_of(r.call_of("probe", "gh-write-noted", args, true)), "error") != ""
+            }
+            assert operations(mut r).len() == 0
+        }
+    }
+}
+
+// Rust: the_src_of_an_attachment_names_an_image_that_this_working_server_gives
+test "the src of an attachment names an image that this working server gives" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = writes(tmp.path(), bytes, "2.2", ["github.read"])
+            defer r.close_all()
+            let image: Vec<u8> = Vec.new()
+            image.push(0x89u8)
+            image.push_bytes(std.bytes.of_str("PNG\r\n"))
+            image.push(0x1au8)
+            image.push_bytes(std.bytes.of_str("\n image"))
+            r.image = Option.Some(image.clone())
+            let sha = gasho.wasm.sha256_hex(image)
+            let url = "https://github.com/user-attachments/assets/6ccdf6c6-91fd-4d53-86ba-ef9e6236b80e"
+            let src = r.call("attachment-src", "{\"url\":\"$url\"}")
+            assert gasho.json.write(src) == "\"gasho-asset:m1/$sha\""
+            match gasho.plugins.asset_read(r.h.assets, "probe", sha, 0i64, 1000i64) {
+                .Ok(part) => {
+                    assert part.mime == "image/png" && part.size == image.len().to_i64()
+                }
+                .Err(e) => { assert e.error == "" }
+            }
+            r.update([])
+            match gasho.plugins.asset_read(r.h.assets, "probe", sha, 0i64, 1000i64) {
+                .Ok(_) => { assert url == "removed" }
+                .Err(e) => { assert e.not_found }
+            }
+        }
+    }
+}
+
+// ---- What the operations log is told of the sessions and worktrees (operations_2.rs) ---------------------------------
+
+const CHANGES: [str; 4] = ["session.launch", "session.input", "session.remove", "worktree.remove"]
+
+const TOLD: [str; 8] = ["セッションを起動：#7 をレビュー（/src/app）", "セッションを起動：/src/app", "セッションを開き直し：表を直す（/w）", "セッションを休止から復帰：表を直す（/w）", "セッションに送信：表を直す（/w）", "セッションを削除：表を直す（/w）", "worktree を削除：/w（feat/7-login）", "worktree を削除：/w（feat/7-login）"]
+
+priv fn changes(dir: str, bytes: Vec<u8>, api: str, permissions: [str]) -> Rig needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let r = rig(dir, bytes)
+    let s = a_session("s1")
+    s.cwd = "/w".clone()
+    s.title = Option.Some("表を直す".clone())
+    r.h.world.sessions = [move s]
+    r.h.world.worktrees = [gasho.wasm.Worktree { machine: "m1".clone(), path: "/w".clone(), branch: Option.Some("feat/7-login".clone()), repo: Option.None, github: Option.None, sessions: Vec.new() }]
+    r.answer = "{\"ok\":true,\"sessionId\":\"new\"}".clone()
+    r.update([r.entry_for(api, "probe", permissions)])
+    r.running("probe")
+    let _ = ok_of(r.render("probe", "v1", view("ok")))
+    r
+}
+
+/// Whether `got` is the first `count` of TOLD, each with `request`.
+priv fn told_are(got: Vec<str>, count: u64, request: str) -> bool {
+    if got.len() != count { return false }
+    for i in 0..count {
+        let s = TOLD[i]
+        if got[i] != "$s|$request" { return false }
+    }
+    true
+}
+
+priv fn operations_told(mut r: Rig, count: u64) -> Vec<str> needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let out: Vec<str> = Vec.new()
+    let end = std.sys.Clock.now() + 10000000000u64
+    loop {
+        for o in operations(mut r) { out.push(o.clone()) }
+        if out.len() >= count { return out }
+        assert std.sys.Clock.now() < end
+        r.sleep(50)
+    }
+    out
+}
+
+// Rust: what_a_part_changes_outside_a_write_method_is_told_for_the_operations_log
+test "what a part changes outside a write method is told for the operations log" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = changes(tmp.path(), bytes, "2.2", CHANGES)
+            defer r.close_all()
+            act(mut r, "e1", "change-all")
+            assert told_are(operations_told(mut r, 8), 8u64, "e1")
+            let _ = r.call("change-in-run", "{}")
+            assert told_are(operations_told(mut r, 8), 8u64, "")
+            let _ = r.call("change-all", "{}")
+            assert told_are(operations_told(mut r, 8), 8u64, "")
+            act(mut r, "e2", "change-later")
+            assert operations(mut r).len() == 0
+            let _ = r.call("go", "{}")
+            assert told_are(operations_told(mut r, 8), 8u64, "")
+        }
+    }
+}
+
+// Rust: what_a_write_method_or_an_older_part_changes_is_not_told
+test "what a write method or an older part changes is not told" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            for case in [("2.2", true), ("2.1", false)] {
+                let (api, write) = case
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = changes(tmp.path(), bytes.clone(), api, CHANGES)
+                defer r.close_all()
+                let _ = ok_of(r.call_of("probe", "change-all", "{}", write))
+                assert r.launched.len() == 2
+                assert operations(mut r).len() == 0
+            }
+        }
+    }
+}
+
+// Rust: what_was_refused_or_failed_is_not_told
+test "what was refused or failed is not told" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let none: [str; 0] = []
+            let r = changes(tmp.path(), bytes.clone(), "2.2", [])
+            defer r.close_all()
+            act(mut r, "e1", "change-all")
+            assert operations(mut r).len() == 0
+
+            let other = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer other.close() catch { _ => {} }
+            let s = changes(other.path(), bytes, "2.2", CHANGES)
+            defer s.close_all()
+            s.answer = "{\"ok\":false,\"error\":\"できません。\"}".clone()
+            act(mut s, "e1", "change-all")
+            s.answer = "{\"ok\":false,\"error\":\"変更があります。\",\"changes\":{\"uncommitted\":1,\"unpushed\":0}}".clone()
+            act(mut s, "e2", "change-all")
+            assert operations(mut s).len() == 0
+            // Only the removal of a worktree in use fails.
+            s.answer = "{\"ok\":true}".clone()
+            s.in_use = Option.Some("セッションが作業中です。".clone())
+            act(mut s, "e3", "change-all")
+            assert told_are(operations(mut s), 7u64, "e3")
+        }
+    }
+}
+
+// Rust: what_the_part_no_longer_waits_for_is_told_once_it_is_done
+test "what the part no longer waits for is told once it is done" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = changes(tmp.path(), bytes, "2.2", CHANGES)
+            defer r.close_all()
+            r.hold = true
+            let _ = r.call("change-in-run", "{}")
+            let end = std.sys.Clock.now() + 10000000000u64
+            while r.launched.len() < 1 {
+                assert std.sys.Clock.now() < end
+                r.sleep(20)
+            }
+            r.h.stop_all()
+            let end = std.sys.Clock.now() + 20000000000u64
+            while r.h.stopping() {
+                assert std.sys.Clock.now() < end
+                r.sleep(5)
+            }
+            assert operations(mut r).len() == 0
+            r.hold = false
+            r.release()
+            assert told_are(operations_told(mut r, 1), 1u64, "")
+        }
+    }
+}
+
+// Rust: the_working_server_goes_by_the_name_the_gasho_server_says
+test "the working server goes by the name the Gasho server says" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_2_2(tmp.path(), bytes, [])
+            defer r.close_all()
+            assert at(r.call("info", "{}"), "machine") == "{\"id\":\"m1\",\"name\":\"test\"}"
+            for said in ["書斎の Mac", "居間の Mac"] {
+                r.h.machine_named(said)
+                assert at(r.call("info", "{}"), "machine") == "{\"id\":\"m1\",\"name\":\"$said\"}"
+            }
+        }
+    }
+}

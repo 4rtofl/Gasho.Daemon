@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The views the screens asked for and have not closed (asked.rs), in the order the messages come.
+
+namespace gasho.wasm
+
+/// The answer to a render whose view was closed before it was drawn.
+pub const CLOSED: str = "この view は閉じられました。"
+
+/// A plugin.view.render that came, until it is drawn.
+pub struct AskedView {
+    pub plugin: str
+    pub instance: str
+    /// The number of the view's life: closed when it is no longer the known one.
+    life: u64
+}
+
+struct Known {
+    plugin: str
+    instance: str
+    life: u64
+    /// The connection in which it was last asked for.
+    connection: u64
+}
+
+pub struct AskedViews {
+    /// By "plugin\x00instance".
+    views: Map<str, Known>
+    connection: u64
+    lives: u64
+}
+
+priv fn asked_key(plugin: str, instance: str) -> str {
+    "${plugin.len()}:$plugin$instance"
+}
+
+pub fn AskedViews.new() -> AskedViews {
+    AskedViews { views: Map.new(), connection: 0, lives: 0 }
+}
+
+/// plugin.view.render: to be called as the message comes, before anything is waited for.
+pub fn AskedViews.ask(mut s: AskedViews, plugin: str, instance: str) -> AskedView {
+    let key = asked_key(plugin, instance)
+    let connection = s.connection
+    let life = match s.views.remove(key.clone()) {
+        .Some(k) => k.life
+        .None => {
+            s.lives += 1
+            s.lives
+        }
+    }
+    let _ = s.views.put(move key, Known { plugin: plugin.clone(), instance: instance.clone(), life: life, connection: connection })
+    AskedView { plugin: plugin.clone(), instance: instance.clone(), life: life }
+}
+
+/// Whether the view was closed since it was asked.
+pub fn AskedViews.closed(s: AskedViews, v: AskedView) -> bool {
+    match s.views.get_view(asked_key(v.plugin, v.instance)) {
+        .Some(k) => k.life != v.life
+        .None => true
+    }
+}
+
+/// plugin.view.close: what was asked for the view until now makes it no more.
+pub fn AskedViews.close(mut s: AskedViews, plugin: str, instance: str) {
+    let _ = s.views.remove(asked_key(plugin, instance))
+}
+
+/// The host is connected again: the number of this connection, for `left`.
+pub fn AskedViews.connected(mut s: AskedViews) -> u64 {
+    s.connection += 1
+    s.connection
+}
+
+/// The views (plugin, instance) asked for before `connection` and not since; none once another one followed it.
+pub fn AskedViews.left(s: AskedViews, connection: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    if s.connection != connection { return out }
+    let keys = s.views.keys_view()
+    for i in 0..keys.len() {
+        if s.views.get_view(keys[i]) is .Some(k) {
+            if k.connection < connection { out.push((k.plugin.clone(), k.instance.clone())) }
+        }
+    }
+    out
+}

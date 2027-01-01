@@ -8,7 +8,7 @@ namespace gasho.daemon.sessions
 
 // Rust: a_session_left_alone_ends_with_its_terminal_stays_listed_as_it_was_and_can_still_be_read
 test "a session left alone ends with its terminal stays listed as it was and can still be read" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -46,7 +46,7 @@ test "a session left alone ends with its terminal stays listed as it was and can
 
 // Rust: text_in_the_prompt_box_an_open_terminal_or_a_waiting_input_keep_a_session_running
 test "text in the prompt box an open terminal or a waiting input keep a session running" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -80,7 +80,7 @@ test "text in the prompt box an open terminal or a waiting input keep a session 
 
 // Rust: an_input_brings_the_session_back_as_it_was_and_is_typed_once_it_runs
 test "an input brings the session back as it was and is typed once it runs" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -118,7 +118,7 @@ test "an input brings the session back as it was and is typed once it runs" {
 
 // Rust: a_session_that_slept_with_fast_mode_on_comes_back_with_it_on_before_the_input
 test "a session that slept with fast mode on comes back with it on before the input" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -153,7 +153,7 @@ test "a session that slept with fast mode on comes back with it on before the in
 
 // Rust: a_session_that_cannot_come_back_says_why_keeps_the_input_and_comes_back_when_asked_again
 test "a session that cannot come back says why keeps the input and comes back when asked again" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -188,7 +188,7 @@ test "a session that cannot come back says why keeps the input and comes back wh
 
 // Rust: a_restart_of_gasho_daemon_keeps_a_hibernated_session_and_its_conversation_can_still_be_read
 test "a restart of gasho daemon keeps a hibernated session and its conversation can still be read" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -215,7 +215,7 @@ test "a restart of gasho daemon keeps a hibernated session and its conversation 
 
 // Rust: a_chat_comes_back_from_hibernation_and_from_a_restart_still_a_chat_with_web_tools_only
 test "a chat comes back from hibernation and from a restart still a chat with web tools only" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -251,7 +251,7 @@ test "a chat comes back from hibernation and from a restart still a chat with we
 
 // Rust: a_hibernated_chat_takes_files_where_it_comes_back_with_read_and_so_does_a_fork
 test "a hibernated chat takes files where it comes back with read and so does a fork" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -286,7 +286,7 @@ test "a hibernated chat takes files where it comes back with read and so does a 
 
 // Rust: an_ordinary_session_comes_back_as_it_was_started_not_as_a_chat
 test "an ordinary session comes back as it was started not as a chat" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -316,7 +316,7 @@ test "an ordinary session comes back as it was started not as a chat" {
 
 // Rust: renaming_a_hibernated_session_does_not_wake_it_claude_code_is_told_once_it_is_back
 test "renaming a hibernated session does not wake it claude code is told once it is back" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -341,7 +341,7 @@ test "renaming a hibernated session does not wake it claude code is told once it
 
 // Rust: a_hibernated_session_opened_outside_gasho_is_no_longer_gashos
 test "a hibernated session opened outside gasho is no longer gashos" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -372,7 +372,7 @@ test "a hibernated session opened outside gasho is no longer gashos" {
 
 // Rust: inputs_waiting_for_a_session_opened_outside_gasho_are_kept_and_it_comes_back_only_once_that_has_ended
 test "inputs waiting for a session opened outside gasho are kept and it comes back only once that has ended" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -414,7 +414,7 @@ test "inputs waiting for a session opened outside gasho are kept and it comes ba
 
 // Rust: removing_a_hibernated_session_signals_nothing_and_forgets_it
 test "removing a hibernated session signals nothing and forgets it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -442,7 +442,7 @@ test "removing a hibernated session signals nothing and forgets it" {
 
 // Rust: the_effort_level_and_the_work_claude_scheduled_are_kept_for_after_clear
 test "the effort level and the work claude scheduled are kept for after clear" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -471,7 +471,7 @@ test "the effort level and the work claude scheduled are kept for after clear" {
 
 // Rust: a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where_it_came_from
 test "a fork starts a copy of the conversation names it with rename and keeps where it came from" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -509,7 +509,7 @@ test "a fork starts a copy of the conversation names it with rename and keeps wh
 
 // Rust: a_fork_of_a_chat_is_a_chat_and_cannot_have_claude_in_chrome
 test "a fork of a chat is a chat and cannot have claude in chrome" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -533,7 +533,7 @@ test "a fork of a chat is a chat and cannot have claude in chrome" {
 
 // Rust: a_fork_never_takes_the_session_it_was_forked_from_and_needs_a_conversation_and_gashos_session
 test "a fork never takes the session it was forked from and needs a conversation and gashos session" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -566,7 +566,7 @@ test "a fork never takes the session it was forked from and needs a conversation
 
 // Rust: past_conversations_are_listed_and_opened_again_under_their_title
 test "past conversations are listed and opened again under their title" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -603,7 +603,7 @@ test "past conversations are listed and opened again under their title" {
 
 // Rust: a_past_conversation_in_a_chats_folder_is_opened_again_as_a_chat
 test "a past conversation in a chats folder is opened again as a chat" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -632,7 +632,7 @@ test "a past conversation in a chats folder is opened again as a chat" {
 
 // Rust: a_session_a_reaction_started_stays_its_hibernated_after_a_restart_and_woken
 test "a session a reaction started stays its hibernated after a restart and woken" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -667,7 +667,7 @@ test "a session a reaction started stays its hibernated after a restart and woke
 
 // Rust: a_fork_of_a_session_a_reaction_started_is_not_the_reactions
 test "a fork of a session a reaction started is not the reactions" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -689,7 +689,7 @@ test "a fork of a session a reaction started is not the reactions" {
 
 // Rust: the_model_names_read_from_the_picker_are_kept_in_models_json_and_a_shorter_list_is_not_taken
 test "the model names read from the picker are kept in models json and a shorter list is not taken" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -719,7 +719,7 @@ test "the model names read from the picker are kept in models json and a shorter
 
 // Rust: a_session_whose_question_has_no_answer_in_its_transcript_is_not_hibernated_even_when_its_state_and_screen_miss_it
 test "a session whose question has no answer in its transcript is not hibernated even when its state and screen miss it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -742,7 +742,7 @@ test "a session whose question has no answer in its transcript is not hibernated
 
 // Rust: a_hibernated_sessions_transcript_is_read_once_after_its_end_and_not_opened_again_until_it_comes_back
 test "a hibernated sessions transcript is read once after its end and not opened again until it comes back" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -784,7 +784,7 @@ test "a hibernated sessions transcript is read once after its end and not opened
 
 // Rust: a_hibernated_session_opened_outside_gasho_and_kept_for_its_inputs_has_its_transcript_read_on
 test "a hibernated session opened outside gasho and kept for its inputs has its transcript read on" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -824,7 +824,7 @@ test "a hibernated session opened outside gasho and kept for its inputs has its 
 
 // Rust: a_session_stopped_from_gasho_and_left_alone_is_hibernated_once_the_stop_has_settled
 test "a session stopped from gasho and left alone is hibernated once the stop has settled" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -854,7 +854,7 @@ test "a session stopped from gasho and left alone is hibernated once the stop ha
 
 // Rust: the_effort_level_known_before_clear_is_the_one_a_session_comes_back_with
 test "the effort level known before clear is the one a session comes back with" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -884,7 +884,7 @@ test "the effort level known before clear is the one a session comes back with" 
 
 // Rust: a_session_brought_back_after_clear_shows_the_effort_level_it_was_brought_back_with
 test "a session brought back after clear shows the effort level it was brought back with" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -922,7 +922,7 @@ test "a session brought back after clear shows the effort level it was brought b
 
 // Rust: work_scheduled_before_clear_keeps_the_session_running_for_it_stays_in_the_process
 test "work scheduled before clear keeps the session running for it stays in the process" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -949,7 +949,7 @@ test "work scheduled before clear keeps the session running for it stays in the 
 
 // Rust: work_scheduled_before_a_clear_that_gasho_daemon_did_not_see_keeps_the_session_running_too
 test "work scheduled before a clear that gasho daemon did not see keeps the session running too" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -976,7 +976,7 @@ test "work scheduled before a clear that gasho daemon did not see keeps the sess
 
 // Rust: what_was_scheduled_is_forgotten_when_the_session_comes_back_for_its_process_has_ended
 test "what was scheduled is forgotten when the session comes back for its process has ended" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1003,7 +1003,7 @@ test "what was scheduled is forgotten when the session comes back for its proces
 
 // Rust: a_session_whose_permission_mode_cannot_be_told_or_gone_back_to_keeps_running
 test "a session whose permission mode cannot be told or gone back to keeps running" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1030,7 +1030,7 @@ test "a session whose permission mode cannot be told or gone back to keeps runni
 
 // Rust: a_session_that_something_is_typing_into_is_not_hibernated
 test "a session that something is typing into is not hibernated" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1051,7 +1051,7 @@ test "a session that something is typing into is not hibernated" {
 
 // Rust: a_session_whose_hibernation_cannot_be_saved_goes_on_running_and_takes_what_is_sent_to_it
 test "a session whose hibernation cannot be saved goes on running and takes what is sent to it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1081,7 +1081,7 @@ test "a session whose hibernation cannot be saved goes on running and takes what
 
 // Rust: an_input_being_typed_at_a_restart_is_compared_from_when_typing_began
 test "an input being typed at a restart is compared from when typing began" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1109,7 +1109,7 @@ test "an input being typed at a restart is compared from when typing began" {
 
 // Rust: an_input_being_typed_at_a_restart_is_compared_whole
 test "an input being typed at a restart is compared whole" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1135,7 +1135,7 @@ test "an input being typed at a restart is compared whole" {
 
 // Rust: a_terminal_slow_to_answer_at_a_restart_does_not_start_a_second_claude_code
 test "a terminal slow to answer at a restart does not start a second claude code" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1162,7 +1162,7 @@ test "a terminal slow to answer at a restart does not start a second claude code
 
 // Rust: a_pid_that_another_process_has_taken_at_a_restart_counts_as_ended
 test "a pid that another process has taken at a restart counts as ended" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1184,7 +1184,7 @@ test "a pid that another process has taken at a restart counts as ended" {
 
 // Rust: the_terminal_a_session_comes_back_in_is_saved_before_it_starts
 test "the terminal a session comes back in is saved before it starts" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1209,7 +1209,7 @@ test "the terminal a session comes back in is saved before it starts" {
 
 // Rust: a_restart_while_a_session_is_being_ended_one_that_goes_on_running_is_not_hibernated_and_nothing_starts_a_second
 test "a restart while a session is being ended one that goes on running is not hibernated and nothing starts a second" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1236,7 +1236,7 @@ test "a restart while a session is being ended one that goes on running is not h
 
 // Rust: a_restart_while_a_session_is_being_ended_with_its_terminal_slow_to_answer_it_goes_on_and_nothing_starts_a_second
 test "a restart while a session is being ended with its terminal slow to answer it goes on and nothing starts a second" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1264,7 +1264,7 @@ test "a restart while a session is being ended with its terminal slow to answer 
 
 // Rust: a_restart_while_a_session_is_being_ended_with_its_terminal_slow_to_answer_one_that_ends_in_time_stays_hibernated
 test "a restart while a session is being ended with its terminal slow to answer one that ends in time stays hibernated" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1291,7 +1291,7 @@ test "a restart while a session is being ended with its terminal slow to answer 
 
 // Rust: a_claude_code_not_listed_at_the_restart_is_still_found_before_a_second_is_started
 test "a claude code not listed at the restart is still found before a second is started" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1320,7 +1320,7 @@ test "a claude code not listed at the restart is still found before a second is 
 
 // Rust: a_restart_keeps_the_tokens_counted_per_day_and_when_each_fork_was_made
 test "a restart keeps the tokens counted per day and when each fork was made" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1348,7 +1348,7 @@ test "a restart keeps the tokens counted per day and when each fork was made" {
 
 // Rust: a_restart_while_a_session_is_being_ended_one_that_has_ended_stays_hibernated_and_its_terminal_is_closed
 test "a restart while a session is being ended one that has ended stays hibernated and its terminal is closed" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1373,7 +1373,7 @@ test "a restart while a session is being ended one that has ended stays hibernat
 
 // Rust: a_restart_while_a_session_is_coming_back_takes_its_terminal_over_and_keeps_what_waits_for_it
 test "a restart while a session is coming back takes its terminal over and keeps what waits for it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1411,7 +1411,7 @@ test "a restart while a session is coming back takes its terminal over and keeps
 
 // Rust: a_switch_is_told_always_and_answered_only_for_gashos_sessions
 test "a switch is told always and answered only for gashos sessions" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1431,7 +1431,7 @@ test "a switch is told always and answered only for gashos sessions" {
 
 // Rust: the_conversation_from_before_clear_opened_again_while_a_refresh_runs_is_no_longer_sent_among_the_sessions_earlier_ids
 test "the conversation from before clear opened again while a refresh runs is no longer sent among the sessions earlier ids" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1482,7 +1482,7 @@ test "the conversation from before clear opened again while a refresh runs is no
 
 // Rust: when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed_again
 test "when the model names are unknown an idle sessions picker is opened and closed again" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1514,7 +1514,7 @@ test "when the model names are unknown an idle sessions picker is opened and clo
 
 // Rust: the_question_a_session_was_hibernated_with_is_shown_and_its_answer_brings_the_session_back_and_is_typed
 test "the question a session was hibernated with is shown and its answer brings the session back and is typed" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1555,7 +1555,7 @@ test "the question a session was hibernated with is shown and its answer brings 
 
 // Rust: declining_the_question_a_session_was_hibernated_with_only_stops_showing_it_and_does_not_wake_the_session
 test "declining the question a session was hibernated with only stops showing it and does not wake the session" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1585,7 +1585,7 @@ test "declining the question a session was hibernated with only stops showing it
 
 // Rust: the_effort_level_shown_above_the_prompt_box_stays_once_it_is_gone_while_the_transcript_records_none_before_the_first_message
 test "the effort level shown above the prompt box stays once it is gone while the transcript records none before the first message" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -1617,6 +1617,55 @@ test "the effort level shown above the prompt box stays once it is gone while th
         lt_records(as_transcript(f), [as_said("続けて", as_now() - 5i64 * AS_HOUR)])
         lt_poll(mut d, mut l, fake)
         assert as_tracked_info(d, AS_SID).effort == .Some(gasho.proto.EffortLevel.High)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+/// Sends the request `json`, and says whether the folder was told to have a session starting (worktree_in_use) before
+/// the answer to `req`, which is "true" or "false" for its ok.
+priv fn as_told_as_starting(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, folder: str, json: str, req: str) -> (bool, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    d.hub.on_event(.Ready, std.sys.Clock.now() - 31000000000u64)
+    let from = lt_mark(d)
+    lt_message(mut d, mut l, json)
+    let seen = false
+    let ok = "".clone()
+    for _ in 0..6000u64 {
+        if (gasho.daemon.plugins.worktree_in_use(mut d, folder, 0u64) ?? "".clone()).contains(STARTING) { seen = true }
+        let v = lt_result(d, from, req)
+        if !(v is .Null) {
+            ok = lt_at(v, "ok")
+            break
+        }
+        lt_pump(mut d, mut l, fake, 2u64)
+    }
+    (seen, ok)
+}
+
+// Rust: the_folder_of_a_fork_is_told_to_have_a_session_starting_until_it_is_listed_or_given_up (a fork cannot be aborted
+// here), the_folder_of_a_conversation_opened_again_is_told_to_have_a_session_starting
+test "the folder of a fork and of a conversation opened again is told to have a session starting" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let copy = "77777777-2222-3333-4444-777777777777"
+        as_with(x.term, { mut s => s.listed_as = copy.clone() })
+        let (seen, ok) = as_told_as_starting(mut d, mut l, fake, f.folder, "{\"type\":\"session.fork\",\"requestId\":\"f1\",\"sessionId\":\"$AS_SID\"}", "f1")
+        assert seen && ok == "true"
+        assert !d.sessions.launch.starting.inside(f.folder)
+        let old = "55555555-2222-3333-4444-777777777777"
+        as_conversation(f, old, "前の作業")
+        as_with(x.term, { mut s => s.listed_as = old.clone() })
+        let (seen, ok) = as_told_as_starting(mut d, mut l, fake, f.folder, "{\"type\":\"session.resume\",\"requestId\":\"o1\",\"sessionId\":\"$old\"}", "o1")
+        assert seen && ok == "true"
+        assert !d.sessions.launch.starting.inside(f.folder)
         lt_release(move fake)
         as_end(move x)
     }

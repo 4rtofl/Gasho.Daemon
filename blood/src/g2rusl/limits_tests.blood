@@ -1,0 +1,758 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// tests/limits.rs: the limits (`gasho.g2rusl.limits`): whatever a text is, it ends within them, and says which it
+// meets.
+
+namespace gasho.g2rusl
+
+/// Far more than a check takes, for a debug build on a busy runner; what does not end takes longer than any.
+const T_SOON_NS: u64 = 10000000000
+
+/// Checks a text that goes over a limit: it is D09, and soon.
+fn t_over(name: str, source: str) -> str needs { std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    let checked = check(source)
+    let took = std.sys.Clock.now() - start
+    if checked.program.is_some() {
+        return "$name: there is a program"
+    }
+    if !t_has(t_all_codes(checked), "D09") {
+        let r = checked.report()
+        return "$name: $r"
+    }
+    if took >= T_SOON_NS {
+        return "$name took $took ns"
+    }
+    "".clone()
+}
+
+fn t_all_codes(checked: Checked) -> str {
+    let out: Vec<str> = Vec.new()
+    for i in 0..checked.diagnostics.len() {
+        out.push(checked.diagnostics[i].code.clone())
+    }
+    std.text.join(out, " ")
+}
+
+fn t_drawing(shapes: str) -> str {
+    "<Canvas width={400} height={200} label=\"l\">$shapes</Canvas>"
+}
+
+fn t_whole(length: u64) -> str {
+    let empty = t_card("", "<Text></Text>").len()
+    let a = "a".repeat(length - empty)
+    t_card("", "<Text>$a</Text>")
+}
+
+test "a text over 32 KB is not read" {
+    assert t_errors(t_whole(gasho.g2rusl.limits.SOURCE)) == ""
+    assert t_errors(t_whole(gasho.g2rusl.limits.SOURCE + 1)) == "D09"
+}
+
+fn t_deep(open: str, inner: str, close: str, times: u64) -> str {
+    let opened = open.repeat(times)
+    let closed = close.repeat(times)
+    t_card("data a = $opened$inner$closed", "<Text>{a}</Text>")
+}
+
+test "deep nesting ends in an error" {
+    provide { std.sys.Clock.Live } {
+        assert t_over("( )", t_deep("(", "1", ")", 10000)) == ""
+        assert t_over("[ ]", t_deep("[", "1", "]", 10000)) == ""
+        assert t_over("{ }", t_deep("{a:", "1", "}", 5000)) == ""
+        assert t_over("`$${ }`",t_deep(r"`${", "1", "}`", 5000)) == ""
+        assert t_over("!", t_deep("!", "1", "", 20000)) == ""
+        assert t_over("-", t_deep("- ", "1", "", 10000)) == ""
+        let sum = " + 1".repeat(5000)
+        assert t_over("+", t_card("data a = 1$sum", "<Text>{a}</Text>")) == ""
+        assert t_over("? :", t_deep("1 ? 1 : ", "1", "", 3000)) == ""
+        let dots = ".a".repeat(10000)
+        assert t_over(".", t_card("data a = 1$dots", "<Text>{a}</Text>")) == ""
+        let open = "<Stack>".repeat(2000)
+        let close = "</Stack>".repeat(2000)
+        assert t_over("tags", t_card("", "$open<Text>a</Text>$close")) == ""
+        let open = "<Stack>".repeat(gasho.g2rusl.limits.DEPTH)
+        let close = "</Stack>".repeat(gasho.g2rusl.limits.DEPTH)
+        assert t_over("parts", t_card("", "$open<Text>a</Text>$close")) == ""
+    }
+}
+
+/// What is wrong with how a text that cannot be read ends: nothing, or why.
+fn t_ends_wrong(name: str, source: str) -> str needs { std.sys.Clock } {
+    let start = std.sys.Clock.now()
+    let checked = check(source)
+    let took = std.sys.Clock.now() - start
+    if checked.program.is_some() {
+        return "$name: there is a program"
+    }
+    if took >= T_SOON_NS {
+        return "$name took $took ns"
+    }
+    let n = checked.diagnostics.len()
+    if n > 40 {
+        return "$name: $n diagnostics"
+    }
+    "".clone()
+}
+
+/// Where a `{ }` that cannot be read ends is not always where its reading stopped: what is between is not read again,
+/// or each part in another would double the work.
+test "a text is not read over and over" {
+    provide { std.sys.Clock.Live } {
+        for piece in [
+            // A brace in a comment, in words, and in strings.
+            "<A x={/*}*/()=>",
+            "<A x={//}\n()=>",
+            "<A x={()=><B>}>",
+            "<A x={()=><B>'}'>",
+            "<A x={()=><B>`}>",
+            "<A x={()=><B y=\"}\">}>",
+            "<A x={()=>(<B>/*}*/}>",
+            r"<A x={f(`${/*`}*/()=>",
+            "<A>{/*}*/f(()=><B>}",
+            "{()=><A>}",
+        ] {
+            let counts: Vec<u64> = [1, 2, 13, 20, 25, 39, 60, 1000]
+            for times in counts {
+                let text = piece.repeat(times)
+                assert t_ends_wrong(piece.clone(), "$text<A>") == ""
+                assert t_ends_wrong(piece.clone(), t_card("", text.clone())) == ""
+                assert t_ends_wrong(piece.clone(), "let f = $text\n<Card title=\"t\"><Text>a</Text></Card>") == ""
+            }
+        }
+
+        // Each `{ }` is wrong at its end, and is gone over to there: many times the text, together.
+        let a = "a".repeat(30000)
+        let nested = "<Text>$a</Text>"
+        for _ in 0..35 {
+            nested = "<A x={()=>$nested b}/>"
+        }
+        assert t_over("wrong at each end", t_card("", nested)) == ""
+        // One is only a wrong text, as any.
+        let one = t_card("", "<Text x={()=><Text>$a</Text> b}/>")
+        assert !t_has(t_errors(one), "D09")
+    }
+}
+
+struct Soon {
+    checked: Checked
+    slow: bool
+}
+
+/// The check of `source`, which is within the limits of a text, is soon.
+fn t_soon(name: str, source: str) -> Soon needs { std.sys.Clock, std.sys.Stdio } {
+    let n = source.len()
+    let start = std.sys.Clock.now()
+    let checked = check(source)
+    let took = std.sys.Clock.now() - start
+    let slow = n > gasho.g2rusl.limits.SOURCE || took >= T_SOON_NS
+    if slow {
+        std.sys.Stdio.eprintln("$name: $n bytes, $took ns")
+    }
+    Soon { checked: move checked, slow: slow }
+}
+
+/// `of` written `count` times, '#' as the number of each.
+fn t_many(count: u64, of: str) -> str {
+    let out = "".clone()
+    for i in 0..count {
+        out.push(of.replace("#", "$i"))
+    }
+    out
+}
+
+/// 2^16 calls of the last one, in what is checked and what is calculated.
+fn t_twice_chain(first: str) -> str {
+    let out = "let f0 = $first\n"
+    for i in 1..17u64 {
+        let before = i - 1
+        out.push("let f$i = x => f$before(x) + f$before(x)\n")
+    }
+    out
+}
+
+fn t_calls(body: str, declarations: str) -> str {
+    t_card("${declarations}let part = () => <Stack>$body</Stack>", "{part()}".repeat(200))
+}
+
+/// What is not a calculation of its own takes steps too, however often a text has it done: looking for a name among
+/// many, comparing attributes, and following what is given.
+test "a text is checked soon whatever it repeats" {
+    provide { std.sys.Clock.Live, std.sys.SystemStdio } {
+        let functions = t_many(1200, "let abcdefg# = x => 1\n")
+        let chain = t_twice_chain("x => abcdefh(x)")
+        let found = t_soon("a function there is not", t_card("$functions$chain", "<Text>{f16(1)}</Text>"))
+        assert !found.slow && found.checked.program.is_none()
+        let long = "a".repeat(20000)
+        let found = t_soon("a long name there is not", t_card(t_twice_chain("x => $long(x)"), "<Text>{f16(1)}</Text>"))
+        assert !found.slow && found.checked.program.is_none()
+
+        let lets = t_many(1300, "let abcd# = 1\n")
+        let uses = t_many(1000, "{abce#}")
+        let found = t_soon("names there are not", t_card(lets, "<Text>$uses</Text>"))
+        assert !found.slow && found.checked.program.is_none()
+
+        let found = t_soon("attributes there are not", t_calls("<Text abc=\"1\">a</Text>".repeat(500), ""))
+        assert !found.slow && found.checked.program.is_none()
+        let many = "a ".repeat(12000)
+        let found = t_soon("an attribute many times", t_calls("<Text $many>a</Text>", ""))
+        assert !found.slow && found.checked.program.is_none()
+        let found = t_soon("parts there are not", t_calls("<Slidr />".repeat(2000), ""))
+        assert !found.slow && found.checked.program.is_none()
+        let found = t_soon("inputs of one state", t_calls("<Slider bind={n} label=\"n\" min={0} max={9} />".repeat(400), "state n = 1\n"))
+        assert !found.slow && found.checked.program.is_none()
+        let found = t_soon("a long text to send", t_calls("<Send text={long}>a</Send>".repeat(300), "data long = \"$long\"\n"))
+        assert !found.slow && found.checked.program.is_none()
+
+        // Many given at once: each of them is looked for among all.
+        let names: Vec<str> = Vec.new()
+        let ones: Vec<str> = Vec.new()
+        for i in 0..1500u64 {
+            names.push("p$i")
+            ones.push("1".clone())
+        }
+        let given = std.text.join(ones, ",")
+        let last: Vec<str> = Vec.new()
+        for i in 0..1000u64 {
+            last.push(names[1499 - i].clone())
+        }
+        let sum = std.text.join(last, ",")
+        let params = std.text.join(names, ",")
+        let call = "{f($given)}".repeat(3)
+        let found = t_soon("many names in a function", t_card("let f = ($params) => count([$sum])\n", "<Text>$call</Text>"))
+        assert !found.slow
+        assert !t_soon("states", t_card(t_many(1500, "state a# = 1\n"), "<Text>a</Text>")).slow
+        assert !t_soon("data", t_card(t_many(1500, "data a# = [1]\n"), "<Text>a</Text>")).slow
+
+        // Each value sent hangs on the one before it, twice.
+        let texts = "let t0 = \"\"\n".clone()
+        for i in 1..701u64 {
+            let before = i - 1
+            texts.push("let t$i = 1 > 2 ? `$${t$before}$${t$before}` : \"a\"\n")
+        }
+        let checked = t_soon("a text that may be empty", t_card(texts, "<Send text={t700}>a</Send>"))
+        assert !checked.slow && checked.checked.program.is_some()
+    }
+}
+
+/// The comments and strings in a `{ }` that cannot be read are not where it ends: what is after it is read as it is.
+test "what is after a wrong value is still checked" {
+    for wrong in ["1 + /*}*/", "1 + // }\n", "\"}\" +", "`}` +", "f(/* \" */ 1 +"] {
+        let text = t_card("", "<Text>{$wrong}</Text><Buton>a</Buton>")
+        assert t_errors(text) == "S03 T08"
+    }
+}
+
+/// A text wrong all over keeps no more problems than it can say, and an error is not lost among warnings.
+test "a text wrong all over is told soon" {
+    let wrong = "<A b c=1 />".repeat(2900)
+    let checked = check(t_card("", wrong))
+    assert checked.program.is_none()
+    assert checked.diagnostics.len() == 40
+
+    // Each data is not used (D11); the last line is wrong.
+    let unused = t_many(1500, "data a# = 1\n")
+    let text = t_card(unused, "<Text color=\"red\">a</Text>")
+    assert t_errors(text) == "T09"
+}
+
+test "calculations that would not end do" {
+    provide { std.sys.Clock.Live } {
+        // Each calls the one before it twice: 2^40 calls.
+        let doubling = "let f0 = x => x + 1\n".clone()
+        for i in 1..41u64 {
+            let before = i - 1
+            doubling.push("let f$i = x => f$before(x) + f$before(x)\n")
+        }
+        assert t_over("functions", t_card(doubling, "<Text>{f40(1)}</Text>")) == ""
+
+        let nested = "count(range(0, 1000).map(a => count(range(0, 1000).map(b => count(range(0, 1000).map(c => a + b + c))))))"
+        assert t_over("lists of lists", t_card("", "<Text>{$nested}</Text>")) == ""
+
+        let text = "data t0 = \"0123456789\"\n".clone()
+        let list = "data l0 = [1]\n".clone()
+        let other = "data m0 = [1]\n".clone()
+        for i in 1..41u64 {
+            let before = i - 1
+            text.push("let t$i = `$${t$before}$${t$before}`\n")
+        }
+        for i in 1..15u64 {
+            let before = i - 1
+            let ls = t_joined("l$before", 12)
+            let ms = t_joined("m$before", 12)
+            list.push("let l$i = [$ls]\n")
+            other.push("let m$i = [$ms]\n")
+        }
+        assert t_over("a text that doubles", t_card(text, "<Text>{t40}</Text>")) == ""
+        assert t_over("a list in words", t_card(list.clone(), "<Text>{join(l14)}</Text>")) == ""
+        assert t_over("lists compared", t_card("$list$other", "<If test={l14 == m14}><Text>a</Text></If>")) == ""
+        assert t_over("a list as JSON", t_card(list, "<DataTable source=\"s\" columns={l14} rows={[]} />")) == ""
+
+        assert t_over("range", t_card("", "<Text>{count(range(0, 1e9))}</Text>")) == ""
+        assert t_over("a small step", t_card("", "<Text>{count(range(0, 1, 1e-300))}</Text>")) == ""
+        assert t_over("values in values", t_card("let l = range(0, 40).scan([], (a, i) => [a])", "<Text>{count(l)}</Text>")) == ""
+    }
+}
+
+fn t_joined(piece: str, count: u64) -> str {
+    let all: Vec<str> = Vec.new()
+    for _ in 0..count {
+        all.push(piece.clone())
+    }
+    std.text.join(all, ", ")
+}
+
+/// Whether a shape is the chosen one is asked as `==` is: step by step.
+test "what a shape gives is compared within the steps" {
+    provide { std.sys.Clock.Live } {
+        let lists = "data l0 = [1]\ndata m0 = [1]\n".clone()
+        for i in 1..15u64 {
+            let before = i - 1
+            for name in ["l", "m"] {
+                let inner = t_joined("$name$before", 12)
+                lists.push("data $name$i = [$inner]\n")
+            }
+        }
+        let circle = t_drawing("<Circle x={9} y={9} r={1} bind={s} value={m13} />")
+        let text = t_card("${lists}state s = l14", "$circle<Text>{count(s)}</Text>")
+        assert t_over("a list of lists that is pressed", text) == ""
+    }
+}
+
+/// A unit is copied for each number: only a short one is taken, wherever it is given.
+test "a long unit is not copied for each number" {
+    provide { std.sys.Clock.Live } {
+        let a = "あ".repeat(10000)
+        let long = "data u = \"$a\""
+        let many = "count(range(0, 1000).map(i => range(0, 60).map(j => format(j, u))))"
+        assert t_over("format", t_card(long.clone(), "<Text>{$many}</Text>")) == ""
+        let currency = many.replace("format(j, u)", "format(j, { style: \"currency\", currency: u })")
+        assert t_over("a currency", t_card(long.clone(), "<Text>{$currency}</Text>")) == ""
+        assert t_over("a Value", t_card(long.clone(), "<Value label=\"v\" value={1} format={u} />")) == ""
+        assert t_over("a Value's record", t_card(long.clone(), "<Value label=\"v\" value={1} format={{ unit: u }} />")) == ""
+        let slider = "<Slider bind={n} label=\"n\" min={0} max={9} unit={u} /><Text>{n}</Text>"
+        assert t_over("a Slider", t_card("$long\nstate n = 1", slider)) == ""
+
+        assert t_unit_of(gasho.g2rusl.limits.UNIT) == ""
+        assert t_unit_of(gasho.g2rusl.limits.UNIT + 1) == "D09"
+    }
+}
+
+fn t_unit_of(length: u64) -> str {
+    let unit = "あ".repeat(length)
+    t_errors(t_card("", "<Text>{format(1, \"$unit\")}</Text>"))
+}
+
+fn t_each_200(inner: str) -> str {
+    "<Each of={range(0, 200)} as=\"i\">$inner</Each>"
+}
+
+/// Texts are shared in a tree, but whoever shows it copies each: together they stay within TEXT.
+test "a text shown over and over is an error" {
+    provide { std.sys.Clock.Live } {
+        let a = "あ".repeat(9000)
+        let long = "data t = \"$a\""
+        assert t_over("texts", t_card(long.clone(), t_each_200("<Text>{t}</Text>"))) == ""
+        let side = "{t}".repeat(200)
+        assert t_over("words side by side", t_card(long.clone(), "<Text>$side</Text>")) == ""
+        assert t_over("a node of words", t_card(long.clone(), side)) == ""
+        assert t_over("labels", t_card(long.clone(), t_each_200("<Badge>{t}</Badge>"))) == ""
+        assert t_over("shapes", t_card(long.clone(), t_drawing(t_each_200("<Label x={9} y={9}>{t}</Label>")))) == ""
+        let table = "<DataTable source=\"s\" columns={[{ key: \"a\" }]} rows={range(0, 200).map(i => ({ a: t }))} />"
+        assert t_over("a table", t_card(long.clone(), table)) == ""
+        let options = t_each_200("<Option value={i} label={`$${i}`} note={t} />")
+        let select = "<Select bind={n} label=\"n\">$options</Select><Text>{n}</Text>"
+        assert t_over("options", t_card("$long\nstate n = 0", select)) == ""
+    }
+}
+
+fn t_kind(reason: StopReason) -> str {
+    match reason {
+        .Steps { most } => "steps $most"
+        .Calls => "calls".clone()
+        .Range { most } => "range $most"
+        .Scan { most } => "scan $most"
+        .Unit { most } => "unit $most"
+        .Nesting { most } => "nesting $most"
+        .Text { most_kb } => "text $most_kb"
+        .Parts { most } => "parts $most"
+        .PartCalls { most } => "part calls $most"
+        .Sends { most } => "sends $most"
+        .Bounds { most } => {
+            let m = display_f64(most)
+            "bounds $m"
+        }
+        .SharedInput { name } => "shared input $name"
+        .Shapes { most } => "shapes $most"
+        .Sound { notes, seconds } => {
+            let s = display_f64(seconds)
+            "sound $notes $s"
+        }
+    }
+}
+
+/// How a run stops: its kind, code and message; or that it does not.
+fn t_stops(program: Program, mut state: State) -> str {
+    let now = Now.new()
+    let run = try program.run(mut state, now)
+    match run {
+        .Ok(_) => "it runs"
+        .Err(stopped) => {
+            let kind = t_kind(stopped.reason)
+            let code = stopped.diagnostic.code.clone()
+            let message = stopped.diagnostic.message.clone()
+            "$kind | $code | $message"
+        }
+    }
+}
+
+/// What the person writes counts too, and leaves the values as they were.
+test "what is written is not shown over and over" {
+    let text = t_card("state t = \"\"", "<Field bind={t} label=\"t\" /><Each of={range(0, 100)} as=\"i\"><Text>{i}{t}</Text></Each>")
+    let program = t_program(text)?
+    let state = program.start()
+    assert t_str(mut state, "t", "a".repeat(gasho.g2rusl.limits.STATE_TEXT)) == "ok"
+    assert t_stops(program, mut state).starts_with("text 256 | ")
+    assert t_str(mut state, "t", "a") == "ok"
+    let _ = t_run(program, mut state)?
+}
+
+/// Near the limit, the words are about as long as what the tree has.
+test "the words of a tree are as short as its texts" {
+    let a = "あ".repeat(9000)
+    let long = "data t = \"$a\""
+    // Each of 1000 columns is the same one.
+    let table = "<DataTable source=\"s\" columns={range(0, 1000).map(i => ({ key: \"a\" }))} rows={range(0, 5).map(i => ({ a: t }))} />"
+    for body in [table, "<Each of={range(0, 5)} as=\"i\"><Text>{t}</Text></Each>"] {
+        let program = t_program(t_card(long.clone(), body.clone()))?
+        let state = program.start()
+        let said = describe(t_run(program, mut state)?)
+        assert said.len() < 2 * gasho.g2rusl.limits.TEXT
+    }
+}
+
+fn t_chars(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() {
+        if (text.byte(i).to_u64() & 192) != 128 {
+            n += 1
+        }
+    }
+    n
+}
+
+/// A warning says which words it is of, and not all of them.
+test "a message does not repeat a long text" {
+    let a = "あ".repeat(5000)
+    let label = "<Label x={9} y={9}>$a</Label>"
+    let checked = check(t_card("", t_drawing(label)))
+    assert checked.program.is_some()
+    assert t_has(t_all_codes(checked), "D13")
+    for i in 0..checked.diagnostics.len() {
+        assert t_chars(checked.diagnostics[i].message) < 200
+    }
+}
+
+fn t_record(name: str) -> str {
+    let fields: Vec<str> = Vec.new()
+    for i in 0..900u64 {
+        fields.push("$name$i:1")
+    }
+    let all = std.text.join(fields, ",")
+    "data $name = { $all }"
+}
+
+/// Records of many fields are compared as the checker reads them, too.
+test "records of many fields are checked soon" {
+    provide { std.sys.Clock.Live } {
+        let list = "a,b,".repeat(1500)
+        let a = t_record("a")
+        let b = t_record("b")
+        let source = t_card("$a\n$b\ndata l = [$list]", "<Text>{count(l)}</Text>")
+        assert t_over("records", source) == ""
+    }
+}
+
+test "a function cannot call itself" {
+    assert t_errors(t_card("let f = x => x > 0 ? f(x - 1) : 0", "<Text>{f(3)}</Text>")) == "T04"
+    assert t_has(t_errors(t_card("let f = x => g(x)\nlet g = x => f(x)", "<Text>{f(3)}</Text>")), "T04")
+}
+
+fn t_each_n(count: u64, inner: str) -> str {
+    "<Each of={range(0, $count)} as=\"i\">$inner</Each>"
+}
+
+fn t_sound(notes: str) -> str {
+    t_card("state p = false", "<Sound bind={p} label=\"a\">$notes</Sound>")
+}
+
+test "trees over the limits are errors" {
+    provide { std.sys.Clock.Live } {
+        assert t_over("parts", t_card("", t_each_n(200, "<Text>a</Text><Text>b</Text>"))) == ""
+        assert t_over("shapes", t_card("", t_drawing(t_each_n(200, "<Circle x={9} y={9} r={1} />".repeat(5))))) == ""
+        let dot = "let dot = i => <Text>a</Text>"
+        assert t_over("functions in a repetition", t_card(dot, t_each_n(150, "{dot(i)}{dot(i)}"))) == ""
+        assert t_over("a long sound", t_sound("<Note pitch=\"C4\" at={29} length={2} />")) == ""
+        assert t_over("many notes", t_sound(t_each_n(200, "<Note pitch=\"C4\" length={0.1} />".repeat(3)))) == ""
+        let sends = t_card("", t_each_n(3, "<Send text={`$${i}`} style=\"secondary\">a</Send>"))
+        assert t_over("buttons in a repetition", sends) == ""
+    }
+}
+
+fn t_circles(tree: gasho.g2rusl.tree.Tree) -> u64 {
+    match tree.nodes[0].part {
+        .Canvas(canvas) => canvas.shapes.len()
+        _ => 0
+    }
+}
+
+/// At its limits a text is still shown.
+test "trees at the limits are shown" {
+    let circles = "<Circle x={9} y={9} r={1} />".repeat(4)
+    let shapes = "<Each of={range(0, 200)} as=\"i\">$circles</Each>"
+    let tree = t_first(t_card("", t_drawing(shapes)))?
+    assert t_circles(tree) == gasho.g2rusl.limits.SHAPES
+    // 399 and the card.
+    let texts = "<Each of={range(0, 199)} as=\"i\"><Text>a</Text><Text>b</Text></Each><Text>c</Text>"
+    assert t_first(t_card("", texts))?.nodes.len() == gasho.g2rusl.limits.NODES
+}
+
+/// A limit that only some value of the person's meets is found when the text is checked.
+test "what a value makes too large is found by the check" {
+    let path = t_drawing("<Path points={range(0, n * 2).map(i => ({ x: i, y: i }))} />")
+    let slider = "<Slider bind={n} label=\"数\" min={1} max={900} />"
+    let checked = check(t_card("state n = 1", "$slider$path"))
+    assert checked.program.is_none()
+    assert checked.diagnostics[0].code == "D09"
+    assert checked.diagnostics[0].message.contains("数が 900 のとき")
+}
+
+test "what is left out of a repetition is said" {
+    let list = t_card("data all = range(0, 250)", "<Each of={all} as=\"i\"><Text>{i}</Text></Each>")
+    let checked = check(list.clone())
+    let warned = false
+    for i in 0..checked.diagnostics.len() {
+        if checked.diagnostics[i].code == "D18" {
+            warned = checked.diagnostics[i].message.contains("50 件")
+            break
+        }
+    }
+    assert warned
+    let tree = t_first(list)?
+    assert tree.nodes.len() == gasho.g2rusl.limits.ITEMS + 2
+    assert describe(tree).ends_with("199\nほか 50 件は省いています")
+
+    let shapes = t_card("", t_drawing("<Each of={range(0, 2)} as=\"a\"><Each of={range(0, 203)} as=\"i\"><Circle x={9} y={9} r={1} /></Each></Each>"))
+    assert t_warnings(shapes.clone()) == "D18"
+    let tree = t_first(shapes)?
+    match tree.nodes[0].part {
+        .Canvas(canvas) => {
+            assert canvas.shapes.len() == 400
+            assert canvas.omitted == 6
+        }
+        _ => { assert false }
+    }
+    assert describe(tree).contains("ほか 6 件は省いています")
+
+    let select = t_card("state n = 0", "<Select bind={n} label=\"n\"><Each of={range(0, 230)} as=\"i\"><Option value={i} /></Each></Select><Text>{n}</Text>")
+    assert t_warnings(select.clone()) == "D18"
+    let program = t_program(select)?
+    let state = program.start()
+    // One that is left out is not gone.
+    assert t_num(mut state, "n", 220.0) == "ok"
+    let tree = t_run(program, mut state)?
+    match tree.nodes[0].part {
+        .Select(choices) => {
+            assert choices.options.len() == 200
+            assert choices.omitted == 30
+        }
+        _ => { assert false }
+    }
+    assert t_number(state, "n") == .Some(220.0)
+}
+
+/// Sizes and places an app would overflow on are held.
+test "numbers of a drawing are finite and held" {
+    let tree = t_first(t_card("", t_drawing("<Circle x={1e300} y={0 / 0} r={-5} opacity={9} />")))?
+    match tree.nodes[0].part {
+        .Canvas(canvas) => {
+            assert canvas.shapes[0].opacity == 1.0
+            match canvas.shapes[0].form {
+                .Circle { x, y, r, ry: _, paint: _ } => {
+                    assert x == 10000000.0 && y == 0.0 && r == 0.0
+                }
+                _ => { assert false }
+            }
+        }
+        _ => { assert false }
+    }
+}
+
+/// A calculation that a value makes too long stops, and leaves the values as they were.
+test "a run that stops leaves the state as it was" {
+    let text = t_card(
+        "state n = 1\nstate pick = \"a\"\nstate m = 1\nlet long = range(0, n).map(a => count(range(0, n)))",
+        "<Field bind={n} label=\"n\" /><Field bind={m} label=\"m\" /><Text>{sum(long)}{m}{pick}</Text>
+         <Select bind={pick} label=\"p\">
+           <Option value=\"a\" /><Each of={m == 1 ? [\"b\"] : []} as=\"o\"><Option value={o} /></Each>
+         </Select>")
+    let program = t_program(text)?
+    let state = program.start()
+    assert t_str(mut state, "pick", "b") == "ok"
+    let _ = t_run(program, mut state)?
+    // Now "b" is gone, which the run would mend; but it stops.
+    assert t_num(mut state, "m", 2.0) == "ok"
+    assert t_num(mut state, "n", 1000.0) == "ok"
+    let before = gasho.json.write(state.json())
+    assert t_stops(program, mut state).starts_with("steps 200000 | ")
+    assert gasho.json.write(state.json()) == before
+    assert t_text(state, "pick") == "b"
+    // And with a value it can calculate with, it goes on.
+    assert t_num(mut state, "n", 2.0) == "ok"
+    let _ = t_run(program, mut state)?
+    assert t_text(state, "pick") == "a"
+}
+
+/// How a run of `body` stops with n at `n`, once it ran with n at 1.
+fn t_stop_at(declarations: str, body: str, n: f64) -> str fails { Stopped, std.NotFound } {
+    let text = t_card("state n = 1\n$declarations", "<Field bind={n} label=\"n\" />$body")
+    let program = t_program(text)?
+    let state = program.start()
+    let _ = t_run(program, mut state)?
+    let set = t_num(mut state, "n", n)
+    t_stops(program, mut state)
+}
+
+fn t_count_of(list: str) -> str {
+    "<Text>{count($list)}</Text>"
+}
+
+fn t_each_of_n(inner: str) -> str {
+    "<Each of={range(0, n)} as=\"i\">$inner</Each>"
+}
+
+/// An app says why a card stands in the person's language: by its kind and what goes into the words. The agent is told
+/// the same in words.
+test "why a run stops is told by its kind" {
+    let squares = t_count_of("range(0, n).map(a => count(range(0, n)))")
+    assert t_stop_at("", squares, 1000.0)? == "steps 200000 | D09 | 計算が多すぎます（200,000 歩まで）。"
+
+    // As deep as the check lets through: 128, two for each function.
+    let deep = "let f0 = x => x\n".clone()
+    for i in 1..64u64 {
+        let before = i - 1
+        deep.push("let f$i = x => f$before(x) + 0\n")
+    }
+    assert t_stop_at(deep, "<Text>{n > 1 ? f63(1) : 0}</Text>", 2.0)? == "calls | D09 | 式が込み入りすぎています。"
+
+    assert t_stop_at("", t_count_of("range(0, n)"), 1001.0)? == "range 1000 | D09 | range( ) で作れるのは 1000 個までです。"
+
+    // The first gives one more than it goes over.
+    let twice = t_count_of("range(0, n).scan(0, (a, i) => a + i).scan(0, (a, i) => a + i)")
+    assert t_stop_at("", twice, 1000.0)? == "scan 1000 | D09 | .scan( ) でくり返せるのは 1000 回までです。"
+
+    let nested = t_count_of("range(0, n).scan([], (a, i) => [a])")
+    assert t_stop_at("", nested, 40.0)? == "nesting 16 | D09 | 値の入れ子が深すぎます（16 段まで）。"
+
+    assert t_stop_at("", "<Text>{format(1, join(range(0, n)))}</Text>", 100.0)? == "unit 40 | D09 | 単位が長すぎます（40 字まで）。"
+
+    let a = "a".repeat(9000)
+    assert t_stop_at("data t = \"$a\"", t_each_of_n("<Text>{t}</Text>"), 100.0)? == "text 256 | D09 | 画面に出す文字が多すぎます（合わせて 256 KB まで）。"
+
+    assert t_stop_at("", t_each_of_n("<Text>a</Text><Text>b</Text>"), 200.0)? == "parts 400 | D09 | 部品が多すぎます（400 個まで）。"
+
+    let calls = t_each_of_n("{dot(i)}{dot(i)}")
+    assert t_stop_at("let dot = i => <Text>a</Text>", calls, 150.0)? == "part calls 200 | D09 | 部品を返す関数を使いすぎています（200 回まで）。"
+
+    let sends = t_each_of_n("<Send text={`$${i}`} style=\"secondary\">a</Send>")
+    assert t_stop_at("", sends, 3.0)? == "sends 2 | D09 | 会話に送るボタンは 2 つまでです。"
+
+    let slider = "<Slider bind={m} label=\"m\" min={0} max={n} /><Text>{m}</Text>"
+    let bounds = display_f64(gasho.g2rusl.limits.RANGE)
+    assert t_stop_at("state m = 1", slider, 10000000000000000.0)? == "bounds $bounds | D09 | 範囲が大きすぎます（-9,007,199,254,740,991〜9,007,199,254,740,991 まで）。"
+
+    let each = t_each_of_n("<Checkbox bind={on} label=\"on\" />")
+    assert t_stop_at("state on = false", "$each<Text>{on}</Text>", 2.0)? == "shared input on | T10 | 「on」に 2 つの部品がつながっています。"
+
+    let shapes = t_drawing(t_each_of_n("<Circle x={9} y={9} r={1} />".repeat(5)))
+    assert t_stop_at("", shapes, 200.0)? == "shapes 800 | D09 | 絵の形が多すぎます（800 個まで）。"
+
+    let sound = "<Sound bind={p} label=\"a\"><Note pitch=\"C4\" at={n} length={2} /></Sound>"
+    assert t_stop_at("state p = false", sound, 29.0)? == "sound 400 30 | D09 | 音が長すぎます（400 音、30 秒まで）。"
+}
+
+fn t_parameters(names: Vec<str>) -> str {
+    let ones: Vec<str> = Vec.new()
+    for _ in 0..names.len() {
+        ones.push("1".clone())
+    }
+    let given = std.text.join(ones, ", ")
+    let params = std.text.join(names, ", ")
+    t_errors(t_card("let f = ($params) => p0", "<Text>{f($given)}</Text>"))
+}
+
+fn t_param_names(count: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..count {
+        out.push("p$i")
+    }
+    out
+}
+
+/// A function takes a few names, each once.
+test "a function takes a few names" {
+    assert t_parameters(t_param_names(gasho.g2rusl.limits.PARAMETERS)) == ""
+    assert t_has(t_parameters(t_param_names(gasho.g2rusl.limits.PARAMETERS + 1)), "D09")
+    let twice: Vec<str> = ["p0", "p0"]
+    assert t_parameters(twice) == "T05"
+}
+
+/// How many the first part of the tree holds, and how many it leaves out.
+fn t_held(text: str) -> str fails { Stopped, std.NotFound } {
+    let tree = t_first(text)?
+    match tree.nodes[0].part {
+        .Select(p) => {
+            let a = p.options.len()
+            let b = p.omitted
+            "$a $b"
+        }
+        .Segment(p) => {
+            let a = p.options.len()
+            let b = p.omitted
+            "$a $b"
+        }
+        .Checklist(p) => {
+            let a = p.options.len()
+            let b = p.omitted
+            "$a $b"
+        }
+        .Plot(p) => {
+            let a = p.series.len()
+            let b = p.omitted
+            "$a $b"
+        }
+        _ => "another part"
+    }
+}
+
+fn t_fifty_by_fifty(inner: str) -> str {
+    "<Each of={range(0, 50)} as=\"i\"><Each of={range(0, 50)} as=\"j\">$inner</Each></Each>"
+}
+
+/// The options of an input and the series of a plot are no more than the items of a repetition, however they are
+/// repeated: the rest is counted.
+test "a part holds no more than the items of a repetition" {
+    let options = t_fifty_by_fifty("<Option value={i * 50 + j} />")
+    let most = gasho.g2rusl.limits.ITEMS
+    let rest = 2500 - most
+    for part in ["Select", "Segment", "Checklist"] {
+        let first = if part == "Checklist" { "[]" } else { "0" }
+        let text = t_card("state n = $first", "<$part bind={n} label=\"n\">$options</$part><Text>{join([n])}</Text>")
+        assert t_has(t_warnings(text.clone()), "D18")
+        assert t_held(text)? == "$most $rest"
+    }
+    let series = t_fifty_by_fifty("<Series points={[{ x: 1, y: 2 }]} />")
+    assert t_held(t_card("", "<Plot label=\"l\">$series</Plot>"))? == "$most $rest"
+}

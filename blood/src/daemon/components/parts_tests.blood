@@ -1,0 +1,402 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// wasm_plugins/tests/parts_2.rs: the views of plugin API 2.2 (ui-2, with the parts of revision 2).
+
+namespace gasho.daemon.components
+
+priv const OLD: str = "このプラグインの画面を出すには、Gasho を新しいバージョンに更新してください。"
+priv const CANARY: str = "このプラグインの画面は、Gasho.Web では出せません。Gasho Canary で開いてください。"
+
+/// What was called of the views since `from`, which is moved on.
+priv fn seen(mut r: Rig, mut from: u64) -> Vec<gasho.json.Value> needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    match r.call("seen", "{}") {
+        .Arr(a) => {
+            for i in from..a.len() { out.push(a[i].clone()) }
+            from = a.len()
+        }
+        _ => { assert from == 999999u64 }
+    }
+    out
+}
+
+/// The JSON of `v` with the keys of its objects in order.
+priv fn sorted(v: gasho.json.Value) -> str {
+    match v.clone() {
+        .Obj(o) => {
+            let all: Vec<str> = Vec.new()
+            let keys = o.keys_view()
+            for i in 0..keys.len() {
+                let k = keys[i].clone()
+                let inner = match v.get(k) { .Some(x) => sorted(x.clone()), .None => "".clone() }
+                all.push("$k:$inner")
+            }
+            all.sort()
+            let out = "{".clone()
+            for a in all { out = "$out$a," }
+            "$out}"
+        }
+        _ => gasho.json.write(v)
+    }
+}
+
+priv fn answered_by(r: Rig, request_id: str) -> bool {
+    for m in r.sent {
+        if text_of(m, "requestId") == request_id { return true }
+    }
+    false
+}
+
+priv fn screen_asked(mut r: Rig, name: str, value: str) -> Result<gasho.json.Value, str> needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let id = r.send_event("v1", "{\"action\":\"$name\",\"key\":\"k\",\"value\":$value}")
+    r.screen_of(id)
+}
+
+/// The plugin.view.screen sent since the last call, as (instance, actions).
+priv fn screens(mut r: Rig) -> Vec<(str, gasho.json.Value)> {
+    let out: Vec<(str, gasho.json.Value)> = Vec.new()
+    let i: u64 = 0
+    while i < r.sent.len() {
+        if text_of(r.sent[i], "type") == "plugin.view.screen" {
+            assert text_of(r.sent[i], "plugin") == "probe"
+            let actions = match r.sent[i].get("actions") { .Some(x) => x.clone(), .None => gasho.json.Value.Null }
+            out.push((text_of(r.sent[i], "instance"), move actions))
+            let _ = try r.sent.remove(i)
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn header(mut r: Rig, app: gasho.wasm.AppInfo, id: str) -> gasho.json.Value needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    r.h.contributions(id, "probe", "session-header", Option<gasho.wasm.Session>.None, Option<gasho.wasm.Worktree>.None, app.clone())
+    r.turn()
+    r.reply_of("plugin.view.tree", id)
+}
+
+// Rust: an_app_that_draws_only_the_first_parts_is_told_to_update_gasho
+// Rust: gasho_web_that_draws_only_the_first_parts_is_told_to_open_gasho_canary
+test "an app that draws only the first parts is told to update Gasho, or to open Gasho Canary" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            for case in [("gpui", OLD), ("web", CANARY)] {
+                let (kind, why) = case
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = running_2_2_parts(tmp.path(), bytes.clone(), [])
+                defer r.close_all()
+                assert error_of(r.render("probe", "v1", view_in("ok", kind, 1u64))) == why
+                let added = header(mut r, view_in("ok", kind, 1u64).app.clone(), "c1")
+                assert text_of(added, "error") == why && added.get("tree") is .None
+                let from: u64 = 0
+                assert seen(mut r, mut from).len() == 0
+                let _ = ok_of(r.render("probe", "v1", view("ok")))
+            }
+        }
+    }
+}
+
+priv fn running_2_2_parts(dir: str, bytes: Vec<u8>, permissions: [str]) -> Rig needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let r = rig(dir, bytes)
+    r.update([r.entry_for("2.2", "probe", permissions)])
+    r.running("probe")
+    r
+}
+
+// Rust: gasho_web_draws_the_parts_of_2_0_and_2_1_as_before
+test "Gasho.Web draws the parts of 2.0 and 2.1 as before" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        for built in [("2.0", "GASHO_WASM_PROBE_2_0"), ("2.1", "GASHO_WASM_PROBE_2_1")] {
+            let (api, var) = built
+            if component_of(var) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = rig(tmp.path(), bytes)
+                defer r.close_all()
+                r.update([r.entry_for(api, "probe", [])])
+                r.running("probe")
+                let trees: Vec<str> = Vec.new()
+                let n: u64 = 0
+                for case in [("web", 1u64), ("gpui", 2u64)] {
+                    let (kind, revision) = case
+                    let id = r.send_render("probe", "v1", view_in("ok", kind, revision))
+                    let drawn = r.reply_of("plugin.view.tree", id)
+                    assert at(drawn, "revision") == "1" && at(drawn, "tree/nodes/0/part/val/text") == "\"instance v1\""
+                    n += 1
+                    let added = header(mut r, view_in("ok", kind, revision).app.clone(), "c$n")
+                    assert at(added, "revision") == "1" && at(added, "tree/nodes/0/part/val/text") == "\"header \""
+                    let d = at(drawn, "tree")
+                    let a = at(added, "tree")
+                    trees.push("$d $a")
+                }
+                assert trees[0] == trees[1]
+            }
+        }
+    }
+}
+
+// Rust: a_bad_tree_of_the_second_parts_is_an_error_and_an_empty_one_is_sent
+test "a bad tree of the second parts is an error, and an empty one is sent" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_2_2_parts(tmp.path(), bytes, [])
+            defer r.close_all()
+            for case in [("ahead", "前でない"), ("twice", "2 か所"), ("header-twice", "2 か所"), ("wrong-menu", "menu か popover"), ("many", "多すぎ"), ("large", "大きすぎ")] {
+                let (id, said) = case
+                assert error_of(r.render("probe", id, view(id))).contains(said)
+            }
+            assert gasho.json.write(ok_of(r.render("probe", "none", view("none")))) == "{\"fill\":false,\"nodes\":[]}"
+            // Past the 1 MiB that a tree could be before.
+            let _ = ok_of(r.render("probe", "large-ok", view("large-ok")))
+            let t = ok_of(r.render("probe", "v1", view("ok")))
+            assert at(t, "header") == "{\"actions\":[0],\"title\":\"probe\"}"
+            assert at(t, "nodes/1/part/val") == "{\"selectable\":false,\"style\":\"mono\",\"text\":\"instance v1\",\"tone\":\"merged\"}"
+        }
+    }
+}
+
+// Rust: what_a_plugin_puts_in_a_list_is_of_the_second_parts
+test "what a plugin puts in a list is of the second parts" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_2_2_parts(tmp.path(), bytes, [])
+            defer r.close_all()
+            let worktree = gasho.wasm.Worktree { machine: "".clone(), path: "/w".clone(), branch: Option.None, repo: Option.None, github: Option.None, sessions: Vec.new() }
+            r.h.contributions("c1", "probe", "worktree-tabs", Option<gasho.wasm.Session>.None, Option.Some(move worktree), view("").app.clone())
+            let t = ok_of(r.tree_of("c1".clone()))
+            assert at(t, "nodes/0/part") == "{\"tag\":\"worktree-tab\",\"val\":{\"label\":\"/w\",\"params\":[[\"n\",\"17\"]],\"view\":\"pr\"}}"
+        }
+    }
+}
+
+priv fn settle(mut v: gasho.wasm.ViewContext, what: u64) {
+    if what == 0 {
+        v.params.clear()
+        v.params.push(("a".clone(), "3".clone()))
+    } else if what == 1 {
+        v.session = Option.Some(a_session("s1"))
+    } else if what == 2 {
+        v.worktree = Option.Some(gasho.wasm.Worktree { machine: "".clone(), path: "/w".clone(), branch: Option.None, repo: Option.None, github: Option.None, sessions: Vec.new() })
+    } else if what == 3 {
+        v.drafts = ["k2".clone(), "k1".clone()]
+    } else if what == 4 {
+        v.app.narrow = true
+    } else if what == 5 {
+        v.app.utc_offset = -300i64
+    } else if what == 6 {
+        v.app.hidden = true
+    } else if what == 7 {
+        v.app.kept.push(("sort".clone(), "new".clone()))
+    } else {
+        v.app.kept.clear()
+    }
+}
+
+priv fn changed_view() -> gasho.wasm.ViewContext {
+    let v = view("ok")
+    v.params.push(("a".clone(), "1".clone()))
+    v.params.push(("b".clone(), "2".clone()))
+    v.app.settings = "{\"x\":1,\"y\":2}".clone()
+    v
+}
+
+priv fn only_render(got: Vec<gasho.json.Value>, times: u64, instance: str) -> bool {
+    if got.len() != times { return false }
+    for g in got {
+        if gasho.json.write(g) != "{\"render\":\"$instance\"}" { return false }
+    }
+    true
+}
+
+// Rust: a_view_is_told_once_when_what_it_shows_for_changed
+test "a view is told once when what it shows for changed" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_2_2_parts(tmp.path(), bytes, [])
+            defer r.close_all()
+            let from: u64 = 0
+            let _ = ok_of(r.render("probe", "v1", changed_view()))
+            let first = seen(mut r, mut from)
+            assert first.len() == 2 && at(first[0], "new/params") == "{\"a\":\"1\",\"b\":\"2\"}" && gasho.json.write(first[1]) == "{\"render\":\"v1\"}"
+            // The same, also in another order.
+            let _ = ok_of(r.render("probe", "v1", changed_view()))
+            let same = changed_view()
+            same.params.clear()
+            same.params.push(("b".clone(), "2".clone()))
+            same.params.push(("a".clone(), "1".clone()))
+            same.app.settings = "{\"y\":2,\"x\":1}".clone()
+            let _ = ok_of(r.render("probe", "v1", move same))
+            assert only_render(seen(mut r, mut from), 2u64, "v1")
+            let changes: [(str, str); 9] = [("params", "{\"a\":\"3\"}"), ("session", "\"s1\""), ("worktree", "\"/w\""), ("drafts", "[\"k2\",\"k1\"]"), ("narrow", "true"), ("utcOffset", "-300"), ("visible", "false"), ("kept", "\"new\""), ("kept", "null")]
+            let current = changed_view()
+            for i in 0..9u64 {
+                let (what, want) = changes[i]
+                settle(mut current, i)
+                let _ = ok_of(r.render("probe", "v1", current.clone()))
+                let got = seen(mut r, mut from)
+                assert got.len() == 2 && at(got[0], "update/$what") == want && gasho.json.write(got[1]) == "{\"render\":\"v1\"}"
+                let _ = ok_of(r.render("probe", "v1", current.clone()))
+                assert only_render(seen(mut r, mut from), 1u64, "v1")
+            }
+            // Another view starts with its own.
+            let _ = ok_of(r.render("probe", "v2", move current))
+            let got = seen(mut r, mut from)
+            assert got.len() == 2 && got[0].get("new") is .Some(_)
+        }
+    }
+}
+
+// Rust: texts_and_tasks_reach_the_handler
+test "texts and tasks reach the handler" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_2_2_parts(tmp.path(), bytes, [])
+            defer r.close_all()
+            let _ = ok_of(r.render("probe", "v1", view("ok")))
+            let cases: [(str, str); 4] = [("{\"tag\":\"texts\",\"val\":[\"bug\",\"\",\"bug\"]}", "{\"texts\":[\"bug\",\"\",\"bug\"]}"), ("{\"tag\":\"texts\",\"val\":[]}", "{\"texts\":[]}"), ("{\"tag\":\"task\",\"val\":{\"index\":3,\"checked\":true}}", "{\"task\":[3,true]}"), ("{\"tag\":\"text\",\"val\":\"a\"}", "{\"text\":\"a\"}")]
+            for i in 0..4u64 {
+                let (value, want) = cases[i]
+                let got = ok_of(screen_asked(mut r, "echo", value))
+                let first = match got {
+                    .Arr(a) => a[0].clone()
+                    _ => gasho.json.Value.Null
+                }
+                assert gasho.json.write(json_of(text_of(first, "message"))) == want
+            }
+        }
+        if component_of("GASHO_WASM_PROBE_2_1") is .Some(old) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), old)
+            defer r.close_all()
+            r.update([r.entry_for("2.1", "probe", [])])
+            r.running("probe")
+            let _ = ok_of(r.render("probe", "v1", view("ok")))
+            assert screen_asked(mut r, "toast", "{\"tag\":\"texts\",\"val\":[]}") is .Err(_)
+        }
+    }
+}
+
+// Rust: what_a_handler_asks_of_the_screen_is_answered_in_order
+test "what a handler asks of the screen is answered in order" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_2_2_parts(tmp.path(), bytes, ["terminal", "session.input"])
+            defer r.close_all()
+            let _ = ok_of(r.render("probe", "v1", view("ok")))
+            let got = ok_of(screen_asked(mut r, "asks", "{\"tag\":\"none\"}"))
+            let want: [str; 10] = ["{\"type\":\"open-session-panel\",\"machine\":\"m1\",\"sessionId\":\"s1\",\"panel\":\"panel\",\"params\":{\"a\":\"b\"}}", "{\"type\":\"replace-page\",\"page\":\"page\",\"params\":{\"a\":\"b\"}}", "{\"type\":\"replace-worktree-view\",\"machine\":\"m1\",\"path\":\"/w\",\"view\":\"view\",\"params\":{\"a\":\"b\"}}", "{\"type\":\"open-gasho\",\"name\":\"home\"}", "{\"type\":\"keep\",\"name\":\"sort\",\"value\":\"new\"}", "{\"type\":\"keep\",\"name\":\"sort\"}", "{\"type\":\"notify\",\"message\":\"message\",\"tone\":\"error\",\"detail\":\"detail\",\"action\":{\"label\":\"元に戻す\",\"action\":\"undo\"}}", "{\"type\":\"notify\",\"message\":\"plain\",\"tone\":\"info\"}", "{\"type\":\"end-terminal\",\"machine\":\"m1\",\"sessionId\":\"s1\"}", "{\"type\":\"send-input\",\"machine\":\"m1\",\"sessionId\":\"s1\",\"text\":\"text\"}"]
+            match got {
+                .Arr(a) => {
+                    assert a.len() == 10
+                    for i in 0..10u64 {
+                        // The order of an object's keys does not matter.
+                        assert sorted(a[i]) == sorted(json_of(want[i]))
+                        assert (try gasho.proto.PluginScreenAction.read(a[i].clone())) is .Ok(_)
+                    }
+                }
+                _ => { assert false }
+            }
+        }
+    }
+}
+
+// Rust: ending_a_terminal_and_sending_a_message_need_their_permissions
+test "ending a terminal and sending a message need their permissions" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            for case in [("session.input", "end-terminal", "terminal"), ("terminal", "send-input", "session.input")] {
+                let (has, name, needs_) = case.clone()
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = running_2_2_parts(tmp.path(), bytes.clone(), [has.clone()])
+                defer r.close_all()
+                let _ = ok_of(r.render("probe", "v1", view("ok")))
+                let e = error_of(screen_asked(mut r, name, "{\"tag\":\"none\"}"))
+                assert e.contains("権限") && e.ends_with(needs_)
+            }
+        }
+    }
+}
+
+// Rust: what_is_asked_of_a_screen_after_the_handler_answered_is_told_once
+test "what is asked of a screen after the handler answered is told once" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_2_2_parts(tmp.path(), bytes, [])
+            defer r.close_all()
+            let later = "{\"action\":\"later\",\"value\":{\"tag\":\"none\"}}"
+            for v in ["v1", "v2"] {
+                let _ = ok_of(r.render("probe", v, view("ok")))
+                let id = r.send_event(v, later)
+                assert gasho.json.write(ok_of(r.screen_of(id))) == "[]"
+            }
+            r.answers("waiting", "2")
+            r.close("v2")
+            assert screens(mut r).len() == 0
+            let _ = r.call("go", "{}")
+            r.answers("waiting", "0")
+            r.sleep(300)
+            let told = screens(mut r)
+            assert told.len() == 1
+            let (instance, actions) = told[0].clone()
+            assert instance == "v1" && gasho.json.write(actions) == gasho.json.write(json_of("[{\"type\":\"toast\",\"message\":\"later: v1\"}]"))
+            let from: u64 = 0
+            let gone = false
+            for s in seen(mut r, mut from) {
+                if gasho.json.write(s) == "{\"gone\":\"v2\"}" { gone = true }
+            }
+            assert gone
+            // The view went while what its handler left goes on: the part, and its other view, go on.
+            r.answers("dropped", "[\"v2\"]")
+            let _ = ok_of(r.render("probe", "v1", view("ok")))
+            // From outside of a handler too, and no more than an answer of a handler may hold.
+            for case in [("v1", "true"), ("v2", "false"), ("never", "false")] {
+                let (instance, there) = case
+                let id = r.send("probe", "screen-of", "{\"instance\":\"$instance\",\"times\":150}", 15000i64, false)
+                // As the daemon, woken by the engine's events: a rig that sleeps between its turns would spread the
+                // part's 150 asks over several gatherings.
+                let end = std.sys.Clock.now() + 20000000000u64
+                while !answered_by(r, id) {
+                    assert std.sys.Clock.now() < end
+                    r.turn()
+                }
+                assert gasho.json.write(ok_of(r.answer_of("probe", "screen-of", id))) == there
+            }
+            r.sleep(300)
+            // Each ask is a round trip to the host: on a loaded machine they may take longer than one gathering (30 ms),
+            // and come in more than one message. In one, no more than an answer may hold; in order either way.
+            let told = screens(mut r)
+            assert told.len() >= 1
+            let n: u64 = 0
+            for t in told {
+                let (instance, actions) = t.clone()
+                assert instance == "v1"
+                for i in 0..100u64 {
+                    let message = at(actions, "$i/message")
+                    if message != "" {
+                        assert message == "\"$n\""
+                        n += 1
+                    }
+                }
+                assert at(actions, "100") == ""
+            }
+            if told.len() == 1 { assert n == 100 } else { assert n >= 100 }
+        }
+    }
+}

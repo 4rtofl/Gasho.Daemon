@@ -158,16 +158,8 @@ pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str
     let seconds = if asked < gasho.ask_copy.MIN_SECONDS { gasho.ask_copy.MIN_SECONDS } else if asked > gasho.ask_copy.MAX_SECONDS { gasho.ask_copy.MAX_SECONDS } else { asked }
     gasho.fsx.make_dirs(d.sessions.run.copies.root, 448u32) catch { _ => {} }
     d.sessions.run.copies.note_root()
-    let homes: Vec<str> = []
-    // The homes whose ~/.gemini may hold the conversations of an agy of the account: "home"'s, which every account links
-    // to, and the account's own, which agy makes what "home" does not have yet in.
-    homes.push(d.cfg.agy_home.clone())
     let spec = agent_run_spec(d, found.agent, found.account)
-    if found.account != "home" {
-        let own: Option<str> = .None
-        for e in spec.env { if e.starts_with("HOME=") { own = .Some(e[5..e.len()].clone()) } }
-        if own is .Some(h) { homes.push(h.clone()) }
-    }
+    let homes = agy_homes(d, found.account, spec)
     let stops: Vec<str> = []
     stops.push(stop.clone())
     stops.push(d.sessions.run.copies.closing.clone())
@@ -192,13 +184,32 @@ pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str
 /// What the copies a gasho-daemon left in the middle take to be removed.
 pub fn sweep_job(d: gasho.daemon.Daemon) -> gasho.ask_copy.SweepJob needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     // unported: the sessions of ACP agents (never removed), with daemon/acp.
+    let agys: Vec<gasho.ask_copy.SweepAgy> = []
+    for id in d.accounts.book.ids(.Antigravity) {
+        let spec = agent_run_spec(d, .Antigravity, id)
+        let homes = agy_homes(d, id, spec)
+        agys.push(gasho.ask_copy.SweepAgy { account: id.clone(), agy: gasho.ask_copy.AgyClean { spec: move spec, homes: move homes } })
+    }
     gasho.ask_copy.SweepJob {
         root: d.sessions.run.copies.root.clone(),
         claude_dir: d.cfg.claude_dir.clone(),
-        agy: agent_run_spec(d, .Antigravity, "home"),
-        agy_home: d.cfg.agy_home.clone(),
+        agys: move agys,
+        agy_default: d.accounts.book.default_id(.Antigravity),
         sessions: Vec.new(),
     }
+}
+
+/// The homes whose ~/.gemini may hold the conversations of an agy of the account: "home"'s, which every account links
+/// to, and the account's own, which agy makes what "home" does not have yet in.
+priv fn agy_homes(d: gasho.daemon.Daemon, account: str, spec: gasho.session_run.RunSpec) -> Vec<str> {
+    let homes: Vec<str> = []
+    homes.push(d.cfg.agy_home.clone())
+    if account != "home" {
+        let own: Option<str> = .None
+        for e in spec.env { if e.starts_with("HOME=") { own = .Some(e[5..e.len()].clone()) } }
+        if own is .Some(h) { homes.push(h.clone()) }
+    }
+    homes
 }
 
 /// When gasho-daemon starts: the copies left before are removed, on a thread of its own.

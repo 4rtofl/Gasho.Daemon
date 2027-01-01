@@ -82,7 +82,7 @@ priv fn sa_resolved(path: str) -> str needs { std.sys.Fs } {
 }
 
 /// Hibernates the idle session and reads the list without it.
-priv fn sa_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, f: LtFix, x: AsFix) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sa_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, f: LtFix, x: AsFix) needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let fake = as_fake(x)
     as_refresh(mut d, mut l, fake)
     as_idle(mut d, mut l, fake)
@@ -91,7 +91,7 @@ priv fn sa_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
     lt_release(move fake)
 }
 
-priv fn sa_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, kind: str, id: str, more: str, req: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sa_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, kind: str, id: str, more: str, req: str) -> gasho.json.Value needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let fake = as_fake(x)
     let r = as_ask(mut d, mut l, fake, kind, id, more, req)
     as_waked(mut d, mut l, fake)
@@ -99,7 +99,7 @@ priv fn sa_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
     r
 }
 
-priv fn sa_switch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, account: str, req: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sa_switch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, account: str, req: str) -> gasho.json.Value needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     sa_ask(mut d, mut l, x, "session.switchAccount", AS_SID, ",\"account\":\"$account\"", req)
 }
 
@@ -107,7 +107,7 @@ priv fn sa_error(r: gasho.json.Value) -> str { r.str_at("error") ?? "".clone() }
 
 // Rust: asleep::tests::a_hibernated_session_wakes_with_the_account_it_was_started_with_though_the_default_changed
 test "a hibernated session wakes with the account it was started with though the default changed" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -128,7 +128,7 @@ test "a hibernated session wakes with the account it was started with though the
 
 // Rust: asleep::tests::a_session_whose_account_was_logged_out_says_so_when_it_would_wake_and_wakes_with_another_picked
 test "a session whose account was logged out says so when it would wake and wakes with another picked" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -152,7 +152,7 @@ test "a session whose account was logged out says so when it would wake and wake
 
 // Rust: asleep::tests::a_fork_runs_with_its_sources_account_unless_another_is_picked
 test "a fork runs with its sources account unless another is picked" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -179,7 +179,7 @@ test "a fork runs with its sources account unless another is picked" {
 
 // Rust: asleep::tests::a_hibernated_session_of_an_api_connection_wakes_and_forks_with_it
 test "a hibernated session of an api connection wakes and forks with it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -208,7 +208,7 @@ test "a hibernated session of an api connection wakes and forks with it" {
 
 // Rust: asleep::tests::a_conversation_of_an_api_connection_is_opened_again_with_it_after_its_session_was_removed
 test "a conversation of an api connection is opened again with it after its session was removed" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -246,7 +246,7 @@ test "a conversation of an api connection is opened again with it after its sess
 
 // Rust: asleep::tests::an_idle_session_goes_on_with_another_account_as_the_same_conversation_and_keeps_it_once_hibernated_and_forked
 test "an idle session goes on with another account as the same conversation and keeps it once hibernated and forked" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -284,7 +284,7 @@ test "an idle session goes on with another account as the same conversation and 
 
 // Rust: asleep::tests::a_hibernated_session_takes_the_account_without_waking_and_wakes_with_it
 test "a hibernated session takes the account without waking and wakes with it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -306,7 +306,7 @@ test "a hibernated session takes the account without waking and wakes with it" {
 
 // Rust: asleep::tests::a_switch_is_refused_while_a_turn_runs_or_an_input_waits_and_the_session_runs_on_as_it_was
 test "a switch is refused while a turn runs or an input waits and the session runs on as it was" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -336,7 +336,7 @@ test "a switch is refused while a turn runs or an input waits and the session ru
 
 // Rust: asleep::tests::an_account_not_saved_or_not_logged_in_is_refused_and_the_session_runs_on_with_its_own
 test "an account not saved or not logged in is refused and the session runs on with its own" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -362,7 +362,7 @@ test "an account not saved or not logged in is refused and the session runs on w
 
 // Rust: asleep::tests::a_session_may_go_to_an_api_connection_but_never_leaves_one
 test "a session may go to an api connection but never leaves one" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -387,7 +387,7 @@ test "a session may go to an api connection but never leaves one" {
 
 // Rust: asleep::tests::a_session_that_cannot_come_back_with_the_account_comes_back_with_its_own_and_says_why
 test "a session that cannot come back with the account comes back with its own and says why" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -425,7 +425,7 @@ priv fn sa_memory(x: AsFix, n: u64) -> Option<str> needs { std.sys.Threads } {
 
 // Rust: asleep::tests::a_session_of_another_account_is_told_the_same_memory_folder_when_it_wakes_and_when_it_is_forked
 test "a session of another account is told the same memory folder when it wakes and when it is forked" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -454,7 +454,7 @@ test "a session of another account is told the same memory folder when it wakes 
 
 // Rust: asleep::tests::a_mock_claude_codes_session_is_switched_and_comes_back_in_the_mode_it_started_in
 test "a mock claude codes session is switched and comes back in the mode it started in" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         // What the mock Claude Code draws under the box (mock_agents/claude.rs footer_for_tests).
         let cases = [("  ⏸ manual mode on · ? for shortcuts", "manual"), ("  ⏵⏵ auto mode on (shift+tab to cycle)", "auto"), ("  ⏵⏵ accept edits on (shift+tab to cycle)", "acceptEdits"), ("  ⏸ plan mode on (shift+tab to cycle)", "plan")]
         for (footer, mode) in cases {
@@ -475,5 +475,60 @@ test "a mock claude codes session is switched and comes back in the mode it star
             assert sa_account(d, AS_SID) == .Some(SA_ACCOUNT.clone())
             as_end(move x)
         }
+    }
+}
+
+/// The folder is not told to be used (why, in the log, when it is).
+priv fn sa_free(mut d: gasho.daemon.Daemon, folder: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let why = gasho.daemon.plugins.worktree_in_use(mut d, folder, 0u64) ?? "".clone()
+    if !why.is_empty() { gasho.util.log("in use: $why") }
+    assert why.is_empty()
+}
+
+// Rust: asleep::tests::the_folder_of_a_session_is_told_to_have_one_starting_while_it_goes_to_another_account_or_wakes
+test "the folder of a session is told to have one starting while it goes to another account or wakes" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = sa_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let (seen, ok) = as_told_as_starting(mut d, mut l, fake, f.folder, "{\"type\":\"session.switchAccount\",\"requestId\":\"s1\",\"sessionId\":\"$AS_SID\",\"account\":\"$SA_ACCOUNT\"}", "s1")
+        assert seen && ok == "true"
+        as_waked(mut d, mut l, fake)
+        as_refresh(mut d, mut l, fake)
+        sa_free(mut d, f.folder)
+        lt_release(move fake)
+        // Hibernated, it does not use its folder; waking, a session is starting there again.
+        // Just switched to, it is not idle for long: hibernated as one asked for (daemon.hibernate).
+        let fake = as_fake(x)
+        lt_run(mut d, mut l, fake, Flow.Asleep(AsleepFlow.HibernateIdle { after_ms: 0i64 }))
+        lt_pump(mut d, mut l, fake, 30u64)
+        lt_write_agents(f, "[]")
+        as_refresh(mut d, mut l, fake)
+        assert as_hibernated(d)
+        lt_release(move fake)
+        sa_free(mut d, f.folder)
+        let fake = as_fake(x)
+        // session.resume of a hibernated session is answered at once: asked while it wakes.
+        lt_message(mut d, mut l, "{\"type\":\"session.resume\",\"requestId\":\"w1\",\"sessionId\":\"$AS_SID\"}")
+        run_flushes(mut d, mut l)
+        let seen = false
+        for _ in 0..6000u64 {
+            if (gasho.daemon.plugins.worktree_in_use(mut d, f.folder, 0u64) ?? "".clone()).contains(STARTING) { seen = true }
+            if !as_hibernated(d) && d.sessions.launch.asleep.waking.is_empty() { break }
+            lt_pump(mut d, mut l, fake, 2u64)
+        }
+        assert seen
+        as_waked(mut d, mut l, fake)
+        as_refresh(mut d, mut l, fake)
+        assert !as_hibernated(d)
+        sa_free(mut d, f.folder)
+        lt_release(move fake)
+        as_end(move x)
     }
 }

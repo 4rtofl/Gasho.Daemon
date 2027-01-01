@@ -1,0 +1,413 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.plugins
+
+const PRIVATE_URL: str = "https://github.com/user-attachments/assets/6ccdf6c6-91fd-4d53-86ba-ef9e6236b80e"
+const PUBLIC_URL: str = "https://github.com/user-attachments/assets/1b2c3d4e-0000-4000-8000-00000000abcd"
+const VIDEO_URL: str = "https://github.com/user-attachments/assets/9f8e7d6c-0000-4000-8000-00000000abcd"
+const LARGE_URL: str = "https://github.com/user-attachments/assets/9f8e7d6c-0000-4000-8000-00000000000a"
+const PLAIN_URL: str = "https://github.com/user-attachments/assets/9f8e7d6c-0000-4000-8000-00000000000b"
+const GONE_URL: str = "https://github.com/user-attachments/assets/9f8e7d6c-0000-4000-8000-00000000000c"
+const SIGNED_URL: str = "https://github-production-user-asset-6210df.s3.amazonaws.com/1/"
+/// What the fake gh prints for `gh auth token --hostname github.com`.
+const FAKE_TOKEN: str = "auth token --hostname github.com"
+
+/// GitHub as seen from the working server: PUBLIC_URL needs no token; what was asked, and with what token ("-" none).
+struct FakeHub {
+    asked: Vec<str>
+}
+
+priv fn fake_redirect(to: str) -> AttReply {
+    AttReply { status: 302u16, location: .Some(to.clone()) }
+}
+
+priv fn fake_file(media_type: str, move body: Vec<u8>) -> AttReply {
+    AttReply { status: 200u16, media_type: .Some(media_type.clone()), body: move body }
+}
+
+priv fn fake_answer(url: str, token: Option<str>) -> Result<AttReply, str> {
+    if url.starts_with(SIGNED_URL) {
+        let name = url[SIGNED_URL.len()..url.len()].clone()
+        if name == "image" { return .Ok(fake_file("image/PNG; charset=binary", [1, 2, 3])) }
+        if name == "video" { return .Ok(fake_file("video/mp4", [0])) }
+        if name == "large" { return .Ok(fake_file("image/png", Vec.filled<u8>(ATT_IMAGE_BYTES + 1, 0u8))) }
+        return .Err("$url is not asked")
+    }
+    if url == PUBLIC_URL { return .Ok(fake_redirect("${SIGNED_URL}image")) }
+    let name = ""
+    if url == PRIVATE_URL {
+        name = "image".clone()
+    } else if url == VIDEO_URL {
+        name = "video".clone()
+    } else if url == LARGE_URL {
+        name = "large".clone()
+    } else if url == PLAIN_URL {
+        if token.is_some() { return .Ok(fake_redirect("http://example.com/a.png")) }
+    } else if url != GONE_URL {
+        return .Err("$url is not asked")
+    }
+    if token.is_some() && !name.is_empty() { return .Ok(fake_redirect("$SIGNED_URL$name")) }
+    .Ok(AttReply { status: 404u16 })
+}
+
+layer AttWeb.Fake(hub: view std.sync.Mutex<FakeHub>): AttWeb {
+    fn get(url: str, token: Option<str>, timeout_ms: u64) -> Result<AttReply, str> {
+        let line = "$url ${token ?? "-".clone()}"
+        hub.with { mut h => h.asked.push(line.clone()) }
+        fake_answer(url, token)
+    }
+}
+
+priv fn fake_hub() -> std.sync.Mutex<FakeHub> {
+    std.sync.Mutex.new(FakeHub { asked: Vec.new() })
+}
+
+/// What was asked since the last call, joined by "\n".
+priv fn taken(hub: std.sync.Mutex<FakeHub>) -> str {
+    let out = ""
+    hub.with { mut h =>
+        out = std.text.join(h.asked, "\n")
+        h.asked.clear()
+    }
+    out
+}
+
+priv fn asked_count(hub: std.sync.Mutex<FakeHub>) -> u64 {
+    let t = taken(hub)
+    if t.is_empty() { 0u64 } else { t.split("\n").len() }
+}
+
+priv fn fake_token_gh(dir: str, body: str) -> str needs { gasho.c.C } {
+    let gh = "$dir/gh"
+    gasho.testhost.write_program(gh, "#!/bin/sh\n$body\n")
+    gh
+}
+
+priv fn copy_exec(r: Result<gasho.github.ExecOutput, gasho.github.ExecError>) -> Result<gasho.github.ExecOutput, gasho.github.ExecError> {
+    match r {
+        .Ok(o) => .Ok(gasho.github.ExecOutput { stdout: o.stdout.clone(), stderr: o.stderr.clone() })
+        .Err(e) => .Err(gasho.github.plain_error(e.message))
+    }
+}
+
+/// A read as the daemon drives it: the token is asked of the proxy.
+priv fn read_url(mut a: Attachments, mut p: gasho.github.Proxy, gh: str, url: str) -> AttAnswer needs { AttWeb, std.sys.Clock, std.sys.Process, gasho.c.C } {
+    match att_begin(mut a, url, std.sys.Clock.now()) {
+        .Done(answer) => { return att_copy(answer) }
+        .Wait => { return .Failed("waiting".clone()) }
+        .Fetch => {}
+    }
+    let until = att_deadline(std.sys.Clock.now())
+    let answer: AttAnswer = match att_open(url, until) {
+        .Done(x) => att_copy(x)
+        .NeedToken => {
+            match gasho.github.read(mut p, att_token_ask(), 0i64) {
+                .Run { serial, args, limits } => {
+                    let out = gasho.github.exec(gh, args, limits.timeout_ms, limits.max_buffer)
+                    gasho.github.finished(mut p, serial, copy_exec(out), 0i64)
+                    att_signed(url, att_token_of(out), until)
+                }
+                .Hit { answer } => att_signed(url, att_token_of(.Ok(gasho.github.ExecOutput { stdout: answer.stdout.clone(), stderr: answer.stderr.clone() })), until)
+                .Wait { serial } => .Failed("waiting".clone())
+            }
+        }
+    }
+    att_finished(mut a, url, answer, std.sys.Clock.now())
+    answer
+}
+
+priv fn why_of(a: AttAnswer) -> str {
+    match a {
+        .Image(i) => "image ${i.media_type} ${i.data.len()}"
+        .Open => "open".clone()
+        .Failed(e) => e.clone()
+    }
+}
+
+// Rust: an_image_only_those_signed_in_see_is_read_with_ghs_token_sent_once_to_github
+test "an image only those signed in see is read with gh's token sent once to GitHub" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-att-")?
+        defer dir.close() catch { _ => {} }
+        let gh = fake_token_gh(dir.path(), "printf '%s ' \"$$@\"")
+        let hub = fake_hub()
+        provide { AttWeb.Fake(hub) } {
+            let a = att_new()
+            let p = gasho.github.proxy()
+            match read_url(mut a, mut p, gh, PRIVATE_URL) {
+                .Image(i) => {
+                    assert i.media_type == "image/png"
+                    assert i.data.len() == 3u64 && i.data[0] == 1 && i.data[2] == 3
+                }
+                _ => assert false
+            }
+            assert taken(hub) == "$PRIVATE_URL -\n$PRIVATE_URL $FAKE_TOKEN\n${SIGNED_URL}image -"
+            // Kept: the next asks reach nobody.
+            assert why_of(read_url(mut a, mut p, gh, PRIVATE_URL)) == "image image/png 3"
+            assert taken(hub) == ""
+        }
+        let _ = std.sync.Mutex.into_inner(move hub)
+    }
+}
+
+// Rust: an_image_anyone_may_read_is_none_without_asking_gh_and_is_not_asked_again
+test "an image anyone may read is none without asking gh and is not asked again" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let hub = fake_hub()
+        provide { AttWeb.Fake(hub) } {
+            let a = att_new()
+            let p = gasho.github.proxy()
+            assert why_of(read_url(mut a, mut p, "/nonexistent-gh", PUBLIC_URL)) == "open"
+            assert why_of(read_url(mut a, mut p, "/nonexistent-gh", PUBLIC_URL)) == "open"
+            assert taken(hub) == "$PUBLIC_URL -"
+        }
+        let _ = std.sync.Mutex.into_inner(move hub)
+    }
+}
+
+// Rust: any_other_url_fails_without_asking_anyone
+test "any other URL fails without asking anyone" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let hub = fake_hub()
+        provide { AttWeb.Fake(hub) } {
+            let a = att_new()
+            let p = gasho.github.proxy()
+            let urls: Vec<str> = [
+                "https://example.com/a.png",
+                PRIVATE_URL.replace("https:", "http:"),
+                PRIVATE_URL.replace("github.com", "github.com.example.com"),
+                PRIVATE_URL.replace("github.com", "x@github.com"),
+                "$PRIVATE_URL?a=1",
+                "$PRIVATE_URL/../../x",
+                "$PRIVATE_URL\n",
+                " $PRIVATE_URL",
+                "https://github.com/user-attachments/files/1/a.png",
+            ]
+            for url in urls {
+                assert why_of(read_url(mut a, mut p, "/nonexistent-gh", url)) == ATT_NOT_AN_ATTACHMENT
+            }
+            assert taken(hub) == ""
+        }
+        let _ = std.sync.Mutex.into_inner(move hub)
+    }
+}
+
+// Rust: what_is_too_large_no_image_not_over_https_or_not_there_fails_and_is_not_asked_again
+test "what is too large, no image, not over https or not there fails and is not asked again" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-att-")?
+        defer dir.close() catch { _ => {} }
+        let gh = fake_token_gh(dir.path(), "printf '%s ' \"$$@\"")
+        let hub = fake_hub()
+        provide { AttWeb.Fake(hub) } {
+            let a = att_new()
+            let p = gasho.github.proxy()
+            let cases: Vec<(str, str, u64)> = [
+                (LARGE_URL.clone(), ATT_TOO_LARGE.clone(), 3u64),
+                (VIDEO_URL.clone(), ATT_NOT_AN_IMAGE.clone(), 3u64),
+                (PLAIN_URL.clone(), ATT_NOT_HTTPS.clone(), 2u64),
+                (GONE_URL.clone(), "GitHub がこの画像を返しませんでした（HTTP 404）。".clone(), 2u64),
+            ]
+            for i in 0..cases.len() {
+                let (url, why, asked) = cases[i]
+                assert why_of(read_url(mut a, mut p, gh, url)) == why
+                assert asked_count(hub) == asked
+                assert why_of(read_url(mut a, mut p, gh, url)) == why
+                assert taken(hub) == ""
+            }
+        }
+        let _ = std.sync.Mutex.into_inner(move hub)
+    }
+}
+
+// Rust: what_failed_is_asked_again_after_a_minute_and_what_anyone_reads_after_an_hour
+test "what failed is asked again after a minute and what anyone reads after an hour" {
+    let a = att_new()
+    att_keep(mut a, GONE_URL, .Failed("no".clone()), 0u64)
+    att_keep(mut a, PUBLIC_URL, .Open, 0u64)
+    let second = 1000000000u64
+    match att_known(mut a, GONE_URL, 59u64 * second) {
+        .Some(x) => assert why_of(x) == "no"
+        .None => assert false
+    }
+    assert att_known(mut a, GONE_URL, 61u64 * second).is_none()
+    match att_known(mut a, PUBLIC_URL, 61u64 * second) {
+        .Some(x) => assert why_of(x) == "open"
+        .None => assert false
+    }
+    assert att_known(mut a, PUBLIC_URL, 3661u64 * second).is_none()
+}
+
+priv fn big_image() -> AttAnswer {
+    .Image(AttImage { media_type: "image/png".clone(), data: Vec.filled<u8>(ATT_IMAGE_BYTES, 0u8) })
+}
+
+// Rust: what_is_kept_is_32_mb_at_most_the_least_used_let_go_first
+test "what is kept is 32 MB at most, the least used let go first" {
+    let a = att_new()
+    let first: Vec<str> = ["1", "2", "3", "4"]
+    for url in first { att_keep(mut a, url, big_image(), 0u64) }
+    // Used again: "2" is now the least used.
+    assert att_known(mut a, "1", 1u64).is_some()
+    att_keep(mut a, "5", big_image(), 0u64)
+    assert att_known(mut a, "2", 1u64).is_none()
+    let rest: Vec<str> = ["1", "3", "4", "5"]
+    for url in rest {
+        assert att_known(mut a, url, 1u64).is_some()
+    }
+}
+
+// Rust: the_same_url_asked_at_once_is_read_once
+test "the same URL asked at once is read once" {
+    let a = att_new()
+    assert match att_begin(mut a, PRIVATE_URL, 0u64) { .Fetch => true, _ => false }
+    assert match att_begin(mut a, PRIVATE_URL, 0u64) { .Wait => true, _ => false }
+    att_finished(mut a, PRIVATE_URL, .Open, 0u64)
+    assert match att_begin(mut a, PRIVATE_URL, 1u64) { .Done(x) => why_of(x) == "open", _ => false }
+}
+
+// Rust: without_ghs_token_it_fails_and_says_nothing_of_what_gh_said
+test "without gh's token it fails and says nothing of what gh said" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-att-")?
+        defer dir.close() catch { _ => {} }
+        let gh = fake_token_gh(dir.path(), "echo half-a-token; echo said >&2; exit 1")
+        let hub = fake_hub()
+        provide { AttWeb.Fake(hub) } {
+            let a = att_new()
+            let p = gasho.github.proxy()
+            assert why_of(read_url(mut a, mut p, gh, PRIVATE_URL)) == ATT_NO_TOKEN
+            assert taken(hub) == "$PRIVATE_URL -"
+        }
+        let _ = std.sync.Mutex.into_inner(move hub)
+    }
+}
+
+/// A server that answers each connection with `answer`, and gives what it was asked (lowercased).
+struct Served {
+    listener: std.os.Fd
+    answer: Vec<u8>
+    times: u64
+}
+
+priv fn serve_answers(move s: Served) -> Vec<str> needs { std.sys.Net } {
+    let Served { listener, answer, times } = move s
+    let asked: Vec<str> = []
+    try {
+        for _ in 0..times {
+            let c = std.sys.Net.accept(listener)?
+            defer std.sys.Net.close_quiet(move c)
+            let rx = std.bytes.Bytes.new()
+            while gasho.http.find_head_end(rx.view_of()).is_none() {
+                if std.sys.Net.recv_upto(c, mut rx, 4096)? == 0 { break }
+            }
+            // The client may leave before the end of a body that is too large.
+            let _ = try std.sys.Net.send(c, answer.view_of())
+            asked.push(gasho.config.lower(std.text.from_utf8_lossy(rx.view_of())))
+        }
+    } catch { _ => {} }
+    std.sys.Net.close_quiet(move listener)
+    asked
+}
+
+priv fn got_of(url: str, https_only: bool, token: Option<str>) -> Result<AttReply, str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } {
+    provide { AttWeb.Http(https_only) } {
+        AttWeb.get(url, token, 10000u64)
+    }
+}
+
+// Rust: a_redirect_is_given_and_not_followed_and_the_token_goes_in_one_header
+test "a redirect is given and not followed and the token goes in one header" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+        let answer = std.slice.to_vec(std.bytes.of_str("HTTP/1.1 302 Found\r\nLocation: https://example.com/a?sig=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+        match std.sys.Thread.spawn(Served { listener: move listener, answer: answer, times: 2u64 }, std.sys.Thread.Options {}, serve_answers) {
+            .Ok(th) => {
+                let url = "http://127.0.0.1:$port/a"
+                match got_of(url, false, .Some("t0ken".clone())) {
+                    .Ok(r) => {
+                        assert r.status == 302
+                        assert r.location == .Some("https://example.com/a?sig=1".clone())
+                    }
+                    .Err(e) => {
+                        assert e == ""
+                    }
+                }
+                let _ = got_of(url, false, .None)
+                let asked = std.sys.Thread.join(move th)
+                assert asked[0].contains("\r\nauthorization: token t0ken\r\n")
+                assert !asked[1].contains("authorization")
+            }
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error } = move e
+                let Served { listener, answer, times } = move arg
+                std.sys.Net.close_quiet(move listener)
+                assert false
+            }
+        }
+    }
+}
+
+priv fn big_answer(n: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n")
+    for _ in 0u64..n { b.push_byte(7u8) }
+    std.slice.to_vec(b.view_of())
+}
+
+priv fn fetch_big(n: u64) -> Result<AttReply, str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Threads, gasho.native.Native, gasho.c.C } {
+    let listener = match try std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) {
+        .Ok(l) => move l
+        .Err(_) => { return .Err("listen".clone()) }
+    }
+    let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+    match std.sys.Thread.spawn(Served { listener: move listener, answer: big_answer(n), times: 1u64 }, std.sys.Thread.Options {}, serve_answers) {
+        .Ok(th) => {
+            let r = got_of("http://127.0.0.1:$port/a", false, .None)
+            let _ = std.sys.Thread.join(move th)
+            r
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Served { listener, answer, times } = move arg
+            std.sys.Net.close_quiet(move listener)
+            .Err("spawn".clone())
+        }
+    }
+}
+
+// Rust: a_body_is_read_up_to_the_most_an_image_may_be
+test "a body is read up to the most an image may be" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        match fetch_big(ATT_IMAGE_BYTES) {
+            .Ok(r) => {
+                assert r.media_type == .Some("image/png".clone())
+                assert r.body.len() == ATT_IMAGE_BYTES
+            }
+            .Err(e) => {
+                assert e == ""
+            }
+        }
+        match fetch_big(ATT_IMAGE_BYTES + 100) {
+            .Ok(_) => assert false
+            .Err(e) => {
+                assert e == ATT_TOO_LARGE
+            }
+        }
+    }
+}
+
+// Rust: gasho_daemons_own_asks_nobody_without_https
+test "gasho-daemon's own asks nobody without https" {
+    provide { std.sys.Host, gasho.native.Native, gasho.c.C } {
+        match got_of("http://127.0.0.1:1/a?sig=1", true, .Some("t0ken".clone())) {
+            .Ok(_) => assert false
+            .Err(e) => {
+                assert e == ATT_NOT_READ
+            }
+        }
+    }
+}

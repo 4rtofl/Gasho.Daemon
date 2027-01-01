@@ -1,0 +1,837 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// catalog.rs: the parts, their attributes and the functions there are: what `check` compares a text with, and what a
+// guide of the language is made from, so that the two do not part.
+
+namespace gasho.g2rusl.catalog
+
+/// What an attribute takes.
+@derive(Copy, Eq)
+pub enum Takes {
+    Text
+    Number
+    Flag
+    List
+    Record
+    /// Any value.
+    Any
+    /// A role's name, c1 to c6, or #rrggbb.
+    Color
+    /// One of the words (`words`).
+    Word(u8)
+    /// A state's name, whose value is one of these (`state_kinds`).
+    State(u8)
+    /// The name a repetition gives its item.
+    Name
+}
+
+/// The words of Takes.Word.
+pub fn words(id: u8) -> Vec<str> {
+    match id {
+        0 => ["ink", "ocean", "rose", "violet", "forest", "amber", "paper"]
+        1 => ["column", "row"]
+        2 => ["none", "small", "medium", "large"]
+        3 => ["start", "center", "end", "stretch"]
+        4 => ["neutral", "accent", "success", "warning", "danger"]
+        5 => ["normal", "muted", "strong", "small", "heading"]
+        6 => ["relative", "date", "date-time", "time-of-day"]
+        7 => ["text", "multiline", "number"]
+        8 => ["primary", "secondary"]
+        9 => ["start", "center", "end"]
+        10 => ["normal", "strong"]
+        11 => ["line", "area", "bar", "row"]
+        12 => ["sine", "triangle", "square", "sawtooth", "noise"]
+        13 => ["grouped", "stacked"]
+        14 => ["donut", "semi"]
+        15 => ["up", "down", "neither"]
+        _ => ["up", "down"]
+    }
+}
+
+/// The kinds of Takes.State.
+pub fn state_kinds(id: u8) -> Vec<Takes> {
+    match id {
+        0 => [Takes.Text, Takes.Number, Takes.Flag, Takes.List]
+        1 => [Takes.Text, Takes.Number]
+        2 => [Takes.Number]
+        3 => [Takes.Flag]
+        _ => [Takes.List]
+    }
+}
+
+/// The names of Holds.Only and Within.Only.
+pub fn part_set(id: u8) -> Vec<str> {
+    match id {
+        0 => ["Option", "Each", "If"]
+        1 => ["Row", "Each", "If"]
+        2 => ["Rows"]
+        3 => ["Choice", "Select", "Checklist", "Segment"]
+        4 => ["Series", "Each", "If"]
+        5 => ["Plot"]
+        6 => ["Note", "Each", "If"]
+        _ => ["Sound"]
+    }
+}
+
+/// As a guide writes it.
+pub fn Takes.describe(t: Takes) -> str {
+    match t {
+        .Text => "文字列"
+        .Number => "数"
+        .Flag => "true/false"
+        .List => "並び"
+        .Record => "{ }"
+        .Any => "値"
+        .Color => "色"
+        .Name => "名前"
+        .Word(id) => {
+            let all: Vec<str> = Vec.new()
+            for w in words(id) {
+                all.push("\"$w\"")
+            }
+            std.text.join(all, "|")
+        }
+        .State(id) => {
+            let all: Vec<str> = Vec.new()
+            for k in state_kinds(id) {
+                all.push(k.describe())
+            }
+            let joined = std.text.join(all, "か")
+            "state の名前（$joined）"
+        }
+    }
+}
+
+pub struct Attribute {
+    name: str
+    takes: Takes
+    required: bool
+}
+
+/// What a part has between its tags.
+@derive(Copy, Eq)
+pub enum Holds {
+    Nothing
+    Words
+    /// Parts and words.
+    Parts
+    /// Shapes of a drawing.
+    Shapes
+    /// Solids of a scene.
+    Solids
+    /// These parts only (`part_set`).
+    Only(u8)
+}
+
+/// Where a part is placed.
+@derive(Copy, Eq)
+pub enum Within {
+    /// Outermost.
+    Root
+    /// Anywhere parts are, and outermost.
+    RootOrParts
+    /// Anywhere parts are.
+    Parts
+    Canvas
+    Scene
+    /// In these parts only (`part_set`).
+    Only(u8)
+    /// Wherever what it holds may be.
+    Anywhere
+}
+
+/// What a part is for: the guide's headings.
+@derive(Copy, Eq)
+pub enum Group {
+    Show
+    Act
+    Draw
+    Solid
+    Sound
+    /// gasho-ui's figures: what they hold is checked by gasho-daemon's visuals.
+    Figure
+    Repeat
+}
+
+pub struct Part {
+    name: str
+    group: Group
+    within: Within
+    holds: Holds
+}
+
+priv fn cat_part(name: str, group: Group, within: Within, holds: Holds) -> Part {
+    Part { name: name.clone(), group: group, within: within, holds: holds }
+}
+
+priv fn cat_show(name: str, holds: Holds) -> Part { cat_part(name, Group.Show, Within.Parts, holds) }
+priv fn cat_act(name: str, holds: Holds) -> Part { cat_part(name, Group.Act, Within.Parts, holds) }
+priv fn cat_shape(name: str, holds: Holds) -> Part { cat_part(name, Group.Draw, Within.Canvas, holds) }
+priv fn cat_solid(name: str, holds: Holds) -> Part { cat_part(name, Group.Solid, Within.Scene, holds) }
+priv fn cat_figure(name: str) -> Part { cat_part(name, Group.Figure, Within.RootOrParts, Holds.Nothing) }
+
+/// Every part's name, in the order of the guide.
+pub const PART_NAMES: [str; 51] = [
+    "Card", "Stack", "Section", "Disclosure", "Divider", "Text", "Value", "Badge", "Callout", "Progress", "Code",
+    "Diff", "Time", "Link", "Rows", "Row", "Slider", "Field", "Select", "Choice", "Checkbox", "Checklist", "Option",
+    "Send", "Reset", "Segment", "Step", "Play", "Canvas", "Group", "Path", "Line", "Circle", "Rect", "Label", "Tag",
+    "Plot", "Series", "Scene", "Body", "Sphere", "Box", "Tube", "Surface", "Mark", "Sound", "Note", "StatCard",
+    "BarChart", "DonutChart", "AreaChart",
+]
+
+/// The figures, which come before If and Each.
+pub const MORE_NAMES: [str; 8] = [
+    "FunnelChart", "ActivityHeatmap", "TrafficCard", "Earnings", "CandlestickChart", "DataTable", "If", "Each",
+]
+
+pub fn find(name: str) -> Option<Part> {
+    .Some(match name {
+        "Card" => cat_part(name, Group.Show, Within.Root, Holds.Parts)
+        "Stack" | "Section" | "Disclosure" => cat_show(name, Holds.Parts)
+        "Divider" | "Value" | "Progress" | "Code" | "Diff" | "Time" => cat_show(name, Holds.Nothing)
+        "Text" | "Badge" | "Callout" | "Link" => cat_show(name, Holds.Words)
+        "Rows" => cat_show(name, Holds.Only(1))
+        "Row" => cat_part(name, Group.Show, Within.Only(2), Holds.Parts)
+        "Slider" | "Field" | "Checkbox" | "Step" | "Play" => cat_act(name, Holds.Nothing)
+        "Select" | "Choice" | "Checklist" | "Segment" => cat_act(name, Holds.Only(0))
+        "Option" => cat_part(name, Group.Act, Within.Only(3), Holds.Nothing)
+        "Send" | "Reset" => cat_act(name, Holds.Words)
+        "Canvas" => cat_part(name, Group.Draw, Within.Parts, Holds.Shapes)
+        "Group" => cat_shape(name, Holds.Shapes)
+        "Path" | "Line" | "Circle" | "Rect" => cat_shape(name, Holds.Nothing)
+        "Label" | "Tag" => cat_shape(name, Holds.Words)
+        "Plot" => cat_part(name, Group.Draw, Within.Parts, Holds.Only(4))
+        "Series" => cat_part(name, Group.Draw, Within.Only(5), Holds.Nothing)
+        "Scene" => cat_part(name, Group.Solid, Within.Parts, Holds.Solids)
+        "Body" => cat_solid(name, Holds.Solids)
+        "Sphere" | "Box" | "Tube" | "Surface" => cat_solid(name, Holds.Nothing)
+        "Mark" => cat_solid(name, Holds.Words)
+        "Sound" => cat_part(name, Group.Sound, Within.Parts, Holds.Only(6))
+        "Note" => cat_part(name, Group.Sound, Within.Only(7), Holds.Nothing)
+        "StatCard" | "BarChart" | "DonutChart" | "AreaChart" | "FunnelChart" | "ActivityHeatmap" | "TrafficCard" | "Earnings" | "CandlestickChart" | "DataTable" => cat_figure(name)
+        "If" => cat_part(name, Group.Repeat, Within.Anywhere, Holds.Parts)
+        "Each" => cat_part(name, Group.Repeat, Within.Anywhere, Holds.Parts)
+        _ => { return .None }
+    })
+}
+
+/// Every part (catalog.rs's PARTS).
+pub fn parts() -> Vec<Part> {
+    let out: Vec<Part> = Vec.new()
+    for i in 0..PART_NAMES.len() {
+        if find(PART_NAMES[i]) is .Some(p) {
+            out.push(p.clone())
+        }
+    }
+    for i in 0..MORE_NAMES.len() {
+        if find(MORE_NAMES[i]) is .Some(p) {
+            out.push(p.clone())
+        }
+    }
+    out
+}
+
+/// The figure's name in gasho-ui.
+pub fn Part.figure(p: Part) -> Option<str> {
+    .Some(match p.name {
+        "StatCard" => "stat-card"
+        "BarChart" => "bar-chart"
+        "DonutChart" => "donut-chart"
+        "AreaChart" => "interactive-area-chart"
+        "FunnelChart" => "funnel-chart"
+        "ActivityHeatmap" => "activity-heatmap"
+        "TrafficCard" => "traffic-card"
+        "Earnings" => "earnings"
+        "CandlestickChart" => "candlestick-chart"
+        "DataTable" => "data-table"
+        _ => { return .None }
+    })
+}
+
+/// Whether the person changes a value with it.
+pub fn Part.is_input(p: Part) -> bool {
+    (p.group == Group.Act || p.group == Group.Sound) && p.attribute("bind").is_some()
+}
+
+pub fn Part.attribute(p: Part, name: str) -> Option<Attribute> {
+    for a in p.attributes() {
+        if a.name == name {
+            return .Some(a.clone())
+        }
+    }
+    .None
+}
+
+/// An attribute that must be there.
+priv fn need(mut out: Vec<Attribute>, name: str, takes: Takes) {
+    out.push(Attribute { name: name.clone(), takes: takes, required: true })
+}
+
+priv fn may(mut out: Vec<Attribute>, name: str, takes: Takes) {
+    out.push(Attribute { name: name.clone(), takes: takes, required: false })
+}
+
+priv fn press_attrs(mut out: Vec<Attribute>) {
+    may(mut out, "bind", Takes.State(0))
+    may(mut out, "value", Takes.Any)
+}
+
+priv fn paint_attrs(mut out: Vec<Attribute>) {
+    may(mut out, "fill", Takes.Color)
+    may(mut out, "stroke", Takes.Color)
+    may(mut out, "width", Takes.Number)
+    may(mut out, "dash", Takes.List)
+    may(mut out, "opacity", Takes.Number)
+    may(mut out, "rotate", Takes.Number)
+}
+
+priv fn solid_attrs(mut out: Vec<Attribute>) {
+    may(mut out, "color", Takes.Color)
+    may(mut out, "opacity", Takes.Number)
+}
+
+priv fn figure_attrs(mut out: Vec<Attribute>) {
+    may(mut out, "title", Takes.Text)
+    may(mut out, "caption", Takes.Text)
+    may(mut out, "source", Takes.Text)
+    may(mut out, "format", Takes.Any)
+}
+
+priv fn choose_attrs(mut out: Vec<Attribute>) {
+    need(mut out, "bind", Takes.State(1))
+    need(mut out, "label", Takes.Text)
+    may(mut out, "assumed", Takes.Flag)
+}
+
+priv fn needs_all(mut out: Vec<Attribute>, names: Vec<str>) {
+    for n in names {
+        need(mut out, n, Takes.Number)
+    }
+}
+
+priv fn numbers_may(mut out: Vec<Attribute>, names: Vec<str>) {
+    for n in names {
+        may(mut out, n, Takes.Number)
+    }
+}
+
+pub fn Part.attributes(p: Part) -> Vec<Attribute> {
+    let o: Vec<Attribute> = Vec.new()
+    match p.name {
+        "Card" => {
+            need(mut o, "title", Takes.Text)
+            may(mut o, "caption", Takes.Text)
+            may(mut o, "source", Takes.Text)
+            may(mut o, "theme", Takes.Word(0))
+        }
+        "Stack" => {
+            may(mut o, "direction", Takes.Word(1))
+            may(mut o, "gap", Takes.Word(2))
+            may(mut o, "align", Takes.Word(3))
+            may(mut o, "spread", Takes.Flag)
+        }
+        "Section" => need(mut o, "title", Takes.Text)
+        "Disclosure" => {
+            need(mut o, "summary", Takes.Text)
+            may(mut o, "open", Takes.Flag)
+        }
+        "Text" => {
+            may(mut o, "style", Takes.Word(5))
+            may(mut o, "tone", Takes.Word(4))
+        }
+        "Value" => {
+            need(mut o, "label", Takes.Text)
+            need(mut o, "value", Takes.Any)
+            may(mut o, "format", Takes.Any)
+            may(mut o, "tone", Takes.Word(4))
+            may(mut o, "note", Takes.Text)
+        }
+        "Badge" => {
+            may(mut o, "tone", Takes.Word(4))
+            may(mut o, "icon", Takes.Text)
+        }
+        "Callout" => {
+            may(mut o, "tone", Takes.Word(4))
+            may(mut o, "title", Takes.Text)
+        }
+        "Progress" => {
+            need(mut o, "label", Takes.Text)
+            may(mut o, "value", Takes.Number)
+        }
+        "Code" => {
+            need(mut o, "text", Takes.Text)
+            may(mut o, "language", Takes.Text)
+        }
+        "Diff" => need(mut o, "text", Takes.Text)
+        "Time" => {
+            need(mut o, "at", Takes.Text)
+            may(mut o, "format", Takes.Word(6))
+        }
+        "Link" => need(mut o, "href", Takes.Text)
+        "Row" => {
+            need(mut o, "title", Takes.Text)
+            may(mut o, "subtitle", Takes.Text)
+            may(mut o, "icon", Takes.Text)
+        }
+        "Slider" => {
+            need(mut o, "bind", Takes.State(2))
+            need(mut o, "label", Takes.Text)
+            need(mut o, "min", Takes.Number)
+            need(mut o, "max", Takes.Number)
+            may(mut o, "step", Takes.Number)
+            may(mut o, "unit", Takes.Text)
+            may(mut o, "assumed", Takes.Flag)
+        }
+        "Field" => {
+            choose_attrs(mut o)
+            may(mut o, "kind", Takes.Word(7))
+            may(mut o, "placeholder", Takes.Text)
+        }
+        "Select" | "Choice" | "Segment" => choose_attrs(mut o)
+        "Checkbox" => {
+            need(mut o, "bind", Takes.State(3))
+            need(mut o, "label", Takes.Text)
+            may(mut o, "switch", Takes.Flag)
+        }
+        "Checklist" => {
+            need(mut o, "bind", Takes.State(4))
+            need(mut o, "label", Takes.Text)
+        }
+        "Option" => {
+            need(mut o, "value", Takes.Any)
+            may(mut o, "label", Takes.Text)
+            may(mut o, "note", Takes.Text)
+            may(mut o, "badge", Takes.Text)
+            may(mut o, "tone", Takes.Word(4))
+            may(mut o, "color", Takes.Color)
+        }
+        "Send" => {
+            need(mut o, "text", Takes.Text)
+            may(mut o, "style", Takes.Word(8))
+            may(mut o, "when", Takes.Flag)
+            may(mut o, "starts", Takes.Flag)
+        }
+        "Step" => {
+            need(mut o, "bind", Takes.State(2))
+            need(mut o, "label", Takes.Text)
+            need(mut o, "min", Takes.Number)
+            need(mut o, "max", Takes.Number)
+            may(mut o, "unit", Takes.Text)
+        }
+        "Play" => {
+            need(mut o, "bind", Takes.State(3))
+            need(mut o, "label", Takes.Text)
+        }
+        "Canvas" => {
+            needs_all(mut o, ["width", "height"])
+            need(mut o, "label", Takes.Text)
+        }
+        "Group" => {
+            numbers_may(mut o, ["x", "y", "scale", "rotate", "opacity"])
+            press_attrs(mut o)
+        }
+        "Path" => {
+            may(mut o, "d", Takes.Text)
+            may(mut o, "points", Takes.List)
+            may(mut o, "close", Takes.Flag)
+            numbers_may(mut o, ["x", "y"])
+            paint_attrs(mut o)
+            press_attrs(mut o)
+        }
+        "Line" => {
+            needs_all(mut o, ["x1", "y1", "x2", "y2"])
+            may(mut o, "arrow", Takes.Flag)
+            paint_attrs(mut o)
+            press_attrs(mut o)
+        }
+        "Circle" => {
+            needs_all(mut o, ["x", "y", "r"])
+            may(mut o, "ry", Takes.Number)
+            paint_attrs(mut o)
+            press_attrs(mut o)
+        }
+        "Rect" => {
+            needs_all(mut o, ["x", "y", "w", "h"])
+            may(mut o, "radius", Takes.Number)
+            paint_attrs(mut o)
+            press_attrs(mut o)
+        }
+        "Label" => {
+            needs_all(mut o, ["x", "y"])
+            may(mut o, "size", Takes.Number)
+            may(mut o, "align", Takes.Word(9))
+            may(mut o, "weight", Takes.Word(10))
+            may(mut o, "fill", Takes.Color)
+            may(mut o, "opacity", Takes.Number)
+            press_attrs(mut o)
+        }
+        "Tag" => {
+            needs_all(mut o, ["x", "y"])
+            press_attrs(mut o)
+        }
+        "Plot" => {
+            numbers_may(mut o, ["height", "min", "max"])
+            may(mut o, "unit", Takes.Text)
+            need(mut o, "label", Takes.Text)
+        }
+        "Series" => {
+            need(mut o, "points", Takes.List)
+            may(mut o, "kind", Takes.Word(11))
+            may(mut o, "color", Takes.Color)
+            may(mut o, "dash", Takes.Flag)
+            may(mut o, "label", Takes.Text)
+        }
+        "Scene" => {
+            needs_all(mut o, ["width", "height", "size"])
+            need(mut o, "label", Takes.Text)
+            numbers_may(mut o, ["yaw", "pitch"])
+        }
+        "Body" => {
+            numbers_may(mut o, ["x", "y", "z", "turnX", "turnY", "turnZ", "scale", "opacity"])
+            press_attrs(mut o)
+        }
+        "Sphere" => {
+            needs_all(mut o, ["x", "y", "z", "r"])
+            solid_attrs(mut o)
+            press_attrs(mut o)
+        }
+        "Box" => {
+            needs_all(mut o, ["x", "y", "z", "w", "h", "d"])
+            solid_attrs(mut o)
+            press_attrs(mut o)
+        }
+        "Tube" => {
+            needs_all(mut o, ["x1", "y1", "z1", "x2", "y2", "z2", "r"])
+            may(mut o, "r2", Takes.Number)
+            solid_attrs(mut o)
+            press_attrs(mut o)
+        }
+        "Surface" => {
+            need(mut o, "heights", Takes.List)
+            needs_all(mut o, ["w", "d"])
+            numbers_may(mut o, ["x", "y", "z"])
+            may(mut o, "color2", Takes.Color)
+            solid_attrs(mut o)
+        }
+        "Mark" => {
+            needs_all(mut o, ["x", "y", "z"])
+            press_attrs(mut o)
+        }
+        "Sound" => {
+            need(mut o, "bind", Takes.State(3))
+            need(mut o, "label", Takes.Text)
+            may(mut o, "loop", Takes.Flag)
+            may(mut o, "length", Takes.Number)
+        }
+        "Note" => {
+            need(mut o, "pitch", Takes.Any)
+            may(mut o, "at", Takes.Number)
+            need(mut o, "length", Takes.Number)
+            may(mut o, "wave", Takes.Word(12))
+            may(mut o, "volume", Takes.Number)
+            may(mut o, "fade", Takes.Flag)
+        }
+        "StatCard" => {
+            need(mut o, "stats", Takes.List)
+            figure_attrs(mut o)
+        }
+        "BarChart" => {
+            need(mut o, "series", Takes.List)
+            need(mut o, "data", Takes.List)
+            may(mut o, "variant", Takes.Word(13))
+            figure_attrs(mut o)
+        }
+        "DonutChart" => {
+            need(mut o, "data", Takes.List)
+            may(mut o, "variant", Takes.Word(14))
+            figure_attrs(mut o)
+        }
+        "AreaChart" => {
+            need(mut o, "ranges", Takes.Record)
+            may(mut o, "defaultRange", Takes.Text)
+            may(mut o, "goodWhen", Takes.Word(15))
+            figure_attrs(mut o)
+        }
+        "FunnelChart" => {
+            need(mut o, "stages", Takes.List)
+            figure_attrs(mut o)
+        }
+        "ActivityHeatmap" => {
+            need(mut o, "unit", Takes.Text)
+            need(mut o, "days", Takes.List)
+            figure_attrs(mut o)
+        }
+        "TrafficCard" => {
+            need(mut o, "channels", Takes.List)
+            need(mut o, "ranges", Takes.List)
+            figure_attrs(mut o)
+        }
+        "Earnings" => {
+            need(mut o, "periods", Takes.List)
+            may(mut o, "currency", Takes.Text)
+            may(mut o, "goodWhen", Takes.Word(16))
+            figure_attrs(mut o)
+        }
+        "CandlestickChart" => {
+            need(mut o, "symbol", Takes.Text)
+            may(mut o, "name", Takes.Text)
+            may(mut o, "currency", Takes.Text)
+            need(mut o, "bars", Takes.List)
+            figure_attrs(mut o)
+        }
+        "DataTable" => {
+            need(mut o, "columns", Takes.List)
+            need(mut o, "rows", Takes.List)
+            may(mut o, "defaultSort", Takes.Record)
+            figure_attrs(mut o)
+        }
+        "If" => need(mut o, "test", Takes.Any)
+        "Each" => {
+            need(mut o, "of", Takes.List)
+            need(mut o, "as", Takes.Name)
+        }
+        _ => {}
+    }
+    o
+}
+
+// ---- Functions -----------------------------------------------------------------------------------------------------
+
+/// The functions there are.
+@derive(Copy, Eq)
+pub enum Function {
+    Sum
+    Avg
+    Count
+    Min
+    Max
+    Round
+    Floor
+    Ceil
+    Abs
+    Clamp
+    Join
+    Includes
+    Format
+    Sin
+    Cos
+    Sqrt
+    Pow
+    Mix
+    Range
+}
+
+pub const FUNCTION_NAMES: [str; 19] = [
+    "sum", "avg", "count", "min", "max", "round", "floor", "ceil", "abs", "clamp", "join", "includes", "format", "sin",
+    "cos", "sqrt", "pow", "mix", "range",
+]
+
+pub fn function_names() -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..FUNCTION_NAMES.len() {
+        out.push(FUNCTION_NAMES[i].clone())
+    }
+    out
+}
+
+pub fn Function.from_name(name: str) -> Option<Function> {
+    .Some(match name {
+        "sum" => Function.Sum
+        "avg" => Function.Avg
+        "count" => Function.Count
+        "min" => Function.Min
+        "max" => Function.Max
+        "round" => Function.Round
+        "floor" => Function.Floor
+        "ceil" => Function.Ceil
+        "abs" => Function.Abs
+        "clamp" => Function.Clamp
+        "join" => Function.Join
+        "includes" => Function.Includes
+        "format" => Function.Format
+        "sin" => Function.Sin
+        "cos" => Function.Cos
+        "sqrt" => Function.Sqrt
+        "pow" => Function.Pow
+        "mix" => Function.Mix
+        "range" => Function.Range
+        _ => { return .None }
+    })
+}
+
+pub fn Function.name(f: Function) -> str {
+    match f {
+        .Sum => "sum"
+        .Avg => "avg"
+        .Count => "count"
+        .Min => "min"
+        .Max => "max"
+        .Round => "round"
+        .Floor => "floor"
+        .Ceil => "ceil"
+        .Abs => "abs"
+        .Clamp => "clamp"
+        .Join => "join"
+        .Includes => "includes"
+        .Format => "format"
+        .Sin => "sin"
+        .Cos => "cos"
+        .Sqrt => "sqrt"
+        .Pow => "pow"
+        .Mix => "mix"
+        .Range => "range"
+    }
+}
+
+/// What it takes, in order.
+pub fn Function.takes(f: Function) -> Vec<Takes> {
+    match f {
+        .Sum | .Avg => [Takes.List]
+        .Count | .Min | .Max => [Takes.Any]
+        .Round => [Takes.Number, Takes.Number]
+        .Floor | .Ceil | .Abs | .Sin | .Cos | .Sqrt => [Takes.Number]
+        .Clamp | .Mix => [Takes.Number, Takes.Number, Takes.Number]
+        .Join => [Takes.List, Takes.Text]
+        .Includes => [Takes.Any, Takes.Any]
+        .Format => [Takes.Number, Takes.Any]
+        .Pow => [Takes.Number, Takes.Number]
+        .Range => [Takes.Number, Takes.Number, Takes.Number]
+    }
+}
+
+/// How many of them it needs.
+pub fn Function.needed(f: Function) -> u64 {
+    match f {
+        .Clamp | .Mix => 3
+        .Includes | .Pow | .Range => 2
+        _ => 1
+    }
+}
+
+pub fn Function.gives(f: Function) -> Takes {
+    match f {
+        .Join | .Format => Takes.Text
+        .Includes => Takes.Flag
+        .Range => Takes.List
+        _ => Takes.Number
+    }
+}
+
+/// Whether it takes any number of values.
+pub fn Function.takes_many(f: Function) -> bool {
+    f == Function.Min || f == Function.Max
+}
+
+/// What `github(…)` gives.
+pub fn github_fields() -> Vec<Attribute> {
+    let o: Vec<Attribute> = Vec.new()
+    for n in ["state", "title"] { may(mut o, n, Takes.Text) }
+    may(mut o, "draft", Takes.Flag)
+    may(mut o, "url", Takes.Text)
+    for n in ["comments", "additions", "deletions", "changedFiles"] { may(mut o, n, Takes.Number) }
+    may(mut o, "checks", Takes.Text)
+    for n in ["checksDone", "checksTotal"] { may(mut o, n, Takes.Number) }
+    o
+}
+
+/// What `session()` gives.
+pub fn session_fields() -> Vec<Attribute> {
+    let o: Vec<Attribute> = Vec.new()
+    for n in ["state", "title", "model", "step"] { may(mut o, n, Takes.Text) }
+    for n in ["stepsDone", "stepsTotal"] { may(mut o, n, Takes.Number) }
+    o
+}
+
+// ---- Hints ------------------------------------------------------------------------------------------------------------
+
+/// The names of the parts `keep` takes, as a hint lists them.
+pub fn names(keep: Part -> bool) -> str {
+    let out: Vec<str> = Vec.new()
+    for p in parts() {
+        if keep(p) {
+            out.push(p.name.clone())
+        }
+    }
+    std.text.join(out, "・")
+}
+
+/// What a name an agent brings from another language is here.
+pub fn part_hint(name: str) -> Option<str> {
+    .Some(match name {
+        "Button" | "button" => "Send（会話に送る）か Reset（値を戻す）"
+        "Input" | "input" | "TextField" => "Field"
+        "Textarea" | "textarea" => "Field kind=\"multiline\""
+        "Radio" | "RadioGroup" => "Choice"
+        "Dropdown" | "select" => "Select"
+        "Switch" | "Toggle" => "Checkbox switch"
+        "div" | "Column" | "Col" | "VStack" | "section" => "Stack"
+        "HStack" | "Grid" | "Flex" => "Stack direction=\"row\""
+        "span" | "p" | "Markdown" | "Paragraph" => "Text"
+        "h1" | "h2" | "h3" | "Heading" | "Title" => "Text style=\"heading\""
+        "Table" | "table" => "DataTable"
+        "Stat" | "Metric" => "Value"
+        "Tabs" => "Segment と If"
+        "svg" | "Svg" => "Canvas"
+        "Cube" => "Box"
+        "Cylinder" => "Tube"
+        "Cone" => "Tube（r2={0}）"
+        "Mesh" => "Surface"
+        "Audio" | "audio" => "Sound"
+        "Tone" => "Note"
+        "Text3D" => "Mark"
+        "g" => "Group"
+        "path" | "polyline" | "polygon" | "Polygon" | "Polyline" => "Path"
+        "circle" => "Circle"
+        "Ellipse" | "ellipse" => "Circle（ry を書く）"
+        "rect" => "Rect"
+        "line" => "Line"
+        "text" => "Label"
+        "Chart" => "Plot と Series"
+        "LineChart" => "Plot と Series kind=\"line\""
+        "PieChart" => "DonutChart"
+        "Scroll" => "Disclosure（返答の中にスクロールは置けない）"
+        "Image" | "img" => "返答の Markdown の画像"
+        "Form" | "form" => "Stack と Send"
+        "Alert" => "Callout"
+        "a" => "Link"
+        "For" | "for" => "Each"
+        _ => { return .None }
+    })
+}
+
+/// What an attribute an agent brings from another language is here.
+pub fn attribute_hint(name: str) -> Option<str> {
+    .Some(match name {
+        "onClick" => "イベントの関数は書けません。会話に送るなら Send の text に書きます"
+        "onChange" | "onInput" => "イベントの関数は書けません。bind で state につなぎます"
+        "className" | "class" | "style" => "見た目は選べません"
+        "color" => "色は選べません。tone（意味の名前）を使います"
+        "cx" => "x と書きます"
+        "cy" => "y と書きます"
+        "strokeWidth" => "width と書きます"
+        "transform" => "x・y・scale・rotate で書きます"
+        "fontSize" => "size と書きます"
+        "textAnchor" => "align と書きます"
+        "rx" => "radius（Rect）か r（Circle）と書きます"
+        "value" | "name" => "state につなぐときは bind={名前} と書きます"
+        "defaultValue" => "初めの値は state 名前 = 値 で書きます"
+        "key" => "要りません。消します"
+        _ => { return .None }
+    })
+}
+
+/// How a method an agent brings from JavaScript is written here.
+pub fn method_hint(name: str) -> str {
+    match name {
+        "reduce" => ".scan(初め, (前, x) => 次) を使います（途中の値が並びで返る）"
+        "forEach" => "<Each of={…} as=\"x\"> を使います"
+        "toFixed" => "round(値, 桁) か format(値, { digits: 桁 }) を使います"
+        "toString" | "toLocaleString" => "format(値) を使います"
+        "join" => "join(並び, \"、\") と書きます"
+        "includes" | "some" => "includes(並び, 値) と書きます"
+        "find" => "並び.filter(x => 条件)[0] と書きます"
+        _ => "並びに使えるのは .filter(x => 条件)・.map(x => 値)・.scan(初め, (前, x) => 次) です"
+    }
+}

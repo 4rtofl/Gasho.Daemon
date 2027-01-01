@@ -1,0 +1,840 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// G2RUSL in a session (g2/tests.rs, 4rtofl/Gasho.Daemon#410), with G2RUSL's own fixtures (g2rusl/fixtures), read from
+// where the Rust crate has them, next to blood/.
+
+namespace gasho.g2
+
+priv const FIXTURES: str = "../g2rusl/fixtures"
+
+/// A short text, and one of more than 2,000 characters: both pass.
+fn fixture(name: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text("$FIXTURES/good/$name.g2") catch { _ => { assert false; "".clone() } }
+}
+
+/// What the agent says when it places the card of `source`.
+fn reply_of(source: str) -> str {
+    "結論です。\n\n${line_of(source)}\n\n以上です。"
+}
+
+fn text_block(s: str) -> gasho.proto.TranscriptBlock {
+    gasho.proto.TranscriptBlock.Text(gasho.proto.TranscriptBlockText { text: s.clone() })
+}
+
+fn assistant_entry(said: str) -> gasho.proto.TranscriptEntry {
+    gasho.proto.TranscriptEntry { uuid: "a".clone(), role: gasho.proto.TranscriptEntryRole.Assistant, blocks: [text_block(said)] }
+}
+
+/// The cards of an entry's first text: (their texts, their words).
+fn cards_of(e: gasho.proto.TranscriptEntry) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for b in e.blocks {
+        if b is .Text(t) {
+            if t.cards is .Some(all) {
+                for c in all { out.push((c.source.clone(), c.words.clone())) }
+            }
+            break
+        }
+    }
+    out
+}
+
+/// The cards `cards` gives a reply of `said`.
+fn attached(cards: Cards, mut words: Words, said: str) -> Vec<(str, str)> {
+    let entries: Vec<gasho.proto.TranscriptEntry> = [assistant_entry(said)]
+    cards.attach(mut words, mut entries)
+    cards_of(entries[0])
+}
+
+fn passed(source: str) -> Passed needs { std.sys.Stdio } {
+    match checked(source) {
+        .Passes(p) => move p
+        .Refused(found) => {
+            for d in found { std.sys.Stdio.eprintln(d.report()) }
+            assert false
+            Passed { ticket: "".clone(), words: "".clone(), found: [] }
+        }
+    }
+}
+
+fn refused(source: str) -> Vec<gasho.g2rusl.Diagnostic> needs { std.sys.Stdio } {
+    match checked(source) {
+        .Passes(_) => {
+            std.sys.Stdio.eprintln(source)
+            assert false
+            []
+        }
+        .Refused(found) => move found
+    }
+}
+
+fn codes_of(found: Vec<gasho.g2rusl.Diagnostic>) -> str {
+    let out: Vec<str> = []
+    for d in found { out.push("${d.code} ${d.line}:${d.column}") }
+    std.text.join(out, ",")
+}
+
+fn errors_of(found: Vec<gasho.g2rusl.Diagnostic>) -> str {
+    let out: Vec<str> = []
+    for d in found {
+        if d.level == gasho.g2rusl.Level.Error { out.push("${d.code} ${d.line}:${d.column}") }
+    }
+    std.text.join(out, ",")
+}
+
+fn ok_of(told: gasho.json.Value) -> Option<bool> {
+    match told.get("ok") {
+        .Some(v) => v.as_bool()
+        .None => .None
+    }
+}
+
+fn call_with(source: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("source", source)
+    o
+}
+
+fn lines_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in s.split("\n") { out.push(l.clone()) }
+    out
+}
+
+/// A line of `s` that has every one of `has`.
+fn line_with(s: str, has: Vec<str>) -> Option<str> {
+    for l in lines_of(s) {
+        let all = true
+        for h in has {
+            if !l.contains(h) { all = false }
+        }
+        if all { return .Some(l.clone()) }
+    }
+    .None
+}
+
+fn line_starting(s: str, start: str) -> str needs { std.sys.Stdio } {
+    for l in lines_of(s) {
+        if l.starts_with(start) { return l.clone() }
+    }
+    std.sys.Stdio.eprintln("no line starts with $start")
+    assert false
+    "".clone()
+}
+
+// ---- g2_guide ----
+
+test "the guide has every part attribute function and limit of the crate and its examples pass" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let said = guide_text()
+        for p in gasho.g2rusl.catalog.parts() {
+            let line = line_starting(said, "- <${p.name}> ")
+            for a in p.attributes() {
+                let own = line.contains("${a.name}: ") || line.contains("${a.name}*: ")
+                let shared_too = false
+                for l in lines_of(said) {
+                    if l.starts_with("- 共通の属性：") && l.contains("${a.name}: ") { shared_too = true }
+                }
+                assert own || shared_too
+            }
+        }
+        for f in gasho.g2rusl.catalog.function_names() { assert said.contains("$f(") }
+        for a in gasho.g2rusl.catalog.github_fields() { assert said.contains("${a.name}（") }
+        for a in gasho.g2rusl.catalog.session_fields() { assert said.contains("${a.name}（") }
+        assert said.contains("${gasho.g2rusl.limits.SOURCE / 1024}")
+        assert said.contains("${gasho.g2rusl.limits.NODES}")
+        assert said.contains("${gasho.g2rusl.limits.SENDS}")
+        assert said.contains("${gasho.g2rusl.limits.NOTES}")
+        // The figures' shapes are visual_guide's.
+        for p in gasho.g2rusl.catalog.parts() {
+            if p.group != gasho.g2rusl.catalog.Group.Figure { continue }
+            match figure_of(p.name) {
+                .Some(e) => assert said.contains(e.shape)
+                .None => assert false
+            }
+        }
+        // The examples are the fixtures.
+        let examples: Vec<str> = [EXAMPLE_CHOOSE, EXAMPLE_SUN, EXAMPLE_SEQ]
+        let names: Vec<str> = ["choose", "sun", "seq"]
+        for i in 0..examples.len() {
+            assert examples[i] == fixture(names[i])
+            assert said.contains(examples[i].trim_end())
+            let _ = passed(examples[i])
+        }
+        let g = guide()
+        assert g.text == said && g.structured.is_none() && !g.is_error
+    }
+}
+
+fn each_of(from: u64, count: u64, more: str) -> str {
+    "<Each of={range($from, ${from + count})} as=\"i\">$more</Each>"
+}
+
+/// What G2RUSL refuses or does while the card is used is said before the text is written, and as it does it.
+test "the guide says what cannot be sent how far a range goes and what a checklist keeps" {
+    provide { std.sys.SystemStdio } {
+        let said = guide_text()
+        assert line_with(said, ["Send", "「!」か「/」で始まる文は送れない", "/clear", "/home/"]).is_some()
+        assert line_with(said, ["Send", "「@」で始まる言葉", "@src/main.rs"]).is_some()
+        assert gasho.g2rusl.refused_send("!ls").is_some()
+        assert gasho.g2rusl.refused_send("/clear").is_some()
+        assert gasho.g2rusl.refused_send("/home/me/a.txt を読む").is_none()
+        assert gasho.g2rusl.refused_send("案は @src/main.rs").is_some()
+        assert gasho.g2rusl.refused_send("案は src/main.rs").is_none()
+        assert line_with(said, ["Slider", "Step", "9,007,199,254,740,991"]).is_some()
+        assert gasho.g2rusl.limits.RANGE == 9007199254740991.0
+        assert line_with(said, ["Checklist", "消えた項目だけ"]).is_some()
+        let sizes = line_starting(said, "文 ")
+        assert sizes.contains("くり返しと、1 つの部品の選択肢と、Plot の線はそれぞれ ${gasho.g2rusl.limits.ITEMS}")
+        assert sizes.contains("関数の引数 ${gasho.g2rusl.limits.PARAMETERS} 個")
+        assert sizes.contains("絵と立体の高さは幅の ${gasho.g2rusl.display_f64(gasho.g2rusl.limits.TALL)} 倍")
+        let items = gasho.g2rusl.limits.ITEMS
+        let inners: Vec<str> = ["<Select bind={n} label=\"番号\">@</Select>", "<Plot label=\"線\">@</Plot>"]
+        let mores: Vec<str> = ["<Option value={i} />", "<Series points={[{ x: 1, y: 2 }]} />"]
+        for k in 0..inners.len() {
+            // Two repetitions, neither of them too long by itself.
+            let more = mores[k].clone()
+            for second in 1..3u64 {
+                let both = "${each_of(0u64, items - 1, more)}${each_of(items - 1, second, more)}"
+                let source = "state n = 0\n<Card title=\"t\">${inners[k].replace("@", both)}<Text>{n}</Text></Card>"
+                let checked_text = gasho.g2rusl.check(source)
+                let gasho.g2rusl.Checked { program, diagnostics: _ } = move checked_text
+                let program = match move program {
+                    .Some(p) => move p
+                    .None => { assert false; return }
+                }
+                let state = program.start()
+                let tree = match try program.run(mut state, gasho.g2rusl.Now.new()) {
+                    .Ok(t) => move t
+                    .Err(_) => { assert false; return }
+                }
+                let omitted: Option<u64> = .None
+                for n in tree.nodes {
+                    match n.part {
+                        .Select(p) => omitted = .Some(p.omitted)
+                        .Plot(p) => omitted = .Some(p.omitted)
+                        _ => {}
+                    }
+                }
+                assert omitted == .Some(second - 1)
+            }
+        }
+    }
+}
+
+/// `inner` in the part `name`, that part where it may be. What else the parts need is left out.
+fn inside(name: str, inner: str) -> str {
+    let own = "<$name>$inner</$name>"
+    let within = match gasho.g2rusl.catalog.find(name) {
+        .Some(p) => p.within
+        .None => { assert false; gasho.g2rusl.catalog.Within.Root }
+    }
+    match within {
+        .Root => own
+        .Canvas => inside("Canvas", own)
+        .Scene => inside("Scene", own)
+        .Only(set) => inside(gasho.g2rusl.catalog.part_set(set)[0], own)
+        _ => inside("Card", own)
+    }
+}
+
+test "the guide says where a repetition and a condition may be as the check has it" {
+    provide { std.sys.SystemStdio } {
+        let said = guide_text()
+        let holders: Vec<str> = []
+        for p in gasho.g2rusl.catalog.parts() {
+            if p.within != gasho.g2rusl.catalog.Within.Anywhere && p.holds != gasho.g2rusl.catalog.Holds.Nothing && p.holds != gasho.g2rusl.catalog.Holds.Words {
+                holders.push(p.name.clone())
+            }
+        }
+        assert holders.len() > 10
+        let names: Vec<str> = ["Each", "If"]
+        let tags: Vec<str> = ["<Each of={[1]} as=\"p\" />", "<If test={true} />"]
+        for k in 0..names.len() {
+            let name = names[k].clone()
+            let line = line_starting(said, "- <$name> を置ける所：")
+            let except: Vec<str> = []
+            match try std.text.split_once(line, "（") {
+                .Ok(opened) => match try std.text.split_once(opened.after, " の中には置けない") {
+                    .Ok(closed) => for n in closed.before.split("・") { except.push(n.clone()) }
+                    .Err(_) => {}
+                }
+                .Err(_) => {}
+            }
+            for holder in holders {
+                let refused_text = "<$holder> の中に <$name> は置けません"
+                let result = gasho.g2rusl.check(inside(holder, tags[k]))
+                let gasho.g2rusl.Checked { program: _, diagnostics } = move result
+                let found = false
+                for d in diagnostics {
+                    if d.message.contains(refused_text) { found = true }
+                }
+                assert found == except.contains(holder)
+            }
+        }
+    }
+}
+
+/// What the guide writes as an example in a sentence, put in a text: its words replaced, and the text around it (`@` is
+/// where it goes).
+priv struct Case {
+    written: str
+    with: Vec<Vec<str>>
+    around: str
+}
+
+fn case_of(written: str, move with: Vec<Vec<str>>, around: str) -> Case {
+    Case { written: written.clone(), with: move with, around: around.clone() }
+}
+
+test "what the guide writes in its sentences passes as it is" {
+    provide { std.sys.SystemStdio } {
+        let cases: Vec<Case> = [
+            case_of(r#"<Text>合わせて {count(slow)} 本です。</Text>"#, [], "data slow = [1, 2]\n<Card title=\"t\">@</Card>"),
+            case_of(r#"<Each of={並び} as="p">…</Each>"#, [["並び", "[1, 2]"], ["…", "<Text>{p_index} {p}</Text>"]], "<Card title=\"t\">@</Card>"),
+            case_of(r#"<If test={条件}>…</If>"#, [["条件", "n > 1"], ["…", "<Text>多い</Text>"]], "data n = 2\n<Card title=\"t\">@</Card>"),
+            case_of(r#"`文 ${式}`"#, [["式", "n"]], "data n = 2\n<Card title=\"t\"><Text>{@}</Text></Card>"),
+            case_of(r#".filter(x => 条件)"#, [["条件", "x > 1"]], "data all = [1, 2]\n<Card title=\"t\"><Text>{count(all@)}</Text></Card>"),
+            case_of(r#".map((x, i) => 値)"#, [["値", "x + i"]], "data all = [1, 2]\n<Card title=\"t\"><Text>{sum(all@)}</Text></Card>"),
+            case_of(r#"let gear = (x, n) => <Group x={x}>…</Group>"#, [["…", "<Label x={0} y={20}>{n}</Label>"]], "@\n<Card title=\"t\"><Canvas width={400} height={100} label=\"l\">{gear(100, 12)}</Canvas></Card>"),
+            case_of(r#"{gear(100, 12)}"#, [], "let gear = (x, n) => <Label x={x} y={20}>{n}</Label>\n<Card title=\"t\"><Canvas width={400} height={100} label=\"l\">@</Canvas></Card>"),
+            case_of(r#"range(0, 回数).scan(初めの値, (前, i) => 次の値)"#, [["回数", "3"], ["初めの値", "1"], ["前", "p"], ["次の値", "p * 2 + i"]], "<Card title=\"t\"><Text>{sum(@)}</Text></Card>"),
+            case_of(r#"live t = clock(moving ? 1 : 0)"#, [], "state moving = false\n@\n<Card title=\"t\"><Play bind={moving} label=\"動かす\" /><Canvas width={400} height={100} label=\"l\"><Circle x={100 + t} y={50} r={10} /></Canvas></Card>"),
+            case_of(r#"<Each of={groups} as="g"><Checklist bind={picks} label={g.name}>…</Checklist></Each>"#, [["…", "<Each of={g.items} as=\"x\"><Option value={x} /></Each>"]], "data groups = [{ name: \"画面\", items: [\"a\", \"b\"] }, { name: \"API\", items: [\"c\", \"d\"] }]\nstate picks = []\n<Card title=\"t\">@<Send text={`直すもの：$${join(picks)}`}>送る</Send></Card>"),
+            case_of(r#"stats={[ … ]}"#, [["…", "{ label: \"件\", value: 3 }"]], "<Card title=\"t\" source=\"見本\"><StatCard @ /></Card>"),
+            case_of(r#"<Text style="small">"#, [], "<Card title=\"t\">@合計 = 1 + 2</Text></Card>"),
+            case_of(r#"state port = "8080""#, [], "@\n<Card title=\"t\"><Field bind={port} label=\"ポート\" kind=\"text\" /><Send text={`ポートは $${port}`}>送る</Send></Card>"),
+            case_of(r#"<Field bind={port} label="ポート" kind="text" />"#, [], "state port = \"8080\"\n<Card title=\"t\">@<Send text={`ポートは $${port}`}>送る</Send></Card>"),
+        ]
+        assert cases.len() == 15
+        let said = guide_text()
+        for c in cases {
+            assert said.contains(c.written)
+            let snippet = c.written.clone()
+            for pair in c.with { snippet = snippet.replace(pair[0], pair[1]) }
+            let _ = passed(c.around.replace("@", snippet))
+        }
+    }
+}
+
+priv struct Wrongly {
+    said: str
+    source: str
+    code: str
+}
+
+fn choice(options: str, after: str) -> str {
+    "state n = \"\"\n<Card title=\"t\"><Choice bind={n} label=\"案\">$options</Choice>$after</Card>"
+}
+
+fn card(inner: str) -> str {
+    "<Card title=\"t\">$inner</Card>"
+}
+
+fn bound(first: str, input: str) -> str {
+    "state n = $first\n<Card title=\"t\">$input<Send text={`値は $${n}`}>送る</Send></Card>"
+}
+
+fn wrongly(said: str, source: str, code: str) -> Wrongly {
+    Wrongly { said: said.clone(), source: source.clone(), code: code.clone() }
+}
+
+/// What the guide says is wrong is what the check refuses.
+test "what the guide says cannot be written is an error" {
+    provide { std.sys.SystemStdio } {
+        let two = "<Option value=\"a\" /><Option value=\"b\" />"
+        let slider = "<Slider bind={n} label=\"量\" min={0} max={9} />"
+        let step = "<Step bind={n} label=\"番号\" min={0} max={9} />"
+        let select = "<Select bind={n} label=\"案\">$two</Select>"
+        let names: Vec<str> = []
+        let ones: Vec<str> = []
+        for i in 0..gasho.g2rusl.limits.PARAMETERS + 1 {
+            names.push("p$i")
+            ones.push("1".clone())
+        }
+        let many = "let f = (${std.text.join(names, ", ")}) => p0\n<Card title=\"t\"><Text>{f(${std.text.join(ones, ", ")})}</Text></Card>"
+        let cases: Vec<Wrongly> = [
+            wrongly("Choice は 2〜5 個", choice("<Option value=\"a\" />", "<Send text={n}>送る</Send>"), "D03"),
+            wrongly("描いたあとの数", choice("<Each of={range(0, 6)} as=\"i\"><Option value={`案 $${i}`} /></Each>", "<Send text={n}>送る</Send>"), "D03"),
+            wrongly("つなぐ state には値が要る", bound("null", select), "T10"),
+            wrongly("初めの値は、選択肢か範囲の中にする", bound("\"c\"", select), "D03"),
+            wrongly("初めの値は、選択肢か範囲の中にする", bound("20", slider), "D02"),
+            wrongly("同じ state につなげる入力は 1 つ", bound("1", "$slider$step"), "T10"),
+            wrongly("同じ state につなげる入力は 1 つ", bound("1", "<Each of={[1, 2]} as=\"i\">$slider</Each>"), "T10"),
+            wrongly("関数の引数", many, "D09"),
+            wrongly("絵と立体の高さ", card("<Canvas width={100} height={501} label=\"絵\"><Circle x={9} y={9} r={9} /></Canvas>"), "D02"),
+            wrongly("「@」で始まる言葉", card("<Send text=\"案は @src/main.rs\">送る</Send>"), "D21"),
+            wrongly("主の Send は 1 つ", card("<Send text=\"はい\">はい</Send><Send text=\"いいえ\">いいえ</Send>"), "D04"),
+            wrongly("引いて送る形になる。1 枚に 1 つ", card("<Send text=\"はい\" starts>はい</Send><Send text=\"いいえ\" style=\"secondary\" starts>いいえ</Send>"), "D04"),
+            wrongly("どちらも無いと誤りになる", choice(two, ""), "D10"),
+            wrongly("Link は https だけ", card("<Link href=\"http://a.b\">x</Link>"), "D05"),
+            wrongly("Sound の bind は false から始まる state", "state p = true\n<Card title=\"t\"><Sound bind={p} label=\"音\"><Note pitch=\"C4\" length={1} /></Sound></Card>", "D17"),
+            wrongly("className は書けない", card("<Text className=\"a\">x</Text>"), "T09"),
+            wrongly("イベント（onClick など）", card("<Text onClick=\"a\">x</Text>"), "T09"),
+            wrongly("「!」か「/」で始まる文は送れない", card("<Send text=\"!ls\">送る</Send>"), "D21"),
+            wrongly("「!」か「/」で始まる文は送れない", card("<Send text=\"/clear\">送る</Send>"), "D21"),
+        ]
+        let said = guide_text()
+        for c in cases {
+            assert said.contains(c.said)
+            let found = refused(c.source)
+            let has = false
+            for d in found {
+                if d.level == gasho.g2rusl.Level.Error && d.code == c.code { has = true }
+            }
+            if !has { std.sys.Stdio.eprintln("${c.source}\n${codes_of(found)}") }
+            assert has
+        }
+    }
+}
+
+/// A number in a text is written to be read, in what is sent as well: one that is to stay as it is, is a text.
+test "the guide says how a number is written in a text and what keeps its digits" {
+    provide { std.sys.SystemStdio } {
+        let said = guide_text()
+        let source = "state port = \"8080\"\ndata many = 1234567\ndata fine = 3.14159\n<Card title=\"t\"><Field bind={port} label=\"ポート\" kind=\"text\" /><Send text={`$${many}・$${fine}・$${port}`}>送る</Send></Card>"
+        let result = gasho.g2rusl.check(source)
+        let gasho.g2rusl.Checked { program, diagnostics: _ } = move result
+        let program = match move program {
+            .Some(p) => move p
+            .None => { assert false; return }
+        }
+        let state = program.start()
+        let tree = match try program.run(mut state, gasho.g2rusl.Now.new()) {
+            .Ok(t) => move t
+            .Err(_) => { assert false; return }
+        }
+        let sent: Vec<str> = []
+        for n in tree.nodes {
+            if n.part is .Send(s) { sent.push(s.text.clone()) }
+        }
+        assert std.text.join(sent, "|") == "1,234,567・3.14・8080"
+        let line = match line_with(said, ["桁区切り", "Send"]) {
+            .Some(l) => l.clone()
+            .None => { assert false; "".clone() }
+        }
+        for part in ["1234567 は 1,234,567", "3.14159 は 3.14", "ID", "ポート番号", "文字列の state"] {
+            assert line.contains(part)
+        }
+    }
+}
+
+test "the rule says when and in what order and leaves the language to the guide" {
+    for said in [GUIDE, CHECK, "[g2:", "ToolSearch", "1 枚だけ"] {
+        assert RULE_TEXT.contains(said)
+    }
+    assert chars_in(RULE_TEXT) < 700
+    assert !RULE_TEXT.contains("<Card")
+}
+
+// ---- g2_check ----
+
+test "every right text of the crate gets its ticket and its words" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let n: u64 = 0
+        let files = match gasho.git.read_dir_sorted("$FIXTURES/good") {
+            .Some(e) => move e
+            .None => { assert false; return }
+        }
+        for file in files {
+            if !file.name.ends_with(".g2") { continue }
+            let source = fixture(file.name[0..file.name.len() - 3].clone())
+            let (said, told) = answer(source)
+            if ok_of(told) != .Some(true) { std.sys.Stdio.eprintln("${file.name}: $said") }
+            assert ok_of(told) == .Some(true)
+            let ticket = (told.str_at("ticket") ?? "".clone()).clone()
+            assert ticket == gasho.g2rusl.ticket(source)
+            assert said.contains(placed(ticket))
+            let words = (told.str_at("words") ?? "".clone()).clone()
+            assert !words.trim().is_empty() && chars_in(words) <= MAX_WORDS + 20
+            assert said.contains(words)
+            n += 1
+        }
+        assert n >= 10
+    }
+}
+
+test "a wrong text gets the line and column of what is wrong how to put it right and no ticket" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let bad = gasho.json.parse(std.sys.Fs.read_text("$FIXTURES/bad.json")?)?
+        let n: u64 = 0
+        let cases = match bad {
+            .Arr(a) => a.clone()
+            _ => { assert false; return }
+        }
+        for c in cases {
+            let source = (c.str_at("source") ?? "".clone()).clone()
+            let result = gasho.g2rusl.check(source)
+            let gasho.g2rusl.Checked { program: _, diagnostics } = move result
+            let errors: Vec<gasho.g2rusl.Diagnostic> = []
+            for d in diagnostics {
+                if d.level == gasho.g2rusl.Level.Error { errors.push(d.clone()) }
+            }
+            if errors.is_empty() { continue }
+            n += 1
+            let (said, told) = answer(source)
+            assert ok_of(told) == .Some(false)
+            assert told.get("ticket").is_none() && !said.contains("[g2:")
+            for d in errors {
+                assert said.contains(d.report())
+                assert said.contains("${d.line}:${d.column}") && said.contains(d.hint)
+            }
+            let first = match told.get("diagnostics") {
+                .Some(all) => match all {
+                    .Arr(a) => a[0].get("line").and_then() { move v => v.as_u64() } ?? 0u64
+                    _ => 0u64
+                }
+                .None => 0u64
+            }
+            assert first == errors[0].line
+        }
+        assert n >= 50
+    }
+}
+
+/// The diagnostics of an answer's structuredContent, as "code line level".
+fn told_diagnostics(told: gasho.json.Value) -> Vec<(str, u64, str)> {
+    let out: Vec<(str, u64, str)> = []
+    if told.get("diagnostics") is .Some(all) {
+        match all {
+            .Arr(a) => for d in a {
+                let line: u64 = d.get("line").and_then() { move v => v.as_u64() } ?? 0u64
+                out.push(((d.str_at("code") ?? "".clone()).clone(), line, (d.str_at("level") ?? "".clone()).clone()))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// 4rtofl/Gasho.Epic#1460: what is sent goes to a session as the person's input, which runs one with "!" in the shell,
+/// and one with "/" as a command of the agent's.
+test "a text that sends a command is told and gets no ticket" {
+    for sent in ["\"!ls\"", "{\"!\" + \"ls\"}", "\"/clear\"", "\"/model opus\"", "\"案は @src/main.rs\""] {
+        let (said, told) = answer("<Card title=\"t\">\n  <Send text=$sent>送る</Send>\n</Card>\n")
+        assert ok_of(told) == .Some(false)
+        let all = told_diagnostics(told)
+        assert all[0].0 == "D21" && all[0].1 == 2
+        assert !said.contains("[g2:")
+    }
+    // A path is no command.
+    let (_, told) = answer("<Card title=\"t\"><Send text=\"/home/me/a.txt の中身は？\">聞く</Send></Card>")
+    assert ok_of(told) == .Some(true)
+}
+
+/// A text that G2RUSL stops reading is an answer as any other: soon, and an error.
+test "a text that cannot be read to its end is told as an error and soon" {
+    provide { std.sys.Clock.Live } {
+        let start = std.sys.Clock.now()
+        for times in [25u64, 39u64, 1000u64] {
+            let (said, told) = answer("${"<A x={/*}*/()=>".repeat(times)}<A>")
+            assert ok_of(told) == .Some(false)
+            assert told.get("ticket").is_none() && !said.contains("[g2:")
+            assert told_diagnostics(told)[0].2 == "error"
+        }
+        // Each `{ }` is wrong at its end, and is gone over to there: more than is read (limits::READING).
+        let nested = "<Text>${"a".repeat(30000u64)}</Text>"
+        for _ in 0..35u64 { nested = "<A x={()=>$nested b}/>" }
+        let (_, told) = answer("<Card title=\"t\">$nested</Card>")
+        assert ok_of(told) == .Some(false)
+        let read_out = false
+        for d in told_diagnostics(told) {
+            if d.0 == "D09" { read_out = true }
+        }
+        assert read_out
+        assert (std.sys.Clock.now() - start) / 1000000000u64 < 20u64
+    }
+}
+
+/// Four numbers with a source: enough for a figure without a warning.
+priv const BARS: str = r#"[{ label: "月", n: 1 }, { label: "火", n: 2 }, { label: "水", n: 3 }, { label: "木", n: 4 }]"#
+
+/// The 1-based line and column (in characters) of the byte `at` of `source`.
+fn place_of(source: str, at: u64) -> (u64, u64) {
+    let before = source[0..at].clone()
+    let line: u64 = 1
+    let column: u64 = 1
+    for c in before.chars() {
+        let n: u32 = c
+        if n == '\n' {
+            line += 1
+            column = 1
+        } else {
+            column += 1
+        }
+    }
+    (line, column)
+}
+
+fn find_in(s: str, part: str) -> u64 {
+    match try std.text.split_once(s, part) {
+        .Ok(p) => p.before.len()
+        .Err(_) => { assert false; 0u64 }
+    }
+}
+
+test "what is wrong in a figure is told at its tag and attribute in the text" {
+    provide { std.sys.SystemStdio } {
+        let good = "<BarChart title=\"上\" series={[{ key: \"n\", label: \"件\" }]} data={$BARS} />"
+        let twice = "<BarChart title=\"下\" series={[{ key: \"n\", label: \"件\" }, { key: \"n\", label: \"本\" }]} data={$BARS} />"
+        let source = "<Card title=\"件数\" source=\"見本の数\">\n  $good\n  $twice\n</Card>\n"
+        let found = refused(source)
+        let wrong: Vec<gasho.g2rusl.Diagnostic> = []
+        for d in found {
+            if d.level == gasho.g2rusl.Level.Error { wrong.push(d.clone()) }
+        }
+        assert wrong.len() == 1
+        let column: u64 = 3 + chars_in(twice[0..find_in(twice, "s")].clone())
+        assert wrong[0].code == "F01" && wrong[0].line == 3 && wrong[0].column == column
+        assert wrong[0].message.contains("series[1].key")
+        assert wrong[0].hint.contains("\"series\"")
+        let (said, told) = answer(source)
+        assert ok_of(told) == .Some(false) && said.contains("3:$column")
+
+        // The card says the title and the source: a figure without its own is not warned of. A warning keeps the ticket.
+        let untitled = good.replace("title=\"上\" ", "")
+        let source = "<Card title=\"件数\" source=\"見本の数\">\n  $untitled\n</Card>\n"
+        assert passed(source).found.is_empty()
+        // A figure alone has no card to say what it is.
+        let alone = untitled.replace("<BarChart ", "<BarChart source=\"見本の数\" ")
+        let p = passed(alone)
+        assert p.found.len() == 1 && p.found[0].code == "F02"
+        let negative = source.replace("n: 4 }", "n: 4 }, { label: \"金\", n: 0 - 4 }")
+        let p = passed(negative)
+        assert p.found.len() == 1 && p.found[0].code == "F02"
+    }
+}
+
+/// Comments, and strings in either quote, are gone over on the way to the attribute.
+test "what is wrong in a figure is told at its attribute past comments and strings" {
+    provide { std.sys.SystemStdio } {
+        for before in [r#"title={/* } " */ "下"}"#, "title={// }\n    \"下\"}", "title='a > b'", "/* > series */ title=\"下\"", "title=\"下\" // > series\n   "] {
+            let source = "<Card title=\"件数\" source=\"見本の数\">\n  <BarChart $before series={[{ key: \"n\", label: \"件\" }, { key: \"n\", label: \"本\" }]} data={$BARS} />\n</Card>\n"
+            let (line, column) = place_of(source, find_in(source, "series={"))
+            assert codes_of(refused(source)) == "F01 $line:$column"
+        }
+    }
+}
+
+fn chart_of(title: str, second: str) -> str {
+    "<BarChart title=\"$title\" series={[{ key: \"n\", label: \"件\" }, { key: \"$second\", label: \"本\" }]} data={rows} />"
+}
+
+/// A figure that is not there at first is checked as well, and what is wrong is told where that figure is written, not
+/// at another of the same name nor at one in a string.
+test "what is wrong in a figure that shows later is told at that figure" {
+    provide { std.sys.SystemStdio } {
+        let rows = r#"data rows = [{ label: "月", n: 1, m: 1 }, { label: "火", n: 2, m: 2 }, { label: "水", n: 3, m: 3 }]"#
+        let good = chart_of("上", "m")
+        let wrong = chart_of("下", "n")
+        let states: Vec<str> = ["", "", "", "state on = false\n", "state kind = \"a\"\n"]
+        let inners: Vec<str> = [
+            "$good\n  $wrong",
+            "<If test={false}>$good</If>\n  $wrong",
+            "<Text>{\"<BarChart />\"}</Text>\n  $wrong",
+            "<Checkbox bind={on} label=\"出す\" />\n  $good\n  <If test={on}>$wrong</If>",
+            "<Segment bind={kind} label=\"種類\"><Option value=\"a\" /><Option value=\"b\" /></Segment>\n  <If test={kind == \"a\"}>$good</If>\n  <If test={kind == \"b\"}>$wrong</If>",
+        ]
+        for k in 0..inners.len() {
+            let source = "$rows\n${states[k]}<Card title=\"件数\" source=\"見本の数\">\n  ${inners[k]}\n</Card>\n"
+            let at = find_in(source, wrong) + find_in(wrong, "series={")
+            let (line, column) = place_of(source, at)
+            assert errors_of(refused(source)) == "F01 $line:$column"
+        }
+    }
+}
+
+fn moving_chart(second: str) -> str {
+    "<BarChart title=\"件\" series={[{ key: \"n\", label: \"件\" }, { key: \"$second\", label: \"本\" }]} data={rows} />"
+}
+
+fn warned_of(inner: str) -> str {
+    "data rows = [{ label: \"月\", n: 1, m: 1 }, { label: \"火\", n: 2, m: 2 }, { label: \"水\", n: 3, m: 3 }]\ndata minus = [{ label: \"月\", n: 0 - 1 }, { label: \"火\", n: 2 }, { label: \"水\", n: 3 }]\nstate n = 1\n<Card title=\"件数\" source=\"見本の数\">\n<Step bind={n} label=\"番号\" min={1} max={9} /><Text>{n}</Text>\n$inner\n</Card>\n"
+}
+
+fn errors_in(source: str) -> u64 needs { std.sys.Stdio } {
+    let n: u64 = 0
+    for d in refused(source) {
+        if d.level == gasho.g2rusl.Level.Error { n += 1 }
+    }
+    n
+}
+
+/// What is told of the figures is cut, but never what is wrong for what could be better: a text with a wrong figure gets
+/// no ticket, however many warnings come before it. What is the same at many values is told once.
+test "what is wrong in a figure is told before the warnings and once" {
+    provide { std.sys.SystemStdio } {
+        let warned = r#"<BarChart title="負" series={[{ key: "n", label: "件" }]} data={minus} />"#
+        let many = "$warned\n".repeat(30u64)
+        let _ = passed(warned_of(many))
+        assert errors_in(warned_of("$many${moving_chart("n")}")) == 1
+        // Another figure at each step, wrong in the same way at the same place.
+        let moving = moving_chart("n").replace("data={rows}", "data={rows.map(r => ({ label: r.label, n: r.n * n }))}")
+        assert errors_in(warned_of(moving)) == 1
+    }
+}
+
+fn live_of(second: str) -> str {
+    "live pr = github(\"4rtofl/Gasho.Daemon#421\")\nstate on = false\n<Card title=\"変更\" source=\"GitHub\">\n  <Checkbox bind={on} label=\"出す\" />\n  <If test={on}><BarChart title=\"行\" series={[{ key: \"n\", label: \"行\" }, { key: \"$second\", label: \"前\" }]} data={[{ label: \"足した\", n: pr.additions, m: 1 }, { label: \"消した\", n: pr.deletions, m: 1 }, { label: \"ファイル\", n: pr.changedFiles, m: 1 }]} /></If>\n</Card>\n"
+}
+
+/// A figure of what is live is looked at with it, when it shows later as well.
+test "a figure of what is live that shows later is looked at as it will be" {
+    provide { std.sys.SystemStdio } {
+        let good = passed(live_of("m"))
+        for d in good.found { assert !d.code.starts_with("F") }
+        let found = refused(live_of("n"))
+        let lines: Vec<str> = []
+        for d in found {
+            if d.level == gasho.g2rusl.Level.Error { lines.push("${d.code} ${d.line}") }
+        }
+        assert std.text.join(lines, ",") == "F01 5"
+    }
+}
+
+// ---- the cards of a reply ----
+
+test "a ticket is read from a line of its own out of code" {
+    let said = "前\n\n  [g2:abc123]  \n[g2:abc123]\n文の中の [g2:zzzzz1] は数えない\n```\n[g2:zzzzz2]\n```\n~~~~md\n```\n[g2:zzzzz3]\n~~~~\n[g2:ABC123]\n[g2:abc12]\n[g2:0a0a0a]"
+    assert std.text.join(tickets(said), ",") == "abc123,0a0a0a"
+    assert tickets("札はありません").is_empty()
+    // Code closed in its own line opens nothing; a fence of tildes may have a backtick after it.
+    assert std.text.join(tickets("```foo``` を使います\n[g2:abc123]"), ",") == "abc123"
+    assert std.text.join(tickets("```rust\n[g2:abc123]\n```\n[g2:0a0a0a]"), ",") == "0a0a0a"
+    assert tickets("~~~ `md`\n[g2:abc123]\n~~~").is_empty()
+}
+
+test "a reply gets the whole text its session passed and nothing for another ticket" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let bike = fixture("bike")
+        let choose = fixture("choose")
+        let words = Words.new()
+        let own = Cards.new()
+        own.called("c1", call_with(bike))
+        // Not before the check has ended.
+        assert attached(own, mut words, reply_of(bike)).is_empty()
+        own.answered("c1", false)
+        let got = attached(own, mut words, reply_of(bike))
+        assert chars_in(bike) > 2000
+        assert got.len() == 1
+        assert got[0].0 == bike
+        assert got[0].1 == passed(bike).words
+
+        // Another session's ticket, and one of no text.
+        assert attached(own, mut words, reply_of(choose)).is_empty()
+        assert attached(Cards.new(), mut words, reply_of(bike)).is_empty()
+        assert attached(own, mut words, "[g2:zzzzzz]").is_empty()
+        // A text that did not pass, and a call that failed.
+        let wrong = "<Card title=\"t\">{none}</Card>"
+        own.add(wrong.clone())
+        let _ = refused(wrong)
+        assert attached(own, mut words, reply_of(wrong)).is_empty()
+        own.called("c2", call_with(choose))
+        own.answered("c2", true)
+        assert attached(own, mut words, reply_of(choose)).is_empty()
+    }
+}
+
+/// The texts are checked when they are attached, and once for every session that places them.
+test "a text is checked after it is looked for and once for every session" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let source = fixture("choose").replace("この案で進める", "1 度だけ確かめる案で進める")
+        let words = Words.new()
+        let own = Cards.new()
+        own.add(source.clone())
+        assert words.remembered.len() == 0
+        let entries: Vec<gasho.proto.TranscriptEntry> = [assistant_entry(reply_of(source))]
+        own.attach(mut words, mut entries)
+        assert words.remembered.len() == 1
+        let said = passed(source).words
+        let got = cards_of(entries[0])
+        assert got.len() == 1 && got[0].0 == source && got[0].1 == said
+
+        let fork = Cards.new()
+        fork.add(source.clone())
+        assert attached(fork, mut words, reply_of(source)).len() == 1
+        assert words.remembered.len() == 1
+    }
+}
+
+test "only the agents own words get cards" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let choose = fixture("choose")
+        let own = Cards.new()
+        own.add(choose.clone())
+        let words = Words.new()
+        let user = assistant_entry(reply_of(choose))
+        user.role = gasho.proto.TranscriptEntryRole.User
+        let aside = assistant_entry(reply_of(choose))
+        aside.is_sidechain = .Some(true)
+        let said = assistant_entry(reply_of(choose))
+        let entries: Vec<gasho.proto.TranscriptEntry> = [move user, move aside, move said]
+        own.attach(mut words, mut entries)
+        assert cards_of(entries[0]).len() == 0
+        assert cards_of(entries[1]).len() == 0
+        assert cards_of(entries[2]).len() == 1
+    }
+}
+
+test "a call may be told before its input and the texts are kept with the session" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let choose = fixture("choose")
+        let bike = fixture("bike")
+        let words = Words.new()
+        let own = Cards.new()
+        own.called("c1", gasho.json.Value.Null)
+        own.called("c1", call_with(choose))
+        own.called("c1", gasho.json.Value.Null)
+        own.answered("c1", false)
+        own.called("c2", call_with(bike))
+        let again = Cards.from_json(gasho.json.parse(gasho.json.write(own.to_json()))?)
+        again.answered("c2", false)
+        assert attached(again, mut words, reply_of(choose)).len() == 1
+        assert attached(again, mut words, reply_of(bike)).len() == 1
+        // The record read again gives the older ones.
+        let later = Cards.new()
+        later.add(bike.clone())
+        later.add_older(move own)
+        assert attached(later, mut words, "${reply_of(bike)}\n${reply_of(choose)}").len() == 2
+    }
+}
+
+fn made(choose: str, i: u64) -> str {
+    choose.replace("この案で進める", "案 $i で進める")
+}
+
+test "a reply has four cards at most and a session its latest 200 texts" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let choose = fixture("choose")
+        let words = Words.new()
+        let own = Cards.new()
+        for i in 0..201u64 { own.add(made(choose, i)) }
+        assert attached(own, mut words, reply_of(made(choose, 0u64))).is_empty()
+        let six: Vec<str> = []
+        for i in 1..7u64 { six.push(reply_of(made(choose, i))) }
+        let got = attached(own, mut words, std.text.join(six, "\n"))
+        assert got.len() == 4
+        for k in 0..got.len() { assert got[k].0 == made(choose, k + 1) }
+    }
+}
+
+test "only gashos own check is one" {
+    assert is_check("mcp__gasho__g2_check")
+    for other in ["mcp__other__g2_check", "g2_check", "mcp__gasho__g2_guide", "mcp__gasho__g2_check2"] {
+        assert !is_check(other)
+    }
+}
+
+// ---- 「回答を簡略化」 ----
+
+test "the note is taken off a message wherever it is" {
+    let n = note()
+    assert n.contains(TOLD)
+    assert without_note("発言\n\n$n") == "発言"
+    assert without_note("発言$n") == "発言"
+    assert without_note(n) == ""
+    assert without_note("一つめ\n$n\n二つめ\n$n") == "一つめ\n\n二つめ"
+    assert without_note("  そのまま \n") == "  そのまま \n"
+}

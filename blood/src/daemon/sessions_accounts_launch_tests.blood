@@ -66,7 +66,7 @@ priv fn sl_account(d: gasho.daemon.Daemon, id: str) -> Option<str> {
 
 // Rust: launch::tests::a_session_starts_with_the_default_account_its_claude_config_dir_linking_to_the_rest_of_home
 test "a session starts with the default account its claude config dir linking to the rest of home" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -102,7 +102,7 @@ test "a session starts with the default account its claude config dir linking to
 
 // Rust: launch::tests::a_session_starts_with_the_account_asked_for_keeps_it_and_says_it
 test "a session starts with the account asked for keeps it and says it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -152,7 +152,7 @@ test "a session starts with the account asked for keeps it and says it" {
 
 // Rust: launch::tests::without_an_account_asked_for_a_session_starts_with_the_default_as_before_and_records_it
 test "without an account asked for a session starts with the default as before and records it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -171,7 +171,7 @@ test "without an account asked for a session starts with the default as before a
 
 // Rust: launch::tests::an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_and_stays_while_used
 test "an api connection added from the control socket starts sessions with its api and stays while used" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -294,7 +294,7 @@ priv fn sl_memory_of(f: LtFix, of: str) -> Option<str> {
 }
 
 /// The autoMemoryDirectory a session of `account` is started with in `folder`, if any.
-priv fn sl_memory_given(f: LtFix, folder: str, account: str, move options: gasho.managed.StartOptions) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+priv fn sl_memory_given(f: LtFix, folder: str, account: str, move options: gasho.managed.StartOptions) -> Option<str> needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
     let l = lt_loop()?
     defer lt_close(move l)
     let d = sl_daemon(f)
@@ -317,7 +317,7 @@ priv fn sl_memory_given(f: LtFix, folder: str, account: str, move options: gasho
 
 // Rust: launch::tests::a_session_of_another_account_in_a_repository_keeps_its_memory_in_homes_folder_named_after_the_repository
 test "a session of another account in a repository keeps its memory in homes folder named after the repository" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let f = lt_fix(tmp.path().clone())
@@ -346,7 +346,7 @@ test "a session of another account in a repository keeps its memory in homes fol
 
 // Rust: launch::tests::in_a_worktree_the_memory_is_named_after_the_repository_it_was_made_from
 test "in a worktree the memory is named after the repository it was made from" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let f = lt_fix(tmp.path().clone())
@@ -365,7 +365,7 @@ test "in a worktree the memory is named after the repository it was made from" {
 
 // Rust: launch::tests::in_a_submodule_the_memory_is_named_after_its_folder_and_in_a_worktree_of_one_after_its_git_folder
 test "in a submodule the memory is named after its folder and in a worktree of one after its git folder" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let f = lt_fix(tmp.path().clone())
@@ -383,7 +383,7 @@ test "in a submodule the memory is named after its folder and in a worktree of o
 
 // Rust: launch::tests::in_a_folder_outside_git_the_memory_is_named_after_the_folder
 test "in a folder outside git the memory is named after the folder" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let f = lt_fix(tmp.path().clone())
@@ -395,7 +395,7 @@ test "in a folder outside git the memory is named after the folder" {
 
 // Rust: launch::tests::a_memory_folder_the_person_set_is_left_as_it_is
 test "a memory folder the person set is left as it is" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let f = lt_fix(tmp.path().clone())
@@ -424,7 +424,7 @@ test "a memory folder the person set is left as it is" {
 
 // Rust: launch::tests::where_claude_codes_name_for_the_folder_is_not_sure_no_memory_folder_is_given
 test "where claude codes name for the folder is not sure no memory folder is given" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let f = lt_fix(tmp.path().clone())
@@ -486,7 +486,7 @@ priv fn sl_cvp(m: gasho.json.Value, id: str) -> str {
 
 /// Reads what Claude Code says and runs the loop until the account of "home" is told as `cvp` and the session as
 /// `session`.
-priv fn sl_judged(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, cvp: str, session: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sl_judged(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, cvp: str, session: str) needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let from = lt_mark(d)
     refresh_claude(mut d, mut l)
     for _ in 0..600u64 {
@@ -507,7 +507,7 @@ priv fn sl_judged(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
 
 // Rust: launch::tests::the_capabilities_and_the_sessions_are_sent_again_when_an_account_is_judged_in_or_out_of_the_cvp
 test "the capabilities and the sessions are sent again when an account is judged in or out of the cvp" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -574,7 +574,7 @@ priv fn sl_row(pid: i64, id: str, cwd: str) -> str {
 
 // Rust: launch::tests::a_subtask_that_another_agents_session_gave_is_told_the_memory_only_when_that_session_could_write_there
 test "a subtask that another agents session gave is told the memory only when that session could write there" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let accesses: Vec<gasho.managed.Access> = [.Ask, .Edit, .Auto, .Edit]
         // Claude Code's own session is told the folder too.
         let foreign = [true, true, true, false]

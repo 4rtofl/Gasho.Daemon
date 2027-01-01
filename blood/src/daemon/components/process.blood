@@ -1,0 +1,984 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// process.run and process.spawn of the daemon parts (wasm_plugins/imports.rs and commands.rs). A command runs in a
+// process group of its own: stopping it is SIGTERM to the group, then SIGKILL after 5 s if the group is still there.
+// One that ends by itself leaves its group alone.
+
+namespace gasho.daemon.components
+
+pub const NO_PROCESS: str = "コマンドを動かすには、gasho-plugin.json の wasm.permissions に process が要ります。"
+pub const NOT_A_COMMAND: str = "gasho-plugin.json の wasm.commands に無いコマンドは動かせません。"
+pub const BAD_CWD: str = "コマンドを動かせるのは、プラグインの data-dir、セッションのフォルダー、Gasho が示すフォルダーの中だけです。"
+const BAD_ENV: str = "コマンドに渡せる環境変数は、GIT_OPTIONAL_LOCKS・LC_ALL・LANG・NO_COLOR だけです。渡せない環境変数："
+const RUN_TIMEOUT_MS: u64 = 30000
+const RUN_MAX_OUTPUT: u64 = 8388608
+const RUN_MAX_OUTPUT_LIMIT: u64 = 67108864
+const KILL_AFTER_MS: u64 = 5000
+const POLL_MS: u64 = 20
+const CHUNK: u64 = 65536
+
+/// One output of a child: its pipe, and the stream that takes it (spawn) or the bytes kept (run).
+struct Output {
+    fd: i32
+    kept: std.bytes.Bytes
+    stream: Option<u64>
+    /// A chunk was written and not yet taken.
+    waiting: bool
+}
+
+struct Input {
+    fd: i32
+    pending: std.bytes.Bytes
+    /// The guest's stream and the future it waits on (spawn).
+    stream: Option<u64>
+    future: Option<u64>
+    /// No more is coming: close once what is pending is written.
+    ended: bool
+    /// A chunk to acknowledge once written.
+    unacked: bool
+}
+
+struct Child {
+    serial: u64
+    inst: u64
+    pid: i32
+    name: str
+    /// process.run: the request it answers, until it did.
+    run: Option<u64>
+    /// process.spawn: the handle.
+    rep: u64
+    timeout_ms: u64
+    max: u64
+    over: bool
+    out: Output
+    err: Output
+    input: Input
+    /// (code, signal), once reaped.
+    exit: Option<(Option<i64>, Option<i64>)>
+    waits: Vec<u64>
+    stopping: bool
+    /// The handle is gone.
+    dropped: bool
+}
+
+pub struct Children {
+    all: Vec<Child>
+    next: u64
+    polling: bool
+    pub closed: bool
+    /// The process groups sent SIGTERM of which something may be left, and when SIGKILL follows (std.sys.Clock's ns).
+    pub groups: Vec<(i32, u64)>
+}
+
+pub fn Children.new() -> Children {
+    Children { all: Vec.new(), next: 0, polling: false, closed: false, groups: Vec.new() }
+}
+
+/// Whether a command still runs.
+pub fn Children.running(c: Children) -> bool {
+    if c.groups.len() > 0 { return true }
+    for x in 0..c.all.len() {
+        if c.all[x].exit.is_none() { return true }
+    }
+    false
+}
+
+fn Host.child_at(h: Host, serial: u64) -> Option<u64> {
+    for i in 0..h.children.all.len() {
+        if h.children.all[i].serial == serial { return .Some(i) }
+    }
+    .None
+}
+
+fn Host.child_of(h: Host, inst: u64, rep: u64) -> Option<u64> {
+    for i in 0..h.children.all.len() {
+        if h.children.all[i].inst == inst && h.children.all[i].rep == rep && h.children.all[i].run.is_none() && rep != 0 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+// ---- Running ------------------------------------------------------------------------------------------------------------
+
+priv fn pairs_of(v: gasho.json.Value) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    match v.get("env") {
+        .Some(.Arr(a)) => for p in a {
+            match p {
+                .Arr(kv) => if kv.len() == 2 { out.push((kv[0].as_str() ?? "".clone(), kv[1].as_str() ?? "".clone())) }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+priv fn bytes_given(v: gasho.json.Value, key: str) -> Option<Vec<u8>> {
+    match v.get(key) {
+        .Some(x) => match x.get("$$b") {
+            .Some(b) => {
+                let text = b.as_str() ?? "".clone()
+                .Some(b64_decode(text))
+            }
+            .None => match x {
+                .Arr(a) => {
+                    let out: Vec<u8> = Vec.new()
+                    for n in a { out.push((n.as_u64() ?? 0u64).to_u8()) }
+                    .Some(move out)
+                }
+                _ => .None
+            }
+        }
+        .None => .None
+    }
+}
+
+priv fn option_text(v: gasho.json.Value, key: str) -> Option<str> {
+    match v.get(key) {
+        .Some(s) => match s.as_str() {
+            .Some(x) => .Some(x.clone())
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+priv fn option_number(v: gasho.json.Value, key: str) -> Option<u64> {
+    match v.get(key) {
+        .Some(n) => n.as_u64()
+        .None => .None
+    }
+}
+
+/// Why a command may not run here, or how it runs: the program, its folder, its arguments and environment.
+struct Command {
+    program: str
+    cwd: str
+    env: Vec<str>
+}
+
+fn Host.command_of_run(h: Host, inst: u64, name: str, cwd: Option<str>, env: Vec<(str, str)>) -> Result<Command, ExecFail> needs { std.sys.Fs, std.sys.Env, gasho.c.C, std.mem.Arena } {
+    let (allowed, data_dir, commands) = match h.parts.get_view(inst) {
+        .Some(p) => (p.version.permissions.contains("process".clone()), p.data_dir.clone(), p.version.commands.clone())
+        .None => (false, "".clone(), Vec<str>.new())
+    }
+    if !allowed {
+        let e = exec_fail(NO_PROCESS, true)
+        e.not_found = true
+        return .Err(move e)
+    }
+    if name.is_empty() || name.contains("/") || !commands.contains(name) {
+        let e = exec_fail("$NOT_A_COMMAND（$name）", true)
+        e.not_found = true
+        return .Err(move e)
+    }
+    if gasho.plugins.run_refused_name(env.clone()) is .Some(bad) {
+        return .Err(exec_fail("$BAD_ENV$bad", true))
+    }
+    let roots: Vec<str> = [data_dir.clone()]
+    for f in h.world.folders { roots.push(f.clone()) }
+    let exact: Vec<str> = Vec.new()
+    for s in h.world.sessions { exact.push(s.cwd.clone()) }
+    let want = match cwd {
+        .Some(c) => c.clone()
+        .None => data_dir.clone()
+    }
+    let folder = match gasho.plugins.run_folder(want, roots, exact) {
+        .Some(f) => f
+        .None => { return .Err(exec_fail(BAD_CWD, true)) }
+    }
+    let program = name.clone()
+    for b in h.world.bins {
+        let (n, path) = b.clone()
+        if n == name { program = path }
+    }
+    let path = gasho.plugins.run_absolute_path(std.sys.Env.var("PATH"))
+    let found = match gasho.plugins.run_find_program(program, path.clone()) {
+        .Some(p) => p
+        .None => {
+            let e = exec_fail("gasho-daemon の PATH に $name がありません。", false)
+            e.not_found = true
+            return .Err(move e)
+        }
+    }
+    let base = gasho.c.environment()
+    let kept: Vec<str> = Vec.new()
+    for entry in base {
+        if !(path is .None && entry.starts_with("PATH=")) { kept.push(entry.clone()) }
+    }
+    let changes: Vec<str> = ["GH_PROMPT_DISABLED=1".clone(), "GIT_TERMINAL_PROMPT=0".clone()]
+    for p in env {
+        let (k, v) = p.clone()
+        changes.push("$k=$v")
+    }
+    if path is .Some(p) { changes.push("PATH=$p") }
+    .Ok(Command { program: found, cwd: folder, env: gasho.proc.with_env(kept, changes) })
+}
+
+struct Started {
+    pid: i32
+    stdin: i32
+    stdout: i32
+    stderr: i32
+}
+
+priv fn pipe_pair() -> Option<(i32, i32)> needs { gasho.c.C } {
+    let p = gasho.c.C.pipe()
+    if p < 0 { return .None }
+    .Some(((p & 0xffffffff).to_i32(), (p >> 32).to_i32()))
+}
+
+priv fn close_all(fds: Vec<i32>) needs { gasho.c.C } {
+    for fd in fds {
+        if fd >= 0 { gasho.c.C.fd_close(fd) }
+    }
+}
+
+/// Starts the command in a group of its own. `piped_input`: a pipe for stdin; else /dev/null.
+priv fn start_command(c: Command, args: Vec<str>, piped_input: bool) -> Result<Started, i32> needs { gasho.c.C } {
+    let (out_read, out_write) = match pipe_pair() {
+        .Some(p) => p
+        .None => { return .Err(24) }
+    }
+    let (err_read, err_write) = match pipe_pair() {
+        .Some(p) => p
+        .None => {
+            close_all([out_read, out_write])
+            return .Err(24)
+        }
+    }
+    let in_read: i32 = -1
+    let in_write: i32 = -1
+    if piped_input {
+        match pipe_pair() {
+            .Some(p) => {
+                let (r, w) = p
+                in_read = r
+                in_write = w
+            }
+            .None => {
+                close_all([out_read, out_write, err_read, err_write])
+                return .Err(24)
+            }
+        }
+    }
+    let argv: Vec<str> = [c.program.clone()]
+    for a in args { argv.push(a.clone()) }
+    let spec = gasho.tn.Spec { cwd: c.cwd.clone(), failed: "".clone(), paths: [c.program.clone()], args: move argv, env: c.env.clone() }
+    let pid: i64 = match try spec.encode() {
+        .Ok(bytes) => gasho.c.C.spawn(bytes, in_read, out_write, err_write, 1u8)
+        .Err(_) => -22i64
+    }
+    close_all([in_read, out_write, err_write])
+    if pid < 0 {
+        close_all([out_read, err_read, in_write])
+        return .Err((-pid).to_i32())
+    }
+    gasho.c.C.fd_nonblock(out_read, 1u8)
+    gasho.c.C.fd_nonblock(err_read, 1u8)
+    if in_write >= 0 { gasho.c.C.fd_nonblock(in_write, 1u8) }
+    .Ok(Started { pid: pid.to_i32(), stdin: in_write, stdout: out_read, stderr: err_read })
+}
+
+fn Host.process_import(mut h: Host, move r: gasho.wasm.Request) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let inst = r.inst
+    let req = r.req
+    match r.func {
+        "run" | "spawn" => {
+            let name = gasho.wasm.arg_str(r.args, 0)
+            let args = string_list(r.args, 1)
+            let options = h.option_value(r.args, 2)
+            if r.func == "run" {
+                h.run(inst, req, name, args, move options)
+            } else {
+                h.spawn_child(inst, req, name, args, move options)
+            }
+        }
+        "[method]child.write-stdin" => h.write_stdin(inst, req, gasho.wasm.arg_rep(r.args, 0), r.args),
+        "[method]child.read-stdout" => h.read_stream(inst, req, gasho.wasm.arg_rep(r.args, 0), true),
+        "[method]child.read-stderr" => h.read_stream(inst, req, gasho.wasm.arg_rep(r.args, 0), false),
+        "[method]child.wait" => h.wait_child(inst, req, gasho.wasm.arg_rep(r.args, 0)),
+        "[method]child.kill" => {
+            if h.child_of(inst, gasho.wasm.arg_rep(r.args, 0)) is .Some(i) {
+                let serial = h.children.all[i].serial
+                h.stop_child(serial)
+            }
+            h.reply_unit(inst, req)
+        }
+        _ => h.trap(inst, req, "unknown function ${r.func}")
+    }
+}
+
+priv fn given_to_run(name: str, args: Vec<str>, cwd: Option<str>, env: Vec<(str, str)>) -> u64 {
+    let n = name.len()
+    for a in args { n += a.len() }
+    if cwd is .Some(c) { n += c.len() }
+    for p in env {
+        let (k, v) = p.clone()
+        n += k.len() + v.len()
+    }
+    n
+}
+
+fn Host.keep_polling(mut h: Host) needs { std.sys.Clock } {
+    if h.children.polling { return }
+    h.children.polling = true
+    h.after(POLL_MS, .Poll)
+}
+
+fn Host.run(mut h: Host, inst: u64, req: u64, name: str, args: Vec<str>, move options: gasho.json.Value) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let stdin = bytes_given(options, "stdin")
+    let env = pairs_of(options)
+    let cwd = option_text(options, "cwd")
+    let size = match stdin { .Some(s) => s.len(), .None => 0u64 }
+    if size + given_to_run(name, args, cwd.clone(), env.clone()) > 4194304 {
+        h.reply(inst, req, exec_fail(GIVEN_TOO_MUCH, true).value())
+        return
+    }
+    let c = match h.command_of_run(inst, name, cwd, env) {
+        .Ok(c) => move c
+        .Err(e) => {
+            h.reply(inst, req, e.value())
+            return
+        }
+    }
+    let timeout: u64 = match option_number(options, "timeout-ms") {
+        .Some(t) => if t < 1 { 1u64 } else { t }
+        .None => RUN_TIMEOUT_MS
+    }
+    let max: u64 = match option_number(options, "max-output") {
+        .Some(m) => if m > RUN_MAX_OUTPUT_LIMIT { RUN_MAX_OUTPUT_LIMIT } else { m }
+        .None => RUN_MAX_OUTPUT
+    }
+    if h.children.closed {
+        h.reply(inst, req, exec_fail("$name を動かせませんでした：$STOPPED", false).value())
+        return
+    }
+    let piped = stdin.is_some()
+    let s = match start_command(c, args, piped) {
+        .Ok(s) => move s
+        .Err(code) => {
+            let e = exec_fail("$name を動かせませんでした：${gasho.wasm.os_error(code)}", false)
+            e.not_found = code == 2
+            h.reply(inst, req, e.value())
+            return
+        }
+    }
+    let pending = std.bytes.Bytes.new()
+    match move stdin {
+        .Some(d) => pending.push_bytes(d)
+        .None => {}
+    }
+    h.children.next += 1
+    let serial = h.children.next
+    h.children.all.push(Child { serial: serial, inst: inst, pid: s.pid, name: name.clone(), run: .Some(req), rep: 0, timeout_ms: timeout, max: max, over: false, out: Output { fd: s.stdout, kept: std.bytes.Bytes.new(), stream: .None, waiting: false }, err: Output { fd: s.stderr, kept: std.bytes.Bytes.new(), stream: .None, waiting: false }, input: Input { fd: s.stdin, pending: move pending, stream: .None, future: .None, ended: true, unacked: false }, exit: .None, waits: Vec.new(), stopping: false, dropped: false })
+    h.wait_for(inst, req, .Run)
+    h.after(timeout, .Command { serial: serial })
+    h.flush_input(serial)
+    h.keep_polling()
+}
+
+fn Host.spawn_child(mut h: Host, inst: u64, req: u64, name: str, args: Vec<str>, move options: gasho.json.Value) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let env = pairs_of(options)
+    let cwd = option_text(options, "cwd")
+    if given_to_run(name, args, cwd.clone(), env.clone()) > 4194304 {
+        h.reply(inst, req, exec_fail(GIVEN_TOO_MUCH, true).value())
+        return
+    }
+    let c = match h.command_of_run(inst, name, cwd, env) {
+        .Ok(c) => move c
+        .Err(e) => {
+            h.reply(inst, req, e.value())
+            return
+        }
+    }
+    if h.children.closed {
+        h.reply(inst, req, exec_fail("$name を動かせませんでした：$STOPPED", false).value())
+        return
+    }
+    let s = match start_command(c, args, true) {
+        .Ok(s) => move s
+        .Err(code) => {
+            let e = exec_fail("$name を動かせませんでした：${gasho.wasm.os_error(code)}", false)
+            e.not_found = code == 2
+            h.reply(inst, req, e.value())
+            return
+        }
+    }
+    let rep: u64 = 0
+    if h.parts.remove(inst) is .Some(p) {
+        let part = move p
+        rep = part.store.rep()
+        let _ = h.parts.put(inst, move part)
+    }
+    h.children.next += 1
+    let serial = h.children.next
+    h.children.all.push(Child { serial: serial, inst: inst, pid: s.pid, name: name.clone(), run: .None, rep: rep, timeout_ms: 0, max: 0, over: false, out: Output { fd: s.stdout, kept: std.bytes.Bytes.new(), stream: .None, waiting: false }, err: Output { fd: s.stderr, kept: std.bytes.Bytes.new(), stream: .None, waiting: false }, input: Input { fd: s.stdin, pending: std.bytes.Bytes.new(), stream: .None, future: .None, ended: false, unacked: false }, exit: .None, waits: Vec.new(), stopping: false, dropped: false })
+    h.reply(inst, req, gasho.wasm.ok_value(gasho.wasm.rep_value(rep)))
+    h.keep_polling()
+}
+
+fn Host.read_stream(mut h: Host, inst: u64, req: u64, rep: u64, out: bool) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let stream: u64 = 0
+    if h.engine is .Some(e) { stream = e.stream_new(inst) }
+    let closed = true
+    if h.child_of(inst, rep) is .Some(i) {
+        if out {
+            if h.children.all[i].out.stream.is_none() && h.children.all[i].out.fd >= 0 {
+                h.children.all[i].out.stream = .Some(stream)
+                closed = false
+            }
+        } else if h.children.all[i].err.stream.is_none() && h.children.all[i].err.fd >= 0 {
+            h.children.all[i].err.stream = .Some(stream)
+            closed = false
+        }
+    }
+    h.keep_polling()
+    let o = gasho.json.object_new()
+    o.set("$$stream", gasho.json.Value.UInt(stream))
+    h.reply(inst, req, move o)
+    if closed {
+        if h.engine is .Some(e) { e.stream_close(inst, stream) }
+    }
+}
+
+fn Host.write_stdin(mut h: Host, inst: u64, req: u64, rep: u64, args: Vec<gasho.json.Value>) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let stream: u64 = 0
+    if args.len() > 1 {
+        if args[1].get("$$stream") is .Some(s) { stream = s.as_u64() ?? 0u64 }
+    }
+    let future: u64 = 0
+    if h.engine is .Some(e) { future = e.future_new(inst) }
+    let o = gasho.json.object_new()
+    o.set("$$future", gasho.json.Value.UInt(future))
+    h.reply(inst, req, move o)
+    let taken = false
+    if h.child_of(inst, rep) is .Some(i) {
+        if h.children.all[i].input.fd >= 0 && h.children.all[i].input.stream.is_none() {
+            h.children.all[i].input.stream = .Some(stream)
+            h.children.all[i].input.future = .Some(future)
+            taken = true
+        }
+    }
+    if !taken {
+        if h.engine is .Some(e) {
+            e.stream_drop(inst, stream)
+            let err = gasho.json.object_new()
+            err.set_str("err", "closed")
+            e.future_resolve(inst, future, err)
+        }
+    }
+}
+
+fn Host.input_of(h: Host, inst: u64, stream: u64) -> Option<u64> {
+    for i in 0..h.children.all.len() {
+        if h.children.all[i].inst == inst && h.children.all[i].input.stream == .Some(stream) { return .Some(h.children.all[i].serial) }
+    }
+    .None
+}
+
+fn Host.stream_data(mut h: Host, inst: u64, stream: u64, data: str) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let serial = match h.input_of(inst, stream) {
+        .Some(s) => s
+        .None => { return }
+    }
+    let bytes = b64_decode(data)
+    if h.child_at(serial) is .Some(i) {
+        h.children.all[i].input.pending.push_bytes(bytes)
+        h.children.all[i].input.unacked = true
+    }
+    h.flush_input(serial)
+    h.keep_polling()
+}
+
+fn Host.stream_end(mut h: Host, inst: u64, stream: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let serial = match h.input_of(inst, stream) {
+        .Some(s) => s
+        .None => { return }
+    }
+    if h.child_at(serial) is .Some(i) { h.children.all[i].input.ended = true }
+    h.flush_input(serial)
+}
+
+/// Writes what is pending to the child's stdin as far as it takes it.
+fn Host.flush_input(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let i = match h.child_at(serial) {
+        .Some(i) => i
+        .None => { return }
+    }
+    let fd = h.children.all[i].input.fd
+    if fd < 0 { return }
+    let failed: i64 = 0
+    while h.children.all[i].input.pending.len() > 0 {
+        let n = gasho.c.C.fd_write(fd, h.children.all[i].input.pending.view_of())
+        if n <= 0 {
+            if n != -11i64 && n != -4i64 { failed = n }
+            break
+        }
+        let len = h.children.all[i].input.pending.len()
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(h.children.all[i].input.pending.view_of()[n.to_u64()..len])
+        h.children.all[i].input.pending = move rest
+    }
+    let inst = h.children.all[i].inst
+    let stream = h.children.all[i].input.stream
+    let future = h.children.all[i].input.future
+    let empty = h.children.all[i].input.pending.len() == 0
+    if failed != 0 {
+        gasho.c.C.fd_close(fd)
+        h.children.all[i].input.fd = -1i32
+        h.children.all[i].input.pending = std.bytes.Bytes.new()
+        if stream is .Some(s) {
+            if h.engine is .Some(e) {
+                e.stream_drop(inst, s)
+                if future is .Some(f) {
+                    let err = gasho.json.object_new()
+                    // EPIPE: the child closed it.
+                    err.set_str("err", if failed == -32i64 { "closed" } else { "failed" })
+                    e.future_resolve(inst, f, err)
+                }
+            }
+        }
+        return
+    }
+    if empty {
+        if h.children.all[i].input.unacked {
+            h.children.all[i].input.unacked = false
+            if stream is .Some(s) {
+                if h.engine is .Some(e) { e.stream_ack(inst, s) }
+            }
+        }
+        if h.children.all[i].input.ended {
+            gasho.c.C.fd_close(fd)
+            h.children.all[i].input.fd = -1i32
+            if future is .Some(f) {
+                if h.engine is .Some(e) { e.future_resolve(inst, f, gasho.wasm.ok_unit()) }
+            }
+        }
+    }
+}
+
+fn Host.stream_taken(mut h: Host, inst: u64, stream: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    for i in 0..h.children.all.len() {
+        if h.children.all[i].inst != inst { continue }
+        if h.children.all[i].out.stream == .Some(stream) { h.children.all[i].out.waiting = false }
+        if h.children.all[i].err.stream == .Some(stream) { h.children.all[i].err.waiting = false }
+    }
+    h.keep_polling()
+}
+
+fn Host.stream_closed(mut h: Host, inst: u64, stream: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    for i in 0..h.children.all.len() {
+        if h.children.all[i].inst != inst { continue }
+        if h.children.all[i].out.stream == .Some(stream) && h.children.all[i].out.fd >= 0 {
+            gasho.c.C.fd_close(h.children.all[i].out.fd)
+            h.children.all[i].out.fd = -1i32
+        }
+        if h.children.all[i].err.stream == .Some(stream) && h.children.all[i].err.fd >= 0 {
+            gasho.c.C.fd_close(h.children.all[i].err.fd)
+            h.children.all[i].err.fd = -1i32
+        }
+    }
+}
+
+// ---- Reading and ending ---------------------------------------------------------------------------------------------------
+
+/// The pipes to be watched for reading now.
+pub fn Host.fds(h: Host) -> Vec<i32> {
+    let out: Vec<i32> = Vec.new()
+    for i in 0..h.children.all.len() {
+        let run = h.children.all[i].run.is_some()
+        if h.children.all[i].out.fd >= 0 && (run || (h.children.all[i].out.stream.is_some() && !h.children.all[i].out.waiting)) { out.push(h.children.all[i].out.fd) }
+        if h.children.all[i].err.fd >= 0 && (run || (h.children.all[i].err.stream.is_some() && !h.children.all[i].err.waiting)) { out.push(h.children.all[i].err.fd) }
+    }
+    out
+}
+
+/// Reads a pipe of `fds` once; false when there was nothing.
+pub fn Host.readable(mut h: Host, fd: i32) -> bool needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    for i in 0..h.children.all.len() {
+        let out = h.children.all[i].out.fd == fd
+        if !out && h.children.all[i].err.fd != fd { continue }
+        let serial = h.children.all[i].serial
+        return h.read_pipe(serial, out)
+    }
+    false
+}
+
+fn Host.read_pipe(mut h: Host, serial: u64, out: bool) -> bool needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let i = match h.child_at(serial) {
+        .Some(i) => i
+        .None => { return false }
+    }
+    let fd = if out { h.children.all[i].out.fd } else { h.children.all[i].err.fd }
+    if fd < 0 { return false }
+    let chunk: Vec<u8> = Vec.filled<u8>(CHUNK, 0u8)
+    let n = gasho.c.C.fd_read(fd, mut chunk)
+    if n == -11i64 || n == -4i64 { return false }
+    let run = h.children.all[i].run.is_some()
+    let inst = h.children.all[i].inst
+    let stream = if out { h.children.all[i].out.stream } else { h.children.all[i].err.stream }
+    if n <= 0 {
+        gasho.c.C.fd_close(fd)
+        if out { h.children.all[i].out.fd = -1i32 } else { h.children.all[i].err.fd = -1i32 }
+        if stream is .Some(s) {
+            if h.engine is .Some(e) { e.stream_close(inst, s) }
+        }
+        h.finish_run(serial)
+        return false
+    }
+    let got = n.to_u64()
+    if run {
+        let max = h.children.all[i].max
+        let over = false
+        if out {
+            h.children.all[i].out.kept.push_bytes(chunk[0..got])
+            over = h.children.all[i].out.kept.len() > max
+        } else {
+            h.children.all[i].err.kept.push_bytes(chunk[0..got])
+            over = h.children.all[i].err.kept.len() > max
+        }
+        if over {
+            gasho.c.C.fd_close(fd)
+            if out { h.children.all[i].out.fd = -1i32 } else { h.children.all[i].err.fd = -1i32 }
+            h.children.all[i].over = true
+            h.stop_child(serial)
+            h.finish_run(serial)
+        }
+    } else if stream is .Some(s) {
+        if out { h.children.all[i].out.waiting = true } else { h.children.all[i].err.waiting = true }
+        if h.engine is .Some(e) { e.stream_write(inst, s, chunk[0..got]) }
+    }
+    true
+}
+
+/// SIGTERM to the group, and SIGKILL later if it is still there.
+fn Host.stop_child(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let i = match h.child_at(serial) {
+        .Some(i) => i
+        .None => { return }
+    }
+    if h.children.all[i].stopping { return }
+    // A command that ended by itself leaves its group alone.
+    if h.children.all[i].exit.is_some() && h.children.all[i].out.fd < 0 && h.children.all[i].err.fd < 0 { return }
+    h.children.all[i].stopping = true
+    let pid = h.children.all[i].pid
+    let _ = gasho.c.C.kill(-pid, 15)
+    h.children.groups.push((pid, std.sys.Clock.now() + KILL_AFTER_MS * 1000000u64))
+    h.keep_polling()
+}
+
+/// Forgets the stopped groups that are gone, and kills what is left of those whose time is over.
+fn Host.follow_groups(mut h: Host) needs { std.sys.Clock, gasho.c.C } {
+    let now = std.sys.Clock.now()
+    let i: u64 = 0
+    while i < h.children.groups.len() {
+        let (pgid, kill_at) = h.children.groups[i]
+        if gasho.c.C.kill(-pgid, 0) == 0 && now < kill_at {
+            i += 1
+            continue
+        }
+        if gasho.c.C.kill(-pgid, 0) == 0 { let _ = gasho.c.C.kill(-pgid, 9) }
+        let _ = try h.children.groups.remove(i)
+    }
+}
+
+/// process.run's time is over.
+fn Host.command_late(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let i = match h.child_at(serial) {
+        .Some(i) => i
+        .None => { return }
+    }
+    let req = match h.children.all[i].run {
+        .Some(r) => r
+        .None => { return }
+    }
+    let inst = h.children.all[i].inst
+    let name = h.children.all[i].name.clone()
+    let ms = h.children.all[i].timeout_ms
+    h.children.all[i].run = .None
+    if h.take_import(req) is .Some(_) {
+        let e = exec_fail("$name が $ms ms のうちに終わりませんでした。", false)
+        e.killed = true
+        h.reply(inst, req, e.value())
+    }
+    h.abandon(serial)
+}
+
+/// A run nobody waits for any more: stopped, and its pipes closed.
+fn Host.abandon(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    if h.child_at(serial) is .Some(i) {
+        h.stop_child(serial)
+        h.children.all[i].run = .None
+        h.children.all[i].dropped = true
+        if h.children.all[i].out.fd >= 0 {
+            gasho.c.C.fd_close(h.children.all[i].out.fd)
+            h.children.all[i].out.fd = -1i32
+        }
+        if h.children.all[i].err.fd >= 0 {
+            gasho.c.C.fd_close(h.children.all[i].err.fd)
+            h.children.all[i].err.fd = -1i32
+        }
+    }
+    h.keep_polling()
+}
+
+priv fn signal_text(n: i64) -> str {
+    let name = match n {
+        1 => "SIGHUP"
+        2 => "SIGINT"
+        3 => "SIGQUIT"
+        4 => "SIGILL"
+        5 => "SIGTRAP"
+        6 => "SIGABRT"
+        7 => "SIGBUS"
+        8 => "SIGFPE"
+        9 => "SIGKILL"
+        10 => "SIGUSR1"
+        11 => "SIGSEGV"
+        12 => "SIGUSR2"
+        13 => "SIGPIPE"
+        14 => "SIGALRM"
+        15 => "SIGTERM"
+        _ => ""
+    }
+    if name.is_empty() { "signal: $n" } else { "signal: $n ($name)" }
+}
+
+/// Answers process.run once both outputs ended and the command was reaped.
+fn Host.finish_run(mut h: Host, serial: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let i = match h.child_at(serial) {
+        .Some(i) => i
+        .None => { return }
+    }
+    let req = match h.children.all[i].run {
+        .Some(r) => r
+        .None => { return }
+    }
+    if h.children.all[i].out.fd >= 0 || h.children.all[i].err.fd >= 0 { return }
+    let (code, signal) = match h.children.all[i].exit {
+        .Some(x) => x
+        .None => { return }
+    }
+    let inst = h.children.all[i].inst
+    let name = h.children.all[i].name.clone()
+    let over = h.children.all[i].over
+    let max = h.children.all[i].max
+    let kept_out = h.children.all[i].out.kept.view_of()
+    let kept_err = h.children.all[i].err.kept.view_of()
+    let out_len = if kept_out.len() > max { max } else { kept_out.len() }
+    let err_len = if kept_err.len() > max { max } else { kept_err.len() }
+    let stdout = std.text.from_utf8_lossy(kept_out[0..out_len])
+    let stderr = std.text.from_utf8_lossy(kept_err[0..err_len])
+    h.children.all[i].run = .None
+    if h.take_import(req) is .None { return }
+    if over {
+        let e = exec_fail("$name の出力が $max バイトを超えました。", false)
+        e.killed = true
+        e.stdout = stdout
+        e.stderr = stderr
+        h.reply(inst, req, e.value())
+    } else if code == .Some(0i64) {
+        h.reply(inst, req, output_value(stdout, stderr))
+    } else {
+        let status = match code {
+            .Some(c) => "exit status: $c"
+            .None => signal_text(signal ?? 0i64)
+        }
+        let e = exec_fail("$name が失敗しました（$status）。", false)
+        e.exit_code = code
+        e.killed = code.is_none()
+        e.stdout = stdout
+        e.stderr = stderr
+        h.reply(inst, req, e.value())
+    }
+}
+
+priv fn exit_value(code: Option<i64>, signal: Option<i64>) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("code", match code { .Some(c) => gasho.json.num(c), .None => gasho.json.Value.Null })
+    o.set("signal", match signal { .Some(c) => gasho.json.num(c), .None => gasho.json.Value.Null })
+    o
+}
+
+fn Host.wait_child(mut h: Host, inst: u64, req: u64, rep: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let i = match h.child_of(inst, rep) {
+        .Some(i) => i
+        .None => {
+            h.reply(inst, req, exit_value(.None, .None))
+            return
+        }
+    }
+    match h.children.all[i].exit {
+        .Some(x) => {
+            let (code, signal) = x
+            h.reply(inst, req, exit_value(code, signal))
+        }
+        .None => {
+            h.children.all[i].waits.push(req)
+            h.wait_for(inst, req, .Wait)
+        }
+    }
+    h.keep_polling()
+}
+
+/// Reaps what ended, writes what waits, and forgets what is over.
+fn Host.poll_children(mut h: Host) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    h.children.polling = false
+    for fd in h.fds() {
+        for _ in 0..256 {
+            if !h.readable(fd) { break }
+        }
+    }
+    let serials: Vec<u64> = Vec.new()
+    for i in 0..h.children.all.len() { serials.push(h.children.all[i].serial) }
+    for serial in serials {
+        h.flush_input(serial)
+        let i = match h.child_at(serial) {
+            .Some(i) => i
+            .None => { continue }
+        }
+        if h.children.all[i].exit.is_some() { continue }
+        let status = gasho.c.C.waitpid(h.children.all[i].pid, 0u8)
+        if status == -2i64 { continue }
+        let code: Option<i64> = if status >= 0 && status < 65536 { .Some(status) } else { .None }
+        let signal: Option<i64> = if status >= 65536 { .Some(status - 65536) } else { .None }
+        h.children.all[i].exit = .Some((code, signal))
+        let waits = h.children.all[i].waits.clone()
+        h.children.all[i].waits.clear()
+        let inst = h.children.all[i].inst
+        for q in waits {
+            if h.take_import(q) is .Some(_) { h.reply(inst, q, exit_value(code, signal)) }
+        }
+        h.finish_run(serial)
+    }
+    h.forget_ended()
+    h.follow_groups()
+    let busy = h.children.groups.len() > 0
+    for i in 0..h.children.all.len() {
+        if h.children.all[i].exit.is_none() || h.children.all[i].input.pending.len() > 0 { busy = true }
+    }
+    if h.fds().len() > 0 { busy = true }
+    if busy { h.keep_polling() }
+}
+
+/// A child is forgotten once reaped, and nothing is left to give.
+fn Host.forget_ended(mut h: Host) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let i: u64 = 0
+    while i < h.children.all.len() {
+        let over = h.children.all[i].exit.is_some() && h.children.all[i].run.is_none() && (h.children.all[i].dropped || (h.children.all[i].out.fd < 0 && h.children.all[i].err.fd < 0 && h.children.all[i].rep == 0))
+        if over {
+            if h.children.all[i].input.fd >= 0 { gasho.c.C.fd_close(h.children.all[i].input.fd) }
+            let _ = try h.children.all.remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// The part let go of its handle: the command is stopped if it still runs.
+fn Host.child_dropped(mut h: Host, inst: u64, rep: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    if h.child_of(inst, rep) is .Some(i) {
+        let serial = h.children.all[i].serial
+        if h.children.all[i].exit.is_none() { h.stop_child(serial) }
+        h.abandon(serial)
+    }
+}
+
+/// The instance is gone: its commands are stopped.
+fn Host.children_of_gone(mut h: Host, inst: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let serials: Vec<u64> = Vec.new()
+    for i in 0..h.children.all.len() {
+        if h.children.all[i].inst == inst && !h.children.all[i].dropped { serials.push(h.children.all[i].serial) }
+    }
+    for s in serials {
+        if h.child_at(s) is .Some(i) {
+            if h.children.all[i].exit.is_none() { h.stop_child(s) }
+        }
+        h.abandon(s)
+    }
+}
+
+fn Host.cancel_command(mut h: Host, req: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let serial: Option<u64> = .None
+    for i in 0..h.children.all.len() {
+        if h.children.all[i].run == .Some(req) { serial = .Some(h.children.all[i].serial) }
+    }
+    if serial is .Some(s) { h.abandon(s) }
+}
+
+/// The daemon ends: SIGTERM to every command, and SIGKILL to what is left after `ms`.
+fn Host.end_commands(mut h: Host, ms: u64) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    h.children.closed = true
+    let by = std.sys.Clock.now() + (if ms < 1000 { 1000u64 } else { ms }) * 1000000u64
+    for i in 0..h.children.all.len() {
+        if h.children.all[i].exit.is_none() && !h.children.all[i].stopping {
+            h.children.all[i].stopping = true
+            let _ = gasho.c.C.kill(-h.children.all[i].pid, 15)
+            h.children.groups.push((h.children.all[i].pid, by))
+        }
+    }
+    for i in 0..h.children.groups.len() {
+        let (pgid, kill_at) = h.children.groups[i]
+        if kill_at > by { h.children.groups[i] = (pgid, by) }
+    }
+    h.keep_polling()
+}
+
+// ---- base64 (list<u8> of the shim) -----------------------------------------------------------------------------------
+
+priv fn b64_digit(n: u64) -> u8 {
+    if n < 26 { 'A' + n.to_u8() } else if n < 52 { 'a' + (n - 26).to_u8() } else if n < 62 { '0' + (n - 52).to_u8() } else if n == 62 { '+' } else { '/' }
+}
+
+pub fn b64_encode(data: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let len = data.len()
+    while i < len {
+        let a = data[i].to_u64()
+        let b = if i + 1 < len { data[i + 1].to_u64() } else { 0u64 }
+        let c = if i + 2 < len { data[i + 2].to_u64() } else { 0u64 }
+        let v = (a << 16) | (b << 8) | c
+        out.push_byte(b64_digit((v >> 18) & 63))
+        out.push_byte(b64_digit((v >> 12) & 63))
+        out.push_byte(if i + 1 < len { b64_digit((v >> 6) & 63) } else { '=' })
+        out.push_byte(if i + 2 < len { b64_digit(v & 63) } else { '=' })
+        i += 3
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn b64_value(c: u8) -> Option<u64> {
+    if c >= 'A' && c <= 'Z' { return .Some((c - 'A').to_u64()) }
+    if c >= 'a' && c <= 'z' { return .Some((c - 'a').to_u64() + 26) }
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u64() + 52) }
+    if c == '+' { return .Some(62u64) }
+    if c == '/' { return .Some(63u64) }
+    .None
+}
+
+pub fn b64_decode(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    let acc: u64 = 0
+    let bits: u64 = 0
+    let b = std.bytes.of_str(text)
+    for i in 0..b.len() {
+        match b64_value(b[i]) {
+            .Some(v) => {
+                acc = ((acc << 6) | v) & 16777215
+                bits += 6
+                if bits >= 8 {
+                    bits -= 8
+                    out.push(((acc >> bits) & 255).to_u8())
+                }
+            }
+            .None => {}
+        }
+    }
+    out
+}

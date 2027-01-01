@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// turns/tests.rs. A turn of the Blood version is held by its tag until Turns.done; the host's part of the other tests is
+// in gasho.pluginhost (host_tests.blood).
+
+namespace gasho.wasm
+
+priv fn next_of(mut t: Turns, tag: u64) -> u64 {
+    match t.done(tag) {
+        .Some(n) => n
+        .None => 0u64
+    }
+}
+
+test "the smallest of those that wait is next" {
+    let t = Turns.new()
+    // The first has its turn at once, whatever its size.
+    assert t.ask(100, 1)
+    assert !t.ask(30, 2)
+    assert !t.ask(10, 3)
+    assert !t.ask(20, 4)
+    assert !t.ask(10, 5)
+    // Of the same size, the one that came first.
+    assert next_of(mut t, 1) == 3
+    assert next_of(mut t, 3) == 5
+    assert next_of(mut t, 5) == 4
+    assert next_of(mut t, 4) == 2
+    assert next_of(mut t, 2) == 0
+}
+
+test "one that no longer waits does not keep the turn" {
+    let t = Turns.new()
+    assert t.ask(1, 1)
+    assert !t.ask(1, 2)
+    assert !t.ask(9, 3)
+    // Let go of while it waits.
+    assert next_of(mut t, 2) == 0
+    assert t.count_waiting() == 1
+    // And one given its turn that does nothing with it.
+    assert !t.ask(2, 4)
+    assert next_of(mut t, 1) == 4
+    assert next_of(mut t, 4) == 3
+    assert next_of(mut t, 3) == 0
+    assert t.ask(1, 5)
+}

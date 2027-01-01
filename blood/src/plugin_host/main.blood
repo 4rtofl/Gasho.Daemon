@@ -2,12 +2,186 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// gasho-plugin-host. Owned by the task "プラグイン（wasm）".
+// gasho-plugin-host: runs the hub parts of plugins of plugin API 2 (WebAssembly components of world
+// gasho:plugin/hub-plugin) beside gasho-hub, which starts it as a child process while an enabled plugin has one
+// (4rtofl/Gasho.Epic#1176). The two say HubToPluginHost and PluginHostToHub to each other, one message per line of JSON
+// over the Unix socket this process has at fd 3, as gasho-daemon and `node daemon.js` do (protocol.ts;
+// docs/plugin-host.md tells the rest). It ends, stopping its parts, when the socket closes or on SIGTERM. Its log, and
+// the parts', goes to stderr, one line each.
+//
+//   gasho-plugin-host --cache-dir <folder>    serve gasho-hub over fd 3
+//   gasho-plugin-host check <hub.wasm>       run a hub part once (CI: the signed binary runs wasmtime's code)
+//   gasho-plugin-host --version
 
 namespace gasho.pluginhost
 
-pub fn main() needs { std.sys.Stdio, std.sys.Process } {
-    // unported: gasho-plugin-host
-    std.sys.Stdio.eprintln("unported: gasho-plugin-host")
-    std.sys.Process.exit(1u8)
+/// A line longer than this is not read as a message.
+pub const MAX_LINE: u64 = 33554432
+const USAGE: str = "gasho-plugin-host --cache-dir <folder> | check <hub.wasm> | --version"
+const STARTED: str = "gasho-hub starts gasho-plugin-host with its Unix socket at fd 3"
+const HUB_FD: i32 = 3
+const FLUSH_MS: u64 = 2000
+const SIGTERM: u64 = 15
+
+pub fn main() needs { std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let code = provide { gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        command()
+    }
+    std.sys.Process.exit(code)
+}
+
+fn command() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let args = std.os.args()
+    let first = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    match first {
+        "--version" => {
+            say_out("${gasho.daemon.DAEMON_VERSION}\n")
+            0u8
+        }
+        "check" => match try check(args) {
+            .Ok(line) => {
+                say_out("$line\n")
+                0u8
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("gasho-plugin-host check: ${e.message}")
+                1u8
+            }
+        }
+        "--cache-dir" if args.len() == 2 => {
+            if check_fd(HUB_FD) is .Some(e) {
+                std.sys.Stdio.eprintln("gasho-plugin-host: $e")
+                return 1u8
+            }
+            serve(args[1].clone(), HUB_FD)
+        }
+        _ => {
+            std.sys.Stdio.eprintln(USAGE.clone())
+            2u8
+        }
+    }
+}
+
+/// Why `fd` is not a Unix stream socket, as gasho-hub gives at 3: asked before anything is made or written there (another
+/// fd 3, a file or a pipe of what started this process, is not written to).
+pub fn check_fd(fd: i32) -> Option<str> needs { gasho.wasm.Sys } {
+    let r = gasho.wasm.Sys.unix_stream(fd)
+    if r == 0 { return .None }
+    if r < 0 {
+        let e = gasho.wasm.os_error((-r).to_i32())
+        return .Some("fd 3 is not open ($e): $STARTED")
+    }
+    .Some("fd 3 is not a Unix socket: $STARTED")
+}
+
+/// Serves gasho-hub over the socket `fd` until it closes (or SIGTERM).
+pub fn serve(cache_dir: str, fd: i32) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let signals = gasho.c.C.signal_pipe(1u64 << SIGTERM).to_i32()
+    gasho.c.C.fd_nonblock(fd, 1u8)
+    let h = Host.new(cache_dir)
+    h.hello()
+    let input: Vec<u8> = Vec.new()
+    let output: Vec<u8> = Vec.new()
+    let chunk = Vec.filled<u8>(65536, 0u8)
+    let writable = true
+    let stop_at: Option<u64> = .None
+    loop {
+        h.events()
+        h.fire()
+        h.draw_deferred()
+        h.events()
+        for line in h.logs { std.sys.Stdio.eprintln(line.clone()) }
+        h.logs.clear()
+        for line in h.out {
+            if writable { push_bytes(mut output, std.bytes.of_str(line)) }
+        }
+        h.out.clear()
+        if writable && output.len() > 0 {
+            let n = gasho.c.C.fd_write(fd, output)
+            if n > 0 {
+                output = rest_of(output, n.to_u64())
+            } else if n < 0 && n != -11 && n != -4 {
+                writable = false
+                output.clear()
+            }
+        }
+        let wait: i64 = match h.wait_ms() {
+            .Some(ms) => ms.to_i64()
+            .None => -1i64
+        }
+        if stop_at is .Some(at) {
+            let now = std.sys.Clock.now()
+            if (h.stopped() && (output.len() == 0 || !writable)) || now >= at { break }
+            let left = ((at - now) / 1000000 + 1).to_i64()
+            if wait < 0 || wait > left { wait = left }
+        }
+        let fds: Vec<i32> = Vec.new()
+        let events: Vec<i32> = Vec.new()
+        let reading = stop_at is .None
+        fds.push(signals)
+        events.push(1i32)
+        fds.push(h.event_fd())
+        events.push(1i32)
+        let want: i32 = 0
+        if reading { want += 1 }
+        if writable && output.len() > 0 { want += 2 }
+        fds.push(if want == 0 { -1i32 } else { fd })
+        events.push(want)
+        let _ = gasho.c.C.poll(fds, mut events, wait)
+        let stop = false
+        if events[0] != 0 {
+            let buf = Vec.filled<u8>(64, 0u8)
+            stop = gasho.c.C.fd_read(signals, mut buf) > 0
+        }
+        // Anything but "writable" alone: something to read, or the other end is gone.
+        if reading && events[2] != 0 && events[2] != 2 {
+            let n = gasho.c.C.fd_read(fd, mut chunk)
+            if n > 0 {
+                for i in 0..n.to_u64() { input.push(chunk[i]) }
+                if !take_lines(mut h, mut input) { stop = true }
+            } else if n == 0 || (n != -11 && n != -4) {
+                stop = true
+            }
+        }
+        if stop && stop_at is .None {
+            h.stop_all()
+            stop_at = .Some(std.sys.Clock.now() + (STOP_ALL_MS + FLUSH_MS) * 1000000)
+        }
+    }
+    0u8
+}
+
+const STOP_ALL_MS: u64 = 6000
+
+fn say_out(s: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(std.bytes.of_str(s))
+}
+
+fn push_bytes(mut out: Vec<u8>, bytes: [u8]) {
+    for i in 0..bytes.len() { out.push(bytes[i]) }
+}
+
+fn rest_of(bytes: Vec<u8>, from: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    push_bytes(mut out, bytes[from..bytes.len()])
+    out
+}
+
+/// Takes the whole lines of `input`; false when one is too long to be read.
+fn take_lines(mut h: Host, mut input: Vec<u8>) -> bool needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let start: u64 = 0
+    for i in 0..input.len() {
+        if input[i] == '\n' {
+            if i + 1 - start > MAX_LINE + 1 { break }
+            let line = std.text.from_utf8_lossy(input[start..i])
+            start = i + 1
+            h.line(line)
+        }
+    }
+    if start > 0 { input = rest_of(input, start) }
+    if input.len() > MAX_LINE {
+        h.log("a line longer than $MAX_LINE bytes: the socket is closed")
+        return false
+    }
+    true
 }

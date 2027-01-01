@@ -87,7 +87,7 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
     .None
 }
 
-pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     // The daemon's own settings, read by every command; a value set in the shell wins.
     let file = gasho.util.join(state_dir(), "daemon.env")
     try { gasho.envfile.load(file)? } catch {
@@ -105,7 +105,7 @@ pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.
     }
 }
 
-priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Failed } {
+priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } fails { Failed } {
     let name = if args.len() == 0 { "run".clone() } else { args[0].clone() }
     let second = if args.len() > 1 { args[1].clone() } else { "".clone() }
     if name == "register" {
@@ -146,6 +146,18 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
         }
     } else if name == "version" || name == "--version" {
         out_line(gasho.daemon.DAEMON_VERSION)
+    } else if name == "mcp" {
+        // Gasho's MCP server on stdio, which the sessions Gasho starts are given (mcp.rs).
+        let rest: Vec<str> = Vec.new()
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        return gasho.mcp.main(rest)
+    } else if name == "wasm-check" {
+        let rest: Vec<str> = Vec.new()
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        match gasho.daemon.components.check_main(rest) {
+            .Ok(said) => out_line(said)
+            .Err(e) => { fail Failed { message: e.clone() } }
+        }
     } else if name == "attach" {
         if second != "" {
             try { gasho.attach.attach(state_dir(), second)? } catch {
@@ -163,7 +175,7 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
     } else if name == "install" || name == "doctor" || name == "service" || name == "update" {
         return setup_command(args, env_code)? ?? 0u8
     } else {
-        for known in ["antigravity-hooks", "antigravity-hook", "mcp", "acp-relay", "mock-agent", "wasm-check"] {
+        for known in ["antigravity-hooks", "antigravity-hook", "acp-relay", "mock-agent"] {
             // unported: the other commands
             if name == known { fail Failed { message: "unported: $name" } }
         }
@@ -228,7 +240,7 @@ priv fn relay(url: str) needs { std.sys.Net, std.sys.Unix, std.sys.Stdio, std.sy
     }
 }
 
-priv fn run_daemon() -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Failed } {
+priv fn run_daemon() -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } fails { Failed } {
     let layout = gasho.install.layout_of()
     let install = gasho.install.this_install(layout)
     let service = gasho.selfupdate.run_as_service()

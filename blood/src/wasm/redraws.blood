@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What a part asks to be drawn again, gathered for REDRAW_GATHER_MS from the first one asked (redraws.rs). The host
+// starts a timer when `view`/`contributions` says so, and calls `tell` when it fires.
+
+namespace gasho.wasm
+
+pub const REDRAW_GATHER_MS: u64 = 30
+
+pub enum Redraw {
+    /// The part's contributions, in every app.
+    Contributions
+    /// Its view of this instance.
+    View { instance: str }
+}
+
+pub struct Redraws {
+    views: Vec<str>
+    contributions_asked: bool
+    gathering: bool
+}
+
+pub fn Redraws.new() -> Redraws {
+    Redraws { views: Vec.new(), contributions_asked: false, gathering: false }
+}
+
+priv fn Redraws.start(mut r: Redraws) -> bool {
+    let first = !r.gathering
+    r.gathering = true
+    first
+}
+
+/// The view `instance` is to be drawn again. True: start the timer.
+pub fn Redraws.view(mut r: Redraws, instance: str) -> bool {
+    if !r.views.contains(instance) { r.views.push(instance.clone()) }
+    r.start()
+}
+
+/// The part's contributions are to be drawn again. True: start the timer.
+pub fn Redraws.contributions(mut r: Redraws) -> bool {
+    r.contributions_asked = true
+    r.start()
+}
+
+/// The timer fired: what to tell, the contributions first, then the views in order.
+pub fn Redraws.tell(mut r: Redraws) -> Vec<Redraw> {
+    let out: Vec<Redraw> = Vec.new()
+    if r.contributions_asked { out.push(.Contributions) }
+    r.views.sort()
+    for v in r.views { out.push(Redraw.View { instance: v.clone() }) }
+    r.views.clear()
+    r.contributions_asked = false
+    r.gathering = false
+    out
+}

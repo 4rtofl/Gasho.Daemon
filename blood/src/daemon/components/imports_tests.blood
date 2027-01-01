@@ -1,0 +1,203 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// wasm_plugins/tests.rs: the API versions, and what each import needs a permission for.
+
+namespace gasho.daemon.components
+
+priv const READ: str = "{\"args\":[\"issue\",\"list\",\"--repo\",\"o/r\"],\"repo\":\"o/r\"}"
+priv const WRITE: str = "{\"args\":[\"issue\",\"pin\",\"1\",\"--repo\",\"o/r\"],\"repo\":\"o/r\"}"
+priv const NO_READ: str = "このプラグインには、GitHub を読む権限（github.read）がありません。"
+priv const NO_WRITE: str = "このプラグインには、GitHub を変える権限（github.write）がありません。"
+
+/// Of an exec-error, or of a plugin-error for the person.
+priv fn why(v: gasho.json.Value) -> str {
+    let e = text_of(v.clone(), "error")
+    if e != "" { e } else { text_of(v, "user") }
+}
+
+priv fn said(mut r: Rig, id: str, method: str, params: str, write: bool) -> gasho.json.Value needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    ok_of(r.call_of(id, method, params, write))
+}
+
+// Rust: components_for_2_0_to_2_3_run_and_one_for_2_4_is_not_taken
+test "components for 2.0 to 2.3 run, and one for 2.4 is not taken" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+        defer tmp.close() catch { _ => {} }
+        let none = rig(tmp.path(), vec_of("none"))
+        defer none.close_all()
+        for api in ["2.0", "2.1", "2.2", "2.3"] { assert runs_component(none.entry_for(api, "p", [])) }
+        assert !runs_component(none.entry_for("2.4", "p", []))
+        let built: [(str, str, u64); 4] = [("2.0", "GASHO_WASM_PROBE_2_0", 1), ("2.1", "GASHO_WASM_PROBE_2_1", 1), ("2.2", "GASHO_WASM_PROBE", 2), ("2.3", "GASHO_WASM_PROBE", 2)]
+        for b in built {
+            let (api, var, revision) = b
+            if component_of(var) is .Some(bytes) {
+                let dir = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer dir.close() catch { _ => {} }
+                let r = rig(dir.path(), bytes)
+                defer r.close_all()
+                r.update([r.entry_for(api, "probe", [])])
+                r.running("probe")
+                assert at(r.call("echo", "{\"a\":1}"), "params") == "{\"a\":1}"
+                assert text_of(r.call("info", "{}"), "api") == "2.3"
+                let id = r.send_render("probe", "v", view("ok"))
+                let drawn = r.reply_of("plugin.view.tree", id)
+                assert at(drawn, "revision") == "$revision"
+                r.h.contributions("c1", "probe", "none", Option<gasho.wasm.Session>.None, Option<gasho.wasm.Worktree>.None, view("").app.clone())
+                r.turn()
+                let none_there = r.reply_of("plugin.view.tree", "c1".clone())
+                assert at(none_there, "revision") == "$revision" && at(none_there, "tree/nodes") == "[]"
+                stop_all_of(mut r)
+            }
+        }
+    }
+}
+
+priv fn stop_all_of(mut r: Rig) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    r.h.stop_all()
+    let end = std.sys.Clock.now() + 20000000000u64
+    while r.h.stopping() {
+        assert std.sys.Clock.now() < end
+        r.sleep(5)
+    }
+}
+
+// Rust: gh_needs_its_permissions_from_2_1_on
+test "gh needs its permissions from 2.1 on" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let url = "{\"url\":\"https://github.com/user-attachments/assets/6ccdf6c6-91fd-4d53-86ba-ef9e6236b80e\"}"
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry_for("2.1", "none", []), r.entry_for("2.1", "reads", ["github.read"]), r.entry_for("2.1", "writes", ["github.write"])])
+            for id in ["none", "reads", "writes"] { r.running(id) }
+            for id in ["none", "writes"] {
+                let v = said(mut r, id, "gh-read", READ, true)
+                assert why(v) == NO_READ && at(v, "forPerson") == "true"
+                assert why(said(mut r, id, "attachment", url, true)) == NO_READ
+            }
+            for id in ["none", "reads"] { assert why(said(mut r, id, "gh-write", WRITE, true)) == NO_WRITE }
+            assert text_of(said(mut r, "reads", "gh-read", READ, false), "stdout") == "issue list --repo o/r "
+            // Past the permission: a URL that is not one of an attachment is refused, with nobody asked.
+            let elsewhere = said(mut r, "reads", "attachment", "{\"url\":\"https://example.com/a.png\"}", false)
+            assert why(elsewhere) == gasho.plugins.ATT_NOT_AN_ATTACHMENT
+            assert why(said(mut r, "writes", "gh-write", WRITE, false)) == READ_ONLY
+            assert text_of(said(mut r, "writes", "gh-write", WRITE, true), "stdout") == "issue pin 1 --repo o/r "
+        }
+        if component_of("GASHO_WASM_PROBE_2_0") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry_for("2.0", "probe", [])])
+            r.running("probe")
+            assert text_of(said(mut r, "probe", "gh-read", READ, true), "stdout") == "issue list --repo o/r "
+            assert text_of(said(mut r, "probe", "gh-write", WRITE, true), "stdout") == "issue pin 1 --repo o/r "
+        }
+    }
+}
+
+priv fn path_params(root: str, p: str) -> str {
+    let whole = gasho.json.write(gasho.json.text("$root/$p"))
+    "{\"path\":$whole}"
+}
+
+// Rust: files_of_a_repository_are_read_only_with_files_read
+test "files of a repository are read only with files.read" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry_for("2.1", "none", ["github.read", "session.read", "session.ask"]), r.entry_for("2.1", "reads", ["files.read"])])
+            r.running("none")
+            r.running("reads")
+            let root = gasho.fsx.canonical(r.dir)?
+            std.sys.Fs.make_dir_all("$root/repo/.git/objects")?
+            gasho.testhost.write_program("$root/repo/.git/HEAD", "ref: refs/heads/main\n")
+            gasho.testhost.write_program("$root/repo/a.txt", "中身")
+            gasho.testhost.write_program("$root/secret.txt", "secret")
+            for method in ["stat", "read-folder", "read-text", "real-path"] {
+                let refused = said(mut r, "none", method, path_params(root, "repo/a.txt"), false)
+                assert why(refused) == "このプラグインには、リポジトリのファイルを読む権限（files.read）がありません。"
+                assert why(said(mut r, "reads", method, path_params(root, "secret.txt"), false)) == gasho.plugins.FILES_OUTSIDE
+            }
+            assert text_of(said(mut r, "reads", "read-text", path_params(root, "repo/a.txt"), false), "text") == "中身"
+            let stat = said(mut r, "reads", "stat", path_params(root, "repo/a.txt"), false)
+            assert text_of(stat, "kind") == "file" && at(stat, "size") == "6"
+            assert gasho.json.write(said(mut r, "reads", "stat", path_params(root, "none"), false)) == "null"
+            let folder = said(mut r, "reads", "read-folder", path_params(root, "repo"), false)
+            assert gasho.json.write(folder) == "[[\".git\",\"folder\"],[\"a.txt\",\"file\"]]"
+            let real = said(mut r, "reads", "real-path", path_params(root, "repo/.git/../a.txt"), false)
+            assert text_of(real, "path") == "$root/repo/a.txt"
+        }
+    }
+}
+
+// Rust: messages_are_given_only_with_session_read_and_50_at_most
+test "messages are given only with session.read, and 50 at most" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry_for("2.1", "none", ["session.input", "files.read"]), r.entry_for("2.1", "reads", ["session.read"])])
+            r.running("none")
+            r.running("reads")
+            let refused = said(mut r, "none", "messages", "{\"id\":\"s1\"}", false)
+            assert why(refused) == "このプラグインには、セッションの会話を読む権限（session.read）がありません。"
+            let two = said(mut r, "reads", "messages", "{\"id\":\"s1\",\"max\":2}", false)
+            assert why(two) == ""
+            assert at(two, "0/id") == "\"m58\"" && at(two, "0/role") == "\"user\"" && at(two, "0/text") == "\"発言 58\"" && at(two, "0/at") == "1058"
+            assert at(two, "1/id") == "\"m59\"" && at(two, "1/role") == "\"assistant\"" && at(two, "1/text") == "\"発言 59\"" && at(two, "1/at") == "1059"
+            assert at(two, "2") == ""
+            let all = said(mut r, "reads", "messages", "{\"id\":\"s1\",\"max\":1000}", false)
+            assert at(all, "49") != "" && at(all, "50") == ""
+            assert why(said(mut r, "reads", "messages", "{\"id\":\"gone\"}", false)) == NO_SESSION
+        }
+    }
+}
+
+// Rust: a_copy_is_asked_only_with_session_ask_and_stopped_once_let_go
+test "a copy is asked only with session.ask, and stopped once let go" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry_for("2.1", "none", ["session.read"]), r.entry_for("2.1", "asks", ["session.ask"])])
+            r.running("none")
+            r.running("asks")
+            let no_ask = "このプラグインには、セッションの写しに聞く権限（session.ask）がありません。"
+            let ask = "{\"id\":\"s1\",\"prompt\":\"何をしている？\",\"model\":\"haiku\",\"timeoutMs\":20000}"
+            assert why(said(mut r, "none", "ask", ask, false)) == no_ask
+            let no = said(mut r, "none", "can-ask", "{\"id\":\"s1\"}", false)
+            assert at(no, "ok") == "false" && text_of(no, "why") == no_ask
+            assert r.asked.len() == 0
+            let yes = said(mut r, "asks", "can-ask", "{\"id\":\"s1\"}", false)
+            assert gasho.json.write(yes) == "{\"ok\":true}"
+            let gone = said(mut r, "asks", "can-ask", "{\"id\":\"gone\"}", false)
+            assert at(gone, "ok") == "false" && text_of(gone, "why") == NO_SESSION
+            assert text_of(said(mut r, "asks", "ask", ask, false), "answer") == "答え：何をしている？"
+            assert r.asked.len() == 1
+            let (prompt, options) = r.asked[0].clone()
+            assert prompt == "何をしている？" && options == "haiku - 20000"
+            r.turn()
+            let before = r.stopped
+            assert gasho.json.write(said(mut r, "asks", "ask-drop", "{\"id\":\"s1\",\"prompt\":\"待つ\"}", false)) == "{}"
+            let end = std.sys.Clock.now() + 20000000000u64
+            while r.stopped == before {
+                assert std.sys.Clock.now() < end
+                r.sleep(5)
+            }
+            assert r.stopped == before + 1
+        }
+    }
+}

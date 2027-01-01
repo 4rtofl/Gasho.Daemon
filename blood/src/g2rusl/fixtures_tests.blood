@@ -1,0 +1,420 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// tests/fixtures.rs: the texts of `g2rusl/fixtures/` (its README.md), which Gasho.GPUI is tested with too. They are read
+// from where the Rust crate has them, next to blood/.
+
+namespace gasho.g2rusl
+
+const FIXTURES: str = "../g2rusl/fixtures"
+
+/// The names (without ".g2") of the texts of a folder.
+fn fixture_names(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let dir = "$FIXTURES/$folder"
+    let out: Vec<str> = Vec.new()
+    match gasho.git.read_dir_sorted(dir) {
+        .Some(entries) => {
+            for e in entries {
+                if e.name.ends_with(".g2") {
+                    let n = e.name.len() - 3
+                    out.push(e.name[0..n].clone())
+                }
+            }
+        }
+        .None => {}
+    }
+    out
+}
+
+/// Each part holds only nodes before it, each held once; all but the last are held. What is wrong, or nothing.
+fn flat_wrong(tree: gasho.g2rusl.tree.Tree) -> str {
+    let held: Vec<bool> = Vec.new()
+    for _ in 0..tree.nodes.len() {
+        held.push(false)
+    }
+    let keys: Set<str> = Set.new()
+    for i in 0..tree.nodes.len() {
+        let children = tree.nodes[i].part.children()
+        for child in children {
+            if !(child < i && !held[child]) {
+                return "node $i holds $child"
+            }
+            held[child] = true
+        }
+        if tree.nodes[i].key is .Some(key) {
+            if !keys.insert(key.clone()) {
+                return "two nodes have the key $key"
+            }
+        }
+    }
+    if held.is_empty() || held[held.len() - 1] {
+        return "no root"
+    }
+    for i in 0..held.len() - 1 {
+        if !held[i] {
+            return "node $i is in no other"
+        }
+    }
+    "".clone()
+}
+
+/// Where two JSON values part, or nothing. Numbers may differ by a millionth: the fixtures' were calculated apart.
+fn json_differs(expected: gasho.json.Value, got: gasho.json.Value, path: str) -> str {
+    let e = gasho.json.write(expected)
+    let g = gasho.json.write(got)
+    let said = "$path: expected $e, got $g"
+    match expected {
+        .Int(_) | .UInt(_) | .Float(_) => match got {
+            .Int(_) | .UInt(_) | .Float(_) => {
+                let a: f64 = expected.as_f64() ?? 0.0
+                let b: f64 = got.as_f64() ?? 0.0
+                if (a - b).abs() <= 0.000001 * std.num.max(a.abs(), 1.0) { "".clone() } else { said }
+            }
+            _ => said
+        }
+        .Arr(a) => match got {
+            .Arr(b) => {
+                for i in 0..std.num.min(a.len(), b.len()) {
+                    let part = json_differs(a[i], b[i], "$path[$i]")
+                    if !part.is_empty() {
+                        return part
+                    }
+                }
+                let n = a.len()
+                let m = b.len()
+                if n == m { "".clone() } else { "$path: $n items, got $m" }
+            }
+            _ => said
+        }
+        .Obj(a) => match got {
+            .Obj(b) => {
+                let names = a.keys_view()
+                let values = a.values_view()
+                for i in 0..names.len() {
+                    let name = names[i].clone()
+                    match got.get(name) {
+                        .Some(v) => {
+                            let part = json_differs(values[i], v, "$path.$name")
+                            if !part.is_empty() {
+                                return part
+                            }
+                        }
+                        .None => { return "$path.$name is missing" }
+                    }
+                }
+                let others = b.keys_view()
+                for i in 0..others.len() {
+                    let name = others[i].clone()
+                    if expected.get(name).is_none() {
+                        return "$path.$name is not expected"
+                    }
+                }
+                "".clone()
+            }
+            _ => said
+        }
+        _ => if e == g { "".clone() } else { said }
+    }
+}
+
+fn report_wrong(wrong: Vec<str>) -> u64 needs { std.sys.Stdio } {
+    for w in wrong {
+        std.sys.Stdio.eprintln(w)
+    }
+    wrong.len()
+}
+
+fn trim_end_text(s: str) -> str {
+    let n = s.len()
+    while n > 0 {
+        let c = s.byte(n - 1)
+        if c == ' ' || c == '\n' || c == '\r' || c == '\t' {
+            n -= 1
+        } else {
+            break
+        }
+    }
+    s[0..n].clone()
+}
+
+test "good texts become the expected trees and words" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let wrong: Vec<str> = Vec.new()
+        let names = fixture_names("good")
+        assert !names.is_empty()
+        for name in names {
+            let source = std.sys.Fs.read_text("$FIXTURES/good/$name.g2")?
+            let cases = gasho.json.parse(std.sys.Fs.read_text("$FIXTURES/good/$name.json")?)?
+            let checked = check(source)
+            if !checked.diagnostics.is_empty() || checked.program.is_none() {
+                let r = checked.report()
+                wrong.push("$name\n$r")
+                continue
+            }
+            match checked.program {
+                .Some(program) => {
+                    match cases {
+                        .Arr(all) => {
+                            for i in 0..all.len() {
+                                let label = "$name #$i"
+                                let saved: gasho.json.Value = all[i].get("state") ?? gasho.json.Value.Null
+                                let now = Now.read(all[i].get("now") ?? gasho.json.Value.Null)
+                                let state = program.restore(saved)
+                                let tree = program.run(mut state, now)?
+                                let flat = flat_wrong(tree)
+                                if !flat.is_empty() {
+                                    wrong.push("$label: $flat")
+                                }
+                                let got = gasho.g2rusl.tree_json(tree)
+                                let part = json_differs(all[i].get("tree") ?? gasho.json.Value.Null, got, "")
+                                if !part.is_empty() {
+                                    wrong.push("$label$part")
+                                }
+                                let lines: Vec<str> = Vec.new()
+                                if all[i].get("text") is .Some(t) {
+                                    match t {
+                                        .Arr(ls) => {
+                                            for k in 0..ls.len() {
+                                                lines.push(ls[k].as_str() ?? "".clone())
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                let expected = std.text.join(lines, "\n")
+                                let words = describe(tree)
+                                if words != expected {
+                                    wrong.push("$label: expected\n$expected\ngot\n$words")
+                                }
+                            }
+                        }
+                        _ => wrong.push("$name: no cases")
+                    }
+                }
+                .None => {}
+            }
+        }
+        assert report_wrong(wrong) == 0
+    }
+}
+
+test "texts that agents wrote are read and said" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let wrong: Vec<str> = Vec.new()
+        let names = fixture_names("agents")
+        assert !names.is_empty()
+        for name in names {
+            let source = std.sys.Fs.read_text("$FIXTURES/agents/$name.g2")?
+            let checked = check(source)
+            match checked.program {
+                .Some(program) => {
+                    let state = program.start()
+                    let now = Now.new()
+                    let tree = program.run(mut state, now)?
+                    let flat = flat_wrong(tree)
+                    if !flat.is_empty() {
+                        wrong.push("$name: $flat")
+                    }
+                    let expected = std.sys.Fs.read_text("$FIXTURES/agents/$name.txt")?
+                    let got = describe(tree)
+                    if got != trim_end_text(expected) {
+                        wrong.push("$name: expected\n$expected\ngot\n$got")
+                    }
+                }
+                .None => {
+                    let r = checked.report()
+                    wrong.push("$name\n$r")
+                }
+            }
+        }
+        assert report_wrong(wrong) == 0
+    }
+}
+
+fn place_key(code: str, line: u64, column: u64) -> str {
+    "$line:$column:$code"
+}
+
+test "bad texts are told where and how to mend" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let bad = gasho.json.parse(std.sys.Fs.read_text("$FIXTURES/bad.json")?)?
+        let wrong: Vec<str> = Vec.new()
+        let count: u64 = 0
+        match bad {
+            .Arr(cases) => {
+                for i in 0..cases.len() {
+                    count += 1
+                    let name: str = cases[i].str_at("name") ?? "".clone()
+                    let source: str = cases[i].str_at("source") ?? "".clone()
+                    let expect: Vec<str> = Vec.new()
+                    if cases[i].get("expect") is .Some(e) {
+                        match e {
+                            .Arr(places) => {
+                                for k in 0..places.len() {
+                                    let line: u64 = places[k].get("line").and_then() { move v => v.as_u64() } ?? 0
+                                    let column: u64 = places[k].get("column").and_then() { move v => v.as_u64() } ?? 0
+                                    expect.push(place_key(places[k].str_at("code") ?? "".clone(), line, column))
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let checked = check(source)
+                    let got: Vec<str> = Vec.new()
+                    for k in 0..checked.diagnostics.len() {
+                        got.push(place_key(checked.diagnostics[k].code, checked.diagnostics[k].line, checked.diagnostics[k].column))
+                    }
+                    expect.sort()
+                    got.sort()
+                    let e = std.text.join(expect, " ")
+                    let g = std.text.join(got, " ")
+                    if e != g {
+                        let r = checked.report()
+                        wrong.push("$name: expected $e, got $g\n$r")
+                    }
+                    let lines = source.split("\n")
+                    let errors = false
+                    for k in 0..checked.diagnostics.len() {
+                        if checked.diagnostics[k].level == Level.Error {
+                            errors = true
+                        }
+                        if checked.diagnostics[k].message.is_empty() || checked.diagnostics[k].hint.is_empty() {
+                            wrong.push("$name: no message or hint")
+                        }
+                        let at = checked.diagnostics[k].line - 1
+                        if at >= lines.len() || checked.diagnostics[k].excerpt != lines[at].clone() {
+                            wrong.push("$name: excerpt")
+                        }
+                    }
+                    if checked.program.is_none() != errors {
+                        wrong.push("$name: a program with errors, or none without")
+                    }
+                }
+            }
+            _ => {}
+        }
+        assert count > 0
+        assert report_wrong(wrong) == 0
+    }
+}
+
+test "a text cut anywhere is an error" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let names = fixture_names("good")
+        let wrong: Vec<str> = Vec.new()
+        for name in names {
+            let source = std.sys.Fs.read_text("$FIXTURES/good/$name.g2")?
+            let whole = trim_end_text(source).len()
+            // Every place of two of them, which have every part between them, and some of the others'.
+            let every: u64 = if name == "parts" || name == "shapes" { 1 } else { 7 }
+            let at: u64 = 0
+            let nth: u64 = 0
+            while at < whole {
+                if nth % every == 0 {
+                    let checked = check(source[0..at].clone())
+                    let errors = false
+                    for k in 0..checked.diagnostics.len() {
+                        if checked.diagnostics[k].level == Level.Error {
+                            errors = true
+                        }
+                    }
+                    if checked.program.is_some() || !errors {
+                        wrong.push("$name cut at $at")
+                    }
+                }
+                nth += 1
+                at += 1
+                while at < source.len() && (source.byte(at).to_u64() & 192) == 128 {
+                    at += 1
+                }
+            }
+        }
+        assert report_wrong(wrong) == 0
+    }
+}
+
+struct TestRandom {
+    state: u64
+}
+
+fn next_below(mut r: TestRandom, below: u64) -> u64 {
+    r.state = r.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (r.state >> 33) % std.num.max(below, 1)
+}
+
+/// Whatever a text is, checking it and running it end without a panic.
+test "broken texts do not panic" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let random = TestRandom { state: 409 }
+        let put: Vec<str> = ["{", "}", "<", ">", "/>", "</", "\"", "`", r"${", "(", ")", "[", "]", "=>", "=", ",", ".", "?", ":", "-", "!", "/*", "//", "1e308", "0", "null", "\n", "　", "é", "👨‍👩‍👧", "\u{0}", "state ", "data ", "live ", "<Each of={", "bind={"]
+        let wrong: Vec<str> = Vec.new()
+        for name in fixture_names("good") {
+            let text = std.sys.Fs.read_text("$FIXTURES/good/$name.g2")?
+            // By characters.
+            let source: Vec<str> = Vec.new()
+            let i: u64 = 0
+            while i < text.len() {
+                let from = i
+                i += 1
+                while i < text.len() && (text.byte(i).to_u64() & 192) == 128 {
+                    i += 1
+                }
+                source.push(text[from..i].clone())
+            }
+            for _ in 0..60 {
+                let broken: Vec<str> = Vec.new()
+                for c in source {
+                    broken.push(c.clone())
+                }
+                let changes = next_below(mut random, 3)
+                for _ in 0..changes + 1 {
+                    let at = next_below(mut random, broken.len())
+                    let until = std.num.min(at + next_below(mut random, 12), broken.len())
+                    let how = next_below(mut random, 3)
+                    let next: Vec<str> = Vec.new()
+                    if how == 0 {
+                        for k in 0..broken.len() {
+                            if k < at || k >= until {
+                                next.push(broken[k].clone())
+                            }
+                        }
+                    } else if how == 1 {
+                        let piece = put[next_below(mut random, put.len())].clone()
+                        for k in 0..broken.len() {
+                            if k == at {
+                                next.push(piece.clone())
+                            }
+                            next.push(broken[k].clone())
+                        }
+                    } else {
+                        let to = next_below(mut random, broken.len())
+                        for k in 0..broken.len() {
+                            if k == to {
+                                for j in at..until {
+                                    next.push(broken[j].clone())
+                                }
+                            }
+                            next.push(broken[k].clone())
+                        }
+                    }
+                    broken = move next
+                }
+                let joined = std.text.join(broken, "")
+                let checked = check(joined)
+                let _ = checked.report()
+                if checked.program is .Some(program) {
+                    let state = program.start()
+                    let now = Now.new()
+                    let tree = program.run(mut state, now)?
+                    let flat = flat_wrong(tree)
+                    if !flat.is_empty() {
+                        wrong.push("$joined: $flat")
+                    }
+                    let _ = describe(tree)
+                }
+            }
+        }
+        assert report_wrong(wrong) == 0
+    }
+}

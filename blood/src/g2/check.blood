@@ -1,0 +1,401 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What g2_check says of a G2RUSL text (g2/check.rs): G2RUSL's check, then the check of the figures in it (src/visuals),
+// whose contents G2RUSL leaves unchecked. A figure is checked with the values the text is tried with, so that one that
+// shows only when something is chosen, pressed or turned on is checked too, and what is wrong in it is told at its line
+// and column in the text, as G2RUSL tells the rest.
+
+namespace gasho.g2
+
+/// The words of a card are cut to this many characters where they are told (ReplyCard.words, and g2_check's answer).
+pub const MAX_WORDS: u64 = 4000
+/// What is told of the figures of a text at most: one wrong shape can be wrong in every item.
+priv const MAX_FIGURE_ISSUES: u64 = 20
+/// The texts whose words are remembered: the latest ones.
+priv const MAX_REMEMBERED: u64 = 512
+/// The codes of what is wrong in a figure, beside G2RUSL's ("S…", "T…", "D…").
+priv const FIGURE_ERROR: str = "F01"
+priv const FIGURE_WARNING: str = "F02"
+
+/// A text that can be placed.
+pub struct Passed {
+    /// What a reply places it by (`placed`).
+    pub ticket: str
+    /// What the card shows first, in words.
+    pub words: str
+    /// The warnings.
+    pub found: Vec<gasho.g2rusl.Diagnostic>
+}
+
+/// What `checked` finds of a text: that it can be placed, or else what is wrong in it, the errors first.
+pub enum Verdict {
+    Passes(Passed)
+    Refused(Vec<gasho.g2rusl.Diagnostic>)
+}
+
+/// Checks a text.
+pub fn checked(source: str) -> Verdict {
+    let result = gasho.g2rusl.check(source)
+    let gasho.g2rusl.Checked { program, diagnostics } = move result
+    let found = diagnostics
+    let program = match move program {
+        .Some(p) => move p
+        .None => { return Verdict.Refused(found) }
+    }
+    let state = program.start()
+    let now = gasho.g2rusl.Now.new()
+    let first = match try program.run(mut state, now) {
+        .Ok(tree) => move tree
+        .Err(stopped) => { return Verdict.Refused([stopped.diagnostic.clone()]) }
+    }
+    // A figure alone has no card to say its title.
+    let alone = !first.nodes.is_empty() && first.nodes[first.nodes.len() - 1].part is .Figure(_)
+    for d in figures(program, alone) { found.push(d.clone()) }
+    let sorted: Vec<gasho.g2rusl.Diagnostic> = []
+    for d in found {
+        if d.level == gasho.g2rusl.Level.Error { sorted.push(d.clone()) }
+    }
+    let errors = sorted.len()
+    for d in found {
+        if d.level != gasho.g2rusl.Level.Error { sorted.push(d.clone()) }
+    }
+    if errors > 0 { return Verdict.Refused(sorted) }
+    Verdict.Passes(Passed { ticket: gasho.g2rusl.ticket(source), words: gasho.util.clip(gasho.g2rusl.describe(first), MAX_WORDS), found: sorted })
+}
+
+/// What the texts checked since gasho-daemon started say, by what they are: None for one that does not pass.
+pub struct Words {
+    /// By the text's SHA-256, the latest last.
+    pub remembered: Map<str, Option<str>>
+}
+
+pub fn Words.new() -> Words {
+    Words { remembered: Map.new() }
+}
+
+priv fn key_of(source: str) -> str {
+    gasho.files.sha256(std.bytes.of_str(source))
+}
+
+/// What the card of a text shows first, in words; None for one that does not pass. What a text gets depends on nothing
+/// but itself, so it is checked once for all the sessions that place it.
+pub fn Words.of(mut w: Words, source: str) -> Option<str> {
+    let key = key_of(source)
+    if w.remembered.get_cloned_str(key) is .Some(known) { return known.clone() }
+    let found: Option<str> = match checked(source) {
+        .Passes(p) => .Some(p.words.clone())
+        .Refused(_) => .None
+    }
+    if w.remembered.len() >= MAX_REMEMBERED {
+        let first = w.remembered.keys_view()[0].clone()
+        let _ = w.remembered.shift_remove(first)
+    }
+    let _ = w.remembered.put(move key, found.clone())
+    found
+}
+
+/// What is wrong in a figure, before its place in the text is looked for.
+priv struct Wrong {
+    level: gasho.g2rusl.Level
+    /// Where the figure's tag starts, and its name.
+    tag: u64
+    name: str
+    path: str
+    message: str
+}
+
+/// What is wrong in the figures of a text, each thing once for a place: a figure is there with many values. One with
+/// something live is looked at as if it had been read: until then what it gives is empty, which a figure of it would only
+/// be told to be wrong for.
+priv fn figures(program: gasho.g2rusl.Program, alone: bool) -> Vec<gasho.g2rusl.Diagnostic> {
+    let source = program.source_text().clone()
+    let seen: Map<str, bool> = Map.new()
+    let errors: Vec<Wrong> = []
+    let warnings: Vec<Wrong> = []
+    let now = as_read(program.lives())
+    for figure in program.figures(now) {
+        let tag = figure.at
+        let name = name_at(source, tag)
+        let result = gasho.visuals.check_visual(gasho.json.write(figure.json.clone()), true)
+        for issue in result.errors {
+            note_wrong(mut seen, mut errors, gasho.g2rusl.Level.Error, tag, name, issue)
+        }
+        for issue in result.warnings {
+            // G2RUSL tells of a missing source, and looks at the card's too; the card has the title.
+            if issue.path == "source" || (!alone && issue.path == "title") { continue }
+            note_wrong(mut seen, mut warnings, gasho.g2rusl.Level.Warning, tag, name, issue)
+        }
+    }
+    // The errors before the warnings, before they are cut: a warning is not to be told in the place of an error, which
+    // keeps the ticket back.
+    let out: Vec<gasho.g2rusl.Diagnostic> = []
+    for w in errors {
+        if out.len() < MAX_FIGURE_ISSUES { out.push(told(source, w)) }
+    }
+    for w in warnings {
+        if out.len() < MAX_FIGURE_ISSUES { out.push(told(source, w)) }
+    }
+    out
+}
+
+priv fn note_wrong(mut seen: Map<str, bool>, mut all: Vec<Wrong>, level: gasho.g2rusl.Level, tag: u64, name: str, issue: gasho.visuals.Issue) {
+    let key = "$tag\u{0}${issue.path}\u{0}${issue.message}"
+    if seen.get_cloned_str(key) is .Some(_) { return }
+    let _ = seen.put(move key, true)
+    all.push(Wrong { level: level, tag: tag, name: name.clone(), path: issue.path.clone(), message: issue.message.clone() })
+}
+
+/// What is wrong in a figure, at the attribute it is in, else at the figure's tag.
+priv fn told(source: str, wrong: Wrong) -> gasho.g2rusl.Diagnostic {
+    let b = std.bytes.of_str(wrong.path)
+    let end: u64 = 0
+    while end < b.len() && b[end] != '.' && b[end] != '[' { end += 1 }
+    let field = wrong.path[0..end].clone()
+    let (at, length) = match attribute_of(source, wrong.tag + 1 + wrong.name.len(), field) {
+        .Some(at) => (at, field.len())
+        .None => (wrong.tag, wrong.name.len() + 1)
+    }
+    let place = if wrong.path.is_empty() { wrong.name.clone() } else { "${wrong.name} の ${wrong.path}" }
+    let hint = match figure_of(wrong.name) {
+        .Some(e) => "${wrong.name} の形は ${gasho.util.clip(e.shape, 300)}"
+        .None => "".clone()
+    }
+    let code = if wrong.level == gasho.g2rusl.Level.Error { FIGURE_ERROR } else { FIGURE_WARNING }
+    located(source, at, length, wrong.level, code, "$place：${wrong.message}", hint)
+}
+
+priv fn is_word_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+/// The name of the tag whose `<` is at `tag`.
+priv fn name_at(source: str, tag: u64) -> str {
+    let b = std.bytes.of_str(source)
+    let start = if tag + 1 < b.len() { tag + 1 } else { b.len() }
+    let end = start
+    while end < b.len() && is_word_byte(b[end]) { end += 1 }
+    source[start..end].clone()
+}
+
+/// What the app may come to know of these: enough for a figure of it to have its values.
+priv fn as_read(lives: Vec<gasho.g2rusl.Live>) -> gasho.g2rusl.Now {
+    let now = gasho.g2rusl.Now.new()
+    for live in lives {
+        match live {
+            .Github(which) => {
+                let pull = gasho.g2rusl.Github.new()
+                pull.state = .Some("open".clone())
+                pull.title = .Some("題".clone())
+                pull.draft = .Some(false)
+                pull.url = .Some("https://github.com/o/r/pull/1".clone())
+                pull.comments = .Some(1.0)
+                pull.additions = .Some(1.0)
+                pull.deletions = .Some(1.0)
+                pull.changed_files = .Some(1.0)
+                pull.checks = .Some("pending".clone())
+                pull.checks_done = .Some(1.0)
+                pull.checks_total = .Some(2.0)
+                let _ = now.github.put(which.clone(), move pull)
+            }
+            .Session => {
+                let s = gasho.g2rusl.Session.new()
+                s.state = .Some("busy".clone())
+                s.title = .Some("題".clone())
+                s.model = .Some("モデル".clone())
+                s.step = .Some("工程".clone())
+                s.steps_done = .Some(1.0)
+                s.steps_total = .Some(2.0)
+                now.session = .Some(move s)
+            }
+        }
+    }
+    now
+}
+
+/// Where the attribute `name` of a tag is, whose attributes start at `from`. The text has passed G2RUSL's check: its
+/// strings, comments and braces are closed.
+priv fn attribute_of(source: str, from: u64, name: str) -> Option<u64> {
+    let b = std.bytes.of_str(source)
+    let i = from
+    while i < b.len() {
+        if after_comment(source, i) is .Some(after) {
+            i = after
+            continue
+        }
+        let c = b[i]
+        if c == '>' || c == '/' { return .None }
+        if c == '"' || c == '\'' {
+            i = after_text(source, i)
+        } else if c == '{' {
+            i = after_braces(source, i)
+        } else if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+            let start = i
+            while i < b.len() && (is_word_byte(b[i]) || b[i] == '_') { i += 1 }
+            if source[start..i] == name { return .Some(start) }
+        } else {
+            i += 1
+        }
+    }
+    .None
+}
+
+/// The place after a string that starts at `at` with its quote.
+priv fn after_text(source: str, at: u64) -> u64 {
+    let b = std.bytes.of_str(source)
+    let quote = b[at]
+    let i = at + 1
+    while i < b.len() {
+        let c = b[i]
+        if c == '\\' {
+            i += 2
+        } else if c == '$' && quote == '`' && i + 1 < b.len() && b[i + 1] == '{' {
+            i = after_braces(source, i + 1)
+        } else if c == quote {
+            return i + 1
+        } else {
+            i += 1
+        }
+    }
+    b.len()
+}
+
+/// The place after the comment that starts at `at`; None when none does.
+priv fn after_comment(source: str, at: u64) -> Option<u64> {
+    let b = std.bytes.of_str(source)
+    if at + 1 >= b.len() || b[at] != '/' { return .None }
+    if b[at + 1] == '/' {
+        let i = at
+        while i < b.len() && b[i] != '\n' { i += 1 }
+        return .Some(i)
+    }
+    if b[at + 1] == '*' {
+        let i = at + 2
+        while i + 1 < b.len() {
+            if b[i] == '*' && b[i + 1] == '/' { return .Some(i + 2) }
+            i += 1
+        }
+        return .Some(b.len())
+    }
+    .None
+}
+
+/// The place after the `}` of the `{` at `at`.
+priv fn after_braces(source: str, at: u64) -> u64 {
+    let b = std.bytes.of_str(source)
+    let deep: u64 = 0
+    let i = at
+    while i < b.len() {
+        if after_comment(source, i) is .Some(after) {
+            i = after
+            continue
+        }
+        let c = b[i]
+        if c == '"' || c == '\'' || c == '`' {
+            i = after_text(source, i)
+            continue
+        }
+        if c == '{' {
+            deep += 1
+        } else if c == '}' {
+            deep -= 1
+            if deep == 0 { return i + 1 }
+        }
+        i += 1
+    }
+    b.len()
+}
+
+priv fn chars_in(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+/// A diagnostic at a place of the text, as G2RUSL makes one: its line and column, and a part of that line.
+priv fn located(source: str, at: u64, length: u64, level: gasho.g2rusl.Level, code: str, move message: str, move hint: str) -> gasho.g2rusl.Diagnostic {
+    let width: u64 = 160
+    let before: u64 = 60
+    let b = std.bytes.of_str(source)
+    let start: u64 = 0
+    let breaks: u64 = 0
+    for i in 0..at {
+        if b[i] == '\n' {
+            start = i + 1
+            breaks += 1
+        }
+    }
+    let end = start
+    while end < b.len() && b[end] != '\n' { end += 1 }
+    // As `lines` has it, without a "\r" at the end.
+    if end < b.len() && end > start && b[end - 1] == '\r' { end -= 1 }
+    let line = source[start..end].clone()
+    let column = chars_in(source[start..at].clone())
+    let from = if chars_in(line) <= width || column < before { 0u64 } else { column - before }
+    let excerpt = ""
+    let k: u64 = 0
+    for c in line.chars() {
+        if k >= from && k < from + width { std.text.push_char(mut excerpt, c) }
+        k += 1
+    }
+    gasho.g2rusl.Diagnostic {
+        level: level,
+        code: code.clone(),
+        line: 1 + breaks,
+        column: 1 + column,
+        length: if length > 1 { length } else { 1u64 },
+        message: move message,
+        excerpt: move excerpt,
+        excerpt_from: from,
+        hint: move hint,
+    }
+}
+
+priv fn reports(found: Vec<gasho.g2rusl.Diagnostic>) -> str {
+    let all: Vec<str> = []
+    for d in found { all.push(d.report()) }
+    std.text.join(all, "\n")
+}
+
+priv fn diagnostics_json(found: Vec<gasho.g2rusl.Diagnostic>) -> gasho.json.Value {
+    let all: Vec<gasho.json.Value> = []
+    for d in found { all.push(d.json()) }
+    gasho.json.Value.Arr(move all)
+}
+
+/// What g2_check answers: the text, and the same for a program (structuredContent).
+pub fn answer(source: str) -> (str, gasho.json.Value) {
+    let told = gasho.json.object_new()
+    match checked(source) {
+        .Passes(passed) => {
+            let warned = if passed.found.is_empty() {
+                "置けます。".clone()
+            } else {
+                "置けますが、警告が ${passed.found.len()} 件あります。直せるものは直して、もう一度通します。\n\n${reports(passed.found)}"
+            }
+            let text = "$warned\n\n返答には、次の 1 行だけを、そのまま置きます（文は書きません）。\n\n${placed(passed.ticket)}\n\nカードを出せない画面には、次の文が出ます。\n\n${passed.words}"
+            told.set("ok", gasho.json.Value.Bool(true))
+            told.set_str("ticket", passed.ticket)
+            told.set_str("words", passed.words)
+            told.set("diagnostics", diagnostics_json(passed.found))
+            (text, told)
+        }
+        .Refused(found) => {
+            let errors: u64 = 0
+            for d in found {
+                if d.level == gasho.g2rusl.Level.Error { errors += 1 }
+            }
+            let text = "置けません。誤りが $errors 件あります。直して、もう一度通します。\n\n${reports(found)}"
+            told.set("ok", gasho.json.Value.Bool(false))
+            told.set("diagnostics", diagnostics_json(found))
+            (text, told)
+        }
+    }
+}
+
+/// What the tool g2_check answers.
+pub fn check(source: str) -> Said {
+    let (text, told) = answer(source)
+    Said { text: move text, structured: .Some(move told), is_error: false }
+}

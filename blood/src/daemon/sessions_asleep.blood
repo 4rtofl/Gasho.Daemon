@@ -217,12 +217,12 @@ pub fn track_hibernated(mut d: gasho.daemon.Daemon, session_id: str) needs { std
     let info = new_session(session_id, cwd)
     info.name = .Some(name)
     info.status = .Idle
-    info.github = github_of(mut d, cwd)
-    info.repos = repos_of(mut d, cwd)
-    info.worktree = worktree_of(mut d, cwd)
     match tracked_index(d, session_id) {
         .Some(t) => d.sessions.tracked[t] = move info
         .None => d.sessions.tracked.push(move info)
+    }
+    if tracked_index(d, session_id) is .Some(t) {
+        if !apply_folder(mut d, t) { d.sessions.folders_wanted.push(move cwd) }
     }
     d.sessions.launch.asleep.follow_wanted.push(session_id.clone())
 }

@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     entry: "gasho.daemon.main"
     ffi: Ffi {
-        symbols: ["gn_*", "setenv", "unsetenv", "posix_openpt", "grantpt", "unlockpt", "ptsname", "open", "close", "read", "write", "dup2", "execv", "waitpid", "sysctlbyname", "openpty", "getpid", "getuid", "getppid", "gethostname", "getpwuid", "localtime_r", "setrlimit", "getrlimit", "kill", "fork", "setsid", "execvp", "_exit", "chmod", "umask", "mkdtemp", "isatty", "tcgetattr", "tcsetattr", "ioctl", "inotify_init1", "inotify_add_watch", "inotify_rm_watch", "access"]
-        linux: Link { libs: ["gasho_blood_native", "dl", "m", "pthread"], lib_dirs: ["vendor/lib"] }
+        symbols: ["gn_*", "gsw_*", "setenv", "unsetenv", "posix_openpt", "grantpt", "unlockpt", "ptsname", "open", "close", "read", "write", "dup2", "execv", "waitpid", "sysctlbyname", "openpty", "getpid", "getuid", "gethostname", "getpwuid", "localtime_r", "setrlimit", "getrlimit", "kill", "fork", "setsid", "execvp", "_exit", "chmod", "umask", "mkdtemp", "isatty", "tcgetattr", "tcsetattr", "ioctl", "inotify_init1", "inotify_add_watch", "inotify_rm_watch", "access", "getpgid", "getppid"]
+        linux: Link { libs: ["gasho_blood_native", "gcc_s", "util", "rt", "dl", "m", "pthread"], lib_dirs: ["vendor/lib"] }
     }
 }

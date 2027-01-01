@@ -103,7 +103,7 @@ priv fn at_path(text: str, path: str) -> str {
     gasho.json.write(current)
 }
 
-priv fn at_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, text: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn at_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, text: str) needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let v = match try gasho.json.parse(text) { .Ok(v) => v.clone(), .Err(_) => gasho.json.Value.Null }
     match try gasho.proto.HubToDaemon.read(move v) {
         .Ok(m) => gasho.daemon.on_message(mut d, mut l, m.clone())
@@ -126,7 +126,7 @@ priv fn at_ask(agent: str, account: str) -> str {
 }
 
 /// The main loop until a message of `kind` more than `from` of them is sent; the last one.
-priv fn at_wait(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, kind: str, from: u64) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn at_wait(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, kind: str, from: u64) -> str needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     gasho.rt.after(mut l, "test.until", "", 30000u64, 0u64)
     loop {
         if at_sent(d, kind, "").len() > from { break }
@@ -149,7 +149,7 @@ priv fn at_wait(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 
 // Rust: daemon::accounts::tests::the_capabilities_and_a_commands_result_hold_neither_a_login_file_nor_the_code_sent
 test "the capabilities and a commands result hold neither a login file nor the code sent" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-at-")?
         defer dir.close() catch { _ => {} }
         let account = "${dir.path()}/state/accounts/claude/$AT_ID"
@@ -199,7 +199,7 @@ test "the capabilities tell an api connection by its name and model" {
 
 // Rust: daemon::accounts::tests::an_api_connection_sent_from_gasho_is_added_and_its_key_is_in_neither_a_result_the_capabilities_nor_the_log
 test "an api connection sent from gasho is added and its key is in neither a result nor the capabilities" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-at-")?
         defer dir.close() catch { _ => {} }
         let d = at_daemon(dir.path(), "/bin/false", "/nonexistent/codex", "/nonexistent/agy")
@@ -235,7 +235,7 @@ test "an api connection sent from gasho is added and its key is in neither a res
 
 // Rust: daemon::accounts::tests::the_machine_s_claude_code_plan_is_the_name_home_s_claude_json_shows_and_pro_is_pro_whatever_it_shows
 test "the machine s claude code plan is the name home s claude json shows and pro is pro whatever it shows" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-at-")?
         defer dir.close() catch { _ => {} }
         // Claude Code logged in to "home", on the plan in the file `plan`: "max", which it says of Ultra as well.
@@ -263,7 +263,7 @@ test "the machine s claude code plan is the name home s claude json shows and pr
 // Rust: daemon::reads::tests::usage_get_reads_the_limits_of_the_account_it_names
 // Rust: agy_usage::tests::the_cache_tells_again_what_agy_told_within_keep_ms_for_each_account
 test "usage get reads the limits of the account it names" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-at-")?
         defer dir.close() catch { _ => {} }
         let root: str = dir.path().clone()
@@ -335,7 +335,7 @@ test "usage get reads the limits of the account it names" {
     }
 }
 
-priv fn at_usage(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, text: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn at_usage(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, text: str) -> str needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let from = at_sent(d, "usage", "").len()
     at_hub(mut d, mut l, text)
     at_wait(mut d, mut l, "usage", from)

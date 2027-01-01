@@ -1,0 +1,625 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The resources that are only data (types and ui-types of the WIT, core.rs): a session, a worktree, a call, the place of
+// a view, the app it shows in, and the screen an event came from. Their getters are answered by the shim from `$obj`;
+// their methods with arguments come to the host and are answered here.
+
+namespace gasho.wasm
+
+/// A repository of a session: its path, its folder, its GitHub repository and its branch.
+pub struct RepoOf {
+    pub path: str
+    pub dir: str
+    pub github: Option<(str, str)>
+    pub branch: Option<str>
+}
+
+/// A session, as it stood when it was read.
+pub struct Session {
+    pub id: str
+    pub machine: str
+    pub agent: str
+    pub cwd: str
+    pub name: Option<str>
+    pub managed: bool
+    pub profile: Option<str>
+    pub status: str
+    pub github: Option<(str, str)>
+    pub branch: Option<str>
+    pub repos: Vec<RepoOf>
+    // Since plugin API 2.2.
+    pub title: Option<str>
+    pub started_at: Option<u64>
+    pub last_activity_at: Option<u64>
+    pub pending_inputs: u64
+    pub background: u64
+    pub awaiting: Option<str>
+    pub previous_ids: Vec<str>
+    pub model: Option<str>
+}
+
+/// A worktree, as it stood when it was read.
+pub struct Worktree {
+    pub machine: str
+    pub path: str
+    pub branch: Option<str>
+    pub repo: Option<str>
+    pub github: Option<(str, str)>
+    pub sessions: Vec<str>
+}
+
+/// A call of methods.call.
+pub struct CallContext {
+    pub kind: str
+    pub caller: str
+    pub machine: Option<str>
+    pub session: Option<Session>
+}
+
+/// The app a view shows in.
+pub struct AppInfo {
+    pub kind: str
+    pub revision: u64
+    pub narrow: bool
+    /// A JSON object.
+    pub settings: str
+    /// In minutes.
+    pub utc_offset: i64
+    /// The person cannot see it now.
+    pub hidden: bool
+    /// What screen.keep kept there, by name.
+    pub kept: Vec<(str, str)>
+}
+
+/// Where a view shows, and for what.
+pub struct ViewContext {
+    pub slot: str
+    pub id: str
+    pub params: Vec<(str, str)>
+    pub session: Option<Session>
+    pub worktree: Option<Worktree>
+    pub selected_text: Option<str>
+    pub reply_text: Option<str>
+    pub text_before: Option<str>
+    pub text_after: Option<str>
+    pub file_path: Option<str>
+    /// name, url, media type.
+    pub attachment: Option<(str, str, Option<str>)>
+    /// The keys of the fields that the device has a draft of.
+    pub drafts: Vec<str>
+    pub app: AppInfo
+}
+
+// ---- WIT values --------------------------------------------------------------------------------------------------------
+
+pub fn opt_str(v: Option<str>) -> gasho.json.Value {
+    match v {
+        .Some(s) => gasho.json.text(s)
+        .None => gasho.json.Value.Null
+    }
+}
+
+pub fn opt_num(v: Option<u64>) -> gasho.json.Value {
+    match v {
+        .Some(n) => gasho.json.Value.UInt(n)
+        .None => gasho.json.Value.Null
+    }
+}
+
+pub fn str_list(v: Vec<str>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for s in v { out.push(gasho.json.text(s)) }
+    gasho.json.Value.Arr(move out)
+}
+
+/// list<tuple<string, string>>.
+pub fn pair_list(v: Vec<(str, str)>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for p in v {
+        let (a, b) = p.clone()
+        out.push(gasho.json.Value.Arr([gasho.json.text(a), gasho.json.text(b)]))
+    }
+    gasho.json.Value.Arr(move out)
+}
+
+pub fn github_value(g: Option<(str, str)>) -> gasho.json.Value {
+    match g {
+        .Some(p) => {
+            let (owner, name) = p.clone()
+            let o = gasho.json.object_new()
+            o.set_str("owner", owner)
+            o.set_str("name", name)
+            o
+        }
+        .None => gasho.json.Value.Null
+    }
+}
+
+/// A resource of the host, whose getters are answered from `obj`.
+pub fn resource(move obj: gasho.json.Value) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("$$obj", move obj)
+    o
+}
+
+/// A resource the host is asked about (methods, drop).
+pub fn rep_value(rep: u64) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("rep", gasho.json.Value.UInt(rep))
+    o
+}
+
+pub fn Session.to_obj(s: Session) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("id", s.id)
+    o.set_str("machine", s.machine)
+    o.set_str("agent", s.agent)
+    o.set_str("cwd", s.cwd)
+    o.set("name", opt_str(s.name))
+    o.set("managed", gasho.json.Value.Bool(s.managed))
+    o.set("profile", opt_str(s.profile))
+    o.set_str("status", s.status)
+    o.set("github", github_value(s.github))
+    o.set("branch", opt_str(s.branch))
+    let repos: Vec<gasho.json.Value> = Vec.new()
+    for r in s.repos {
+        let v = gasho.json.object_new()
+        v.set_str("path", r.path)
+        v.set_str("dir", r.dir)
+        v.set("github", github_value(r.github))
+        v.set("branch", opt_str(r.branch))
+        repos.push(move v)
+    }
+    o.set("repos", gasho.json.Value.Arr(move repos))
+    o.set("title", opt_str(s.title))
+    o.set("started-at", opt_num(s.started_at))
+    o.set("last-activity-at", opt_num(s.last_activity_at))
+    o.set("pending-inputs", gasho.json.Value.UInt(s.pending_inputs))
+    o.set("background", gasho.json.Value.UInt(s.background))
+    o.set("awaiting", opt_str(s.awaiting))
+    o.set("previous-ids", str_list(s.previous_ids))
+    o.set("model", opt_str(s.model))
+    o
+}
+
+pub fn Session.value(s: Session) -> gasho.json.Value {
+    resource(s.to_obj())
+}
+
+pub fn Worktree.value(w: Worktree) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("machine", w.machine)
+    o.set_str("path", w.path)
+    o.set("branch", opt_str(w.branch))
+    o.set("repo", opt_str(w.repo))
+    o.set("github", github_value(w.github))
+    o.set("sessions", str_list(w.sessions))
+    resource(move o)
+}
+
+pub fn CallContext.value(c: CallContext) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("kind", c.kind)
+    o.set_str("caller", c.caller)
+    o.set("machine", opt_str(c.machine))
+    let session = match c.session {
+        .Some(s) => s.value()
+        .None => gasho.json.Value.Null
+    }
+    o.set("session", move session)
+    resource(move o)
+}
+
+priv fn option_value(v: Option<str>) -> gasho.json.Value {
+    opt_str(v)
+}
+
+/// What the view shows for, to tell whether it changed (view.update): the same for the same session and worktree,
+/// however they stand, and in whatever order the params, the settings and what is kept come.
+pub fn ViewContext.key(v: ViewContext) -> str {
+    let o = gasho.json.object_new()
+    o.set_str("slot", v.slot)
+    o.set_str("id", v.id)
+    o.set("params", sorted_object(v.params))
+    let session = match v.session {
+        .Some(s) => gasho.json.Value.Arr([gasho.json.text(s.machine), gasho.json.text(s.id)])
+        .None => gasho.json.Value.Null
+    }
+    o.set("session", move session)
+    let worktree = match v.worktree {
+        .Some(w) => gasho.json.Value.Arr([gasho.json.text(w.machine), gasho.json.text(w.path)])
+        .None => gasho.json.Value.Null
+    }
+    o.set("worktree", move worktree)
+    o.set("selectedText", option_value(v.selected_text))
+    o.set("replyText", option_value(v.reply_text))
+    o.set("textBefore", option_value(v.text_before))
+    o.set("textAfter", option_value(v.text_after))
+    o.set("filePath", option_value(v.file_path))
+    let attachment = match v.attachment {
+        .Some(a) => {
+            let (name, url, media) = a.clone()
+            gasho.json.Value.Arr([gasho.json.text(name), gasho.json.text(url), opt_str(media)])
+        }
+        .None => gasho.json.Value.Null
+    }
+    o.set("attachment", move attachment)
+    o.set("drafts", str_list(v.drafts))
+    let app = gasho.json.object_new()
+    app.set_str("kind", v.app.kind)
+    app.set("revision", gasho.json.Value.UInt(v.app.revision))
+    app.set("narrow", gasho.json.Value.Bool(v.app.narrow))
+    let settings = match try gasho.json.parse(v.app.settings) {
+        .Ok(s) => sorted_value(s)
+        .Err(_) => gasho.json.text(v.app.settings)
+    }
+    app.set("settings", move settings)
+    app.set("utcOffset", gasho.json.num(v.app.utc_offset))
+    app.set("hidden", gasho.json.Value.Bool(v.app.hidden))
+    app.set("kept", sorted_object(v.app.kept))
+    o.set("app", move app)
+    gasho.json.write(o)
+}
+
+/// The last of a repeated name, in the order of the names (a map).
+priv fn sorted_object(v: Vec<(str, str)>) -> gasho.json.Value {
+    let names: Vec<str> = Vec.new()
+    let m: Map<str, str> = Map.new()
+    for p in v {
+        let (k, val) = p.clone()
+        if !m.contains(k) { names.push(k.clone()) }
+        let _ = m.put(k, val)
+    }
+    names.sort()
+    let o = gasho.json.object_new()
+    for n in names {
+        o.set_str(n, m.get_cloned_str(n) ?? "".clone())
+    }
+    o
+}
+
+/// The same value with the keys of its objects in order.
+priv fn sorted_value(v: gasho.json.Value) -> gasho.json.Value {
+    match v {
+        .Obj(m) => {
+            let keys = m.keys_view()
+            let values = m.values_view()
+            let names: Vec<str> = Vec.new()
+            for i in 0..keys.len() { names.push(keys[i].clone()) }
+            names.sort()
+            let o = gasho.json.object_new()
+            for n in names {
+                for i in 0..keys.len() {
+                    if keys[i] == n { o.set(n, sorted_value(values[i])) }
+                }
+            }
+            o
+        }
+        .Arr(a) => {
+            let out: Vec<gasho.json.Value> = Vec.new()
+            for x in a { out.push(sorted_value(x)) }
+            gasho.json.Value.Arr(move out)
+        }
+        _ => v.clone()
+    }
+}
+
+// ---- The resources with methods ----------------------------------------------------------------------------------------
+
+/// A message at the bottom of a screen (ui-types.notice-options).
+pub struct Notice {
+    pub tone: Option<str>
+    pub detail: Option<str>
+    /// A button in it: its label, and its action.
+    pub action: Option<(str, str)>
+}
+
+/// What one instance has of the host's resources with methods, and of what it asks of screens.
+pub struct UiState {
+    next_rep: u64
+    apps: Map<u64, Vec<(str, str)>>
+    screens: Map<u64, Screen>
+    notices: Map<u64, Notice>
+    pub asked: gasho.wasm.Screens
+}
+
+pub fn UiState.new() -> UiState {
+    UiState { next_rep: 0, apps: Map.new(), screens: Map.new(), notices: Map.new(), asked: gasho.wasm.Screens.new() }
+}
+
+pub fn UiState.rep(mut u: UiState) -> u64 {
+    u.next_rep += 1
+    u.next_rep
+}
+
+/// A screen to give the part: its resource.
+pub fn UiState.screen(mut u: UiState, move screen: Screen) -> gasho.json.Value {
+    let rep = u.rep()
+    let _ = u.screens.put(rep, move screen)
+    rep_value(rep)
+}
+
+/// The place of a view, to give the part.
+pub fn UiState.view_context(mut u: UiState, v: ViewContext) -> gasho.json.Value {
+    let app = gasho.json.object_new()
+    app.set_str("kind", v.app.kind)
+    app.set("revision", gasho.json.Value.UInt(v.app.revision))
+    app.set("narrow", gasho.json.Value.Bool(v.app.narrow))
+    app.set_str("settings", v.app.settings)
+    app.set("utc-offset", gasho.json.num(v.app.utc_offset))
+    app.set("visible", gasho.json.Value.Bool(!v.app.hidden))
+    let rep = u.rep()
+    let _ = u.apps.put(rep, v.app.kept.clone())
+    let app_value = resource(move app)
+    app_value.set("rep", gasho.json.Value.UInt(rep))
+    let o = gasho.json.object_new()
+    o.set_str("slot", v.slot)
+    o.set_str("id", v.id)
+    o.set("params", pair_list(v.params))
+    let session = match v.session {
+        .Some(s) => s.value()
+        .None => gasho.json.Value.Null
+    }
+    o.set("session", move session)
+    let worktree = match v.worktree {
+        .Some(w) => w.value()
+        .None => gasho.json.Value.Null
+    }
+    o.set("worktree", move worktree)
+    o.set("selected-text", opt_str(v.selected_text))
+    o.set("reply-text", opt_str(v.reply_text))
+    o.set("text-before", opt_str(v.text_before))
+    o.set("text-after", opt_str(v.text_after))
+    o.set("file-path", opt_str(v.file_path))
+    let attachment = match v.attachment {
+        .Some(a) => {
+            let (name, url, media) = a.clone()
+            let x = gasho.json.object_new()
+            x.set_str("name", name)
+            x.set_str("url", url)
+            x.set("media-type", opt_str(media))
+            x
+        }
+        .None => gasho.json.Value.Null
+    }
+    o.set("attachment", move attachment)
+    o.set("app", move app_value)
+    o.set("drafts", str_list(v.drafts))
+    resource(move o)
+}
+
+/// The part let go of a resource.
+pub fn UiState.dropped(mut u: UiState, ty: str, rep: u64) {
+    if ty.ends_with("#app-info") { let _ = u.apps.remove(rep) }
+    if ty.ends_with("#screen") { let _ = u.screens.remove(rep) }
+    if ty.ends_with("#notice-options") { let _ = u.notices.remove(rep) }
+}
+
+/// The rep of an argument that is a resource.
+pub fn arg_rep(args: Vec<gasho.json.Value>, i: u64) -> u64 {
+    if i >= args.len() { return 0 }
+    match args[i].get("rep") {
+        .Some(n) => n.as_u64() ?? 0u64
+        .None => 0u64
+    }
+}
+
+pub fn arg_str(args: Vec<gasho.json.Value>, i: u64) -> str {
+    if i >= args.len() { return "".clone() }
+    args[i].as_str() ?? "".clone()
+}
+
+pub fn arg_opt_str(args: Vec<gasho.json.Value>, i: u64) -> Option<str> {
+    if i >= args.len() { return .None }
+    args[i].as_str()
+}
+
+/// list<tuple<string, string>> as pairs.
+pub fn arg_pairs(args: Vec<gasho.json.Value>, i: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    if i >= args.len() { return out }
+    match args[i] {
+        .Arr(a) => {
+            for p in a {
+                match p {
+                    .Arr(kv) => {
+                        if kv.len() == 2 { out.push((kv[0].as_str() ?? "".clone(), kv[1].as_str() ?? "".clone())) }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn pairs_object(v: Vec<(str, str)>) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    for p in v {
+        let (k, val) = p.clone()
+        o.set_str(k, val)
+    }
+    o
+}
+
+/// result<_, plugin-error> of `user`.
+pub fn err_user(message: str) -> gasho.json.Value {
+    let e = gasho.json.object_new()
+    e.set_str("tag", "user")
+    e.set_str("val", message)
+    let o = gasho.json.object_new()
+    o.set("err", move e)
+    o
+}
+
+pub fn ok_value(move v: gasho.json.Value) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("ok", move v)
+    o
+}
+
+pub fn ok_unit() -> gasho.json.Value {
+    ok_value(gasho.json.Value.Null)
+}
+
+/// The answer of a ui-types request.
+pub struct UiAnswer {
+    /// None: the function has no result.
+    pub value: Option<gasho.json.Value>
+    /// A view whose screen is to be told after SCREEN_GATHER_MS.
+    pub gather: Option<str>
+}
+
+priv fn ui_unit(move gather: Option<str>) -> UiAnswer {
+    UiAnswer { value: .None, gather: gather }
+}
+
+priv fn ui_value(move v: gasho.json.Value) -> UiAnswer {
+    UiAnswer { value: .Some(move v), gather: .None }
+}
+
+priv fn action_of(kind: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("type", kind)
+    o
+}
+
+priv fn UiState.ask(mut u: UiState, rep: u64, move action: gasho.json.Value) -> UiAnswer {
+    let found: Option<gasho.wasm.Screen> = match u.screens.get_view(rep) {
+        .Some(s) => .Some(copy_screen(s))
+        .None => Option.None
+    }
+    if found is .Some(screen) {
+        return ui_unit(u.asked.push(screen, move action))
+    }
+    ui_unit(.None)
+}
+
+priv fn copy_screen(s: Screen) -> Screen {
+    let to = match s.to {
+        .Answer { key } => To.Answer { key: key }
+        .Later { instance } => To.Later { instance: instance.clone() }
+    }
+    Screen { to: to, permissions: s.permissions.clone() }
+}
+
+/// Answers a request of "gasho:plugin/ui-types"; None when it is not one of them.
+pub fn UiState.request(mut u: UiState, r: gasho.wasm.Request) -> Option<UiAnswer> {
+    if r.iface != "gasho:plugin/ui-types" { return .None }
+    let func = r.func.clone()
+    let args = r.args.clone()
+    if func == "[method]app-info.kept" {
+        let rep = arg_rep(args, 0)
+        let name = arg_str(args, 1)
+        let found: Option<str> = .None
+        if u.apps.get_view(rep) is .Some(kept) {
+            for p in kept {
+                let (n, v) = p.clone()
+                if n == name && found is .None { found = .Some(v) }
+            }
+        }
+        return .Some(ui_value(opt_str(found)))
+    }
+    if func == "[constructor]notice-options" {
+        let rep = u.rep()
+        let _ = u.notices.put(rep, Notice { tone: .None, detail: .None, action: .None })
+        return .Some(ui_value(rep_value(rep)))
+    }
+    if func.starts_with("[method]notice-options.") {
+        let rep = arg_rep(args, 0)
+        if u.notices.remove(rep) is .Some(n) {
+            let Notice { tone, detail, action } = move n
+            let next = Notice { tone: tone, detail: detail, action: action }
+            if func.ends_with(".set-tone") { next.tone = .Some(arg_str(args, 1)) }
+            if func.ends_with(".set-detail") { next.detail = .Some(arg_str(args, 1)) }
+            if func.ends_with(".set-action") { next.action = .Some((arg_str(args, 1), arg_str(args, 2))) }
+            let _ = u.notices.put(rep, move next)
+        }
+        return .Some(ui_unit(.None))
+    }
+    if !func.starts_with("[method]screen.") { return .None }
+    let name = func[15..func.len()].clone()
+    let screen = arg_rep(args, 0)
+    let a = action_of(name)
+    match name {
+        "open-page" | "replace-page" => {
+            a.set_str("page", arg_str(args, 1))
+            a.set("params", pairs_object(arg_pairs(args, 2)))
+        }
+        "open-panel" | "replace-panel" => {
+            a.set_str("panel", arg_str(args, 1))
+            a.set("params", pairs_object(arg_pairs(args, 2)))
+        }
+        "close-panel" => {}
+        "open-session" => {
+            a.set_str("machine", arg_str(args, 1))
+            a.set_str("sessionId", arg_str(args, 2))
+        }
+        "open-worktree-view" | "replace-worktree-view" => {
+            a.set_str("machine", arg_str(args, 1))
+            a.set_str("path", arg_str(args, 2))
+            a.set_str("view", arg_str(args, 3))
+            a.set("params", pairs_object(arg_pairs(args, 4)))
+        }
+        "open-url" => {
+            let url = arg_str(args, 1)
+            // Only https links leave Gasho (the WIT's open-url).
+            if !url.starts_with("https://") { return .Some(ui_unit(.None)) }
+            a.set_str("url", url)
+        }
+        "toast" => a.set_str("message", arg_str(args, 1))
+        "copy-text" => a.set_str("text", arg_str(args, 1))
+        "open-session-panel" => {
+            a.set_str("machine", arg_str(args, 1))
+            a.set_str("sessionId", arg_str(args, 2))
+            a.set_str("panel", arg_str(args, 3))
+            a.set("params", pairs_object(arg_pairs(args, 4)))
+        }
+        "open-gasho" => a.set_str("name", arg_str(args, 1))
+        "keep" => {
+            a.set_str("name", arg_str(args, 1))
+            if arg_opt_str(args, 2) is .Some(v) { a.set_str("value", v) }
+        }
+        "notify" => {
+            a.set_str("message", arg_str(args, 1))
+            let rep = arg_rep(args, 2)
+            let tone = "info".clone()
+            let detail: Option<str> = .None
+            let button: Option<(str, str)> = .None
+            if u.notices.remove(rep) is .Some(n) {
+                let Notice { tone: t, detail: d, action: b } = move n
+                if t is .Some(x) { tone = x.clone() }
+                detail = d
+                button = b
+            }
+            a.set_str("tone", tone)
+            if detail is .Some(d) { a.set_str("detail", d) }
+            if button is .Some(p) {
+                let (label, action) = p.clone()
+                let x = gasho.json.object_new()
+                x.set_str("label", label)
+                x.set_str("action", action)
+                a.set("action", move x)
+            }
+        }
+        "end-terminal" | "send-input" => {
+            let permission = if name == "end-terminal" { "terminal" } else { "session.input" }
+            let refused: Option<str> = match u.screens.get_view(screen) {
+                .Some(s) => s.permitted(permission)
+                .None => Option.None
+            }
+            if refused is .Some(why) { return .Some(ui_value(err_user(why))) }
+            a.set_str("machine", arg_str(args, 1))
+            a.set_str("sessionId", arg_str(args, 2))
+            if name == "send-input" { a.set_str("text", arg_str(args, 3)) }
+            let answer = u.ask(screen, move a)
+            let UiAnswer { value: _, gather } = move answer
+            return .Some(UiAnswer { value: .Some(ok_unit()), gather: gather })
+        }
+        _ => { return .None }
+    }
+    .Some(u.ask(screen, move a))
+}

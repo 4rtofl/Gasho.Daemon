@@ -284,7 +284,7 @@ layer Pane.Flow(c: Ctx, terminal: str, id: str): Pane needs { Main, Tty, std.sys
         done(Ask.SetBeforePlan { id: id.clone(), mode: mode.clone() })
     }
 
-    // The account's settings: "home"'s. unported: the settings of other accounts (accounts).
+    // The settings of the session's account.
     fn remember_fast_setting() {
         done(Ask.FastSetting { id: id.clone(), put_back: false })
     }

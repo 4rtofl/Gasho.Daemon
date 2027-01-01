@@ -281,7 +281,7 @@ priv fn given_answer(permission_id: str, decision: gasho.proto.PermissionDecisio
 }
 
 /// permission.answer of the Gasho server, its keys pressed in the fake of Claude's question.
-priv fn answer_asking(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, state: std.sync.Mutex<Asking>, move given: PermissionGiven) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn answer_asking(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, state: std.sync.Mutex<Asking>, move given: PermissionGiven) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let from = gasho.hub.outbox_of(d.hub).len()
     match answer_permission(mut d, mut l, .Hub("r1".clone()), move given) {
         .Answered { who: _, result } => { return gasho.proto.CommandResult.write(result) }
@@ -297,7 +297,7 @@ priv fn answer_asking(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
 }
 
 test "a question without a hook is shown while the session waits only for a session started from gasho" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -316,7 +316,7 @@ test "a question without a hook is shown while the session waits only for a sess
 }
 
 test "answering closes the dialog with esc then sends the answers as one message" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -337,7 +337,7 @@ test "answering closes the dialog with esc then sends the answers as one message
 }
 
 test "declining only closes the dialog, and a wrong answer, another question or a screen without it presses nothing" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -375,7 +375,7 @@ priv fn ask_payload() -> gasho.json.Value {
 /// Claude Code ended the question's hook at its timeout and asks the question in its own dialog in the terminal; the
 /// transcript does not have it yet (2.1.339). Gasho still answers it there (4rtofl/Gasho.Daemon#148).
 test "a question whose hook expired is answered on its dialog in the terminal" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -426,7 +426,7 @@ test "a question whose hook expired is answered on its dialog in the terminal" {
 
 /// The same with Claude Code 2.1.353's dialog (4rtofl/Gasho.Epic#1183).
 test "a question whose hook expired is answered on the dialog of 2 1 353 in the terminal" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -454,7 +454,7 @@ test "a question whose hook expired is answered on the dialog of 2 1 353 in the 
 /// Claude's question on the screen that no hook brought and the transcript does not have yet: shown as one to answer in
 /// the terminal, and an answer to it from Gasho is refused.
 test "a question on the screen that no hook brought is shown as undelivered" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -479,7 +479,7 @@ test "a question on the screen that no hook brought is shown as undelivered" {
 }
 
 test "a question a session was hibernated with is answered as a message kept for when it is back" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -513,7 +513,7 @@ priv fn answers_of_reply(body: str) -> str {
 }
 
 test "a question held through the hook is shown from it and answered with the answers in the tools input" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -547,7 +547,7 @@ test "a question held through the hook is shown from it and answered with the an
 // ---- session answer on the control socket ----
 
 /// `gasho-daemon session answer`: what it says; keys to press are pressed in the fake of Claude's question.
-priv fn session_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, state: std.sync.Mutex<Asking>, id: Option<str>, answers: Option<Vec<str>>) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn session_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, state: std.sync.Mutex<Asking>, id: Option<str>, answers: Option<Vec<str>>) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     match prepare_control(mut d, mut l, 7u64, "control-1", SID, id, answers) {
         .Told(line) => value(line)
         .Press(task) => {
@@ -563,7 +563,7 @@ priv fn session_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.da
 }
 
 test "session answer reads claudes question and answers each by an options name or in words" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -596,7 +596,7 @@ test "session answer reads claudes question and answers each by an options name 
 }
 
 test "session answer answers a question that only the transcript has as the next message" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -614,7 +614,7 @@ test "session answer answers a question that only the transcript has as the next
 }
 
 test "session answer answers neither a permission nor a plan" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -656,7 +656,7 @@ priv fn expect(text: str) -> str {
 
 // 4rtofl/Gasho.Epic#2066
 test "session list has claudes question while the session waits on it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -678,7 +678,7 @@ test "session list has claudes question while the session waits on it" {
 }
 
 test "session list has a permission and a plan apart from a question with what each is for" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -689,7 +689,7 @@ test "session list has a permission and a plan apart from a question with what e
 }
 
 test "session list has nothing asked once the sessions file says that it works again" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -795,7 +795,7 @@ priv fn setup_dialog(mut d: gasho.daemon.Daemon) needs { gasho.c.C } {
     note_asked_of(mut d, SID, .None, .Some(move calls))
 }
 
-priv fn answer_dialog_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, state: std.sync.Mutex<Dialog>, permission_id: str, decision: gasho.proto.PermissionDecision, move message: Option<str>) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn answer_dialog_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, state: std.sync.Mutex<Dialog>, permission_id: str, decision: gasho.proto.PermissionDecision, move message: Option<str>) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let from = gasho.hub.outbox_of(d.hub).len()
     match answer_permission(mut d, mut l, .Hub("r1".clone()), given_answer(permission_id, decision, .None, move message, .None)) {
         .Answered { who: _, result } => { return gasho.proto.CommandResult.write(result) }
@@ -815,7 +815,7 @@ priv fn dialog_text_of(screen: str) -> Option<gasho.dialogs.DialogText> needs { 
 }
 
 test "the open call is shown while the session waits on a permission prompt only for a session started from gasho" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -836,7 +836,7 @@ test "the open call is shown while the session waits on a permission prompt only
 }
 
 test "a decision this version does not know allows as typescript does" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -852,7 +852,7 @@ test "a decision this version does not know allows as typescript does" {
 }
 
 test "allowing puts the cursor on yes and presses enter" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -870,7 +870,7 @@ test "allowing puts the cursor on yes and presses enter" {
 }
 
 test "denying presses esc and sends a message given as the next message, other answers press nothing" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -895,7 +895,7 @@ test "denying presses esc and sends a message given as the next message, other a
 }
 
 test "nothing is pressed while the dialog is about another call than the cards" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -937,7 +937,7 @@ priv fn mode_of_reply(body: str) -> str {
 }
 
 test "a plan approved for auto mode while fast mode is on goes on asking before each edit and says why" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -967,7 +967,7 @@ test "a plan approved for auto mode while fast mode is on goes on asking before 
 }
 
 test "a permission request held through the hook is answered with claude codes decision and let go when answered elsewhere" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Waiting)
@@ -1008,7 +1008,7 @@ priv fn plan_of(d: gasho.daemon.Daemon) -> Option<bool> {
 }
 
 test "plan mode that claude code leaves or takes by itself shows by its hooks" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Idle)
@@ -1046,7 +1046,7 @@ priv fn add_records(file: str, records: Vec<str>) needs { std.sys.Fs, gasho.c.C 
 }
 
 /// The session's transcript, empty, followed once it has been read.
-priv fn followed_file(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, dir: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn followed_file(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, dir: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     try { gasho.fsx.make_dirs("$dir/claude/projects/p", 0o700u32)? } catch { _ => {} }
     let file = "$dir/claude/projects/p/$SID.jsonl"
     write_file(file, "")
@@ -1059,7 +1059,7 @@ priv fn followed_file(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
     file
 }
 
-priv fn spin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn spin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     gasho.rt.after(mut l, "test.until", "", ms, 0u64)
     loop {
         match gasho.rt.next(mut l) {
@@ -1077,7 +1077,7 @@ priv fn spin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     }
 }
 
-priv fn poll(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn poll(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     read_tails_now(mut d, mut l)
     spin(mut d, mut l, 50u64)
 }
@@ -1092,7 +1092,7 @@ priv fn without_name(mut d: gasho.daemon.Daemon) {
 }
 
 test "a session started without a name is named after its first message in gasho at once, and the rename waits" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Busy)
@@ -1124,7 +1124,7 @@ test "a session started without a name is named after its first message in gasho
 }
 
 test "the name from the first message gives way to a name given in the terminal" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Idle)
@@ -1144,7 +1144,7 @@ test "the name from the first message gives way to a name given in the terminal"
 }
 
 test "after a restart a rename lost with the queue is sent again and a recorded name ends it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Idle)
@@ -1175,7 +1175,7 @@ priv fn queued_command(uuid: str, prompt: str) -> Vec<str> {
 }
 
 test "a text with files taken late while claude works is found in the transcript" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Busy)
@@ -1206,7 +1206,7 @@ priv fn user_record(content: str) -> str {
 }
 
 test "what an input kept over a restart was typed as is found in the transcript" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let file = "${dir.path()}/t.jsonl"
@@ -1229,7 +1229,7 @@ test "what an input kept over a restart was typed as is found in the transcript"
 }
 
 test "claudes next tool call waits while a message is typed into its session" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Busy)
@@ -2074,7 +2074,7 @@ test "fast mode follows the accounts list for another of claude codes models" {
 }
 
 test "the model is switched before fast mode and what is on already is not asked for again" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let state = typing_state(new_typing())
@@ -2158,7 +2158,7 @@ test "every reason an answer is refused for is two sentences at most and does no
 }
 
 test "fast mode follows the latest of the transcript and the status line" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Idle)

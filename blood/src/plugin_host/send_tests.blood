@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// send/tests.rs.
+
+namespace gasho.pluginhost
+
+struct Sent {
+    line: Option<str>
+    said: Vec<str>
+}
+
+/// What goes for the message `m`, and what the log says.
+fn sent_of(m: str) -> Sent {
+    let said: Vec<str> = Vec.new()
+    let line: Option<str> = .None
+    match try gasho.proto.PluginHostToHub.read(js(m)) {
+        .Ok(msg) => line = line_of(msg, mut said)
+        .Err(_) => { assert false }
+    }
+    if line is .Some(l) {
+        assert l.len() <= MAX_LINE_OUT
+        assert (l.find("\n") ?? 0u64) == l.len() - 1
+    }
+    Sent { line: line, said: said }
+}
+
+fn line_is(s: Sent, want: str) -> bool {
+    match s.line {
+        .Some(l) => eq(js(l.trim()), want)
+        .None => false
+    }
+}
+
+test "an answer too large goes as an error with its request id" {
+    let large = "x".repeat(MAX_LINE_OUT)
+    let node = "{\"part\":{\"tag\":\"markdown\",\"val\":\"$large\"}}"
+    let all: Vec<(str, str)> = [
+        ("plugin.response", "{\"type\":\"plugin.response\",\"requestId\":\"r\",\"result\":\"$large\"}"),
+        ("plugin.response", "{\"type\":\"plugin.response\",\"requestId\":\"r\",\"error\":\"$large\"}"),
+        ("plugin.view.tree", "{\"type\":\"plugin.view.tree\",\"requestId\":\"r\",\"revision\":1,\"tree\":{\"nodes\":[$node]}}"),
+        ("plugin.view.result", "{\"type\":\"plugin.view.result\",\"requestId\":\"r\",\"screen\":[{\"type\":\"toast\",\"message\":\"$large\"}]}"),
+    ]
+    for pair in all {
+        let (kind, m) = pair.clone()
+        let s = sent_of(m)
+        assert line_is(s, "{\"type\":\"$kind\",\"requestId\":\"r\",\"error\":\"$ANSWER_TOO_LARGE\"}")
+        assert s.said.len() == 1
+        assert s.said[0].contains(kind) && s.said[0].len() < 200
+    }
+}
+
+test "what is no answer and too large is dropped and the log says its type and size only" {
+    let large = "x".repeat(MAX_LINE_OUT)
+    let s = sent_of("{\"type\":\"plugin.shared.set\",\"requestId\":\"r\",\"plugin\":\"p\",\"key\":\"k\",\"value\":\"$large\"}")
+    assert s.line is .None
+    assert s.said.len() == 1
+    assert s.said[0].contains("(plugin.shared.set)") && s.said[0].contains(" bytes") && s.said[0].len() < 200
+}
+
+test "a line as long as gasho hub reads goes as it is" {
+    let around = match sent_of("{\"type\":\"plugin.response\",\"requestId\":\"r\",\"result\":\"\"}").line {
+        .Some(l) => l.len()
+        .None => 0u64
+    }
+    assert around > 0
+    let fill = "x".repeat(MAX_LINE_OUT - around)
+    let m = "{\"type\":\"plugin.response\",\"requestId\":\"r\",\"result\":\"$fill\"}"
+    let s = sent_of(m)
+    assert line_is(s, m)
+    assert s.said.len() == 0
+}

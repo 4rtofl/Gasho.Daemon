@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// turns/tests.rs's tests of what runs in a turn (the host holds a turn until the compiled event), and imports/tests.rs.
+
+namespace gasho.pluginhost
+
+fn has_compiled_of(r: Rig, dir: str, bytes: Vec<u8>) -> bool needs { std.sys.Fs, gasho.wasm.Shim } {
+    let cache = gasho.wasm.ComponentCache.new("$dir/cache")
+    let key = if r.h.engine is .Some(e) { e.compat_key() } else { "".clone() }
+    cache.has_compiled(key, gasho.wasm.sha256_hex(bytes))
+}
+
+fn waiting(r: Rig) -> u64 {
+    r.h.turns.count_waiting()
+}
+
+test "what is not wanted any more is not run and the next has its turn" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path())
+            let v2 = other_version(bytes, "2")
+            r.hold()
+            let _ = r.start_plugin("a", "1.0.0", bytes, "{}")
+            r.send("{\"type\":\"plugin.stop\",\"plugin\":\"a\"}")
+            let _ = r.start_plugin("b", "1.0.0", v2, "{}")
+            assert waiting(r) == 2
+            r.let_go()
+            let _ = r.state("b", "running")
+            assert !has_compiled_of(r, tmp.path(), bytes)
+            assert has_compiled_of(r, tmp.path(), v2)
+            r.close()
+        }
+    }
+}
+
+test "a turn lasts until its work has ended also when nobody waits for it" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path())
+            let v2 = other_version(bytes, "2")
+            let _ = r.start_plugin("a", "1.0.0", bytes, "{}")
+            r.send("{\"type\":\"plugin.stop\",\"plugin\":\"a\"}")
+            let _ = r.start_plugin("b", "1.0.0", v2, "{}")
+            // The compile of "a" goes on, with its turn.
+            assert waiting(r) == 1
+            let _ = r.state("b", "running")
+            assert waiting(r) == 0
+            r.close()
+        }
+    }
+}
+
+test "compiled code is loaded without a turn" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path())
+            let v2 = other_version(bytes, "2")
+            let _ = r.start_plugin("a", "1.0.0", bytes, "{}")
+            let _ = r.state("a", "running")
+            r.hold()
+            let _ = r.start_plugin("b", "1.0.0", bytes, "{}")
+            assert waiting(r) == 0
+            let _ = r.state("b", "running")
+            let _ = r.start_plugin("c", "1.0.0", v2, "{}")
+            assert waiting(r) == 1
+            // Compiled code that is broken is compiled again, in its turn.
+            let cache = gasho.wasm.ComponentCache.new("${tmp.path()}/cache")
+            let key = if r.h.engine is .Some(e) { e.compat_key() } else { "".clone() }
+            let compiled = cache.compiled_path(key, gasho.wasm.sha256_hex(bytes))
+            std.sys.Fs.remove(compiled)?
+            std.sys.Fs.write(compiled, bytes_of("broken"))?
+            let _ = r.start_plugin("d", "1.0.0", bytes, "{}")
+            assert waiting(r) == 2
+            r.let_go()
+            let _ = r.state("c", "running")
+            let _ = r.state("d", "running")
+            assert has_compiled_of(r, tmp.path(), bytes)
+            r.close()
+        }
+    }
+}
+
+fn option_import(mut r: Rig, inst: u64, func: str, move args: Vec<gasho.json.Value>) needs { gasho.wasm.Shim, std.sys.Clock, std.mem.Arena } {
+    r.h.import(gasho.wasm.Request { inst: inst, req: 999999u64, call: .None, iface: "gasho:plugin/daemons".clone(), func: func.clone(), args: move args })
+}
+
+fn options_left(r: Rig, inst: u64) -> u64 {
+    match r.h.parts.get_view(inst) {
+        .Some(p) => p.options.len()
+        .None => 99u64
+    }
+}
+
+test "the options a part gives a call do not stay in the hosts table" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let inst: u64 = 0
+            if r.h.slot.get_view("probe") is .Some(s) {
+                if s.part is .Some(i) { inst = i }
+            }
+            assert inst != 0
+            let too_much = jt(gasho.json.text("n".repeat(4194304)))
+            for params in ["{}".clone(), "{".clone(), too_much] {
+                option_import(mut r, inst, "[constructor]call-options", Vec.new())
+                assert options_left(r, inst) == 1
+                let rep: u64 = 0
+                if r.h.parts.get_view(inst) is .Some(p) { rep = p.options.keys_view()[0] }
+                option_import(mut r, inst, "[method]call-options.set-summary", [gasho.wasm.rep_value(rep), gasho.json.text("#17 のラベルを変える")])
+                assert options_left(r, inst) == 1
+                option_import(mut r, inst, "call-with", [gasho.json.text("m1"), gasho.json.text("relabel"), gasho.json.text(params), gasho.wasm.rep_value(rep)])
+                assert options_left(r, inst) == 0
+            }
+            // Only the one that could be sent went to gasho-hub.
+            r.pump()
+            let calls: u64 = 0
+            for line in r.unread {
+                if line.contains("\"type\":\"daemons.call\"") { calls += 1 }
+            }
+            assert calls == 1
+            r.close()
+        }
+    }
+}

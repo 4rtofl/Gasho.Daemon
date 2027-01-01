@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// A view's tree (interface parts, revision 1; Rust: wasm-host/src/tree.rs): the checks a host makes before it sends
+/// one (`check`), its JSON in jco's shape (protocol's PluginTree: a variant is {"tag", "val"}, a record's fields in
+/// camelCase, an enum in WIT's kebab-case, an option its value or left out), and the events the screens send back
+/// (`event_from_json`). The tree comes as the WIT's JSON (wasm-shim's "WIT values as JSON").
+namespace gasho.wasm.tree
+
+/// The most nodes a tree may have.
+pub const MAX_NODES: u64 = 10000
+/// The most nodes that may be inside one another: an app draws them with its stack, a node in the one that holds it.
+pub const MAX_DEPTH: u64 = 64
+/// The most a tree may be as JSON, in bytes.
+pub const MAX_JSON: u64 = 4194304
+
+pub const EMPTY_TREE: str = "画面の木に node がありません。"
+
+/// Why a tree or an event is not taken, for the person.
+pub struct Refused {
+    message: str
+}
+
+pub fn refused(message: str) -> Refused {
+    Refused { message: message.clone() }
+}
+
+/// Fails for a tree of `nodes` nodes that is too large.
+pub fn too_many(nodes: u64) fails { Refused } {
+    if nodes > MAX_NODES {
+        fail refused("画面の木の node が多すぎます（$nodes 個。$MAX_NODES 個まで）。")
+    }
+}
+
+/// `depth` itself, or a failure where a node has more than MAX_DEPTH nodes inside one another, itself among them.
+pub fn too_deep(depth: u64) -> u64 fails { Refused } {
+    if depth > MAX_DEPTH {
+        fail refused("画面の木の入れ子が深すぎます（$depth 段。$MAX_DEPTH 段まで）。")
+    }
+    depth
+}
+
+/// The tree's JSON, when it is not too large.
+pub fn in_size(move tree: gasho.json.Value) -> gasho.json.Value fails { Refused } {
+    let size = gasho.json.write(tree).len()
+    if size > MAX_JSON {
+        fail refused("画面の木が大きすぎます（$size バイト。$MAX_JSON バイトまで）。")
+    }
+    tree
+}
+
+// ---- Reading the WIT's JSON and building the protocol's ---------------------------------------------------------------
+
+/// A copy of the member `key`; null when there is none.
+pub fn at(v: gasho.json.Value, key: str) -> gasho.json.Value {
+    v.get(key) ?? gasho.json.Value.Null
+}
+
+/// The items of the array at `key` (copies); none when it is not an array.
+pub fn items_at(v: gasho.json.Value, key: str) -> Vec<gasho.json.Value> {
+    items(at(v, key))
+}
+
+pub fn items(move v: gasho.json.Value) -> Vec<gasho.json.Value> {
+    match move v {
+        .Arr(a) => move a
+        _ => []
+    }
+}
+
+/// The case of a variant.
+pub fn case_of(v: gasho.json.Value) -> str {
+    v.str_at("tag") ?? "".clone()
+}
+
+/// "side-first" as the JSON writes it: "sideFirst".
+pub fn camel(name: str) -> str {
+    let b = std.bytes.of_str(name)
+    let out = std.bytes.Bytes.new()
+    let up = false
+    for c in b {
+        if c == '-' {
+            up = true
+        } else if up && c >= 'a' && c <= 'z' {
+            out.push_byte(c - 32)
+            up = false
+        } else {
+            out.push_byte(c)
+            up = false
+        }
+    }
+    out.to_str() catch { _ => "".clone() }
+}
+
+/// The record `v` of the WIT: its `fields` (their WIT names, parted by blanks) in that order, by their names in
+/// camelCase, without those that are none.
+pub fn record(v: gasho.json.Value, fields: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    for name in fields.split(" ") {
+        let item = at(v, name)
+        if !item.is_null() {
+            let key = camel(name)
+            o.set(key, move item)
+        }
+    }
+    o
+}
+
+/// Replaces the member `key` by what `f` makes of it; nothing when there is none.
+pub fn map_at(mut o: gasho.json.Value, key: str, f: gasho.json.Value -> gasho.json.Value) {
+    if o.get(key) is .Some(x) {
+        let made = f(x)
+        o.set(key, move made)
+    }
+}
+
+/// `f` of each item of an array.
+pub fn each_of(v: gasho.json.Value, f: gasho.json.Value -> gasho.json.Value) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = []
+    match v {
+        .Arr(a) => {
+            for i in 0..a.len() {
+                out.push(f(a[i]))
+            }
+        }
+        _ => {}
+    }
+    gasho.json.Value.Arr(move out)
+}
+
+/// {"tag": t, "val": val}
+pub fn tag(t: str, move val: gasho.json.Value) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("tag", t)
+    o.set("val", move val)
+    o
+}
+
+/// {"tag": t}
+pub fn bare(t: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("tag", t)
+    o
+}
+
+/// The node numbers of the list `v`.
+pub fn push_ids(mut out: Vec<u64>, v: gasho.json.Value) {
+    match v {
+        .Arr(a) => {
+            for i in 0..a.len() {
+                if a[i].as_u64() is .Some(n) {
+                    out.push(n)
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The node number that `v` is, when it is one (an option's none is not).
+pub fn push_id(mut out: Vec<u64>, v: gasho.json.Value) {
+    if v.as_u64() is .Some(n) {
+        out.push(n)
+    }
+}

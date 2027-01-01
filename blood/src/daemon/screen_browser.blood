@@ -1,0 +1,212 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/browser.rs: the sessions' browsers (browser/), what gasho-daemon hands them of the Gasho server's messages and
+// of the sessions, and what it does for them: their descriptors, timers, threads and messages.
+
+namespace gasho.daemon.screen
+
+/// How often the browsers are held against the lists of sessions.
+pub const BROWSERS_SWEEP_MS: u64 = 60000u64
+
+/// A browser.open whose session is looked for.
+pub struct Opened {
+    pub view_id: str
+    pub session_id: str
+    pub width: i64
+    pub height: i64
+    pub scale: f64
+    pub url: Option<str>
+}
+
+/// A watched descriptor of the browsers, by its token.
+pub struct Watched {
+    pub token: u64
+    pub fd: i32
+}
+
+/// A thread's job and where it reports.
+struct Task {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    job: gasho.browser.Job
+}
+
+/// Makes the browsers if there are none: their folders are read then.
+pub fn browsers(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    if d.screen.browsers.len() == 0u64 {
+        d.screen.browsers.push(gasho.browser.browsers_new(d.cfg.state_dir, gasho.terminals.own_clean_env()))
+    }
+}
+
+/// The messages of the views; the rest is given back.
+pub fn on_browser_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    browsers(mut d)
+    d.screen.browsers[0].c.pending = d.hub.pending()
+    match move m {
+        .BrowserOpen(o) => {
+            let open = Opened { view_id: o.r#view.clone(), session_id: o.session_id.clone(), width: o.width, height: o.height, scale: o.scale, url: o.url.clone() }
+            // Before anything is waited for: a browser.close may come next.
+            d.screen.browsers[0].begin(open.view_id)
+            // As a terminal finds its session.
+            if there_is(d, open.session_id) || d.sessions.refreshed {
+                open_found(mut d, open)
+            } else {
+                gasho.daemon.sessions.wait_first_refresh(mut d, mut l, gasho.daemon.sessions.Waiter.BrowserOpen { view_id: open.view_id.clone(), session_id: open.session_id.clone(), width: open.width, height: open.height, scale: open.scale, url: open.url.clone() })
+            }
+            .None
+        }
+        other => d.screen.browsers[0].on_message(move other)
+    }
+}
+
+/// Whether there is such a session, of Claude Code, Codex or an ACP agent.
+priv fn there_is(d: gasho.daemon.Daemon, session_id: str) -> bool {
+    gasho.daemon.sessions.knows_session(d, session_id)
+}
+
+/// Opens the view, or says that there is no such session.
+pub fn open_found(mut d: gasho.daemon.Daemon, o: Opened) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    browsers(mut d)
+    d.screen.browsers[0].c.pending = d.hub.pending()
+    if there_is(d, o.session_id) {
+        d.screen.browsers[0].open_begun(o.view_id, o.session_id, o.width, o.height, o.scale, o.url)
+    } else {
+        d.screen.browsers[0].no_session(o.view_id)
+    }
+}
+
+/// SessionInfo.browser of each session whose browser runs.
+pub fn with_browsers(d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
+    if d.screen.browsers.len() == 0u64 { return }
+    for i in 0..sessions.len() {
+        sessions[i].browser = d.screen.browsers[0].info(sessions[i].session_id)
+    }
+}
+
+/// The session has another ID now.
+pub fn rekey_browser(mut d: gasho.daemon.Daemon, from: str, to: str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    browsers(mut d)
+    d.screen.browsers[0].rekey(from, to)
+}
+
+/// The session was removed: its Chromium ends, and its data goes.
+pub fn remove_browser(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    browsers(mut d)
+    d.screen.browsers[0].remove(session_id)
+}
+
+/// Ends the browsers of the sessions that are over without having been removed here (every minute, from the start).
+pub fn sweep_browsers(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    if !d.sessions.refreshed { return }
+    browsers(mut d)
+    for id in d.screen.browsers[0].session_ids() {
+        let there = there_is(d, id)
+        d.screen.browsers[0].seen(id, there)
+    }
+}
+
+pub fn start_sweep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Clock } {
+    gasho.rt.after(mut l, "screen.browser.sweep", "", BROWSERS_SWEEP_MS, BROWSERS_SWEEP_MS)
+}
+
+pub fn on_browser_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    if name == "screen.browser.sweep" {
+        sweep_browsers(mut d)
+        return
+    }
+    if d.screen.browsers.len() == 0u64 { return }
+    d.screen.browsers[0].c.pending = d.hub.pending()
+    d.screen.browsers[0].on_timer(name, arg)
+}
+
+pub fn on_browser_fd(mut d: gasho.daemon.Daemon, token: u64) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    if d.screen.browsers.len() == 0u64 { return }
+    for w in d.screen.watched {
+        if w.token == token {
+            let fd = w.fd
+            d.screen.browsers[0].c.pending = d.hub.pending()
+            let _ = d.screen.browsers[0].on_fd(fd)
+            return
+        }
+    }
+}
+
+pub fn on_browser_came(mut d: gasho.daemon.Daemon, move came: gasho.browser.Came) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    if d.screen.browsers.len() == 0u64 { return }
+    d.screen.browsers[0].on_came(move came)
+}
+
+/// The connection to the Gasho server was made: every view of the one before is gone.
+pub fn close_browser_views(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    if d.screen.browsers.len() == 0u64 { return }
+    d.screen.browsers[0].close_views()
+}
+
+/// Does what the browsers asked for since the last time: sends, logs, watches, sets timers and starts threads. Called
+/// after every event of the main loop.
+pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if d.screen.browsers.len() == 0u64 { return }
+    let out = std.mem.replace(mut d.screen.browsers[0].c.out, [])
+    for m in move out { d.hub.send(move m) }
+    let logs = std.mem.replace(mut d.screen.browsers[0].c.logs, [])
+    for line in logs { gasho.util.log(line) }
+    let wants = std.mem.replace(mut d.screen.browsers[0].c.wants, [])
+    for w in move wants {
+        match move w {
+            .Watch { fd } => {
+                let token = gasho.rt.token(mut l)
+                let owned = std.os.from_raw(fd)
+                let _ = gasho.rt.watch(mut l, token, owned.borrow())
+                let _ = std.os.into_raw(move owned)
+                d.screen.watched.push(Watched { token: token, fd: fd })
+            }
+            .Unwatch { fd } => {
+                let owned = std.os.from_raw(fd)
+                gasho.rt.unwatch(mut l, owned.borrow())
+                let _ = std.os.into_raw(move owned)
+                let i: u64 = 0
+                while i < d.screen.watched.len() {
+                    if d.screen.watched[i].fd == fd {
+                        let _ = try d.screen.watched.remove(i)
+                    } else {
+                        i += 1
+                    }
+                }
+            }
+            .Close { fd } => gasho.c.C.fd_close(fd)
+            .After { name, arg, ms } => gasho.rt.after(mut l, name, arg, ms, 0u64)
+            .Job(job) => start_job(mut d, mut l, move job)
+        }
+    }
+    if d.screen.browsers[0].c.info_changed {
+        d.screen.browsers[0].c.info_changed = false
+        gasho.daemon.sessions.schedule_emit(mut d, mut l)
+    }
+}
+
+priv fn start_job(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move job: gasho.browser.Job) needs { std.sys.Threads, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let task = Task { post: gasho.rt.post(l), job: move job }
+    if !gasho.rt.spawn(mut l, move task, job_thread, job_lost) { d.hub.notes.push("could not start a thread of the browsers' part") }
+}
+
+priv fn job_lost(move task: Task) {
+    let Task { post, job: _ } = move task
+    gasho.rt.done(move post)
+}
+
+priv fn job_thread(move task: Task) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let Task { post, job } = move task
+    provide { std.mem.Arena } {
+        gasho.browser.do_job(move job, { came =>
+            let _ = gasho.rt.send(post, gasho.daemon.Event.Screen(gasho.daemon.screen.Event.Came(came.clone())), { move e => gasho.daemon.drop_event(move e) })
+        })
+    }
+    gasho.rt.done(move post)
+}
+
+/// gasho-daemon ends: no Chromium stays.
+pub fn stop_browsers(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    if d.screen.browsers.len() == 0u64 { return }
+    d.screen.browsers[0].stop_all()
+}

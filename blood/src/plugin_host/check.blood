@@ -1,0 +1,135 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `gasho-plugin-host check <hub.wasm>` (check.rs): runs a component as a hub part, in a folder of its own that is removed
+// after, calls its method "echo" and draws its view "ok" (a page), and says what it answered, how long it took to run and
+// how much memory this process had (the most, before and after). For CI.
+
+namespace gasho.pluginhost
+
+const START_WAIT_MS: u64 = 120000
+
+/// A new folder under `parent` for check to run in, that only this user can enter: it holds the compiled code check
+/// loads, which runs as native code, so no folder another put there before (under $TMPDIR, where all may write) is taken.
+pub fn work_dir(parent: str) -> str needs { gasho.wasm.Sys } fails { gasho.wasm.Fail } {
+    gasho.wasm.new_temp_dir("$parent/gasho-plugin-host-check-")?
+}
+
+fn check(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } fails { gasho.wasm.Fail } {
+    if args.len() != 2 { fail gasho.wasm.Fail { message: "gasho-plugin-host check <hub.wasm>".clone() } }
+    let file = args[1].clone()
+    let path = if file.starts_with("/") { file.clone() } else { "${gasho.util.current_dir()}/$file" }
+    let bytes = match try std.sys.Fs.read(path) {
+        .Ok(b) => b
+        .Err(e) => { fail gasho.wasm.Fail { message: "$file: $e" } }
+    }
+    let sha = gasho.wasm.sha256_hex(bytes)
+    let dir = match try work_dir(gasho.util.tmp_dir()) {
+        .Ok(d) => d
+        .Err(e) => { fail gasho.wasm.Fail { message: "$$TMPDIR: ${e.message}" } }
+    }
+    let before = gasho.wasm.Sys.max_rss()
+    let h = Host.new("$dir/cache")
+    let result = try run_check(mut h, dir, path, sha)
+    let after = gasho.wasm.Sys.max_rss()
+    let _ = try std.sys.Fs.remove_tree(dir)
+    let out = result?
+    out.set("maxRssBefore", gasho.json.num(before.to_i64()))
+    out.set("maxRssAfter", gasho.json.num(after.to_i64()))
+    gasho.json.write(out)
+}
+
+/// One turn of the host, until something happens or `at` (std.sys.Clock.now()).
+pub fn Host.step(mut h: Host, at: u64) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    h.events()
+    h.fire()
+    h.draw_deferred()
+    h.events()
+    for line in h.logs { std.sys.Stdio.eprintln(line.clone()) }
+    h.logs.clear()
+    if h.out.len() > 0 { return }
+    let now = std.sys.Clock.now()
+    let wait: u64 = if at > now { (at - now) / 1000000 } else { 0u64 }
+    if h.wait_ms() is .Some(ms) { wait = min_u64(wait, ms) }
+    let fds: Vec<i32> = [h.event_fd()]
+    let events: Vec<i32> = [1i32]
+    let _ = gasho.c.C.poll(fds, mut events, wait.to_i64())
+    h.events()
+}
+
+/// The next line the host writes that is of `kind`; None after `ms`.
+pub fn Host.answer(mut h: Host, kind: str, ms: u64) -> Option<gasho.json.Value> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let at = std.sys.Clock.now() + ms * 1000000
+    loop {
+        while h.out.len() > 0 {
+            match try h.out.remove(0) {
+                .Ok(line) => {
+                    match try gasho.json.parse(line) {
+                        .Ok(v) => {
+                            if v.str_at("type") == .Some(kind.clone()) { return .Some(move v) }
+                        }
+                        .Err(_) => {}
+                    }
+                }
+                .Err(_) => break,
+            }
+        }
+        if std.sys.Clock.now() >= at { return .None }
+        h.step(at)
+    }
+    .None
+}
+
+fn no_answer() -> gasho.wasm.Fail {
+    gasho.wasm.Fail { message: NO_ANSWER.clone() }
+}
+
+/// The answer's error, as a failure.
+fn checked(a: Option<gasho.json.Value>) -> gasho.json.Value fails { gasho.wasm.Fail } {
+    let v = match a {
+        .Some(v) => v.clone()
+        .None => { fail no_answer() }
+    }
+    if v.str_at("error") is .Some(e) { fail gasho.wasm.Fail { message: e.clone() } }
+    v
+}
+
+fn run_check(mut h: Host, dir: str, path: str, sha: str) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } fails { gasho.wasm.Fail } {
+    let started = std.sys.Clock.now()
+    h.start(Start { plugin: "check".clone(), version: "0.0.0".clone(), api: gasho.wasm.API.clone(), sha256: sha.clone(), path: path.clone(), data_dir: "$dir/data/check", settings: gasho.json.object_new(), shared: gasho.json.object_new(), permissions: Vec.new() })
+    loop {
+        let all_running = true
+        for s in h.status() {
+            if s.state is .Failed {
+                // The log says why first.
+                for line in h.logs { std.sys.Stdio.eprintln(line.clone()) }
+                h.logs.clear()
+                fail gasho.wasm.Fail { message: s.error.clone() ?? "".clone() }
+            }
+            if !(s.state is .Running) { all_running = false }
+        }
+        if all_running { break }
+        if std.sys.Clock.now() - started > START_WAIT_MS * 1000000 { fail gasho.wasm.Fail { message: "component が動き出しませんでした。".clone() } }
+        h.out.clear()
+        h.step(std.sys.Clock.now() + 20000000)
+    }
+    let ran = (std.sys.Clock.now() - started) / 1000000
+    h.out.clear()
+    h.line("{\"type\":\"plugin.request\",\"requestId\":\"echo\",\"plugin\":\"check\",\"method\":\"echo\",\"params\":{\"check\":true},\"caller\":\"app\",\"timeoutMs\":30000}")
+    let echo = checked(h.answer("plugin.response", 31000))?
+    h.line("{\"type\":\"plugin.view.render\",\"requestId\":\"ok\",\"plugin\":\"check\",\"instance\":\"check\",\"view\":{\"slot\":\"page\",\"id\":\"ok\",\"app\":{\"kind\":\"check\",\"revision\":2,\"narrow\":false,\"settings\":{}}}}")
+    let tree = checked(h.answer("plugin.view.tree", 31000))?
+    h.stop_all()
+    let until = std.sys.Clock.now() + 7000000000
+    while !h.stopped() && std.sys.Clock.now() < until {
+        h.out.clear()
+        h.step(until)
+    }
+    let out = gasho.json.object_new()
+    out.set("echo", echo.get("result") ?? gasho.json.Value.Null)
+    let _ = tree
+    out.set("tree", h.drawn.clone() ?? gasho.json.Value.Null)
+    out.set("startedInMs", gasho.json.num(ran.to_i64()))
+    out
+}

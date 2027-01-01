@@ -1,0 +1,345 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.wasm.tree
+
+/// The revision of the parts these are.
+pub const REVISION: u32 = 1
+
+/// The nodes `part` (a variant: {"tag", "val"}) holds.
+pub fn children(part: gasho.json.Value) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let kind = case_of(part)
+    let v = at(part, "val")
+    match kind {
+        "stack" | "disclosure" | "form" | "group" => push_ids(mut out, at(v, "children"))
+        "scroll" => push_id(mut out, at(v, "child"))
+        "section" => {
+            push_ids(mut out, at(v, "trailing"))
+            push_ids(mut out, at(v, "children"))
+        }
+        "empty" => push_id(mut out, at(v, "action"))
+        "callout" => push_ids(mut out, at(v, "actions"))
+        "tabs" => {
+            for t in items_at(v, "tabs") {
+                push_id(mut out, at(t, "child"))
+            }
+        }
+        "rows" => push_ids(mut out, v)
+        "row" => push_ids(mut out, at(v, "trailing"))
+        "table" => {
+            for r in items_at(v, "rows") {
+                push_ids(mut out, r)
+            }
+        }
+        "board" => {
+            for c in items_at(v, "columns") {
+                push_ids(mut out, at(c, "cards"))
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The tree as JSON, once checked: each part holds only nodes before it, a node is held at most once, and it is no
+/// larger than MAX_NODES and MAX_JSON, nor deeper than MAX_DEPTH. A tree with no nodes only where `empty` may be
+/// (contributions where the plugin adds nothing).
+pub fn check(tree: gasho.json.Value, empty: bool) -> gasho.json.Value fails { Refused } {
+    let nodes = items_at(tree, "nodes")
+    let n = nodes.len()
+    if n == 0 && !empty {
+        fail refused(EMPTY_TREE)
+    }
+    too_many(n)?
+    let held = Vec.filled(n, false)
+    // How many nodes are inside one another in each, itself among them: those it holds are before it.
+    let depth: Vec<u64> = Vec.filled(n, 1)
+    for i in 0..n {
+        let part = at(nodes[i], "part")
+        for c in children(part) {
+            if c >= i {
+                fail refused("画面の木の node $i が、前でない node $c を指しています。")
+            }
+            if held[c] {
+                fail refused("画面の木の node $c が、2 か所に入っています。")
+            }
+            held[c] = true
+            let under = depth[c] + 1
+            let mine = depth[i]
+            depth[i] = too_deep(std.num.max(mine, under))?
+        }
+    }
+    in_size(to_json(tree))?
+}
+
+priv fn session_ref_json(v: gasho.json.Value) -> gasho.json.Value {
+    record(v, "machine session-id")
+}
+
+priv fn menu_item_json(v: gasho.json.Value) -> gasho.json.Value {
+    record(v, "label action icon danger disabled")
+}
+
+priv fn tab_json(v: gasho.json.Value) -> gasho.json.Value {
+    record(v, "id label badge child")
+}
+
+priv fn option_json(v: gasho.json.Value) -> gasho.json.Value {
+    record(v, "value label")
+}
+
+priv fn column_json(v: gasho.json.Value) -> gasho.json.Value {
+    record(v, "label numeric")
+}
+
+priv fn board_column_json(v: gasho.json.Value) -> gasho.json.Value {
+    record(v, "id title cards")
+}
+
+priv fn menu_items(v: gasho.json.Value) -> gasho.json.Value {
+    each_of(v, menu_item_json)
+}
+
+priv fn tab_list(v: gasho.json.Value) -> gasho.json.Value {
+    each_of(v, tab_json)
+}
+
+priv fn option_list(v: gasho.json.Value) -> gasho.json.Value {
+    each_of(v, option_json)
+}
+
+priv fn column_list(v: gasho.json.Value) -> gasho.json.Value {
+    each_of(v, column_json)
+}
+
+priv fn board_column_list(v: gasho.json.Value) -> gasho.json.Value {
+    each_of(v, board_column_json)
+}
+
+priv fn part_json(part: gasho.json.Value) -> gasho.json.Value {
+    let kind = case_of(part)
+    let v = at(part, "val")
+    match kind {
+        "divider" => bare("divider")
+        "stack" => tag("stack", record(v, "direction gap align spread children"))
+        "scroll" => tag("scroll", record(v, "max-height child"))
+        "section" => tag("section", record(v, "title trailing children"))
+        "text" => tag("text", record(v, "text style tone max-lines selectable"))
+        "code" => tag("code", record(v, "text language max-lines"))
+        "image" => tag("image", record(v, "src alt max-width"))
+        "badge" => tag("badge", record(v, "label tone icon"))
+        "time" => tag("time", record(v, "at format"))
+        "progress" => tag("progress", record(v, "label value"))
+        "empty" => tag("empty", record(v, "title body action"))
+        "callout" => tag("callout", record(v, "tone title body actions"))
+        "button" => tag("button", record(v, "label action style icon disabled confirm"))
+        "link" => tag("link", record(v, "label url"))
+        "menu" => {
+            let o = record(v, "label icon items")
+            map_at(mut o, "items", menu_items)
+            tag("menu", move o)
+        }
+        "tabs" => {
+            let o = record(v, "tabs selected on-change")
+            map_at(mut o, "tabs", tab_list)
+            tag("tabs", move o)
+        }
+        "disclosure" => tag("disclosure", record(v, "summary open children"))
+        "form" => tag("form", record(v, "action submit-label children"))
+        "field" => tag("field", record(v, "name label kind value placeholder on-change"))
+        "select" => {
+            let o = record(v, "name label options value on-change")
+            map_at(mut o, "options", option_list)
+            tag("select", move o)
+        }
+        "checkbox" => tag("checkbox", record(v, "name label checked switch on-change"))
+        "row" => tag("row", record(v, "title subtitle icon trailing action selected"))
+        "table" => {
+            let o = record(v, "columns rows")
+            map_at(mut o, "columns", column_list)
+            tag("table", move o)
+        }
+        "board" => {
+            let o = record(v, "columns on-move")
+            map_at(mut o, "columns", board_column_list)
+            tag("board", move o)
+        }
+        "terminal" => tag("terminal", session_ref_json(v))
+        "transcript" => tag("transcript", session_ref_json(v))
+        "message-input" => {
+            let o = record(v, "session placeholder")
+            map_at(mut o, "session", session_ref_json)
+            tag("message-input", move o)
+        }
+        "group" => tag("group", record(v, "id title icon collapsed children on-drop"))
+        "session-item" => tag("session-item", session_ref_json(v))
+        "worktree-item" => tag("worktree-item", record(v, "machine path"))
+        // markdown, diff, icon and rows: a string or a list, as it is.
+        other => tag(other, v.clone())
+    }
+}
+
+priv fn node_json(n: gasho.json.Value) -> gasho.json.Value {
+    let o = record(n, "part key")
+    map_at(mut o, "part", part_json)
+    o
+}
+
+/// The tree as JSON (protocol's PluginTree), unchecked.
+pub fn to_json(tree: gasho.json.Value) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("nodes", each_of(at(tree, "nodes"), node_json))
+    o
+}
+
+/// The text at `key` of a screen's event.
+pub fn str_of(v: gasho.json.Value, key: str) -> str fails { Refused } {
+    match v.str_at(key) {
+        .Some(s) => s.clone()
+        .None => { fail refused("$key がありません。") }
+    }
+}
+
+/// {"machine", "session-id"} from an event's {"machine", "sessionId"}.
+priv fn session_ref_of(v: gasho.json.Value) -> gasho.json.Value fails { Refused } {
+    let machine = str_of(v, "machine")?
+    let session = str_of(v, "sessionId")?
+    let o = gasho.json.object_new()
+    o.set_str("machine", machine)
+    o.set_str("session-id", session)
+    o
+}
+
+priv fn field_value_of(v: gasho.json.Value) -> gasho.json.Value fails { Refused } {
+    let kind = v.str_at("tag") ?? "".clone()
+    let val = at(v, "val")
+    match kind {
+        "text" => tag("text", gasho.json.Value.Str(val.as_str() ?? "".clone()))
+        "flag" => tag("flag", gasho.json.Value.Bool(val.as_bool() ?? false))
+        _ => { fail refused("フォームの値の形が正しくありません。") }
+    }
+}
+
+priv fn form_of(val: gasho.json.Value) -> gasho.json.Value fails { Refused } {
+    let fields = match val {
+        .Arr(a) => a.clone()
+        _ => { fail refused("form の値がありません。") }
+    }
+    let out: Vec<gasho.json.Value> = []
+    for f in fields {
+        let pair = items(f.clone())
+        if pair.len() != 2 {
+            fail refused("form の値の形が正しくありません。")
+        }
+        let name = match pair[0].as_str() {
+            .Some(s) => s.clone()
+            .None => { fail refused("form の値の名前がありません。") }
+        }
+        let value = field_value_of(pair[1])?
+        let made: Vec<gasho.json.Value> = []
+        made.push(gasho.json.Value.Str(move name))
+        made.push(move value)
+        out.push(gasho.json.Value.Arr(move made))
+    }
+    gasho.json.Value.Arr(move out)
+}
+
+/// A u32 at `key`.
+pub fn u32_at(v: gasho.json.Value, key: str) -> Option<u64> {
+    match at(v, key).as_u64() {
+        .Some(n) => if n <= 4294967295u64 { .Some(n) } else { .None }
+        .None => .None
+    }
+}
+
+priv fn move_of(m: gasho.json.Value) -> gasho.json.Value fails { Refused } {
+    let card = str_of(m, "card")?
+    let from = str_of(m, "fromColumn")?
+    let to = str_of(m, "toColumn")?
+    let index = match u32_at(m, "index") {
+        .Some(n) => n
+        .None => { fail refused("index がありません。") }
+    }
+    let o = gasho.json.object_new()
+    o.set_str("card", card)
+    o.set_str("from-column", from)
+    o.set_str("to-column", to)
+    o.set("index", gasho.json.Value.UInt(index))
+    o
+}
+
+priv fn drop_of(d: gasho.json.Value) -> gasho.json.Value fails { Refused } {
+    let inner = match d.get("val") {
+        .Some(x) => move x
+        .None => { fail refused("drop の値がありません。") }
+    }
+    match d.str_at("tag") ?? "".clone() {
+        "session" => tag("session", session_ref_of(inner)?)
+        "worktree" => {
+            let machine = str_of(inner, "machine")?
+            let path = str_of(inner, "path")?
+            let o = gasho.json.object_new()
+            o.set_str("machine", machine)
+            o.set_str("path", path)
+            tag("worktree", move o)
+        }
+        _ => { fail refused("drop の値の形が正しくありません。") }
+    }
+}
+
+/// The WIT's ui-event of `action`, `key` and `value`.
+pub fn ui_event(v: gasho.json.Value, move value: gasho.json.Value) -> gasho.json.Value fails { Refused } {
+    let action = str_of(v, "action")?
+    let key = match v.str_at("key") {
+        .Some(s) => gasho.json.Value.Str(s.clone())
+        .None => gasho.json.Value.Null
+    }
+    let o = gasho.json.object_new()
+    o.set_str("action", action)
+    o.set("key", move key)
+    o.set("value", move value)
+    o
+}
+
+/// An event from a screen (protocol's PluginUiEvent), as the WIT's ui-event.
+pub fn event_from_json(v: gasho.json.Value) -> gasho.json.Value fails { Refused } {
+    let value = match v.get("value") {
+        .Some(x) => move x
+        .None => { fail refused("value がありません。") }
+    }
+    let val = value.get("val")
+    let kind = value.str_at("tag") ?? "".clone()
+    let made = match kind {
+        "none" => bare("none")
+        "text" => {
+            let t = if val is .Some(x) { x.as_str() ?? "".clone() } else { "".clone() }
+            tag("text", gasho.json.Value.Str(move t))
+        }
+        "flag" => {
+            let f = if val is .Some(x) { x.as_bool() ?? false } else { false }
+            tag("flag", gasho.json.Value.Bool(f))
+        }
+        "form" => {
+            let fields = val ?? gasho.json.Value.Null
+            tag("form", form_of(fields)?)
+        }
+        "move" => {
+            let m = match move val {
+                .Some(x) => move x
+                .None => { fail refused("move の値がありません。") }
+            }
+            tag("move", move_of(m)?)
+        }
+        "drop" => {
+            let d = match move val {
+                .Some(x) => move x
+                .None => { fail refused("drop の値がありません。") }
+            }
+            tag("drop", drop_of(d)?)
+        }
+        _ => { fail refused("この形の値は受けられません。") }
+    }
+    ui_event(v, move made)?
+}

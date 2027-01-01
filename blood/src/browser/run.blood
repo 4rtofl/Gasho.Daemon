@@ -1,0 +1,1958 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/run.rs: the browser of one session: its Chromium, its tabs and the views on them. What the apps ask, what
+// Chromium tells, and what comes of anything that takes time arrive here one after the other on the main loop, so
+// nothing here waits: a page that hangs holds up nobody. A call to Chromium keeps what to do with its answer
+// (cdp.blood: Then) and has a timer; what would block runs on a thread that posts what came of it (browsers.blood:
+// Want, Job, Came).
+//
+// Nothing of what a page shows, what is typed, or where a tab goes is logged.
+
+namespace gasho.browser
+
+/// How long changes of the state are gathered.
+const STATE_GATHER_MS: u64 = 50u64
+/// Pictures wait while this much waits to be written to the Gasho server: the conversations and terminals go first.
+const PENDING_LIMIT: u64 = 524288u64
+const PENDING_CHECK_MS: u64 = 100u64
+/// The most base64 characters of a picture that the Gasho server passes on.
+const PICTURE_LIMIT: u64 = 4194304u64
+/// How long Chromium runs while it is not in use (in_use).
+pub const IDLE_MS: u64 = 1800000u64
+const TABS: u64 = 20u64
+/// A page may take as long as Chromium lets it to begin to answer.
+const GO_WAIT_MS: u64 = 300000u64
+/// A window that a page opens this soon after something was pressed in it is shown to who pressed.
+const PRESSED_MS: u64 = 5000u64
+/// The tries of a tab's history, a tenth of a second apart.
+const HISTORY_TRIES: u64 = 30u64
+
+const NO_TAB: str = "そのタブは、もうありません。"
+const TOO_MANY: str = "この working server で同時に動かせるブラウザーの数を超えました。使っていないブラウザーを閉じてください。"
+
+/// What is done with an answer of Chromium.
+pub enum Then {
+    /// An input was done: the next of its tab is sent.
+    Input { tab: str, session: str }
+    Went { tab: str, trip: u64 }
+    Created { tab: str }
+    Settled { tab: str, session: str }
+    /// The history of a tab, to tell whether it can go back and forward.
+    Read { tab: str, session: str, tries: u64 }
+    /// The history of a tab, to go to the entry before or after.
+    Step { session: str, forward: bool, tries: u64 }
+    Hello
+    Targets
+    Download
+    Attach
+    /// gasho.at of a browser.element.get.
+    At { join: u64 }
+    Described { join: u64 }
+    Tree { join: u64 }
+    Selected { view_id: str, tab: str, request_id: str }
+    Chose { view_id: str, gave_up: bool, picked: bool }
+    Marked { view_id: str, tab: str, frame: Frame, marks: Vec<gasho.proto.BrowserMark> }
+}
+
+/// One browser.element.get that waits.
+pub struct Join {
+    pub id: u64
+    pub view_id: str
+    pub tab: str
+    pub request_id: str
+    pub url: str
+    pub session: str
+    pub object: str
+    pub described: Option<Result<gasho.json.Value, str>>
+    pub tree: Option<Result<gasho.json.Value, str>>
+}
+
+pub enum Status {
+    /// Let go while it was not in use.
+    Resting
+    Starting
+    Ready
+    Missing(Option<str>)
+    Installing(u64)
+    Failed(str)
+}
+
+/// The Chromium of a run, there while `on`.
+pub struct Proc {
+    pub on: bool
+    /// It answered and tells of its pages.
+    pub ready: bool
+    pub chromium: Chromium
+    pub cdp: Cdp
+    /// The targets that are no tab: the page it was started with, which keeps it running without a tab, and those that
+    /// were closed.
+    pub others: Vec<str>
+    /// What it told before it was ready.
+    pub early: Vec<CdpEvent>
+    /// The number of this Chromium (Run.epoch), for its timers.
+    pub epoch: u64
+}
+
+pub fn no_proc() -> Proc {
+    Proc { on: false, ready: false, chromium: no_chromium(), cdp: cdp_closed(), others: Vec.new(), early: Vec.new(), epoch: 0u64 }
+}
+
+/// What waits for the data folder: one Chromium at a time, and none while it is removed.
+pub enum Held {
+    Start
+    Wipe { view_id: str, request_id: str }
+    Remove
+}
+
+pub struct ViewEntry {
+    pub id: str
+    pub v: View
+}
+
+pub struct Unclaimed {
+    pub target: str
+    pub session: str
+}
+
+pub struct Run {
+    /// Its place in Common.slots.
+    pub key: u64
+    pub folder: str
+    /// The session's ID changed, or the session is over.
+    pub ending: bool
+    /// The data folder goes with it.
+    pub forget: bool
+    pub status: Status
+    pub proc: Proc
+    /// The data folder is used by a Chromium (also one that ends), a wipe or the removal.
+    pub holding: bool
+    pub held: Vec<Held>
+    /// The epoch whose start waits for its timer.
+    launching: Option<u64>
+    /// Counts the Chromiums: what is told of one before is late.
+    pub epoch: u64
+    pub tabs: Vec<Tab>
+    tab_ids: u64
+    last_tab: Option<str>
+    /// Targets that came before the answer to who asked for them, with their sessions.
+    unclaimed: Vec<Unclaimed>
+    pub views: Vec<ViewEntry>
+    frames: u64
+    lists: u64
+    state_due: bool
+    frames_due: bool
+    unused_since: Option<u64>
+    idle_armed: Option<u64>
+    flush_armed: bool
+    joins: Vec<Join>
+    joined: u64
+    /// Calls that ended with their connection, still to be heard.
+    pub failed: Vec<Finished>
+    /// The process group, while its Chromium runs.
+    pub group: Option<i32>
+}
+
+pub fn run_new(key: u64, folder: str) -> Run {
+    Run { key: key, folder: folder.clone(), ending: false, forget: false, status: .Resting, proc: no_proc(), holding: false, held: Vec.new(), launching: .None, epoch: 0u64, tabs: Vec.new(), tab_ids: 0u64, last_tab: .None, unclaimed: Vec.new(), views: Vec.new(), frames: 0u64, lists: 0u64, state_due: false, frames_due: false, unused_since: .None, idle_armed: .None, flush_armed: false, joins: Vec.new(), joined: 0u64, failed: Vec.new(), group: .None }
+}
+
+// --- Small helpers ---
+
+priv fn jtext(s: str) -> gasho.json.Value {
+    gasho.json.text(s)
+}
+
+priv fn pair(key: str, move v: gasho.json.Value) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set(key, move v)
+    o
+}
+
+priv fn empty() -> gasho.json.Value {
+    gasho.json.object_new()
+}
+
+fn mono_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000000
+}
+
+priv fn view_at(r: Run, view_id: str) -> Option<u64> {
+    for i in 0..r.views.len() {
+        if r.views[i].id == view_id { return .Some(i) }
+    }
+    .None
+}
+
+fn tab_at(r: Run, id: str) -> Option<u64> {
+    for i in 0..r.tabs.len() {
+        if r.tabs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn shows(v: View, tab: str) -> bool {
+    match v.tab {
+        .Some(t) => t == tab
+        .None => false
+    }
+}
+
+priv fn Run.send(r: Run, mut c: Common, move m: gasho.proto.DaemonToHub) {
+    c.out.push(move m)
+}
+
+priv fn Run.refuse(r: Run, mut c: Common, view_id: str, message: str, error: str) {
+    c.out.push(refused_message(view_id, message, error))
+}
+
+pub fn refused_message(view_id: str, message: str, error: str) -> gasho.proto.DaemonToHub {
+    gasho.proto.DaemonToHub.BrowserRefused(gasho.proto.DaemonToHubBrowserRefused { error: error.clone(), message: message.clone(), request_id: .None, seq: .None, r#view: .Some(view_id.clone()) })
+}
+
+// --- Calls ---
+
+/// Asks Chromium, and does `then` with the answer, at most `wait` ms later.
+priv fn Run.call(mut r: Run, mut c: Common, session: Option<str>, method: str, move params: gasho.json.Value, move then: Then, wait: u64) needs { gasho.c.C } {
+    if !r.proc.on {
+        r.failed.push(Finished { key: r.key, id: 0u64, pending: Pending { method: method.clone(), then: move then, epoch: r.epoch }, result: .Err(ENDED.clone()) })
+        return
+    }
+    match cdp_send(mut r.proc.cdp, session, method, move params) {
+        .Some(id) => {
+            let _ = r.proc.cdp.waiting.put("$id", Pending { method: method.clone(), then: move then, epoch: r.proc.epoch })
+            c.wants.push(Want.After { name: "screen.browser.call".clone(), arg: "${r.key}:${r.proc.epoch}:$id", ms: wait })
+        }
+        .None => r.failed.push(Finished { key: r.key, id: 0u64, pending: Pending { method: method.clone(), then: move then, epoch: r.epoch }, result: .Err(ENDED.clone()) })
+    }
+}
+
+priv fn Run.tell(mut r: Run, session: Option<str>, method: str, move params: gasho.json.Value) needs { gasho.c.C } {
+    if r.proc.on { cdp_tell(mut r.proc.cdp, session, method, move params) }
+}
+
+// --- Chromium ---
+
+/// Starts Chromium, if there is room for one more.
+pub fn Run.begin(mut r: Run, mut c: Common) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    if take_room(mut c, r.key) {
+        r.start(mut c)
+    } else {
+        r.status = .Failed(TOO_MANY.clone())
+        r.changed(mut c)
+    }
+}
+
+/// Starts Chromium once no other uses the data folder.
+priv fn Run.start(mut r: Run, mut c: Common) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    r.epoch += 1
+    r.status = .Starting
+    r.held.push(Held.Start)
+    r.next_held(mut c)
+    r.changed(mut c)
+}
+
+/// Gives the data folder to who waits first, if nobody has it.
+pub fn Run.next_held(mut r: Run, mut c: Common) {
+    if r.holding || r.held.len() == 0u64 { return }
+    let next = r.held[0].clone()
+    let _ = try r.held.remove(0)
+    r.holding = true
+    match move next {
+        .Start => {
+            r.launching = .Some(r.epoch)
+            c.wants.push(Want.After { name: "screen.browser.launch".clone(), arg: "${r.key}:${r.epoch}", ms: 0u64 })
+        }
+        .Wipe { view_id, request_id } => {
+            c.wants.push(Want.Job(Job.Wipe { key: r.key, view_id: move view_id, request_id: move request_id, data: gasho.util.join(r.folder, "data") }))
+        }
+        .Remove => {
+            c.wants.push(Want.Job(Job.Remove { key: r.key, folder: r.folder.clone() }))
+        }
+    }
+}
+
+/// The data folder is free again.
+pub fn Run.release(mut r: Run, mut c: Common) {
+    r.holding = false
+    r.next_held(mut c)
+}
+
+priv fn Run.not_started(mut r: Run, mut c: Common, missing: bool, error: str) needs { std.sys.Fs } {
+    if missing {
+        // Said before the download, which would be of no use.
+        if c.source.download.is_some() && source_barred(c.source) {
+            r.status = .Failed(INSTALL_ONE.clone())
+        } else if c.source.download.is_none() {
+            r.status = .Missing(.Some("この working server 用の Chromium は配られていません。Chrome か Chromium を入れてください。".clone()))
+        } else {
+            r.status = .Missing(.None)
+        }
+    } else {
+        c.logs.push("browser: a session's Chromium did not start".clone())
+        r.status = .Failed(error.clone())
+    }
+    r.changed(mut c)
+}
+
+/// The start whose timer fired: finds the program, starts it, and greets it.
+pub fn Run.launch(mut r: Run, mut c: Common, epoch: u64) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    if r.launching != .Some(epoch) { return }
+    r.launching = .None
+    let program = match source_find(c.source, gasho.util.join(c.dir, "chromium")) {
+        .Some(p) => move p
+        .None => {
+            r.release(mut c)
+            r.not_started(mut c, true, "")
+            return
+        }
+    }
+    c.count += 1
+    let started = start_chromium(program, gasho.util.join(r.folder, "data"), gasho.util.join(c.dir, "shim"), c.env, "${c.pid}-${c.made}-${c.count}")
+    match move started {
+        .Err(e) => {
+            r.release(mut c)
+            r.not_started(mut c, false, e)
+        }
+        .Ok(s) => {
+            let Started { chromium, fd } = move s
+            r.proc = no_proc()
+            r.proc.on = true
+            r.proc.epoch = r.epoch
+            r.group = .Some(chromium.group)
+            c.wants.push(Want.Watch { fd: fd })
+            c.wants.push(Want.Watch { fd: chromium.err_fd })
+            r.proc.chromium = move chromium
+            r.proc.cdp = cdp_over(fd)
+            r.call(mut c, .None, "Browser.getVersion", empty(), Then.Hello, START_WAIT_MS)
+        }
+    }
+}
+
+/// Takes a Chromium out of the run: its descriptors are closed, and its group killed at once.
+priv fn Run.drop_proc(mut r: Run, mut c: Common) needs { gasho.c.C } {
+    if !r.proc.on { return }
+    r.proc.on = false
+    r.group = .None
+    let fd = r.proc.cdp.fd
+    cdp_end(mut r.proc.cdp, r.key, mut r.failed)
+    if fd >= 0 { close_later(mut c, fd) }
+    if r.proc.chromium.err_fd >= 0 {
+        close_later(mut c, r.proc.chromium.err_fd)
+        r.proc.chromium.err_fd = -1i32
+    }
+    r.proc.chromium.kill()
+    r.proc = no_proc()
+}
+
+/// The start failed at a call: why, from what it wrote.
+priv fn Run.start_failed(mut r: Run, mut c: Common, error: str, greeting: bool) needs { std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    r.proc.chromium.kill()
+    let words = if greeting {
+        r.proc.chromium.drain(1000u64)
+        why_not(r.proc.chromium.lines(), error)
+    } else {
+        "Chromium を起動できませんでした：$error"
+    }
+    r.drop_proc(mut c)
+    r.release(mut c)
+    r.not_started(mut c, false, words)
+}
+
+/// Chromium answered and tells of its pages.
+priv fn Run.started(mut r: Run, mut c: Common) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.mem.Arena, std.sys.Net, std.sys.Unix } {
+    r.proc.ready = true
+    r.proc.chromium.keep = false
+    r.proc.chromium.said = Vec.new()
+    r.status = .Ready
+    r.tend_all(mut c)
+    r.changed(mut c)
+    let early: Vec<CdpEvent> = []
+    for e in r.proc.early { early.push(CdpEvent { session: e.session.clone(), method: e.method.clone(), params: e.params.clone() }) }
+    r.proc.early = Vec.new()
+    for e in move early { r.on_event(mut c, move e) }
+}
+
+/// Lets go of Chromium, or of its start; the tabs stay. What runs ends beside, and the next waits for it.
+pub fn Run.stop(mut r: Run, mut c: Common) needs { gasho.c.C, std.sys.Clock } {
+    r.close_lists(mut c, .All)
+    r.epoch += 1
+    let waiting: Vec<Held> = []
+    for h in r.held {
+        if !(h is .Start) { waiting.push(h.clone()) }
+    }
+    r.held = move waiting
+    if r.launching.is_some() {
+        r.launching = .None
+        r.release(mut c)
+    } else if r.proc.on {
+        if r.proc.ready {
+            r.end_proc(mut c)
+        } else {
+            r.drop_proc(mut c)
+            r.release(mut c)
+        }
+    }
+    r.unclaimed = Vec.new()
+    for i in 0..r.tabs.len() { r.tabs[i].lose() }
+    // What is still told of this Chromium is not heard (epoch): the pictures of the next wait for no marks of it.
+    for i in 0..r.views.len() { r.views[i].v.measuring = false }
+}
+
+/// Asks a Chromium to end, and gives the rest to a thread, which keeps the data folder held until none of its
+/// processes runs.
+priv fn Run.end_proc(mut r: Run, mut c: Common) needs { gasho.c.C } {
+    let call = cdp_send(mut r.proc.cdp, .None, "Browser.close", empty()) ?? 0u64
+    let fd = r.proc.cdp.fd
+    cdp_end(mut r.proc.cdp, r.key, mut r.failed)
+    let err_fd = r.proc.chromium.err_fd
+    if fd >= 0 { c.wants.push(Want.Unwatch { fd: fd }) }
+    if err_fd >= 0 { c.wants.push(Want.Unwatch { fd: err_fd }) }
+    c.wants.push(Want.Job(Job.End { key: r.key, ending: Ending { pid: r.proc.chromium.pid, group: r.proc.chromium.group, fd: fd, err_fd: err_fd, call: call } }))
+    r.proc = no_proc()
+    r.group = .None
+}
+
+pub fn Run.rest(mut r: Run, mut c: Common) needs { gasho.c.C, std.sys.Clock } {
+    if r.status is .Ready || r.status is .Starting {
+        r.stop(mut c)
+        r.status = .Resting
+    }
+}
+
+/// Chromium ended by itself.
+priv fn Run.lost(mut r: Run, mut c: Common) needs { gasho.c.C, std.sys.Clock } {
+    if !r.proc.ready {
+        // The calls of the start are told, and say why.
+        cdp_end(mut r.proc.cdp, r.key, mut r.failed)
+        return
+    }
+    c.logs.push("browser: a session's Chromium ended by itself".clone())
+    r.stop(mut c)
+    r.status = .Failed("Chromium が途中で終わりました。開き直してください。".clone())
+    r.changed(mut c)
+}
+
+/// The end of the run: its views are told when the session is gone, its Chromium ends, and its folder goes if so.
+pub fn Run.quit(mut r: Run, mut c: Common, forget: bool) needs { gasho.c.C, std.sys.Clock } {
+    r.ending = true
+    r.forget = forget
+    if forget {
+        let views: Vec<str> = []
+        for v in r.views { views.push(v.id.clone()) }
+        r.views = Vec.new()
+        for v in views {
+            r.send(mut c, gasho.proto.DaemonToHub.BrowserClosed(gasho.proto.DaemonToHubBrowserClosed { error: "セッションが終わりました。".clone(), r#view: v.clone() }))
+        }
+    }
+    r.stop(mut c)
+    if forget {
+        r.held.push(Held.Remove)
+        r.next_held(mut c)
+    }
+}
+
+pub fn Run.install(mut r: Run, mut c: Common) needs { std.sys.Clock } {
+    let d = match c.source.download {
+        .Some(x) => Download { url: x.url.clone(), file: x.file.clone(), sha256: x.sha256.clone(), size: x.size, version: x.version.clone() }
+        .None => { return }
+    }
+    if !(r.status is .Missing) { return }
+    r.status = .Installing(0u64)
+    // At once: it may be over before a state that waits would go.
+    r.send_states(mut c)
+    c.count += 1
+    c.wants.push(Want.Job(Job.Install { key: r.key, dir: gasho.util.join(c.dir, "chromium"), download: move d, name: "${c.pid}-${c.made}-${c.count}", lock: c.install_lock }))
+}
+
+pub fn Run.progress(mut r: Run, mut c: Common, received: u64) {
+    if r.status is .Installing {
+        r.status = .Installing(received)
+        r.changed(mut c)
+    }
+}
+
+pub fn Run.installed(mut r: Run, mut c: Common, error: Option<str>) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    match error {
+        .None => r.begin(mut c)
+        .Some(e) => {
+            r.status = .Missing(.Some(e.clone()))
+            r.changed(mut c)
+        }
+    }
+}
+
+// --- The state ---
+
+/// Whether it is being used, so that it is let go neither after a while nor for the room of another: an app shows it.
+/// (An agent that operates it without a view is to count here: 4rtofl/Gasho.Daemon#430.)
+pub fn Run.in_use(r: Run) -> bool {
+    for v in r.views {
+        if v.v.shown { return true }
+    }
+    false
+}
+
+/// The state is sent soon, with what else changes meanwhile.
+pub fn Run.changed(mut r: Run, mut c: Common) {
+    if !r.state_due {
+        r.state_due = true
+        c.wants.push(Want.After { name: "screen.browser.states".clone(), arg: "${r.key}", ms: STATE_GATHER_MS })
+    }
+}
+
+pub fn Run.send_states(mut r: Run, mut c: Common) {
+    r.state_due = false
+    let tabs: Vec<gasho.proto.BrowserTab> = []
+    for t in r.tabs { tabs.push(t.info()) }
+    let status: gasho.proto.BrowserStatus = .Starting
+    let error: Option<str> = .None
+    let install: Option<gasho.proto.BrowserInstall> = .None
+    match r.status {
+        .Resting | .Starting => {}
+        .Ready => { status = .Ready }
+        .Missing(e) => {
+            status = .Missing
+            error = e.clone()
+        }
+        .Failed(e) => {
+            status = .Failed
+            error = .Some(e.clone())
+        }
+        .Installing(received) => {
+            status = .Installing
+            let total: Option<i64> = match c.source.download {
+                .Some(d) => .Some(d.size.to_i64())
+                .None => .None
+            }
+            install = .Some(gasho.proto.BrowserInstall { received: received.to_i64(), total: total })
+        }
+    }
+    for i in 0..r.views.len() {
+        r.views[i].v.told_tab = r.views[i].v.tab.clone()
+        let state = gasho.proto.DaemonToHubBrowserState { agent: .None, error: error.clone(), install: install.clone(), status: status, tab: r.views[i].v.tab.clone(), tabs: tabs.clone(), r#view: r.views[i].id.clone() }
+        c.out.push(gasho.proto.DaemonToHub.BrowserState(move state))
+    }
+}
+
+// --- The views ---
+
+pub fn Run.open(mut r: Run, mut c: Common, view_id: str, size: Size, url: Option<str>) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    let wanted: Option<str> = .None
+    if url is .Some(u) {
+        match to_open(u) {
+            .Ok(x) => { wanted = .Some(move x) }
+            .Err(e) => {
+                forget_view(mut c, view_id)
+                r.send(mut c, opened_refused(view_id, .Invalid, e))
+                return
+            }
+        }
+    }
+    if !(r.status is .Starting || r.status is .Ready || r.status is .Installing) {
+        if !take_room(mut c, r.key) {
+            forget_view(mut c, view_id)
+            r.send(mut c, opened_refused(view_id, .Limit, TOO_MANY))
+            return
+        }
+        r.start(mut c)
+    }
+    let there: Option<str> = .None
+    if wanted is .Some(u) {
+        for t in r.tabs {
+            if there.is_none() && t.address() == u { there = .Some(t.id.clone()) }
+        }
+    }
+    let tab = "".clone()
+    match move there {
+        .Some(t) => { tab = move t }
+        .None => if r.tabs.len() == 0u64 || (wanted.is_some() && r.tabs.len() < TABS) {
+            tab = r.add_tab(mut c, size, .None)
+            if wanted is .Some(u) { r.go(mut c, tab, u) }
+        } else {
+            let last: Option<str> = .None
+            if r.last_tab is .Some(l) {
+                if tab_at(r, l).is_some() { last = .Some(l.clone()) }
+            }
+            tab = last ?? r.tabs[0].id.clone()
+        }
+    }
+    r.send(mut c, gasho.proto.DaemonToHub.BrowserOpened(gasho.proto.DaemonToHubBrowserOpened { error: .None, reason: .None, r#view: view_id.clone() }))
+    if view_at(r, view_id) is .Some(i) { let _ = try r.views.remove(i) }
+    r.views.push(ViewEntry { id: view_id.clone(), v: view_new(size) })
+    r.look(mut c, view_id, tab)
+    r.send_states(mut c)
+    r.deliver(mut c, view_id)
+}
+
+/// The view shows the tab, which takes its size.
+priv fn Run.look(mut r: Run, mut c: Common, view_id: str, tab: str) needs { gasho.c.C, std.sys.Clock } {
+    let i = match view_at(r, view_id) { .Some(x) => x, .None => { return } }
+    let before = r.views[i].v.tab.clone()
+    r.views[i].v.tab = .Some(tab.clone())
+    r.views[i].v.again()
+    r.close_lists(mut c, .ViewNotTab { view_id: view_id.clone(), tab: tab.clone() })
+    r.last_tab = .Some(tab.clone())
+    r.take_size(mut c, view_id)
+    if before is .Some(b) {
+        if b != tab { r.tend(mut c, b) }
+    }
+    r.changed(mut c)
+    if tab_at(r, tab) is .Some(t) {
+        if r.tabs[t].field is .Some(field) {
+            r.send_field(mut c, .Some(view_id.clone()), tab, .Some(field.clone()))
+        }
+    }
+}
+
+/// The tab that the view shows takes the view's size: that of who looked last.
+priv fn Run.take_size(mut r: Run, mut c: Common, view_id: str) needs { gasho.c.C, std.sys.Clock } {
+    let i = match view_at(r, view_id) { .Some(x) => x, .None => { return } }
+    let size = r.views[i].v.size
+    let shown = r.views[i].v.shown
+    let tab = match r.views[i].v.tab { .Some(t) => t.clone(), .None => { return } }
+    if shown {
+        if tab_at(r, tab) is .Some(t) {
+            if !size_same(r.tabs[t].size, size) {
+                r.close_lists(mut c, .Tab(tab.clone()))
+                r.tabs[t].level = 0u64
+                r.tabs[t].size = size
+            }
+        }
+    }
+    r.tend(mut c, tab)
+}
+
+/// Sends the view the newest picture of its tab, if it wants one and it may go now.
+pub fn Run.deliver(mut r: Run, mut c: Common, view_id: str) needs { gasho.c.C, std.sys.Clock } {
+    let i = match view_at(r, view_id) { .Some(x) => x, .None => { return } }
+    let tab = match r.views[i].v.tab { .Some(t) => t.clone(), .None => { return } }
+    let t = match tab_at(r, tab) { .Some(x) => x, .None => { return } }
+    let n = match r.tabs[t].latest { .Some(f) => f.n, .None => { return } }
+    if !r.views[i].v.wants(n) { return }
+    if c.pending > PENDING_LIMIT {
+        if !r.frames_due {
+            r.frames_due = true
+            c.wants.push(Want.After { name: "screen.browser.frames".clone(), arg: "${r.key}", ms: PENDING_CHECK_MS })
+        }
+        return
+    }
+    let marks: Vec<gasho.proto.BrowserMark> = []
+    let set: Option<Vec<gasho.proto.BrowserMark>> = try r.views[i].v.marks.get(tab.clone())
+    if move set is .Some(m) { marks = move m }
+    let frame = match r.tabs[t].latest { .Some(f) => frame_copy(f), .None => { return } }
+    r.views[i].v.takes(n)
+    if marks.len() == 0u64 {
+        r.send_picture(mut c, view_id, tab, frame, .None)
+        return
+    }
+    r.views[i].v.measuring = true
+    // Without a page to read, each mark is told without a place.
+    let world: Option<i64> = if r.proc.on && r.tabs[t].target.on { r.tabs[t].target.world } else { .None }
+    match world {
+        .Some(w) => {
+            let session = r.tabs[t].target.session.clone()
+            let expression = marks_expression(marks)
+            let then = Then.Marked { view_id: view_id.clone(), tab: tab.clone(), frame: move frame, marks: marks.clone() }
+            r.call(mut c, .Some(session), "Runtime.evaluate", evaluate_params(expression, w, true), move then, MARKS_WAIT_MS)
+        }
+        .None => {
+            let none: Vec<gasho.proto.BrowserMarkRect> = []
+            for m in marks { none.push(gasho.proto.BrowserMarkRect { id: m.id.clone(), rect: .None }) }
+            r.measured(mut c, view_id, tab, frame, move none)
+        }
+    }
+}
+
+priv fn frame_copy(f: Frame) -> Frame {
+    Frame { n: f.n, data: f.data.clone(), width: f.width, height: f.height, css_width: f.css_width, css_height: f.css_height, scroll_x: f.scroll_x, scroll_y: f.scroll_y }
+}
+
+priv fn Run.measured(mut r: Run, mut c: Common, view_id: str, tab: str, frame: Frame, move marks: Vec<gasho.proto.BrowserMarkRect>) needs { gasho.c.C, std.sys.Clock } {
+    let i = match view_at(r, view_id) { .Some(x) => x, .None => { return } }
+    r.views[i].v.measuring = false
+    r.send_picture(mut c, view_id, tab, frame, .Some(move marks))
+    r.deliver(mut c, view_id)
+}
+
+priv fn Run.send_picture(mut r: Run, mut c: Common, view_id: str, tab: str, frame: Frame, move marks: Option<Vec<gasho.proto.BrowserMarkRect>>) needs { gasho.c.C, std.sys.Clock } {
+    if frame.data.len() > PICTURE_LIMIT {
+        r.coarser(mut c, tab)
+        return
+    }
+    let i = match view_at(r, view_id) { .Some(x) => x, .None => { return } }
+    if !shows(r.views[i].v, tab) || !r.views[i].v.shown { return }
+    // The app drops the pictures of another tab than the state's.
+    if r.views[i].v.told_tab != r.views[i].v.tab { r.send_states(mut c) }
+    let seq = r.views[i].v.next()
+    let m = gasho.proto.DaemonToHubBrowserFrame { css_height: frame.css_height, css_width: frame.css_width, data: frame.data.clone(), height: frame.height, marks: move marks, mime: .ImageJpeg, seq: seq, tab: tab.clone(), r#view: view_id.clone(), width: frame.width }
+    r.send(mut c, gasho.proto.DaemonToHub.BrowserFrame(move m))
+}
+
+/// A picture of the tab was too large: the next is smaller, and comes at once.
+priv fn Run.coarser(mut r: Run, mut c: Common, tab: str) needs { gasho.c.C, std.sys.Clock } {
+    let t = match tab_at(r, tab) { .Some(x) => x, .None => { return } }
+    if r.tabs[t].coarser() {
+        for i in 0..r.views.len() {
+            if shows(r.views[i].v, tab) { r.views[i].v.again() }
+        }
+        r.tend(mut c, tab)
+    }
+}
+
+/// Tells the views that show the tab (or `only` one) of the text field that has the focus.
+priv fn Run.send_field(r: Run, mut c: Common, move only: Option<str>, tab: str, move field: Option<Option<gasho.proto.BrowserRect>>) {
+    for v in r.views {
+        let chosen = match only {
+            .Some(o) => o == v.id
+            .None => true
+        }
+        if shows(v.v, tab) && v.v.shown && chosen {
+            let rect: Option<gasho.proto.BrowserRect> = match field {
+                .Some(x) => x.clone()
+                .None => .None
+            }
+            c.out.push(gasho.proto.DaemonToHub.BrowserFocus(gasho.proto.DaemonToHubBrowserFocus { editable: field.is_some(), rect: move rect, tab: tab.clone(), r#view: v.id.clone() }))
+        }
+    }
+}
+
+// --- The lists of <select>s ---
+
+/// Which open lists are closed.
+pub enum Which {
+    All
+    Tab(str)
+    View(str)
+    ViewNotTab { view_id: str, tab: str }
+    TabView { tab: str, view_id: str }
+    World { tab: str, world: i64 }
+}
+
+priv fn takes_list(w: Which, tab: str, l: List) -> bool {
+    match w {
+        .All => true
+        .Tab(t) => t == tab
+        .View(v) => v == l.view_id
+        .ViewNotTab { view_id, tab: other } => view_id == l.view_id && other != tab
+        .TabView { tab: t, view_id } => t == tab && view_id == l.view_id
+        .World { tab: t, world } => t == tab && world == l.world
+    }
+}
+
+/// A page tells of a list of the document `world`: that it is open, or not any more.
+priv fn Run.on_list(mut r: Run, mut c: Common, tab: str, world: i64, told: gasho.json.Value) needs { gasho.c.C, std.sys.Clock } {
+    let n = match told.i64_at("n") { .Some(x) => x, .None => { return } }
+    let t = match tab_at(r, tab) { .Some(x) => x, .None => { return } }
+    if !r.tabs[t].target.on { return }
+    let session = r.tabs[t].target.session.clone()
+    let here_view: Option<str> = .None
+    let here_n: Option<i64> = .None
+    if r.tabs[t].list is .Some(l) {
+        if l.world == world {
+            here_view = .Some(l.view_id.clone())
+            here_n = .Some(l.n)
+        }
+    }
+    let list: Option<gasho.proto.BrowserSelectList> = .None
+    match told.get("list") {
+        // One that was closed here meanwhile is not it.
+        .None => {
+            if here_n == .Some(n) { r.close_lists(mut c, .Tab(tab.clone())) }
+            return
+        }
+        .Some(l) => match try gasho.proto.BrowserSelectList.read(l.clone()) {
+            .Ok(x) => { list = .Some(move x) }
+            .Err(_) => {}
+        }
+    }
+    // It is for who pressed something just now, or has the one it takes the place of.
+    let view_id: Option<str> = .None
+    if told.bool_at("again") == .Some(true) {
+        view_id = move here_view
+    } else if r.tabs[t].touched is .Some(p) {
+        if mono_ms() < p.at + PRESSED_MS { view_id = .Some(p.view_id.clone()) }
+    }
+    let kept: Option<str> = .None
+    if view_id is .Some(v) {
+        if view_at(r, v) is .Some(i) {
+            if r.views[i].v.shown && shows(r.views[i].v, tab) { kept = .Some(v.clone()) }
+        }
+    }
+    r.close_lists(mut c, .Tab(tab.clone()))
+    if kept.is_none() || list.is_none() {
+        // The page is told it is closed.
+        let then = Then.Chose { view_id: "".clone(), gave_up: true, picked: false }
+        r.call(mut c, .Some(session), "Runtime.evaluate", evaluate_params(choose_expression(n, .None), world, true), move then, PAGE_WAIT_MS)
+        return
+    }
+    match move kept {
+        .Some(view) => match move list {
+            .Some(l) => {
+                r.lists += 1
+                let id = "${c.made}-${r.lists}"
+                let disabled: Vec<bool> = []
+                for o in l.options { disabled.push(o.disabled == .Some(true)) }
+                if tab_at(r, tab) is .Some(t2) {
+                    r.tabs[t2].list = .Some(List { id: id.clone(), view_id: view.clone(), world: world, n: n, disabled: move disabled })
+                }
+                r.send(mut c, gasho.proto.DaemonToHub.BrowserSelect(gasho.proto.DaemonToHubBrowserSelect { id: move id, list: .Some(move l), tab: tab.clone(), r#view: move view }))
+            }
+            .None => {}
+        }
+        .None => {}
+    }
+}
+
+/// Closes the open lists that `which` takes, in the page and in the app. (An agent that begins to operate a tab closes
+/// its list: 4rtofl/Gasho.Daemon#430.)
+pub fn Run.close_lists(mut r: Run, mut c: Common, move which: Which) needs { gasho.c.C, std.sys.Clock } {
+    for i in 0..r.tabs.len() {
+        let taken = match r.tabs[i].list {
+            .Some(l) => takes_list(which, r.tabs[i].id, l)
+            .None => false
+        }
+        if !taken { continue }
+        let l = match r.tabs[i].list {
+            .Some(l) => List { id: l.id.clone(), view_id: l.view_id.clone(), world: l.world, n: l.n, disabled: l.disabled.clone() }
+            .None => { continue }
+        }
+        r.tabs[i].list = .None
+        let tab = r.tabs[i].id.clone()
+        if view_at(r, l.view_id).is_some() {
+            r.send(mut c, gasho.proto.DaemonToHub.BrowserSelect(gasho.proto.DaemonToHubBrowserSelect { id: l.id.clone(), list: .None, tab: tab, r#view: l.view_id.clone() }))
+        }
+        if r.tabs[i].target.on {
+            let session = r.tabs[i].target.session.clone()
+            let then = Then.Chose { view_id: "".clone(), gave_up: true, picked: false }
+            r.call(mut c, .Some(session), "Runtime.evaluate", evaluate_params(choose_expression(l.n, .None), l.world, true), move then, PAGE_WAIT_MS)
+        }
+    }
+}
+
+priv fn Run.choose(mut r: Run, mut c: Common, view_id: str, tab: str, id: str, selected: Option<Vec<i64>>) needs { gasho.c.C, std.sys.Clock } {
+    let t = match tab_at(r, tab) { .Some(x) => x, .None => { return } }
+    let l = match r.tabs[t].list {
+        .Some(l) => {
+            // Closed meanwhile.
+            if !(l.id == id && l.view_id == view_id) { return }
+            List { id: l.id.clone(), view_id: l.view_id.clone(), world: l.world, n: l.n, disabled: l.disabled.clone() }
+        }
+        .None => { return }
+    }
+    r.tabs[t].list = .None
+    if !r.tabs[t].target.on { return }
+    let picked: Option<u64> = .None
+    if selected is .Some(s) {
+        if s.len() == 1u64 && s[0] >= 0i64 {
+            let n = s[0].to_u64()
+            if n < l.disabled.len() && !l.disabled[n] { picked = .Some(n) }
+        }
+    }
+    let session = r.tabs[t].target.session.clone()
+    let then = Then.Chose { view_id: view_id.clone(), gave_up: selected.is_none(), picked: picked.is_some() }
+    r.call(mut c, .Some(session), "Runtime.evaluate", evaluate_params(choose_expression(l.n, picked), l.world, true), move then, PAGE_WAIT_MS)
+}
+
+// --- The tabs ---
+
+/// Adds an empty tab, after another or as the last.
+priv fn Run.add_tab(mut r: Run, mut c: Common, size: Size, move after: Option<str>) -> str {
+    r.tab_ids += 1
+    // Not one that a gasho-daemon before used.
+    let id = "${c.made}-${r.tab_ids}"
+    let at = r.tabs.len()
+    if after is .Some(a) {
+        if tab_at(r, a) is .Some(i) { at = i + 1 }
+    }
+    let _ = try r.tabs.insert(at, tab_new(id, size))
+    r.changed(mut c)
+    id
+}
+
+/// Takes the tab out. Who showed it shows the one that takes its place.
+priv fn Run.drop_tab(mut r: Run, mut c: Common, id: str) needs { gasho.c.C, std.sys.Clock } {
+    let at = match tab_at(r, id) { .Some(x) => x, .None => { return } }
+    r.close_lists(mut c, .Tab(id.clone()))
+    let _ = try r.tabs.remove(at)
+    let next: Option<str> = .None
+    if at < r.tabs.len() {
+        next = .Some(r.tabs[at].id.clone())
+    } else if r.tabs.len() > 0u64 {
+        next = .Some(r.tabs[r.tabs.len() - 1].id.clone())
+    }
+    if r.last_tab == .Some(id.clone()) { r.last_tab = next.clone() }
+    let showed: Vec<str> = []
+    for i in 0..r.views.len() {
+        let _ = r.views[i].v.marks.remove(id.clone())
+        if shows(r.views[i].v, id) {
+            r.views[i].v.tab = .None
+            showed.push(r.views[i].id.clone())
+        }
+    }
+    if next is .Some(n) {
+        for view in showed {
+            r.look(mut c, view, n)
+            r.deliver(mut c, view)
+        }
+    }
+    r.changed(mut c)
+}
+
+/// Tells the tab to go to `url` (to_open's), now or once it has a target.
+priv fn Run.go(mut r: Run, mut c: Common, id: str, url: str) needs { gasho.c.C, std.sys.Clock } {
+    let t = match tab_at(r, id) { .Some(x) => x, .None => { return } }
+    r.tabs[t].trip += 1
+    r.tabs[t].error = .None
+    r.tabs[t].put_back = false
+    r.tabs[t].loading = true
+    r.tabs[t].going = .Some(url.clone())
+    let trip = r.tabs[t].trip
+    if !r.tabs[t].ready() || !r.proc.on {
+        r.tend(mut c, id)
+        r.changed(mut c)
+        return
+    }
+    let session = r.tabs[t].target.session.clone()
+    r.call(mut c, .Some(session), "Page.navigate", pair("url", jtext(url)), Then.Went { tab: id.clone(), trip: trip }, GO_WAIT_MS)
+    r.changed(mut c)
+}
+
+priv fn Run.tend_all(mut r: Run, mut c: Common) needs { gasho.c.C, std.sys.Clock } {
+    let ids: Vec<str> = []
+    for t in r.tabs { ids.push(t.id.clone()) }
+    for id in ids { r.tend(mut c, id) }
+}
+
+/// Gives the tab a target once somebody looks at it or it is to go somewhere, and has its pictures taken while somebody
+/// looks.
+priv fn Run.tend(mut r: Run, mut c: Common, id: str) needs { gasho.c.C, std.sys.Clock } {
+    let watched = false
+    for v in r.views {
+        if v.v.shown && shows(v.v, id) { watched = true }
+    }
+    if !(r.proc.on && r.proc.ready) { return }
+    let t = match tab_at(r, id) { .Some(x) => x, .None => { return } }
+    if r.tabs[t].target.on {
+        r.tabs[t].cast(mut r.proc.cdp, watched, mut c.timers)
+        return
+    }
+    if r.tabs[t].creating || !(watched || r.tabs[t].going.is_some()) { return }
+    r.tabs[t].creating = true
+    r.call(mut c, .None, "Target.createTarget", pair("url", jtext("about:blank")), Then.Created { tab: id.clone() }, CALL_WAIT_MS)
+}
+
+/// The tab has its target: it goes where it was told to, or back to where it was.
+priv fn Run.take_target(mut r: Run, mut c: Common, id: str, target: str, session: str) needs { gasho.c.C, std.sys.Clock } {
+    if !(r.proc.on && r.proc.ready) { return }
+    let t = match tab_at(r, id) { .Some(x) => x, .None => { return } }
+    r.tabs[t].take(mut r.proc.cdp, target, session)
+    if r.tabs[t].going.is_none() && !r.tabs[t].at.is_empty() { r.tabs[t].going = .Some(r.tabs[t].at.clone()) }
+    r.tabs[t].loading = r.tabs[t].loading || r.tabs[t].going.is_some()
+    r.tend(mut c, id)
+    r.call(mut c, .Some(session.clone()), "Runtime.evaluate", pair("expression", jtext("1")), Then.Settled { tab: id.clone(), session: session.clone() }, SETTLE_WAIT_MS)
+}
+
+/// Closes a target that is no tab's any more; what is still told of it is not heard.
+priv fn Run.close_target(mut r: Run, target: str) needs { gasho.c.C } {
+    if r.proc.on && r.proc.ready {
+        cdp_tell(mut r.proc.cdp, .None, "Target.closeTarget", pair("targetId", jtext(target)))
+        r.proc.others.push(target.clone())
+    }
+}
+
+/// A page opened a window: it becomes a tab beside the page's.
+priv fn Run.on_window(mut r: Run, mut c: Common, move opener: Option<str>, target: str, session: str) needs { gasho.c.C, std.sys.Clock } {
+    let from: Option<str> = .None
+    if opener is .Some(o) {
+        for t in r.tabs {
+            if from.is_none() && t.target.on && t.target.id == o { from = .Some(t.id.clone()) }
+        }
+    }
+    if r.tabs.len() >= TABS {
+        r.close_target(target)
+        if from is .Some(id) {
+            if tab_at(r, id) is .Some(t) {
+                r.tabs[t].log(.Warning, "タブは $TABS までなので、ページが開こうとした窓を開きませんでした。", .None)
+            }
+        }
+        return
+    }
+    let size = size_new(1280i64, 800i64, 1.0)
+    let pressed: Option<Touched> = .None
+    if from is .Some(f) {
+        if tab_at(r, f) is .Some(t) {
+            size = r.tabs[t].size
+            if r.tabs[t].touched is .Some(p) { pressed = .Some(Touched { view_id: p.view_id.clone(), at: p.at }) }
+        }
+    }
+    let id = r.add_tab(mut c, size, from.clone())
+    if tab_at(r, id) is .Some(t) { r.tabs[t].loading = true }
+    r.take_target(mut c, id, target, session)
+    // Who pressed the link looks at where it leads.
+    if from is .Some(o) {
+        if pressed is .Some(p) {
+            if mono_ms() < p.at + PRESSED_MS {
+                if view_at(r, p.view_id) is .Some(i) {
+                    if shows(r.views[i].v, o) { r.look(mut c, p.view_id, id) }
+                }
+            }
+        }
+    }
+}
+
+priv fn Run.created(mut r: Run, mut c: Common, tab: str, target: Option<str>) needs { gasho.c.C, std.sys.Clock } {
+    match target.clone() {
+        .Some(target) => {
+            // The tab was closed meanwhile.
+            if tab_at(r, tab).is_none() {
+                r.forget_unclaimed(target)
+                r.close_target(target)
+            } else {
+                match r.take_unclaimed(target) {
+                    .Some(session) => r.take_target(mut c, tab, target, session)
+                    .None => if tab_at(r, tab) is .Some(t) { r.tabs[t].made = .Some(target.clone()) }
+                }
+            }
+        }
+        .None => if tab_at(r, tab) is .Some(t) {
+            r.tabs[t].creating = false
+            r.tabs[t].loading = false
+            r.tabs[t].fail_with(.Failed, "タブを開けませんでした。")
+        }
+    }
+    // Whatever no tab asked for, a page opened.
+    let waiting = false
+    for t in r.tabs {
+        if t.creating && t.made.is_none() { waiting = true }
+    }
+    if !waiting {
+        let all: Vec<Unclaimed> = []
+        for u in r.unclaimed { all.push(Unclaimed { target: u.target.clone(), session: u.session.clone() }) }
+        r.unclaimed = Vec.new()
+        for u in all { r.on_window(mut c, .None, u.target, u.session) }
+    }
+    r.changed(mut c)
+}
+
+priv fn Run.forget_unclaimed(mut r: Run, target: str) {
+    let _ = r.take_unclaimed(target)
+}
+
+priv fn Run.take_unclaimed(mut r: Run, target: str) -> Option<str> {
+    for i in 0..r.unclaimed.len() {
+        if r.unclaimed[i].target == target {
+            let session = r.unclaimed[i].session.clone()
+            let _ = try r.unclaimed.remove(i)
+            return .Some(session)
+        }
+    }
+    .None
+}
+
+// --- Answers of Chromium ---
+
+/// An answer, or the end of the connection it was asked on.
+pub fn Run.on_answer(mut r: Run, mut c: Common, move f: Finished) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    let Finished { key: _, id: _, pending, result } = move f
+    let Pending { method, then, epoch } = move pending
+    let current = epoch == r.epoch
+    match move then {
+        .Input { tab, session } => {
+            if tab_at(r, tab) is .Some(t) {
+                if r.tabs[t].target.on && r.tabs[t].target.session == session {
+                    r.tabs[t].target.busy = false
+                    r.pump(mut c, tab)
+                }
+            }
+        }
+        .Went { tab, trip } => {
+            if !current { return }
+            let failed: Option<str> = match result {
+                .Ok(v) => match v.str_at("errorText") {
+                    .Some(e) => if e.is_empty() { .None } else { .Some(move e) }
+                    .None => .None
+                }
+                .Err(_) => .Some("FAILED".clone())
+            }
+            let t = match tab_at(r, tab) { .Some(x) => x, .None => { return } }
+            if r.tabs[t].trip != trip { return }
+            // Without a failure, the document tells that it came.
+            let reason = match move failed { .Some(w) => move w, .None => { return } }
+            let to = r.tabs[t].going.clone()
+            r.tabs[t].going = .None
+            r.tabs[t].loading = false
+            // Stopped, or a download: it stays where it was. Else Chromium's page of the error comes at that address.
+            if !reason.contains("ERR_ABORTED") {
+                if move to is .Some(u) { r.tabs[t].at = move u }
+                let y = why(reason)
+                r.tabs[t].fail_with(y.kind, y.text)
+            }
+            r.changed(mut c)
+        }
+        .Created { tab } => {
+            if !current { return }
+            let target: Option<str> = match result {
+                .Ok(v) => v.str_at("targetId")
+                .Err(_) => .None
+            }
+            r.created(mut c, tab, target)
+        }
+        .Settled { tab, session } => {
+            if !current { return }
+            let t = match tab_at(r, tab) { .Some(x) => x, .None => { return } }
+            if !(r.tabs[t].target.on && r.tabs[t].target.session == session) { return }
+            r.tabs[t].target.ready = true
+            if r.tabs[t].going is .Some(u) {
+                let url = u.clone()
+                r.go(mut c, tab, url)
+            }
+        }
+        .Read { tab, session, tries } => {
+            match result {
+                .Ok(h) => {
+                    if !current { return }
+                    let back = beside(h, false).is_some()
+                    let forward = beside(h, true).is_some()
+                    if tab_at(r, tab) is .Some(t) {
+                        r.tabs[t].back = back
+                        r.tabs[t].forward = forward
+                        r.changed(mut c)
+                    }
+                }
+                .Err(_) => r.retry(mut c, Then.Read { tab: move tab, session: move session, tries: tries })
+            }
+        }
+        .Step { session, forward, tries } => {
+            match result {
+                .Ok(h) => {
+                    if current {
+                        if beside(h, forward) is .Some(id) { r.tell(.Some(session), "Page.navigateToHistoryEntry", pair("entryId", gasho.json.num(id))) }
+                    }
+                }
+                .Err(_) => r.retry(mut c, Then.Step { session: move session, forward: forward, tries: tries })
+            }
+        }
+        .Hello => {
+            if !current { return }
+            match result {
+                .Ok(_) => r.call(mut c, .None, "Target.getTargets", empty(), Then.Targets, CALL_WAIT_MS)
+                .Err(e) => r.start_failed(mut c, e, true)
+            }
+        }
+        .Targets => {
+            if !current { return }
+            match result {
+                .Ok(v) => {
+                    if member(v, "targetInfos") is .Arr(list) {
+                        for t in list {
+                            if t.str_at("targetId") is .Some(id) { r.proc.others.push(move id) }
+                        }
+                    }
+                    r.call(mut c, .None, "Browser.setDownloadBehavior", pair("behavior", jtext("deny")), Then.Download, CALL_WAIT_MS)
+                }
+                .Err(e) => r.start_failed(mut c, e, false)
+            }
+        }
+        .Download => {
+            if !current { return }
+            match result {
+                .Ok(_) => {
+                    let pages = pair("autoAttach", gasho.json.Value.Bool(true))
+                    pages.set("waitForDebuggerOnStart", gasho.json.Value.Bool(true))
+                    pages.set("flatten", gasho.json.Value.Bool(true))
+                    let filter: gasho.json.Value = gasho.json.Value.Arr([pair("type", jtext("page"))])
+                    pages.set("filter", move filter)
+                    r.call(mut c, .None, "Target.setAutoAttach", move pages, Then.Attach, CALL_WAIT_MS)
+                }
+                .Err(e) => r.start_failed(mut c, e, false)
+            }
+        }
+        .Attach => {
+            if !current { return }
+            match result {
+                .Ok(_) => r.started(mut c)
+                .Err(e) => r.start_failed(mut c, e, false)
+            }
+        }
+        .At { join } => r.at_answered(mut c, join, result)
+        .Described { join } => {
+            if join_at(r, join) is .Some(i) { r.joins[i].described = .Some(copy_result(result)) }
+            r.joined_up(mut c, join)
+        }
+        .Tree { join } => {
+            if join_at(r, join) is .Some(i) { r.joins[i].tree = .Some(copy_result(result)) }
+            r.joined_up(mut c, join)
+        }
+        .Selected { view_id, tab, request_id } => {
+            let found = selection_of(result)
+            r.send_selection(mut c, view_id, tab, request_id, move found)
+        }
+        .Chose { view_id, gave_up, picked } => {
+            let chosen = match evaluated(result) {
+                .Ok(v) => v.bool_at("value") == .Some(true)
+                .Err(_) => false
+            }
+            // Given up, or chosen.
+            if gave_up || (chosen && picked) { return }
+            r.refuse(mut c, view_id, "browser.select.choose", "それは選べませんでした。もう一度開いて選んでください。")
+        }
+        .Marked { view_id, tab, frame, marks } => {
+            if !current { return }
+            let rects = marks_of(result, marks, frame.scroll_x, frame.scroll_y)
+            r.measured(mut c, view_id, tab, frame, move rects)
+        }
+    }
+}
+
+priv fn copy_result(r: Result<gasho.json.Value, str>) -> Result<gasho.json.Value, str> {
+    match r {
+        .Ok(v) => .Ok(v.clone())
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+/// The history could not be read: while another document takes the place of the one before, Chromium refuses to tell
+/// it. Asked again a little later.
+priv fn Run.retry(mut r: Run, mut c: Common, move then: Then) {
+    if !r.proc.on { return }
+    let next: Option<Then> = .None
+    match move then {
+        .Read { tab, session, tries } => if tries + 1 < HISTORY_TRIES { next = .Some(Then.Read { tab: move tab, session: move session, tries: tries + 1 }) }
+        .Step { session, forward, tries } => if tries + 1 < HISTORY_TRIES { next = .Some(Then.Step { session: move session, forward: forward, tries: tries + 1 }) }
+        _ => {}
+    }
+    if move next is .Some(t) {
+        c.count += 1
+        let id = "retry${c.count}"
+        let _ = r.proc.cdp.waiting.put(id.clone(), Pending { method: "Page.getNavigationHistory".clone(), then: move t, epoch: r.proc.epoch })
+        c.wants.push(Want.After { name: "screen.browser.history".clone(), arg: "${r.key}:${r.proc.epoch}:$id", ms: 100u64 })
+    }
+}
+
+pub fn Run.history_again(mut r: Run, mut c: Common, id: str) needs { gasho.c.C } {
+    let p = match r.proc.cdp.waiting.remove(id.clone()) { .Some(p) => move p, .None => { return } }
+    let Pending { method: _, then, epoch: _ } = move p
+    let session = match then {
+        .Read { tab: _, session, tries: _ } => session.clone()
+        .Step { session, forward: _, tries: _ } => session.clone()
+        _ => { return }
+    }
+    r.call(mut c, .Some(session), "Page.getNavigationHistory", empty(), move then, CALL_WAIT_MS)
+}
+
+priv fn join_at(r: Run, id: u64) -> Option<u64> {
+    for i in 0..r.joins.len() {
+        if r.joins[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Run.send_element(mut r: Run, mut c: Common, view_id: str, tab: str, request_id: str, move found: Result<Option<gasho.proto.BrowserElement>, str>) {
+    let element: Option<gasho.proto.BrowserElement> = .None
+    let error: Option<str> = .None
+    match move found {
+        .Ok(e) => { element = move e }
+        .Err(e) => { error = .Some(move e) }
+    }
+    r.send(mut c, gasho.proto.DaemonToHub.BrowserElement(gasho.proto.DaemonToHubBrowserElement { element: move element, error: move error, request_id: request_id.clone(), tab: tab.clone(), r#view: view_id.clone() }))
+}
+
+priv fn Run.send_selection(mut r: Run, mut c: Common, view_id: str, tab: str, request_id: str, move found: Result<Selected, str>) {
+    let text = "".clone()
+    let truncated: Option<bool> = .None
+    let error: Option<str> = .None
+    match move found {
+        .Ok(s) => {
+            text = s.text.clone()
+            if s.truncated { truncated = .Some(true) }
+        }
+        .Err(e) => { error = .Some(move e) }
+    }
+    r.send(mut c, gasho.proto.DaemonToHub.BrowserSelection(gasho.proto.DaemonToHubBrowserSelection { error: move error, request_id: request_id.clone(), tab: tab.clone(), text: move text, truncated: truncated, r#view: view_id.clone() }))
+}
+
+priv fn Run.at_answered(mut r: Run, mut c: Common, join: u64, result: Result<gasho.json.Value, str>) needs { gasho.c.C } {
+    let i = match join_at(r, join) { .Some(x) => x, .None => { return } }
+    let found = evaluated(result)
+    let object: Option<str> = .None
+    let failed: Option<str> = .None
+    match found {
+        .Ok(v) => { object = v.str_at("objectId") }
+        .Err(e) => { failed = .Some(e.clone()) }
+    }
+    match move object {
+        .Some(o) => {
+            r.joins[i].object = o.clone()
+            let session = r.joins[i].session.clone()
+            r.call(mut c, .Some(session.clone()), "Runtime.callFunctionOn", describe_params(o), Then.Described { join: join }, PAGE_WAIT_MS)
+            r.call(mut c, .Some(session), "Accessibility.getPartialAXTree", ax_params(o), Then.Tree { join: join }, PAGE_WAIT_MS)
+        }
+        .None => {
+            let view_id = r.joins[i].view_id.clone()
+            let tab = r.joins[i].tab.clone()
+            let request_id = r.joins[i].request_id.clone()
+            let _ = try r.joins.remove(i)
+            let answer: Result<Option<gasho.proto.BrowserElement>, str> = match move failed {
+                .Some(e) => .Err(move e)
+                .None => .Ok(.None)
+            }
+            r.send_element(mut c, view_id, tab, request_id, move answer)
+        }
+    }
+}
+
+priv fn Run.joined_up(mut r: Run, mut c: Common, join: u64) needs { gasho.c.C } {
+    let i = match join_at(r, join) { .Some(x) => x, .None => { return } }
+    if r.joins[i].described.is_none() || r.joins[i].tree.is_none() { return }
+    let described = match r.joins[i].described { .Some(x) => copy_result(x), .None => { return } }
+    let tree = match r.joins[i].tree { .Some(x) => copy_result(x), .None => { return } }
+    let url = r.joins[i].url.clone()
+    let view_id = r.joins[i].view_id.clone()
+    let tab = r.joins[i].tab.clone()
+    let request_id = r.joins[i].request_id.clone()
+    let session = r.joins[i].session.clone()
+    let object = r.joins[i].object.clone()
+    let _ = try r.joins.remove(i)
+    r.tell(.Some(session), "Runtime.releaseObject", pair("objectId", jtext(object)))
+    let found = element_of(described, tree, url)
+    r.send_element(mut c, view_id, tab, request_id, move found)
+}
+
+/// Sends the next input of a tab once the one before was done (or took too long).
+priv fn Run.pump(mut r: Run, mut c: Common, id: str) needs { gasho.c.C } {
+    let t = match tab_at(r, id) { .Some(x) => x, .None => { return } }
+    if !r.tabs[t].target.on || r.tabs[t].target.busy || !r.proc.on { return }
+    while r.tabs[t].target.commands.len() == 0u64 {
+        if r.tabs[t].target.waiting.len() == 0u64 { return }
+        let input = r.tabs[t].target.waiting[0].clone()
+        let _ = try r.tabs[t].target.waiting.remove(0)
+        let commands = r.tabs[t].target.hand.commands(move input)
+        r.tabs[t].target.commands = move commands
+    }
+    let method = r.tabs[t].target.commands[0].method.clone()
+    let params = r.tabs[t].target.commands[0].params.clone()
+    let _ = try r.tabs[t].target.commands.remove(0)
+    r.tabs[t].target.busy = true
+    let session = r.tabs[t].target.session.clone()
+    r.call(mut c, .Some(session.clone()), method, move params, Then.Input { tab: id.clone(), session: session.clone() }, INPUT_WAIT_MS)
+}
+
+// --- What Chromium tells ---
+
+pub fn Run.on_event(mut r: Run, mut c: Common, move e: CdpEvent) needs { gasho.c.C, std.sys.Clock } {
+    if !r.proc.on { return }
+    if !r.proc.ready {
+        r.proc.early.push(move e)
+        return
+    }
+    let p = e.params.clone()
+    if e.method == "Target.attachedToTarget" {
+        let target = match member(p, "targetInfo").str_at("targetId") { .Some(x) => move x, .None => { return } }
+        let session = match p.str_at("sessionId") { .Some(x) => move x, .None => { return } }
+        for o in r.proc.others {
+            if o == target { return }
+        }
+        let asked: Option<str> = .None
+        for t in r.tabs {
+            if asked.is_none() && t.made == .Some(target.clone()) { asked = .Some(t.id.clone()) }
+        }
+        if move asked is .Some(id) {
+            r.take_target(mut c, id, target, session)
+            return
+        }
+        let opener = member(p, "targetInfo").str_at("openerId")
+        let waiting = false
+        for t in r.tabs {
+            if t.creating && t.made.is_none() { waiting = true }
+        }
+        if opener.is_none() && waiting {
+            r.unclaimed.push(Unclaimed { target: target.clone(), session: session.clone() })
+        } else {
+            r.on_window(mut c, move opener, target, session)
+        }
+    } else if e.method == "Target.detachedFromTarget" {
+        // The page closed itself.
+        if p.str_at("sessionId") is .Some(s) {
+            if of_session(r, s) is .Some(id) { r.drop_tab(mut c, id) }
+        }
+    } else {
+        let session = match e.session { .Some(s) => s.clone(), .None => { return } }
+        if e.method == "Page.javascriptDialogOpening" {
+            // At once, whoever it is of: the page waits for it.
+            let kind = p.str_at("type") ?? "".clone()
+            let accept = kind == "alert" || kind == "beforeunload"
+            r.tell(.Some(session.clone()), "Page.handleJavaScriptDialog", pair("accept", gasho.json.Value.Bool(accept)))
+        }
+        if of_session(r, session) is .Some(id) { r.on_page_event(mut c, id, e.method, p) }
+    }
+}
+
+priv fn of_session(r: Run, session: str) -> Option<str> {
+    for t in r.tabs {
+        if t.target.on && t.target.session == session { return .Some(t.id.clone()) }
+    }
+    .None
+}
+
+priv fn Run.on_page_event(mut r: Run, mut c: Common, id: str, method: str, p: gasho.json.Value) needs { gasho.c.C, std.sys.Clock } {
+    let t = match tab_at(r, id) { .Some(x) => x, .None => { return } }
+    if !r.tabs[t].target.on { return }
+    // The outermost frame has the target's ID.
+    let main_id = r.tabs[t].target.id.clone()
+    let session = r.tabs[t].target.session.clone()
+    let is_main = p.str_at("frameId") == .Some(main_id.clone())
+    match method {
+        "Page.screencastFrame" => {
+            r.tabs[t].tell(mut r.proc.cdp, "Page.screencastFrameAck", pair("sessionId", member(p, "sessionId")))
+            let data = match p.str_at("data") { .Some(d) => move d, .None => { return } }
+            let m = member(p, "metadata")
+            let size = match jpeg_size(data) { .Some(s) => s, .None => { return } }
+            if !r.tabs[t].casts() { return }
+            r.frames += 1
+            let n = r.frames
+            let frame = Frame { n: n, data: move data, width: size.width, height: size.height, css_width: member(m, "deviceWidth").as_f64() ?? 0.0, css_height: member(m, "deviceHeight").as_f64() ?? 0.0, scroll_x: member(m, "scrollOffsetX").as_f64() ?? 0.0, scroll_y: member(m, "scrollOffsetY").as_f64() ?? 0.0 }
+            r.tabs[t].show(move frame)
+            let showing: Vec<str> = []
+            for v in r.views {
+                if shows(v.v, id) { showing.push(v.id.clone()) }
+            }
+            for v in showing { r.deliver(mut c, v) }
+            return
+        }
+        "Page.frameStartedLoading" => {
+            if !is_main { return }
+            r.tabs[t].loading = true
+        }
+        "Page.frameStoppedLoading" => {
+            if !is_main { return }
+            r.tabs[t].loading = false
+        }
+        "Page.frameNavigated" => {
+            let frame = member(p, "frame")
+            if frame.str_at("id") != .Some(main_id.clone()) { return }
+            let _ = r.tabs[t].arrived(mut r.proc.cdp, frame)
+            // The history is asked after what follows (the pictures): its answer is told in a state of its own.
+            r.tend(mut c, id)
+            r.read_history(mut c, id)
+        }
+        "Page.navigatedWithinDocument" => {
+            if !is_main { return }
+            if p.str_at("url") is .Some(url) {
+                if is_web(url) {
+                    r.tabs[t].at = url.clone()
+                    r.tabs[t].going = .None
+                }
+            }
+            r.read_history(mut c, id)
+        }
+        "Network.loadingFailed" => {
+            if p.str_at("type") == .Some("Document".clone()) {
+                if p.str_at("requestId") is .Some(loader) {
+                    if p.str_at("errorText") is .Some(w) { r.tabs[t].failure = .Some(Failure { loader: loader.clone(), why: w.clone() }) }
+                }
+            }
+            return
+        }
+        "Fetch.requestPaused" => {
+            let refused = pair("requestId", member(p, "requestId"))
+            refused.set("errorReason", jtext("BlockedByClient"))
+            r.tabs[t].tell(mut r.proc.cdp, "Fetch.failRequest", move refused)
+            return
+        }
+        "Inspector.targetCrashed" => {
+            r.tabs[t].crashed = true
+            r.tabs[t].loading = false
+            r.tabs[t].latest = .None
+            r.tabs[t].target.world = .None
+            r.tabs[t].target.recast = .None
+            r.tabs[t].fail_with(.Crashed, "ページが落ちました。読み直してください。")
+            r.close_lists(mut c, .Tab(id.clone()))
+        }
+        "Runtime.executionContextCreated" => {
+            let context = member(p, "context")
+            if context.str_at("name") != .Some(WORLD.clone()) || member(context, "auxData").str_at("frameId") != .Some(main_id.clone()) { return }
+            r.tabs[t].target.world = context.i64_at("id")
+            let had = r.tabs[t].field.is_some()
+            r.tabs[t].begins()
+            if had { r.send_field(mut c, .None, id, .None) }
+        }
+        "Runtime.executionContextsCleared" => {
+            r.tabs[t].target.world = .None
+            r.close_lists(mut c, .Tab(id.clone()))
+            return
+        }
+        "Runtime.executionContextDestroyed" => {
+            let gone = p.i64_at("executionContextId")
+            if r.tabs[t].target.world == gone { r.tabs[t].target.world = .None }
+            if gone is .Some(w) { r.close_lists(mut c, .World { tab: id.clone(), world: w }) }
+            return
+        }
+        "Runtime.bindingCalled" => {
+            if p.str_at("name") != .Some(TELL.clone()) { return }
+            let told: gasho.json.Value = match p.str_at("payload") {
+                .Some(s) => match try gasho.json.parse(s) { .Ok(v) => move v, .Err(_) => gasho.json.Value.Null }
+                .None => gasho.json.Value.Null
+            }
+            if told.get("select") is .Some(select) {
+                let world = p.i64_at("executionContextId") ?? 0i64
+                r.on_list(mut c, id, world, select.clone())
+                return
+            }
+            if told.str_at("title") is .Some(title) {
+                r.tabs[t].set_title(title)
+            } else {
+                let field: Option<Option<gasho.proto.BrowserRect>> = if told.bool_at("editable") == .Some(true) { .Some(rect_of(member(told, "rect"))) } else { .None }
+                let mine: Option<Option<gasho.proto.BrowserRect>> = match field {
+                    .Some(x) => .Some(x.clone())
+                    .None => .None
+                }
+                r.tabs[t].field = move mine
+                r.send_field(mut c, .None, id, move field)
+                return
+            }
+        }
+        "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" | "Log.entryAdded" => r.tabs[t].on_console(method, p)
+        "Page.javascriptDialogOpening" => {
+            if p.str_at("message") is .Some(said) {
+                if !said.is_empty() { r.tabs[t].log(.Info, said, .None) }
+            }
+            return
+        }
+        _ => { return }
+    }
+    r.changed(mut c)
+}
+
+/// Reads whether the tab can go back and forward.
+priv fn Run.read_history(mut r: Run, mut c: Common, id: str) needs { gasho.c.C } {
+    let t = match tab_at(r, id) { .Some(x) => x, .None => { return } }
+    if !r.tabs[t].target.on { return }
+    let session = r.tabs[t].target.session.clone()
+    r.call(mut c, .Some(session.clone()), "Page.getNavigationHistory", empty(), Then.Read { tab: id.clone(), session: session.clone(), tries: 0u64 }, CALL_WAIT_MS)
+}
+
+// --- What the apps ask ---
+
+/// Takes a message of a view that this browser has.
+pub fn Run.on_hub(mut r: Run, mut c: Common, move m: gasho.proto.HubToDaemon) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    let view_id = match view_of(m) { .Some(v) => move v, .None => { return } }
+    if view_at(r, view_id).is_none() { return }
+    // Asked for while it rests: it starts again.
+    let passive = match m {
+        .BrowserClose(_) | .BrowserFrameAck(_) => true
+        .BrowserShow(s) => !s.shown
+        _ => false
+    }
+    if r.status is .Resting && !passive { r.begin(mut c) }
+    match move m {
+        .BrowserClose(_) => {
+            if view_at(r, view_id) is .Some(i) {
+                let tab = r.views[i].v.tab.clone()
+                let _ = try r.views.remove(i)
+                if tab is .Some(t) {
+                    r.close_lists(mut c, .View(view_id.clone()))
+                    r.tend(mut c, t)
+                }
+            }
+        }
+        .BrowserShow(s) => {
+            if view_at(r, view_id) is .Some(i) {
+                r.views[i].v.shown = s.shown
+                r.views[i].v.again()
+            }
+            if !s.shown { r.close_lists(mut c, .View(view_id.clone())) }
+            r.take_size(mut c, view_id)
+            r.deliver(mut c, view_id)
+        }
+        .BrowserResize(s) => {
+            if view_at(r, view_id) is .Some(i) {
+                r.views[i].v.size = size_new(s.width, s.height, s.scale)
+                r.views[i].v.again()
+            }
+            r.take_size(mut c, view_id)
+            r.deliver(mut c, view_id)
+        }
+        .BrowserFrameAck(a) => {
+            if view_at(r, view_id) is .Some(i) { r.views[i].v.acked(a.seq) }
+            r.deliver(mut c, view_id)
+        }
+        .BrowserRefused(x) => {
+            if x.message == "browser.select" {
+                r.close_lists(mut c, .View(view_id.clone()))
+            } else if x.message != "browser.frame" {
+                c.logs.push("browser: the Gasho server refused a message of a view".clone())
+            } else if view_at(r, view_id) is .Some(i) {
+                r.views[i].v.acked(x.seq ?? 9223372036854775807i64)
+                if r.views[i].v.tab is .Some(t) {
+                    let tab = t.clone()
+                    r.coarser(mut c, tab)
+                }
+            }
+        }
+        .BrowserTabAdd(a) => {
+            let url: Option<str> = .None
+            if a.url is .Some(u) {
+                match to_open(u) {
+                    .Ok(x) => { url = .Some(move x) }
+                    .Err(e) => {
+                        r.refuse(mut c, view_id, "browser.tab.add", e)
+                        return
+                    }
+                }
+            }
+            if r.tabs.len() >= TABS {
+                r.refuse(mut c, view_id, "browser.tab.add", "1 つのセッションで開けるタブは $TABS までです。")
+                return
+            }
+            let i = match view_at(r, view_id) { .Some(x) => x, .None => { return } }
+            let size = r.views[i].v.size
+            let id = r.add_tab(mut c, size, .None)
+            if url is .Some(u) { r.go(mut c, id, u) }
+            r.look(mut c, view_id, id)
+        }
+        .BrowserTabClose(x) => {
+            let target: Option<str> = match tab_at(r, x.tab) {
+                .Some(t) => if r.tabs[t].target.on { .Some(r.tabs[t].target.id.clone()) } else { r.tabs[t].made.clone() }
+                .None => .None
+            }
+            if move target is .Some(id) { r.close_target(id) }
+            r.drop_tab(mut c, x.tab)
+        }
+        .BrowserTabSelect(x) => {
+            if tab_at(r, x.tab).is_none() {
+                r.refuse(mut c, view_id, "browser.tab.select", NO_TAB)
+                return
+            }
+            r.look(mut c, view_id, x.tab)
+            r.deliver(mut c, view_id)
+        }
+        .BrowserNavigate(x) => match to_open(x.url) {
+            .Err(e) => r.refuse(mut c, view_id, "browser.navigate", e)
+            .Ok(url) => if tab_at(r, x.tab).is_none() {
+                r.refuse(mut c, view_id, "browser.navigate", NO_TAB)
+            } else {
+                r.go(mut c, x.tab, url)
+            }
+        }
+        .BrowserHistory(x) => r.history(mut c, view_id, x.tab, x.action)
+        .BrowserSelectChoose(x) => r.choose(mut c, view_id, x.tab, x.id, x.selected.clone())
+        .BrowserInput(x) => {
+            let tab = x.tab.clone()
+            let down = match x.input {
+                .Mouse(mm) => mm.action == gasho.proto.BrowserInputAction.Down
+                _ => false
+            }
+            if down { r.close_lists(mut c, .TabView { tab: tab.clone(), view_id: view_id.clone() }) }
+            let pressed = match x.input {
+                .Mouse(mm) => mm.action == gasho.proto.BrowserInputAction.Down || mm.action == gasho.proto.BrowserInputAction.Up
+                .Key(_) => true
+                _ => false
+            }
+            if tab_at(r, tab) is .Some(t) {
+                if pressed { r.tabs[t].touched = .Some(Touched { view_id: view_id.clone(), at: mono_ms() }) }
+                if r.tabs[t].target.on {
+                    input_add(mut r.tabs[t].target.waiting, x.input.clone())
+                    r.pump(mut c, tab)
+                }
+            }
+        }
+        .BrowserMarksSet(x) => {
+            if tab_at(r, x.tab).is_none() { return }
+            if view_at(r, view_id) is .Some(i) {
+                let _ = r.views[i].v.marks.put(x.tab.clone(), x.marks.clone())
+                r.views[i].v.again()
+            }
+            r.deliver(mut c, view_id)
+        }
+        .BrowserElementReveal(x) => {
+            if tab_at(r, x.tab) is .Some(t) {
+                if r.proc.on && r.tabs[t].target.on {
+                    if r.tabs[t].target.world is .Some(w) {
+                        let session = r.tabs[t].target.session.clone()
+                        let then = Then.Chose { view_id: "".clone(), gave_up: true, picked: false }
+                        r.call(mut c, .Some(session), "Runtime.evaluate", evaluate_params(reveal_expression(x.selector), w, true), move then, PAGE_WAIT_MS)
+                    }
+                }
+            }
+        }
+        .BrowserElementGet(x) => {
+            let t = match tab_at(r, x.tab) {
+                .Some(t) => t
+                .None => {
+                    r.send_element(mut c, view_id, x.tab, x.request_id, Result<Option<gasho.proto.BrowserElement>, str>.Err(NO_TAB.clone()))
+                    return
+                }
+            }
+            let url = told(r.tabs[t].at)
+            let world: Option<i64> = if r.proc.on && r.tabs[t].target.on { r.tabs[t].target.world } else { .None }
+            match world {
+                .Some(w) => {
+                    r.joined += 1
+                    let session = r.tabs[t].target.session.clone()
+                    r.joins.push(Join { id: r.joined, view_id: view_id.clone(), tab: x.tab.clone(), request_id: x.request_id.clone(), url: move url, session: session.clone(), object: "".clone(), described: .None, tree: .None })
+                    let then = Then.At { join: r.joined }
+                    r.call(mut c, .Some(session), "Runtime.evaluate", evaluate_params(element_expression(x.x, x.y), w, false), move then, PAGE_WAIT_MS)
+                }
+                .None => r.send_element(mut c, view_id, x.tab, x.request_id, Result<Option<gasho.proto.BrowserElement>, str>.Ok(.None))
+            }
+        }
+        .BrowserSelectionGet(x) => {
+            let t = match tab_at(r, x.tab) {
+                .Some(t) => t
+                .None => {
+                    r.send_selection(mut c, view_id, x.tab, x.request_id, Result<Selected, str>.Err(NO_TAB.clone()))
+                    return
+                }
+            }
+            let world: Option<i64> = if r.proc.on && r.tabs[t].target.on { r.tabs[t].target.world } else { .None }
+            match world {
+                .Some(w) => {
+                    let session = r.tabs[t].target.session.clone()
+                    let then = Then.Selected { view_id: view_id.clone(), tab: x.tab.clone(), request_id: x.request_id.clone() }
+                    r.call(mut c, .Some(session), "Runtime.evaluate", evaluate_params(selection_expression(), w, true), move then, PAGE_WAIT_MS)
+                }
+                .None => r.send_selection(mut c, view_id, x.tab, x.request_id, Result<Selected, str>.Ok(Selected { text: "".clone(), truncated: false }))
+            }
+        }
+        .BrowserConsoleGet(x) => {
+            let entries: Vec<gasho.proto.BrowserConsoleEntry> = []
+            let error: Option<str> = .None
+            match tab_at(r, x.tab) {
+                .Some(t) => { entries = r.tabs[t].console_told() }
+                .None => { error = .Some(NO_TAB.clone()) }
+            }
+            r.send(mut c, gasho.proto.DaemonToHub.BrowserConsole(gasho.proto.DaemonToHubBrowserConsole { entries: move entries, error: move error, request_id: x.request_id.clone(), tab: x.tab.clone(), r#view: view_id.clone() }))
+        }
+        .BrowserDataClear(x) => {
+            let runs = r.status is .Ready || r.status is .Starting
+            r.stop(mut c)
+            r.held.push(Held.Wipe { view_id: view_id.clone(), request_id: x.request_id.clone() })
+            r.next_held(mut c)
+            if runs { r.start(mut c) }
+        }
+        .BrowserInstall(_) => r.install(mut c)
+        // No agent operates it yet (4rtofl/Gasho.Daemon#430).
+        _ => {}
+    }
+}
+
+priv fn Run.history(mut r: Run, mut c: Common, view_id: str, tab: str, action: gasho.proto.HubToDaemonAction) needs { gasho.c.C, std.sys.Clock } {
+    let t = match tab_at(r, tab) {
+        .Some(t) => t
+        .None => {
+            r.refuse(mut c, view_id, "browser.history", NO_TAB)
+            return
+        }
+    }
+    match action {
+        .Reload => {
+            // Of a page that failed, Chromium would read its own page of the error again.
+            if r.tabs[t].error.is_some() || !r.tabs[t].ready() {
+                let url = r.tabs[t].address()
+                if !url.is_empty() { r.go(mut c, tab, url) }
+            } else if r.proc.on {
+                r.tabs[t].tell(mut r.proc.cdp, "Page.reload", empty())
+            }
+        }
+        .Stop => {
+            if r.proc.on { r.tabs[t].tell(mut r.proc.cdp, "Page.stopLoading", empty()) }
+            if !r.tabs[t].ready() {
+                r.tabs[t].going = .None
+                r.tabs[t].loading = false
+            }
+            r.changed(mut c)
+        }
+        .Back | .Forward => {
+            if !r.tabs[t].target.on { return }
+            let session = r.tabs[t].target.session.clone()
+            let forward = action == gasho.proto.HubToDaemonAction.Forward
+            r.call(mut c, .Some(session.clone()), "Page.getNavigationHistory", empty(), Then.Step { session: session.clone(), forward: forward, tries: 0u64 }, CALL_WAIT_MS)
+        }
+        .Unrecognized => {}
+    }
+}
+
+/// The nearest entry of a tab's history before or after the one it shows that is of a page it may show.
+pub fn beside(history: gasho.json.Value, forward: bool) -> Option<i64> {
+    let index = match history.i64_at("currentIndex") { .Some(i) => i, .None => { return .None } }
+    if index < 0i64 { return .None }
+    let at = index.to_u64()
+    let entries = match member(history, "entries") {
+        .Arr(a) => a.clone()
+        _ => { return .None }
+    }
+    let found: Option<u64> = .None
+    if forward {
+        let i = at + 1
+        while i < entries.len() {
+            if entries[i].str_at("url") is .Some(u) {
+                if is_web(u) {
+                    found = .Some(i)
+                    break
+                }
+            }
+            i += 1
+        }
+    } else {
+        let i = if at < entries.len() { at } else { entries.len() }
+        while i > 0u64 {
+            i -= 1
+            if entries[i].str_at("url") is .Some(u) {
+                if is_web(u) {
+                    found = .Some(i)
+                    break
+                }
+            }
+        }
+    }
+    match found {
+        .Some(i) => entries[i].i64_at("id")
+        .None => .None
+    }
+}
+
+// --- Timers and descriptors ---
+
+/// A timer of this browser fired: "screen.browser.<name>" with `rest` after the key in its argument.
+pub fn Run.on_timer(mut r: Run, mut c: Common, name: str, rest: str) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    match name {
+        "screen.browser.states" => {
+            if r.state_due { r.send_states(mut c) }
+        }
+        "screen.browser.frames" => {
+            r.frames_due = false
+            let views: Vec<str> = []
+            for v in r.views { views.push(v.id.clone()) }
+            for v in views { r.deliver(mut c, v) }
+        }
+        "screen.browser.launch" => {
+            let epoch: Option<u64> = try std.num.parse_u64(rest)
+            if epoch is .Some(e) { r.launch(mut c, e) }
+        }
+        "screen.browser.call" | "screen.browser.history" => {
+            let parts = rest.split(":")
+            if parts.len() != 2u64 { return }
+            let epoch: Option<u64> = try std.num.parse_u64(parts[0].clone())
+            if !r.proc.on || epoch != .Some(r.proc.epoch) { return }
+            if name == "screen.browser.history" {
+                r.history_again(mut c, parts[1])
+                return
+            }
+            let p = match r.proc.cdp.waiting.remove(parts[1].clone()) { .Some(p) => move p, .None => { return } }
+            let words = "${p.method}: ページが応答していません。"
+            r.failed.push(Finished { key: r.key, id: 0u64, pending: move p, result: .Err(move words) })
+        }
+        "screen.browser.recast" => {
+            let parts = rest.split(":")
+            if parts.len() != 2u64 { return }
+            let n: Option<u64> = try std.num.parse_u64(parts[1].clone())
+            if n is .Some(number) {
+                if tab_at(r, parts[0]) is .Some(t) {
+                    if r.proc.on { r.tabs[t].recast(mut r.proc.cdp, number, mut c.timers) }
+                }
+            }
+        }
+        "screen.browser.idle" => {
+            let since: Option<u64> = try std.num.parse_u64(rest)
+            if r.unused_since == since && !r.in_use() && r.proc.on { r.rest(mut c) }
+        }
+        "screen.browser.flush" => {
+            r.flush_armed = false
+            if r.proc.on { cdp_flush(mut r.proc.cdp) }
+        }
+        _ => {}
+    }
+}
+
+/// `fd` can be read: the pipes of Chromium, or its stderr.
+pub fn Run.on_fd(mut r: Run, mut c: Common, fd: i32) -> bool needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    if !r.proc.on { return false }
+    let buf = Vec.filled<u8>(65536u64, 0u8)
+    if fd == r.proc.chromium.err_fd {
+        let n = gasho.c.C.fd_read(fd, mut buf)
+        if n > 0 {
+            r.proc.chromium.said_bytes(buf[0..n.to_u64()])
+        } else if !gasho.tn.is_would_block(n) {
+            close_later(mut c, fd)
+            r.proc.chromium.err_fd = -1i32
+        }
+        return true
+    }
+    if fd != r.proc.cdp.fd { return false }
+    let n = gasho.c.C.fd_read(fd, mut buf)
+    if n > 0 {
+        let epoch = r.epoch
+        let messages = cdp_feed(mut r.proc.cdp, buf[0..n.to_u64()])
+        for m in messages {
+            // What one message does may end this Chromium; the rest is then of the one before.
+            if !r.proc.on || r.epoch != epoch { break }
+            let answers: Vec<Finished> = []
+            match cdp_message(mut r.proc.cdp, r.key, m, mut answers) {
+                .Some(e) => r.on_event(mut c, move e)
+                .None => {}
+            }
+            for f in move answers { r.on_answer(mut c, move f) }
+        }
+    } else if !gasho.tn.is_would_block(n) {
+        r.lost(mut c)
+    }
+    true
+}
+
+/// Tells the others what they see of it, and arms what is due. Calls that ended are heard first.
+pub fn Run.settle(mut r: Run, mut c: Common) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Net, std.sys.Unix, std.mem.Arena } {
+    while r.failed.len() > 0u64 {
+        let first: Vec<Finished> = []
+        let _ = first
+        let f = take_first(mut r.failed)
+        match move f {
+            .Some(x) => r.on_answer(mut c, move x)
+            .None => {}
+        }
+    }
+    let in_use = r.in_use()
+    if in_use {
+        r.unused_since = .None
+    } else if r.unused_since.is_none() {
+        r.unused_since = .Some(mono_ms())
+    }
+    let live = r.status is .Ready || r.status is .Starting
+    let told: Option<u64> = if r.status is .Ready { .Some(r.tabs.len()) } else { .None }
+    publish(mut c, r.key, live, in_use, told, r.group)
+    if r.unused_since is .Some(since) {
+        if r.proc.on && r.idle_armed != .Some(since) {
+            r.idle_armed = .Some(since)
+            let now = mono_ms()
+            let left = if since + IDLE_MS > now { since + IDLE_MS - now } else { 0u64 }
+            c.wants.push(Want.After { name: "screen.browser.idle".clone(), arg: "${r.key}:$since", ms: left })
+        }
+    }
+    for i in 0..r.tabs.len() {
+        if r.tabs[i].target.on {
+            if r.tabs[i].target.recast is .Some(n) {
+                if r.tabs[i].target.armed != n {
+                    r.tabs[i].target.armed = n
+                    c.wants.push(Want.After { name: "screen.browser.recast".clone(), arg: "${r.key}:${r.tabs[i].id}:$n", ms: r.tabs[i].target.recast_wait_ms })
+                }
+            }
+        }
+    }
+    if r.proc.on && r.proc.cdp.tx.len() > 0u64 && !r.flush_armed {
+        r.flush_armed = true
+        c.wants.push(Want.After { name: "screen.browser.flush".clone(), arg: "${r.key}", ms: 5u64 })
+    }
+}
+
+priv fn take_first(mut v: Vec<Finished>) -> Option<Finished> {
+    match try v.remove(0) {
+        .Ok(x) => .Some(move x)
+        .Err(_) => .None
+    }
+}
+
+/// The connection to the Gasho server ended: with it, every view (Browsers.close_views).
+pub fn Run.unwatched(mut r: Run, mut c: Common) needs { gasho.c.C, std.sys.Clock } {
+    r.tend_all(mut c)
+}

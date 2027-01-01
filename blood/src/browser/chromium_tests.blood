@@ -1,0 +1,352 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/chromium/tests.rs, and the parts of browser/tests.rs about the downloaded Chromium and the programs it runs.
+
+namespace gasho.browser
+
+priv fn le(mut out: Vec<u8>, v: u64, bytes: u64) {
+    let rest = v
+    for _ in 0..bytes {
+        out.push((rest % 256u64).to_u8())
+        rest = rest / 256u64
+    }
+}
+
+priv struct Entry {
+    name: str
+    mode: u64
+    body: Vec<u8>
+}
+
+priv fn entry(name: str, mode: u64, body: str) -> Entry {
+    Entry { name: name.clone(), mode: mode, body: std.slice.to_vec(std.bytes.of_str(body)) }
+}
+
+priv fn add(mut out: Vec<u8>, more: [u8]) {
+    for b in more { out.push(b) }
+}
+
+/// A zip of `files`, every second one stored rather than deflated.
+priv fn zip_of(files: Vec<Entry>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let list: Vec<u8> = []
+    for n in 0..files.len() {
+        let stored = n % 2u64 == 1u64
+        let packed: Vec<u8> = []
+        if stored {
+            add(mut packed, files[n].body)
+        } else {
+            // The deflate stream of a gzip file: between its head and its trailer.
+            let z = std.compress.gzip.compress(files[n].body)
+            add(mut packed, z[10..(z.len() - 8u64)])
+        }
+        let local = out.len()
+        // Version, flags, method, time, date, CRC (not read), sizes and the name's length, the same in both heads.
+        let both: Vec<u8> = []
+        le(mut both, 20u64, 2u64)
+        le(mut both, 0u64, 2u64)
+        le(mut both, if stored { 0u64 } else { 8u64 }, 2u64)
+        le(mut both, 0u64, 2u64)
+        le(mut both, 0u64, 2u64)
+        le(mut both, 0u64, 4u64)
+        le(mut both, packed.len(), 4u64)
+        le(mut both, files[n].body.len(), 4u64)
+        le(mut both, files[n].name.len(), 2u64)
+        le(mut both, 0u64, 2u64)
+        add(mut out, std.bytes.of_str("PK"))
+        out.push(3u8)
+        out.push(4u8)
+        add(mut out, both)
+        add(mut out, std.bytes.of_str(files[n].name))
+        add(mut out, packed)
+        add(mut list, std.bytes.of_str("PK"))
+        list.push(1u8)
+        list.push(2u8)
+        list.push(20u8)
+        list.push(3u8)
+        add(mut list, both)
+        // The comment's length, the disk and the inner attributes.
+        le(mut list, 0u64, 6u64)
+        le(mut list, files[n].mode * 65536u64, 4u64)
+        le(mut list, local, 4u64)
+        add(mut list, std.bytes.of_str(files[n].name))
+    }
+    let start = out.len()
+    add(mut out, list)
+    add(mut out, std.bytes.of_str("PK"))
+    out.push(5u8)
+    out.push(6u8)
+    le(mut out, 0u64, 4u64)
+    le(mut out, files.len(), 2u64)
+    le(mut out, files.len(), 2u64)
+    le(mut out, list.len(), 4u64)
+    le(mut out, start, 4u64)
+    le(mut out, 0u64, 2u64)
+    out
+}
+
+/// A server of the zip, for `times` connections.
+priv struct Served {
+    listener: std.os.Fd
+    answer: Vec<u8>
+    times: u64
+}
+
+priv fn serve_zip(move s: Served) -> u64 needs { std.sys.Net } {
+    let Served { listener, answer, times } = move s
+    let asked: u64 = 0
+    try {
+        for _ in 0..times {
+            let c = std.sys.Net.accept(listener)?
+            defer std.sys.Net.close_quiet(move c)
+            let rx = std.bytes.Bytes.new()
+            while gasho.http.find_head_end(rx.view_of()).is_none() {
+                if std.sys.Net.recv_upto(c, mut rx, 4096)? == 0 { break }
+            }
+            let head = "HTTP/1.1 200 OK\r\nContent-Length: ${answer.len()}\r\nConnection: close\r\n\r\n"
+            let _ = try std.sys.Net.send(c, std.bytes.of_str(head))
+            let _ = try std.sys.Net.send(c, answer.view_of())
+            asked += 1u64
+        }
+    } catch { _ => {} }
+    std.sys.Net.close_quiet(move listener)
+    asked
+}
+
+priv fn lost(move e: std.sys.Thread.SpawnError<Served>) needs { std.sys.Net } {
+    let std.sys.Thread.SpawnError { arg, error } = move e
+    let Served { listener, answer, times } = move arg
+    std.sys.Net.close_quiet(move listener)
+    assert false
+}
+
+priv fn put_program(root: str, d: str, name: str, body: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    try { std.sys.Fs.make_dir_all("$root/$d")? } catch { _ => {} }
+    fake_program_at("$root/$d/$name", body)
+}
+
+priv fn fake_program_at(file: str, body: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    try { std.sys.Fs.write(file, std.bytes.of_str(body))? } catch { _ => {} }
+    let path = std.ffi.CStr.from_str(file) catch { _ => { return file.clone() } }
+    let _ = gasho.c.C.chmod(path, 0o755u32)
+    file.clone()
+}
+
+priv fn served_download(port: u16, zip: Vec<u8>) -> Download {
+    Download { url: "http://127.0.0.1:$port/c.zip".clone(), file: "c.zip".clone(), sha256: gasho.files.sha256(zip), size: zip.len(), version: "9.9".clone() }
+}
+
+priv fn names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    match try std.sys.Fs.list(dir) {
+        .Ok(l) => for e in l { out.push(e.name.clone()) }
+        .Err(_) => {}
+    }
+    out.sort()
+    out
+}
+
+const SCRIPT: str = "#!/bin/sh\necho hi\n"
+
+priv fn good_zip() -> Vec<u8> {
+    zip_of([entry("shell/chrome-headless-shell", 0o100755u64, SCRIPT)])
+}
+
+priv fn says(program: str) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match try gasho.proc.run(program, Vec.new(), gasho.proc.Run {}) {
+        .Ok(r) => std.text.from_utf8_lossy(r.stdout)
+        .Err(_) => "".clone()
+    }
+}
+
+// Rust: a_chromium_that_does_not_match_its_hash_is_not_put_in_place
+test "a chromium that does not match its hash is not put in place" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+        let zip = good_zip()
+        let good = served_download(port, zip.clone())
+        match std.sys.Thread.spawn(Served { listener: move listener, answer: zip, times: 3u64 }, std.sys.Thread.Options {}, serve_zip) {
+            .Ok(th) => {
+                let other_hash = good.clone()
+                other_hash.sha256 = gasho.files.sha256(std.bytes.of_str("other"))
+                let other_size = good.clone()
+                other_size.size += 1u64
+                for d in [move other_hash, move other_size] {
+                    assert fetch(dir.path(), d, "a", { n => {} }).is_err()
+                    assert names(dir.path()).len() == 0
+                    assert downloaded(dir.path(), d).is_none()
+                }
+                // The same one with its own hash is put in place, and runs.
+                let told: Vec<u64> = []
+                let program = match fetch(dir.path(), good, "a", { n => told.push(n) }) {
+                    .Ok(p) => p.clone()
+                    .Err(e) => e.clone()
+                }
+                assert told[told.len() - 1u64] == good.size
+                assert downloaded(dir.path(), good) == .Some(program.clone())
+                assert says(program) == "hi\n"
+                assert std.sys.Thread.join(move th) == 3u64
+            }
+            .Err(e) => lost(move e)
+        }
+    }
+}
+
+// Rust: a_new_version_takes_the_place_of_the_one_before_and_is_downloaded_once
+test "a new version takes the place of the one before and is downloaded once" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+        let zip = zip_of([entry("shell/chrome-headless-shell", 0o100755u64, SCRIPT), entry("shell/icudtl.dat", 0o100644u64, "\u{7}".repeat(5000u64)), entry("shell/locales/ja.pak", 0o100644u64, "ja")])
+        let d = served_download(port, zip.clone())
+        match std.sys.Thread.spawn(Served { listener: move listener, answer: zip, times: 1u64 }, std.sys.Thread.Options {}, serve_zip) {
+            .Ok(th) => {
+                try { std.sys.Fs.create_dir("${dir.path()}/8.0")? } catch { _ => {} }
+                try { std.sys.Fs.create_dir("${dir.path()}/.download-left")? } catch { _ => {} }
+                assert fetch(dir.path(), d, "a", { n => {} }) is .Ok(_)
+                assert fetch(dir.path(), d, "b", { n => {} }) is .Ok(_)
+                assert std.sys.Thread.join(move th) == 1u64
+                let all = names(dir.path())
+                assert all.len() == 1 && all[0] == "9.9"
+                let put = "${dir.path()}/9.9"
+                let inside = names(put)
+                assert inside.len() == 3 && inside[0] == "chrome-headless-shell" && inside[1] == "icudtl.dat" && inside[2] == "locales"
+                assert gasho.fsx.read_text("$put/icudtl.dat") == .Some("\u{7}".repeat(5000u64))
+                assert gasho.fsx.read_text("$put/locales/ja.pak") == .Some("ja".clone())
+                assert !is_program("$put/icudtl.dat")
+            }
+            .Err(e) => lost(move e)
+        }
+    }
+}
+
+// Rust: an_archive_that_would_write_elsewhere_or_holds_a_link_is_refused
+test "an archive that would write elsewhere or holds a link is refused" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let cases = [entry("shell/../../out", 0o100644u64, "x"), entry("/shell/out", 0o100644u64, "x"), entry("shell/link", 0o120777u64, "x")]
+        for c in cases {
+            let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+            defer dir.close() catch { _ => {} }
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+            let zip = zip_of([Entry { name: c.name.clone(), mode: c.mode, body: c.body.clone() }])
+            let d = served_download(port, zip.clone())
+            match std.sys.Thread.spawn(Served { listener: move listener, answer: zip, times: 1u64 }, std.sys.Thread.Options {}, serve_zip) {
+                .Ok(th) => {
+                    let into = "${dir.path()}/chromium"
+                    assert fetch(into, d, "a", { n => {} }).is_err()
+                    assert names(into).len() == 0
+                    let here = names(dir.path())
+                    assert here.len() == 1 && here[0] == "chromium"
+                    assert std.sys.Thread.join(move th) == 1u64
+                }
+                .Err(e) => lost(move e)
+            }
+        }
+    }
+}
+
+// Rust: a_browser_in_path_is_found_and_one_from_a_snap_is_not
+test "a browser in PATH is found and one from a snap is not" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        if std.os.target() is .MacOs { return }
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let root = dir.path().clone()
+        let _ = put_program(root, "snap/bin", "chromium", "#!/bin/sh\n")
+        let _ = put_program(root, "wrapped", "chromium-browser", "#!/bin/sh\nexec /snap/bin/chromium \"$$@\"\n")
+        // This machine's own, if it has one, comes first.
+        let own = installed("", root)
+        assert installed("$root/snap/bin:$root/wrapped", root) == own
+        let edge = put_program(root, "bin", "microsoft-edge", "#!/bin/sh\n")
+        let want = match own {
+            .Some(o) => Option<str>.Some(o.clone())
+            .None => Option<str>.Some(edge.clone())
+        }
+        assert installed("$root/snap/bin:$root/wrapped:$root/bin", root) == want
+    }
+}
+
+// Rust: a_machine_that_bars_the_sandbox_is_known_by_its_settings
+test "a machine that bars the sandbox is known by its settings" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let sys = "${dir.path()}/sys"
+        try { std.sys.Fs.make_dir_all("$sys/kernel")? } catch { _ => {} }
+        try { std.sys.Fs.make_dir_all("$sys/user")? } catch { _ => {} }
+        assert !bars_sandbox(dir.path())
+        for c in [["kernel/apparmor_restrict_unprivileged_userns", "0\n", "1\n"], ["kernel/unprivileged_userns_clone", "1\n", "0\n"], ["user/max_user_namespaces", "127000\n", "0\n"]] {
+            try { std.sys.Fs.write("$sys/${c[0]}", std.bytes.of_str(c[2]))? } catch { _ => {} }
+            assert bars_sandbox(dir.path())
+            try { std.sys.Fs.write("$sys/${c[0]}", std.bytes.of_str(c[1]))? } catch { _ => {} }
+            assert !bars_sandbox(dir.path())
+        }
+    }
+}
+
+// Rust: a_chromium_is_downloaded_when_asked_and_not_used_unless_its_hash_matches
+test "a chromium is downloaded when asked and not used unless its hash matches" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let first = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer first.close() catch { _ => {} }
+        let second = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer second.close() catch { _ => {} }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+        let zip = zip_of([entry("shell/chrome-headless-shell", 0o100755u64, "#!/bin/sh\necho 'it ran' >&2\nexit 1\n")])
+        let good = served_download(port, zip.clone())
+        match std.sys.Thread.spawn(Served { listener: move listener, answer: zip, times: 2u64 }, std.sys.Thread.Options {}, serve_zip) {
+            .Ok(th) => {
+                let other = good.clone()
+                other.sha256 = "0".repeat(64u64)
+                for pair in [0u64, 1u64] {
+                    let here = if pair == 0u64 { first.path().clone() } else { second.path().clone() }
+                    let d = if pair == 0u64 { other.clone() } else { good.clone() }
+                    let status = if pair == 0u64 { "missing" } else { "failed" }
+                    let why = if pair == 0u64 { "SHA-256" } else { "it ran" }
+                    let r = rig(here, .None, .Some(move d), false)
+                    r.open("v", "s", "")
+                    assert r.until({ x => x.status() == "missing" })
+                    // Nothing is downloaded unasked.
+                    assert r.last("browser.state").get("error").is_none()
+                    assert !gasho.fsx.exists("${here}/browser/chromium")
+                    r.ask("v", "install", "")
+                    assert r.until({ x => x.status() == status && x.last("browser.state").get("error").is_some() })
+                    assert r.of("browser.state").len() > 2u64
+                    let installing = false
+                    for m in r.of("browser.state") {
+                        if m.str_at("status") == .Some("installing".clone()) { installing = true }
+                    }
+                    assert installing
+                    assert (r.last("browser.state").str_at("error") ?? "".clone()).contains(why)
+                    r.close()
+                }
+                assert std.sys.Thread.join(move th) == 2u64
+            }
+            .Err(e) => lost(move e)
+        }
+    }
+}
+
+// Rust: a_page_that_goes_to_a_mail_address_opens_no_program, the_setting_keeps_chromium_from_opening_a_mail_program
+// (what gasho-daemon does for it: the xdg-open that Chromium finds does nothing, and the data bars mailto).
+test "the chromium finds an xdg-open that does nothing and its data bars mailto" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gbr")?
+        defer dir.close() catch { _ => {} }
+        let program = fake_program(dir.path(), "#!/bin/sh\nxdg-open mailto:a@example.com && command -v xdg-open >&2\nexit 1\n")
+        let r = rig(dir.path(), .Some(move program), .None, false)
+        r.open("v", "s", "")
+        assert r.until({ x => x.status() == "failed" })
+        assert (r.last("browser.state").str_at("error") ?? "".clone()).ends_with("：${dir.path()}/browser/shim/xdg-open")
+        r.close()
+    }
+}

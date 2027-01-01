@@ -251,22 +251,22 @@ pub fn as_end(move x: AsFix) needs { std.sys.Threads, gasho.c.C } {
 }
 
 /// The list of sessions read and the transcript with it.
-pub fn as_refresh(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn as_refresh(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     lt_refresh(mut d, mut l, fake)
     lt_pump(mut d, mut l, fake, 30u64)
 }
 
-pub fn as_idle(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn as_idle(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     lt_run(mut d, mut l, fake, Flow.Asleep(AsleepFlow.HibernateIdle { after_ms: AS_HOUR }))
     lt_pump(mut d, mut l, fake, 30u64)
 }
 
-pub fn as_input(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, text: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn as_input(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, text: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     lt_input(mut d, mut l, fake, "r1", AS_SID, text, Switches {}, Vec.new(), .Screen)
 }
 
 /// Waits until no session is coming back or being hibernated and nothing is left to start.
-pub fn as_waked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn as_waked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     run_flushes(mut d, mut l)
     for _ in 0..4000u64 {
         lt_pump(mut d, mut l, fake, 5u64)
@@ -277,7 +277,7 @@ pub fn as_waked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 }
 
 /// Waits until `text` was entered into the terminal.
-pub fn as_wait_entered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, text: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn as_wait_entered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, text: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     run_flushes(mut d, mut l)
     for _ in 0..4000u64 {
         if as_entered(x.term).contains(text) { break }
@@ -315,7 +315,7 @@ pub fn as_h(d: gasho.daemon.Daemon) -> gasho.managed.Hibernated {
 }
 
 /// A request of the Gasho server about a session (session.fork and the like): its result.
-pub fn as_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, kind: str, id: str, more: str, req: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn as_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, kind: str, id: str, more: str, req: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let from = lt_mark(d)
     lt_message(mut d, mut l, "{\"type\":\"$kind\",\"requestId\":\"$req\",\"sessionId\":\"$id\"$more}")
     run_flushes(mut d, mut l)
@@ -323,7 +323,7 @@ pub fn as_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
 }
 
 /// A daemon on the files of `f` (a restart of gasho-daemon): what was saved, with the terminals that answer.
-pub fn as_restart(f: LtFix, move live: Vec<(str, gasho.terminals.HostHello)>, end_wait: u64) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Threads, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn as_restart(f: LtFix, move live: Vec<(str, gasho.terminals.HostHello)>, end_wait: u64) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Threads, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let d = as_daemon(f)
     d.sessions.launch.end_wait_ms = end_wait
     let (saved, _) = gasho.managed.read_saved(d.sessions.managed.file.clone())
@@ -379,7 +379,7 @@ pub fn as_appended(d: gasho.daemon.Daemon, from: u64) -> str {
 
 pub fn as_now() -> i64 needs { std.sys.Clock } { gasho.time.now_ms() }
 
-pub fn as_ask_history(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, folder: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn as_ask_history(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, folder: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let from = lt_mark(d)
     lt_message(mut d, mut l, "{\"type\":\"session.history\",\"requestId\":\"h\",\"cwd\":\"$folder\"}")
     run_flushes(mut d, mut l)
@@ -493,7 +493,7 @@ pub fn as_conversation(f: LtFix, id: str, text: str) needs { std.sys.Fs, gasho.c
     lt_write(as_conversation_file(f, id), "{\"type\":\"user\",\"cwd\":\"${f.folder}\",\"message\":{\"role\":\"user\",\"content\":\"$text\"}}\n")
 }
 
-pub fn as_until_settled(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn as_until_settled(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     for _ in 0..2000u64 {
         let until = d.sessions.launch.settle_until.get_cloned_str(AS_SID) ?? 0u64
         if gasho.time.now_ms().to_u64() > until { return }
@@ -513,7 +513,7 @@ pub fn as_scheduled_then_cleared(mut d: gasho.daemon.Daemon, f: LtFix) -> i64 ne
 
 /// A session has come back with the inputs kept for it, and gasho-daemon stops before typing them: the terminals that
 /// answer then.
-pub fn as_back_not_typed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, f: LtFix, texts: Vec<str>) -> Vec<(str, gasho.terminals.HostHello)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn as_back_not_typed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, f: LtFix, texts: Vec<str>) -> Vec<(str, gasho.terminals.HostHello)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let fake = as_fake(x)
     as_idle(mut d, mut l, fake)
     lt_write_agents(f, "[]")

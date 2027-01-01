@@ -1,0 +1,225 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The images that the plugins' screens show from this working server (github.attachment.src, plugin API 2.2)
+/// (assets.rs): the tree has only a name, `gasho-asset:<working server's id>/<SHA-256>`, and the Gasho server asks for
+/// the bytes as a browser reads them (plugin.asset.get). Each plugin's are in a folder of its own, which the plugin
+/// itself cannot reach: at most 100 MB, those not used for the longest going first; all of them go with the plugin. Only
+/// what is a PNG, a JPEG, a GIF or a WebP by its own bytes is kept, and given.
+namespace gasho.plugins
+
+/// The most the images of a plugin may be, in bytes.
+pub const ASSET_MAX_BYTES: u64 = 100000000u64
+
+/// The type of an image, by its first bytes; none for any other content (an SVG may have scripts).
+pub fn asset_image_type(start: [u8]) -> Option<str> {
+    if asset_starts(start, 0u64, [0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n']) { return .Some("image/png".clone()) }
+    if asset_starts(start, 0u64, [0xff, 0xd8, 0xff]) { return .Some("image/jpeg".clone()) }
+    if asset_starts(start, 0u64, ['G', 'I', 'F', '8', '7', 'a']) || asset_starts(start, 0u64, ['G', 'I', 'F', '8', '9', 'a']) {
+        return .Some("image/gif".clone())
+    }
+    if asset_starts(start, 0u64, ['R', 'I', 'F', 'F']) && asset_starts(start, 8u64, ['W', 'E', 'B', 'P']) { return .Some("image/webp".clone()) }
+    .None
+}
+
+priv fn asset_starts(b: [u8], at: u64, want: Vec<u8>) -> bool {
+    if at + want.len() > b.len() { return false }
+    for i in 0..want.len() {
+        if b[at + i] != want[i] { return false }
+    }
+    true
+}
+
+priv fn asset_not_there() -> gasho.media.MediaFailed {
+    gasho.media.MediaFailed { error: "この画像はありません。".clone(), not_found: true }
+}
+
+/// Whether `s` can name a component: 64 lowercase hex digits.
+priv fn asset_is_sha256(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for b in std.bytes.of_str(s) {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// Notes that the image `path` was used now: by its time of access, so that the time of its content stays.
+priv fn asset_used(path: str) needs { std.os.Libc } {
+    let now = std.os.Timespec { sec: 0, nsec: std.os.UTIME_NOW }
+    let omit = std.os.Timespec { sec: 0, nsec: std.os.UTIME_OMIT }
+    std.os.utimens(path, std.os.FileTimes { access: now, modified: omit }, 0i32) catch { _ => {} }
+}
+
+pub struct Assets {
+    /// `<plugin's id>/<SHA-256>` under it.
+    pub dir: str
+    pub max: u64
+    /// The plugins that are there: no other one keeps or shows an image.
+    pub plugins: Set<str>
+}
+
+pub fn asset_with(dir: str, max: u64) -> Assets {
+    Assets { dir: dir.clone(), max: max, plugins: Set.new() }
+}
+
+pub fn asset_new(dir: str) -> Assets {
+    asset_with(dir, ASSET_MAX_BYTES)
+}
+
+/// The plugins that are there now: the images of any other one go.
+pub fn asset_only(mut a: Assets, plugins: Vec<str>) needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    let there: Set<str> = Set.new()
+    for p in plugins {
+        let _ = there.insert(p.clone())
+    }
+    a.plugins = move there
+    let list = match try std.sys.Fs.list(a.dir) {
+        .Ok(l) => move l
+        .Err(_) => { return }
+    }
+    for e in list {
+        if a.plugins.contains(e.name) { continue }
+        match asset_remove_all(a.dir, e.name) {
+            .Ok(_) => {}
+            .Err(why) => gasho.util.log("the images of a plugin that was removed could not be removed: $why")
+        }
+    }
+}
+
+priv fn asset_remove_all(parent: str, name: str) -> Result<(), str> needs { std.os.Libc } {
+    let dir = match try std.os.DirFd.open_dir(parent) {
+        .Ok(d) => move d
+        .Err(e) => { return .Err(e.message()) }
+    }
+    let done = try dir.remove_tree_at_bytes(std.bytes.of_str(name))
+    dir.close_quiet()
+    match done {
+        .Ok(_) => .Ok(())
+        .Err(e) => .Err("${e.message()} (os error ${e.code})")
+    }
+}
+
+priv fn asset_len(path: str) -> Option<u64> needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) {
+        .Ok(s) => .Some(s.len)
+        .Err(_) => .None
+    }
+}
+
+/// Keeps the image `bytes` of `plugin`, whose SHA-256 is `name`; what is no such image is not kept.
+pub fn asset_keep(a: Assets, plugin: str, name: str, bytes: [u8]) needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if !a.plugins.contains(plugin) || asset_image_type(bytes).is_none() { return }
+    let dir = gasho.util.join(a.dir, plugin)
+    let path = gasho.util.join(dir, name)
+    if asset_len(path) == .Some(bytes.len()) {
+        asset_used(path)
+        return
+    }
+    // The images of private repositories: for this user alone.
+    let written = try {
+        gasho.fsx.make_dirs(dir, 0o700u32)?
+        gasho.fsx.replace(path, "$dir/.$name.${gasho.c.C.getpid()}.tmp", bytes, 0o666u32)?
+    }
+    match written {
+        .Ok(_) => {}
+        .Err(e) => {
+            gasho.util.log("plugin $plugin: an image it shows could not be kept: $e")
+            return
+        }
+    }
+    asset_used(path)
+    asset_prune(a, dir, name)
+}
+
+priv struct AssetFile {
+    at_sec: i64
+    at_nsec: i64
+    len: u64
+    name: str
+}
+
+priv fn asset_older(x: AssetFile, y: AssetFile) -> std.Ordering {
+    if x.at_sec != y.at_sec { return if x.at_sec < y.at_sec { std.Ordering.Less } else { std.Ordering.Greater } }
+    if x.at_nsec != y.at_nsec { return if x.at_nsec < y.at_nsec { std.Ordering.Less } else { std.Ordering.Greater } }
+    if x.len != y.len { return if x.len < y.len { std.Ordering.Less } else { std.Ordering.Greater } }
+    x.name.cmp(y.name)
+}
+
+/// Removes the images not used for the longest until the others are small enough: never `newest`.
+priv fn asset_prune(a: Assets, dir: str, newest: str) needs { std.os.Libc, std.sys.Fs } {
+    let list = match try std.sys.Fs.list(dir) {
+        .Ok(l) => move l
+        .Err(_) => { return }
+    }
+    let at = match try std.os.DirFd.open_dir(dir) {
+        .Ok(d) => move d
+        .Err(_) => { return }
+    }
+    let files: Vec<AssetFile> = []
+    for e in list {
+        match try at.fstatat(e.name, std.os.AT_SYMLINK_NOFOLLOW) {
+            .Ok(st) => {
+                let accessed = std.sys.stat_atime(st)
+                files.push(AssetFile { at_sec: accessed.sec, at_nsec: accessed.nsec, len: std.sys.stat_size(st).to_u64(), name: e.name.clone() })
+            }
+            .Err(_) => {}
+        }
+    }
+    at.close_quiet()
+    files.sort_by(asset_older)
+    let bytes: u64 = 0
+    for f in files { bytes += f.len }
+    for f in files {
+        if bytes <= a.max { break }
+        if f.name != newest {
+            match try std.sys.Fs.remove(gasho.util.join(dir, f.name)) {
+                .Ok(_) => bytes -= f.len
+                .Err(_) => {}
+            }
+        }
+    }
+}
+
+/// The first 16 bytes of the file `path`.
+priv fn asset_head(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let fd = match try std.sys.Fs.open(path, .ReadNonBlock) {
+        .Ok(f) => f
+        .Err(_) => { return .None }
+    }
+    let out = std.bytes.Bytes.new()
+    let failed = false
+    while out.len() < 16u64 {
+        match try std.sys.Fs.read_at(fd, out.len(), 16u64 - out.len(), mut out) {
+            .Ok(n) => if n == 0 { break },
+            .Err(_) => {
+                failed = true
+                break
+            }
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if failed { .None } else { .Some(move out) }
+}
+
+/// Part of the image `name` of `plugin` (plugin.asset.get), as media.get's.
+pub fn asset_read(a: Assets, plugin: str, name: str, offset: i64, length: i64) -> Result<gasho.proto.MediaPart, gasho.media.MediaFailed> needs { std.os.Libc, std.sys.Fs } {
+    if !asset_is_sha256(name) || !a.plugins.contains(plugin) { return .Err(asset_not_there()) }
+    let path = gasho.util.join(gasho.util.join(a.dir, plugin), name)
+    let head = match asset_head(path) {
+        .Some(h) => move h
+        .None => { return .Err(asset_not_there()) }
+    }
+    asset_used(path)
+    match asset_image_type(head.view_of()) {
+        .Some(mime) => gasho.media.read_part_as(path, mime, offset, length)
+        .None => .Err(asset_not_there())
+    }
+}
+
+/// `attachment.src`: keeps the image and gives the name the tree shows it by.
+pub fn asset_src(a: Assets, plugin: str, machine_id: str, data: [u8]) -> str needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let name = gasho.files.sha256(data)
+    asset_keep(a, plugin, name, data)
+    "gasho-asset:$machine_id/$name"
+}

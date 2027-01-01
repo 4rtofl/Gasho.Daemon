@@ -1,0 +1,510 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// wasm_plugins/tests.rs: while a component is made ready, hub.call, and the commands when gasho-daemon ends.
+
+namespace gasho.daemon.components
+
+// Rust: a_call_waits_until_the_part_is_ready_for_as_long_as_it_may_take
+test "a call waits until the part is ready for as long as it may take" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.gate = 0
+            r.update([r.probe()])
+            let file = "${r.dir}/data/probe/late"
+            let late = r.send("probe", "write", "{\"path\":\"$file\",\"text\":\"x\"}", 50i64, true)
+            assert error_of(r.answer_of("probe", "write", late)) == NO_ANSWER
+            let call = r.send("probe", "echo", "{\"a\":1}", 60000i64, false)
+            assert r.waiting("probe") == 1 && r.unanswered(call)
+            r.gate = 1
+            assert at(ok_of(r.answer_of("probe", "echo", call)), "params/a") == "1"
+            assert !gasho.fsx.lexists(file)
+        }
+    }
+}
+
+// Rust: the_calls_that_wait_say_why_the_part_could_not_be_made_ready
+test "the calls that wait say why the part could not be made ready" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+        defer tmp.close() catch { _ => {} }
+        let r = rig(tmp.path(), vec_of("not the component"))
+        defer r.close_all()
+        r.other_gate = 0
+        r.update([r.entry("probe", gasho.wasm.sha256_hex(std.bytes.of_str("another")), [], [])])
+        let one = r.send("probe", "echo", "{}", 15000i64, false)
+        let two = r.send("probe", "info", "{}", 15000i64, false)
+        assert r.waiting("probe") == 2
+        r.other_gate = 1
+        assert error_of(r.answer_of("probe", "echo", one)) == gasho.wasm.SHA256_MISMATCH
+        assert error_of(r.answer_of("probe", "info", two)) == gasho.wasm.SHA256_MISMATCH
+    }
+}
+
+// Rust: a_component_that_waits_to_be_compiled_is_not_once_its_plugin_is_removed
+test "a component that waits to be compiled is not once its plugin is removed" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            // The turn to compile is another's.
+            assert r.h.turns.ask(0u64, 999999u64)
+            r.update([r.probe()])
+            r.sleep(100)
+            assert r.h.compiles.len() == 1
+            let (state, _) = r.state("probe")
+            assert state == "stopped"
+            r.update([])
+            match r.h.turns.done(999999u64) {
+                .Some(next) => r.h.compile(next)
+                .None => { assert false }
+            }
+            r.sleep(300)
+            for l in r.logs { assert !l.contains("compiled its component") }
+            r.update([r.probe()])
+            r.running("probe")
+            let compiled = false
+            for l in r.logs {
+                if l.contains("compiled its component") { compiled = true }
+            }
+            assert compiled
+        }
+    }
+}
+
+// Rust: renders_events_and_contributions_wait_until_the_part_is_ready_in_their_order
+test "renders, events and contributions wait until the part is ready, in their order" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.gate = 0
+            r.update([r.probe()])
+            let drawing = r.send_render("probe", "v1", view("ok"))
+            let other = r.send_render("probe", "v2", view("ok"))
+            let pressing = r.send_event("v1", action("toast"))
+            r.h.contributions("c1", "probe", "worktree-tabs", Option.None, Option.None, view("").app.clone())
+            r.turn()
+            r.close("v1")
+            assert r.waiting("probe") == 5
+            r.gate = 1
+            assert error_of(r.tree_of(drawing)) == gasho.wasm.CLOSED
+            assert at(ok_of(r.tree_of(other)), "nodes/1/part/val/text") == "\"instance v2\""
+            assert error_of(r.screen_of(pressing)) == NO_VIEW
+            assert at(ok_of(r.tree_of("c1".clone())), "nodes/0/part/val/view") == "\"pr\""
+            r.close("v2")
+            r.answers("dropped", "[\"v2\"]")
+        }
+    }
+}
+
+// Rust: the_version_before_answers_until_the_new_one_is_ready_and_ends_the_calls_it_took
+test "the version before answers until the new one is ready, and ends the calls it took" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.other_gate = 0
+            r.start()
+            let data = "${r.dir}/data/probe"
+            let taken = r.send("probe", "wait-file", "{\"path\":\"$data/go\"}", 120000i64, false)
+            r.answers("waiting-calls", "1")
+            r.update([r.entry("probe", r.next, [], [])])
+            r.until_fetched(2)
+            assert r.version() == r.sha
+            for s in r.h.status() {
+                assert s.state is .Running
+                assert (s.sha256 ?? "".clone()) == r.sha
+            }
+            assert !gasho.fsx.lexists("$data/stopped")
+            r.other_gate = 1
+            r.running("probe")
+            assert r.version() == r.next
+            let end = std.sys.Clock.now() + 20000000000u64
+            while !gasho.fsx.lexists("$data/stopped") {
+                assert std.sys.Clock.now() < end
+                r.sleep(20)
+            }
+            assert r.version() == r.next && r.unanswered(taken)
+            gasho.testhost.write_program("$data/go", "")
+            let said = ok_of(r.answer_of("probe", "wait-file", taken))
+            assert text_of(said, "version") == r.sha && at(said, "stopped") == "true"
+        }
+    }
+}
+
+priv fn refused_calls() -> Vec<(str, str)> {
+    let large = "x".repeat(5242880)
+    [("{\"command\":\"sh\",\"args\":[]}".clone(), NOT_A_COMMAND.clone()), ("{\"command\":\"claude\",\"args\":[],\"cwd\":\"/\"}".clone(), BAD_CWD.clone()), ("{\"command\":\"claude\",\"args\":[],\"env\":{\"LD_PRELOAD\":\"x\"}}".clone(), "コマンドに渡せる環境変数は、".clone()), ("{\"command\":\"claude\",\"args\":[],\"stdin\":\"$large\"}", GIVEN_TOO_MUCH.clone())]
+}
+
+// Rust: the_rules_and_the_limits_hold_for_the_calls_that_waited_and_for_those_a_replaced_part_goes_on_with
+test "the rules and the limits hold for the calls that waited and for those a replaced part goes on with" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.gate = 0
+            r.other_gate = 0
+            let refused = refused_calls()
+            r.update([r.entry("probe", r.sha, ["process"], ["claude"])])
+            let waited: Vec<str> = Vec.new()
+            for i in 0..refused.len() {
+                let (p, _) = refused[i].clone()
+                waited.push(r.send("probe", "run", p, 60000i64, false))
+            }
+            assert r.waiting("probe") == refused.len()
+            r.gate = 1
+            for i in 0..refused.len() {
+                let (_, why) = refused[i].clone()
+                assert text_of(ok_of(r.answer_of("probe", "run", waited[i].clone())), "error").starts_with(why)
+            }
+            r.running("probe")
+            let go = "${r.dir}/data/probe/go"
+            let taken: Vec<str> = Vec.new()
+            for i in 0..refused.len() {
+                let (p, _) = refused[i].clone()
+                taken.push(r.send("probe", "wait-file", "{\"path\":\"$go\",\"then\":{\"method\":\"run\",\"params\":$p}}", 120000i64, false))
+            }
+            let runs = r.send("probe", "wait-file", "{\"path\":\"$go\",\"then\":{\"method\":\"run\",\"params\":{\"command\":\"claude\",\"args\":[\"-p\"],\"stdin\":\"q\"}}}", 120000i64, false)
+            r.answers("waiting-calls", "${refused.len() + 1}")
+            // The new version may run sh, and not claude: what the one before may run is its own.
+            r.other_gate = 1
+            r.update([r.entry("probe", r.next, ["process"], ["sh"])])
+            r.running("probe")
+            assert r.version() == r.next
+            gasho.testhost.write_program(go, "")
+            for i in 0..refused.len() {
+                let (_, why) = refused[i].clone()
+                assert text_of(ok_of(r.answer_of("probe", "wait-file", taken[i].clone())), "error").starts_with(why)
+            }
+            assert text_of(ok_of(r.answer_of("probe", "wait-file", runs)), "stdout").contains("args=-p stdin=q")
+        }
+    }
+}
+
+// Rust: the_views_of_a_part_replaced_by_the_same_component_are_asked_to_be_drawn_again
+test "the views of a part replaced by the same component are asked to be drawn again" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.start()
+            let _ = r.draw("v1")
+            r.update([r.entry("probe", r.sha, ["process"], ["echo"])])
+            r.running("probe")
+            let wants = r.take("plugin.view.invalidate")
+            assert text_of(wants, "plugin") == "probe" && text_of(wants, "instance") == "v1"
+            let _ = r.draw("v1")
+        }
+    }
+}
+
+// Rust: turned_off_or_removed_the_calls_that_wait_fail_and_nothing_is_made_ready_any_more
+test "turned off or removed, the calls that wait fail and nothing is made ready any more" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.gate = 0
+            let off = r.probe()
+            off.run = false
+            for i in 0..2u64 {
+                r.update([r.probe()])
+                let call = r.send("probe", "echo", "{}", 120000i64, false)
+                assert r.waiting("probe") == 1
+                r.until_fetched(i + 1)
+                if i == 0 { r.update([off.clone()]) } else { r.update([]) }
+                assert r.refused_as_not_running("probe", "echo", call)
+                assert !r.starting("probe")
+                let (state, _) = r.state("probe")
+                assert state == "off"
+                r.fetching.clear()
+            }
+            r.gate = 1
+            r.update([r.probe()])
+            r.running("probe")
+            let go = "${r.dir}/data/probe/go"
+            let taken = r.send("probe", "wait-file", "{\"path\":\"$go\"}", 120000i64, false)
+            r.answers("waiting-calls", "1")
+            r.update([move off])
+            assert error_of(r.call_of("probe", "echo", "{}", false)) == NOT_RUNNING
+            gasho.testhost.write_program(go, "")
+            assert text_of(ok_of(r.answer_of("probe", "wait-file", taken)), "version") == r.sha
+
+            let other = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer other.close() catch { _ => {} }
+            let s = rig(other.path(), vec_of("not got"))
+            defer s.close_all()
+            s.gate = 0
+            s.update([s.probe()])
+            let call = s.send("probe", "echo", "{}", 120000i64, false)
+            assert s.waiting("probe") == 1
+            s.h.stop_all()
+            assert s.refused_as_not_running("probe", "echo", call)
+        }
+    }
+}
+
+// Rust: a_new_version_that_fails_leaves_the_one_before_answering_and_the_status_says_why
+test "a new version that fails leaves the one before answering, and the status says why" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            let was = r.probe()
+            r.start()
+            r.update([r.entry("probe", gasho.wasm.sha256_hex(std.bytes.of_str("another")), [], [])])
+            assert r.until_state("probe", "failed") == gasho.wasm.SHA256_MISMATCH
+            for s in r.h.status() { assert (s.sha256 ?? "".clone()) == r.sha }
+            assert r.version() == r.sha
+            assert !gasho.fsx.lexists("${r.dir}/data/probe/stopped")
+            // Given back the version that runs, nothing has failed.
+            r.update([move was])
+            let (state, error) = r.state("probe")
+            assert state == "running" && error == ""
+        }
+    }
+}
+
+priv fn has(mut r: Rig, mode: str, k: str) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let info = r.call("info", "{}")
+    assert text_of(info, "version") == r.sha && at(info, "settings/mode") == "\"$mode\""
+    assert at(r.call("shared-get", "{\"key\":\"k\"}"), "value") == k
+}
+
+// Rust: the_version_before_is_told_of_settings_and_shared_values_while_a_new_one_does_not_run
+test "the version before is told of settings and shared values while a new one does not run" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.other_gate = 0
+            r.start()
+            let e = r.entry("probe", gasho.wasm.sha256_hex(std.bytes.of_str("another")), [], [])
+            r.update([e.clone()])
+            r.until_fetched(2)
+            set_setting(mut e, "mode", "\"made ready\"")
+            set_shared(mut e, "k", "1")
+            r.update([e.clone()])
+            has(mut r, "made ready", "1")
+            r.other_gate = 1
+            let _ = r.until_state("probe", "failed")
+            set_setting(mut e, "mode", "\"failed\"")
+            set_shared(mut e, "k", "2")
+            r.update([e.clone()])
+            let (state, _) = r.state("probe")
+            assert state == "failed"
+            has(mut r, "failed", "2")
+            let back = r.probe()
+            e.wasm = std.mem.replace(mut back.wasm, Option.None)
+            r.update([e.clone()])
+            let (state, error) = r.state("probe")
+            assert state == "running" && error == ""
+            has(mut r, "failed", "2")
+            let told = r.told(move e)
+            assert told.len() == 4
+            assert told[0] == "settings null" && told[1] == "shared k" && told[2] == "settings null" && told[3] == "shared k"
+        }
+    }
+}
+
+// Rust: hub_call_goes_through_the_gasho_server_to_the_hub_part
+test "hub.call goes through the Gasho server to the hub part" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.start()
+            assert text_of(r.call("hub", "{}"), "user") == NOT_RELAYED
+            r.h.relays_hub_calls = true
+            let call = r.send("probe", "hub", "{}", 15000i64, false)
+            let asked = r.take("plugin.hub.call")
+            assert text_of(asked, "plugin") == "probe" && text_of(asked, "method") == "x" && at(asked, "params") == "{}"
+            let answer = json_of("{\"from\":\"hub\"}")
+            r.h.hub_result(text_of(asked, "requestId"), Option.Some(move answer), Option<str>.None)
+            assert text_of(ok_of(r.answer_of("probe", "hub", call)), "result") == "{\"from\":\"hub\"}"
+            // An error of the Gasho server (or of the hub part) is the part's user error.
+            let call = r.send("probe", "hub", "{}", 15000i64, false)
+            let asked = r.take("plugin.hub.call")
+            r.h.hub_result(text_of(asked, "requestId"), Option<gasho.json.Value>.None, Option.Some("hub の part が動いていません。".clone()))
+            assert text_of(ok_of(r.answer_of("probe", "hub", call)), "user") == "hub の part が動いていません。"
+            r.h.relays_hub_calls = false
+            assert text_of(r.call("hub", "{}"), "user") == NOT_RELAYED
+        }
+    }
+}
+
+// Rust: a_call_from_the_hub_part_has_the_caller_hub
+test "a call from the hub part has the caller hub" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.start()
+            r.h.request("r1", "probe", Option<gasho.wasm.Session>.None, "echo", Option.Some(gasho.json.object_new()), 15000i64, false, "hub")
+            assert text_of(ok_of(r.answer_of("probe", "echo", "r1".clone())), "caller") == "hub"
+        }
+    }
+}
+
+// ---- the commands of the parts when gasho-daemon ends (4rtofl/Gasho.Daemon#469) ----
+
+/// Goes on for a minute, whatever it is told but SIGKILL.
+const STUBBORN: str = "trap '' TERM; i=0; while [ $$i -lt 600 ]; do sleep 0.1; i=$$((i+1)); done"
+
+priv fn alive(pid: i32) -> bool needs { gasho.c.C } {
+    gasho.c.C.kill(pid, 0) == 0
+}
+
+priv fn with_sh(dir: str, bytes: Vec<u8>) -> Rig needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let r = rig(dir, bytes)
+    r.update([r.entry("probe", r.sha, ["process"], ["sh"])])
+    r.running("probe")
+    r
+}
+
+priv fn sh(mut r: Rig, method: str, script: str) -> str needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let quoted = gasho.json.write(gasho.json.text(script))
+    r.send("probe", method, "{\"command\":\"sh\",\"args\":[\"-c\",$quoted],\"stdin\":\"\"}", 120000i64, false)
+}
+
+/// The pid a script wrote to `name`, in the data-dir, once it is there.
+priv fn pid_of(mut r: Rig, name: str) -> i32 needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let end = std.sys.Clock.now() + 20000000000u64
+    loop {
+        let text = gasho.fsx.read_text("${r.dir}/data/probe/$name") ?? "".clone()
+        if text.ends_with("\n") {
+            let n: Option<u64> = try text.trim().parse_u64()
+            if n is .Some(n) { return n.to_i32() }
+        }
+        assert std.sys.Clock.now() < end
+        r.sleep(20)
+    }
+}
+
+/// Far less than a command is given after SIGTERM: what is still there after this was left behind.
+priv fn gone_at_once(mut r: Rig, pid: i32) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    for _ in 0..20 {
+        if !alive(pid) { return }
+        r.sleep(50)
+    }
+    assert "$pid is still there" == ""
+}
+
+priv fn stop_all(mut r: Rig) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    r.h.stop_all()
+    let end = std.sys.Clock.now() + 20000000000u64
+    while r.h.stopping() {
+        assert std.sys.Clock.now() < end
+        r.sleep(5)
+    }
+}
+
+// Rust: a_command_that_ignores_sigterm_does_not_outlive_gasho_daemon
+test "a command that ignores SIGTERM does not outlive gasho-daemon" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = with_sh(tmp.path(), bytes)
+            defer r.close_all()
+            let _ = sh(mut r, "spawn", "trap '' TERM; echo $$$$ > spawned; $STUBBORN")
+            let _ = sh(mut r, "run", "trap '' TERM; ($STUBBORN) & echo $$! > child; echo $$$$ > ran; $STUBBORN")
+            let pids = [pid_of(mut r, "spawned"), pid_of(mut r, "ran"), pid_of(mut r, "child")]
+            let started = std.sys.Clock.now()
+            stop_all(mut r)
+            for p in pids { gone_at_once(mut r, p) }
+            // A few seconds, so that an update's new version starts soon.
+            assert std.sys.Clock.now() - started < 10000000000u64
+        }
+    }
+}
+
+// Rust: a_child_that_ignores_sigterm_does_not_outlive_gasho_daemon_when_its_command_was_stopped
+test "a child that ignores SIGTERM does not outlive gasho-daemon when its command was stopped" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = with_sh(tmp.path(), bytes)
+            defer r.close_all()
+            // The child holds none of the command's output open.
+            let script = gasho.json.write(gasho.json.text("(trap '' TERM; echo > ready; $STUBBORN) </dev/null >/dev/null 2>&1 & until [ -e ready ]; do sleep 0.05; done; echo $$! > child; echo $$$$ > command; wait"))
+            // Its time is up.
+            let said = r.call("run", "{\"command\":\"sh\",\"args\":[\"-c\",$script],\"timeoutMs\":3000}")
+            assert at(said, "killed") == "true"
+            let command = pid_of(mut r, "command")
+            let child = pid_of(mut r, "child")
+            let end = std.sys.Clock.now() + 20000000000u64
+            while alive(command) {
+                assert std.sys.Clock.now() < end
+                r.sleep(20)
+            }
+            assert alive(child)
+            stop_all(mut r)
+            gone_at_once(mut r, child)
+        }
+    }
+}
+
+// Rust: with_no_command_running_gasho_daemon_ends_without_a_wait
+test "with no command running, gasho-daemon ends without a wait" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = with_sh(tmp.path(), bytes)
+            defer r.close_all()
+            let left = sh(mut r, "run", "sleep 60 </dev/null >/dev/null 2>&1 & echo $$! > left")
+            let _ = ok_of(r.answer_of("probe", "run", left))
+            let left = pid_of(mut r, "left")
+            let started = std.sys.Clock.now()
+            stop_all(mut r)
+            let took = std.sys.Clock.now() - started
+            let stayed = alive(left)
+            // The sleep started above.
+            let _ = gasho.c.C.kill(left, 9)
+            assert stayed
+            // Less than a command is given after SIGTERM.
+            assert took < 3000000000u64
+        }
+    }
+}
+
+// Rust: no_command_starts_once_gasho_daemon_ends
+test "no command starts once gasho-daemon ends" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+        defer tmp.close() catch { _ => {} }
+        let r = rig(tmp.path(), vec_of("no component"))
+        defer r.close_all()
+        stop_all(mut r)
+        assert r.h.children.closed
+    }
+}

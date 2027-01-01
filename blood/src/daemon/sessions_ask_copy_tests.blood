@@ -242,7 +242,7 @@ priv fn ac_nothing_left(x: AcFix) needs { std.sys.Fs, std.sys.Clock, gasho.c.C }
 priv fn ac_args(r: AcRan) -> str { std.text.join(r.args.clone(), " | ") }
 
 test "claude code forks the session from a link to its transcript without tools or a saved session" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -263,7 +263,7 @@ test "claude code forks the session from a link to its transcript without tools 
 }
 
 test "claude code answers with the model and the effort asked for and a question is never an option" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -289,7 +289,7 @@ priv fn ac_off() -> str {
 }
 
 test "codex forks the session by its id ephemeral in a read only sandbox and without tools" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -312,7 +312,7 @@ test "codex forks the session by its id ephemeral in a read only sandbox and wit
 }
 
 test "codex runs without the persons mcp servers or not at all" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -333,7 +333,7 @@ test "codex runs without the persons mcp servers or not at all" {
 const AC_CHUNKS: str = "echo '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"a1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"親の続き\"}}}}'\necho '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"f1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"いま: \"}}}}'\necho '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"f1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"sleep 25 の完了待ち\"}}}}'\necho '{\"jsonrpc\":\"2.0\",\"id\":'$$id',\"result\":{\"stopReason\":\"end_turn\"}}'"
 
 test "antigravity forks the session over acp refuses every permission and goes on" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -363,7 +363,7 @@ test "antigravity forks the session over acp refuses every permission and goes o
 }
 
 test "nothing is left when the time is up" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -385,7 +385,7 @@ test "nothing is left when the time is up" {
 }
 
 test "nothing is left when it is stopped or gasho daemon ends" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -428,7 +428,7 @@ test "nothing is left when it is stopped or gasho daemon ends" {
 }
 
 test "a fork antigravity makes while it is being stopped is removed too" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -456,7 +456,7 @@ test "a fork antigravity makes while it is being stopped is removed too" {
 }
 
 test "eight copies run at once and the others wait for their turn within their time" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -506,7 +506,7 @@ priv fn ac_leave(dir: str, left: str) needs { std.sys.Fs, gasho.c.C, std.mem.Are
 }
 
 test "the clean up at the start removes only what has the shape of a copys" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -544,7 +544,7 @@ test "the clean up at the start removes only what has the shape of a copys" {
 }
 
 test "another gasho daemons clean up leaves a copy that runs" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -574,7 +574,7 @@ test "another gasho daemons clean up leaves a copy that runs" {
 }
 
 test "a copy is no session and the session keeps its own transcript" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -604,7 +604,7 @@ test "a copy is no session and the session keeps its own transcript" {
 }
 
 test "claude code says why it gave no answer and leaves nothing" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -636,7 +636,7 @@ test "claude code says why it gave no answer and leaves nothing" {
 }
 
 test "codex says why it gave no answer" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -659,7 +659,7 @@ test "codex says why it gave no answer" {
 priv fn ac_reply(what: str) -> str { "echo '{\"jsonrpc\":\"2.0\",\"id\":'$$id',$what}'" }
 
 test "antigravity says why it gave no answer and leaves nothing" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -683,7 +683,7 @@ test "antigravity says why it gave no answer and leaves nothing" {
 
 // 4rtofl/Gasho.Daemon#469: a CLI, and a child of it that holds none of its output, which both ignore SIGTERM.
 test "an agent that ignores sigterm does not outlive gasho daemon" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let x = ac_fix(tmp.path().clone())
@@ -741,5 +741,64 @@ test "a copy runs with the api connection of its session" {
         }
         assert can_ask_copy(mut d, "gone").is_some()
         assert ac_ran(x, "claude", "-p").len() == 1u64
+    }
+}
+
+/// What the copy a component asked for (`req`) answered; "" within 20 s. With `hangs`, it is let go of once it hangs.
+priv fn ac_component(x: AcFix, mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, req: u64, hangs: bool) -> str needs { std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let options = AskCopyOptions { model: .Some("haiku".clone()), effort: .Some("high".clone()), timeout_ms: 20000u64 }
+    gasho.daemon.plugins.ask_copy(mut d, mut l, req, "s1", "いまの様子は？", options)
+    if hangs {
+        ac_wait_hanging(x, "claude", "-p", 1u64)
+        gasho.ask_copy.put_flag(gasho.daemon.plugins.copy_stop_file(d.cfg, req))
+    }
+    let out = "".clone()
+    gasho.rt.after(mut l, "test.until", "", 20000u64, 0u64)
+    loop {
+        match gasho.rt.next(mut l) {
+            .Event(e) => match move e {
+                .Plugins(p) => match move p {
+                    .Copied { req: answered, answer } => {
+                        assert answered == req
+                        match answer {
+                            .Ok(s) => out = "ok $s"
+                            .Err(why) => {
+                                let (_, words) = why.clone()
+                                out = "err $words"
+                            }
+                        }
+                        break
+                    }
+                    _ => {}
+                }
+                other => gasho.daemon.drop_event(move other)
+            },
+            .Timer { name, arg } => { if name == "test.until" { break } }
+            .Ready(_) => {}
+            .Signal(_) => {}
+        }
+    }
+    gasho.rt.cancel(mut l, "test.until", "")
+    out
+}
+
+// Rust: a_plugins_component_asks_a_copy_and_letting_go_of_it_stops_the_copy
+test "a plugin's component asks a copy, and letting go of it stops the copy" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        let l = lt_loop()?
+        defer lt_close(move l)
+        ac_agent(x, "claude", AC_ANSWERS)
+        let d = ac_daemon(x)
+        assert can_ask_copy(mut d, "s1") is .None
+        assert can_ask_copy(mut d, "gone") is .Some(_)
+        assert ac_component(x, mut d, mut l, 1u64, false) == "ok $AC_ANSWER"
+        let args = ac_only(x, "claude", "-p").args.clone()
+        assert "${args[8u64]} ${args[9u64]} ${args[10u64]} ${args[11u64]}" == "--model haiku --effort high"
+        ac_agent(x, "claude", AC_HANGS)
+        assert ac_component(x, mut d, mut l, 2u64, true) == "err 覗くのを止めました。"
+        ac_nothing_left(x)
     }
 }

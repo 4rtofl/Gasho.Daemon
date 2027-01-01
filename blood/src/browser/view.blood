@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/view.rs: a view is one app's panel on a session's browser, by the ID the Gasho server gave it. It shows one
+// tab, and is sent the newest picture of it while fewer than UNACKED of those before are on their way. What changed
+// meanwhile is not kept: the picture of that moment goes when one is acknowledged, so the last one always arrives.
+
+namespace gasho.browser
+
+/// The most pictures that are on their way.
+pub const UNACKED: u64 = 3u64
+
+/// The viewport a view asks for, and how fine its picture is.
+@derive(Copy)
+pub struct Size {
+    pub width: i64
+    pub height: i64
+    pub scale: f64
+}
+
+pub fn size_new(width: i64, height: i64, scale: f64) -> Size {
+    let w = if width < 100i64 { 100i64 } else if width > 4096i64 { 4096i64 } else { width }
+    let h = if height < 100i64 { 100i64 } else if height > 4096i64 { 4096i64 } else { height }
+    // Not a number: 1.
+    let s = if scale >= 1.0 { if scale > 4.0 { 4.0 } else { scale } } else { 1.0 }
+    Size { width: w, height: h, scale: s }
+}
+
+pub fn size_same(a: Size, b: Size) -> bool {
+    a.width == b.width && a.height == b.height && a.scale == b.scale
+}
+
+/// A picture of a tab, as Chromium gave it: a JPEG in base64.
+pub struct Frame {
+    /// A number of its own among all of the browser's pictures, later ones larger.
+    pub n: u64
+    pub data: str
+    pub width: i64
+    pub height: i64
+    pub css_width: f64
+    pub css_height: f64
+    pub scroll_x: f64
+    pub scroll_y: f64
+}
+
+pub struct View {
+    pub tab: Option<str>
+    pub shown: bool
+    pub size: Size
+    /// The tab that the last browser.state named: a picture of another would be dropped by the app.
+    pub told_tab: Option<str>
+    /// The marks of each tab.
+    pub marks: Map<str, Vec<gasho.proto.BrowserMark>>
+    /// The marks of a picture are being measured: the next waits.
+    pub measuring: bool
+    seq: i64
+    unacked: Vec<i64>
+    sent: u64
+    again: bool
+}
+
+pub fn view_new(size: Size) -> View {
+    View { tab: .None, shown: true, size: size, told_tab: .None, marks: Map.new(), measuring: false, seq: 0i64, unacked: Vec.new(), sent: 0u64, again: true }
+}
+
+/// The tab's picture is sent though it did not change.
+pub fn View.again(mut v: View) {
+    v.again = true
+}
+
+/// Whether the picture `n` is to be sent now.
+pub fn View.wants(v: View, n: u64) -> bool {
+    v.shown && !v.measuring && v.unacked.len() < UNACKED && (v.again || v.sent != n)
+}
+
+/// The picture `n` is about to be sent.
+pub fn View.takes(mut v: View, n: u64) {
+    v.sent = n
+    v.again = false
+}
+
+/// The number the picture goes with.
+pub fn View.next(mut v: View) -> i64 {
+    v.seq += 1i64
+    v.unacked.push(v.seq)
+    v.seq
+}
+
+/// Every picture up to `seq` has arrived.
+pub fn View.acked(mut v: View, seq: i64) {
+    let left: Vec<i64> = []
+    for s in v.unacked {
+        if s > seq { left.push(s) }
+    }
+    v.unacked = move left
+}
+
+priv fn jpeg_u16(b: [u8], at: u64) -> Option<i64> {
+    if at + 1 >= b.len() { return .None }
+    .Some((b[at].to_u64() * 256u64 + b[at + 1].to_u64()).to_i64())
+}
+
+/// The size of a JPEG in pixels (width, height), from the head of its base64.
+pub struct Pixels {
+    pub width: i64
+    pub height: i64
+}
+
+pub fn jpeg_size(data: str) -> Option<Pixels> {
+    let most = if data.len() < 16384u64 { data.len() } else { 16384u64 }
+    let take = most / 4u64 * 4u64
+    let bytes = std.bytes.of_str(data)
+    let b: Vec<u8> = match try std.enc.base64_decode_vec(bytes[0..take], .Standard) {
+        .Ok(v) => move v
+        .Err(_) => { return .None }
+    }
+    let at: u64 = 2
+    loop {
+        if at >= b.len() { return .None }
+        if b[at] != 255u8 { return .None }
+        if at + 1 >= b.len() { return .None }
+        let m = b[at + 1]
+        // The start of a frame, in any of its codings (C4, C8 and CC are other segments).
+        if (m >= 192u8 && m <= 195u8) || (m >= 197u8 && m <= 199u8) || (m >= 201u8 && m <= 203u8) || (m >= 205u8 && m <= 207u8) {
+            let w = jpeg_u16(b, at + 7)
+            let h = jpeg_u16(b, at + 5)
+            return match w {
+                .Some(x) => match h {
+                    .Some(y) => .Some(Pixels { width: x, height: y })
+                    .None => .None
+                }
+                .None => .None
+            }
+        }
+        let len = match jpeg_u16(b, at + 2) { .Some(n) => n.to_u64(), .None => { return .None } }
+        at += 2u64 + len
+    }
+    .None
+}

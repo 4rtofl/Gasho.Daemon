@@ -1,0 +1,217 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// types/uses.rs: which names a value or a part uses: what a change of a state reaches.
+
+namespace gasho.g2rusl
+
+pub struct Within {
+    /// None while it is looked for.
+    used: Option<Set<u64>>
+}
+
+pub struct Uses {
+    /// What is declared by a name: twice by an error.
+    declared: Map<u64, Vec<u64>>
+    /// What a function that returns parts uses otherwise than to bind it, what it is given among it.
+    within: Map<u64, Within>
+    /// The functions being looked through.
+    depth: u64
+}
+
+pub fn Uses.new(doc: Document) -> Uses {
+    let declared: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..doc.declarations.len() {
+        let name = doc.declarations[i].name
+        let all: Vec<u64> = declared.remove(name) ?? Vec.new()
+        all.push(i)
+        declared.insert(name, all)
+    }
+    Uses { declared: declared, within: Map.new(), depth: 0 }
+}
+
+/// The names `e` uses.
+pub fn Uses.of(mut u: Uses, doc: Document, e: u64) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    let bound: Vec<u64> = Vec.new()
+    u.expr(doc, e, mut bound, mut out)
+    out
+}
+
+/// Every name the parts under `root` use, through the declarations they use.
+pub fn Uses.reached(mut u: Uses, doc: Document, root: u64) -> Set<u64> {
+    let out: Set<u64> = Set.new()
+    let bound: Vec<u64> = Vec.new()
+    u.element(doc, root, mut bound, mut out)
+    let left: Vec<u64> = Vec.new()
+    for n in out.items_view() {
+        left.push(n)
+    }
+    while pop_last(mut left) is .Some(name) {
+        let all: Vec<u64> = u.declared.get_cloned(name) ?? Vec.new()
+        for d in all {
+            let used = u.of(doc, doc.declarations[d].value)
+            for x in used.items_view() {
+                if out.insert(x) {
+                    left.push(x)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The function the text makes of this name: the last one, where there are two. The declaration's place.
+priv fn Uses.function(u: Uses, doc: Document, name: u64) -> Option<u64> {
+    let all: Vec<u64> = u.declared.get_cloned(name) ?? Vec.new()
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        if doc.is_lambda(doc.declarations[all[i]].value) {
+            return .Some(all[i])
+        }
+    }
+    .None
+}
+
+priv fn contains_name(v: Vec<u64>, name: u64) -> bool {
+    for x in v {
+        if x == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cut_to(mut v: Vec<u64>, len: u64) {
+    while v.len() > len {
+        let _ = v.try_pop()
+    }
+}
+
+priv fn Uses.expr(mut u: Uses, doc: Document, e: u64, mut bound: Vec<u64>, mut out: Set<u64>) {
+    match doc.exprs[e].kind {
+        .Name(name) => {
+            if !contains_name(bound, name) {
+                let _ = out.insert(name)
+            }
+        }
+        .Call(call) => {
+            if u.function(doc, call.name).is_some() {
+                let _ = out.insert(call.name)
+            }
+        }
+        .Lambda(l) => {
+            let start = bound.len()
+            for p in l.parameters {
+                bound.push(p)
+            }
+            if l.part {
+                u.element(doc, l.body, mut bound, mut out)
+            } else {
+                u.expr(doc, l.body, mut bound, mut out)
+            }
+            cut_to(mut bound, start)
+            return
+        }
+        _ => {}
+    }
+    for under in doc.under(e) {
+        u.expr(doc, under, mut bound, mut out)
+    }
+}
+
+priv fn Uses.element(mut u: Uses, doc: Document, el: u64, mut bound: Vec<u64>, mut out: Set<u64>) {
+    for a in doc.elements[el].attributes {
+        if a.name != "bind" {
+            u.expr(doc, a.value, mut bound, mut out)
+        }
+    }
+    let start = bound.len()
+    if doc.elements[el].item is .Some(it) {
+        bound.push(it.item)
+        bound.push(it.index)
+    }
+    for child in doc.elements[el].children {
+        match child {
+            .Words { text: _, span: _ } => {}
+            .Part(e) => u.element(doc, e, mut bound, mut out)
+            .Value(e) => {
+                let mut_call: Option<CallExpr> = match doc.exprs[e].kind {
+                    .Call(call) => .Some(call.clone())
+                    _ => .None
+                }
+                let parts = match mut_call {
+                    .Some(call) => u.returns_parts(doc, call.name)
+                    .None => false
+                }
+                if parts {
+                    if mut_call is .Some(call) {
+                        let _ = out.insert(call.name)
+                        for i in 0..call.arguments.len() {
+                            let argument = call.arguments[i]
+                            // A state given only to be bound is not used by that.
+                            let only_name = match doc.exprs[argument].kind {
+                                .Name(_) => true
+                                _ => false
+                            }
+                            if !only_name || u.uses_given(doc, call.name, i) {
+                                u.expr(doc, argument, mut bound, mut out)
+                            }
+                        }
+                    }
+                } else {
+                    u.expr(doc, e, mut bound, mut out)
+                }
+            }
+        }
+    }
+    cut_to(mut bound, start)
+}
+
+priv fn Uses.returns_parts(u: Uses, doc: Document, function: u64) -> bool {
+    match u.function(doc, function) {
+        .Some(d) => match doc.lambda_of(d) {
+            .Some(l) => l.part
+            .None => false
+        }
+        .None => false
+    }
+}
+
+priv fn Uses.uses_given(mut u: Uses, doc: Document, function: u64, place: u64) -> bool {
+    let d: u64 = match u.function(doc, function) {
+        .Some(x) => x
+        .None => { return true }
+    }
+    let lambda: Lambda = match doc.lambda_of(d) {
+        .Some(l) => l
+        .None => { return true }
+    }
+    if !lambda.part || place >= lambda.parameters.len() {
+        return true
+    }
+    let name = lambda.parameters[place]
+    if !u.within.contains(function) {
+        // Functions go through as many others as there are.
+        if u.depth >= gasho.g2rusl.limits.CALLS {
+            return true
+        }
+        u.within.insert(function, Within { used: .None })
+        let used: Set<u64> = Set.new()
+        let bound: Vec<u64> = Vec.new()
+        u.depth += 1
+        u.element(doc, lambda.body, mut bound, mut used)
+        u.depth -= 1
+        u.within.insert(function, Within { used: .Some(used) })
+    }
+    // Of a function that calls itself (an error of its own), it is while it is looked for.
+    match u.within.get_view(function) {
+        .Some(w) => match w.used {
+            .Some(used) => used.contains(name)
+            .None => true
+        }
+        .None => true
+    }
+}

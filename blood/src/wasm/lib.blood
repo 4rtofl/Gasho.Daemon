@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What every host of Gasho's plugins of plugin API 2 shares (wasm-host/src/lib.rs, engine.rs, watch.rs, sandbox.rs,
+// errors.rs): the versions, the limits, the sandbox, and why a part stopped.
+
+namespace gasho.wasm
+
+/// The plugin API 2 a host serves: plugins built for this one or an older 2.x.
+pub const API: str = "2.3"
+
+/// The version of the WIT package gasho:plugin, which names the interfaces a part exports.
+pub const WIT: str = "2.2.0"
+
+/// How often the epoch advances.
+pub const TICK_MS: u64 = 10
+
+/// The memory a part may have, all its memories together.
+pub const MEMORY_LIMIT: u64 = 536870912
+/// How long a render (and what runs outside calls) may run.
+pub const RENDER_LIMIT_MS: u64 = 5000
+/// How long a view's handler may take.
+pub const HANDLE_LIMIT_MS: u64 = 60000
+/// A stay in the host at least this long is a wait.
+pub const PAUSE_MS: u64 = 1000
+pub const MAX_TABLE_ELEMENTS: u64 = 1048576
+pub const MAX_MEMORIES: u64 = 8
+/// The most the host copies from a part in one call, in bytes.
+pub const COPY_LIMIT: u64 = 67108864
+/// A line of a part's stdout or stderr longer than this is written in pieces.
+pub const MAX_LOG_LINE: u64 = 16384
+
+pub const MEMORY_EXCEEDED: str = "メモリーを 512MB より多く使おうとしたので止めました。"
+pub const TIMED_OUT: str = "時間がかかりすぎたので止めました。"
+pub const COPIED_TOO_MUCH: str = "渡す値か答えが大きすぎます。1 回の呼び出しで 64MB までなので、プラグインを止めました。"
+
+/// "2.N" as numbers.
+priv fn version_numbers(v: str) -> Option<(u64, u64)> {
+    let parts = v.split(".")
+    if parts.len() < 2 { return .None }
+    // split_once: the rest after the first "." must be a number too.
+    if parts.len() != 2 { return .None }
+    let a: Option<u64> = try std.num.parse_u64(parts[0])
+    let b: Option<u64> = try std.num.parse_u64(parts[1])
+    if a is .Some(x) {
+        if b is .Some(y) { return .Some((x, y)) }
+    }
+    .None
+}
+
+/// Whether a plugin built for `api` knows what the plugin API `since` ("2.N") added.
+pub fn since(api: str, since_api: str) -> bool {
+    if version_numbers(api) is .Some(a) {
+        if version_numbers(since_api) is .Some(s) {
+            let (am, an) = a
+            let (sm, sn) = s
+            return am > sm || (am == sm && an >= sn)
+        }
+    }
+    false
+}
+
+/// Whether a plugin built for `api` (gasho-plugin.json wasm.api) runs on a host of API.
+pub fn serves(api: str) -> bool {
+    if version_numbers(api) is .Some(a) {
+        if version_numbers(API) is .Some(h) {
+            let (am, an) = a
+            let (hm, hn) = h
+            return am == hm && an <= hn
+        }
+    }
+    false
+}
+
+/// The most of an error in plugin.status, in characters.
+pub const MAX_ERROR: u64 = 2000
+
+/// An error as plugin.status and the log have it: MAX_ERROR characters at most.
+pub fn cut(error: str) -> str {
+    let count: u64 = 0
+    let b = std.bytes.of_str(error)
+    for i in 0..b.len() {
+        // The first byte of a character.
+        if b[i] < 128 || b[i] >= 192 {
+            if count == MAX_ERROR { return error[0..i].clone() }
+            count += 1
+        }
+    }
+    error.clone()
+}
+
+/// Why a part stopped, or did not start.
+pub struct Why {
+    /// For the person: plugin.status, the answers to the calls, the screens.
+    pub said: str
+    /// For the log: all that is known.
+    pub logged: str
+}
+
+pub fn why(text: str) -> Why {
+    Why { said: text.clone(), logged: text.clone() }
+}
+
+priv fn first_line(s: str) -> str {
+    let i = s.find("\n") ?? s.len()
+    s[0..i].clone()
+}
+
+/// Of a part whose code ended with `e`.
+pub fn Why.ended(e: gasho.wasm.Trap) -> Why {
+    if e.exceeded { return why(MEMORY_EXCEEDED) }
+    if e.cut { return why(TIMED_OUT) }
+    if e.copied { return why(COPIED_TOO_MUCH) }
+    let cause = first_line(e.root_cause)
+    Why { said: "プラグインの中でエラーが起きたので、止まりました（$cause）。", logged: e.message.clone() }
+}
+
+/// Of a component that could not be instantiated.
+pub fn Why.not_started(e: gasho.wasm.Trap) -> Why {
+    if e.guest || e.exceeded || e.cut { return Why.ended(e) }
+    why("component を始められませんでした：${e.message}")
+}
+
+/// The configuration of gsw_instantiate: the limits and WASI's fence around a part whose folder is `data_dir`, and the
+/// imports linked (None: all).
+pub fn instance_config(data_dir: str, imports: Option<Vec<str>>) -> gasho.json.Value {
+    let limits = gasho.json.object_new()
+    limits.set("memoryBytes", gasho.json.num(MEMORY_LIMIT.to_i64()))
+    limits.set("tableElements", gasho.json.num(MAX_TABLE_ELEMENTS.to_i64()))
+    limits.set("memories", gasho.json.num(MAX_MEMORIES.to_i64()))
+    limits.set("tables", gasho.json.num(1000))
+    limits.set("instances", gasho.json.num(1000))
+    limits.set("hostcallBytes", gasho.json.num(COPY_LIMIT.to_i64()))
+    limits.set("runMs", gasho.json.num(RENDER_LIMIT_MS.to_i64()))
+    limits.set("pauseMs", gasho.json.num(PAUSE_MS.to_i64()))
+    let open = gasho.json.object_new()
+    open.set_str("host", data_dir)
+    open.set_str("guest", data_dir)
+    open.set("readOnly", gasho.json.Value.Bool(false))
+    let wasi = gasho.json.object_new()
+    wasi.set("preopens", gasho.json.Value.Arr([move open]))
+    wasi.set_str("cwd", data_dir)
+    wasi.set("maxLogLine", gasho.json.num(MAX_LOG_LINE.to_i64()))
+    let out = gasho.json.object_new()
+    out.set("limits", move limits)
+    out.set("wasi", move wasi)
+    match imports {
+        .Some(list) => {
+            let all: Vec<gasho.json.Value> = Vec.new()
+            for s in list { all.push(gasho.json.text(s)) }
+            out.set("imports", gasho.json.Value.Arr(move all))
+        }
+        .None => out.set("imports", gasho.json.Value.Null)
+    }
+    out
+}
+
+/// A line a part wrote on stdout or stderr, as the log gets it: None for one of only blanks.
+pub fn log_line(line: str) -> Option<str> {
+    let b = std.bytes.of_str(line)
+    let end = b.len()
+    while end > 0 && (b[end - 1] == '\n' || b[end - 1] == '\r') { end -= 1 }
+    let t = line[0..end].clone()
+    if t.trim().is_empty() { .None } else { .Some(move t) }
+}

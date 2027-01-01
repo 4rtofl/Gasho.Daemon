@@ -1,0 +1,227 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// wasm_plugins/tests.rs: getting and running a component, its calls, gh and process.
+
+namespace gasho.daemon.components
+
+// Rust: a_plugin_with_a_component_is_got_checked_and_runs
+test "a plugin with a component is got, checked and runs" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.start()
+            assert r.fetched == 1
+            let info = r.call("info", "{}")
+            assert at(info, "id") == "\"probe\""
+            assert at(info, "api") == "\"${gasho.wasm.API}\""
+            assert at(info, "machine/id") == "\"m1\"" && at(info, "machine/name") == "\"test\""
+            assert at(info, "dataDir") == gasho.json.write(gasho.json.text("${r.dir}/data/probe"))
+            for s in r.h.status() {
+                if s.id == "probe" { assert (s.sha256 ?? "".clone()) == r.sha }
+            }
+        }
+    }
+}
+
+// Rust: a_component_whose_sha256_does_not_match_is_not_run
+test "a component whose SHA-256 does not match is not run" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+        defer tmp.close() catch { _ => {} }
+        let r = rig(tmp.path(), vec_of("not the component"))
+        defer r.close_all()
+        let other = gasho.wasm.sha256_hex(std.bytes.of_str("another"))
+        r.update([r.entry("probe", other, [], [])])
+        r.sleep(100)
+        let (state, error) = r.state("probe")
+        assert state == "failed" && error == gasho.wasm.SHA256_MISMATCH
+        assert !gasho.fsx.lexists("${r.dir}/cache/$other.wasm")
+        assert error_of(r.call_of("probe", "echo", "{}", false)) == gasho.wasm.SHA256_MISMATCH
+    }
+}
+
+// Rust: methods_get_the_caller_and_github_writes_only_in_write_methods
+test "methods get the caller, and github writes only in write methods" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.start()
+            let said = r.call("echo", "{\"a\":1}")
+            assert at(said, "params/a") == "1" && at(said, "caller") == "\"app\"" && at(said, "kind") == "\"read\"" && at(said, "session") == "null"
+            let args = "{\"args\":[\"issue\",\"pin\",\"1\",\"--repo\",\"o/r\"],\"repo\":\"o/r\"}"
+            let refused = r.call("gh-write", args)
+            assert at(refused, "error") == gasho.json.write(gasho.json.text(READ_ONLY)) && at(refused, "forPerson") == "true"
+            assert at(r.write_call("gh-write", args), "stdout") == "\"issue pin 1 --repo o/r \""
+            assert error_of(r.call_of("probe", "fail", "{}", false)) == "probe: failed"
+        }
+    }
+}
+
+/// gh which writes what it is run with to a file (and the text of `--body-file`).
+priv fn watched_gh(r: Rig) needs { gasho.c.C } {
+    fake_gh(r.dir, "#!/bin/sh\nran='${r.dir}/gh-ran'\necho \"$$1 $$2 $$3\" >>\"$$ran\"\nfor a; do case $$a in --body-file=*) cat \"$${a#*=}\" >>\"$$ran\";; esac; done\n")
+}
+
+priv fn ran(r: Rig) -> str needs { std.sys.Fs } {
+    gasho.fsx.read_text("${r.dir}/gh-ran") ?? "".clone()
+}
+
+const PIN_ASK: str = "{\"args\":[\"issue\",\"pin\",\"1\",\"--repo\",\"o/r\"],\"repo\":\"o/r\",\"answer\":true}"
+
+// Rust: github_write_is_refused_once_the_method_has_answered
+test "github.write is refused once the method has answered" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            watched_gh(r)
+            r.start()
+            let _ = r.write_call("write-on-go", PIN_ASK)
+            r.answers("waiting", "1")
+            let _ = r.call("go", "{}")
+            r.answers("late", "[${gasho.json.write(gasho.json.text(READ_ONLY))}]")
+            assert ran(r) == ""
+            // A write method called after it may.
+            let said = r.write_call("gh-write", "{\"args\":[\"issue\",\"pin\",\"2\",\"--repo\",\"o/r\"],\"repo\":\"o/r\"}")
+            assert at(said, "error") == "" || at(said, "error") == "null"
+            assert ran(r) == "issue pin 2\n"
+        }
+    }
+}
+
+// Rust: github_write_is_refused_once_the_time_of_the_method_has_passed
+test "github.write is refused once the time of the method has passed" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            watched_gh(r)
+            r.start()
+            let id = r.send("probe", "write-on-go", "{\"args\":[\"issue\",\"pin\",\"1\",\"--repo\",\"o/r\"],\"repo\":\"o/r\"}", 1000i64, true)
+            assert error_of(r.answer_of("probe", "write-on-go", id)) == gasho.wasm.TIMED_OUT
+            r.answers("waiting", "1")
+            let _ = r.call("go", "{}")
+            r.answers("late", "[${gasho.json.write(gasho.json.text(READ_ONLY))}]")
+            assert ran(r) == ""
+        }
+    }
+}
+
+// Rust: a_write_under_way_goes_on_when_the_time_of_the_method_passes (gh is held by the rig, as it runs elsewhere)
+test "a write under way goes on when the time of the method passes" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            fake_gh(r.dir, "#!/bin/sh\necho pinned\n")
+            r.hold_gh = true
+            r.start()
+            let _ = r.call("go", "{}")
+            let id = r.send("probe", "write-on-go", "{\"args\":[\"issue\",\"pin\",\"1\",\"--repo\",\"o/r\"],\"repo\":\"o/r\"}", 5000i64, true)
+            assert error_of(r.answer_of("probe", "write-on-go", id)) == gasho.wasm.TIMED_OUT
+            assert r.gh_held.len() == 1
+            assert gasho.json.write(r.call("late", "{}")) == "[]"
+            r.hold_gh = false
+            let (req, ask) = r.gh_held[0].clone()
+            r.gh(req, true, ask)
+            r.answers("late", "[\"pinned\\n\"]")
+        }
+    }
+}
+
+// Rust: a_part_has_only_its_data_dir_and_no_environment_or_network
+test "a part has only its data-dir and no environment or network" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            let outside = "${r.dir}/outside.txt"
+            gasho.testhost.write_program(outside, "secret")
+            r.start()
+            let said = r.call("write", "{\"path\":\"${r.dir}/data/probe/note.txt\",\"text\":\"hi\"}")
+            assert at(said, "text") == "\"hi\""
+            for p in [outside.clone(), "/etc/passwd".clone(), "${r.dir}/data/probe/../../outside.txt"] {
+                let said = r.call("read", "{\"path\":\"$p\"}")
+                assert !text_of(said, "error").is_empty()
+            }
+            assert at(r.call("env", "{}"), "vars") == "[]"
+            assert !text_of(r.call("connect", "{\"addr\":\"127.0.0.1:9\"}"), "error").is_empty()
+            assert !text_of(r.call("lookup", "{\"host\":\"localhost\"}"), "error").is_empty()
+        }
+    }
+}
+
+// Rust: process_runs_only_the_commands_named_with_the_permission
+test "process runs only the commands named, with the permission" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry("probe", r.sha, ["process"], ["echo", "claude", "/bin/cat"]), r.entry("bare", r.sha, [], ["echo"])])
+            r.running("probe")
+            r.running("bare")
+            let echo = "{\"command\":\"echo\",\"args\":[\"hi\"]}"
+            assert at(r.call("run", echo), "stdout") == "\"hi\\n\""
+            // claude is the one gasho-daemon runs, in the data-dir (which is there): what word-meaning does.
+            let data_dir = gasho.fsx.canonical("${r.dir}/data/probe")?
+            let said = r.call("run", "{\"command\":\"claude\",\"args\":[\"-p\",\"x\"],\"stdin\":\"q\"}")
+            assert text_of(said, "stdout") == "cwd=$data_dir args=-p x stdin=q\n"
+            let cat = r.call("run", "{\"command\":\"cat\",\"args\":[\"/etc/passwd\"]}")
+            assert text_of(cat, "error").starts_with(NOT_A_COMMAND)
+            assert at(cat, "notFound") == "true"
+            // A path is no command's name, even when gasho-plugin.json gives it.
+            let path = r.call("run", "{\"command\":\"/bin/cat\",\"args\":[\"/etc/passwd\"]}")
+            assert text_of(path, "error").starts_with(NOT_A_COMMAND)
+            assert text_of(r.call("run", "{\"command\":\"echo\",\"args\":[],\"cwd\":\"/\"}"), "error") == BAD_CWD
+            for (method, params) in [("run".clone(), echo.clone()), ("spawn".clone(), "{\"command\":\"echo\"}".clone())] {
+                assert text_of(ok_of(r.call_of("bare", method, params, false)), "error") == NO_PROCESS
+            }
+            let spawned = r.call("spawn", "{\"command\":\"echo\",\"args\":[\"from\",\"spawn\"]}")
+            assert at(spawned, "stdout") == "\"from spawn\\n\"" && at(spawned, "code") == "0"
+        }
+    }
+}
+
+// Rust: gh_is_not_started_with_arguments_that_are_not_allowed
+test "gh is not started with arguments that are not allowed" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            watched_gh(r)
+            r.start()
+            let mutation = "query=mutation { addStar(input: {}) { clientMutationId } }"
+            let refused = [("gh-read", "[\"auth\",\"token\"]"), ("gh-read", "[\"pr\",\"list\",\"--repo\",\"o/r\",\"--web\"]"), ("gh-read", "[\"issue\",\"close\",\"1\",\"--repo\",\"o/r\"]"), ("gh-read", "[\"api\",\"repos/o/r/labels\",\"-f\",\"name=x\"]"), ("gh-read", "[\"api\",\"graphql\",\"-f\",\"$mutation\"]"), ("gh-read", "[\"api\",\"https://example.com/x\"]"), ("gh-read", "[\"pr\",\"list\",\"--repo\",\"example.com/o/r\"]"), ("gh-read", "[\"api\",\"repos/o/r/hooks\"]"), ("gh-write", "[\"repo\",\"delete\",\"o/r\"]"), ("gh-write", "[\"issue\",\"pin\",\"1\",\"--repo\",\"o/other\"]"), ("gh-write", "[\"api\",\"--method\",\"DELETE\",\"repos/o/r\"]"), ("gh-write", "[\"pr\",\"merge\",\"1\",\"--repo\",\"o/r\",\"--admin\"]"), ("gh-write", "[\"pr\",\"comment\",\"1\",\"--repo\",\"o/r\",\"--body-file=/etc/passwd\"]")]
+            for (method, args) in refused {
+                let said = r.write_call(method, "{\"args\":$args,\"repo\":\"o/r\"}")
+                let why = text_of(said, "error")
+                assert why.starts_with("このプラグインは、gh ")
+                assert at(said, "forPerson") == "true" && (at(said, "exitCode") == "" || at(said, "exitCode") == "null")
+            }
+            assert ran(r) == ""
+            let said = r.call("gh-read", "{\"args\":[\"api\",\"graphql\",\"-f\",\"query={ viewer { login } }\"]}")
+            assert at(said, "error") == "" || at(said, "error") == "null"
+            assert ran(r) == "api graphql -f\n"
+        }
+    }
+}

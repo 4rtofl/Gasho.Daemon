@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tools' listing and `gasho-daemon mcp`'s side of a call (senju/tools/tests.rs).
+
+namespace gasho.senju
+
+// Rust: the_tools_are_listed_by_their_names_with_short_descriptions
+test "the tools are listed by their names with short descriptions" {
+    let names: Vec<str> = []
+    let read_only: Vec<str> = []
+    for t in list() {
+        let name = t.str_at("name") ?? "".clone()
+        names.push(name.clone())
+        let d = t.str_at("description") ?? "".clone()
+        let chars: u64 = 0
+        for _ in d.chars() { chars += 1u64 }
+        assert chars > 0u64 && chars <= 60u64
+        let schema = t.get("inputSchema") ?? gasho.json.Value.Null
+        assert (schema.str_at("type") ?? "".clone()) == "object"
+        let notes = t.get("annotations") ?? gasho.json.Value.Null
+        if notes.bool_at("readOnlyHint") ?? false { read_only.push(name.clone()) }
+    }
+    assert std.text.join(names, ",") == "screen_screenshot,screen_zoom,screen_click,screen_type_text,screen_key,screen_scroll,screen_move,screen_drag,screen_devices,screen_wait"
+    assert std.text.join(read_only, ",") == "screen_screenshot,screen_zoom,screen_devices,screen_wait"
+}
+
+priv fn said(a: gasho.json.Value) -> str {
+    match a.get("content") {
+        .Some(v) => match v {
+            .Arr(c) => if c.is_empty() { "".clone() } else { c[0].str_at("text") ?? "".clone() }
+            _ => "".clone()
+        }
+        .None => "".clone()
+    }
+}
+
+// Rust: outside_a_session_gasho_started_a_call_is_an_error_that_says_so
+test "outside a session gasho started a call is an error that says so" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let a = call_daemon(gasho.control.SCREEN_CALL_OP, "screen_screenshot", gasho.json.object_new(), .None, .None)
+        assert a.bool_at("isError") ?? false
+        assert said(a).contains("Gasho が起動したセッション")
+        // gasho-daemon does not answer.
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-screen-")?
+        defer dir.close() catch { _ => {} }
+        let socket = gasho.util.join(dir.path(), "none.sock")
+        let a = call_daemon(gasho.control.SCREEN_CALL_OP, "screen_screenshot", gasho.json.object_new(), .Some("k".clone()), .Some(socket))
+        assert a.bool_at("isError") ?? false
+        assert said(a).contains("gasho-daemon に届きませんでした（No such file or directory (os error 2)）")
+    }
+}
+
+priv linear struct Served {
+    listener: std.os.Fd
+}
+
+/// Takes one connection, answers its line, and gives the line.
+priv fn serve_one(move s: Served) -> str needs { std.sys.Net } {
+    let Served { listener } = move s
+    let line = "".clone()
+    match try std.sys.Net.accept(listener) {
+        .Ok(c) => {
+            let rx = std.bytes.Bytes.new()
+            loop {
+                match try std.sys.Net.recv_upto(c, mut rx, 65536) {
+                    .Ok(n) => if n == 0 { break },
+                    .Err(_) => break,
+                }
+                let view = rx.view_of()
+                if view.len() > 0 && view[view.len() - 1] == '\n' { break }
+            }
+            line = std.text.from_utf8_lossy(rx.view_of())
+            let _ = try std.sys.Net.send(c, std.bytes.of_str("{\"ok\":true,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"isError\":false}}\n"))
+            std.sys.Net.close_quiet(move c)
+        }
+        .Err(_) => {}
+    }
+    std.sys.Net.close_quiet(move listener)
+    line
+}
+
+// Rust: a_call_goes_to_the_control_socket_with_the_sessions_key
+test "a call goes to the control socket with the sessions key" {
+    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Threads.Live, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-screen-")?
+        defer dir.close() catch { _ => {} }
+        let path = gasho.util.join(dir.path(), "c.sock")
+        let listener = std.sys.Unix.listen(path, 1)?
+        let th = match std.sys.Thread.spawn(Served { listener: listener }, std.sys.Thread.Options {}, serve_one) {
+            .Ok(th) => th
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error } = move e
+                let Served { listener } = move arg
+                std.sys.Net.close_quiet(move listener)
+                fail error
+            }
+        }
+        let args = gasho.json.object_new()
+        args.set_str("keys", "Return")
+        let a = call_daemon(gasho.control.SCREEN_CALL_OP, "screen_key", args, .Some("the-key".clone()), .Some(path.clone()))
+        let line = std.sys.Thread.join(move th)
+        assert said(a) == "ok"
+        assert line == "{\"op\":\"screen.call\",\"key\":\"the-key\",\"tool\":\"screen_key\",\"arguments\":{\"keys\":\"Return\"}}\n"
+    }
+}

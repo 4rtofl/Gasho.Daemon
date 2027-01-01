@@ -1,0 +1,378 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The processes a plugin's daemon part runs with ctx.session.run (plugin_runs.rs, plugin API 1.31): the agent of a
+// session (claude, codex or agy), started by gasho-daemon with the environment of the session's account, which the daemon
+// part never sees. Each runs in a process group of its own, which "run.stop", its time, and the end of the daemon part's
+// process stop as a whole: SIGTERM, then SIGKILL after STOP. What is left of the group once the agent has ended is
+// stopped the same way, so that nothing it started stays behind. Its output is watched by the loop; the rest by a timer.
+
+namespace gasho.daemon.plugins
+
+/// How long a process may take to end after SIGTERM before SIGKILL.
+const RUN_STOP_NS: u64 = 5000000000u64
+const RUN_TICK_MS: u64 = 20u64
+const RUN_DEFAULT_MS: i64 = 600000
+const RUN_MIN_MS: i64 = 1000
+const RUN_MAX_MS: i64 = 3600000
+/// Processes a daemon part runs at once.
+pub const MAX_RUNS: u64 = 16
+pub const RUNS_TOO_MANY: str = "同時に動かせるエージェントの数（16）を超えました。"
+pub const RUNS_STOPPED: str = "動かす前に止められました。"
+pub const RUNS_SAME_ID: str = "同じ番号のエージェントが動いています。"
+pub const RUNS_BAD_CWD: str = "エージェントを動かすフォルダーは、working server にある絶対パスのフォルダーにしてください。"
+
+pub struct Run {
+    /// The daemon part's process that asked.
+    pub serial: u64
+    pub id: i64
+    pub pid: i32
+    /// The write end of its stdin; -1 without one, or once closed.
+    pub stdin: i32
+    pub input: std.bytes.Bytes
+    pub end_wanted: bool
+    pub out: Pipe
+    pub err: Pipe
+    /// What is read and ends in the middle of a character.
+    pub out_rest: Vec<u8>
+    pub err_rest: Vec<u8>
+    /// 0: runs. 1: SIGTERM, not ended. 2: SIGKILL, not ended. 3: ended, SIGTERM to the rest. 4: SIGKILL to the rest.
+    pub stage: u8
+    /// std.sys.Clock.now() when this stage is over.
+    pub until: u64
+    pub status: i64
+    pub stop_wanted: bool
+}
+
+/// The end of the sequence started by `lead`: (its length, the least and the most of its second byte); 0: no lead byte.
+priv fn utf8_shape(lead: u8) -> (u64, u8, u8) {
+    if lead < 0x80u8 { return (1u64, 0x80u8, 0xbfu8) }
+    if lead < 0xc2u8 || lead > 0xf4u8 { return (0u64, 0x80u8, 0xbfu8) }
+    if lead < 0xe0u8 { return (2u64, 0x80u8, 0xbfu8) }
+    if lead == 0xe0u8 { return (3u64, 0xa0u8, 0xbfu8) }
+    if lead == 0xedu8 { return (3u64, 0x80u8, 0x9fu8) }
+    if lead < 0xf0u8 { return (3u64, 0x80u8, 0xbfu8) }
+    if lead == 0xf0u8 { return (4u64, 0x90u8, 0xbfu8) }
+    if lead == 0xf4u8 { return (4u64, 0x80u8, 0x8fu8) }
+    (4u64, 0x80u8, 0xbfu8)
+}
+
+/// Bytes read in pieces, as text: a character cut between two pieces waits for the rest of it in `rest`, and bytes that
+/// are no UTF-8 become U+FFFD.
+pub fn utf8_push(mut rest: Vec<u8>, bytes: [u8]) -> str {
+    let all: Vec<u8> = Vec.new()
+    for i in 0..rest.len() { all.push(rest[i]) }
+    for i in 0..bytes.len() { all.push(bytes[i]) }
+    rest = Vec.new()
+    let out: Vec<u8> = Vec.new()
+    let i: u64 = 0
+    let n = all.len()
+    while i < n {
+        let (len, low, high) = utf8_shape(all[i])
+        let good: u64 = if len == 0u64 { 0u64 } else { 1u64 }
+        while good > 0u64 && good < len && i + good < n {
+            let b = all[i + good]
+            let ok = if good == 1u64 { b >= low && b <= high } else { b >= 0x80u8 && b <= 0xbfu8 }
+            if !ok { break }
+            good += 1u64
+        }
+        if len != 0u64 && good == len {
+            for k in 0..len { out.push(all[i + k]) }
+            i += len
+        } else if len != 0u64 && i + good == n {
+            // Cut at the end: the rest comes with the next piece.
+            for k in i..n { rest.push(all[k]) }
+            i = n
+        } else {
+            out.push(0xefu8)
+            out.push(0xbfu8)
+            out.push(0xbdu8)
+            i += if good == 0u64 { 1u64 } else { good }
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn run_name(program: str) -> str {
+    let name = program.clone()
+    for part in program.split("/") {
+        if !part.is_empty() { name = part.clone() }
+    }
+    name
+}
+
+/// Why a program that is not there did not start, as run.exit's error says it.
+pub fn run_not_found(program: str) -> str {
+    "${run_name(program)} が見つかりません（gasho-daemon の PATH か GASHO_*_BIN）。"
+}
+
+priv fn run_exit(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, id: i64, code: Option<i64>, move error: Option<str>) needs { std.sys.Poll, gasho.c.C } {
+    send_to(mut d, mut l, serial, gasho.proto.ToHost.RunExit(gasho.proto.ToHostRunExit { code: code, error: move error, id: id }))
+}
+
+priv fn run_place(s: State, serial: u64, id: i64) -> Option<u64> {
+    for i in 0..s.runs.len() {
+        if s.runs[i].serial == serial && s.runs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Starts what the daemon part asked for; its end is told with run.exit, also when it does not start.
+fn run_start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, r: gasho.proto.FromHostRun) needs { std.sys.Random, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
+    let plugin = d.plugins.procs[at].plugin.clone()
+    let same = run_place(d.plugins, serial, r.id) is .Some(_)
+    let count: u64 = 0
+    for run in d.plugins.runs {
+        if run.serial == serial { count += 1u64 }
+    }
+    let refused: Option<str> = if d.plugins.closed {
+        .Some(RUNS_STOPPED.clone())
+    } else if same {
+        .Some(RUNS_SAME_ID.clone())
+    } else if count >= MAX_RUNS {
+        .Some(RUNS_TOO_MANY.clone())
+    } else {
+        .None
+    }
+    if refused is .Some(why) {
+        run_exit(mut d, mut l, serial, r.id, .None, .Some(why.clone()))
+        return
+    }
+    let cwd = match r.cwd {
+        .Some(c) => {
+            let folder = match gasho.fsx.stat_follow(c) {
+                .Some(s) => s.kind == .Dir
+                .None => false
+            }
+            if !c.starts_with("/") || !folder {
+                run_exit(mut d, mut l, serial, r.id, .None, .Some(RUNS_BAD_CWD.clone()))
+                return
+            }
+            c.clone()
+        }
+        .None => gasho.util.join(d.cfg.plugin_data_dir, plugin)
+    }
+    let spec = match gasho.daemon.sessions.plugin_run(mut d, r.session_id) {
+        .Spec(s) => s
+        .Not(why) => {
+            run_exit(mut d, mut l, serial, r.id, .None, .Some(why.clone()))
+            return
+        }
+    }
+    let stdin_read: i32 = -1
+    let stdin_write: i32 = -1
+    if r.stdin {
+        let p = gasho.c.C.pipe()
+        stdin_read = (p & 0xffffffff).to_i32()
+        stdin_write = (p >> 32).to_i32()
+    }
+    let out = gasho.c.C.pipe()
+    let err = gasho.c.C.pipe()
+    let out_read = (out & 0xffffffff).to_i32()
+    let out_write = (out >> 32).to_i32()
+    let err_read = (err & 0xffffffff).to_i32()
+    let err_write = (err >> 32).to_i32()
+    let args: Vec<str> = [spec.program.clone()]
+    for a in r.args { args.push(a.clone()) }
+    let started = gasho.tn.Spec { cwd: move cwd, failed: "".clone(), paths: gasho.tn.candidates(spec.program, spec.env), args: move args, env: spec.env.clone() }
+    let bad: Option<str> = .None
+    let pid: i64 = match try started.encode() {
+        .Ok(bytes) => gasho.c.C.spawn(bytes, stdin_read, out_write, err_write, 1u8)
+        .Err(e) => {
+            bad = .Some(e.message.clone())
+            -22i64
+        }
+    }
+    if stdin_read >= 0 { gasho.c.C.fd_close(stdin_read) }
+    gasho.c.C.fd_close(out_write)
+    gasho.c.C.fd_close(err_write)
+    if pid < 0 {
+        if stdin_write >= 0 { gasho.c.C.fd_close(stdin_write) }
+        gasho.c.C.fd_close(out_read)
+        gasho.c.C.fd_close(err_read)
+        // -2: ENOENT.
+        let why = if pid == -2i64 {
+            run_not_found(spec.program)
+        } else {
+            let words = match move bad { .Some(w) => move w, .None => gasho.tn.os_error(pid) }
+            "${run_name(spec.program)} を起動できませんでした（$words）。"
+        }
+        run_exit(mut d, mut l, serial, r.id, .None, .Some(move why))
+        return
+    }
+    log("plugin $plugin: runs ${run_name(spec.program)} for session ${r.session_id} ($pid)")
+    if stdin_write >= 0 { gasho.c.C.fd_nonblock(stdin_write, 1u8) }
+    let stdout = watch_fd(mut l, out_read)
+    let stderr = watch_fd(mut l, err_read)
+    let asked: i64 = r.timeout_ms ?? RUN_DEFAULT_MS
+    let ms = if asked < RUN_MIN_MS { RUN_MIN_MS } else if asked > RUN_MAX_MS { RUN_MAX_MS } else { asked }
+    let until = std.sys.Clock.now() + ms.to_u64() * 1000000u64
+    d.plugins.runs.push(Run { serial: serial, id: r.id, pid: pid.to_i32(), stdin: stdin_write, input: std.bytes.Bytes.new(), end_wanted: false, out: move stdout, err: move stderr, out_rest: Vec.new(), err_rest: Vec.new(), stage: 0u8, until: until, status: 0i64, stop_wanted: false })
+    if d.plugins.runs.len() == 1u64 { gasho.rt.after(mut l, "plugins.run", "", RUN_TICK_MS, 0u64) }
+}
+
+/// Writes what waits for the stdin of the run, and closes it once that is asked.
+priv fn run_flush(mut d: gasho.daemon.Daemon, i: u64) needs { gasho.c.C } {
+    let fd = d.plugins.runs[i].stdin
+    if fd < 0 { return }
+    let broken = false
+    while d.plugins.runs[i].input.len() > 0 {
+        let n = gasho.c.C.fd_write(fd, d.plugins.runs[i].input.view_of())
+        if n <= 0 {
+            broken = n != -11i64 && n != -4i64
+            break
+        }
+        let len = d.plugins.runs[i].input.len()
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(d.plugins.runs[i].input.view_of()[n.to_u64()..len])
+        d.plugins.runs[i].input = move rest
+    }
+    if broken || (d.plugins.runs[i].end_wanted && d.plugins.runs[i].input.len() == 0) {
+        gasho.c.C.fd_close(fd)
+        d.plugins.runs[i].stdin = -1
+    }
+}
+
+/// Writes to the stdin of the run `id` (one asked with `stdin`), and closes it with `end`.
+fn run_input(mut d: gasho.daemon.Daemon, serial: u64, m: gasho.proto.FromHostRunInput) needs { gasho.c.C } {
+    let i = match run_place(d.plugins, serial, m.id) { .Some(i) => i, .None => { return } }
+    if d.plugins.runs[i].stdin < 0 || d.plugins.runs[i].end_wanted { return }
+    if m.data is .Some(data) { d.plugins.runs[i].input.push_str(data) }
+    if m.end == .Some(true) { d.plugins.runs[i].end_wanted = true }
+    run_flush(mut d, i)
+}
+
+/// Stops the run `id`.
+fn run_stop(mut d: gasho.daemon.Daemon, serial: u64, id: i64) {
+    if run_place(d.plugins, serial, id) is .Some(i) { d.plugins.runs[i].stop_wanted = true }
+}
+
+/// Stops every run of a daemon part's process: it ended, or is being stopped.
+fn runs_stop_of(mut d: gasho.daemon.Daemon, serial: u64) {
+    for i in 0..d.plugins.runs.len() {
+        if d.plugins.runs[i].serial == serial { d.plugins.runs[i].stop_wanted = true }
+    }
+}
+
+/// Reads what is there of one output of a run, and passes it on.
+priv fn run_read(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, i: u64, out: bool) needs { std.sys.Poll, gasho.c.C } {
+    let chunk = Vec.filled<u8>(65536, 0u8)
+    let rounds: u64 = 0
+    while rounds < 16u64 {
+        rounds += 1u64
+        let fd = if out { d.plugins.runs[i].out.fd } else { d.plugins.runs[i].err.fd }
+        if fd < 0 { return }
+        let n = gasho.c.C.fd_read(fd, mut chunk)
+        if n == -11i64 || n == -4i64 { return }
+        let serial = d.plugins.runs[i].serial
+        let id = d.plugins.runs[i].id
+        let data = if n > 0 {
+            let piece = chunk[0u64..n.to_u64()]
+            if out { utf8_push(mut d.plugins.runs[i].out_rest, piece) } else { utf8_push(mut d.plugins.runs[i].err_rest, piece) }
+        } else {
+            let rest = if out { std.mem.replace(mut d.plugins.runs[i].out_rest, Vec.new()) } else { std.mem.replace(mut d.plugins.runs[i].err_rest, Vec.new()) }
+            std.text.from_utf8_lossy(rest)
+        }
+        if !data.is_empty() {
+            let stream: gasho.proto.ToHostStream = if out { .Stdout } else { .Stderr }
+            send_to(mut d, mut l, serial, gasho.proto.ToHost.RunOutput(gasho.proto.ToHostRunOutput { data: move data, id: id, stream: stream }))
+        }
+        if n <= 0 {
+            close_fd(mut l, fd)
+            if out { d.plugins.runs[i].out.fd = -1 } else { d.plugins.runs[i].err.fd = -1 }
+            return
+        }
+    }
+}
+
+/// Whether `token` was an output of a run.
+fn run_fd(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, token: u64) -> bool needs { std.sys.Poll, gasho.c.C } {
+    for i in 0..d.plugins.runs.len() {
+        if d.plugins.runs[i].out.fd >= 0 && d.plugins.runs[i].out.token == token {
+            run_read(mut d, mut l, i, true)
+            return true
+        }
+        if d.plugins.runs[i].err.fd >= 0 && d.plugins.runs[i].err.token == token {
+            run_read(mut d, mut l, i, false)
+            return true
+        }
+    }
+    false
+}
+
+priv fn group_signal(pid: i32, sig: i32) -> bool needs { gasho.c.C } {
+    gasho.c.C.kill(-pid, sig) == 0
+}
+
+/// One look at a run; true once it has ended and was told.
+priv fn run_step(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, i: u64) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let now = std.sys.Clock.now()
+    run_flush(mut d, i)
+    let pid = d.plugins.runs[i].pid
+    if d.plugins.runs[i].stage < 3u8 {
+        let status = gasho.c.C.waitpid(pid, 0u8)
+        if status == -2i64 {
+            if d.plugins.runs[i].stage == 0u8 && (d.plugins.runs[i].stop_wanted || now >= d.plugins.runs[i].until) {
+                let _ = group_signal(pid, 15)
+                d.plugins.runs[i].stage = 1u8
+                d.plugins.runs[i].until = now + RUN_STOP_NS
+            } else if d.plugins.runs[i].stage == 1u8 && now >= d.plugins.runs[i].until {
+                let _ = group_signal(pid, 9)
+                d.plugins.runs[i].stage = 2u8
+            }
+            return false
+        }
+        d.plugins.runs[i].status = status
+        if d.plugins.runs[i].stdin >= 0 {
+            gasho.c.C.fd_close(d.plugins.runs[i].stdin)
+            d.plugins.runs[i].stdin = -1
+        }
+        // What it started may still hold its output open: the rest of its group is stopped too.
+        let _ = group_signal(pid, 15)
+        d.plugins.runs[i].stage = 3u8
+        d.plugins.runs[i].until = now + RUN_STOP_NS
+    }
+    run_read(mut d, mut l, i, true)
+    run_read(mut d, mut l, i, false)
+    let closed = d.plugins.runs[i].out.fd < 0 && d.plugins.runs[i].err.fd < 0
+    if d.plugins.runs[i].stage == 3u8 {
+        if !(closed && !group_signal(pid, 0)) {
+            if now < d.plugins.runs[i].until { return false }
+            let _ = group_signal(pid, 9)
+            d.plugins.runs[i].stage = 4u8
+            d.plugins.runs[i].until = now + RUN_STOP_NS
+            return false
+        }
+    } else if !closed {
+        if now < d.plugins.runs[i].until { return false }
+        log("plugin: the output of $pid is still open; not read any longer")
+        close_fd(mut l, d.plugins.runs[i].out.fd)
+        close_fd(mut l, d.plugins.runs[i].err.fd)
+        d.plugins.runs[i].out.fd = -1
+        d.plugins.runs[i].err.fd = -1
+    }
+    let status = d.plugins.runs[i].status
+    // A signal gives no exit code.
+    let code: Option<i64> = if status >= 0i64 && status < 65536i64 { .Some(status) } else { .None }
+    run_exit(mut d, mut l, d.plugins.runs[i].serial, d.plugins.runs[i].id, code, .None)
+    true
+}
+
+/// Looks at every run, and again later while there are any.
+fn runs_tick(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    runs_look(mut d, mut l)
+    if !d.plugins.runs.is_empty() { gasho.rt.after(mut l, "plugins.run", "", RUN_TICK_MS, 0u64) }
+}
+
+fn runs_look(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let i: u64 = 0
+    while i < d.plugins.runs.len() {
+        if run_step(mut d, mut l, i) {
+            let _ = try d.plugins.runs.remove(i)
+        } else {
+            i += 1u64
+        }
+    }
+}

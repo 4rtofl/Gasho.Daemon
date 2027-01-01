@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// asked/tests.rs.
+
+namespace gasho.wasm
+
+priv fn left_of(views: AskedViews, connection: u64) -> str {
+    let left: Vec<str> = Vec.new()
+    for p in views.left(connection) {
+        let (_, i) = p.clone()
+        left.push(i)
+    }
+    left.sort()
+    let out = "".clone()
+    for i in left { out = "$out$i;" }
+    out
+}
+
+test "a close ends what was asked before it and not what is asked after" {
+    let views = AskedViews.new()
+    let first = views.ask("p", "v1")
+    let again = views.ask("p", "v1")
+    let other = views.ask("p", "v2")
+    let of_another = views.ask("q", "v1")
+    views.close("p", "v1")
+    let after = views.ask("p", "v1")
+    assert views.closed(first) && views.closed(again)
+    assert !views.closed(other) && !views.closed(of_another) && !views.closed(after)
+    // One that nobody asked for, or that is closed already.
+    views.close("p", "never")
+    views.close("p", "v1")
+    assert views.closed(after)
+}
+
+test "what is left was asked for only before the connection" {
+    let views = AskedViews.new()
+    let _ = views.ask("p", "v1")
+    let _ = views.ask("p", "v2")
+    let _ = views.ask("p", "v3")
+    let connection = views.connected()
+    let _ = views.ask("p", "v1")
+    let _ = views.ask("p", "v4")
+    views.close("p", "v3")
+    assert left_of(views, connection) == "v2;"
+    // Of a connection that another one followed, nothing is said: the wait of that one counts.
+    let next = views.connected()
+    assert left_of(views, connection) == ""
+    assert left_of(views, next) == "v1;v2;v4;"
+}

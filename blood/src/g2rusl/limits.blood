@@ -1,0 +1,64 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// limits.rs: what a text may take at most. Beyond a limit it is an error (D09), or, for a repetition, the rest is left
+// out and said to be.
+
+namespace gasho.g2rusl.limits
+
+/// The bytes of a text.
+pub const SOURCE: u64 = 32768
+/// The nodes of a tree.
+pub const NODES: u64 = 400
+/// The items a repetition shows; the rest is counted (`omitted`).
+pub const ITEMS: u64 = 200
+/// How deep parts are nested.
+pub const DEPTH: u64 = 12
+/// The steps of one calculation of the whole text.
+pub const STEPS: u64 = 200000
+/// The shapes and solids of a tree.
+pub const SHAPES: u64 = 800
+/// The uses of functions that return parts.
+pub const PART_CALLS: u64 = 200
+/// The names a function takes.
+pub const PARAMETERS: u64 = 16
+/// The buttons that send.
+pub const SENDS: u64 = 2
+/// How long a sound may be, in seconds.
+pub const SOUND_SECONDS: f64 = 30.0
+/// The notes of a sound.
+pub const NOTES: u64 = 400
+/// The bytes of the texts of a tree, each as often as it is shown.
+pub const TEXT: u64 = 262144
+/// The characters of a unit or a currency.
+pub const UNIT: u64 = 40
+/// The items `range` and `scan` make.
+pub const SEQUENCE: u64 = 1000
+/// How far from 0 a range (`min` and `max` of a Slider or a Step) goes.
+pub const RANGE: f64 = 9007199254740991.0
+/// How many times its width a drawing or a scene may be high.
+pub const TALL: f64 = 5.0
+/// How deep lists and records are nested in a value.
+pub const VALUE_DEPTH: u64 = 16
+/// The bytes of a text the person's value may be.
+pub const STATE_TEXT: u64 = 16384
+
+// ---- The crate's own (pub for the other files of gasho.g2rusl) ----
+/// How deep an expression is nested.
+pub const EXPRESSION: u64 = 64
+/// How deep a calculation goes, through the functions it calls.
+pub const CALLS: u64 = 128
+/// How deep parts are read.
+pub const READ: u64 = 40
+/// The bytes gone over to read a text.
+pub const READING: u64 = 524288
+/// The warnings kept of a text, and as many errors.
+pub const PROBLEMS: u64 = 200
+/// The diagnostics given at once.
+pub const DIAGNOSTICS: u64 = 40
+/// The values `check` tries a text with, and the steps they may take together.
+pub const TRIES: u64 = 24
+pub const TRY_STEPS: u64 = 2000000
+/// The times the values are settled in one run, and one more for each state.
+pub const SETTLE: u64 = 8

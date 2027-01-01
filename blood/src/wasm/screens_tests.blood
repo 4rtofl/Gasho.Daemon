@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// screens.rs's tests.
+
+namespace gasho.wasm
+
+priv fn answer_screen(key: u64) -> Screen {
+    Screen { to: To.Answer { key: key }, permissions: Vec.new() }
+}
+
+priv fn view_screen(instance: str) -> Screen {
+    Screen { to: To.Later { instance: instance.clone() }, permissions: Vec.new() }
+}
+
+priv fn written(list: Vec<gasho.json.Value>) -> str {
+    let all: Vec<gasho.json.Value> = Vec.new()
+    for a in list { all.push(a.clone()) }
+    gasho.json.write(gasho.json.Value.Arr(move all))
+}
+
+priv fn of_screen(mut s: Screens, instance: str) -> str {
+    match s.flush(instance) {
+        .Some(a) => written(a)
+        .None => "".clone()
+    }
+}
+
+test "a handler that asks without end is answered with the first of it" {
+    let s = Screens.new()
+    for n in 0..1000 {
+        let _ = s.push(answer_screen(1), gasho.json.num(n.to_i64()))
+    }
+    let taken = s.taken(1)
+    assert taken.len() == 100
+    for i in 0..100 {
+        assert gasho.json.write(taken[i]) == "$i"
+    }
+
+    let large = "a".repeat(102400)
+    for i in 0..10 {
+        let _ = s.push(answer_screen(2), gasho.json.text(large))
+    }
+    // One that is still in the limit is taken.
+    let _ = s.push(answer_screen(2), gasho.json.text("small"))
+    let taken = s.taken(2)
+    assert taken.len() == 3
+    assert gasho.json.write(taken[0]) == gasho.json.write(gasho.json.text(large))
+    assert gasho.json.write(taken[2]) == "\"small\""
+    assert written(taken).len() <= MAX_ACTION_BYTES
+}
+
+test "what is asked later is told once by view" {
+    let s = Screens.new()
+    // The timer is started at the first of a view's only.
+    assert s.push(view_screen("a"), gasho.json.num(1)) is .Some(_)
+    assert s.push(view_screen("b"), gasho.json.num(2)) is .Some(_)
+    assert s.push(view_screen("a"), gasho.json.num(3)) is .None
+    assert of_screen(mut s, "a") == "[1,3]"
+    assert of_screen(mut s, "b") == "[2]"
+    // What comes after is told anew, and what was told is not told again.
+    assert s.push(view_screen("a"), gasho.json.num(4)) is .Some(_)
+    assert of_screen(mut s, "a") == "[4]"
+    assert of_screen(mut s, "a") == ""
+}

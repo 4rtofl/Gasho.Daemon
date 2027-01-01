@@ -3,15 +3,25 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The screen tools of Gasho's MCP server (senju/tools.rs), as gasho-daemon answers them: how a call becomes a
-// ScreenCommand, and how a ScreenResult becomes the tool's answer. unported: the tools' listing and `gasho-daemon mcp`'s
-// side of a call (list, call_daemon), which belong to the MCP server.
+// ScreenCommand, how a ScreenResult becomes the tool's answer, and how `gasho-daemon mcp` passes a call to gasho-daemon
+// over the control socket (op screen.call), naming its session by the key it was started with (KEY_ENV). The tools'
+// listing is in list.blood.
 
 namespace gasho.senju
+
+/// The variables `gasho-daemon mcp` is started with for the tools gasho-daemon answers (Tools.needs_key): the key that
+/// names its session (made anew at each start of the agent), and gasho-daemon's control socket.
+pub const KEY_ENV: str = "GASHO_SCREEN_KEY"
+pub const SOCKET_ENV: str = "GASHO_SCREEN_SOCKET"
 
 /// How long a call waits for the person's answer to a question before it says it waits.
 pub const ANSWER_WAIT_MS: u64 = 60000u64
 /// How long gasho-daemon waits for screen.result: the Gasho server answers within 30 s.
 pub const RESULT_WAIT_MS: u64 = 35000u64
+/// How long `gasho-daemon mcp` waits for gasho-daemon's answer, and the tool timeout the agents are given (Codex's
+/// tool_timeout_sec): longer than the longest a call takes in gasho-daemon, a question and the call, and once more after
+/// "notAllowed" (the person is asked again): 2 × (ANSWER_WAIT + RESULT_WAIT).
+pub const TOOL_TIMEOUT_MS: u64 = 210000u64
 /// wait waits at most this long.
 pub const MAX_WAIT_SECONDS: f64 = 30.0
 
@@ -104,4 +114,85 @@ pub fn answer_of(command: gasho.proto.ScreenCommand, device_name: str, r: gasho.
     part.set_str("text", std.text.join(text, "\n"))
     content.push(move part)
     answer_with(move content, false)
+}
+
+/// Why gasho-daemon could not be asked, in Rust's words.
+priv struct Unreached {
+    why: str
+}
+
+priv fn errno_text(code: i64) -> str needs { gasho.c.C } {
+    let len = gasho.c.C.strerror((-code).to_i32())
+    let buf = Vec.filled<u8>(len, 0)
+    let _ = gasho.c.C.result_copy(mut buf)
+    std.text.from_utf8_lossy(buf)
+}
+
+/// Sends the line `req` to the socket, and reads the line that answers it.
+priv fn request_line(socket: str, req: str) -> gasho.json.Value needs { std.sys.Clock, gasho.c.C } fails { Unreached } {
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), TOOL_TIMEOUT_MS)
+    if fd < 0i64 { fail Unreached { why: errno_text(fd) } }
+    let fd32 = fd.to_i32()
+    let got = std.bytes.Bytes.new()
+    let why = exchange_line(fd32, "$req\n", mut got)
+    gasho.c.C.fd_close(fd32)
+    if why != "" { fail Unreached { why: why } }
+    match try gasho.json.parse_bytes(got.view_of()) {
+        .Ok(v) => v
+        .Err(e) => { fail Unreached { why: e.message.clone() } }
+    }
+}
+
+/// "" when a line or the end came into `got`, else why not.
+priv fn exchange_line(fd: i32, line: str, mut got: std.bytes.Bytes) -> str needs { std.sys.Clock, gasho.c.C } {
+    let bytes = std.bytes.of_str(line)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = gasho.c.C.fd_write(fd, bytes.view_of()[at..bytes.len()])
+        if n < 0i64 { return errno_text(n) }
+        at += n.to_u64()
+    }
+    let until = gasho.net.after_ms(TOOL_TIMEOUT_MS)
+    let chunk = Vec.filled<u8>(65536, 0)
+    loop {
+        let now = std.sys.Clock.now()
+        // EAGAIN (11 on Linux, 35 on macOS): what a read that timed out gives.
+        if now >= until { return errno_text(-11i64) }
+        let fds: Vec<i32> = [fd]
+        let events: Vec<i32> = [1i32]
+        let ready = gasho.c.C.poll(fds, mut events, ((until - now) / 1000000u64).to_i64() + 1i64)
+        if ready <= 0i64 { continue }
+        let n = gasho.c.C.fd_read(fd, mut chunk)
+        if n < 0i64 { return errno_text(n) }
+        if n == 0i64 { break }
+        got.push_bytes(chunk[0..n.to_u64()])
+        let view = got.view_of()
+        if view.len() > 0 && view[view.len() - 1] == '\n' { break }
+    }
+    ""
+}
+
+/// Passes a call of a tool that gasho-daemon answers to it, with the control socket's `op` for it, and gives its answer,
+/// as `gasho-daemon mcp`'s answer to tools/call. `key` and `socket`: KEY_ENV and SOCKET_ENV of the environment.
+pub fn call_daemon(op: str, name: str, args: gasho.json.Value, key: Option<str>, socket: Option<str>) -> gasho.json.Value needs { std.sys.Clock, gasho.c.C } {
+    let key = key ?? "".clone()
+    let socket = socket ?? "".clone()
+    if key.is_empty() || socket.is_empty() {
+        return text_answer("この道具は、Gasho が起動したセッションでだけ使えます。このセッションには使えません。", true)
+    }
+    let req = gasho.json.object_new()
+    req.set_str("op", op)
+    req.set_str("key", key)
+    req.set_str("tool", name)
+    req.set("arguments", args.clone())
+    match try request_line(socket, gasho.json.write(req)) {
+        .Ok(r) => {
+            if r.bool_at("ok") ?? false {
+                r.get("result") ?? text_answer("gasho-daemon が答えを返しませんでした。", true)
+            } else {
+                text_answer(r.str_at("error") ?? "gasho-daemon が断りました。".clone(), true)
+            }
+        }
+        .Err(e) => text_answer("gasho-daemon に届きませんでした（${e.why}）。gasho-daemon が動いていないか、更新の途中かもしれません。少し待ってから、もう一度呼びます。", true)
+    }
 }

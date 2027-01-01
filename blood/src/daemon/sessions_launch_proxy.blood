@@ -271,6 +271,7 @@ pub enum Ask {
     SweepKeeps
     SweepDone
     WorktreeInUse { top: str, ms: u64 }
+    UnusedDone { req: u64, result: gasho.proto.CommandResult, in_use: Option<str> }
     SessionsInside { top: str, outside: bool }
     SessionNames
     StartingInside(str)

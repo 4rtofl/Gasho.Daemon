@@ -1,0 +1,32 @@
+visuals::tests::visual_check_gives_what_the_prototype_gives_for_each_of_its_fixtures	ported	blood/src/visuals/check_tests.blood "visual check gives what the prototype gives for each of its fixtures"
+visuals::tests::visual_check_takes_the_block_with_its_fence_too	ported	blood/src/visuals/check_tests.blood "visual check takes the block with its fence too"
+visuals::tests::visual_check_says_why_json_cannot_be_read	ported	blood/src/visuals/check_tests.blood "visual check says why json cannot be read"
+visuals::tests::visual_check_refuses_components_that_are_not_there_or_not_for_replies	ported	blood/src/visuals/check_tests.blood "visual check refuses components that are not there or not for replies"
+visuals::tests::visual_check_finds_each_error_of_the_shape	ported	blood/src/visuals/check_tests.blood "visual check finds each error of the shape"
+visuals::tests::visual_check_warns_of_each_use_that_is_not_advised	ported	blood/src/visuals/check_tests.blood "visual check warns of each use that is not advised"
+visuals::tests::the_tidied_block_is_written_as_javascript_writes_it	ported	blood/src/visuals/check_tests.blood "the tidied block is written as javascript writes it"
+visuals::tests::visual_guide_gives_a_component_or_every_one_with_the_shape_and_the_rules	ported	blood/src/visuals/check_tests.blood "visual guide gives a component or every one with the shape and the rules"
+visuals::tests::visual_guide_tells_of_data_table_only_with_the_tables	ported	blood/src/visuals/check_tests.blood "visual guide tells of data table only with the tables"
+mcp::tests::it_says_its_tools_and_answers_in_the_version_of_mcp_the_client_asks_for	ported	blood/src/mcp/mcp_tests.blood
+mcp::tests::visual_check_answers_the_errors_and_warnings_with_their_places_and_the_block_to_place	ported	blood/src/mcp/mcp_tests.blood
+mcp::tests::visual_guide_answers_with_the_catalog_or_one_component	ported	blood/src/mcp/mcp_tests.blood
+mcp::tests::what_it_does_not_know_is_an_error_of_json_rpc	ported	blood/src/mcp/mcp_tests.blood
+mcp::tests::it_serves_a_line_for_each_message_until_its_input_ends	ported	blood/src/mcp/mcp_tests.blood
+mcp::tests::the_tools_it_serves_are_those_tools_names_and_the_figures_alone_without_it	ported	blood/src/mcp/mcp_tests.blood
+mcp::tests::set_steps_takes_a_right_list_and_refuses_the_others_as_an_error_of_the_tool	ported	blood/src/mcp/mcp_tests.blood
+mcp::tests::the_cards_tools_and_the_rules_paragraph_are_there_with_g2rusl_alone	ported	blood/src/mcp/mcp_tests.blood
+mcp::tests::the_tables_are_in_visual_guide_visual_check_and_the_rule_with_table_alone	ported	blood/src/mcp/mcp_tests.blood
+mcp::tests::the_orchestration_tools_and_their_rule_are_there_with_orchestration_alone	ported	blood/src/mcp/mcp_tests.blood
+orchestration::tests::the_calls_take_what_their_schemas_say_and_nothing_else	ported	blood/src/orchestration/tools_tests.blood "the calls take what their schemas say and nothing else"
+orchestration::tests::a_session_is_told_when_the_effort_level_is_its_own_to_choose	ported	blood/src/mcp/orchestration_tests.blood
+orchestration::tests::a_session_is_told_how_the_rest_of_a_long_reply_is_read	ported	blood/src/orchestration/tools_tests.blood "a session is told how the rest of a long reply is read"
+orchestration::tests::a_session_is_told_how_to_take_the_results_as_they_come	ported	blood/src/orchestration/tools_tests.blood "a session is told how to take the results as they come"
+orchestration::tests::a_session_is_told_to_give_the_folder_of_another_repository_and_which_sessions_can	ported	blood/src/mcp/orchestration_tests.blood
+orchestration::tests::a_session_is_told_that_its_uncommitted_changes_are_not_in_a_worktree_and_where_it_reads_which	ported	blood/src/mcp/orchestration_tests.blood
+orchestration::tests::a_session_is_told_how_to_give_its_uncommitted_changes_and_how_to_take_only_what_was_changed_after	ported	blood/src/mcp/orchestration_tests.blood
+orchestration::tests::a_session_is_told_what_a_usage_limit_does_to_the_work_it_gives	ported	blood/src/mcp/orchestration_tests.blood
+orchestration::tests::a_session_is_told_the_roles_in_the_order_of_the_work_that_ends_in_code	ported	blood/src/orchestration/tools_tests.blood "a session is told the roles in the order of the work that ends in code"
+orchestration::tests::a_session_goes_on_without_an_answer_and_may_keep_small_work_and_what_it_was_given_as_a_subagent	ported	blood/src/mcp/orchestration_tests.blood
+orchestration::tests::a_session_is_told_to_have_the_fixes_of_a_code_review_reviewed_again_before_it_is_done	ported	blood/src/mcp/orchestration_tests.blood
+orchestration::tests::a_session_is_told_to_show_what_is_left_at_the_end_and_to_clean_up_only_when_the_person_says_so	ported	blood/src/mcp/orchestration_tests.blood
+orchestration::tests::a_session_is_told_the_commands_that_clean_up_and_when_a_worktree_needs_force	ported	blood/src/mcp/orchestration_tests.blood

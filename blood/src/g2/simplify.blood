@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What an agent is told while the person wants simpler replies (g2/simplify.rs).
+
+namespace gasho.g2
+
+/// What Claude (or another agent) is told with a message while simpler replies are on.
+pub const TOLD: str = "利用者は「回答を簡略化」をオンにしている。この指示と一緒に届いた発言への返答だけは、次のように書く。(1) 初めの 1〜2 文で、結論か答えを書く。(2) 続けるのは、それが無いと利用者が判断や操作を誤る点だけにし、箇条書きで 3 つまでにする。(3) 聞かれていない背景・例・言い換え・別の案・補足は書かない。(4) G2RUSL の動くカード（g2_check の札）を置かず、その代わりの表・文字で描いた絵・長い説明も足さない。図（gasho-ui）の使い方は、いつもと同じにする。(5) 頼まれた成果物（コード・文書・一覧など）と作業の中身は、短くせず、いつもと同じにする。この指示そのものには触れない。"
+
+const OPEN: str = "<gasho-note kind=\""
+const CLOSE: str = "</gasho-note>"
+
+/// TOLD as a note put into a message, for an agent that takes it no other way.
+pub fn note() -> str {
+    note_of("simplify", TOLD)
+}
+
+/// A note of gasho-daemon's own in a message.
+pub fn note_of(kind: str, text: str) -> str {
+    "$OPEN$kind\">\n$text\n$CLOSE"
+}
+
+/// A message without the notes gasho-daemon put into it.
+pub fn without_note(text: str) -> str {
+    if !text.contains(OPEN) { return text.clone() }
+    let out = ""
+    let rest = text.clone()
+    loop {
+        let parts = match try rest.split_once(OPEN) {
+            .Ok(p) => move p
+            .Err(_) => { break }
+        }
+        let closed = match try parts.after.split_once(CLOSE) {
+            .Ok(p) => move p
+            .Err(_) => { break }
+        }
+        out.push(parts.before.trim_end())
+        let after_note = closed.after.clone()
+        if !out.is_empty() && !after_note.trim().is_empty() {
+            out.push("\n\n")
+            rest = after_note.trim_start().clone()
+        } else {
+            rest = after_note
+        }
+    }
+    out.push(rest)
+    out.trim_end().clone()
+}

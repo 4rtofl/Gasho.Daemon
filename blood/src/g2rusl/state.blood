@@ -1,0 +1,401 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// state.rs: the person's values: what they have set of a text's states. It outlives a calculation, so an app may write
+// it down as JSON and read it back (`Program.restore`); what is read back is not trusted.
+
+namespace gasho.g2rusl
+
+/// A state of a text.
+pub struct Slot {
+    name: str
+    /// Its first value's place in the text.
+    at: Span
+    /// The value it has before the person sets it.
+    first: Value
+    /// Of a Slider's or a Step's, as they are written.
+    least: Option<f64>
+    most: Option<f64>
+    /// A Choice of texts sets it: 「その他」 is one of its values.
+    other: bool
+}
+
+struct Entry {
+    value: Value
+    /// The person wrote it for 「その他」.
+    other: bool
+    /// The text's own first value, fitted to what there is: the person has not set it.
+    fitted: bool
+}
+
+/// The values the person has set; the others are the text's first ones.
+pub struct State {
+    slots: Vec<Slot>
+    /// By slot.
+    set: Vec<Option<Entry>>
+    /// Which text's states these are.
+    of: u64
+}
+
+/// Why a value is not set.
+@derive(Copy, Eq)
+pub enum Refused {
+    /// The text has no state of this name.
+    Unknown
+    /// The state's values are of another kind (a number state takes a text that is a number).
+    Kind
+    /// It is over STATE_TEXT or SEQUENCE.
+    TooLong
+}
+
+pub fn Refused.message(r: Refused) -> str {
+    match r {
+        .Unknown => "この名前の値はありません。"
+        .Kind => "値の種類が違います。"
+        .TooLong => "値が長すぎます。"
+    }
+}
+
+fn slot_copy(s: Slot) -> Slot {
+    Slot { name: s.name.clone(), at: s.at, first: s.first.clone(), least: s.least, most: s.most, other: s.other }
+}
+
+pub fn copy_slots(slots: Vec<Slot>) -> Vec<Slot> {
+    let out: Vec<Slot> = Vec.with_capacity(slots.len())
+    for i in 0..slots.len() {
+        out.push(slot_copy(slots[i]))
+    }
+    out
+}
+
+fn short_text(text: str) -> bool {
+    text.len() <= gasho.g2rusl.limits.STATE_TEXT
+}
+
+/// `value` as this state has it.
+fn slot_take(slot: Slot, value: Value) -> Value fails { Refused } {
+    match slot.first {
+        .Number(_) => match value {
+            .Number(n) => Value.number(n)
+            // As it is typed in a field.
+            .Text(t) => {
+                let typed = trim_both(t)
+                let n: f64 = match try std.num.parse_f64(typed) {
+                    .Ok(v) => v
+                    .Err(_) => { fail Refused.Kind }
+                }
+                if !n.is_finite() {
+                    fail Refused.Kind
+                }
+                Value.number(n)
+            }
+            _ => { fail Refused.Kind }
+        }
+        .Text(_) => match value {
+            .Text(t) => {
+                if !short_text(t) {
+                    fail Refused.TooLong
+                }
+                Value.Text(t.clone())
+            }
+            _ => { fail Refused.Kind }
+        }
+        .None => match value {
+            .Text(t) => {
+                if !short_text(t) {
+                    fail Refused.TooLong
+                }
+                Value.Text(t.clone())
+            }
+            .Flag(b) => Value.Flag(b)
+            .Number(n) => Value.Number(n)
+            _ => { fail Refused.Kind }
+        }
+        .Flag(_) => match value {
+            .Flag(b) => Value.Flag(b)
+            _ => { fail Refused.Kind }
+        }
+        .List(_) => match value {
+            .List(items) => {
+                if items.len() > gasho.g2rusl.limits.SEQUENCE {
+                    fail Refused.TooLong
+                }
+                let length: u64 = 0
+                for i in 0..items.len() {
+                    match items[i] {
+                        .Text(t) => { length += t.len() }
+                        .Number(_) | .Flag(_) => {}
+                        _ => { fail Refused.Kind }
+                    }
+                }
+                if length > gasho.g2rusl.limits.STATE_TEXT {
+                    fail Refused.TooLong
+                }
+                value.clone()
+            }
+            _ => { fail Refused.Kind }
+        }
+        .Record(_) => { fail Refused.Kind }
+    }
+}
+
+pub fn State.new(slots: Vec<Slot>, of: u64) -> State {
+    let set: Vec<Option<Entry>> = Vec.new()
+    for _ in 0..slots.len() {
+        set.push(.None)
+    }
+    State { slots: copy_slots(slots), set: set, of: of }
+}
+
+/// A copy.
+pub fn State.duplicate(s: State) -> State {
+    let set: Vec<Option<Entry>> = Vec.new()
+    for i in 0..s.set.len() {
+        set.push(match s.set[i] {
+            .Some(e) => .Some(Entry { value: e.value.clone(), other: e.other, fitted: e.fitted })
+            .None => .None
+        })
+    }
+    State { slots: copy_slots(s.slots), set: set, of: s.of }
+}
+
+fn plain_one(json: gasho.json.Value) -> Option<Value> {
+    match json {
+        .Bool(b) => .Some(Value.Flag(b))
+        .Int(i) => .Some(Value.number(i.to_f64()))
+        .UInt(u) => .Some(Value.number(u.to_f64()))
+        .Float(f) => if f.is_finite() { .Some(Value.number(f)) } else { .None }
+        .Str(t) => .Some(Value.Text(t.clone()))
+        _ => .None
+    }
+}
+
+/// A value of one thing, or a list of them: all that a state the person sets is.
+fn plain_value(json: gasho.json.Value) -> Option<Value> {
+    match json {
+        .Arr(items) => {
+            let out: Vec<Value> = Vec.new()
+            for i in 0..items.len() {
+                match plain_one(items[i]) {
+                    .Some(v) => out.push(v.clone())
+                    .None => { return .None }
+                }
+            }
+            Value.list(move out)
+        }
+        _ => plain_one(json)
+    }
+}
+
+/// What of `saved` (a State as JSON) is of these states; the rest is as it was first.
+pub fn State.read(slots: Vec<Slot>, of: u64, saved: gasho.json.Value) -> State {
+    let state = State.new(slots, of)
+    for i in 0..state.slots.len() {
+        let name = state.slots[i].name.clone()
+        let entry: gasho.json.Value = match saved.get(name) {
+            .Some(v) => v.clone()
+            .None => { continue }
+        }
+        let other: Option<gasho.json.Value> = entry.get("other")
+        let is_other = other.is_some()
+        let held: gasho.json.Value = match other {
+            .Some(v) => v.clone()
+            .None => entry.clone()
+        }
+        let value: Value = match plain_value(held) {
+            .Some(v) => v.clone()
+            .None => { continue }
+        }
+        if is_other {
+            let text = match value { .Text(_) => true, _ => false }
+            if !(state.slots[i].other && text) {
+                continue
+            }
+        }
+        // A saved text is no number: only what is typed is read as one.
+        let numbered = match state.slots[i].first { .Number(_) => true, _ => false }
+        if numbered && value.as_number().is_none() {
+            continue
+        }
+        let taken: Value = match try slot_take(state.slots[i], value) {
+            .Ok(v) => v
+            .Err(_) => { continue }
+        }
+        let outside = false
+        if taken.as_number() is .Some(n) {
+            if state.slots[i].least is .Some(l) && n < l {
+                outside = true
+            }
+            if state.slots[i].most is .Some(m) && n > m {
+                outside = true
+            }
+        }
+        if !outside {
+            state.set[i] = .Some(Entry { value: taken.clone(), other: is_other, fitted: false })
+        }
+    }
+    state
+}
+
+pub fn State.slot_of(s: State, name: str) -> u64 fails { Refused } {
+    for i in 0..s.slots.len() {
+        if s.slots[i].name == name {
+            return i
+        }
+    }
+    fail Refused.Unknown
+}
+
+pub fn State.value(s: State, slot: u64) -> Value {
+    match s.set[slot] {
+        .Some(e) => e.value.clone()
+        .None => s.slots[slot].first.clone()
+    }
+}
+
+/// Whether there is a value of it other than the first one as written.
+pub fn State.has_entry(s: State, slot: u64) -> bool {
+    s.set[slot].is_some()
+}
+
+/// Whether the person has set it.
+pub fn State.is_set(s: State, slot: u64) -> bool {
+    match s.set[slot] {
+        .Some(e) => !e.fitted
+        .None => false
+    }
+}
+
+pub fn State.is_other(s: State, slot: u64) -> bool {
+    match s.set[slot] {
+        .Some(e) => e.other
+        .None => false
+    }
+}
+
+pub fn State.unset(mut s: State, slot: u64) {
+    s.set[slot] = .None
+}
+
+pub fn State.put(mut s: State, slot: u64, move value: Value) {
+    s.set[slot] = .Some(Entry { value: move value, other: false, fitted: false })
+}
+
+/// Changes a value to one there is: whether the person has set it stays as it is.
+pub fn State.fit(mut s: State, slot: u64, move value: Value) {
+    let fitted = !s.is_set(slot)
+    s.set[slot] = .Some(Entry { value: move value, other: false, fitted: fitted })
+}
+
+/// Puts back the text's own values: they are fitted to what there is each time.
+pub fn State.unfit(mut s: State) {
+    for i in 0..s.set.len() {
+        let fitted = match s.set[i] {
+            .Some(e) => e.fitted
+            .None => false
+        }
+        if fitted {
+            s.set[i] = .None
+        }
+    }
+}
+
+/// The value of a state now.
+pub fn State.get(s: State, name: str) -> Option<Value> {
+    match try s.slot_of(name) {
+        .Ok(i) => .Some(s.value(i))
+        .Err(_) => .None
+    }
+}
+
+/// Sets a state as an input does.
+pub fn State.set_value(mut s: State, name: str, value: Value) fails { Refused } {
+    let slot = s.slot_of(name)?
+    let taken = slot_take(s.slots[slot], value)?
+    s.put(slot, move taken)
+}
+
+/// Sets a Choice's state to what the person wrote for 「その他」 (empty while they have not written).
+pub fn State.set_other(mut s: State, name: str, text: str) fails { Refused } {
+    let slot = s.slot_of(name)?
+    if !s.slots[slot].other {
+        fail Refused.Kind
+    }
+    if !short_text(text) {
+        fail Refused.TooLong
+    }
+    s.set[slot] = .Some(Entry { value: Value.Text(text.clone()), other: true, fitted: false })
+}
+
+/// Presses a shape or a solid (its `Press`): a list takes the value in or out, a flag turns, and others take it.
+pub fn State.press(mut s: State, name: str, value: Value) fails { Refused } {
+    let slot = s.slot_of(name)?
+    let now = s.value(slot)
+    let next: Value = match now {
+        .Flag(b) => Value.Flag(!b)
+        .List(items) => {
+            let left: Vec<Value> = Vec.new()
+            for i in 0..items.len() {
+                if !items[i].same(value) {
+                    left.push(items[i].clone())
+                }
+            }
+            if left.len() == items.len() {
+                left.push(value.clone())
+            }
+            match Value.list(move left) {
+                .Some(v) => v.clone()
+                .None => { fail Refused.Kind }
+            }
+        }
+        _ => value.clone()
+    }
+    s.set_value(name, next)?
+}
+
+/// Sets every state to its first value.
+pub fn State.reset(mut s: State) {
+    for i in 0..s.set.len() {
+        s.set[i] = .None
+    }
+}
+
+fn state_value_json(v: Value) -> gasho.json.Value {
+    match v {
+        .Flag(b) => gasho.json.Value.Bool(b)
+        .Number(n) => number_json(n)
+        .Text(t) => gasho.json.text(t)
+        .List(items) => {
+            let out: Vec<gasho.json.Value> = Vec.new()
+            for i in 0..items.len() {
+                out.push(state_value_json(items[i]))
+            }
+            gasho.json.Value.Arr(move out)
+        }
+        .None | .Record(_) => gasho.json.Value.Null
+    }
+}
+
+/// The values the person has set, by name; one written for 「その他」 is `{"other": text}`.
+pub fn State.json(s: State) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    for i in 0..s.set.len() {
+        match s.set[i] {
+            .Some(e) => {
+                if !e.fitted {
+                    let j = state_value_json(e.value)
+                    if e.other {
+                        let o = gasho.json.object_new()
+                        o.set("other", move j)
+                        m.set(s.slots[i].name, move o)
+                    } else {
+                        m.set(s.slots[i].name, move j)
+                    }
+                }
+            }
+            .None => {}
+        }
+    }
+    m
+}

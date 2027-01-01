@@ -60,7 +60,7 @@ priv fn close_loop(move l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Si
 }
 
 /// The main loop for `ms`.
-priv fn pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     gasho.rt.after(mut l, "test.until", "", ms, 0u64)
     loop {
         match gasho.rt.next(mut l) {
@@ -116,7 +116,7 @@ priv fn at(v: gasho.json.Value, path: str) -> str {
 }
 
 /// The first message of `kind` sent since `from`, waited for.
-priv fn wait_one(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, from: u64, kind: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn wait_one(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, from: u64, kind: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     for _ in 0..600u64 {
         let found = since(d, from, kind)
         if !found.is_empty() { return found[0].clone() }
@@ -127,7 +127,7 @@ priv fn wait_one(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
 }
 
 /// Returns once the session's transcript is not being read for the first time.
-priv fn until_read(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn until_read(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     for _ in 0..600u64 {
         if !first_reading(d, id) { return }
         pump(mut d, mut l, 20u64)
@@ -183,13 +183,13 @@ priv fn idle_state() -> gasho.sessions.transcript.ClaudeState {
 }
 
 /// Follows the session and waits for the first read of its transcript.
-priv fn follow_now(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn follow_now(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     follow(mut d, mut l, id, idle_state())
     until_read(mut d, mut l, id)
 }
 
 /// A message of the Gasho server.
-priv fn ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let v = match try gasho.json.parse(json) { .Ok(v) => move v, .Err(_) => { assert false; return } }
     let read = try { gasho.proto.HubToDaemon.read(move v)? }
     match move read {
@@ -198,16 +198,16 @@ priv fn ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>
     }
 }
 
-priv fn page_request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, limit: i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn page_request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, limit: i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     ask(mut d, mut l, "{\"type\":\"transcript.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",\"limit\":$limit,\"turns\":true}")
 }
 
-priv fn hook_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn hook_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let v = match try gasho.json.parse(json) { .Ok(v) => move v, .Err(_) => { assert false; return } }
     hook(mut d, mut l, v)
 }
 
-priv fn event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     hook_of(mut d, mut l, "{\"hook_event_name\":\"$name\",\"session_id\":\"s1\",\"cwd\":\"/w\"}")
 }
 
@@ -226,7 +226,7 @@ priv fn appended(d: gasho.daemon.Daemon, from: u64) -> str {
 }
 
 /// A daemon following s1, whose transcript has one entry already sent; the transcript's path.
-priv fn following_s1(mut l: gasho.rt.Loop<gasho.daemon.Event>, dir: str, claude_bin: str) -> (gasho.daemon.Daemon, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+priv fn following_s1(mut l: gasho.rt.Loop<gasho.daemon.Event>, dir: str, claude_bin: str) -> (gasho.daemon.Daemon, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } fails { std.sys.IoError } {
     make_dirs("$dir/claude/projects/p")
     let file = "$dir/claude/projects/p/s1.jsonl"
     write_messages(file, 1u64)?
@@ -237,7 +237,7 @@ priv fn following_s1(mut l: gasho.rt.Loop<gasho.daemon.Event>, dir: str, claude_
 }
 
 test "a page asked for while the daemon first reads the transcript waits for the read" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -259,7 +259,7 @@ test "a page asked for while the daemon first reads the transcript waits for the
 }
 
 test "what is read of a session before the first refresh is answered after it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -281,7 +281,7 @@ test "what is read of a session before the first refresh is answered after it" {
 }
 
 test "a session not known is told not found before the gasho server gives up on a first refresh that does not end" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = open_loop()?
@@ -304,7 +304,7 @@ test "a session not known is told not found before the gasho server gives up on 
 }
 
 test "after the first refresh a session not known is told not found at once" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = open_loop()?
@@ -320,7 +320,7 @@ test "after the first refresh a session not known is told not found at once" {
 }
 
 test "the hooks before a write have the transcript read 200 ms after the first and after the last" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = open_loop()?
@@ -366,7 +366,7 @@ test "the hooks before a write have the transcript read 200 ms after the first a
 }
 
 test "the answer written after the read for an earlier hook is sent 200 ms after its stop" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = open_loop()?
@@ -400,7 +400,7 @@ priv fn days_text(mut d: gasho.daemon.Daemon) -> str needs { std.sys.Clock } {
 }
 
 test "a fork removed and opened again from the history still leaves out the conversation it was forked from" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -429,7 +429,7 @@ priv fn registry_of(pid: i64, id: str, status: str, when: i64) -> str {
 }
 
 test "the states read again without the list follow a transcript written since and let ended background work go" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -492,7 +492,7 @@ priv fn emit_with_tokens(mut d: gasho.daemon.Daemon, status: gasho.proto.Session
 }
 
 test "a list in which only the tokens changed waits and a state goes at once with them" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let d = daemon(tmp.path().clone(), "/bin/false")
@@ -519,7 +519,7 @@ test "a list in which only the tokens changed waits and a state goes at once wit
 }
 
 test "a page has the turns of the whole conversation and each is told as it begins and ends" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = open_loop()?
@@ -577,7 +577,7 @@ test "a page has the turns of the whole conversation and each is told as it begi
 }
 
 test "a title that haiku makes of an earlier reply does not replace the one of the last replys mark" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -611,7 +611,7 @@ test "a title that haiku makes of an earlier reply does not replace the one of t
 }
 
 test "a page of a conversation without a transcript yet has no turns" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -628,7 +628,7 @@ test "a page of a conversation without a transcript yet has no turns" {
     }
 }
 
-priv fn read_again(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, effort: Option<gasho.proto.EffortLevel>, effort_ultracode: bool, rule: Option<bool>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn read_again(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, effort: Option<gasho.proto.EffortLevel>, effort_ultracode: bool, rule: Option<bool>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     for _ in 0..5u64 {
         let _ = screen_shows(mut d, "s1", effort, effort_ultracode, rule, false, .None)
         emit_sessions(mut d)
@@ -648,7 +648,7 @@ priv fn printed(uuid: str, text: str) -> str {
 }
 
 test "ultracode shown on the screen stays until the transcript records a switch and a list that did not change is not sent" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = open_loop()?
@@ -702,7 +702,7 @@ priv fn counted(mut d: gasho.daemon.Daemon) -> str needs { std.sys.Clock } {
 }
 
 test "a hibernated sessions tokens counted once it slept stay as they were and are not read again until it is back" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -743,14 +743,14 @@ test "a hibernated sessions tokens counted once it slept stay as they were and a
     }
 }
 
-priv fn followed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn followed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     follow_now(mut d, mut l, id)
     let i = conversation(mut d, id)
     match d.sessions.convs[i].transcript { .Some(f) => f.clone(), .None => "".clone() }
 }
 
 test "a session without a transcript has the usual folder looked in at every read and all of them at most every 30 s" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -780,12 +780,12 @@ test "a session without a transcript has the usual folder looked in at every rea
     }
 }
 
-priv fn named_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, event: str, id: str, cwd: str, path: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn named_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, event: str, id: str, cwd: str, path: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     hook_of(mut d, mut l, "{\"hook_event_name\":\"$event\",\"session_id\":\"$id\",\"cwd\":\"$cwd\",\"transcript_path\":\"$path\"}")
 }
 
 test "the transcript a hook names is followed at once in any folder of claude codes" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -836,7 +836,7 @@ priv fn status_of(d: gasho.daemon.Daemon, from: u64, id: str) -> Vec<str> {
 }
 
 test "the other sessions states are sent while a long conversation is first read and it is sent once read with its title" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -891,7 +891,7 @@ test "the other sessions states are sent while a long conversation is first read
 }
 
 test "a follow that comes while the transcript is first read does not read it again" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -925,7 +925,7 @@ priv fn line_of(role: str, id: str, text: str) -> str {
 }
 
 test "a session of claude code is read from the end of its transcript" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -973,7 +973,7 @@ priv fn cut_mark() -> gasho.proto.TranscriptEntry {
 }
 
 test "of codexs conversation what the person and the agent said is kept" {
-    provide { std.sys.Host, std.mem.Arena } {
+    provide { std.sys.Host, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         // The entries codex_map.rs makes of the items: a command run after "!" and its output are Gasho's own.
         let entries: Vec<gasho.proto.TranscriptEntry> = [
             entry("{\"role\":\"user\",\"uuid\":\"u1\",\"ts\":\"2026-12-01T09:30:00.123Z\",\"blocks\":[{\"type\":\"text\",\"text\":\"テストを足して\"},{\"type\":\"image\"}]}"),
@@ -996,7 +996,7 @@ test "of codexs conversation what the person and the agent said is kept" {
 }
 
 test "a conversation ends cut until something is said after the mark of it" {
-    provide { std.sys.Host, std.mem.Arena } {
+    provide { std.sys.Host, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let entries: Vec<gasho.proto.TranscriptEntry> = [said_entry("user", "u1", "調べて"), said_entry("assistant", "m1", "調べはじめました。"), cut_mark()]
         assert ends_cut(entries.view_of())
         // A command the person ran is not said to the agent.
@@ -1018,7 +1018,7 @@ priv fn shown(d: gasho.daemon.Daemon) -> str {
     }
 }
 
-priv fn control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, op: str, json: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, op: str, json: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let v = match try gasho.json.parse(json) { .Ok(v) => move v, .Err(_) => { assert false; return "".clone() } }
     on_control(mut d, mut l, 1u64, op, v) ?? "".clone()
 }
@@ -1029,7 +1029,7 @@ priv fn listed_first(mut d: gasho.daemon.Daemon) -> gasho.json.Value needs { std
 }
 
 test "a session that says what it waits for shows it until its next turn starts" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = open_loop()?
@@ -1076,7 +1076,7 @@ priv fn pin_of(id: str, pinned: str) -> str {
 }
 
 test "a pinned session is listed as pinned also after a restart" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -1135,7 +1135,7 @@ priv fn tracked_active(mut d: gasho.daemon.Daemon, id: str, active: i64) {
 }
 
 test "gasho daemon sends what changed on a connection whose gasho server said it takes it and the whole list when asked" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = open_loop()?
@@ -1182,7 +1182,7 @@ test "gasho daemon sends what changed on a connection whose gasho server said it
 }
 
 test "gasho daemon says it takes the caller of plugin request" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let d = daemon(tmp.path().clone(), "/bin/false")
@@ -1195,7 +1195,7 @@ test "gasho daemon says it takes the caller of plugin request" {
 // The flows of launch.rs run on threads and ask the main loop (sessions_launch_proxy.blood).
 
 test "input, rename and remove of a session gasho did not start are answered through the flow's thread" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = open_loop()?
@@ -1217,7 +1217,7 @@ test "input, rename and remove of a session gasho did not start are answered thr
 }
 
 test "a launch in a folder that is not there says so, and an input that waits is cancelled" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let dir = tmp.path().clone()
@@ -1236,5 +1236,122 @@ test "a launch in a folder that is not there says so, and an input that waits is
         let answer = wait_one(mut d, mut l, from, "command.result")
         assert at(answer, "result.ok") == "true"
         assert d.sessions.managed.pending("s1") == 0u64
+    }
+}
+
+// ---- the cards of a reply (4rtofl/Gasho.Daemon#410) -----------------------------------------------------------------
+
+priv fn record(kind: str, uuid: str, content: str) -> str {
+    let model = if kind == "assistant" { "\"model\":\"claude-opus-5-5\"" } else { "\"role\":\"user\"" }
+    "{\"type\":\"$kind\",\"uuid\":\"$uuid\",\"message\":{$model,\"content\":$content}}"
+}
+
+priv fn quoted(s: str) -> str {
+    gasho.json.write(gasho.json.Value.Str(s.clone()))
+}
+
+/// The records Claude Code writes of a call of g2_check with `source`, its answer, and a reply that places it.
+priv fn card_records(n: u64, source: str) -> Vec<str> {
+    let id = "toolu_$n"
+    let (said, _) = gasho.g2.answer(source)
+    [
+        record("assistant", "c$n", "[{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"mcp__gasho__g2_check\",\"input\":{\"source\":${quoted(source)}}}]"),
+        record("user", "d$n", "[{\"type\":\"tool_result\",\"tool_use_id\":\"$id\",\"content\":[{\"type\":\"text\",\"text\":${quoted(said)}}]}]"),
+        record("assistant", "e$n", "[{\"type\":\"text\",\"text\":${quoted(reply_placing(source))}}]"),
+    ]
+}
+
+priv fn reply_placing(source: str) -> str {
+    "結論です。\n\n${gasho.g2.line_of(source)}\n\n以上です。"
+}
+
+/// The first block of the entry `uuid` among `entries`, as it is sent.
+priv fn block_of(entries: Vec<gasho.json.Value>, uuid: str) -> gasho.json.Value {
+    for e in entries {
+        if e.str_at("uuid") != .Some(uuid.clone()) { continue }
+        if e.get("blocks") is .Some(blocks) {
+            if blocks is .Arr(a) { return a[0].clone() }
+        }
+    }
+    assert false
+    gasho.json.object_new()
+}
+
+/// The cards of the entry `uuid`: their texts, each with its words and a ticket that the text places.
+priv fn cards_sent(entries: Vec<gasho.json.Value>, uuid: str) -> Vec<str> {
+    let block = block_of(entries, uuid)
+    let out: Vec<str> = []
+    if block.get("cards") is .Some(cards) {
+        if cards is .Arr(a) {
+            let text = (block.str_at("text") ?? "".clone()).clone()
+            for c in a {
+                assert text.contains("[g2:${c.str_at("ticket") ?? "".clone()}]")
+                assert !(c.str_at("words") ?? "".clone()).is_empty()
+                out.push((c.str_at("source") ?? "".clone()).clone())
+            }
+        }
+    }
+    out
+}
+
+priv fn entries_of(messages: Vec<gasho.json.Value>) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    for m in messages {
+        if m.get("entries") is .Some(e) {
+            if e is .Arr(a) { for x in a { out.push(x.clone()) } }
+        }
+    }
+    out
+}
+
+test "a reply with a ticket its session passed is sent with the whole text also opened again and in a fork" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = open_loop()?
+        defer close_loop(move l)
+        let bike = std.sys.Fs.read_text("../g2rusl/fixtures/good/bike.g2")?
+        let choose = std.sys.Fs.read_text("../g2rusl/fixtures/good/choose.g2")?
+        let (d, file) = following_s1(mut l, tmp.path().clone(), "/bin/false")?
+        // Appended as it is written: a text longer than what is shown of a tool's input is whole.
+        let length: u64 = 0
+        for _ in bike.chars() { length += 1 }
+        assert length > 2000
+        let from = mark(d)
+        for line in card_records(1u64, bike) { append_line(file, line)? }
+        // A ticket of another session's text, and one of none.
+        append_line(file, record("assistant", "o1", "[{\"type\":\"text\",\"text\":${quoted("${reply_placing(choose)}\n\n[g2:zzzzzz]")}}]"))?
+        event(mut d, mut l, "Stop")
+        pump(mut d, mut l, 400u64)
+        let told = entries_of(since(d, from, "transcript.append"))
+        let whole = bike.clone()
+        let got = cards_sent(told, "e1")
+        assert got.len() == 1 && got[0] == whole
+        assert cards_sent(told, "o1").is_empty()
+        let placed = block_of(told, "o1")
+        assert placed.get("cards").is_none()
+        assert (placed.str_at("text") ?? "".clone()).contains("[g2:zzzzzz]")
+
+        let from = mark(d)
+        page_request(mut d, mut l, 50i64)
+        let page = entries_of([wait_one(mut d, mut l, from, "transcript.page")])
+        let got = cards_sent(page, "e1")
+        assert got.len() == 1 && got[0] == whole
+        assert cards_sent(page, "o1").is_empty()
+
+        // gasho-daemon started again reads them from the record; so does a fork, whose transcript has the records copied.
+        let again = std.test.TempDir.new_in("/tmp", "gs")?
+        defer again.close() catch { _ => {} }
+        make_dirs("${again.path()}/claude/projects/p")
+        write_text("${again.path()}/claude/projects/p/s1.jsonl", gasho.fsx.read_text(file) ?? "".clone())?
+        let d2 = daemon(again.path().clone(), "/bin/false")
+        track(mut d2, "s1", again.path().clone())
+        follow_now(mut d2, mut l, "s1")
+        let from = mark(d2)
+        page_request(mut d2, mut l, 50i64)
+        let page = entries_of([wait_one(mut d2, mut l, from, "transcript.page")])
+        let got = cards_sent(page, "e1")
+        assert got.len() == 1 && got[0] == whole
+        assert cards_sent(page, "o1").is_empty()
     }
 }

@@ -1,0 +1,326 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Gasho's MCP server as an agent speaks to it: initialize, the notification after it, tools/list and tools/call
+// (mcp/tests.rs).
+
+namespace gasho.mcp
+
+/// The server as the sessions started before `--tools` run it: the figures' tools alone.
+priv fn figures() -> Tools {
+    Tools { visuals: true }
+}
+
+priv fn json_of(s: str) -> gasho.json.Value {
+    gasho.json.parse(s) catch { _ => { gasho.json.Value.Null } }
+}
+
+/// The answer to a message, which must be there.
+priv fn ask_of(on: Tools, msg: str) -> gasho.json.Value needs { std.sys.Clock, gasho.c.C } {
+    match answer_line(on, msg) {
+        .Some(a) => a.clone()
+        .None => gasho.json.Value.Null
+    }
+}
+
+priv fn at(v: gasho.json.Value, path: str) -> gasho.json.Value {
+    let cur = v.clone()
+    for k in path.split(".") {
+        let next: Option<gasho.json.Value> = match cur.clone() {
+            .Arr(a) => {
+                let i = std.num.parse_u64(k) catch { _ => 99999u64 }
+                if i < a.len() { Option.Some(a[i].clone()) } else { Option.None }
+            }
+            _ => cur.get(k.clone())
+        }
+        cur = next ?? gasho.json.Value.Null
+    }
+    cur
+}
+
+priv fn str_of(v: gasho.json.Value, path: str) -> str {
+    at(v, path).as_str() ?? "<none>".clone()
+}
+
+priv fn text_of(v: gasho.json.Value, path: str) -> str {
+    gasho.json.write(at(v, path))
+}
+
+priv fn call_of(on: Tools, name: str, arguments: str) -> gasho.json.Value needs { std.sys.Clock, gasho.c.C } {
+    ask_of(on, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$arguments}}")
+}
+
+priv fn names_of(on: Tools) -> str needs { std.sys.Clock, gasho.c.C } {
+    let a = ask_of(on, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}")
+    let out: Vec<str> = []
+    match at(a, "result.tools") {
+        .Arr(t) => {
+            for x in t { out.push(x.str_at("name") ?? "".clone()) }
+        }
+        _ => {}
+    }
+    std.text.join(out, ",")
+}
+
+priv fn instructions_of(on: Tools) -> str needs { std.sys.Clock, gasho.c.C } {
+    str_of(ask_of(on, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}"), "result.instructions")
+}
+
+priv fn result_of(on: Tools, name: str, arguments: str) -> gasho.json.Value needs { std.sys.Clock, gasho.c.C } {
+    at(call_of(on, name, arguments), "result")
+}
+
+priv fn code_of(a: gasho.json.Value) -> str {
+    text_of(a, "error.code")
+}
+
+priv fn block_args(block: str) -> str {
+    let o = gasho.json.object_new()
+    o.set_str("block", block)
+    gasho.json.write(o)
+}
+
+// Rust: it_says_its_tools_and_answers_in_the_version_of_mcp_the_client_asks_for
+test "it says its tools and answers in the version of mcp the client asks for" {
+    provide { std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let a = ask_of(figures(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"claude-code\",\"version\":\"2.1.345\"}}}")
+        assert str_of(a, "jsonrpc") == "2.0"
+        assert text_of(a, "id") == "1"
+        assert str_of(a, "result.protocolVersion") == "2025-06-18"
+        assert text_of(a, "result.capabilities") == "{\"tools\":{}}"
+        assert str_of(a, "result.serverInfo.name") == "gasho"
+        assert str_of(a, "result.instructions") == VISUALS_RULE_TEXT
+        let a = ask_of(figures(), "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"1999-01-01\"}}")
+        assert str_of(a, "id") == "x"
+        assert str_of(a, "result.protocolVersion") == "2025-11-25"
+        assert answer_line(figures(), "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").is_none()
+        assert answer_line(figures(), "  ").is_none()
+        assert text_of(ask_of(figures(), "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}"), "result") == "{}"
+
+        assert names_of(figures()) == "visual_guide,visual_check"
+        let tools = at(ask_of(figures(), "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"), "result.tools")
+        assert text_of(tools, "1.inputSchema.required") == "[\"block\"]"
+        assert str_of(tools, "0.inputSchema.properties.about.type") == "string"
+        assert text_of(tools, "0.annotations.readOnlyHint") == "true"
+        assert text_of(tools, "1.annotations.readOnlyHint") == "true"
+    }
+}
+
+// Rust: visual_check_answers_the_errors_and_warnings_with_their_places_and_the_block_to_place
+test "visual_check answers the errors and warnings with their places and the block to place" {
+    provide { std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let broken = "{ \"component\": \"funnel-chart\", \"title\": \"流れ\", \"stages\": [{ \"label\": \"Issue\", \"value\": \"12\" }, { \"label\": \"PR\", \"value\": 5 }] }"
+        let r = result_of(figures(), "visual_check", block_args(broken))
+        assert text_of(r, "isError") == "false"
+        let text = str_of(r, "content.0.text")
+        assert text.starts_with("置けません。誤りが 1 件あります。")
+        assert text.contains("誤り：\n- `stages[0].value`：数を文字列で書いています（引用符を外す）")
+        assert text.contains("警告：\n- `source`：")
+        assert !text.contains("```gasho-ui")
+        assert text_of(r, "structuredContent.ok") == "false"
+        assert str_of(r, "structuredContent.errors.0.path") == "stages[0].value"
+        assert at(r, "structuredContent.block").is_null()
+
+        let right = "```gasho-ui\n{ \"component\": \"funnel-chart\", \"title\": \"流れ\", \"stages\": [{ \"label\": \"Issue\", \"value\": 12 }, { \"label\": \"PR\", \"value\": 5 }] }\n```"
+        let r = result_of(figures(), "visual_check", block_args(right))
+        let text = str_of(r, "content.0.text")
+        assert text.starts_with("置けますが、警告が 1 件あります。")
+        let block = str_of(r, "structuredContent.block")
+        assert block.starts_with("```gasho-ui\n{\n  \"v\": 1,")
+        assert text.ends_with("返答には、次のブロックをそのまま置きます。\n\n$block")
+
+        let text = str_of(result_of(figures(), "visual_check", block_args("{ \"component\": ")), "content.0.text")
+        assert text.contains("- （全体）：JSON として読めません：")
+
+        let r = result_of(figures(), "visual_check", "{}")
+        assert text_of(r, "isError") == "true"
+    }
+}
+
+// Rust: visual_guide_answers_with_the_catalog_or_one_component
+test "visual_guide answers with the catalog or one component" {
+    provide { std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let all = result_of(figures(), "visual_guide", "{}")
+        assert text_of(all, "isError") == "false"
+        assert str_of(all, "content.0.text") == gasho.visuals.guide(.None, false)
+        let one = result_of(figures(), "visual_guide", "{\"about\":\"funnel-chart\"}")
+        assert str_of(one, "content.0.text") == gasho.visuals.guide(.Some("funnel-chart".clone()), false)
+        let a = ask_of(figures(), "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"visual_guide\"}}")
+        assert str_of(a, "result.content.0.text") == gasho.visuals.guide(.None, false)
+    }
+}
+
+// Rust: what_it_does_not_know_is_an_error_of_json_rpc
+test "what it does not know is an error of json-rpc" {
+    provide { std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let a = ask_of(figures(), "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"draw\"}}")
+        assert code_of(a) == "-32602"
+        let a = ask_of(figures(), "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/list\"}")
+        assert code_of(a) == "-32601"
+        let a = ask_of(figures(), "{ not json")
+        assert gasho.json.write(a) == "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}"
+        let a = ask_of(figures(), "[{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}]")
+        assert gasho.json.write(a) == "[{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}]"
+    }
+}
+
+// Rust: it_serves_a_line_for_each_message_until_its_input_ends
+test "it serves a line for each message until its input ends" {
+    provide { std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let input = std.text.join([
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"visual_check\",\"arguments\":{\"block\":\"{}\"}}}",
+        ], "\r\n")
+        let i = gasho.c.C.pipe()
+        let o = gasho.c.C.pipe()
+        let in_read = (i & 0xffffffff).to_i32()
+        let in_write = (i >> 32).to_i32()
+        let out_read = (o & 0xffffffff).to_i32()
+        let out_write = (o >> 32).to_i32()
+        let n = gasho.c.C.fd_write(in_write, std.bytes.of_str(input))
+        assert n.to_u64() == input.len()
+        gasho.c.C.fd_close(in_write)
+        match try serve(figures(), in_read, out_write) {
+            .Ok(_) => {}
+            .Err(e) => {
+                dbg(e.message.clone())
+                assert false
+            }
+        }
+        gasho.c.C.fd_close(out_write)
+        gasho.c.C.fd_close(in_read)
+        let got = std.bytes.Bytes.new()
+        let chunk = Vec.filled<u8>(65536, 0)
+        loop {
+            let r = gasho.c.C.fd_read(out_read, mut chunk)
+            if r <= 0i64 { break }
+            got.push_bytes(chunk[0..r.to_u64()])
+        }
+        gasho.c.C.fd_close(out_read)
+        let all = std.text.from_utf8_lossy(got.view_of())
+        let lines: Vec<gasho.json.Value> = []
+        for l in all.split("\n") {
+            if !l.is_empty() { lines.push(json_of(l.clone())) }
+        }
+        assert lines.len() == 3u64
+        assert text_of(lines[0], "id") == "1" && text_of(lines[1], "id") == "2" && text_of(lines[2], "id") == "3"
+        assert str_of(lines[2], "result.structuredContent.errors.0.path") == "component"
+    }
+}
+
+// Rust: the_tools_it_serves_are_those_tools_names_and_the_figures_alone_without_it
+test "the tools it serves are those tools names and the figures alone without it" {
+    provide { std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        assert Tools.of_args(Vec.new()) == figures()
+        let steps = Tools { steps: true }
+        let both = Tools { visuals: true, steps: true }
+        assert Tools.of_args(["--tools", "steps"]) == steps
+        assert Tools.of_args(["--tools=visuals,steps"]) == both
+        assert Tools.of_args(["--tools", "steps,later"]) == steps
+        assert Tools.of_args(["--tools", ""]) == Tools {}
+        assert both.words() == "visuals,steps"
+        assert Tools.of_args(["--tools", both.words()]) == both
+        assert names_of(steps) == "set_steps"
+        assert names_of(both) == "visual_guide,visual_check,set_steps"
+        assert instructions_of(steps) == gasho.sessions.steps.RULE_TEXT
+        assert instructions_of(both) == "$VISUALS_RULE_TEXT${gasho.sessions.steps.RULE_TEXT}"
+        assert code_of(call_of(figures(), "set_steps", "{}")) == "-32602"
+        assert code_of(call_of(steps, "visual_guide", "{}")) == "-32602"
+    }
+}
+
+// Rust: set_steps_takes_a_right_list_and_refuses_the_others_as_an_error_of_the_tool
+test "set_steps takes a right list and refuses the others as an error of the tool" {
+    provide { std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let on = Tools { steps: true }
+        let r = result_of(on, "set_steps", "{\"steps\":[{\"title\":\"読む\",\"status\":\"completed\"},{\"title\":\"書く\",\"status\":\"in_progress\"},{\"title\":\"確かめる\",\"status\":\"pending\"}]}")
+        assert text_of(r, "isError") == "false"
+        assert str_of(r, "content.0.text") == "工程を受けました（3 件中 1 件完了）。今の工程：書く。"
+        let cases: Vec<(str, str)> = [
+            ("[{\"title\":\"読む\",\"status\":\"in_progress\"},{\"title\":\"書く\",\"status\":\"in_progress\"}]", "in_progress の工程が 2 つあります"),
+            ("[{\"title\":\"\",\"status\":\"pending\"}]", "工程の名前が空です"),
+            ("[{\"title\":\"読む\",\"status\":\"doing\"}]", "知らない状態です（doing）"),
+        ]
+        for c in cases {
+            let r = result_of(on, "set_steps", "{\"steps\":${c.0}}")
+            assert text_of(r, "isError") == "true"
+            assert str_of(r, "content.0.text").contains(c.1)
+        }
+        let tools = at(ask_of(on, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"), "result.tools")
+        assert text_of(tools, "0.inputSchema.required") == "[\"steps\"]"
+        assert text_of(tools, "0.inputSchema.properties.steps.items.properties.status.enum") == "[\"pending\",\"in_progress\",\"completed\"]"
+    }
+}
+
+// Rust: the_cards_tools_and_the_rules_paragraph_are_there_with_g2rusl_alone
+test "the cards tools and the rules paragraph are there with g2rusl alone" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let on = Tools { visuals: true, g2rusl: true }
+        assert on.words() == "visuals,g2rusl"
+        assert Tools.of_args(["--tools", on.words()]) == on
+        assert names_of(on) == "visual_guide,visual_check,g2_guide,g2_check"
+        assert names_of(figures()) == "visual_guide,visual_check"
+        assert on.rule() == "$VISUALS_RULE_TEXT$G2_RULE_TEXT"
+        assert figures().rule() == VISUALS_RULE_TEXT
+        assert code_of(call_of(figures(), "g2_check", "{}")) == "-32602"
+        assert code_of(call_of(figures(), "g2_guide", "{}")) == "-32602"
+        assert str_of(result_of(on, "g2_guide", "{}"), "content.0.text") == gasho.g2.guide_text()
+
+        let choose = std.sys.Fs.read_text("../g2rusl/fixtures/good/choose.g2")?
+        let right = result_of(on, "g2_check", "{\"source\":${gasho.json.write(gasho.json.Value.Str(choose.clone()))}}")
+        assert text_of(right, "isError") == "false"
+        let ticket = str_of(right, "structuredContent.ticket")
+        assert ticket == gasho.g2rusl.ticket(choose)
+        assert str_of(right, "content.0.text").contains("[g2:$ticket]")
+        let wrong = result_of(on, "g2_check", "{\"source\":\"<Card title=\\\"t\\\">\\n  {none}\\n</Card>\"}")
+        assert text_of(wrong, "structuredContent.ok") == "false"
+        assert text_of(wrong, "structuredContent.diagnostics.0.line") == "2"
+        assert !str_of(wrong, "content.0.text").contains("[g2:")
+        assert text_of(result_of(on, "g2_check", "{}"), "isError") == "true"
+    }
+}
+
+// Rust: the_tables_are_in_visual_guide_visual_check_and_the_rule_with_table_alone
+test "the tables are in visual_guide visual_check and the rule with table alone" {
+    provide { std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let on = Tools { visuals: true, table: true }
+        assert on.words() == "visuals,table"
+        assert Tools.of_args(["--tools", "visuals,table"]) == on
+        assert Tools { table: true }.words() == ""
+        assert on.rule() == "$VISUALS_RULE_TEXT$TABLE_RULE_TEXT"
+        assert figures().rule() == VISUALS_RULE_TEXT
+
+        assert str_of(result_of(on, "visual_guide", "{}"), "content.0.text").contains("### data-table（Data Table）")
+        assert str_of(result_of(on, "visual_guide", "{\"about\":\"data-table\"}"), "content.0.text").starts_with("# 部品 data-table")
+        assert !str_of(result_of(figures(), "visual_guide", "{}"), "content.0.text").contains("data-table")
+        assert !str_of(result_of(figures(), "visual_guide", "{\"about\":\"data-table\"}"), "content.0.text").contains("### data-table")
+
+        let table = "{ \"component\": \"data-table\", \"title\": \"表\", \"source\": \"見本\", \"columns\": [{ \"key\": \"a\", \"label\": \"A\", \"type\": \"text\" }], \"rows\": [{ \"a\": \"x\" }] }"
+        assert text_of(result_of(on, "visual_check", block_args(table)), "structuredContent.ok") == "true"
+        let off = result_of(figures(), "visual_check", block_args(table))
+        assert text_of(off, "structuredContent.ok") == "false"
+        assert str_of(off, "structuredContent.errors.0.path") == "component"
+    }
+}
+
+// Rust: the_orchestration_tools_and_their_rule_are_there_with_orchestration_alone
+test "the orchestration tools and their rule are there with orchestration alone" {
+    provide { std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let now = Tools { visuals: true, steps: true, screen: true }
+        let on = now.asked(false, false, false, true)
+        let off = now.asked(false, false, false, false)
+        assert off == now
+        assert on.words() == "${off.words()},orchestration"
+        assert Tools.of_args(["--tools", on.words()]) == on
+        assert !names_of(off).contains("orchestration")
+        assert names_of(on) == "${names_of(off)},orchestration_roster,orchestration_delegate,orchestration_collect"
+        assert !off.rule().contains("orchestration")
+        assert on.rule() == "${off.rule()}$ORCHESTRATION_RULE_TEXT"
+        assert code_of(call_of(off, "orchestration_roster", "{}")) == "-32602"
+        assert on.again(now) == on
+        assert off.again(on) == off
+    }
+}

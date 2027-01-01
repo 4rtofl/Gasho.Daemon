@@ -1,0 +1,254 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/{address,view,input,cdp}/tests.rs and page.js being the same.
+
+namespace gasho.browser
+
+// Rust: only_http_and_https_are_opened
+test "only http and https are opened" {
+    provide { std.mem.Arena } {
+        for bad in ["file:///etc/hostname", "FILE:///etc/hostname", " file:/etc/hostname", "chrome://version", "chrome-extension://abc/x.html", "about:blank", "javascript:alert(1)", "java\nscript:alert(1)", "data:text/html,hi", "blob:http://localhost/1", "view-source:http://localhost/", "devtools://devtools/bundled/inspector.html", "ftp://localhost/", "mailto:a@example.com", "localhost:3000", "", "http://", "https://[1", "http://a b/"] {
+            assert to_open(bad.clone()) == Result<str, str>.Err(ONLY_WEB.clone())
+        }
+        let long = "http://localhost/${"a".repeat(ADDRESS_LIMIT)}"
+        assert to_open(long).is_err()
+        assert to_open(" HTTP://Example.com/日本 ") == Result<str, str>.Ok("http://example.com/%E6%97%A5%E6%9C%AC".clone())
+    }
+}
+
+// Rust: why_a_page_did_not_open_is_told_by_its_kind
+test "why a page did not open is told by its kind" {
+    assert why("net::ERR_CONNECTION_REFUSED").kind == .Refused
+    assert why("net::ERR_NAME_NOT_RESOLVED").kind == .Dns
+    assert why("net::ERR_CONNECTION_TIMED_OUT").kind == .Timeout
+    assert why("net::ERR_CERT_AUTHORITY_INVALID").kind == .Tls
+    assert why("net::ERR_SSL_PROTOCOL_ERROR").kind == .Tls
+    assert why("net::ERR_UNSAFE_REDIRECT").kind == .Blocked
+    assert why("net::ERR_BLOCKED_BY_CLIENT").kind == .Blocked
+    assert why("net::ERR_EMPTY_RESPONSE").kind == .Failed
+    assert why("net::ERR_EMPTY_RESPONSE").text == "ページを読み込めませんでした（EMPTY_RESPONSE）。"
+}
+
+// Rust: late_acks_thin_the_pictures_and_the_newest_always_goes
+test "late acks thin the pictures and the newest always goes" {
+    let v = view_new(size_new(800i64, 600i64, 1.0))
+    let sent: Vec<u64> = []
+    for n in 1..11u64 { offer(mut v, n, mut sent) }
+    v.acked(1i64)
+    offer(mut v, 10u64, mut sent)
+    // Nothing new: nothing is sent.
+    v.acked(4i64)
+    offer(mut v, 10u64, mut sent)
+    // Asked for again, though it did not change.
+    v.again()
+    offer(mut v, 10u64, mut sent)
+    offer(mut v, 10u64, mut sent)
+    v.shown = false
+    offer(mut v, 11u64, mut sent)
+    assert sent.len() == 5
+    assert sent[0] == 1 && sent[1] == 2 && sent[2] == 3 && sent[3] == 10 && sent[4] == 10
+}
+
+fn offer(mut v: View, n: u64, mut sent: Vec<u64>) {
+    if v.wants(n) {
+        v.takes(n)
+        let _ = v.next()
+        sent.push(n)
+    }
+}
+
+// Rust: sizes_are_held_in_their_bounds
+test "sizes are held in their bounds" {
+    assert size_same(size_new(1i64, 99999i64, 9.0), size_new(100i64, 4096i64, 4.0))
+    let nan = 0.0 / 0.0
+    assert size_new(800i64, 600i64, nan).scale == 1.0
+}
+
+// Rust: a_jpeg_tells_its_size
+test "a jpeg tells its size" {
+    let b: Vec<u8> = [255u8, 216u8, 255u8, 224u8, 0u8, 4u8, 9u8, 9u8, 255u8, 196u8, 0u8, 3u8, 1u8, 255u8, 192u8, 0u8, 17u8, 8u8, 2u8, 88u8, 3u8, 32u8]
+    for _ in 0..30u64 { b.push(0u8) }
+    let text = std.enc.base64_str(b, .Standard)
+    let s = jpeg_size(text)
+    assert s.is_some()
+    if s is .Some(p) { assert p.width == 800i64 && p.height == 600i64 }
+    assert jpeg_size("AAAA").is_none()
+    assert jpeg_size("").is_none()
+}
+
+fn wheel(dy: f64, y: f64) -> gasho.proto.BrowserInput {
+    gasho.proto.BrowserInput.Wheel(gasho.proto.BrowserInputWheel { dx: 0.0, dy: dy, modifiers: .None, x: 1.0, y: y })
+}
+
+fn mouse(action: gasho.proto.BrowserInputAction, x: f64) -> gasho.proto.BrowserInput {
+    gasho.proto.BrowserInput.Mouse(gasho.proto.BrowserInputMouse { action: action, button: .Some(gasho.proto.MouseButton.Left), clicks: .None, modifiers: .None, x: x, y: 0.0 })
+}
+
+fn short(i: gasho.proto.BrowserInput) -> str {
+    gasho.json.write(gasho.proto.BrowserInput.write(i))
+}
+
+// Rust: moves_and_scrolls_in_a_row_become_one_and_nothing_passes_another
+test "moves and scrolls in a row become one and nothing passes another" {
+    let q: Vec<gasho.proto.BrowserInput> = []
+    input_add(mut q, mouse(.Move, 1.0))
+    input_add(mut q, mouse(.Move, 2.0))
+    input_add(mut q, mouse(.Down, 2.0))
+    input_add(mut q, mouse(.Move, 3.0))
+    input_add(mut q, mouse(.Move, 4.0))
+    input_add(mut q, mouse(.Up, 4.0))
+    input_add(mut q, wheel(10.0, 5.0))
+    input_add(mut q, wheel(0.0 - 3.0, 6.0))
+    input_add(mut q, mouse(.Move, 5.0))
+    input_add(mut q, wheel(1.0, 7.0))
+    let want = [mouse(.Move, 2.0), mouse(.Down, 2.0), mouse(.Move, 4.0), mouse(.Up, 4.0), wheel(7.0, 6.0), mouse(.Move, 5.0), wheel(1.0, 7.0)]
+    assert q.len() == want.len()
+    for i in 0..q.len() { assert short(q[i]) == short(want[i]) }
+}
+
+fn parse_input(text: str) -> gasho.proto.BrowserInput {
+    let v = gasho.json.parse(text) catch { _ => { gasho.json.Value.Null } }
+    match try gasho.proto.BrowserInput.read(move v) {
+        .Ok(i) => move i
+        .Err(_) => gasho.proto.BrowserInput.Unrecognized
+    }
+}
+
+fn params(mut hand: Hand, text: str) -> gasho.json.Value {
+    let c = hand.commands(parse_input(text))
+    assert c.len() == 1
+    c[0].params.clone()
+}
+
+fn field(v: gasho.json.Value, k: str) -> str {
+    gasho.json.write(member(v, k))
+}
+
+fn at_mouse(action: str) -> str {
+    "{\"type\":\"mouse\",\"action\":\"$action\",\"x\":5,\"y\":6,\"button\":\"left\",\"clicks\":2}"
+}
+
+// Rust: the_button_that_is_down_is_told_while_it_drags
+test "the button that is down is told while it drags" {
+    let hand = Hand { down: 0u8 }
+    let down = params(mut hand, at_mouse("down"))
+    assert field(down, "type") == "\"mousePressed\"" && field(down, "buttons") == "1" && field(down, "clickCount") == "2"
+    let moved = params(mut hand, "{\"type\":\"mouse\",\"action\":\"move\",\"x\":7,\"y\":8}")
+    assert field(moved, "button") == "\"left\"" && field(moved, "buttons") == "1"
+    assert field(params(mut hand, at_mouse("up")), "buttons") == "0"
+    let left = params(mut hand, at_mouse("leave"))
+    assert field(left, "x") == "-1.0" && field(left, "button") == "\"none\""
+}
+
+fn key(mut hand: Hand, key: str, code: str, text: str, held: str) -> Vec<Command> {
+    let t = if text.is_empty() { "".clone() } else { ",\"text\":\"$text\"" }
+    hand.commands(parse_input("{\"type\":\"key\",\"action\":\"down\",\"key\":\"$key\",\"code\":\"$code\",\"modifiers\":[$held]$t}"))
+}
+
+fn first(mut hand: Hand, k: str, code: str, text: str, held: str) -> gasho.json.Value {
+    let c = key(mut hand, k, code, text, held)
+    c[0].params.clone()
+}
+
+// Rust: keys_are_told_as_a_keyboard_tells_them
+test "keys are told as a keyboard tells them" {
+    let hand = Hand { down: 0u8 }
+    let a = first(mut hand, "A", "KeyA", "A", "\"shift\"")
+    assert field(a, "type") == "\"keyDown\"" && field(a, "text") == "\"A\"" && field(a, "windowsVirtualKeyCode") == "65" && field(a, "modifiers") == "8"
+    let l = first(mut hand, "ArrowLeft", "ArrowLeft", "", "")
+    assert field(l, "type") == "\"rawKeyDown\"" && field(l, "windowsVirtualKeyCode") == "37" && field(l, "location") == "0"
+    assert field(first(mut hand, "Enter", "Enter", "", ""), "text") == "\"\\r\""
+    assert field(first(mut hand, "Shift", "ShiftRight", "", "\"shift\""), "location") == "2"
+    assert field(first(mut hand, "5", "Numpad5", "5", ""), "windowsVirtualKeyCode") == "101"
+    assert field(first(mut hand, "F5", "F5", "", ""), "windowsVirtualKeyCode") == "116"
+    assert field(first(mut hand, "a", "KeyA", "", "\"meta\""), "commands") == "[\"selectAll\"]"
+    assert first(mut hand, "v", "KeyV", "", "\"meta\"").get("commands").is_none()
+    let up = first(mut hand, "ArrowUp", "ArrowUp", "", "\"meta\",\"shift\"")
+    assert field(up, "commands") == "[\"moveToBeginningOfDocumentAndModifySelection\"]"
+    let long = key(mut hand, "x", "KeyX", "👨‍👩‍👧", "")
+    assert long.len() == 2 && long[1].method == "Input.insertText"
+}
+
+fn edits(key: str, held: u8, mac: bool, want: str) -> bool {
+    match editing(key, held, mac) {
+        .Some(c) => c == want
+        .None => want.is_empty()
+    }
+}
+
+// Rust: the_editing_keys_of_the_other_system_are_told_as_commands
+test "the editing keys of the other system are told as commands" {
+    let alt: u8 = 1
+    let ctrl: u8 = 2
+    let meta: u8 = 4
+    let shift: u8 = 8
+    for mac in [true, false] {
+        assert edits("ArrowLeft", meta, mac, "moveToLeftEndOfLine")
+        assert edits("ArrowRight", alt | shift, mac, "moveWordRightAndModifySelection")
+        assert edits("Backspace", meta, mac, "deleteToBeginningOfLine")
+        assert edits("ArrowLeft", 0u8, mac, "")
+        assert edits("ArrowLeft", alt | meta, mac, "")
+        assert edits("ArrowUp", alt, mac, "")
+        assert edits("End", 0u8, mac, "")
+    }
+    // Chromium knows these where they are its own.
+    assert edits("ArrowLeft", ctrl, true, "moveWordLeft") && edits("ArrowLeft", ctrl, false, "")
+    assert edits("Delete", ctrl, true, "deleteWordForward") && edits("Delete", ctrl, false, "")
+    assert edits("End", ctrl | shift, true, "moveToEndOfDocumentAndModifySelection") && edits("End", ctrl | shift, false, "")
+    assert edits("a", ctrl, true, "selectAll") && edits("a", ctrl, false, "")
+}
+
+fn error_of(r: Result<gasho.json.Value, str>) -> str {
+    match r {
+        .Ok(_) => "".clone()
+        .Err(e) => e.clone()
+    }
+}
+
+// Rust: answers_reach_who_asked_whatever_their_order_and_events_come_apart
+test "answers reach who asked whatever their order and events come apart" {
+    let c = cdp_over(-1i32)
+    // Without a descriptor nothing is written: what is asked is kept by hand.
+    let _ = c.waiting.put("1", Pending { method: "A.a".clone(), then: Then.Hello, epoch: 0u64 })
+    let _ = c.waiting.put("2", Pending { method: "B.b".clone(), then: Then.Targets, epoch: 0u64 })
+    assert cdp_encode(1u64, .Some("s".clone()), "A.a", gasho.json.object_new()) == "{\"id\":1,\"method\":\"A.a\",\"params\":{},\"sessionId\":\"s\"}"
+    assert cdp_encode(2u64, .None, "B.b", gasho.json.object_new()) == "{\"id\":2,\"method\":\"B.b\",\"params\":{}}"
+    let all = "{\"id\":2,\"error\":{\"message\":\"no\"}}\0{\"method\":\"Page.x\",\"sessionId\":\"s\",\"params\":{\"n\":1}}\0{\"id\":1,\"result\":{\"ok\":true}}\0"
+    let bytes = std.bytes.of_str(all)
+    // Cut in the middle of a message.
+    let head = cdp_feed(mut c, bytes[0..30])
+    assert head.len() == 0
+    let rest = cdp_feed(mut c, bytes[30..bytes.len()])
+    assert rest.len() == 3
+    let answers: Vec<Finished> = []
+    let events: Vec<CdpEvent> = []
+    for m in rest {
+        if cdp_message(mut c, 7u64, m, mut answers) is .Some(e) { events.push(CdpEvent { session: e.session.clone(), method: e.method.clone(), params: e.params.clone() }) }
+    }
+    assert answers.len() == 2
+    assert error_of(answers[0].result) == "B.b: no"
+    assert answers[1].result.is_ok()
+    assert events.len() == 1 && events[0].method == "Page.x" && events[0].session == .Some("s".clone())
+    assert events[0].params.i64_at("n") == .Some(1i64)
+}
+
+// Rust: who_waits_is_told_when_chromium_ends
+test "who waits is told when chromium ends" {
+    let c = cdp_over(-1i32)
+    let _ = c.waiting.put("1", Pending { method: "A.a".clone(), then: Then.Hello, epoch: 0u64 })
+    let answers: Vec<Finished> = []
+    cdp_end(mut c, 1u64, mut answers)
+    assert answers.len() == 1
+    assert error_of(answers[0].result) == ENDED
+    assert !cdp_is_open(c)
+}
+
+// page.rs's include_str!: the script is page.js itself.
+test "the script that runs in every page is page.js" {
+    provide { std.sys.SystemFs, std.mem.Arena } {
+        let read: Option<str> = try std.sys.Fs.read_text("../daemon/src/browser/page.js")
+        if read is .Some(text) { assert page_script() == text }
+    }
+}

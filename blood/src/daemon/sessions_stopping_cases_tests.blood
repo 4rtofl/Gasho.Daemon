@@ -8,7 +8,7 @@ namespace gasho.daemon.sessions
 
 // Rust: stopping_one_shell_tasks_once_claudes_turn_has_ended_the_cursor_on_its_row_x_then_esc_closes_the_list
 test "stopping one shell tasks once claudes turn has ended the cursor on its row x then esc closes the list" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -30,7 +30,7 @@ test "stopping one shell tasks once claudes turn has ended the cursor on its row
 
 // Rust: stopping_all_of_it_a_shell_and_a_subagent
 test "stopping all of it a shell and a subagent" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -52,7 +52,7 @@ test "stopping all of it a shell and a subagent" {
 
 // Rust: one_task_alone_opens_in_its_own_view_x_there_stops_it_and_closes_it
 test "one task alone opens in its own view x there stops it and closes it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -73,7 +73,7 @@ test "one task alone opens in its own view x there stops it and closes it" {
 
 // Rust: while_claudes_turn_runs_down_and_enter_only_once_the_item_for_the_tasks_has_the_keys
 test "while claudes turn runs down and enter only once the item for the tasks has the keys" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -94,7 +94,7 @@ test "while claudes turn runs down and enter only once the item for the tasks ha
 
 // Rust: while_claudes_turn_runs_with_only_subagents_down_goes_to_their_row_up_gives_the_keys_back_and_nothing_is_pressed
 test "while claudes turn runs with only subagents down goes to their row up gives the keys back and nothing is pressed" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -118,7 +118,7 @@ test "while claudes turn runs with only subagents down goes to their row up give
 
 // Rust: text_in_the_prompt_box_is_left_alone_nothing_is_stopped
 test "text in the prompt box is left alone nothing is stopped" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -140,7 +140,7 @@ test "text in the prompt box is left alone nothing is stopped" {
 
 // Rust: a_task_the_list_does_not_show_is_not_stopped_in_its_place
 test "a task the list does not show is not stopped in its place" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -166,7 +166,7 @@ test "a task the list does not show is not stopped in its place" {
 
 // Rust: stopping_claude_one_esc_and_a_second_stop_right_after_sends_none
 test "stopping claude one esc and a second stop right after sends none" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -190,7 +190,7 @@ test "stopping claude one esc and a second stop right after sends none" {
 
 // Rust: a_stop_refused_for_text_in_the_prompt_box_stops_the_subagents_when_asked_for_again_at_once
 test "a stop refused for text in the prompt box stops the subagents when asked for again at once" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -216,7 +216,7 @@ test "a stop refused for text in the prompt box stops the subagents when asked f
 
 // Rust: a_stop_that_failed_in_the_list_of_background_tasks_closes_it_and_stops_them_when_asked_for_again_at_once
 test "a stop that failed in the list of background tasks closes it and stops them when asked for again at once" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -242,7 +242,7 @@ test "a stop that failed in the list of background tasks closes it and stops the
 
 // Rust: an_esc_that_could_not_be_pressed_is_pressed_when_asked_for_again_at_once_and_then_no_second_one
 test "an esc that could not be pressed is pressed when asked for again at once and then no second one" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -266,7 +266,7 @@ test "an esc that could not be pressed is pressed when asked for again at once a
 
 // Rust: stopping_claude_while_it_only_waits_for_its_subagents_stops_them_not_the_shells_and_presses_no_esc_on_the_box
 test "stopping claude while it only waits for its subagents stops them not the shells and presses no esc on the box" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -291,7 +291,7 @@ test "stopping claude while it only waits for its subagents stops them not the s
 
 // Rust: stopping_claude_when_its_turn_has_ended_and_only_shells_run_no_esc_and_the_shells_are_pointed_to
 test "stopping claude when its turn has ended and only shells run no esc and the shells are pointed to" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -313,7 +313,7 @@ test "stopping claude when its turn has ended and only shells run no esc and the
 
 // Rust: claude_code_2_1_331_stopping_one_of_two_shells_and_one_alone_from_its_own_view
 test "claude code 2 1 331 stopping one of two shells and one alone from its own view" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -335,7 +335,7 @@ test "claude code 2 1 331 stopping one of two shells and one alone from its own 
 
 // Rust: claude_code_2_1_331_stopping_one_of_two_shells_and_one_alone_from_its_own_view
 test "claude code 2 1 331 stopping one alone after back from its view by hand" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -361,7 +361,7 @@ test "claude code 2 1 331 stopping one alone after back from its view by hand" {
 
 // Rust: a_message_waiting_while_the_list_of_background_tasks_is_left_open_closes_it_first_even_while_the_session_is_busy
 test "a message waiting while the list of background tasks is left open closes it first even while the session is busy idle" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -391,7 +391,7 @@ test "a message waiting while the list of background tasks is left open closes i
 
 // Rust: a_message_waiting_while_the_list_of_background_tasks_is_left_open_closes_it_first_even_while_the_session_is_busy
 test "a message waiting while the list of background tasks is left open closes it first even while the session is busy busy" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?

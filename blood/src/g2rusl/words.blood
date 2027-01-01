@@ -1,0 +1,491 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// words.rs: a tree in words: for a terminal, for a screen that cannot draw it, for reading aloud and for copying. It
+// says what the tree says, with the same values.
+
+namespace gasho.g2rusl
+
+/// The points of a series, and the rows of a figure, that are written.
+const POINTS: u64 = 40
+const ROWS: u64 = 50
+
+/// The tree in words, a line for each thing, indented by two spaces for what is in another.
+pub fn describe(tree: gasho.g2rusl.tree.Tree) -> str {
+    let out: Vec<str> = Vec.new()
+    if !tree.nodes.is_empty() {
+        write_node(tree, tree.nodes.len() - 1, 0, mut out)
+    }
+    std.text.join(out, "\n")
+}
+
+fn scalar_words(value: Scalar) -> str {
+    match value {
+        .None => NOTHING.clone()
+        .Flag(b) => if b { "はい" } else { "いいえ" }
+        .Number(n) => plain_number(n)
+        .Text(t) => t.clone()
+    }
+}
+
+/// `before` + `text` + `after`, or nothing where there is none.
+fn also(text: Option<str>, before: str, after: str) -> str {
+    match text {
+        .Some(t) => "$before$t$after"
+        .None => "".clone()
+    }
+}
+
+fn guess(assumed: bool) -> str {
+    if assumed { "（仮）" } else { "" }
+}
+
+fn omission(omitted: u64) -> str {
+    if omitted > 0 {
+        let s = left_out(omitted)
+        "（$s）"
+    } else {
+        "".clone()
+    }
+}
+
+fn option_words(o: gasho.g2rusl.tree.Choosable) -> str {
+    let badge = also(o.badge, "［", "］")
+    let note = also(o.note, "：", "")
+    let label = o.label.clone()
+    "$label$badge$note"
+}
+
+/// Each line of `text` that says something, at `depth`.
+fn write_line(mut out: Vec<str>, depth: u64, text: str) {
+    let from: u64 = 0
+    let i: u64 = 0
+    while i <= text.len() {
+        if i == text.len() || text.byte(i) == '\n' {
+            let end = i
+            if end > from && i < text.len() && text.byte(end - 1) == '\r' {
+                end -= 1
+            }
+            if end > from {
+                let line = "".clone()
+                for _ in 0..depth {
+                    line.push("  ")
+                }
+                let piece = text[from..end].clone()
+                line.push(piece)
+                out.push(move line)
+            }
+            from = i + 1
+        }
+        i += 1
+    }
+}
+
+fn write_nodes(tree: gasho.g2rusl.tree.Tree, ids: Vec<u64>, depth: u64, mut out: Vec<str>) {
+    for id in ids {
+        write_node(tree, id, depth, mut out)
+    }
+}
+
+fn write_node(tree: gasho.g2rusl.tree.Tree, id: u64, depth: u64, mut out: Vec<str>) {
+    if id >= tree.nodes.len() {
+        return
+    }
+    if short_words(tree.nodes[id].part) is .Some(s) {
+        write_line(mut out, depth, s)
+        return
+    }
+    match tree.nodes[id].part {
+        .Card(p) => {
+            write_line(mut out, depth, p.title)
+            write_line(mut out, depth, match p.caption { .Some(c) => c.clone(), .None => "".clone() })
+            write_nodes(tree, p.children, depth, mut out)
+            write_line(mut out, depth, also(p.source, "出どころ：", ""))
+        }
+        .Stack(p) => write_nodes(tree, p.children, depth, mut out)
+        .Section(p) => {
+            let title = p.title.clone()
+            write_line(mut out, depth, "■ $title")
+            write_nodes(tree, p.children, depth + 1, mut out)
+        }
+        .Disclosure(p) => {
+            write_line(mut out, depth, p.summary)
+            write_nodes(tree, p.children, depth + 1, mut out)
+        }
+        .Rows(p) => write_nodes(tree, p.children, depth, mut out)
+        .Row(p) => {
+            let title = p.title.clone()
+            let sub = also(p.subtitle, "（", "）")
+            let line = "・$title$sub"
+            let left: Vec<u64> = Vec.new()
+            for k in p.trailing {
+                let found: Option<str> = if k < tree.nodes.len() { short_words(tree.nodes[k].part) } else { .None }
+                match found {
+                    .Some(s) => {
+                        line.push(" ")
+                        line.push(s)
+                    }
+                    .None => left.push(k)
+                }
+            }
+            write_line(mut out, depth, line)
+            write_nodes(tree, left, depth + 1, mut out)
+        }
+        .Select(p) => write_choices(p, depth, mut out)
+        .Choice(p) => write_choices(p, depth, mut out)
+        .Checklist(p) => {
+            write_line(mut out, depth, p.label)
+            for i in 0..p.options.len() {
+                let held = false
+                for j in 0..p.value.len() {
+                    if p.value[j].same(p.options[i].value) {
+                        held = true
+                        break
+                    }
+                }
+                let mark = if held { "x" } else { " " }
+                let o = option_words(p.options[i])
+                write_line(mut out, depth + 1, "[$mark] $o")
+            }
+            write_left_out(mut out, p.omitted, depth + 1)
+        }
+        .Plot(p) => {
+            let label = p.label.clone()
+            let o = omission(p.omitted)
+            write_line(mut out, depth, "［図：$label］$o")
+            for i in 0..p.series.len() {
+                write_series(p.series[i], i, p.unit, depth + 1, mut out)
+            }
+        }
+        .Figure(json) => write_figure(json, depth, mut out)
+        _ => {}
+    }
+}
+
+fn write_left_out(mut out: Vec<str>, omitted: u64, depth: u64) {
+    if omitted > 0 {
+        let s = left_out(omitted)
+        write_line(mut out, depth, "・$s")
+    }
+}
+
+fn write_choices(p: gasho.g2rusl.tree.Choices, depth: u64, mut out: Vec<str>) {
+    let label = p.label.clone()
+    let g = guess(p.assumed)
+    write_line(mut out, depth, "$label（返事に書いてください）$g")
+    for i in 0..p.options.len() {
+        let now = if p.other.is_none() && p.options[i].value.same(p.value) { "（今の選択）" } else { "" }
+        let o = option_words(p.options[i])
+        write_line(mut out, depth + 1, "・$o$now")
+    }
+    write_left_out(mut out, p.omitted, depth + 1)
+    if p.other is .Some(other) {
+        write_line(mut out, depth + 1, "・その他：$other（今の選択）")
+    } else if p.takes_other {
+        write_line(mut out, depth + 1, "・その他")
+    }
+}
+
+fn write_series(s: gasho.g2rusl.tree.Series, index: u64, unit: Option<str>, depth: u64, mut out: Vec<str>) {
+    let points: Vec<str> = Vec.new()
+    for i in 0..std.num.min(s.points.len(), POINTS) {
+        let x = scalar_words(s.points[i].x)
+        let y: str = match s.points[i].y {
+            .Some(n) => plain_number(n)
+            .None => NOTHING.clone()
+        }
+        points.push("$x=$y")
+    }
+    let label: str = match s.label {
+        .Some(l) => l.clone()
+        .None => {
+            let n = index + 1
+            "系列 $n"
+        }
+    }
+    let u = also(unit, "（", "）")
+    let over = if s.points.len() > POINTS { s.points.len() - POINTS } else { 0 }
+    let left = omission(over)
+    let joined = std.text.join(points, "、")
+    write_line(mut out, depth, "$label：$joined$left$u")
+}
+
+fn json_text(json: gasho.json.Value, name: str) -> Option<str> {
+    json.str_at(name)
+}
+
+/// A figure's title and what it holds, one line for each.
+fn write_figure(json: gasho.json.Value, depth: u64, mut out: Vec<str>) {
+    let title: str = match json_text(json, "title") {
+        .Some(t) => t.clone()
+        .None => json_text(json, "component") ?? "".clone()
+    }
+    write_line(mut out, depth, title)
+    write_line(mut out, depth, json_text(json, "caption") ?? "".clone())
+    let held: Vec<str> = ["stats", "data", "stages", "periods", "bars", "days", "rows", "channels"]
+    let rows: Option<gasho.json.Value> = .None
+    for name in held {
+        if json.get(name) is .Some(v) {
+            match v {
+                .Arr(_) => {
+                    rows = .Some(v.clone())
+                    break
+                }
+                _ => {}
+            }
+        }
+    }
+    if rows is .Some(found) {
+        match found {
+            .Arr(all) => {
+                // A column that is there twice says nothing more, and would copy its cells once more.
+                let seen: Set<str> = Set.new()
+                let columns: Vec<str> = Vec.new()
+                if json.get("columns") is .Some(c) {
+                    match c {
+                        .Arr(list) => {
+                            for i in 0..list.len() {
+                                if list[i].str_at("key") is .Some(key) {
+                                    if seen.insert(key.clone()) {
+                                        columns.push(key.clone())
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                for i in 0..std.num.min(all.len(), ROWS) {
+                    write_line(mut out, depth + 1, figure_row(all[i], columns))
+                }
+                write_left_out(mut out, if all.len() > ROWS { all.len() - ROWS } else { 0 }, depth + 1)
+            }
+            _ => {}
+        }
+    }
+    write_line(mut out, depth, also(json_text(json, "source"), "出どころ：", ""))
+}
+
+/// Whether a field's name goes first.
+fn not_first(name: str) -> bool {
+    !(name == "label" || name == "name" || name == "date" || name == "time")
+}
+
+fn before_field(a: str, b: str) -> bool {
+    let x = not_first(a)
+    let y = not_first(b)
+    if x != y {
+        return !x
+    }
+    a < b
+}
+
+fn figure_row(row: gasho.json.Value, columns: Vec<str>) -> str {
+    match row {
+        .Obj(fields) => {
+            let cells: Vec<str> = Vec.new()
+            if !columns.is_empty() {
+                for i in 0..columns.len() {
+                    match row.get(columns[i]) {
+                        .Some(v) => cells.push(figure_value(v))
+                        .None => cells.push(NOTHING.clone())
+                    }
+                }
+            } else {
+                // The order of JSON's fields says nothing: its name first, and the rest by theirs.
+                let keys = fields.keys_view()
+                let names: Vec<str> = Vec.new()
+                for i in 0..keys.len() {
+                    let at = names.len()
+                    names.push(keys[i].clone())
+                    while at > 0 && before_field(names[at], names[at - 1]) {
+                        names.swap(at, at - 1)
+                        at -= 1
+                    }
+                }
+                for i in 0..names.len() {
+                    if row.get(names[i]) is .Some(v) {
+                        cells.push(figure_value(v))
+                    }
+                }
+            }
+            std.text.join(cells, "｜")
+        }
+        _ => figure_value(row)
+    }
+}
+
+fn figure_value(value: gasho.json.Value) -> str {
+    match value {
+        .Null => NOTHING.clone()
+        .Bool(b) => scalar_words(Scalar.Flag(b))
+        .Int(i) => plain_number(i.to_f64())
+        .UInt(u) => plain_number(u.to_f64())
+        .Float(f) => plain_number(f)
+        .Str(t) => t.clone()
+        .Arr(items) => {
+            let all: Vec<str> = Vec.new()
+            for i in 0..items.len() {
+                all.push(figure_value(items[i]))
+            }
+            std.text.join(all, " ")
+        }
+        .Obj(_) => {
+            let none: Vec<str> = Vec.new()
+            figure_row(value, none)
+        }
+    }
+}
+
+/// The words in a drawing, in order.
+fn shape_words(shapes: Vec<gasho.g2rusl.tree.Shape>, mut out: Vec<str>) {
+    for i in 0..shapes.len() {
+        match shapes[i].form {
+            .Group { x: _, y: _, scale: _, shapes: inner } => shape_words(inner, mut out)
+            .Label { x: _, y: _, size: _, align: _, weight: _, fill: _, text } => {
+                if !text.is_empty() {
+                    out.push(text.clone())
+                }
+            }
+            .Tag { x: _, y: _, text } => {
+                if !text.is_empty() {
+                    out.push(text.clone())
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn solid_words(solids: Vec<gasho.g2rusl.tree.Solid>, mut out: Vec<str>) {
+    for i in 0..solids.len() {
+        match solids[i].form {
+            .Body { x: _, y: _, z: _, turn_x: _, turn_y: _, turn_z: _, scale: _, solids: inner } => solid_words(inner, mut out)
+            .Mark { x: _, y: _, z: _, text } => {
+                if !text.is_empty() {
+                    out.push(text.clone())
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn picture(what: str, label: str, words: Vec<str>, omitted: u64) -> str {
+    let said = if words.is_empty() {
+        "".clone()
+    } else {
+        let joined = std.text.join(words, "、")
+        " 文字：$joined"
+    }
+    let o = omission(omitted)
+    "［$what：$label］$said$o"
+}
+
+/// A part that is one thing, in words; none for what holds more. A button's is empty: words cannot be pressed.
+fn short_words(part: gasho.g2rusl.tree.Part) -> Option<str> {
+    .Some(match part {
+        .Text(p) => p.text.clone()
+        .Value(p) => {
+            let label = p.label.clone()
+            let text = p.text.clone()
+            let note = also(p.note, "（", "）")
+            "$label：$text$note"
+        }
+        .Badge(p) => {
+            let label = p.label.clone()
+            "［$label］"
+        }
+        .Callout(p) => {
+            let title = also(p.title, "", "：")
+            let body = p.body.clone()
+            "$title$body"
+        }
+        .Progress(p) => {
+            let done: str = match p.value {
+                .Some(v) => {
+                    let n = plain_number(round_to(v * 100.0, 1.0))
+                    "$n%"
+                }
+                .None => "進行中".clone()
+            }
+            let label = p.label.clone()
+            "$label：$done"
+        }
+        .Code(p) => p.text.clone()
+        .Diff(p) => p.text.clone()
+        .Time(p) => p.at.clone()
+        .Link(p) => {
+            let label = p.label.clone()
+            let url = p.url.clone()
+            "$label（$url）"
+        }
+        .Slider(p) => {
+            let label = p.label.clone()
+            let n = plain_number(p.value)
+            let u = also(p.unit, " ", "")
+            let g = guess(p.assumed)
+            "$label：$n$u$g"
+        }
+        .Field(p) => {
+            let value = if p.value.is_empty() { "（空）".clone() } else { p.value.clone() }
+            let label = p.label.clone()
+            let g = guess(p.assumed)
+            "$label：$value$g"
+        }
+        .Segment(p) => {
+            let options: Vec<str> = Vec.new()
+            for i in 0..p.options.len() {
+                let name = p.options[i].label.clone()
+                if p.options[i].value.same(p.value) {
+                    options.push("［$name］")
+                } else {
+                    options.push(move name)
+                }
+            }
+            let joined = std.text.join(options, " ")
+            let label = p.label.clone()
+            let o = omission(p.omitted)
+            let g = guess(p.assumed)
+            "$label：$joined$o$g"
+        }
+        .Checkbox(p) => {
+            let mark = if p.checked { "x" } else { " " }
+            let label = p.label.clone()
+            "[$mark] $label"
+        }
+        .Step(p) => {
+            let min = plain_number(p.min)
+            let max = plain_number(p.max)
+            let n = plain_number(p.value)
+            let u = also(p.unit, " ", "")
+            let label = p.label.clone()
+            "$label：$n$u（$min〜$max）"
+        }
+        .Play(p) => {
+            let label = p.label.clone()
+            let state = if p.on { "動いている" } else { "止まっている" }
+            "$label：$state"
+        }
+        .Canvas(p) => {
+            let words: Vec<str> = Vec.new()
+            shape_words(p.shapes, mut words)
+            picture("絵", p.label, words, p.omitted)
+        }
+        .Scene(p) => {
+            let words: Vec<str> = Vec.new()
+            solid_words(p.solids, mut words)
+            picture("立体", p.label, words, p.omitted)
+        }
+        .Sound(p) => {
+            let repeats = if p.repeats { "、くり返し" } else { "" }
+            let label = p.label.clone()
+            let n = p.notes.len()
+            let o = omission(p.omitted)
+            "♪ $label（$n 音$repeats）$o"
+        }
+        .Divider | .Send(_) | .Reset(_) => "".clone()
+        .Card(_) | .Stack(_) | .Section(_) | .Disclosure(_) | .Rows(_) | .Row(_) | .Select(_) | .Choice(_) | .Checklist(_) | .Plot(_) | .Figure(_) => { return .None }
+    })
+}

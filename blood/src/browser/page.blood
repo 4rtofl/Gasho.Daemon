@@ -1,0 +1,207 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// browser/page.rs: what is read of a page, by page.js in the page's own world of it: elements, their places, the text
+// selected. Nothing here changes the page but `reveal`, which scrolls it, and `choose`, which chooses in a <select>.
+// These make the calls' parameters and read their answers; run.blood sends them.
+
+namespace gasho.browser
+
+/// The world's name.
+pub const WORLD: str = "gasho"
+/// The function that page.js tells of the title and the text fields with.
+pub const TELL: str = "gashoTell"
+
+/// The apps give up after 5 s.
+pub const PAGE_WAIT_MS: u64 = 4000u64
+/// The marks hold the picture up.
+pub const MARKS_WAIT_MS: u64 = 1000u64
+/// The most UTF-16 units of the text selected.
+pub const SELECTION_LIMIT: u64 = 100000u64
+const ROLE: u64 = 100u64
+const NAME: u64 = 300u64
+
+pub const UNREADABLE: str = "ページを読めませんでした。"
+
+/// The parameters of a Runtime.evaluate in the world `world`.
+pub fn evaluate_params(expression: str, world: i64, by_value: bool) -> gasho.json.Value {
+    let p = gasho.json.object_new()
+    p.set("expression", gasho.json.text(expression))
+    p.set("contextId", gasho.json.num(world))
+    p.set("returnByValue", gasho.json.Value.Bool(by_value))
+    p
+}
+
+/// What a Runtime.evaluate answered: its result, or why not.
+pub fn evaluated(r: Result<gasho.json.Value, str>) -> Result<gasho.json.Value, str> {
+    match r {
+        .Ok(v) => {
+            if v.get("exceptionDetails").is_some() { return .Err(UNREADABLE.clone()) }
+            .Ok(member(v, "result"))
+        }
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+pub fn element_expression(x: f64, y: f64) -> str {
+    "gasho.at(${gasho.js.number_to_string(x)}, ${gasho.js.number_to_string(y)})"
+}
+
+pub fn describe_params(object: str) -> gasho.json.Value {
+    let p = gasho.json.object_new()
+    p.set("functionDeclaration", gasho.json.text("function () { return gasho.describe(this); }"))
+    p.set("objectId", gasho.json.text(object))
+    p.set("returnByValue", gasho.json.Value.Bool(true))
+    p
+}
+
+pub fn ax_params(object: str) -> gasho.json.Value {
+    let p = gasho.json.object_new()
+    p.set("objectId", gasho.json.text(object))
+    p.set("fetchRelatives", gasho.json.Value.Bool(false))
+    p
+}
+
+priv fn clipped(v: gasho.json.Value, most: u64) -> Option<str> {
+    let s = v.as_str() ?? "".clone()
+    let b = std.bytes.of_str(s)
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < b.len() && n < most {
+        at += 1
+        while at < b.len() && (b[at] & 192u8) == 128u8 { at += 1 }
+        n += 1
+    }
+    let t = s[0..at].clone()
+    if t.trim().is_empty() { .None } else { .Some(move t) }
+}
+
+pub fn rect_of(v: gasho.json.Value) -> Option<gasho.proto.BrowserRect> {
+    let h = match member(v, "height").as_f64() { .Some(n) => n, .None => { return .None } }
+    let w = match member(v, "width").as_f64() { .Some(n) => n, .None => { return .None } }
+    let x = match member(v, "x").as_f64() { .Some(n) => n, .None => { return .None } }
+    let y = match member(v, "y").as_f64() { .Some(n) => n, .None => { return .None } }
+    .Some(gasho.proto.BrowserRect { height: h, width: w, x: x, y: y })
+}
+
+priv fn selector_of(v: gasho.json.Value) -> Option<Vec<str>> {
+    match v {
+        .Arr(items) => {
+            let out: Vec<str> = []
+            for i in items {
+                match i.as_str() {
+                    .Some(s) => out.push(move s)
+                    .None => { return .None }
+                }
+            }
+            .Some(move out)
+        }
+        _ => .None
+    }
+}
+
+/// The element that Runtime.callFunctionOn described (`told` is its answer) and the accessibility tree names (`node`);
+/// None where there is no element. Without the accessibility tree, the element is told all the same.
+pub fn element_of(told_answer: Result<gasho.json.Value, str>, node_answer: Result<gasho.json.Value, str>, url: str) -> Result<Option<gasho.proto.BrowserElement>, str> {
+    let told_value = match told_answer {
+        .Ok(v) => member(member(v, "result"), "value")
+        .Err(e) => { return .Err(e.clone()) }
+    }
+    let tree = match node_answer {
+        .Ok(v) => v.clone()
+        .Err(_) => gasho.json.Value.Null
+    }
+    let node = match member(tree, "nodes") {
+        .Arr(items) => if items.len() > 0 { items[0].clone() } else { gasho.json.Value.Null }
+        _ => gasho.json.Value.Null
+    }
+    let name: Option<str> = .None
+    if told_value.bool_at("named") == .Some(true) {
+        name = clipped(member(member(node, "name"), "value"), NAME)
+    }
+    if name.is_none() { name = clipped(member(told_value, "name"), NAME) }
+    let role: Option<str> = clipped(member(member(node, "role"), "value"), ROLE)
+    if role is .Some(r) {
+        if r == "none" || r == "generic" { role = .None }
+    }
+    let rect = rect_of(member(told_value, "rect"))
+    let selector = selector_of(member(told_value, "selector"))
+    match rect {
+        .Some(r) => match move selector {
+            .Some(s) => .Ok(.Some(gasho.proto.BrowserElement { label: clipped(member(told_value, "label"), ROLE) ?? "".clone(), name: move name, rect: r, role: move role, selector: move s, url: url.clone() }))
+            .None => .Ok(.None)
+        }
+        .None => .Ok(.None)
+    }
+}
+
+pub fn reveal_expression(selector: Vec<str>) -> str {
+    let items: Vec<gasho.json.Value> = []
+    for s in selector { items.push(gasho.json.text(s)) }
+    "void gasho.reveal(${gasho.json.write(gasho.json.Value.Arr(move items))})"
+}
+
+pub fn selection_expression() -> str {
+    "gasho.selection($SELECTION_LIMIT)"
+}
+
+pub struct Selected {
+    pub text: str
+    /// There was more.
+    pub truncated: bool
+}
+
+/// The text selected of an answered evaluate.
+pub fn selection_of(r: Result<gasho.json.Value, str>) -> Result<Selected, str> {
+    match evaluated(r) {
+        .Ok(v) => {
+            let value = member(v, "value")
+            let truncated = value.bool_at("truncated") == .Some(true)
+            match member(value, "text") {
+                .Str(s) => .Ok(Selected { text: s.clone(), truncated: truncated })
+                _ => .Ok(Selected { text: "".clone(), truncated: false })
+            }
+        }
+        .Err(e) => .Err(move e)
+    }
+}
+
+pub fn choose_expression(n: i64, choice: Option<u64>) -> str {
+    let c = match choice {
+        .Some(x) => "$x"
+        .None => "null".clone()
+    }
+    "gasho.choose($n, $c)"
+}
+
+pub fn marks_expression(marks: Vec<gasho.proto.BrowserMark>) -> str {
+    let items: Vec<gasho.json.Value> = []
+    for m in marks { items.push(gasho.proto.BrowserMark.write(m)) }
+    "gasho.rects(${gasho.json.write(gasho.json.Value.Arr(move items))})"
+}
+
+/// Where the marks are, in a picture of the page that was taken when it was scrolled to (`sx`, `sy`).
+pub fn marks_of(r: Result<gasho.json.Value, str>, marks: Vec<gasho.proto.BrowserMark>, sx: f64, sy: f64) -> Vec<gasho.proto.BrowserMarkRect> {
+    let v = match evaluated(r) {
+        .Ok(x) => member(x, "value")
+        .Err(_) => gasho.json.Value.Null
+    }
+    let dx = (member(v, "x").as_f64() ?? sx) - sx
+    let dy = (member(v, "y").as_f64() ?? sy) - sy
+    let rects: Vec<gasho.json.Value> = match member(v, "rects") {
+        .Arr(items) => items.clone()
+        _ => Vec.new()
+    }
+    let out: Vec<gasho.proto.BrowserMarkRect> = []
+    for i in 0..marks.len() {
+        let found: Option<gasho.proto.BrowserRect> = .None
+        if i < rects.len() {
+            if rect_of(member(rects[i], "rect")) is .Some(r) {
+                found = .Some(gasho.proto.BrowserRect { height: r.height, width: r.width, x: r.x + dx, y: r.y + dy })
+            }
+        }
+        out.push(gasho.proto.BrowserMarkRect { id: marks[i].id.clone(), rect: move found })
+    }
+    out
+}

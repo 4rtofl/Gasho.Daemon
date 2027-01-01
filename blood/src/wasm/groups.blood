@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Which of the host's calls may change things (groups.rs). The shim names the call whose task group an import comes
+// from; a call that may write is remembered by its number until it has answered or its time has passed.
+
+namespace gasho.wasm
+
+/// What a call that may change things came of.
+@derive(std.Eq)
+pub struct Write {
+    /// What the person did in a view or a contribution; else a method of kind "write".
+    pub screen: bool
+    /// The message that asked for it.
+    pub request: str
+}
+
+struct Allowed {
+    /// std.sys.Clock.now(), nanoseconds.
+    until: u64
+    screen: bool
+    request: str
+}
+
+pub struct Groups {
+    writes: Map<u64, Allowed>
+}
+
+pub fn Groups.new() -> Groups {
+    Groups { writes: Map.new() }
+}
+
+/// The call `call`, which came of `write`, may write for `ms` from `now`, until `end`.
+pub fn Groups.allow(mut g: Groups, call: u64, now: u64, ms: u64, write: Write) {
+    let _ = g.writes.put(call, Allowed { until: now + ms * 1000000, screen: write.screen, request: write.request.clone() })
+}
+
+/// The call has answered: its permission ends.
+pub fn Groups.end(mut g: Groups, call: u64) {
+    let _ = g.writes.remove(call)
+}
+
+/// What the import running now came of, when it is of a call that may write.
+pub fn Groups.may_write(g: Groups, call: Option<u64>, now: u64) -> Option<Write> {
+    if call is .Some(c) {
+        if g.writes.get_view(c) is .Some(a) {
+            if now < a.until {
+                return .Some(Write { screen: a.screen, request: a.request.clone() })
+            }
+        }
+    }
+    .None
+}

@@ -80,9 +80,8 @@ pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
     }
     if op.starts_with("account.") { return .Some(on_account_control(mut d, op, request)) }
     if op.starts_with("automation.") { return gasho.daemon.sessions.on_automation_control(mut d, mut l, id, op, request) }
-    // unported: control update
-    d.hub.notes.push("unported: control $op")
-    .Some(gasho.control.failure("unported: $op"))
+    // control::parse_request refuses an operation that is not known before this.
+    .Some(gasho.control.failure("unknown op: $op"))
 }
 
 /// daemon.rs control_status: what `update` and `session launch` read: the running version, where its versions are, its

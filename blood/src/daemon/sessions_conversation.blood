@@ -462,17 +462,18 @@ pub fn poll_tails_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
         let appended = false
         let outgoing: Vec<gasho.proto.DaemonToHub> = []
         let prompts: Vec<gasho.proto.TranscriptEntry> = []
-        let carded = false
+        let words = std.mem.replace(mut d.sessions.words, gasho.g2.Words.new())
         tail.read(mut meta, { mut m, move entries =>
             for e in entries { prompts.push(e.clone()) }
-            if !m.cards.is_empty() { carded = true }
+            let entries = entries
+            m.cards.attach(mut words, mut entries)
             let batches = gasho.sessions.transcript.append_batches(move entries, .None)
             for batch in move batches {
                 outgoing.push(gasho.proto.DaemonToHub.TranscriptAppend(gasho.proto.DaemonToHubTranscriptAppend { entries: move batch, session_id: id.clone() }))
             }
             appended = true
         })
-        if carded { note_unported(mut d, "the cards of a reply (g2/cards.rs)") }
+        d.sessions.words = move words
         note_prompts(mut d, id, prompts)
         for m in move outgoing { d.hub.send(move m) }
         // A turn that began is told after the entries it begins with (a transcript read again from its start begins

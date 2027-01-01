@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// stop.rs: why a calculation ends without an answer: a limit is met, or a value makes what may not be. An app says it in
+// the person's language by the kind (`StopReason`); the agent is told it in words.
+
+namespace gasho.g2rusl
+
+/// Why a calculation stops, with what goes into the words of it.
+pub enum StopReason {
+    /// It takes more than `most` steps.
+    Steps { most: u64 }
+    /// Functions call functions too deep.
+    Calls
+    /// `range` makes more than `most` items.
+    Range { most: u64 }
+    /// `scan` goes over more than `most` items.
+    Scan { most: u64 }
+    /// A unit or a currency is longer than `most` characters.
+    Unit { most: u64 }
+    /// Lists and records are nested deeper than `most` in a value.
+    Nesting { most: u64 }
+    /// The texts on the screen are more than `most_kb` KB together.
+    Text { most_kb: u64 }
+    /// There are more than `most` parts.
+    Parts { most: u64 }
+    /// Functions that return parts are used more than `most` times.
+    PartCalls { most: u64 }
+    /// More than `most` buttons send.
+    Sends { most: u64 }
+    /// The range of a Slider or a Step goes farther than `most` from 0.
+    Bounds { most: f64 }
+    /// Two parts are bound to the state `name`.
+    SharedInput { name: str }
+    /// A drawing or a scene has more than `most` shapes.
+    Shapes { most: u64 }
+    /// A sound has more than `notes` notes, or is longer than `seconds`.
+    Sound { notes: u64, seconds: f64 }
+}
+
+pub fn StopReason.code(r: StopReason) -> str {
+    match r {
+        .SharedInput { name: _ } => "T10"
+        _ => "D09"
+    }
+}
+
+pub fn StopReason.message(r: StopReason) -> str {
+    match r {
+        .Steps { most } => {
+            let n = plain_number(most.to_f64())
+            "計算が多すぎます（$n 歩まで）。"
+        }
+        .Calls => "式が込み入りすぎています。"
+        .Range { most } => "range( ) で作れるのは $most 個までです。"
+        .Scan { most } => ".scan( ) でくり返せるのは $most 回までです。"
+        .Unit { most } => "単位が長すぎます（$most 字まで）。"
+        .Nesting { most } => "値の入れ子が深すぎます（$most 段まで）。"
+        .Text { most_kb } => "画面に出す文字が多すぎます（合わせて $most_kb KB まで）。"
+        .Parts { most } => "部品が多すぎます（$most 個まで）。"
+        .PartCalls { most } => "部品を返す関数を使いすぎています（$most 回まで）。"
+        .Sends { most } => "会話に送るボタンは $most つまでです。"
+        .Bounds { most } => {
+            let n = plain_number(most)
+            "範囲が大きすぎます（-$n〜$n まで）。"
+        }
+        .SharedInput { name } => "「$name」に 2 つの部品がつながっています。"
+        .Shapes { most } => "絵の形が多すぎます（$most 個まで）。"
+        .Sound { notes, seconds } => {
+            let s = display_f64(seconds)
+            "音が長すぎます（$notes 音、$s 秒まで）。"
+        }
+    }
+}
+
+/// How to mend the text.
+pub fn StopReason.hint(r: StopReason) -> str {
+    match r {
+        .Steps { most: _ } => "くり返しの回数か、くり返しの中の計算を減らします"
+        .Calls => "関数の中で関数を呼ぶ段を減らします"
+        .Range { most: _ } => "終わりを小さくするか、刻みを大きくします"
+        .Scan { most: _ } => "並びを短くします"
+        .Unit { most: _ } => "単位は「件」「KB」のように短く書き、説明は note か Text に書きます"
+        .Nesting { most: _ } => "[ ] と { } の段を減らします"
+        .Text { most_kb: _ } => "長い文をくり返さず、1 か所に 1 度だけ書きます"
+        .Parts { most: _ } => "くり返しを減らすか、DataTable や Canvas にまとめます"
+        .PartCalls { most: _ } => "くり返しを減らすか、関数の中で <Each> を使います"
+        .Sends { most: _ } => "くり返しの外に出し、選んだものを text に入れます"
+        .Bounds { most: _ } => "min・max を小さくするか、万・億の単位で数えます"
+        .SharedInput { name: _ } => "くり返しの外に 1 つだけ置くか、部品ごとに別の state を用意します"
+        .Shapes { most: _ } => "くり返しを減らすか、Path の points で 1 つの形にまとめます"
+        .Sound { notes: _, seconds: _ } => "短い形を作って loop でくり返します"
+    }
+}
+
+/// Why a tree is not made: the values make the text go over a limit. The app keeps the last tree and says it.
+pub struct Stopped {
+    /// For the person.
+    reason: StopReason
+    /// The same for the agent, with its place in the text.
+    diagnostic: Diagnostic
+}
+
+/// A calculation that stops, before its line and column are known.
+pub struct Halt {
+    span: Span
+    reason: StopReason
+}
+
+pub fn Halt.problem(h: Halt) -> Problem {
+    Problem.error(h.reason.code(), h.span, h.reason.message(), h.reason.hint())
+}
+
+/// With when it stops.
+pub fn Halt.problem_when(h: Halt, when: str) -> Problem {
+    let m = h.reason.message()
+    let message = "$m（$when）"
+    Problem.error(h.reason.code(), h.span, message, h.reason.hint())
+}
+
+pub fn Halt.stopped(h: Halt, source: str) -> Stopped {
+    Stopped { reason: h.reason.clone(), diagnostic: h.problem().locate(source) }
+}

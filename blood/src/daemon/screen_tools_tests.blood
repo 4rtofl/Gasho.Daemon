@@ -12,12 +12,12 @@ priv fn sc_senju(policy: str, more: str) -> str {
     "{\"type\":\"senju\",\"devices\":[{\"id\":\"dev-1\",\"name\":\"pc\",\"connected\":true,\"policy\":\"$policy\",\"screens\":[]$more}]}"
 }
 
-priv fn sc_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sc_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     gasho.daemon.sessions.lt_message(mut d, mut l, json)
 }
 
 /// A daemon with a Senju, and the session SC_SID of Claude Code with the key "k".
-priv fn sc_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, policy: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sc_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, policy: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     sc_message(mut d, mut l, sc_senju(policy, ""))
     gasho.daemon.sessions.lt_add(mut d, SC_SID, "t-1", 1i64, "/work", "作業")
     d.sessions.tracked.push(gasho.daemon.sessions.new_session(SC_SID, "/work"))
@@ -25,7 +25,7 @@ priv fn sc_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
 }
 
 /// A call of a screen tool: its control connection.
-priv fn sc_call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, conn: u64, tool: str, args: str) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sc_call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, conn: u64, tool: str, args: str) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     gasho.daemon.on_control(mut d, mut l, conn, "{\"op\":\"screen.call\",\"key\":\"k\",\"tool\":\"$tool\",\"arguments\":$args}")
 }
 
@@ -56,7 +56,7 @@ priv fn sc_level(d: gasho.daemon.Daemon) -> gasho.proto.ScreenLevel {
     .Unrecognized
 }
 
-priv fn sc_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, decision: str, message: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sc_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, decision: str, message: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let m = if message == "" { "".clone() } else { ",\"message\":\"$message\"" }
     sc_message(mut d, mut l, "{\"type\":\"permission.answer\",\"requestId\":\"r-$id\",\"sessionId\":\"$SC_SID\",\"permissionId\":\"$id\",\"decision\":\"$decision\"$m}")
 }
@@ -72,7 +72,7 @@ priv fn sc_shot() -> str {
     "{\"image\":{\"data\":\"iVBOR\",\"height\":900,\"mime\":\"image/png\",\"width\":1440}}"
 }
 
-priv fn sc_result(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, request: gasho.json.Value, result: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sc_result(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, request: gasho.json.Value, result: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let id = request.str_at("requestId") ?? "".clone()
     assert id != ""
     sc_message(mut d, mut l, "{\"type\":\"screen.result\",\"requestId\":\"$id\",\"result\":$result}")
@@ -90,7 +90,7 @@ priv fn sc_first(mut d: gasho.daemon.Daemon) -> gasho.json.Value needs { std.sys
 }
 
 /// A call that is answered at once.
-priv fn sc_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, conn: u64, tool: str, args: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sc_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, conn: u64, tool: str, args: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     match sc_call(mut d, mut l, conn, tool, args) {
         .Some(s) => gasho.daemon.sessions.lt_value(s)
         .None => sc_reply(d, conn)
@@ -106,7 +106,7 @@ priv fn sc_refused(line: str) -> str {
 }
 
 test "session list has the permission to use a screen that a session waits for" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -127,7 +127,7 @@ test "session list has the permission to use a screen that a session waits for" 
 }
 
 test "allow sends this call with the questions id and the answer has the screenshot" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -163,7 +163,7 @@ test "allow sends this call with the questions id and the answer has the screens
 }
 
 test "always lets the rest of the session go and deny tells the agent and is not asked again" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -211,7 +211,7 @@ test "always lets the rest of the session go and deny tells the agent and is not
 priv const SC_HELD: str = ",\"operator\":{\"machine\":\"m\",\"sessionId\":\"s-other\",\"name\":\"ほか\"}"
 
 test "with another session operating the question moves it and allow is refused" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -232,7 +232,7 @@ test "with another session operating the question moves it and allow is refused"
 }
 
 test "not allowed from the gasho server drops the grant and asks again" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -254,7 +254,7 @@ test "not allowed from the gasho server drops the grant and asks again" {
 }
 
 test "a call that waits too long says so and a late answer is kept for the next call" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -288,7 +288,7 @@ test "a call that waits too long says so and a late answer is kept for the next 
 }
 
 test "the policy and the senjus state decide before anything is asked" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -323,7 +323,7 @@ test "the policy and the senjus state decide before anything is asked" {
 }
 
 test "a key gasho daemon did not make names no session and an ended session loses its grants" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -350,7 +350,7 @@ test "a key gasho daemon did not make names no session and an ended session lose
 }
 
 test "the screen tools are there once the gasho server tells of a senju" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -392,7 +392,7 @@ test "the control socket calls the screen tools only and cannot make a grant or 
 }
 
 test "a call through the control socket with another sessions answer does not answer a question" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?

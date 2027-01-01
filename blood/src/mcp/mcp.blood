@@ -1,0 +1,283 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `gasho-daemon mcp` (mcp.rs): Gasho's MCP server, on stdio (JSON-RPC, one message a line). The sessions Gasho starts are
+// given it, with the tools it serves named (`--tools`, Tools in ../sessions/tools.blood): visual_guide and visual_check
+// for the figures of a reply, set_steps for the steps of a piece of work, the screen tools of the Senjus, g2_guide and
+// g2_check for the interactive cards of a reply, and the orchestration tools. It reads nothing but its input and keeps
+// nothing: an agent starts it, and it ends with its input. The screen and orchestration tools alone reach out: each call
+// goes to gasho-daemon over its control socket (gasho.senju.call_daemon), which decides whether it may go.
+
+namespace gasho.mcp
+
+/// The versions of MCP this server speaks, the newest first: it answers in the one the client asks for, else the newest.
+priv fn protocol_versions() -> Vec<str> {
+    ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+}
+
+/// The tools it serves, as tools/list says them.
+priv fn tool_list(on: Tools) -> Vec<gasho.json.Value> {
+    let list: Vec<gasho.json.Value> = []
+    if on.visuals {
+        for t in visual_tools() { list.push(t.clone()) }
+    }
+    if on.steps { list.push(gasho.sessions.steps.tool(SET_STEPS)) }
+    if on.screen {
+        for t in gasho.senju.list() { list.push(t.clone()) }
+    }
+    if on.g2rusl {
+        for t in g2_tools() { list.push(t.clone()) }
+    }
+    if on.orchestration {
+        for t in orchestration_list() { list.push(t.clone()) }
+    }
+    list
+}
+
+priv fn issues_text(title: str, list: Vec<gasho.visuals.Issue>) -> str {
+    if list.is_empty() { return "".clone() }
+    let lines: Vec<str> = []
+    for i in list {
+        let place = if i.path.is_empty() { "（全体）".clone() } else { "`${i.path}`" }
+        lines.push("- $place：${i.message}")
+    }
+    "\n\n$title：\n${std.text.join(lines, "\n")}"
+}
+
+/// What visual_check answers: the errors and the warnings, and the block to place when there is no error. `table`: whether
+/// data-table is a component (the tables of a reply, Tools.table).
+pub fn check_answer(block: str, table: bool) -> gasho.json.Value {
+    let r = gasho.visuals.check_visual(gasho.visuals.unfence(block), table)
+    let text = if r.ok {
+        if r.warnings.is_empty() {
+            "置けます。".clone()
+        } else {
+            "置けますが、警告が ${r.warnings.len()} 件あります。直せるものは直して、もう一度通します。"
+        }
+    } else {
+        "置けません。誤りが ${r.errors.len()} 件あります。直して、もう一度通します。"
+    }
+    text.push(issues_text("誤り", r.errors))
+    text.push(issues_text("警告", r.warnings))
+    if r.block is .Some(b) { text.push("\n\n返答には、次のブロックをそのまま置きます。\n\n$b") }
+    let answer = gasho.senju.text_answer(text, false)
+    answer.set("structuredContent", r.to_json())
+    answer
+}
+
+priv fn g2_answer(said: gasho.g2.Said) -> gasho.json.Value {
+    let answer = gasho.senju.text_answer(said.text, said.is_error)
+    if said.structured is .Some(s) { answer.set("structuredContent", s.clone()) }
+    answer
+}
+
+/// A JSON-RPC error.
+priv struct Refusal {
+    code: i64
+    message: str
+}
+
+priv fn unknown_tool(name: str) -> Refusal {
+    Refusal { code: -32602, message: "Unknown tool: $name" }
+}
+
+priv fn call(on: Tools, params: gasho.json.Value) -> gasho.json.Value needs { std.sys.Clock, gasho.c.C } fails { Refusal } {
+    let name = params.str_at("name") ?? "".clone()
+    let args = params.get("arguments") ?? gasho.json.object_new()
+    if !on.names().contains(name) { fail unknown_tool(name) }
+    if name == SET_STEPS {
+        let (text, is_error) = gasho.sessions.steps.answer(args)
+        gasho.senju.text_answer(text, is_error)
+    } else if name == VISUAL_GUIDE {
+        gasho.senju.text_answer(gasho.visuals.guide(args.str_at("about"), on.table), false)
+    } else if name == VISUAL_CHECK {
+        match args.str_at("block") {
+            .Some(block) => check_answer(block, on.table)
+            .None => gasho.senju.text_answer("block に、ブロックの中身の JSON を文字列で渡します。", true)
+        }
+    } else if name == "g2_guide" {
+        g2_answer(gasho.g2.guide())
+    } else if name == "g2_check" {
+        match args.str_at("source") {
+            .Some(source) => g2_answer(gasho.g2.check(source))
+            .None => gasho.senju.text_answer("source に、G2RUSL の文の全体を文字列で渡します。", true)
+        }
+    } else if screen_names().contains(name) {
+        gasho.senju.call_daemon(gasho.control.SCREEN_CALL_OP, name, args, gasho.c.env(gasho.senju.KEY_ENV), gasho.c.env(gasho.senju.SOCKET_ENV))
+    } else if orchestration_names().contains(name) {
+        gasho.senju.call_daemon(gasho.control.ORCHESTRATION_CALL_OP, name, args, gasho.c.env(gasho.senju.KEY_ENV), gasho.c.env(gasho.senju.SOCKET_ENV))
+    } else {
+        fail unknown_tool(name)
+    }
+}
+
+priv fn reply(move id: gasho.json.Value, key: str, move body: gasho.json.Value) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("jsonrpc", "2.0")
+    o.set("id", move id)
+    o.set(key, move body)
+    o
+}
+
+priv fn error_of(move id: gasho.json.Value, code: i64, message: str) -> gasho.json.Value {
+    let e = gasho.json.object_new()
+    e.set("code", gasho.json.num(code))
+    e.set_str("message", message)
+    reply(move id, "error", move e)
+}
+
+/// The answer to one message, from a server with the tools `on`: None for a notification, and for an answer to a request
+/// of ours (none is sent).
+pub fn handle(on: Tools, msg: gasho.json.Value) -> Option<gasho.json.Value> needs { std.sys.Clock, gasho.c.C } {
+    if !gasho.json.is_object(msg) { return .Some(error_of(gasho.json.Value.Null, -32600, "Invalid Request")) }
+    let id = match msg.get("id") { .Some(v) => v.clone(), .None => { return .None } }
+    let method = match msg.str_at("method") {
+        .Some(m) => m.clone()
+        .None => {
+            // An answer (result or error) has no method; a request without one is not valid.
+            if msg.get("result").is_some() || msg.get("error").is_some() { return .None }
+            return .Some(error_of(move id, -32600, "Invalid Request"))
+        }
+    }
+    let params = msg.get("params") ?? gasho.json.Value.Null
+    let result: gasho.json.Value = if method == "initialize" {
+        let asked = params.str_at("protocolVersion") ?? "".clone()
+        let version = if protocol_versions().contains(asked) { asked.clone() } else { protocol_versions()[0].clone() }
+        let tools = gasho.json.object_new()
+        tools.set("tools", gasho.json.object_new())
+        let info = gasho.json.object_new()
+        info.set_str("name", SERVER_NAME)
+        info.set_str("title", "Gasho")
+        info.set_str("version", gasho.daemon.DAEMON_VERSION)
+        let r = gasho.json.object_new()
+        r.set_str("protocolVersion", version)
+        r.set("capabilities", move tools)
+        r.set("serverInfo", move info)
+        r.set_str("instructions", on.rule())
+        r
+    } else if method == "ping" {
+        gasho.json.object_new()
+    } else if method == "tools/list" {
+        let r = gasho.json.object_new()
+        r.set("tools", gasho.json.Value.Arr(tool_list(on)))
+        r
+    } else if method == "tools/call" {
+        match try call(on, params) {
+            .Ok(r) => r.clone()
+            .Err(e) => { return .Some(error_of(move id, e.code, e.message)) }
+        }
+    } else {
+        return .Some(error_of(move id, -32601, "Method not found: $method"))
+    }
+    .Some(reply(move id, "result", move result))
+}
+
+/// `str::trim`.
+priv fn trimmed_line(s: str) -> str {
+    let start: u64 = 0
+    let end: u64 = 0
+    let at: u64 = 0
+    let seen = false
+    for ch in s.chars() {
+        let c: u32 = ch
+        let n: u64 = if c >= 0x10000u32 { 4u64 } else if c >= 0x800u32 { 3u64 } else if c >= 0x80u32 { 2u64 } else { 1u64 }
+        if !gasho.sessions.history.is_white_space(c) {
+            if !seen {
+                start = at
+                seen = true
+            }
+            end = at + n
+        }
+        at += n
+    }
+    s[start..end].clone()
+}
+
+/// The answer to a line of input: a message, or a batch of them.
+pub fn answer_line(on: Tools, line: str) -> Option<gasho.json.Value> needs { std.sys.Clock, gasho.c.C } {
+    let line = trimmed_line(line)
+    if line.is_empty() { return .None }
+    let msg: gasho.json.Value = match try gasho.json.parse(line) {
+        .Ok(v) => v.clone()
+        .Err(_) => { return .Some(error_of(gasho.json.Value.Null, -32700, "Parse error")) }
+    }
+    match msg {
+        .Arr(batch) => {
+            let answers: Vec<gasho.json.Value> = []
+            for m in batch {
+                if handle(on, m) is .Some(a) { answers.push(a.clone()) }
+            }
+            if answers.is_empty() { .None } else { .Some(gasho.json.Value.Arr(move answers)) }
+        }
+        _ => handle(on, msg)
+    }
+}
+
+/// Why the server stopped before its input ended.
+pub struct Stopped {
+    pub message: str
+}
+
+priv fn os_error(code: i64) -> str needs { gasho.c.C } {
+    let len = gasho.c.C.strerror((-code).to_i32())
+    let buf = Vec.filled<u8>(len, 0)
+    let _ = gasho.c.C.result_copy(mut buf)
+    std.text.from_utf8_lossy(buf)
+}
+
+priv fn write_all(fd: i32, text: str) needs { gasho.c.C } fails { Stopped } {
+    let bytes = std.bytes.of_str(text)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = gasho.c.C.fd_write(fd, bytes.view_of()[at..bytes.len()])
+        if n < 0i64 { fail Stopped { message: os_error(n) } }
+        at += n.to_u64()
+    }
+}
+
+/// Answers one line, as it was read (with no "\n").
+priv fn serve_line(on: Tools, line: [u8], out_fd: i32) needs { std.sys.Clock, gasho.c.C } fails { Stopped } {
+    let end = line.len()
+    if end > 0 && line[end - 1] == '\r' { end -= 1 }
+    let text = std.text.from_utf8_slice(line[0..end]) catch { _ => { fail Stopped { message: "stream did not contain valid UTF-8".clone() } } }
+    if answer_line(on, text.clone()) is .Some(answer) {
+        write_all(out_fd, "${gasho.json.write(answer)}\n")?
+    }
+}
+
+/// Serves the tools `on` on what `in_fd` gives until it ends, answering on `out_fd`.
+pub fn serve(on: Tools, in_fd: i32, out_fd: i32) needs { std.sys.Clock, gasho.c.C } fails { Stopped } {
+    let pending = std.bytes.Bytes.new()
+    let chunk = Vec.filled<u8>(65536, 0)
+    let done = false
+    while !done {
+        let n = gasho.c.C.fd_read(in_fd, mut chunk)
+        if n < 0i64 { fail Stopped { message: os_error(n) } }
+        if n == 0i64 { done = true }
+        let got = n.to_u64()
+        // Only what has just come can have the end of a line.
+        let from: u64 = 0
+        for i in 0..got {
+            if chunk[i] == '\n' {
+                pending.push_bytes(chunk[from..i])
+                serve_line(on, pending.view_of(), out_fd)?
+                pending = std.bytes.Bytes.new()
+                from = i + 1
+            }
+        }
+        pending.push_bytes(chunk[from..got])
+    }
+    if pending.len() > 0 { serve_line(on, pending.view_of(), out_fd)? }
+}
+
+/// `gasho-daemon mcp [--tools visuals,steps,screen,table,g2rusl,orchestration]`.
+pub fn main(args: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    match try serve(Tools.of_args(args), 0i32, 1i32) {
+        .Ok(_) => 0u8
+        .Err(e) => {
+            std.sys.Stdio.eprintln("gasho-daemon mcp: ${e.message}")
+            1u8
+        }
+    }
+}

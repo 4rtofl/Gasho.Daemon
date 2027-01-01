@@ -12,7 +12,7 @@ priv const MISSING_SAID: str = "\"ファイルがありません（消された�
 priv const PLAIN_SAID: str = "\"ふつうのファイルではありません。\""
 
 /// The `media` reply to a media.get of `path` from `offset`, as the Gasho server asks for it.
-priv fn media_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str, offset: i64) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn media_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str, offset: i64) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let from = mark(d)
     let p = gasho.json.write(gasho.json.text(path))
     ask(mut d, mut l, "{\"type\":\"media.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",\"path\":$p,\"offset\":$offset,\"length\":1048576}")
@@ -20,7 +20,7 @@ priv fn media_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
 }
 
 /// "size type" of the whole of a file read part by part, and whether it is `want`.
-priv fn whole_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str, want: Vec<u8>) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn whole_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str, want: Vec<u8>) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let got: Vec<u8> = []
     let mime = "".clone()
     loop {
@@ -80,7 +80,7 @@ priv fn test_folder() -> std.test.TempDir needs { std.sys.Fs, gasho.c.C, std.mem
 }
 
 /// s1 in `cwd`, tracked and followed, the first refresh taken as done.
-priv fn following_in(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, cwd: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn following_in(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, cwd: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     track(mut d, "s1", cwd)
     d.sessions.refreshed = true
     follow_now(mut d, mut l, "s1")
@@ -92,7 +92,7 @@ priv fn sent_call(cwd: str, files: str) -> str {
 
 // Rust: daemon::conversation::tests::any_file_claude_sent_is_read_whole_and_no_other
 test "any file Claude sent is read whole, and no other" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -134,7 +134,7 @@ test "any file Claude sent is read whole, and no other" {
 
 // Rust: daemon::conversation::tests::a_file_in_the_sessions_folder_is_read_part_by_part
 test "a file in the session's folder is read part by part" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -170,7 +170,7 @@ test "a file in the session's folder is read part by part" {
 
 // Rust: daemon::conversation::tests::a_file_is_read_or_refused_before_the_gasho_server_gives_up_on_a_first_refresh_that_does_not_end
 test "a file is read or refused before the Gasho server gives up on a first refresh that does not end" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -212,7 +212,7 @@ test "a file is read or refused before the Gasho server gives up on a first refr
 }
 
 /// As wait_one, for longer than the first refresh is waited for.
-priv fn wait_long(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, from: u64, kind: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn wait_long(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, from: u64, kind: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     for _ in 0..300u64 {
         let found = since(d, from, kind)
         if !found.is_empty() { return found[0].clone() }
@@ -223,7 +223,7 @@ priv fn wait_long(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
 
 // Rust: daemon::conversation::tests::nothing_out_of_the_sessions_folder_is_read
 test "nothing out of the session's folder is read" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -248,7 +248,7 @@ test "nothing out of the session's folder is read" {
 
 // Rust: daemon::conversation::tests::a_file_gone_from_the_sessions_folder_is_not_found_and_a_folder_or_a_fifo_in_it_is_refused
 test "a file gone from the session's folder is not found, and a folder or a FIFO in it is refused" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -270,7 +270,7 @@ test "a file gone from the session's folder is not found, and a folder or a FIFO
 
 // Rust: daemon::conversation::tests::a_file_attached_in_the_conversation_is_read_from_the_sessions_attachment_folders_only
 test "a file attached in the conversation is read from the session's attachment folders only" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -309,7 +309,7 @@ test "a file attached in the conversation is read from the session's attachment 
 
 // Rust: daemon::conversation::tests::a_fifo_claude_sent_is_not_waited_for
 test "a FIFO Claude sent is not waited for" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -335,7 +335,7 @@ test "a FIFO Claude sent is not waited for" {
 // Rust: daemon::conversation::tests::a_file_of_the_sessions_folder_is_read_in_the_encoding_that_file_get_asks_for
 // Rust: files::a_large_text_whose_encoding_is_told_does_not_hold_the_rest_up
 test "a file of the session's folder is read, off the main loop, in the encoding that file.get asks for" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -371,7 +371,7 @@ test "a file of the session's folder is read, off the main loop, in the encoding
 
 // Rust: daemon::reads::tests::github_s_issues_and_pull_requests_are_read_and_said
 test "GitHub's issues and pull requests are read and said" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -398,7 +398,7 @@ test "GitHub's issues and pull requests are read and said" {
 
 // Rust: daemon::tests::a_periodic_read_of_the_repositories_is_skipped_while_the_last_one_runs
 test "a periodic read of the repositories is skipped while the last one runs" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -424,7 +424,7 @@ test "a periodic read of the repositories is skipped while the last one runs" {
 }
 
 /// "ok error" of the answer to a worktree.remove.
-priv fn removal(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn removal(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let from = mark(d)
     ask(mut d, mut l, json)
     let m = wait_one(mut d, mut l, from, "command.result")
@@ -433,7 +433,7 @@ priv fn removal(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 
 // Rust has no test of this at the daemon (the scenarios of conformance that cover it start sessions).
 test "worktree.remove keeps a worktree with changes or a session in it, and removes a clean one" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?
@@ -462,7 +462,7 @@ test "worktree.remove keeps a worktree with changes or a session in it, and remo
 
 // As above, for file.write (the part is tested in files_tests.blood of src/files).
 test "file.write writes inside the session's folder only" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
         defer tmp.close() catch { _ => {} }
         let dir = std.sys.Fs.resolve(tmp.path())?

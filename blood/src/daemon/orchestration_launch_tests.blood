@@ -23,7 +23,7 @@ priv fn ol_giver(mut d: gasho.daemon.Daemon, f: LtFix) needs { std.sys.Fs, std.s
     gasho.daemon.screen.bind_screen_key(mut d, "k", "giver")
 }
 
-priv fn ol_delegate(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, tasks: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn ol_delegate(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, tasks: str) -> gasho.json.Value needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     lt_control(mut d, mut l, fake, "{\"op\":\"orchestration.call\",\"key\":\"k\",\"tool\":\"orchestration_delegate\",\"arguments\":{\"tasks\":$tasks}}")
 }
 
@@ -69,7 +69,7 @@ priv fn ol_claude(status: gasho.proto.AgentStatus) -> Option<ClaudeInfo> {
 
 // Rust: launch::tests::a_session_of_claude_code_has_the_orchestration_tools_only_when_its_launch_asks_and_its_key_names_it
 test "a session of claude code has the orchestration tools only when its launch asks and its key names it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         for on in [false, true] {
             let tmp = std.test.TempDir.new_in("/tmp", "gs")?
             defer tmp.close() catch { _ => {} }
@@ -136,7 +136,7 @@ test "a session of claude code has the orchestration tools only when its launch 
 
 // Rust: launch::tests::a_subtask_on_claude_code_without_an_effort_level_starts_at_its_models_own
 test "a subtask on claude code without an effort level starts at its models own" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -184,7 +184,7 @@ priv fn ol_git(dir: str, body: str) -> str needs { std.sys.Fs, std.sys.Process, 
 
 // Rust: launch::tests::a_subtask_of_claude_code_does_not_start_in_another_folder_that_the_person_has_not_trusted
 test "a subtask of claude code does not start in another folder that the person has not trusted" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         for isolation in ["read", "worktree"] {
             let tmp = std.test.TempDir.new_in("/tmp", "gs")?
             defer tmp.close() catch { _ => {} }
@@ -230,7 +230,7 @@ test "a subtask of claude code does not start in another folder that the person 
 
 // Rust: launch::tests::a_subtask_of_a_role_whose_first_model_here_is_an_api_connection_runs_with_its_account
 test "a subtask of a role whose first model here is an api connection runs with its account" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let url = "https://api.example.com/anthropic"
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }

@@ -1,0 +1,206 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The working servers, and the sessions and worktrees of all of them, as gasho-hub last told them (daemons): what the
+// hub parts read with the `daemons` interface (world.rs).
+
+namespace gasho.pluginhost
+
+pub struct World {
+    pub machines: Vec<gasho.proto.HubPartMachine>
+    pub sessions: Vec<gasho.wasm.Session>
+    pub worktrees: Vec<gasho.wasm.Worktree>
+    /// What came last, to tell which lists changed.
+    last: Option<(gasho.json.Value, gasho.json.Value, gasho.json.Value)>
+}
+
+pub fn World.new() -> World {
+    World { machines: Vec.new(), sessions: Vec.new(), worktrees: Vec.new(), last: .None }
+}
+
+priv fn github_pair(g: Option<gasho.proto.GitHubRepo>) -> Option<(str, str)> {
+    match g {
+        .Some(g) => .Some((g.owner.clone(), g.name.clone()))
+        .None => .None
+    }
+}
+
+priv fn non_blank(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+        .None => .None
+    }
+}
+
+priv fn time_of(v: Option<i64>) -> Option<u64> {
+    match v {
+        .Some(n) => if n < 0 { .None } else { .Some(n.to_u64()) }
+        .None => .None
+    }
+}
+
+priv fn count_of(v: Option<i64>) -> u64 {
+    match v {
+        .Some(n) => {
+            if n < 0 { return 0 }
+            gasho.pluginhost.min_u64(n.to_u64(), 4294967295)
+        }
+        .None => 0
+    }
+}
+
+pub fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+pub fn session_of(s: gasho.proto.HubPartSession) -> gasho.wasm.Session {
+    let repos: Vec<gasho.wasm.RepoOf> = Vec.new()
+    if s.repos is .Some(list) {
+        for r in list {
+            let dir = match r.dir {
+                .Some(d) => d.clone()
+                .None => {
+                    let cwd = s.cwd.clone()
+                    let end = cwd.len()
+                    while end > 0 && cwd.byte(end - 1) == '/' { end -= 1 }
+                    "${cwd[0..end]}/${r.path}"
+                }
+            }
+            repos.push(gasho.wasm.RepoOf { path: r.path.clone(), dir: dir, github: github_pair(r.github), branch: r.branch.clone() })
+        }
+    }
+    let status = match s.status {
+        "idle" | "busy" | "waiting" => s.status.clone()
+        _ => "unknown".clone()
+    }
+    gasho.wasm.Session {
+        id: s.session_id.clone()
+        machine: s.machine.clone()
+        agent: match s.agent {
+            .Some(a) => a.clone()
+            .None => "claude".clone()
+        }
+        cwd: s.cwd.clone()
+        name: non_blank(s.name)
+        managed: s.managed == .Some(true)
+        profile: s.profile.clone()
+        status: status
+        github: github_pair(s.github)
+        branch: s.git_branch.clone()
+        repos: repos
+        title: non_blank(s.title)
+        started_at: time_of(s.started_at)
+        last_activity_at: time_of(s.last_activity_at)
+        pending_inputs: count_of(s.pending_inputs)
+        background: count_of(s.background)
+        awaiting: s.awaiting.clone()
+        previous_ids: match s.previous_session_ids {
+            .Some(v) => v.clone()
+            .None => Vec.new()
+        }
+        model: s.model.clone()
+    }
+}
+
+pub fn worktree_of(w: gasho.proto.HubPartWorktree) -> gasho.wasm.Worktree {
+    gasho.wasm.Worktree { machine: w.machine.clone(), path: w.path.clone(), branch: w.branch.clone(), repo: w.repo.clone(), github: github_pair(w.github), sessions: w.sessions.clone() }
+}
+
+/// Takes what gasho-hub told: the lists that changed, for lifecycle.changed. `raw` is the message's own lists.
+pub fn World.update(mut w: World, move machines: Vec<gasho.proto.HubPartMachine>, sessions: Vec<gasho.proto.HubPartSession>, worktrees: Vec<gasho.proto.HubPartWorktree>, raw: gasho.json.Value) -> Vec<str> {
+    let now = (raw.get("machines") ?? gasho.json.Value.Null, raw.get("sessions") ?? gasho.json.Value.Null, raw.get("worktrees") ?? gasho.json.Value.Null)
+    let changed: Vec<str> = Vec.new()
+    match w.last {
+        .None => {
+            changed.push("machines")
+            changed.push("sessions")
+            changed.push("worktrees")
+        }
+        .Some(was) => {
+            let (a, b, c) = was.clone()
+            let (x, y, z) = now.clone()
+            if !a.same(x) { changed.push("machines") }
+            if !b.same(y) { changed.push("sessions") }
+            if !c.same(z) { changed.push("worktrees") }
+        }
+    }
+    let ss: Vec<gasho.wasm.Session> = Vec.new()
+    for s in sessions { ss.push(session_of(s)) }
+    let ws: Vec<gasho.wasm.Worktree> = Vec.new()
+    for x in worktrees { ws.push(worktree_of(x)) }
+    w.sessions = move ss
+    w.worktrees = move ws
+    w.machines = move machines
+    w.last = .Some(now)
+    changed
+}
+
+priv fn model_value(m: gasho.proto.AgentModel) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("id", m.id)
+    o.set_str("name", m.name)
+    o.set("efforts", gasho.wasm.str_list(m.efforts))
+    o.set("default-effort", gasho.wasm.opt_str(m.default_effort))
+    gasho.wasm.resource(move o)
+}
+
+priv fn agent_value(a: gasho.proto.HubPartAgent) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("id", a.id)
+    o.set_str("status", a.status)
+    o.set("can-launch", gasho.json.Value.Bool(a.can_launch))
+    o.set("operations", gasho.wasm.str_list(a.operations))
+    let models: Vec<gasho.json.Value> = Vec.new()
+    for m in a.models { models.push(model_value(m)) }
+    o.set("models", gasho.json.Value.Arr(move models))
+    gasho.wasm.resource(move o)
+}
+
+/// daemons.all for the plugin `plugin` (the version of it enabled on each).
+pub fn World.machine_values(w: World, plugin: str) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for m in w.machines {
+        let info = gasho.json.object_new()
+        info.set_str("id", m.id)
+        info.set_str("name", m.name)
+        let o = gasho.json.object_new()
+        o.set("machine", move info)
+        o.set("online", gasho.json.Value.Bool(m.online))
+        o.set("plugin-version", gasho.wasm.opt_str(m.plugins.get_cloned_str(plugin)))
+        let agents: Vec<gasho.json.Value> = Vec.new()
+        if m.agents is .Some(list) {
+            for a in list { agents.push(agent_value(a)) }
+        }
+        o.set("agents", gasho.json.Value.Arr(move agents))
+        let profiles = match m.profiles {
+            .Some(p) => p.clone()
+            .None => Vec.new()
+        }
+        o.set("profiles", gasho.wasm.str_list(profiles))
+        out.push(gasho.wasm.resource(move o))
+    }
+    out
+}
+
+pub fn World.session(w: World, machine: Option<str>, id: Option<str>) -> Option<gasho.wasm.Session> {
+    let want = match id {
+        .Some(s) => s.clone()
+        .None => { return .None }
+    }
+    for s in w.sessions {
+        if s.id == want && (machine is .None || machine == .Some(s.machine.clone())) { return .Some(s.clone()) }
+    }
+    .None
+}
+
+pub fn World.worktree(w: World, machine: Option<str>, path: Option<str>) -> Option<gasho.wasm.Worktree> {
+    let want = match path {
+        .Some(s) => s.clone()
+        .None => { return .None }
+    }
+    for x in w.worktrees {
+        if x.path == want && (machine is .None || machine == .Some(x.machine.clone())) { return .Some(x.clone()) }
+    }
+    .None
+}

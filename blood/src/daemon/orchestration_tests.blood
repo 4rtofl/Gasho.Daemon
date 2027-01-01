@@ -330,14 +330,14 @@ struct Called {
 }
 
 /// The answer to a call of `tool` with the key "k": its text, and whether it is an error.
-priv fn call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, tool: str, arguments: str) -> Called needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, tool: str, arguments: str) -> Called needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let r = gasho.daemon.sessions.lt_control(mut d, mut l, fake, "{\"op\":\"orchestration.call\",\"key\":\"k\",\"tool\":\"$tool\",\"arguments\":$arguments}")
     assert dt_w(r, "ok") == "true"
     Called { text: dt_str(r, "result.content.0.text"), failed: dt_w(r, "result.isError") == "true" }
 }
 
 /// The models the roster gives, as "agent model", joined by ",".
-priv fn rostered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn rostered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake) -> str needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let c = call(mut d, mut l, fake, "orchestration_roster", "{}")
     assert !c.failed
     let r = dt_json(c.text)
@@ -347,12 +347,12 @@ priv fn rostered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
 }
 
 /// orchestration_collect with `arguments`, by the session OT_SID: its answer.
-priv fn collected(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, arguments: str) -> Called needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn collected(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, arguments: str) -> Called needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     call(mut d, mut l, fake, "orchestration_collect", arguments)
 }
 
 /// The same, on OT_CHILD alone: what is told of it.
-priv fn told_of_child(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, arguments: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn told_of_child(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, arguments: str) -> gasho.json.Value needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let c = collected(mut d, mut l, fake, arguments)
     assert !c.failed
     let r = dt_json(c.text)
@@ -376,7 +376,7 @@ priv fn reads_on(t: gasho.json.Value) -> str {
 }
 
 /// The whole reply of OT_CHILD, of which `first` was told, by the calls that each answer says.
-priv fn read_whole(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, first: gasho.json.Value) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn read_whole(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, first: gasho.json.Value) -> str needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let next = reads_on(first)
     assert !next.is_empty()
     let until: u64 = match dt_get(dt_json(next), "replyFrom") { .Some(v) => v.as_u64() ?? 0u64, .None => 0u64 }
@@ -499,7 +499,7 @@ test "the roster has what the person changed and the rest as gasho has it" {
 // ---- who may call --------------------------------------------------------------------------------------------------
 
 test "only a session started with the orchestration tools is answered" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -523,7 +523,7 @@ test "only a session started with the orchestration tools is answered" {
 }
 
 test "while the person has switched orchestration off every call is refused with that" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -558,7 +558,7 @@ priv fn own_models(catalog: Vec<gasho.proto.CatalogModel>) -> str {
 }
 
 test "the models of claude code are offered while it is logged in here" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -603,7 +603,7 @@ test "the models of claude code are offered while it is logged in here" {
 }
 
 test "the models of claude code are read for the roster when they are not known yet" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -791,7 +791,7 @@ test "an effort level the person fixed goes before the one asked for and recomme
 }
 
 test "the roster goes by the settings sent last until the gasho server connects again" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -817,7 +817,7 @@ test "the roster goes by the settings sent last until the gasho server connects 
     }
 }
 
-priv fn roles_rostered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn roles_rostered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake) -> str needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let c = call(mut d, mut l, fake, "orchestration_roster", "{}")
     assert !c.failed
     let r = dt_json(c.text)
@@ -987,7 +987,7 @@ test "how a subtask goes is told by what it asks its status and what was said la
 }
 
 test "a subtask that failed after its call was answered is told once by the next collect" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -1008,7 +1008,7 @@ test "a subtask that failed after its call was answered is told once by the next
     }
 }
 
-priv fn subtasks_told(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, wait: u64) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn subtasks_told(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, wait: u64) -> str needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let c = collected(mut d, mut l, fake, "{\"waitSeconds\":$wait}")
     assert !c.failed
     dt_w(dt_json(c.text), "subtasks")
@@ -1263,7 +1263,7 @@ priv fn api_error(more: str) -> str {
 }
 
 test "what a turn of claude code stopped at is read from its transcript also when that is written late" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -1334,7 +1334,7 @@ test "a turn of claude code that ended with an error has failed with what it had
 // ---- long replies ------------------------------------------------------------------------------------------------
 
 test "a long reply is told with its beginning and its end and is read whole by the calls the answers say" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -1361,7 +1361,7 @@ test "a long reply is told with its beginning and its end and is read whole by t
 }
 
 test "a reply no longer than an answer has room for is told as it is without what was said on the way" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -1385,7 +1385,7 @@ test "a reply no longer than an answer has room for is told as it is without wha
 }
 
 test "a turn that ended with an error is told with all that was said in it and that is read whole too" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -1417,7 +1417,7 @@ test "a turn that ended with an error is told with all that was said in it and t
 }
 
 test "a reply is read on of one subtask at a time" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -1447,7 +1447,7 @@ priv fn both_of(text: str) -> str {
 }
 
 /// The same, and whether that took as long as the 2 seconds that `arguments` have it wait.
-priv fn both_told(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, arguments: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn both_told(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, arguments: str) -> str needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let began = std.sys.Clock.now()
     let c = collected(mut d, mut l, fake, arguments)
     assert !c.failed
@@ -1456,7 +1456,7 @@ priv fn both_told(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
 }
 
 test "waiting for any the answer comes as one ends with its reply while the other still works" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -1489,7 +1489,7 @@ test "waiting for any the answer comes as one ends with its reply while the othe
 }
 
 test "with one that has ended only a call that waits for any is answered at once" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -1511,7 +1511,7 @@ test "with one that has ended only a call that waits for any is answered at once
 }
 
 test "waiting for any the answer comes when the time is up with none ended and at once when one waits" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -1532,7 +1532,7 @@ test "waiting for any the answer comes when the time is up with none ended and a
 }
 
 test "waiting for any one that could not start is told while another is still starting" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
@@ -1556,7 +1556,7 @@ test "waiting for any one that could not start is told while another is still st
 // ---- what the Gasho server is told (daemon/trial.rs) -------------------------------------------------------------
 
 test "the gasho server is told the models and the roles gasho has whatever the person changed" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = gasho.daemon.sessions.lt_loop()?
