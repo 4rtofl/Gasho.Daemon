@@ -122,6 +122,15 @@ impl Home {
         d
     }
 
+    /// What is in the files of its log (docs/logs.md).
+    fn kept(&self) -> String {
+        let files = std::fs::read_dir(self.state().join("logs/gasho-daemon")).unwrap();
+        let mut files: Vec<PathBuf> = files.map(|f| f.unwrap().path()).collect();
+        files.retain(|f| f.extension().is_some_and(|e| e == "jsonl"));
+        files.sort();
+        files.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect()
+    }
+
     /// The direct way, once it is open.
     fn opened(&self) {
         until("the direct way to open", || UnixStream::connect(self.socket()).ok());
@@ -439,7 +448,7 @@ fn answer(c: TcpStream, asked: &Asked, refuses: &AtomicBool, open: &Mutex<Vec<bo
             assert_eq!(auth, "Bearer m1.secret");
             open.lock().unwrap().push(UnixStream::connect(direct).is_ok());
             if refuses.load(Ordering::SeqCst) {
-                ("500 Internal Server Error", json!({ "error": "full" }))
+                ("500 Internal Server Error", json!({ "error": "full (secret)" }))
             } else {
                 ("200 OK", json!({ "ok": true }))
             }
@@ -700,6 +709,12 @@ fn a_registration_hands_over_what_is_kept_and_only_then_closes_the_direct_way() 
     });
     assert!(!home.socket().exists());
     d.still_runs();
+    // In its log it did not just break off before it started again (4rtofl/Gasho.Daemon#637).
+    let kept = home.kept();
+    let at = |what: &str| kept.match_indices(what).map(|(i, _)| i).collect::<Vec<_>>();
+    let (starts, stops) = (at(" started (pid "), at(" stopped, to run anew"));
+    assert_eq!((starts.len(), stops.len()), (2, 1), "{kept}");
+    assert!(starts[0] < stops[0] && stops[0] < starts[1], "{kept}");
     let status = home.direct("enable");
     assert!(!status.status.success(), "{status:?}");
     assert_eq!(hub.asked("/api/handover").len(), 1);
@@ -725,6 +740,10 @@ fn a_handover_that_fails_leaves_the_direct_way_and_what_is_kept_and_is_done_agai
         (&json!(true), &json!(false))
     );
     assert!(answer["error"].as_str().unwrap().contains("full"), "{answer}");
+    // Its log has why, without the token it was given while it ran (4rtofl/Gasho.Daemon#637).
+    let kept = home.kept();
+    assert!(kept.contains("direct: not handed over to"), "{kept}");
+    assert!(kept.contains("full (…)") && !kept.contains("secret"), "{kept}");
 
     // The screen goes on, with what it had.
     screen.done(json!({ "type": "heading.add", "title": "あとで" }));
