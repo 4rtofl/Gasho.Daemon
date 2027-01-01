@@ -30,9 +30,9 @@ pub layer AutomationIo.Real(socket: str): AutomationIo needs { std.sys.Net, std.
     }
 
     fn read_file(f: str) -> Result<str, str> {
-        match gasho.fsx.read_text(f) {
-            .Some(t) => .Ok(move t)
-            .None => .Err("$f: could not be read")
+        try { .Ok(std.sys.Fs.read_text(f)?.clone()) } catch {
+            std.sys.IoError { kind } => { .Err("$f: ${gasho.fsx.rust_error(kind)}") }
+            std.Malformed { .. } => { .Err("$f: stream did not contain valid UTF-8") }
         }
     }
 

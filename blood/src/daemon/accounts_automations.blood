@@ -887,18 +887,21 @@ priv struct AuDefinition {
     chrome: Option<bool>
 }
 
+/// serde's words for a value that is not an object where a tagged enum is read.
+priv fn au_as_serde(message: str, name: str) -> str { message.replace("expected a map", "expected internally tagged enum $name") }
+
 /// The definition's fields (trigger, folder, prompt, chrome), checked with the name: its folders must be there.
 priv fn au_definition(name: str, v: gasho.json.Value) -> Result<AuDefinition, str> needs { std.sys.Fs } {
     let prompt = v.str_at("prompt") ?? "".clone()
     let raw: gasho.json.Value = match v.get("trigger") { .Some(x) => x.clone(), .None => .Null }
     let trigger: gasho.proto.AutomationTrigger = match try gasho.proto.AutomationTrigger.read(move raw) {
         .Ok(t) => move t
-        .Err(e) => { return .Err("出来事の指定が正しくありません：${e.message}") }
+        .Err(e) => { return .Err("出来事の指定が正しくありません：${au_as_serde(e.message, "AutomationTrigger")}") }
     }
     let raw: gasho.json.Value = match v.get("folder") { .Some(x) => x.clone(), .None => .Null }
     let folder: gasho.proto.AutomationFolder = match try gasho.proto.AutomationFolder.read(move raw) {
         .Ok(f) => move f
-        .Err(e) => { return .Err("フォルダーの指定が正しくありません：${e.message}") }
+        .Err(e) => { return .Err("フォルダーの指定が正しくありません：${au_as_serde(e.message, "AutomationFolder")}") }
     }
     if gasho.automations.check(name, trigger, folder, prompt) is .Some(why) { return .Err(why.clone()) }
     match folder {

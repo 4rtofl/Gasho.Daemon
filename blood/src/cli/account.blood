@@ -125,10 +125,9 @@ pub fn read_account_key(ask: AccountAsk) -> Result<str, str> needs { std.sys.Fs,
     match ask.key {
         .Some(k) => match k {
             .File(f) => {
-                let read: Option<str> = try { std.sys.Fs.read_text(f)? }
-                match read {
-                    .Some(t) => .Ok(t.clone())
-                    .None => .Err("$f: could not read")
+                try { .Ok(std.sys.Fs.read_text(f)?.clone()) } catch {
+                    std.sys.IoError { kind } => { .Err("$f: ${gasho.fsx.rust_error(kind)}") }
+                    std.Malformed { .. } => { .Err("$f: stream did not contain valid UTF-8") }
                 }
             }
             .Stdin => match try std.sys.Stdio.read_all_bytes(1048576u64) {
