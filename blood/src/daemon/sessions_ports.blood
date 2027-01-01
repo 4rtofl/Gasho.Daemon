@@ -38,7 +38,7 @@ pub fn codex_has(d: gasho.daemon.Daemon, id: str) -> bool {
     gasho.daemon.codex.has(d.codex, id)
 }
 
-/// Whether `id` is a session of Antigravity or Qwen Code (or of codex-acp).
+/// Whether `id` is a session of Antigravity or Qwen Code. unported: those of codex-acp (not wired yet).
 pub fn acp_has(d: gasho.daemon.Daemon, id: str) -> bool {
     gasho.daemon.antigravity.has(d.antigravity, id)
 }
