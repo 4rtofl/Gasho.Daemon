@@ -14,4 +14,5 @@ comptime {
     _ = @import("acp_relay_tests.zig");
     _ = @import("sessions.zig");
     _ = @import("sessions_test.zig");
+    _ = @import("daemon_tests.zig");
 }

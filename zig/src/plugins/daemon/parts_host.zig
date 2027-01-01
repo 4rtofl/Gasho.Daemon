@@ -19,6 +19,7 @@ const protocol = @import("../../proto/protocol.zig");
 const hubs = @import("../../core/hub.zig");
 const Daemon = @import("../../core/daemon.zig").Daemon;
 const said = @import("../../session/said.zig");
+const codex_daemon = @import("../../codex/daemon.zig");
 const session_run = @import("../../session/session_run.zig");
 const ask_copy = @import("../../session/ask_copy.zig");
 const launch = @import("../../session/launch.zig");
@@ -301,7 +302,7 @@ fn launchModel(model: ?[]const u8) ?[]const u8 {
 
 /// Starts a session for a plugin's component. A model and an effort level it does not set are those picked in Gasho's
 /// settings, as for the sessions a person starts; one of its own that does not work is told in the warning.
-fn launchForPlugin(h: *Host, arena: Allocator, o: imports.LaunchOptions) anyerror!protocol.CommandResult {
+pub fn launchForPlugin(h: *Host, arena: Allocator, o: imports.LaunchOptions) anyerror!protocol.CommandResult {
     const l = h.d.session.launched orelse return .{ .ok = false, .@"error" = NO_ANSWER };
     const agent: ?protocol.AgentKind = if (o.agent) |a| std.meta.stringToEnum(protocol.AgentKind, a) orelse .unrecognized else null;
     const profile: ?protocol.SessionProfile = if (o.profile) |p| std.meta.stringToEnum(protocol.SessionProfile, p) orelse .unrecognized else null;
@@ -326,8 +327,12 @@ fn launchForPlugin(h: *Host, arena: Allocator, o: imports.LaunchOptions) anyerro
                 else => all.antigravity,
             });
         };
-        q.model = o.model orelse if (defaults) |d| d.model else null;
-        q.effort = o.effort orelse if (defaults) |d| d.effort else null;
+        // The plugin's go before them, as defaults: one the agent does not offer is left out, and the session starts.
+        q.defaults = defaults;
+        if (o.model != null or o.effort != null) q.defaults = .{
+            .model = o.model orelse if (defaults) |d| d.model else null,
+            .effort = o.effort orelse if (defaults) |d| d.effort else null,
+        };
         var r = try launch.launch(l, arena, q);
         // The agents say "既定の" of what they were given to start with: these are the plugin's.
         if (r.warning) |w| {
@@ -401,11 +406,10 @@ fn removeWorktree(h: *Host, arena: Allocator, o: imports.RemoveUnused) anyerror!
 fn messagesOf(ctx: *anyopaque, arena: Allocator, id: []const u8, max: usize) anyerror!imports.MessagesOutcome {
     const c = of(ctx).d.session.central orelse return .{ .fail = NO_ANSWER };
     var why: Why = .{};
-    const all = said.saidIn(c, arena, id, &why) catch |e| switch (e) {
+    const all = said.saidIn(c, arena, id, max, &why) catch |e| switch (e) {
         error.Failed => return .{ .fail = why.text },
         else => return e,
     };
-    _ = max;
     return .{ .ok = all };
 }
 
@@ -430,7 +434,7 @@ fn askCopy(ctx: *anyopaque, arena: Allocator, id: []const u8, prompt: []const u8
 
 const run_vtable: session_run.Host.VTable = .{
     // Codex and the ACP agents are not ported: gasho-daemon has no session of theirs.
-    .codexSession = noCodex,
+    .codexSession = codexSession,
     .acpSession = noAcp,
     .agyAccount = agyAccount,
     .isTracked = isTracked,
@@ -441,8 +445,10 @@ const run_vtable: session_run.Host.VTable = .{
     .prepare = prepare,
 };
 
-fn noCodex(_: *anyopaque, _: Allocator, _: []const u8) Allocator.Error!?session_run.CodexSession {
-    return null;
+fn codexSession(ctx: *anyopaque, arena: Allocator, id: []const u8) Allocator.Error!?session_run.CodexSession {
+    const s = of(ctx).d.codex.sessions orelse return null;
+    if (!s.has(id)) return null;
+    return .{ .account = s.accountOf(arena, id) };
 }
 
 fn noAcp(_: *anyopaque, _: Allocator, _: []const u8) Allocator.Error!?session_run.AcpSession {
@@ -478,11 +484,17 @@ const ask_vtable: ask_copy.Host.VTable = .{
     .acpHas = acpHas,
 };
 
-fn copyModel(_: *anyopaque, _: Allocator, _: session_run.Agent, _: []const u8) Allocator.Error!?[]const u8 {
+fn copyModel(ctx: *anyopaque, arena: Allocator, agent: session_run.Agent, id: []const u8) Allocator.Error!?[]const u8 {
+    // Antigravity's sessions are the agents' area's: none exists.
+    if (agent != .codex) return null;
+    for (codex_daemon.list(of(ctx).d, arena)) |s| {
+        if (std.mem.eql(u8, s.session_id, id)) return if (s.model) |m| (if (m.len > 0) m else null) else null;
+    }
     return null;
 }
 
 fn sessionCwd(ctx: *anyopaque, arena: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
+    if (codex_daemon.cwdOf(of(ctx).d, arena, id)) |cwd| return cwd;
     const c = of(ctx).d.session.central orelse return null;
     const info = try c.info(arena, id) orelse return null;
     return info.cwd;
@@ -502,6 +514,9 @@ fn pluginSession(ctx: *anyopaque, arena: Allocator, id: []const u8) error{ OutOf
 
 /// daemon.rs's plugin_session.
 fn pluginSessionOf(h: *Host, arena: Allocator, id: []const u8) error{ OutOfMemory, Canceled }!?protocol.SessionWire {
+    if (codex_daemon.has(h.d, id)) {
+        return codex_daemon.pluginSession(h.d, arena, id, try session_run.pluginRunWire(h.runHost(), arena, id));
+    }
     const c = h.d.session.central orelse return null;
     const info = try c.info(arena, id) orelse return null;
     const managed = if (h.d.session.launched) |l| try l.record(arena, id) else null;

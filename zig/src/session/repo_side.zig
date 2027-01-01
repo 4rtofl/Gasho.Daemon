@@ -6,6 +6,7 @@
 //! what uses a worktree (daemon/plugin_work.rs's used_by and worktree_in_use).
 
 const std = @import("std");
+const codex_daemon = @import("../codex/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const util = @import("../base/util.zig");
@@ -88,9 +89,12 @@ fn sentFile(ctx: *anyopaque, arena: Allocator, id: []const u8, path: []const u8)
 fn cwds(ctx: *anyopaque, arena: Allocator) repo.Error![]const []const u8 {
     const c = central(ctx);
     var out: std.ArrayList([]const u8) = .empty;
-    c.mutex.lockUncancelable(c.io);
-    defer c.mutex.unlock(c.io);
-    for (c.tracked.values()) |t| try out.append(arena, try arena.dupe(u8, t.info.cwd));
+    {
+        c.mutex.lockUncancelable(c.io);
+        defer c.mutex.unlock(c.io);
+        for (c.tracked.values()) |t| try out.append(arena, try arena.dupe(u8, t.info.cwd));
+    }
+    for (codex_daemon.list(c.d, arena)) |s| try out.append(arena, s.cwd);
     return out.items;
 }
 
@@ -200,7 +204,12 @@ fn runsUnlisted(
 
 fn inside(ctx: *anyopaque, arena: Allocator, top: []const u8) repo.Error!repo.Inside {
     const c = central(ctx);
-    const own = write_side.startedInside(c, arena, top);
+    var own_list: std.ArrayList([]const u8) = .empty;
+    try own_list.appendSlice(arena, write_side.startedInside(c, arena, top));
+    for (codex_daemon.list(c.d, arena)) |s| {
+        if (try util.isInside(arena, s.cwd, top)) try own_list.append(arena, s.session_id);
+    }
+    const own = own_list.items;
     var list: std.ArrayList(protocol.SessionInfo) = .empty;
     {
         c.mutex.lockUncancelable(c.io);
@@ -231,11 +240,17 @@ fn startingInside(ctx: *anyopaque, top: []const u8) bool {
 fn names(ctx: *anyopaque, arena: Allocator) repo.Error![]const repo.Named {
     const c = central(ctx);
     var out: std.ArrayList(repo.Named) = .empty;
-    c.mutex.lockUncancelable(c.io);
-    defer c.mutex.unlock(c.io);
-    for (c.tracked.values()) |t| {
-        const n = t.info.name orelse continue;
-        if (n.len > 0) try out.append(arena, .{ .id = try arena.dupe(u8, t.info.session_id), .name = try arena.dupe(u8, n) });
+    {
+        c.mutex.lockUncancelable(c.io);
+        defer c.mutex.unlock(c.io);
+        for (c.tracked.values()) |t| {
+            const n = t.info.name orelse continue;
+            if (n.len > 0) try out.append(arena, .{ .id = try arena.dupe(u8, t.info.session_id), .name = try arena.dupe(u8, n) });
+        }
+    }
+    for (codex_daemon.list(c.d, arena)) |s| {
+        const n = s.name orelse continue;
+        if (n.len > 0) try out.append(arena, .{ .id = s.session_id, .name = n });
     }
     return out.items;
 }

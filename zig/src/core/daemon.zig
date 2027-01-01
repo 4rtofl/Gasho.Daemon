@@ -60,6 +60,8 @@ pub const Daemon = struct {
     claude_arena: std.heap.ArenaAllocator,
     codex_info: ?protocol.AgentInfo = null,
     codex_arena: std.heap.ArenaAllocator,
+    /// How many times Codex has been looked for: a read that a later one overtook is left.
+    codex_read: std.atomic.Value(u64) = .init(0),
     models: ?machine.Models = null,
     hook_socket_error: ?[]const u8 = null,
     hook_port_error: ?[]const u8 = null,
@@ -405,10 +407,14 @@ pub const Daemon = struct {
         d.emitCapabilities();
     }
 
-    fn refreshCodex(d: *Daemon) !void {
+    /// Looks for Codex again (refresh_codex).
+    pub fn refreshCodex(d: *Daemon) !void {
+        codex.beforeRefresh(d);
+        const read = d.codex_read.fetchAdd(1, .seq_cst) + 1;
         var arena: std.heap.ArenaAllocator = .init(d.gpa);
         errdefer arena.deinit();
-        const found = try machine.detectCodex(arena.allocator(), d.io, d.cfg.codex_bin, &.{});
+        const env = try codex.daemon.accountEnv(d, arena.allocator());
+        const found = try machine.detectCodex(arena.allocator(), d.io, d.cfg.codex_bin, env);
         {
             d.mutex.lockUncancelable(d.io);
             defer d.mutex.unlock(d.io);
@@ -416,7 +422,7 @@ pub const Daemon = struct {
                 (if (found) |new| old.status == new.status and sameText(old.version, new.version) else false)
             else
                 found == null;
-            if (same) {
+            if (same or read != d.codex_read.load(.seq_cst)) {
                 arena.deinit();
                 return;
             }
@@ -428,6 +434,7 @@ pub const Daemon = struct {
             log("Codex {s}: {t}", .{ c.version orelse "(version unknown)", c.status });
         } else log("Codex is not installed", .{});
         d.emitCapabilities();
+        codex.afterRefresh(d);
     }
 
     // ---- hooks ------------------------------------------------------------------------------------------------------

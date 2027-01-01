@@ -6,6 +6,7 @@
 //! cancel, telling the Gasho server the list, and sending each at its time. The list itself is scheduled.zig.
 
 const std = @import("std");
+const codex_daemon = @import("../codex/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const util = @import("../base/util.zig");
@@ -26,8 +27,9 @@ fn failed(why: []const u8) CommandResult {
 }
 
 /// Whether a message can be typed into the session `id`: one Gasho started (also by an id it had before /clear). Its id
-/// now, if so. (Codex's, Antigravity's and Qwen Code's sessions can too, once their areas are ported.)
+/// now, if so; or a session of Codex's. (Antigravity's and Qwen Code's sessions can too, once their area is ported.)
 fn typable(l: *Launched, a: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
+    if (codex_daemon.has(l.d, id)) return id;
     const m = try l.found(a, id) orelse return null;
     return m.session_id;
 }

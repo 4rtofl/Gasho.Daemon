@@ -84,6 +84,7 @@ fn openTask(d: *Daemon, o: shells_mod.Opening, in: *hub.Incoming) Io.Cancelable!
     defer arena.deinit();
     // plugin_session of daemon.rs: the folder of the session, null when there is no such session.
     const cwd = cwd: {
+        if (@import("../codex/daemon.zig").cwdOf(d, arena.allocator(), m.session_id)) |x| break :cwd x;
         const c = d.session.central orelse break :cwd null;
         const info = c.trackedSession(arena.allocator(), m.session_id) catch |e| switch (e) {
             error.Canceled => return error.Canceled,
@@ -136,7 +137,6 @@ pub fn start(d: *Daemon) !void {
     try c.start();
     if (d.cfg.hibernate_after_ms != null) try task.every(d.io, &d.tasks, .fromSeconds(60), hibernateTick, .{l});
     d.session.wiring.?.startScreens() catch |e| log("cannot keep the keys of the screen tools: {t}", .{e});
-    l.pruneAttachments() catch |e| log("could not remove old attachments: {t}", .{e});
     asleep.wakeInterrupted(l) catch |e| log("could not bring back the sessions a restart interrupted: {t}", .{e});
 }
 

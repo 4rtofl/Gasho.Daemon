@@ -12,6 +12,7 @@
 //! (orchestration) and automations' reactions are not ported, so no session was handed on or started by one.
 
 const std = @import("std");
+const codex_daemon = @import("../codex/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
@@ -948,7 +949,13 @@ fn sameId(input_id: []const u8, i: QueuedInput) bool {
 }
 
 /// Takes an input waiting off a session's queue (session.cancelInput), unless it is being typed or was typed already.
-pub fn cancelInput(l: *Launched, a: Allocator, session_id: []const u8, input_id: []const u8) Allocator.Error!CommandResult {
+pub fn cancelInput(l: *Launched, a: Allocator, session_id: []const u8, input_id: []const u8) (Allocator.Error || Io.Cancelable)!CommandResult {
+    // Codex's take it off their own queues: until it is being sent.
+    if (codex_daemon.has(l.d, session_id)) {
+        if (!try l.d.codex.sessions.?.cancelInput(session_id, input_id)) return launched.failed("この指示は、もう送ったため取り消せません。");
+        log("cancelled an input waiting for {s}", .{session_id});
+        return launched.result(true);
+    }
     const m = try l.found(a, session_id) orelse
         return launched.failed("このセッションは Gasho から起動したものではないため、指示を取り消せません。");
     const taken = taken: {
@@ -1022,6 +1029,9 @@ fn sendInput(
     files: []const protocol.InputFile,
     from: InputFrom,
 ) error{ OutOfMemory, Canceled }!CommandResult {
+    if (codex_daemon.has(l.d, session_id)) {
+        return codex_daemon.input(l.d, a, request_id, session_id, text, switches, files, from);
+    }
     // By the session's id from here on: `session_id` can be one the session had before /clear.
     const m = try l.found(a, session_id) orelse
         return launched.failed("このセッションには Gasho から入力できません。入力できるのは、Gasho が起動したセッションだけです。");

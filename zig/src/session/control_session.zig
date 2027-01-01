@@ -6,6 +6,7 @@
 //! server keeps (name_worktree), and what a worktree's removal asks of the sessions Gasho started.
 
 const std = @import("std");
+const codex_daemon = @import("../codex/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
@@ -308,6 +309,36 @@ fn sessionsWith(l: *Launched, a: Allocator, files: *std.array_hash_map.String(Fi
         } else try answering.requestsOf(l, a, m.session_id);
         const of_screens = if (l.screens) |s| try s.questions(a, m.session_id) else &.{};
         if (try answering.listedAsks(a, requests, of_screens)) |asks| {
+            try json.put(a, &o, "asks", try json.from(a, asks));
+        }
+        try out.append(a, o);
+    }
+    // The sessions of Codex (those of the other agents join when ported).
+    for (codex_daemon.list(l.d, a)) |s| {
+        var o = json.empty_object;
+        try json.put(a, &o, "sessionId", .{ .string = s.session_id });
+        try json.put(a, &o, "name", .{ .string = s.name orelse std.fs.path.basename(s.cwd) });
+        try json.put(a, &o, "cwd", .{ .string = s.cwd });
+        try json.put(a, &o, "agent", .{ .string = "codex" });
+        try json.put(a, &o, "status", .{ .string = if (s.status == .unrecognized) "unknown" else @tagName(s.status) });
+        if (s.pending_inputs) |n| try json.put(a, &o, "pendingInputs", .{ .int = @intCast(n) });
+        if (!fs.exists(l.io, s.cwd)) try json.put(a, &o, "cwdMissing", .{ .bool = true });
+        if (s.launched_by) |lb| {
+            l.lock();
+            defer l.unlock();
+            const parent = if (l.managed.find(lb.session_id)) |x| x.session_id else lb.session_id;
+            try json.put(a, &o, "launchedBy", .{ .string = try a.dupe(u8, parent) });
+        }
+        if (s.profile) |x| try json.put(a, &o, "profile", .{ .string = chat.wordOf(x) });
+        {
+            c.mutex.lockUncancelable(c.io);
+            const waits = c.awaiting.get(s.session_id);
+            const copy = if (waits) |w| try clone(a, w) else null;
+            c.mutex.unlock(c.io);
+            if (copy) |w| try json.put(a, &o, "awaiting", protocol.toJson(a, w) catch return error.OutOfMemory);
+        }
+        const of_screens = if (l.screens) |x| try x.questions(a, s.session_id) else &.{};
+        if (try answering.listedAsks(a, s.permission_requests orelse &.{}, of_screens)) |asks| {
             try json.put(a, &o, "asks", try json.from(a, asks));
         }
         try out.append(a, o);
