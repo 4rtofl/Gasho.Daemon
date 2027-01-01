@@ -180,6 +180,13 @@ priv enum Until {
     NotKept(str)
     ResumeError
     Awake
+    Tokens
+    TokensOf(str)
+    Counted(str, i64)
+    Day(str, str, i64)
+    Calls(str, u64)
+    Limits(str)
+    LimitsOf(str, str)
 }
 
 priv fn Setup.holds(mut t: Setup, u: Until) -> bool needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
@@ -224,6 +231,16 @@ priv fn Setup.holds(mut t: Setup, u: Until) -> bool needs { std.sys.Fs, std.sys.
         }
         .ResumeError => t.info().resume_error.is_some()
         .Awake => t.info().hibernation.is_none()
+        .Tokens => t.info().tokens.is_some()
+        .TokensOf(id) => info_by(t.s, id).tokens.is_some()
+        .Counted(id, n) => t.counted_of(id) == .Some(n)
+        .Day(id, day, n) => t.day_of(id, day) == .Some(n)
+        .Calls(prefix, n) => t.calls_of(prefix) >= n
+        .Limits(want) => {
+            let got = all_limits(t.s)
+            got == want
+        }
+        .LimitsOf(id, want) => limits_seen(info_by(t.s, id)) == want
         .Interrupted => {
             t.drain()
             let found = false
@@ -2138,5 +2155,535 @@ test "a session loaded again before its first message is still named after it" {
         let _ = t.input(said("最初の発言"))
         t.until(.Named("最初の発言".clone()))
         t.close()
+    }
+}
+
+priv fn usage_report(thread: str, input: i64, cached: i64, output: i64, context: i64, window: str) -> str {
+    let total = input + output
+    "{\"threadId\":\"$thread\",\"turnId\":\"turn-1\",\"tokenUsage\":{\"total\":{\"totalTokens\":$total,\"inputTokens\":$input,\"cachedInputTokens\":$cached,\"outputTokens\":$output,\"reasoningOutputTokens\":0},\"last\":{\"totalTokens\":$context,\"inputTokens\":$context,\"cachedInputTokens\":0,\"outputTokens\":0,\"reasoningOutputTokens\":0},\"modelContextWindow\":$window}}"
+}
+
+priv fn Setup.report(t: Setup, input: i64, cached: i64, output: i64, context: i64, window: str) needs { gasho.c.C } {
+    t.fake.notify("thread/tokenUsage/updated", usage_report("thread-1", input, cached, output, context, window))
+}
+
+priv fn sum(s: gasho.proto.SessionInfo) -> i64 {
+    match s.tokens {
+        .Some(t) => t.input + t.output + t.cache_write + t.cache_read
+        .None => 0i64
+    }
+}
+
+priv fn info_by(s: Sessions, id: str) -> gasho.proto.SessionInfo needs { std.sys.Clock } {
+    let found: Option<gasho.proto.SessionInfo> = .None
+    for x in s.sessions() { if x.session_id == id { found = .Some(x.clone()) } }
+    match move found {
+        .Some(x) => move x
+        .None => {
+            assert false
+            info_by(s, id)
+        }
+    }
+}
+
+priv fn Setup.counted_of(mut t: Setup, id: str) -> Option<i64> {
+    t.drain()
+    for d in t.days {
+        if d.0 == id {
+            let n: i64 = 0
+            for x in d.1 { n += x.1 }
+            return .Some(n)
+        }
+    }
+    .None
+}
+
+priv fn Setup.day_of(mut t: Setup, id: str, day: str) -> Option<i64> {
+    t.drain()
+    for d in t.days {
+        if d.0 == id {
+            for x in d.1 { if x.0 == day { return .Some(x.1) } }
+        }
+    }
+    .None
+}
+
+// Rust: codexs_token_usage_gives_the_context_window_and_the_tokens_which_a_restart_does_not_count_twice
+test "Codexs token usage gives the context window and the tokens which a restart does not count twice" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        // Nothing until Codex reports it.
+        let before = t.info()
+        assert before.context.is_none() && before.tokens.is_none() && before.token_hours.is_none()
+        t.report(1000, 600, 50, 1050, "200000")
+        t.until(.Tokens)
+        let s = t.info()
+        match s.tokens {
+            .Some(x) => { assert x.input == 400i64 && x.output == 50i64 && x.cache_write == 0i64 && x.cache_read == 600i64 }
+            .None => { assert false }
+        }
+        match s.context {
+            .Some(c) => {
+                assert c.used == 1050i64 && c.size == 200000i64
+                assert c.percent == 1.0
+            }
+            .None => { assert false }
+        }
+        assert match s.token_hours { .Some(h) => h.len() == 1, .None => false }
+        t.until(.Counted("thread-1".clone(), 1050i64))
+        // A report without the model's window leaves the context window as it was.
+        t.report(3000, 2000, 150, 2100, "null")
+        t.until(.Counted("thread-1".clone(), 3150i64))
+        assert match t.info().context { .Some(c) => c.used == 1050i64, .None => false }
+        // After a restart the kept total is the base: the days are told again, and only what is new is added.
+        t.until(.Kept("3150"))
+        t.drain()
+        t.days = Vec.new()
+        t.fake.drop_clients()
+        t.start_again()
+        assert t.counted() == .Some(3150i64)
+        assert sum(t.info()) == 3150i64
+        t.until(.Status(gasho.proto.SessionStatus.Idle))
+        t.report(4000, 2500, 200, 3000, "200000")
+        t.until(.Counted("thread-1".clone(), 4200i64))
+        assert sum(t.info()) == 4200i64
+        t.close()
+    }
+}
+
+// Rust: a_fork_counts_only_what_it_adds_to_the_tokens_it_carries_over_from_the_session_forked
+test "a fork counts only what it adds to the tokens it carries over from the session forked" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        t.report(9000, 0, 100, 9100, "200000")
+        t.until(.Counted("thread-1".clone(), 9100i64))
+        match try t.s.fork(THREAD, "フォーク", .None) {
+            .Ok(id) => { assert id == "fork-1" }
+            .Err(_) => { assert false }
+        }
+        // The fork's first report holds the conversation copied from the source: only the reply after it is the fork's.
+        t.fake.notify("thread/tokenUsage/updated", usage_report("fork-1", 9200, 0, 130, 9330, "200000"))
+        t.until(.Counted("fork-1".clone(), 230i64))
+        assert sum(info_by(t.s, "fork-1")) == 230i64
+        // The source counts as it did.
+        assert t.counted() == .Some(9100i64)
+        assert sum(info_by(t.s, "thread-1")) == 9100i64
+        t.close()
+    }
+}
+
+// Rust: a_thread_opened_again_adds_to_the_days_counted_for_it_before_without_counting_them_again
+test "a thread opened again adds to the days counted for it before without counting them again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        let cwd: str = t.dir.path().clone()
+        t.fake.handle("thread/resume", .Result("{\"thread\":{\"id\":\"old\",\"cwd\":\"$cwd\",\"status\":{\"type\":\"idle\"}}}"))
+        let today: str = gasho.sessions.token_days.token_day_of(gasho.time.now_ms())
+        // What TokenDays counted for it while Gasho had it open before.
+        t.s.host.with_mutex { mut h =>
+            let days: Vec<gasho.codex.tokens.Day> = [gasho.codex.tokens.Day { date: "2026-01-01".clone(), tokens: 500i64 }, gasho.codex.tokens.Day { date: today.clone(), tokens: 300i64 }]
+            h.counted.push(Counted { thread: "old".clone(), days: move days })
+        }
+        assert is_ok(t.reopened("old"), "old")
+        // Its first report is what the whole conversation has used: today's tokens stay as they were.
+        t.fake.notify("thread/tokenUsage/updated", usage_report("old", 9000, 0, 100, 9100, "200000"))
+        t.until(.TokensOf("old".clone()))
+        wait_ms(50)
+        t.drain()
+        let reported = t.day_of("old", today)
+        assert reported.is_none() || reported == .Some(300i64)
+        assert reported.is_none() || t.day_of("old", "2026-01-01") == .Some(500i64)
+        // What it uses from then on adds to them.
+        t.fake.notify("thread/tokenUsage/updated", usage_report("old", 9200, 0, 130, 9330, "200000"))
+        t.until(.Day("old".clone(), today.clone(), 530i64))
+        assert t.day_of("old", "2026-01-01") == .Some(500i64)
+        assert sum(info_by(t.s, "old")) == 9330i64
+        t.close()
+    }
+}
+
+// Rust: a_thread_kept_without_its_tokens_counts_only_what_it_uses_from_then_on
+test "a thread kept without its tokens counts only what it uses from then on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.write_file("[{ \"threadId\": \"thread-1\", \"cwd\": \"/work\", \"launchedAt\": 1 }]")
+        t.s.load()
+        t.until(.Status(gasho.proto.SessionStatus.Idle))
+        t.report(9000, 0, 100, 9100, "400000")
+        t.until(.Tokens)
+        assert t.counted() == .Some(0i64)
+        t.report(9200, 0, 130, 9330, "400000")
+        t.until(.Counted("thread-1".clone(), 230i64))
+        // What it had used before is in the session's total, though not in any day.
+        assert sum(t.info()) == 9330i64
+        t.close()
+    }
+}
+
+/// Sessions whose app-server starts as `starts` says (started then or running already; or an error).
+priv fn Setup.starting(t: Setup, started: bool, refuse: Option<str>) needs { gasho.c.C } {
+    let socket = t.fake.socket.clone()
+    t.s.host.with_mutex { mut h => h.starter = .Fixed { socket: socket.clone(), started: started, refuse: refuse.clone() } }
+}
+
+priv fn Setup.calls_of(t: Setup, prefix: str) -> u64 {
+    t.s.host.with_mutex { mut h =>
+        let n: u64 = 0
+        for c in h.calls { if c.starts_with(prefix) { n += 1 } }
+        n
+    }
+}
+
+priv fn Setup.list_threads(t: Setup, ids: str) needs { gasho.c.C } {
+    let all: Vec<str> = ids.split(",")
+    let data = ""
+    for id in all {
+        let one = "{\"id\":\"$id\",\"cwd\":\"/w/app\",\"updatedAt\":1,\"preview\":\"$id\"}"
+        data = if data.is_empty() { one } else { "$data,$one" }
+    }
+    t.fake.handle("thread/list", .Result("{\"data\":[$data],\"nextCursor\":null}"))
+}
+
+const WAIT: u64 = 2000
+
+priv fn Setup.history(t: Setup, folder: str, subfolders: bool, wait: u64) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    ids_of(t.s.history(folder, subfolders, 30, wait))
+}
+
+// Rust: without_a_connection_the_history_does_not_wait_for_codex_lists_its_threads_for_the_next_time_and_stops_the_app_server_started_for_it
+test "without a connection the history does not wait for Codex lists its threads for the next time and stops the app-server started for it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.list_threads("a,b")
+        t.starting(true, .None)
+        // Nothing listed yet: none of Codex's, at once.
+        assert t.history("/w/app", false, WAIT) == ""
+        t.until(.Calls("stop ", 1))
+        assert t.calls_of("start ") == 1
+        assert t.count("thread/list") == 1
+        t.until(.Clients(0))
+        // The next time, those listed then, while they are listed again.
+        assert t.history("/w/app", false, WAIT) == "a,b"
+        t.until(.Calls("stop ", 2))
+        assert t.calls_of("start ") == 2
+        // Another folder's are not those.
+        assert t.history("/w/other", false, WAIT) == ""
+        t.close()
+    }
+}
+
+// Rust: an_app_server_that_ran_already_is_left_but_not_stopped_after_the_history
+test "an app-server that ran already is left but not stopped after the history" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.list_threads("a")
+        t.starting(false, .None)
+        let _ = t.history("/w/app", false, WAIT)
+        t.until(.Called("thread/list".clone(), 1))
+        t.until(.Clients(0))
+        wait_ms(100)
+        assert t.calls_of("stop ") == 0
+        t.close()
+    }
+}
+
+// Rust: when_the_app_server_cannot_be_started_for_the_history_it_is_not_tried_again_for_a_while
+test "when the app-server cannot be started for the history it is not tried again for a while" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.starting(false, .Some("no codex".clone()))
+        assert t.history("/w/app", false, WAIT) == ""
+        t.until(.Calls("start ", 1))
+        wait_ms(100)
+        assert t.history("/w/app", true, WAIT) == ""
+        wait_ms(200)
+        assert t.calls_of("start ") == 1
+        t.close()
+    }
+}
+
+// Rust: with_a_session_of_codex_connected_the_history_waits_a_little_for_its_threads_and_keeps_the_connection
+test "with a session of Codex connected the history waits a little for its threads and keeps the connection" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.list_threads("a,thread-1")
+        t.starting(true, .None)
+        t.launch()
+        // The session open is not among them.
+        assert t.history("/w/app", false, WAIT) == "a"
+        // Not listed in time: those of the last time.
+        assert t.history("/w/app", false, 0) == "a"
+        t.until(.Called("thread/list".clone(), 2))
+        wait_ms(100)
+        assert t.calls_of("stop ") == 0
+        assert t.fake.clients() == 1
+        t.close()
+    }
+}
+
+/// The share of each window of the plan's limits a session shows, and its plan.
+priv fn limits_seen(s: gasho.proto.SessionInfo) -> str {
+    match s.codex_limits {
+        .Some(l) => {
+            let primary: str = match l.primary { .Some(w) => "${w.percent}", .None => "-".clone() }
+            let secondary: str = match l.secondary { .Some(w) => "${w.percent}", .None => "-".clone() }
+            let plan: str = match l.plan { .Some(p) => p.clone(), .None => "-".clone() }
+            "$primary $secondary $plan"
+        }
+        .None => "none".clone()
+    }
+}
+
+priv fn all_limits(s: Sessions) -> str needs { std.sys.Clock } {
+    let out: Vec<str> = Vec.new()
+    for x in s.sessions() { out.push(limits_seen(x)) }
+    joined(out.clone())
+}
+
+// Rust: the_limits_of_the_plan_codex_tells_are_in_every_session_and_follow_its_updates
+test "the limits of the plan Codex tells are in every session and follow its updates" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.fake.handle("account/rateLimits/read", .Result("{\"rateLimits\":{\"limitId\":\"codex\",\"primary\":{\"usedPercent\":12,\"windowDurationMins\":300,\"resetsAt\":1800000000},\"secondary\":{\"usedPercent\":40,\"windowDurationMins\":10080,\"resetsAt\":1800400000},\"planType\":\"plus\"}}".clone()))
+        t.write_file("[{ \"threadId\": \"thread-1\", \"cwd\": \"/work\" }, { \"threadId\": \"thread-2\", \"cwd\": \"/x\" }]")
+        t.s.load()
+        t.until(.Limits("12.0 40.0 plus,12.0 40.0 plus".clone()))
+        match t.info().codex_limits {
+            .Some(l) => match l.primary {
+                .Some(p) => {
+                    assert p.minutes == .Some(300i64)
+                    assert p.resets_at == .Some(1800000000000i64)
+                }
+                .None => { assert false }
+            }
+            .None => { assert false }
+        }
+        t.fake.notify_account("account/rateLimits/updated", "{\"rateLimits\":{\"limitId\":\"codex\",\"primary\":{\"usedPercent\":15},\"secondary\":{\"usedPercent\":41}}}")
+        t.until(.Limits("15.0 41.0 plus,15.0 41.0 plus".clone()))
+        t.close()
+    }
+}
+
+priv fn no_limits(move answer: gasho.codex.fake.Reply) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let t = setup()
+    t.fake.handle("account/rateLimits/read", move answer)
+    t.launch()
+    t.until(.Called("account/rateLimits/read".clone(), 1))
+    let r = t.input(said("続けて"))
+    assert r.ok && r.queued == .Some(false)
+    assert t.count("turn/start") == 1
+    wait_ms(50)
+    assert t.info().codex_limits.is_none()
+    t.close()
+}
+
+// Rust: when_codex_tells_no_limits_a_session_goes_on_without_them
+test "when Codex tells no limits a session goes on without them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        no_limits(.Result("{}".clone()))
+        no_limits(.Error("chatgpt authentication required".clone()))
+    }
+}
+
+priv fn read_answer(percent: i64, plan: str) -> str {
+    "{\"rateLimits\":{\"limitId\":\"codex\",\"primary\":{\"usedPercent\":$percent},\"planType\":\"$plan\"}}"
+}
+
+// Rust: a_new_connection_reads_the_limits_again_and_shows_none_when_it_tells_none
+test "a new connection reads the limits again and shows none when it tells none" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.fake.handle("account/rateLimits/read", .Result(read_answer(12, "plus")))
+        t.launch()
+        t.until(.Limits("12.0 - plus".clone()))
+        // The app-server started again with another login: the limits are read again, and what the first told goes.
+        let next: Vec<(gasho.codex.fake.Reply, str)> = [
+            (.Result(read_answer(30, "pro")), "30.0 - pro".clone()),
+            (.Result("{\"rateLimits\":{\"primary\":null,\"secondary\":null}}".clone()), "none".clone()),
+            (.Error("chatgpt authentication required".clone()), "none".clone()),
+        ]
+        for round in 0..next.len() {
+            let seen = next[round].1.clone()
+            t.fake.handle("account/rateLimits/read", next[round].0.clone())
+            t.fake.drop_clients()
+            t.until(.Called("account/rateLimits/read".clone(), round + 2))
+            t.until(.Status(gasho.proto.SessionStatus.Idle))
+            wait_ms(50)
+            assert limits_seen(t.info()) == seen
+        }
+        t.close()
+    }
+}
+
+// Rust: an_update_told_before_the_answer_to_the_read_stays_and_the_read_gives_its_plan
+test "an update told before the answer to the read stays and the read gives its plan" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        let all: Vec<(str, str)> = [say("account/rateLimits/updated", "{\"rateLimits\":{\"limitId\":\"codex\",\"primary\":{\"usedPercent\":15}}}")]
+        t.fake.handle("account/rateLimits/read", says(all, 0, read_answer(12, "plus")))
+        t.launch()
+        t.until(.Limits("15.0 - plus".clone()))
+        wait_ms(50)
+        assert limits_seen(t.info()) == "15.0 - plus"
+        t.close()
+    }
+}
+
+// Rust: the_limits_are_read_now_on_the_running_app_server_and_not_without_one
+test "the limits are read now on the running app-server and not without one" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        assert t.s.read_limits_now(HOME).is_none()
+        assert t.count("account/rateLimits/read") == 0
+        t.fake.handle("account/rateLimits/read", .Result(read_answer(12, "plus")))
+        t.launch()
+        t.until(.Called("account/rateLimits/read".clone(), 1))
+        t.fake.handle("account/rateLimits/read", .Result(read_answer(30, "plus")))
+        match t.s.read_limits_now(HOME) {
+            .Some(r) => match r {
+                .Read(v) => { assert v.same(gasho.codex.fake.parsed(read_answer(30, "plus"))) }
+                .Failed(_) => { assert false }
+            }
+            .None => { assert false }
+        }
+        assert t.count("account/rateLimits/read") == 2
+        // Not on another account's.
+        assert t.s.read_limits_now("other").is_none()
+        t.close()
+    }
+}
+
+// Rust: what_an_older_connection_tells_of_the_limits_is_left_out
+test "what an older connection tells of the limits is left out" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.fake.handle("account/rateLimits/read", .Result(read_answer(12, "plus")))
+        t.launch()
+        t.until(.Limits("12.0 - plus".clone()))
+        let older = t.s.inner.with_mutex { mut i => i.connection - 1 }
+        let pro = gasho.codex.fake.parsed(read_answer(90, "pro"))
+        t.s.take_read_limits(older, .Some(pro.clone()))
+        t.s.take_read_limits(older, .None)
+        t.s.take_updated_limits(older, pro.get("rateLimits"))
+        assert limits_seen(t.info()) == "12.0 - plus"
+        t.close()
+    }
+}
+
+// ---- an app-server for each account (4rtofl/Gasho.Epic#499) ----
+
+const WORK_ACCOUNT: str = "acc-work"
+
+/// An app-server of another account, whose threads have their own ids, and whose plan's limits are `percent` used.
+priv fn Setup.work_server(t: Setup, percent: i64) -> gasho.codex.fake.Fake needs { std.sys.Threads, gasho.c.C } {
+    let other = gasho.codex.fake.Fake.start("${t.dir.path()}/work.sock")
+    other.handle("thread/start", .Result("{\"thread\":{\"id\":\"thread-w\",\"cwd\":\"/work\",\"status\":{\"type\":\"idle\"}},\"model\":\"gpt-test\"}".clone()))
+    other.handle("account/rateLimits/read", .Result(read_answer(percent, "pro")))
+    move other
+}
+
+priv fn sockets_of(home: str, other: str) -> Starter {
+    let all: Vec<(str, str)> = [(HOME.clone(), home.clone()), (WORK_ACCOUNT.clone(), other.clone())]
+    .Sockets(move all)
+}
+
+priv fn work_of() -> Launch {
+    Launch { cwd: "/work".clone(), account: .Some(WORK_ACCOUNT.clone()) }
+}
+
+priv fn Setup.launch_work(t: Setup) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    match t.try_launch(work_of()) {
+        .Ok(l) => { assert l.thread_id == "thread-w" }
+        .Err(e) => {
+            gasho.util.log(e)
+            assert false
+        }
+    }
+}
+
+// Rust: each_account_has_an_app_server_of_its_own_whose_limits_its_sessions_show_and_they_keep_it
+test "each account has an app-server of its own whose limits its sessions show and they keep it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.fake.handle("account/rateLimits/read", .Result(read_answer(12, "plus")))
+        let other = t.work_server(70)
+        let home_socket = t.fake.socket.clone()
+        let other_socket = other.socket.clone()
+        t.s.host.with_mutex { mut h => h.starter = sockets_of(home_socket, other_socket) }
+        t.launch()
+        t.launch_work()
+        assert t.count("thread/start") == 1 && other.called("thread/start").len() == 1
+        assert info_by(t.s, "thread-1").account == .Some(HOME.clone())
+        assert info_by(t.s, "thread-w").account == .Some(WORK_ACCOUNT.clone())
+        t.until(.LimitsOf("thread-1".clone(), "12.0 - plus".clone()))
+        t.until(.LimitsOf("thread-w".clone(), "70.0 - pro".clone()))
+        // Its inputs go to its account's app-server, and so does a copy of it.
+        let _ = t.s.input("thread-w", said("続けて"))
+        assert t.count("turn/start") == 0 && other.called("turn/start").len() == 1
+        let fork: str = match try t.s.fork("thread-w", "写し", .None) {
+            .Ok(id) => id.clone()
+            .Err(_) => "".clone()
+        }
+        assert !fork.is_empty()
+        assert t.count("thread/fork") == 0 && other.called("thread/fork").len() == 1
+        assert info_by(t.s, fork).account == .Some(WORK_ACCOUNT.clone())
+        // Once gasho-daemon starts again, each is loaded again into its account's.
+        t.fake.drop_clients()
+        other.drop_clients()
+        let next = t.fresh()
+        let home_socket = t.fake.socket.clone()
+        let other_socket = other.socket.clone()
+        next.host.with_mutex { mut h => h.starter = sockets_of(home_socket, other_socket) }
+        let before = std.mem.replace(mut t.s, move next)
+        before.shutdown()
+        t.s.load()
+        t.until(.Called("thread/resume".clone(), 1))
+        let end = gasho.time.now_ms() + 8000
+        while other.called("thread/resume").len() < 2 && gasho.time.now_ms() < end { wait_ms(5) }
+        assert other.called("thread/resume").len() == 2
+        assert t.fake.called("thread/resume")[0].str_at("threadId") == .Some("thread-1".clone())
+        assert info_by(t.s, "thread-w").account == .Some(WORK_ACCOUNT.clone())
+        t.close()
+        other.stop()
+    }
+}
+
+// Rust: an_account_s_app_server_stops_once_no_session_runs_with_it_and_none_stops_with_gasho_daemon
+test "an accounts app-server stops once no session runs with it and none stops with gasho daemon" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        let other = t.work_server(70)
+        let home_socket = t.fake.socket.clone()
+        let other_socket = other.socket.clone()
+        t.s.host.with_mutex { mut h =>
+            h.starter = sockets_of(home_socket, other_socket)
+            h.idle_stop_ms = 0i64
+        }
+        t.launch()
+        t.launch_work()
+        // Used still: nothing stops.
+        t.s.stop_idle()
+        assert t.calls_of("stop ") == 0
+        let _ = t.s.remove("thread-w")
+        t.s.stop_idle()
+        assert t.calls_of("stop ") == 1 && t.calls_of("stop acc-work") == 1
+        let end = gasho.time.now_ms() + 5000
+        while other.clients() != 0 && gasho.time.now_ms() < end { wait_ms(5) }
+        assert other.clients() == 0
+        // The default's stays for the next session.
+        let _ = t.s.remove("thread-1")
+        t.s.stop_idle()
+        assert t.calls_of("stop ") == 1
+        // Started again by its next session; gasho-daemon leaves both as it ends.
+        t.launch_work()
+        t.s.detach_all()
+        t.until(.Clients(0))
+        while other.clients() != 0 && gasho.time.now_ms() < end + 5000 { wait_ms(5) }
+        assert other.clients() == 0
+        assert t.calls_of("stop ") == 1
+        t.close()
+        other.stop()
     }
 }

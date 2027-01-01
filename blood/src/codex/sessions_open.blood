@@ -54,6 +54,15 @@ priv fn Sessions.start_server(s: Sessions, account: str) -> gasho.codex.server.C
                     .None => { fixed = .Some(gasho.codex.server.CodexServer { socket: socket.clone(), started: started }) }
                 }
             }
+            .Sockets(all) => {
+                refused = .Some("no such account".clone())
+                for a in all {
+                    if a.0 == account {
+                        refused = .None
+                        fixed = .Some(gasho.codex.server.CodexServer { socket: a.1.clone(), started: true })
+                    }
+                }
+            }
             .Commands(list) => {
                 for c in list {
                     if c.account == account {

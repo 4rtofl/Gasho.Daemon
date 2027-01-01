@@ -71,6 +71,8 @@ pub enum Describing {
 pub enum Starter {
     /// One that is there already (tests): it was started by this daemon when `started`.
     Fixed { socket: str, started: bool, refuse: Option<str> }
+    /// One for each account that is there already, started by this daemon (tests).
+    Sockets(Vec<(str, str)>)
     /// Those the daemon starts, each account with its command and environment.
     Commands(Vec<AccountCommand>)
 }
