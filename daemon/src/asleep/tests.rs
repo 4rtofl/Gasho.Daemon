@@ -300,6 +300,7 @@ fn make(
         server: None,
         machine_id: "m".into(),
         token: "t".into(),
+        direct: false,
         hook_port: 0,
         hook_secret: None,
         claude_dir: claude_dir.to_path_buf(),
