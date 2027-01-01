@@ -393,11 +393,17 @@ pub fn message(prompt: str, place: Place) -> str {
     "Gasho の別のセッションから任されたサブタスクです。最後の返答がそのまま任せた側に渡るので、分かったこと・変えたこと・確かめたことを、最後の返答にまとめてください。$said\n\n$prompt"
 }
 
+/// How long a call of the session `id` is answered in at the latest, in seconds: codex-acp takes no other limit than
+/// Codex's default for a tool, a minute.
+fn longest_wait(id: str) -> u64 needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty } {
+    if asked_yes(Ask.OverCodexAcp(id.clone())) { gasho.orchestration.SHORT_WAIT_SECONDS } else { gasho.orchestration.MAX_WAIT_SECONDS }
+}
+
 /// Starts the subtasks of a call for the session `me`, all at once, and says how each went. Those still starting when
 /// the call must be answered go on.
 fn delegate(me: str, move tasks: Vec<gasho.orchestration.Task>) -> Result<gasho.json.Value, str> needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, gasho.c.C } {
     let from = std.sys.Clock.now()
-    let longest = gasho.orchestration.MAX_WAIT_SECONDS * 1000u64
+    let longest = longest_wait(me) * 1000u64
     if tasks.is_empty() || tasks.len() > gasho.orchestration.MAX_TASKS { return .Err("サブタスクは、1 回に 1 つから ${gasho.orchestration.MAX_TASKS} つまで渡してください。") }
     let giver = match giver_of(me) { .Ok(g) => g, .Err(e) => { return .Err(e.clone()) } }
     let unread = read_unknown_models()
@@ -645,7 +651,7 @@ fn collect(me: str, move call: gasho.orchestration.Collect) -> Result<gasho.json
         let one = match call.sessions { .Some(ids) => ids.len() == 1u64, .None => false }
         if !one { return .Err("replyFrom は、sessions に ID を 1 つだけ渡したときに使えます。".clone()) }
     }
-    let longest = gasho.orchestration.MAX_WAIT_SECONDS
+    let longest = longest_wait(me)
     let wait: u64 = match call.wait_seconds { .Some(s) => if s < longest { s } else { longest }, .None => longest }
     let from = std.sys.Clock.now()
     // What each that has ended answered: read once.

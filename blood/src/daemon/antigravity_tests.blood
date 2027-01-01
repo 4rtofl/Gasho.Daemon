@@ -106,16 +106,16 @@ priv linear struct AgFix {
     next: u64
 }
 
-priv fn ag_sessions(mut l: gasho.rt.Loop<gasho.daemon.Event>, fk: gasho.antigravity.Fk, state: str, flavor: gasho.antigravity.Flavor, who: Who) -> gasho.antigravity.Sessions needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+priv fn ag_sessions(mut l: gasho.rt.Loop<gasho.daemon.Event>, fk: gasho.antigravity.Fk, state: str, flavor: gasho.antigravity.Flavor, who: Who, mcp: bool) -> gasho.antigravity.Sessions needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
     let rules: gasho.antigravity.Rules = .Marked
     let host = gasho.antigravity.Host {
         file: gasho.util.join(state, match who { .Agy => "antigravity-sessions.json", .Qwen => "qwen-sessions.json", .Codex => "codex-acp-sessions.json" }),
         version: "9.9.9".clone(),
         rules: rules,
-        mcp: .None,
+        mcp: if mcp { .Some(gasho.session_args.GashoMcp { program: "/opt/gasho/current/gasho-daemon".clone(), tools: gasho.mcp.Tools {} }) } else { .None },
         mcp_tools: gasho.mcp.Tools {},
-        screen_keys: false,
-        control_socket: .None,
+        screen_keys: mcp,
+        control_socket: if mcp { .Some("${state}/control.sock") } else { .None },
         bin: "fake-agy".clone(),
         env: Vec.new(),
         account_envs: Map.new(),
@@ -137,6 +137,11 @@ priv fn ag_info(agent: gasho.proto.AgentStatus) -> gasho.proto.AgentInfo {
 }
 
 priv fn ag_fix(found: Option<gasho.proto.AgentStatus>) -> AgFix needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena, std.sys.Poll, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Unix } fails { std.sys.IoError } {
+    ag_build(found, false)?
+}
+
+/// A fixture whose sessions are given Gasho's MCP server (with it, the keys of the orchestration tools).
+priv fn ag_build(found: Option<gasho.proto.AgentStatus>, mcp: bool) -> AgFix needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena, std.sys.Poll, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Unix } fails { std.sys.IoError } {
     let l = gasho.daemon.sessions.lt_loop()?
     let dir = match try { std.test.TempDir.new_in("/tmp", "gasho-ag-")? } {
         .Ok(t) => move t
@@ -152,9 +157,9 @@ priv fn ag_fix(found: Option<gasho.proto.AgentStatus>) -> AgFix needs { std.sys.
     // Gasho's hook is in agy's hooks file already, as after the first launch.
     let _ = try gasho.agy.install(d.cfg.agy_hooks_file, gasho.terminals.lasting_program(), false)
     let fk = gasho.antigravity.Fk.start()
-    let agy = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.antigravity(), .Agy)
-    let qwen = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.qwen(), .Qwen)
-    let codex = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.codex.acp.flavor(), .Codex)
+    let agy = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.antigravity(), .Agy, mcp)
+    let qwen = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.qwen(), .Qwen, mcp)
+    let codex = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.codex.acp.flavor(), .Codex, mcp)
     if found is .Some(s) { d.antigravity.agy_info = .Some(ag_info(s)) }
     let folder = fix.folder.clone()
     AgFix { dir: move dir, fk: move fk, d: move d, l: move l, a: Acps { agy: move agy, qwen: move qwen, codex: move codex }, folder: folder, next: 100 }

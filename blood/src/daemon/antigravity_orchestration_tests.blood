@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The orchestration tools of a session of Antigravity and its subtasks, against the stand-in for `agy acp`
+// (daemon/antigravity/tests.rs).
+namespace gasho.daemon.antigravity
+
+/// The key of the MCP server that the `i`th conversation begun was given.
+priv fn ag_key(f: AgFix, i: u64) -> str {
+    let news = f.fk.received("session/new")
+    if i >= news.len() { return "".clone() }
+    ag_at(news[i], "params.mcpServers.0.env.0.value").replace("\"", "")
+}
+
+/// A session of Antigravity started from Gasho's screen with the orchestration tools: its id.
+priv fn ag_giver(mut f: AgFix, rid: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let r = ag_ask(mut f, rid, "{\"type\":\"session.launch\",\"requestId\":\"$rid\",\"cwd\":\"${f.folder}\",\"agent\":\"antigravity\",\"orchestration\":true}")
+    r.str_at("sessionId") ?? "".clone()
+}
+
+/// orchestration.call of the tool `tool` with the key `key`: the answer's text, and whether it is an error.
+priv fn ag_call(mut f: AgFix, key: str, tool: str, args: str) -> (gasho.json.Value, str, bool) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let r = ag_value(ag_control(mut f, "{\"op\":\"orchestration.call\",\"key\":\"$key\",\"tool\":\"$tool\",\"arguments\":$args}"))
+    let error = ag_at(r, "result.isError") == "true"
+    let text: str = match ag_value(ag_at(r, "result.content.0.text")) { .Str(t) => t.clone(), _ => "".clone() }
+    (ag_value(text.clone()), text, error)
+}
+
+// Rust: daemon::antigravity::tests::a_session_of_antigravity_started_with_orchestration_is_told_its_models_while_it_is_logged_in_here
+test "a session of Antigravity started with orchestration is told its models while it is logged in here" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_build(.Some(.Available), true)?
+        let _ = ag_start(mut f, "antigravity")
+        let on = ag_giver(mut f, "on")
+        assert !on.is_empty()
+        let news = f.fk.received("session/new")
+        assert news.len() == 2u64
+        if news.len() == 2u64 {
+            assert ag_at(news[0], "params.mcpServers.0.args") == "[\"mcp\",\"--tools\",\"visuals,steps\"]"
+            assert ag_at(news[0], "params.mcpServers.0.env") == "[]"
+            assert ag_at(news[1], "params.mcpServers.0.args") == "[\"mcp\",\"--tools\",\"visuals,steps,orchestration\"]"
+        }
+        let key = ag_key(f, 1u64)
+        let (v, text, error) = ag_call(mut f, key, "orchestration_roster", "{}")
+        assert !error
+        let models = ag_at(v, "models")
+        assert models.contains("\"agent\":\"antigravity\"") && !models.contains("\"agent\":\"claude\"")
+        assert ag_at(v, "models.0.model") == "\"gemini-4-neon\""
+        assert ag_at(v, "models.0.note") != "null"
+        assert text.contains("models")
+        // Logged out, or gone: none of it is offered.
+        f.d.antigravity.agy_info = .Some(ag_info(.LoginRequired))
+        let (v, _, _) = ag_call(mut f, key, "orchestration_roster", "{}")
+        assert ag_at(v, "models") == "[]"
+        f.d.antigravity.agy_info = .None
+        let (v, _, _) = ag_call(mut f, key, "orchestration_roster", "{}")
+        assert ag_at(v, "models") == "[]"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::subtasks_that_change_nothing_run_side_by_side_in_the_folder_of_the_session_that_gives_them
+test "subtasks of Antigravity that change nothing run side by side in the folder of the session that gives them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_build(.Some(.Available), true)?
+        let parent = ag_giver(mut f, "giver")
+        let key = ag_key(f, 0u64)
+        let tasks = "[{\"prompt\":\"区切り：入口を調べる\",\"isolation\":\"read\",\"name\":\"調査A\",\"agent\":\"antigravity\",\"model\":\"gemini-4-carbon\",\"effort\":\"max\"},{\"prompt\":\"区切り：出口を調べる\\n詳しく\",\"isolation\":\"read\",\"role\":\"コード調査\"}]"
+        let (v, text, error) = ag_call(mut f, key, "orchestration_delegate", "{\"tasks\":$tasks}")
+        assert !error
+        for (i, name, effort) in [(0u64, "調査A".clone(), "\"high\"".clone()), (1u64, "区切り：出口を調べる".clone(), "\"low\"".clone())] {
+            let t = ag_value(ag_at(v, "tasks.$i"))
+            assert ag_at(t, "status") == "\"started\""
+            assert ag_at(t, "name") == "\"$name\""
+            assert ag_at(t, "agent") == "\"antigravity\"" && ag_at(t, "model") == "\"gemini-4-carbon\""
+            assert ag_at(t, "effort") == effort
+            assert ag_at(t, "branch") == "null" && ag_at(t, "folder") == "null"
+            let id: str = t.str_at("session") ?? "".clone()
+            let folder = f.folder.clone()
+            assert (match f.fk.conv(id) { .Some(c) => c.cwd == folder && c.model == "gemini-4-carbon" && c.mode == "default", .None => false })
+            assert (match ag_of(f, id) { .Some(s) => match s.launched_by { .Some(p) => p.session_id == parent, .None => false }, .None => false })
+            assert ag_until(mut f, { x => ag_said_count(x, id) == 1u64 })
+            let said: str = match f.fk.conv(id) { .Some(c) => if c.said.is_empty() { "".clone() } else { c.said[0].1.clone() }, .None => "".clone() }
+            assert said.contains("ファイルは変えないでください") && said.contains("区切り：")
+        }
+        assert !text.is_empty()
+        // No subtask can give subtasks of its own.
+        let news = f.fk.received("session/new")
+        for i in 1..news.len() { assert ag_at(news[i], "params.mcpServers.0.args") == "[\"mcp\",\"--tools\",\"visuals,steps\"]" }
+        // Nothing of a session that is no subtask of the caller is collected.
+        let (_, said, error) = ag_call(mut f, key, "orchestration_collect", "{\"sessions\":[\"nobody\"],\"waitSeconds\":1}")
+        assert error && said.contains("このセッションが任せたサブタスクではありません")
+        let (_, said, error) = ag_call(mut f, key, "orchestration_collect", "{\"sessions\":[\"$parent\"],\"waitSeconds\":1}")
+        assert error && said.contains("このセッションが任せたサブタスクではありません")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::an_input_puts_antigravity_and_qwen_code_in_plan_gives_them_a_goal_and_qwen_code_no_orchestration_tools
+test "an input puts Antigravity and Qwen Code in Plan, gives them a goal, and Qwen Code no orchestration tools" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        for agent in ["antigravity".clone(), "qwen".clone()] {
+            let f = ag_build(.Some(.Available), true)?
+            ag_qwen_found(mut f)
+            let id = ag_start(mut f, agent)
+            let r = ag_ask(mut f, "plan", "{\"type\":\"session.input\",\"requestId\":\"plan\",\"sessionId\":\"$id\",\"text\":\"試験が通るまで直す\",\"plan\":true,\"goal\":true}")
+            assert ag_at(r, "ok") == "true"
+            assert ag_until(mut f, { x => ag_heard(x, id, "/goal 試験が通るまで直す") })
+            assert (match f.fk.conv(id) { .Some(c) => c.mode == "plan", .None => false })
+            assert ag_until(mut f, { x => ag_idle(x, id) })
+            let r = ag_ask(mut f, "thanks", "{\"type\":\"session.input\",\"requestId\":\"thanks\",\"sessionId\":\"$id\",\"text\":\"ありがとう\"}")
+            assert ag_at(r, "ok") == "true"
+            assert ag_until(mut f, { x => ag_heard(x, id, "ありがとう") })
+            assert ag_until(mut f, { x => ag_idle(x, id) })
+            let r = ag_ask(mut f, "compact", "{\"type\":\"session.input\",\"requestId\":\"compact\",\"sessionId\":\"$id\",\"text\":\"/compact\",\"goal\":true}")
+            assert ag_at(r, "unapplied") == "[\"goal\"]" && (r.str_at("warning") ?? "".clone()).contains("コマンド")
+            assert ag_until(mut f, { x => ag_heard(x, id, "/compact") })
+            assert ag_until(mut f, { x => ag_idle(x, id) })
+            let r = ag_ask(mut f, "orch", "{\"type\":\"session.input\",\"requestId\":\"orch\",\"sessionId\":\"$id\",\"text\":\"任せて\",\"orchestration\":true}")
+            assert ag_until(mut f, { x => ag_heard(x, id, "任せて") })
+            assert gasho.daemon.orchestration.orchestrates(f.d, id) == (agent == "antigravity")
+            if agent == "qwen" {
+                assert ag_at(r, "unapplied") == "[\"orchestration\"]" && (r.str_at("warning") ?? "".clone()).contains("Qwen Code")
+            } else {
+                assert ag_at(r, "ok") == "true"
+            }
+            ag_close(move f)
+        }
+    }
+}

@@ -51,6 +51,8 @@ pub enum Ask {
     /// `codex`: why Codex did not answer, if it was asked and did not.
     Unread { asked: bool, late: bool, codex: Option<str> }
     CodexModelsWanted
+    /// Whether the session is one of Codex's over codex-acp.
+    OverCodexAcp(str)
     /// Whether Antigravity's or Qwen Code's models are to be asked for.
     AcpModelsWanted(gasho.daemon.antigravity.Who)
     ReadForTasks(Vec<gasho.orchestration.Task>)
@@ -653,6 +655,7 @@ pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         }
         .CatalogWanted => .Yes(catalog_wanted(mut d, mut l))
         .CatalogBusy => .Yes(d.accounts.waiting.catalog_busy)
+        .OverCodexAcp(id) => .Yes(gasho.daemon.antigravity.over_codex_acp(d.antigravity, id))
         .CodexModelsWanted => .Yes(match d.codex.info { .Some(i) => i.status == gasho.proto.AgentStatus.Available && d.codex.models.is_none(), .None => false })
         .AcpModelsWanted(who) => {
             let (info, known) = if who == .Agy { (d.antigravity.agy_info.clone(), d.antigravity.agy_models.is_some()) } else { (d.antigravity.qwen_info.clone(), d.antigravity.qwen_models.is_some()) }
