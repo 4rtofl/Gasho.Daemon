@@ -1,0 +1,180 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The stand-in agy acting as the mock agent does, which gives work through the orchestration tools
+// (daemon/antigravity/tests.rs; 4rtofl/Gasho.Daemon#501).
+namespace gasho.daemon.antigravity
+
+/// A daemon where the stand-in agy acts as the mock agent does, its control socket served, and a session of it, with the
+/// orchestration tools or without.
+priv fn ag_mocked(mut f: AgFix, orchestration: bool) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    ag_serve(mut f)
+    let dir = "${f.dir.path()}/mock"
+    gasho.daemon.sessions.lt_mkdirs(dir)
+    f.fk.set({ w => w.mock = .Some(dir.clone()) })
+    if orchestration { ag_giver(mut f, "mocked") } else { ag_start(mut f, "antigravity") }
+}
+
+/// The last message the agent of the session said.
+priv fn ag_last(mut f: AgFix, id: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let out = ""
+    match gasho.daemon.sessions.said_in(mut f.d, id, 50u64) {
+        .Ok(said) => for m in said { if m.role == "assistant" { out = m.text.clone() } }
+        .Err(_) => {}
+    }
+    out
+}
+
+/// Sends `text` to the session, and what it said last once the turn has ended.
+priv fn ag_said_to_mock(mut f: AgFix, id: str, text: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    assert ag_said_to(mut f, id, text)
+    ag_last(mut f, id)
+}
+
+/// The session that `parent` started under the name `name`.
+priv fn ag_child(f: AgFix, parent: str, name: str) -> str {
+    let out = ""
+    for s in f.a.agy.sessions() {
+        if s.launched_by is .Some(p) {
+            if p.session_id == parent && s.name == .Some(name.clone()) { out = s.session_id.clone() }
+        }
+    }
+    out
+}
+
+priv fn ag_line_of(text: str, start: str) -> str needs { std.sys.Stdio, std.sys.Clock } {
+    for l in text.split("\n") { if l.starts_with(start) { return l.clone() } }
+    gasho.util.log("no line starts with $start in $text")
+    "".clone()
+}
+
+// Rust: daemon::antigravity::tests::the_mock_gives_work_to_sessions_of_their_own_and_sums_up_what_they_answered
+test "the mock gives work to sessions of their own, and sums up what they answered" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // 4rtofl/Gasho.Daemon#501
+        let f = ag_set_up(.Some(.Available), true, false)?
+        ag_repository(f)
+        let parent = ag_mocked(mut f, true)
+        let last = ag_said_to_mock(mut f, parent, "/mock:orchestrate-read")
+        assert ag_started_by(f, parent).len() == 3u64
+        for s in ag_started_by(f, parent) { assert ag_str(ag_shown(mut f, s), "cwd") == f.folder }
+        for name in ["構成を調べる", "README を読む", "試験を調べる"] {
+            assert !ag_line_of(last, "- $name（antigravity・gemini-4-mock）：完了「").is_empty()
+        }
+        assert ag_worktrees(f.folder.clone()) == 1u64
+        let last = ag_said_to_mock(mut f, parent, "/mock:orchestrate-worktree")
+        assert ag_started_by(f, parent).len() == 5u64
+        assert ag_worktrees(f.folder.clone()) == 3u64
+        for name in ["add-icon", "add-banner"] {
+            let line = ag_line_of(last, "- $name（antigravity・gemini-4-mock）：完了「")
+            assert line.contains("ブランチ `$name-") && line.ends_with("コミットしていない変更 1 件")
+        }
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::the_mock_says_that_a_subtask_waits_for_the_person_and_it_goes_on_once_answered
+test "the mock says that a subtask waits for the person, and it goes on once answered" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_set_up(.Some(.Available), true, false)?
+        let parent = ag_mocked(mut f, true)
+        let last = ag_said_to_mock(mut f, parent, "/mock:orchestrate-ask")
+        assert last.contains("- 許可の要る作業（antigravity・gemini-4-mock）：確認待ち（")
+        assert ag_started_by(f, parent).len() == 2u64
+        let id = ag_child(f, parent, "許可の要る作業")
+        let permission = ag_asked(f, id)
+        assert permission != ""
+        let r = ag_ask(mut f, "allow", "{\"type\":\"permission.answer\",\"requestId\":\"allow\",\"sessionId\":\"$id\",\"permissionId\":\"$permission\",\"decision\":\"allow\"}")
+        assert ag_at(r, "ok") == "true"
+        for _ in 0..2000u64 {
+            if ag_last(mut f, id).contains("gasho-mock.txt を作りました") { break }
+            ag_pump(mut f, 5u64)
+        }
+        assert ag_until(mut f, { x => ag_asked(x, id) == "" })
+        ag_pump(mut f, 500u64)
+        assert ag_last(mut f, id).contains("gasho-mock.txt を作りました")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::the_mock_gives_work_that_asks_the_person_that_fails_and_that_is_done
+test "the mock gives work that asks the person, that fails and that is done" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // 4rtofl/Gasho.Daemon#554: what the screens show of subtasks, all at once.
+        let f = ag_set_up(.Some(.Available), true, false)?
+        let parent = ag_mocked(mut f, true)
+        let last = ag_said_to_mock(mut f, parent, "/mock:orchestrate-mixed")
+        assert last.contains("- 許可の要る作業（antigravity・gemini-4-mock）：確認待ち（")
+        assert ag_started_by(f, parent).len() == 4u64
+        let ends: Vec<(str, str)> = [("図をかく", "done"), ("構成を調べる", "done"), ("上限で止まる作業", "failed")]
+        for e in ends {
+            let (name, outcome) = e.clone()
+            let id = ag_child(f, parent, name)
+            let ended = ag_ended(mut f, id, outcome)
+            assert ended
+        }
+        let asks = ag_child(f, parent, "許可の要る作業")
+        assert ag_at(ag_shown(mut f, asks), "permissionRequests") != "null"
+        assert ag_mark(mut f, asks) == "{\"firstSessionId\":\"$asks\"}"
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::the_mock_gives_work_that_stops_at_a_usage_limit_and_says_when_no_other_model_can_take_it
+test "the mock gives work that stops at a usage limit, and says when no other model can take it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // 4rtofl/Gasho.Daemon#511
+        let f = ag_set_up(.Some(.Available), true, false)?
+        let parent = ag_mocked(mut f, true)
+        gasho.daemon.sessions.lt_message(mut f.d, mut f.l, "{\"type\":\"orchestration.settings\",\"settings\":{\"roles\":[{\"name\":\"実装\",\"candidates\":[{\"agent\":\"antigravity\",\"model\":\"gemini-4-mock\"}]}]}}")
+        let last = ag_said_to_mock(mut f, parent, "/mock:orchestrate-limit")
+        assert last.contains("- 上限で止まる作業（antigravity・gemini-4-mock）：失敗（")
+        assert last.contains("上限に達しています（リセット：") && last.contains("いちばん早くリセットされるのは")
+        assert ag_started_by(f, parent).len() == 1u64
+        // Until it is reset, a session on it is given nothing more.
+        let _ = ag_said_to_mock(mut f, parent, "/mock:orchestrate-limit")
+        assert ag_started_by(f, parent).len() == 1u64
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::the_mock_that_gives_work_and_stops_at_its_own_limit_has_the_person_asked_to_hand_it_on
+test "the mock that gives work and stops at its own limit has the person asked to hand it on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        // 4rtofl/Gasho.Daemon#512
+        let f = ag_set_up(.Some(.Available), true, false)?
+        let parent = ag_mocked(mut f, true)
+        let _ = ag_said_to_mock(mut f, parent, "/mock:orchestrate-stop")
+        // The limits are read once more after the turn, on a thread: slow on a busy machine.
+        let asked = false
+        for _ in 0..2u64 { if !asked { asked = ag_until(mut f, { x => x.d.orchestration.handoffs.asked_now(parent, gasho.time.now_ms()).is_some() }) } }
+        assert asked
+        let h = ag_value(ag_at(ag_shown(mut f, parent), "handoff"))
+        assert ag_str(h, "limit.agent") == "antigravity" && ag_str(h, "limit.kind") == "reached"
+        // The mock has one model, and no other agent is here.
+        assert ag_at(h, "candidates") == "[]"
+        assert ag_started_by(f, parent).len() == 1u64
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::the_mock_started_without_the_orchestration_tools_starts_no_session
+test "the mock started without the orchestration tools starts no session" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+
+        let f = ag_set_up(.Some(.Available), true, false)?
+        let id = ag_mocked(mut f, false)
+        for scenario in ["orchestrate-read", "orchestrate-worktree", "orchestrate-ask", "orchestrate-mixed", "orchestrate-limit", "orchestrate-near", "orchestrate-stop", "handoff"] {
+            let last = ag_said_to_mock(mut f, id, "/mock:$scenario")
+            assert last.ends_with(gasho.mock.ORCHESTRATION_NO_TOOLS_TEXT)
+        }
+        assert f.a.agy.sessions().len() == 1u64
+        ag_close(move f)
+    }
+}
