@@ -287,6 +287,15 @@ pub fn kept_with(what: &str) -> Vec<String> {
         .collect()
 }
 
+/// Checks that `line` was logged with `why`, which ends with what an agent offers, and that the files of the log have it
+/// without that.
+#[cfg(test)]
+pub fn assert_logged_without_offers(line: &str, why: &str) {
+    let (before, offered) = why.rsplit_once("のは ").unwrap_or_else(|| panic!("{why}"));
+    assert!(offered.contains('・') && offered.ends_with(" です。"), "{why}");
+    assert_logged(&format!("{line} {why}"), &format!("{line} {before}のは … です。"));
+}
+
 /// Checks that stdout has had the line `shown`, and the files of the log the line `kept`.
 #[cfg(test)]
 pub fn assert_logged(shown: &str, kept: &str) {

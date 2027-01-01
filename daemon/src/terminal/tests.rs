@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::managed::{is_alive, own_clean_env, signal};
+use crate::util::{kept, shown};
 
 /// gasho-terminal-host as cargo builds it, beside this test's folder (target/<profile>/deps/..).
 fn built_host() -> Option<PathBuf> {
@@ -390,7 +391,9 @@ fn a_host_that_does_not_answer_in_time_is_ended_with_the_start_that_gave_it_up()
             .start_terminal(shell("gasho-mute-0012", "exec cat"))
             .await
             .unwrap_err();
-        assert!(e.contains("did not start"), "{e}");
+        assert_eq!(shown(&e), "the terminal gasho-mute-0012 did not start");
+        // 4rtofl/Gasho.Daemon#637: the files of the log say that it was not for an exit.
+        assert_eq!(kept(&e), "the terminal gasho-…-0012 did not start (timeout)");
         let pid: i64 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
         assert!(ended(pid), "still running: {pid}");
         assert_eq!(std::fs::read_dir(&t.dir).unwrap().count(), 0);
@@ -401,7 +404,6 @@ fn a_host_that_does_not_answer_in_time_is_ended_with_the_start_that_gave_it_up()
 #[test]
 fn why_a_terminal_did_not_start_has_its_hosts_exit_code_in_the_files_of_the_log_but_not_its_name_nor_what_the_host_said()
  {
-    use crate::util::{kept, shown};
     rt().block_on(async {
         let dir = tempfile::tempdir().unwrap();
         let host = dir.path().join("host");

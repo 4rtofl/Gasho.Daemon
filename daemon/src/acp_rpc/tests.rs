@@ -109,6 +109,8 @@ pub(crate) struct World {
     pub ignore_auto: bool,
     /// The mode agy offers but refuses to switch to, other than "auto" (as `refuse_auto`: its shape is a guess).
     pub refuse: Option<&'static str>,
+    /// The options (configId) whose switch is answered with this error.
+    pub refuse_config: HashMap<&'static str, Value>,
     /// How many of the next session/load and session/resume fail.
     pub refuse_open: usize,
     /// configOptions names no model (not seen of the real agy).
@@ -168,6 +170,11 @@ struct Conn {
     steered: Mutex<Option<(Value, String)>>,
     steer: Notify,
     cancel: Notify,
+}
+
+/// An error as an agent written with the ACP library answers any exception with: why is only in its data.
+pub(crate) fn internal_error(why: &str) -> Value {
+    json!({ "code": -32603, "message": "Internal error", "data": { "details": why } })
 }
 
 impl FakeAgy {
@@ -617,6 +624,10 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
         "session/set_config_option" => {
             let value = str_of(&p, &["value"]).unwrap_or("").to_string();
             let config = str_of(&p, &["configId"]).unwrap_or("").to_string();
+            let refusal = conn.world.lock().unwrap().refuse_config.get(config.as_str()).cloned();
+            if let Some(error) = refusal {
+                return conn.send(json!({ "id": id, "error": error }));
+            }
             {
                 let mut w = conn.world.lock().unwrap();
                 let offered = modes(&w).iter().any(|(m, _, _)| *m == value);

@@ -347,8 +347,12 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
                 None
             )
             .await
-            .map(|l| l.thread_id),
-        Err("Codex（a）は Effort「ultra」を受け付けません。受け付けるのは low・medium です。".into())
+            .map(|l| l.thread_id)
+            .map_err(|e| (crate::util::shown(&e), crate::util::kept(&e))),
+        Err((
+            "Codex（a）は Effort「ultra」を受け付けません。受け付けるのは low・medium です。".into(),
+            "Codex（…）は Effort「ultra」を受け付けません。受け付けるのは … です。".into()
+        ))
     );
     assert_eq!(t.server.called("config/read")[0], json!({ "cwd": "/work" }));
     // Read as the models Gasho lists are read (codex_map::models_of): without the hidden ones.
@@ -393,8 +397,12 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
                 None
             )
             .await
-            .map(|l| l.thread_id),
-        Err("Codex（private）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
+            .map(|l| l.thread_id)
+            .map_err(|e| (crate::util::shown(&e), crate::util::kept(&e))),
+        Err((
+            "Codex（private）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into(),
+            "Codex（…）は Effort「xhigh」を受け付けません。受け付けるのは … です。".into()
+        ))
     );
     // A hidden model is as one model/list does not have.
     t.server
@@ -413,8 +421,12 @@ async fn an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thre
                 None
             )
             .await
-            .map(|l| l.thread_id),
-        Err("Codex（h）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into())
+            .map(|l| l.thread_id)
+            .map_err(|e| (crate::util::shown(&e), crate::util::kept(&e))),
+        Err((
+            "Codex（h）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。".into(),
+            "Codex（…）は Effort「xhigh」を受け付けません。受け付けるのは … です。".into()
+        ))
     );
     assert_eq!(
         t.sessions

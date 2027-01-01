@@ -22,13 +22,14 @@ use super::{
 };
 use crate::acp_relay::tests::fake_launch;
 use crate::acp_relay::{AgentCommand, Relays, Speaks};
-use crate::acp_rpc::tests::{FakeAgy, until};
+use crate::acp_rpc::tests::{FakeAgy, internal_error, until};
 use crate::codex_sessions::Folder;
 use crate::mcp::StartOptions;
 use crate::orchestration::Isolation;
 use crate::orchestration::access::{Access, Subtask};
 use crate::orchestration::tests::{went, went_without};
 use crate::session_args::Tools;
+use crate::util::{assert_logged, kept_with, shown_with};
 
 struct Setup {
     _dir: tempfile::TempDir,
@@ -2263,6 +2264,11 @@ async fn when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_re
             && warning.contains("sandbox"),
         "{warning}"
     );
+    let line = format!("could not set the mode of Antigravity's session {id}");
+    assert_logged(
+        &format!("{line} auto mode needs the terminal sandbox, which is not available"),
+        &format!("{line} session/set_config_option: … (code -32603)"),
+    );
     assert_eq!(mode_of(&s, &id), "default");
     assert_eq!(modes_set(&s, &id), ["auto"]);
     s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
@@ -2293,6 +2299,12 @@ async fn when_agy_stays_in_its_mode_without_an_error_a_session_starts_in_the_def
         Some(
             "Antigravity を auto のモードにできず、既定のモードのまま起動しました：Antigravity が、切り替えのあとも default のモードのままです。"
         )
+    );
+    // The files of the log do not have the mode, which is agy's word.
+    let line = format!("could not set the mode of Antigravity's session {id} Antigravity が、切り替えのあとも");
+    assert_logged(
+        &format!("{line} default のモードのままです。"),
+        &format!("{line} … のモードのままです。"),
     );
     assert_eq!(mode_of(&s, &id), "default");
     assert_eq!(modes_set(&s, &id), ["auto"]);
@@ -3502,4 +3514,92 @@ async fn a_session_that_cannot_be_opened_with_the_orchestration_tools_goes_on_wi
     until(|| prompts() == 4).await;
     assert_eq!(last_prompt(&s), ["もう一度"]);
     assert_eq!(s.sessions.orchestration(&id), None);
+}
+
+// ---- why agy does not switch (4rtofl/Gasho.Daemon#637) ----
+
+/// What the log has once agy has refused to switch what each of `lines` tells of, as it says `why`.
+async fn refusals_logged(why: &str, lines: [String; 3]) {
+    // The mode's is the last.
+    until(|| !shown_with(&lines[2]).is_empty()).await;
+    for line in lines {
+        assert_logged(
+            &format!("{line} {why}"),
+            &format!("{line} session/set_config_option: … (code -32603)"),
+        );
+    }
+}
+
+#[tokio::test]
+async fn why_agy_does_not_switch_is_told_whole_and_the_files_of_the_log_have_its_code_and_not_what_it_said() {
+    const WHY: &str = "no seat for Tailspin";
+    let mut s = Setup::new();
+    for option in ["model", "thought_level", "mode"] {
+        let mut w = s.agy.world.lock().unwrap();
+        w.refuse_config.insert(option, internal_error(WHY));
+    }
+    let defaults = AgentDefault {
+        model: Some("claude-sonnet-5-5".into()),
+        effort: Some("low".into()),
+    };
+    let options = StartOptions::default();
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, Some(&defaults), None, false, &options, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        warning,
+        Some(format!(
+            "モデルを設定できず、Antigravity の既定のモデルで起動しました：{WHY}\n思考レベルを設定できず、Antigravity の既定のまま起動しました：{WHY}\nAntigravity を auto のモードにできず、既定のモードのまま起動しました：{WHY}"
+        ))
+    );
+    let lines = |again: &str| {
+        ["model", "thinking level", "mode"]
+            .map(|what| format!("could not set the {what} of Antigravity's session {id}{again}"))
+    };
+    refusals_logged(WHY, lines("")).await;
+
+    // Of an input that switches, the person alone is told.
+    let switch = to(Some("claude-sonnet-5-5"), Some("low"));
+    let r = s.sessions.input(&id, said("切り替えて"), &switch).await;
+    assert_eq!(
+        r.warning,
+        Some(format!(
+            "モデルを切り替えられませんでした：{WHY}\n思考レベルを切り替えられませんでした：{WHY}"
+        ))
+    );
+    s.idle(&id).await;
+    let r = s.sessions.input(&id, said("計画して"), &plan(true)).await;
+    assert_eq!(r.warning, Some(format!("Plan を切り替えられませんでした：{WHY}")));
+    s.idle(&id).await;
+
+    // Opened again, it is switched again.
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    s.start_again().await;
+    s.sessions.wake(&id);
+    refusals_logged(WHY, lines(" again")).await;
+    assert_eq!(kept_with("Tailspin"), Vec::<String>::new());
+}
+
+// The model kept is the one agy last said the session runs on.
+#[tokio::test]
+async fn a_model_agy_has_no_longer_is_not_named_in_the_files_of_the_log_as_its_session_is_opened_again() {
+    let mut s = Setup::new();
+    let id = s.launch().await;
+    s.sessions.input(&id, said("最初"), &AgySwitch::default()).await;
+    s.idle(&id).await;
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&s.file).unwrap()).unwrap();
+    kept[0]["model"] = json!("wingtip-1");
+    std::fs::write(&s.file, kept.to_string()).unwrap();
+    s.start_again().await;
+    s.sessions.wake(&id);
+    let line = format!(
+        "could not set the model of Antigravity's session {id} again このモデルは、この Antigravity にありません"
+    );
+    until(|| !shown_with(&line).is_empty()).await;
+    assert_logged(&format!("{line}：wingtip-1"), &format!("{line}：…"));
 }
