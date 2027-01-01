@@ -328,6 +328,8 @@ pub struct Daemon {
     /// What the person is asked about the sessions that give subtasks and are under a usage limit
     /// (orchestration/handoff.rs).
     handoffs: orchestration::handoff::Handoffs,
+    /// The subtasks that wait for the person to trust their folders (orchestration/trust.rs).
+    trusts: orchestration::trust::Trusts,
     /// What is known of the usage limits of the agents' plans (orchestration/limits.rs).
     limits: orchestration::limits::KnownLimits,
     /// What the orchestration tools go by (orchestration/profiles.rs).
@@ -406,6 +408,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         rerouted: None,
         subtask: None,
         handoff: None,
+        trust_requests: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
         simplify: None,
@@ -593,6 +596,7 @@ impl Daemon {
             subtasks: orchestration::delegate::Subtasks::default(),
             reroutes: orchestration::reroute::Reroutes::new(&cfg_state_dir),
             handoffs: orchestration::handoff::Handoffs::new(&cfg_state_dir),
+            trusts: orchestration::trust::Trusts::new(&cfg_state_dir),
             limits: orchestration::limits::KnownLimits::default(),
             guide: Mutex::default(),
             me: me.clone(),
@@ -1508,6 +1512,7 @@ impl Daemon {
         self.with_rerouted(&mut sessions);
         self.with_subtasks(&mut sessions);
         self.with_handoff(&mut sessions);
+        self.with_trust_requests(&mut sessions);
         self.with_pins(&mut sessions);
         self.with_screen(&mut sessions);
         self.with_browsers(&mut sessions);
@@ -1542,6 +1547,7 @@ impl Daemon {
         if self.launched.following_new_ids.load(Ordering::SeqCst) {
             return;
         }
+        self.forget_trusts();
         let mut sessions = self.sessions_view(tracked);
         self.see_subtasks(&sessions);
         if let Some(w) = self.plugins.components() {
@@ -2003,6 +2009,7 @@ impl Daemon {
             },
             H::SessionLaunch { request_id, .. }
             | H::SessionHandoff { request_id, .. }
+            | H::SessionTrustFolder { request_id, .. }
             | H::SessionInput { request_id, .. }
             | H::SessionCancelInput { request_id, .. }
             | H::SessionRename { request_id, .. }
@@ -2090,11 +2097,13 @@ impl Daemon {
             | H::MachineName { .. }
             | H::PluginSharedResult { .. }
             | H::PluginHubResult { .. } => return,
-            // launch.defaults, agent.defaults, orchestration.settings and worktree.name.result are launch.rs's.
+            // launch.defaults, agent.defaults, orchestration.settings, app.features and worktree.name.result are
+            // launch.rs's.
             H::Welcome
             | H::LaunchDefaults { .. }
             | H::AgentDefaults { .. }
             | H::OrchestrationSettings { .. }
+            | H::AppFeatures { .. }
             | H::WorktreeNameResult { .. }
             | H::Unrecognized => return,
         };

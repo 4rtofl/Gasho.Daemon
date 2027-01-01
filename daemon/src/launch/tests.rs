@@ -897,7 +897,7 @@ fn a_chat_of_claude_code_starts_with_web_tools_only_and_is_marked_saved_and_its_
             .launch_with_profile(
                 &folder_of(&f),
                 Some("天気"),
-                true,
+                Trust::Yes,
                 Some(AgentKind::Claude),
                 false,
                 None,
@@ -945,7 +945,7 @@ fn a_chat_of_claude_code_has_read_held_to_its_attachments_and_other_sessions_do_
                 .launch_with_profile(
                     &folder_of(&f),
                     Some("添付"),
-                    true,
+                    Trust::Yes,
                     Some(AgentKind::Claude),
                     false,
                     None,
@@ -1040,7 +1040,7 @@ fn a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_version_
                 d.launch_with_profile(
                     &folder,
                     None,
-                    true,
+                    Trust::Yes,
                     agent,
                     chrome,
                     None,
@@ -3987,7 +3987,7 @@ fn a_session_starts_with_the_account_asked_for_keeps_it_and_says_it() {
             d.launch_with_profile(
                 &folder,
                 Some("acc"),
-                true,
+                Trust::Yes,
                 agent,
                 false,
                 None,
@@ -4126,7 +4126,7 @@ fn claude_code_gets_gashos_mcp_server_with_every_tool_and_their_paragraphs() {
             .launch_with_profile(
                 &folder_of(&f),
                 Some("天気"),
-                true,
+                Trust::Yes,
                 Some(AgentKind::Claude),
                 false,
                 None,
@@ -4576,7 +4576,7 @@ fn an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_
                 d.launch_with_profile(
                     &folder,
                     Some("api"),
-                    true,
+                    Trust::Yes,
                     None,
                     false,
                     None,
@@ -5070,7 +5070,7 @@ async fn memory_given_with(f: &Fixture, folder: &Path, account: &str, options: S
         .launch_with_profile(
             &folder,
             Some("memory"),
-            true,
+            Trust::Yes,
             None,
             false,
             None,

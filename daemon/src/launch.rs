@@ -391,6 +391,27 @@ impl From<String> for StartFailed {
     }
 }
 
+/// What a Claude Code that is starting is answered when it asks whether to trust its folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Trust {
+    /// Nothing: it is stopped, and StartFailed::needs_trust has what it pointed out.
+    #[default]
+    No,
+    /// The same, for the person to be asked with all that it pointed out. It just fails when that cannot be read, or
+    /// when it asked to trust the home folder too: no answer of theirs would start it.
+    Ask,
+    /// That the folder is trusted, as long as it points out just this, which the person was asked with.
+    Shown(Vec<String>),
+    /// That it is trusted.
+    Yes,
+}
+
+impl From<bool> for Trust {
+    fn from(trust: bool) -> Trust {
+        if trust { Trust::Yes } else { Trust::No }
+    }
+}
+
 /// Which session ids a Claude Code that is starting is taken as started with (see ClaudeStart::accept).
 pub type Accept = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -399,7 +420,7 @@ pub type Accept = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 pub struct ClaudeStart {
     pub claude_args: Vec<String>,
     pub resuming: bool,
-    pub trust: bool,
+    pub trust: Trust,
     /// Start it with `--chrome` (Claude in Chrome); its first explanation of it is closed with Enter.
     pub chrome: bool,
     /// Start it as a chat (chat::claude_chat_args), without the plugin and the rule about worktrees.
@@ -652,6 +673,10 @@ impl Daemon {
                 self.guide_by(settings);
                 return None;
             }
+            H::AppFeatures { features } => {
+                self.apps_take(&features);
+                return None;
+            }
             H::WorktreeNameResult { request_id, result } => {
                 if let Some(tx) = self.l().namings.lock().unwrap().remove(&request_id) {
                     let _ = tx.send(result);
@@ -697,7 +722,7 @@ impl Daemon {
                         d.launch_with_profile(
                             &cwd,
                             name.as_deref(),
-                            trust == Some(true),
+                            (trust == Some(true)).into(),
                             agent,
                             false,
                             effort.as_deref(),
@@ -722,6 +747,18 @@ impl Daemon {
                 (
                     request_id,
                     Box::pin(async move { d.answer_handoff(&session_id, &handoff, to).await }),
+                )
+            }
+            H::SessionTrustFolder {
+                request_id,
+                session_id,
+                trust_request,
+                trust,
+            } => {
+                let d = self.clone();
+                (
+                    request_id,
+                    Box::pin(async move { d.answer_trust_request(&session_id, &trust_request, trust).await }),
                 )
             }
             H::SessionInput {
@@ -865,6 +902,7 @@ impl Daemon {
         *self.l().launch_defaults.lock().unwrap() = (None, None);
         *self.l().agent_defaults.lock().unwrap() = AgentDefaults::default();
         self.guide_by(OrchestrationSettings::default());
+        self.apps_take(&[]);
     }
 
     // ---- starting a session ----
@@ -886,7 +924,7 @@ impl Daemon {
         self.launch_with_profile(
             cwd,
             name,
-            trust,
+            trust.into(),
             agent,
             chrome,
             effort,
@@ -995,7 +1033,7 @@ impl Daemon {
         self: &Arc<Self>,
         cwd: &str,
         name: Option<&str>,
-        trust: bool,
+        trust: Trust,
         agent: Option<AgentKind>,
         chrome: bool,
         effort: Option<&str>,
@@ -1218,7 +1256,7 @@ impl Daemon {
 
     /// Starts `claude --remote-control=<rc_name> [claude_args…]` in `dir` in a new terminal, and waits until Claude
     /// Code's file (or `claude agents`) has it with a session id. Claude Code's question whether to trust the folder is
-    /// answered with yes only when `trust` is given; otherwise nothing is started, and `needs_trust` says why. Its
+    /// answered with yes only as `trust` says; otherwise nothing is started, and `needs_trust` says why. Its
     /// question about the folder's new MCP servers is answered with Esc. On failure, the terminal is closed.
     pub async fn start_claude(
         self: &Arc<Self>,
@@ -1440,12 +1478,13 @@ impl Daemon {
                 || home.is_some()
                 || (dialog_open(&screen) && at_bottom(&screen, trust_prompt_re(), 15))
             {
-                if !o.trust {
+                let untrusted = |warnings| StartFailed {
+                    error: "このフォルダーは、まだ Claude Code に信頼されていません。".into(),
+                    needs_trust: Some(warnings),
+                };
+                if o.trust == Trust::No {
                     terminals.kill(terminal).await;
-                    return Err(StartFailed {
-                        error: "このフォルダーは、まだ Claude Code に信頼されていません。".into(),
-                        needs_trust: Some(question.or(home).map(|q| q.warnings).unwrap_or_default()),
-                    });
+                    return Err(untrusted(question.or(home).map(|q| q.warnings).unwrap_or_default()));
                 }
                 if home.is_some() {
                     terminals.kill(terminal).await;
@@ -1453,6 +1492,23 @@ impl Daemon {
                     return Err(fail(
                         "Claude Code が、このリポジトリと一緒にホームのフォルダーも信頼するかを尋ねました。頼まれたフォルダーより広く信頼することになるので、答えずに終わりました。端末で一度 claude を起動し、自分で答えてから、もう一度試してください。",
                     ));
+                }
+                let said = question.as_ref().and_then(|q| q.said.as_ref());
+                let asked_with = match &o.trust {
+                    Trust::Shown(shown) => said == Some(shown),
+                    trust => *trust == Trust::Yes,
+                };
+                if !asked_with {
+                    terminals.kill(terminal).await;
+                    log!(
+                        "\"{rc_name}\": did not trust {dir}: the person is yet to be asked with what Claude Code says of it"
+                    );
+                    return Err(match said {
+                        Some(said) => untrusted(said.clone()),
+                        None => fail(
+                            "このフォルダーは、まだ Claude Code に信頼されていません。Claude Code の確認の文をすべては読み取れなかったので、Gasho の画面では確かめられません。端末で一度 claude を起動し、自分で答えてから、もう一度試してください。",
+                        ),
+                    });
                 }
                 if question.is_none() || self.answer_trust(terminal).await.is_err() {
                     terminals.kill(terminal).await;
@@ -3799,7 +3855,7 @@ impl Daemon {
                     self.launch_with_profile(
                         &cwd,
                         s("name").as_deref(),
-                        flag("trust"),
+                        flag("trust").into(),
                         agent,
                         flag("chrome"),
                         effort.as_deref(),
