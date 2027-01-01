@@ -59,7 +59,7 @@ ask_copy::a_copy_runs_with_the_api_connection_of_its_session	ported	zig/src/sess
 ask_copy::a_copy_runs_with_the_account_of_its_session_and_its_conversation_is_removed_with_it	ported	zig/src/session/ask_copy_tests.zig: "a copy runs with the account of its session and its conversation is removed with it"
 ask_copy::nothing_is_left_when_the_time_is_up	ported	zig/src/session/ask_copy_tests.zig: "nothing is left when the time is up"
 ask_copy::nothing_is_left_when_it_is_stopped_or_no_longer_waited_for	ported	zig/src/session/ask_copy_tests.zig: "nothing is left when it is stopped or no longer waited for"（「止める側が消えた」は Stop を立てることと同じ）
-ask_copy::a_plugins_component_asks_a_copy_and_letting_go_of_it_stops_the_copy	skipped	plugins の作業の wasm_parts.rs（sessions.ask-copy）が未移植
+ask_copy::a_plugins_component_asks_a_copy_and_letting_go_of_it_stops_the_copy	ported	zig/src/plugins/daemon/wasm_parts_tests.zig: "a_plugins_component_asks_a_copy_and_letting_go_of_it_stops_the_copy"
 ask_copy::a_fork_antigravity_makes_while_it_is_being_stopped_is_removed_too	ported	zig/src/session/ask_copy_tests.zig: "a fork antigravity makes while it is being stopped is removed too"
 ask_copy::eight_copies_run_at_once_and_the_others_wait_for_their_turn_within_their_time	ported	zig/src/session/ask_copy_tests.zig: "eight copies run at once and the others wait for their turn within their time"
 ask_copy::what_a_gasho_daemon_that_ended_in_the_middle_left_is_removed_by_the_next	ported	zig/src/session/ask_copy_tests.zig: "the clean-up of another gasho-daemon leaves what runs, and removes what one that ended left"（殺された後の残り物は手で作る）

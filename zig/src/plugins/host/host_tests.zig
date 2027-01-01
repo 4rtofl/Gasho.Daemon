@@ -1085,6 +1085,27 @@ test "a hub part is told nothing when nothing changed while it started" {
     try testing.expectEqual(@as(usize, 0), (try h.told()).len);
 }
 
+test "what a hub part set itself stays when its plugin start comes again" {
+    var s: Setup = .init();
+    defer s.deinit();
+    const bytes = try s.need();
+    const h, _ = try runningProbe(bytes);
+    defer h.deinit();
+    const a = h.arena;
+    const id = try h.ask("probe", "shared-set", "{\"key\":\"k\",\"value\":3}", 15_000, "{}");
+    const set = try h.take(.{ .kind = "plugin.shared.set" }, 5000);
+    try h.msg(.{ .type = "plugin.shared.result", .requestId = str(set.get("requestId")) });
+    try expectJson(a, "{}", try Host.okOf(try h.answer(id, 10_000)));
+    // With the values it was first started with: `k` is not told as changed.
+    _ = try h.startPlugin("probe", "1.0.1", bytes, "{\"mode\":\"a\"}");
+    const from = now();
+    while (!std.mem.eql(u8, str((try h.ok("probe", "info", "{}")).get("version")), "1.0.1")) {
+        try testing.expect(elapsedMs(from) < 20_000);
+        try sleep(50);
+    }
+    try expectJson(a, "3", (try h.ok("probe", "shared-get", "{\"key\":\"k\"}")).get("value"));
+}
+
 test "views contributions and shared values go over the socket" {
     var s: Setup = .init();
     defer s.deinit();

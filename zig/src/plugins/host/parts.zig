@@ -317,8 +317,14 @@ pub const Part = struct {
         const shared = try changedKeys(a, was.shared, now.shared);
         {
             const next = try now.clone(p.gpa());
+            errdefer next.destroy();
+            const into = next.arena.allocator();
             p.mutex.lockUncancelable(p.io());
             defer p.mutex.unlock(p.io());
+            // Only the keys that changed: what the part set itself since (shared.set) stays.
+            var kept = p.start.shared;
+            for (shared) |c| kept = try withKey(a, kept, c.key, c.value);
+            next.shared = try runtime.copy(into, kept);
             p.start.destroy();
             p.start = next;
         }
@@ -1466,7 +1472,7 @@ pub const HubParts = struct {
 /// `dir`, made 0700 with the folders above it.
 fn privateDir(arena: Allocator, io: Io, dir: []const u8, why: *[]const u8) !void {
     fs.makeDirs(io, dir, 0o700) catch |e| {
-        why.* = try std.fmt.allocPrint(arena, "{s}: {t}", .{ dir, e });
+        why.* = try std.fmt.allocPrint(arena, "{s}: {s}", .{ dir, try @import("../../base/why.zig").osError(arena, e) });
         return error.Failed;
     };
 }
@@ -1499,7 +1505,7 @@ fn privateCacheDir(arena: Allocator, io: Io, dir: []const u8, why: *[]const u8) 
         return error.Failed;
     }
     if (owned.mode & 0o077 != 0) fs.setMode(io, dir, 0o700) catch |e| {
-        why.* = try std.fmt.allocPrint(arena, "{s}: {t}", .{ dir, e });
+        why.* = try std.fmt.allocPrint(arena, "{s}: {s}", .{ dir, try @import("../../base/why.zig").osError(arena, e) });
         return error.Failed;
     };
 }

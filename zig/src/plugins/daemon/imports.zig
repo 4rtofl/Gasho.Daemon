@@ -16,7 +16,8 @@ const json = @import("../../base/json.zig");
 const util = @import("../../base/util.zig");
 const proc = @import("../../base/proc.zig");
 const log = @import("../../base/log.zig").log;
-const BaseWhy = @import("../../base/why.zig").Why;
+const why_zig = @import("../../base/why.zig");
+const BaseWhy = why_zig.Why;
 const protocol = @import("../../proto/protocol.zig");
 const github = @import("../../repo/github.zig");
 const api = @import("../wasm/api.zig");
@@ -858,7 +859,6 @@ fn ghWrite(
 fn readAttachment(part: *Part, a: Allocator, url: []const u8) !json.Value {
     // Whatever plugin API it says: 2.0 has no such import.
     if (try denied(part, a, github_read)) |why| return refused(a, why);
-    if (url.len > given_limit) return refused(a, given_too_much);
     switch (try part.plugins.opts.services.attachments.read(a, url)) {
         .image => |image| {
             const res = &part.resources;
@@ -949,7 +949,7 @@ fn command(part: *Part, a: Allocator, name: []const u8, args: []const []const u8
 }
 
 fn spawnError(a: Allocator, name: []const u8, e: anyerror) !ExecError {
-    const text = if (e == error.Stopped) commands_mod.STOPPED else @errorName(e);
+    const text = if (e == error.Stopped) commands_mod.STOPPED else try why_zig.osError(a, e);
     return .{
         .message = try std.fmt.allocPrint(a, "{s} を動かせませんでした：{s}", .{ name, text }),
         .not_found = e == error.FileNotFound,
@@ -988,19 +988,40 @@ fn writeAll(io: Io, file: Io.File, data: []const u8) Io.Cancelable!void {
     };
 }
 
+/// As std's ExitStatus says a signal.
 fn signalName(n: u32) []const u8 {
     return switch (n) {
         1 => " (SIGHUP)",
         2 => " (SIGINT)",
         3 => " (SIGQUIT)",
         4 => " (SIGILL)",
+        5 => " (SIGTRAP)",
         6 => " (SIGABRT)",
+        7 => " (SIGBUS)",
         8 => " (SIGFPE)",
         9 => " (SIGKILL)",
+        10 => " (SIGUSR1)",
         11 => " (SIGSEGV)",
+        12 => " (SIGUSR2)",
         13 => " (SIGPIPE)",
         14 => " (SIGALRM)",
         15 => " (SIGTERM)",
+        16 => " (SIGSTKFLT)",
+        17 => " (SIGCHLD)",
+        18 => " (SIGCONT)",
+        19 => " (SIGSTOP)",
+        20 => " (SIGTSTP)",
+        21 => " (SIGTTIN)",
+        22 => " (SIGTTOU)",
+        23 => " (SIGURG)",
+        24 => " (SIGXCPU)",
+        25 => " (SIGXFSZ)",
+        26 => " (SIGVTALRM)",
+        27 => " (SIGPROF)",
+        28 => " (SIGWINCH)",
+        29 => " (SIGIO)",
+        30 => " (SIGPWR)",
+        31 => " (SIGSYS)",
         else => "",
     };
 }
@@ -1348,12 +1369,75 @@ fn failed(result: json.Value) ?[]const u8 {
     return optField(result, "error") orelse "失敗しました。";
 }
 
-/// A change (send-input, launch, a worktree removed, …): told to the operations log once it is done.
-fn told(part: *Part, a: Allocator, origin: Origin, summary: []const u8, result: json.Value) !void {
-    const note = try operations.note(a, origin, part.id, summary) orelse return;
-    if (!operations.done(result)) return;
-    log("{s}", .{note.line});
-    part.plugins.send(note.message);
+/// A change of a session or a worktree, made in a task of its own (operations.rs `changed`): it goes on, and is told
+/// of, also when the part stops waiting for it.
+const Change = struct {
+    gpa: Allocator,
+    arena: std.heap.ArenaAllocator,
+    refs: std.atomic.Value(u32) = .init(2),
+    done: Io.Event = .unset,
+    plugins: *wp.WasmPlugins,
+    note: ?operations.Note = null,
+    what: What = undefined,
+    outcome: RemoveOutcome = .{ .result = .null },
+
+    const What = union(enum) { command: json.Value, launch: LaunchOptions, remove_unused: RemoveUnused };
+
+    fn release(c: *Change) void {
+        if (c.refs.fetchSub(1, .acq_rel) != 1) return;
+        const gpa = c.gpa;
+        c.arena.deinit();
+        gpa.destroy(c);
+    }
+
+    fn run(c: *Change) Io.Cancelable!void {
+        defer c.release();
+        defer c.done.set(c.plugins.io);
+        const a = c.arena.allocator();
+        const host = c.plugins.opts.host;
+        const got: anyerror!RemoveOutcome = switch (c.what) {
+            .command => |m| if (host.vtable.command(host.ctx, a, m)) |r| .{ .result = r } else |e| e,
+            .launch => |o| if (host.vtable.launch(host.ctx, a, o)) |r| .{ .result = r } else |e| e,
+            .remove_unused => |o| host.vtable.remove_unused(host.ctx, a, o),
+        };
+        c.outcome = got catch |e| if (e == error.Canceled) return error.Canceled else .{ .result = json.from(a, .{
+            .ok = false,
+            .@"error" = @as([]const u8, operations.NO_ANSWER),
+        }) catch .null };
+        if (c.note) |note| if (c.outcome == .result and operations.done(c.outcome.result)) {
+            log("{s}", .{note.line});
+            c.plugins.send(note.message);
+        };
+    }
+};
+
+/// Makes the change and waits for it; what it gave is in `a`. The summary is made before, while what goes is still there.
+fn changeOf(part: *Part, a: Allocator, origin: Origin, summary: []const u8, what: Change.What) !RemoveOutcome {
+    const gpa = part.gpa();
+    const io = part.io();
+    const c = try gpa.create(Change);
+    c.* = .{ .gpa = gpa, .arena = .init(gpa), .plugins = part.plugins };
+    var started = false;
+    defer {
+        if (!started) c.release();
+        c.release();
+    }
+    const ca = c.arena.allocator();
+    var own_origin = origin;
+    if (origin.request) |r| own_origin.request = try ca.dupe(u8, r);
+    c.note = try operations.note(ca, own_origin, try ca.dupe(u8, part.id), try ca.dupe(u8, summary));
+    c.what = switch (what) {
+        .command => |m| .{ .command = try runtime.copy(ca, m) },
+        .launch => |o| .{ .launch = try values.copyDeep(ca, o) },
+        .remove_unused => |o| .{ .remove_unused = try values.copyDeep(ca, o) },
+    };
+    try part.plugins.group.concurrent(io, Change.run, .{c});
+    started = true;
+    try c.done.wait(io);
+    return switch (c.outcome) {
+        .result => |r| .{ .result = try runtime.copy(a, r) },
+        .in_use => |why| .{ .in_use = try a.dupe(u8, why) },
+    };
 }
 
 /// The summary is made before the change, while what goes is still there.
@@ -1361,10 +1445,7 @@ fn commandOf(part: *Part, a: Allocator, origin: Origin, summary: []const u8, m: 
     if ((try json.stringifyAlloc(a, m)).len > given_limit) {
         return json.from(a, .{ .ok = false, .@"error" = @as([]const u8, given_too_much) });
     }
-    const host = part.plugins.opts.host;
-    const result = try host.vtable.command(host.ctx, a, m);
-    try told(part, a, origin, summary, result);
-    return result;
+    return (try changeOf(part, a, origin, summary, .{ .command = m })).result;
 }
 
 fn sessionSummary(part: *Part, a: Allocator, what: []const u8, id: []const u8) ![]const u8 {
@@ -1505,8 +1586,7 @@ fn sessions(part: *Part, r: *runtime.Request, origin: Origin) !void {
         const size = v.cwd.len + optLen(v.name) + optLen(v.agent) + optLen(v.model) + optLen(v.effort) + optLen(v.profile);
         if (size > given_limit) return r.reply(try errValue(a, try variant(a, "failed", str(given_too_much))));
         const summary = try operations.launched(a, v.name, v.cwd);
-        const result = try host.vtable.launch(host.ctx, a, v);
-        try told(part, a, origin, summary, result);
+        const result = (try changeOf(part, a, origin, summary, .{ .launch = v })).result;
         if (json.Value.asBool(result.get("needsTrust") orelse .null) == true) {
             return r.reply(try errValue(a, try variant(a, "needs-trust", try texts(a, result.get("trustWarnings")))));
         }
@@ -1607,21 +1687,17 @@ fn removeUnused(part: *Part, a: Allocator, origin: Origin, path: []const u8, opt
     if (optLen(branch) + totalLen(pushed) + path.len > given_limit) {
         return errValue(a, try variant(a, "failed", str(given_too_much)));
     }
-    const host = part.plugins.opts.host;
     const summary = try worktreeSummary(part, a, path, branch);
-    const outcome = try host.vtable.remove_unused(host.ctx, a, .{
+    const outcome = try changeOf(part, a, origin, summary, .{ .remove_unused = .{
         .path = path,
         .branch = branch,
         .force = json.Value.asBool(options.get("force") orelse .null) == true,
         .pushed = pushed,
         .unused_for_ms = unused_ms,
-    });
+    } });
     switch (outcome) {
         .in_use => |why| return errValue(a, try variant(a, "in-use", str(why))),
-        .result => |result| {
-            try told(part, a, origin, summary, result);
-            return removal(a, result);
-        },
+        .result => |result| return removal(a, result),
     }
 }
 

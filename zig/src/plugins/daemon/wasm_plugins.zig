@@ -14,7 +14,6 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../../base/json.zig");
 const fs = @import("../../base/fs.zig");
-const util = @import("../../base/util.zig");
 const http = @import("../../base/http.zig");
 const log = @import("../../base/log.zig").log;
 const BaseWhy = @import("../../base/why.zig").Why;
@@ -31,6 +30,8 @@ const why_mod = @import("../wasm/why.zig");
 const wit = @import("../wasm/wit.zig");
 const Why = why_mod.Why;
 const imports = @import("imports.zig");
+const trimmed = @import("plugins.zig").trimmed;
+const jsSlice = @import("plugins.zig").jsSlice;
 
 /// A part that ends this many times within the window is not started again (until it is changed).
 const max_crashes = 5;
@@ -168,12 +169,6 @@ fn daemonComponent(entry: protocol.DaemonPluginEntry) ?protocol.PluginComponent 
 pub fn runsComponent(entry: protocol.DaemonPluginEntry) bool {
     const wasm = entry.wasm orelse return false;
     return api.serves(wasm.api) and daemonComponent(entry) != null;
-}
-
-/// The first `max` characters (UTF-16 code units, as `slice` counts them).
-fn jsSlice(arena: Allocator, s: []const u8, max: usize) Allocator.Error![]const u8 {
-    if (util.jsLen(s) <= max) return s;
-    return util.clip(arena, s, max);
 }
 
 /// What a part keeps as long as it runs: when any of it changes, the part is started anew.
@@ -388,8 +383,22 @@ pub const Part = struct {
     pub fn keepShared(p: *Part, key: []const u8, value: json.Value) !void {
         p.mutex.lockUncancelable(p.io());
         defer p.mutex.unlock(p.io());
-        const a = p.values_arena.allocator();
-        try json.put(a, &p.shared, try a.dupe(u8, key), try runtime.copy(a, value));
+        var next: std.heap.ArenaAllocator = .init(p.gpa());
+        errdefer next.deinit();
+        const a = next.allocator();
+        const settings = try runtime.copy(a, p.settings);
+        var shared = try runtime.copy(a, p.shared);
+        try json.put(a, &shared, try a.dupe(u8, key), try runtime.copy(a, value));
+        p.replaceValues(next, settings, shared);
+    }
+
+    /// What the part reads, made anew: what it held before is freed, so that it does not grow with each change. Under
+    /// the mutex.
+    fn replaceValues(p: *Part, arena: std.heap.ArenaAllocator, settings: json.Value, shared: json.Value) void {
+        p.values_arena.deinit();
+        p.values_arena = arena;
+        p.settings = settings;
+        p.shared = shared;
     }
 
     /// Issues lifecycle.changed.
@@ -424,14 +433,19 @@ pub const Part = struct {
             errdefer next.deinit();
             const s = try runtime.copy(next.allocator(), now.settings);
             const h = try runtime.copy(next.allocator(), now.shared);
+            // What the part reads.
+            if (settings_changed or keys.items.len > 0) {
+                var values_next: std.heap.ArenaAllocator = .init(p.gpa());
+                errdefer values_next.deinit();
+                const va = values_next.allocator();
+                const read_settings = try runtime.copy(va, if (settings_changed) now.settings else p.settings);
+                const read_shared = try runtime.copy(va, if (keys.items.len > 0) now.shared else p.shared);
+                p.replaceValues(values_next, read_settings, read_shared);
+            }
             p.told_arena.deinit();
             p.told_arena = next;
             p.told_settings = s;
             p.told_shared = h;
-            // What the part reads.
-            const va = p.values_arena.allocator();
-            if (settings_changed) p.settings = try runtime.copy(va, now.settings);
-            if (keys.items.len > 0) p.shared = try runtime.copy(va, now.shared);
         }
         if (settings_changed) p.changed("settings", null);
         for (keys.items) |k| p.changed("shared", k);
@@ -509,6 +523,8 @@ const Ticket = struct {
     /// A ref, or null with `why`.
     part: ?*Part = null,
     why: []const u8 = not_running,
+    /// The waiter's, for a why that the slot may free before the waiter reads it.
+    arena: ?Allocator = null,
     /// The one behind, given the part once this one has issued its call.
     next: ?*Ticket = null,
 };
@@ -815,7 +831,7 @@ pub const WasmPlugins = struct {
     /// Under the lock.
     fn refuseWaiting(w: *WasmPlugins, s: *Slot, why: []const u8) void {
         for (s.waiting.items) |t| {
-            t.why = why;
+            t.why = if (t.arena) |a| a.dupe(u8, why) catch stopped else stopped;
             t.given.set(w.io);
         }
         s.waiting.clearRetainingCapacity();
@@ -1046,7 +1062,7 @@ pub const WasmPlugins = struct {
         if (loaded.compiled) log("plugin {s}: compiled its component", .{entry.id});
         const data_dir = try std.fmt.allocPrint(a, "{s}/{s}", .{ w.opts.data_dir, entry.id });
         fs.makeDirs(w.io, data_dir, 0o700) catch |e| {
-            said = try std.fmt.allocPrint(a, "{s}: {t}", .{ data_dir, e });
+            said = try std.fmt.allocPrint(a, "{s}: {s}", .{ data_dir, try @import("../../base/why.zig").osError(a, e) });
             return error.Failed;
         };
         const info = try rt.info(a, loaded.component);
@@ -1241,6 +1257,7 @@ pub const WasmPlugins = struct {
                 return .{ .part = t.part.? };
             }
             if (s.starting_key == null) if (s.failed) |f| return .{ .fail = arena.dupe(u8, f.@"error") catch stopped };
+            t.arena = arena;
             s.waiting.append(w.gpa, t) catch return .{ .fail = stopped };
         }
         const timed: ?anyerror = blk: {
@@ -1270,7 +1287,7 @@ pub const WasmPlugins = struct {
             return .{ .fail = no_answer };
         }
         if (t.part) |p| return .{ .part = p };
-        return .{ .fail = arena.dupe(u8, t.why) catch stopped };
+        return .{ .fail = t.why };
     }
 
     /// The call is issued: the next in line may issue its own.
@@ -1354,7 +1371,7 @@ pub const WasmPlugins = struct {
             const write: ?runtime.Write = if (may_write) .{
                 .screen = false,
                 .request = request_id,
-                .until = Io.Clock.awake.now(w.io).addDuration(.fromMilliseconds(@intCast(ms))),
+                .until = from.addDuration(.fromMilliseconds(@intCast(ms))),
             } else null;
             break :blk part.inst.?.call(methods_iface, "call", &args, ms, write) catch null;
         };
@@ -1390,6 +1407,8 @@ pub const WasmPlugins = struct {
         var asked: std.ArrayList(Asked) = .empty;
         defer for (asked.items) |x| {
             x.call.release();
+            // A retired part's drain waits for this call too.
+            _ = x.part.owed.fetchSub(1, .seq_cst);
             x.part.release();
         };
         {
@@ -1403,9 +1422,12 @@ pub const WasmPlugins = struct {
                 const inst = p.inst orelse continue;
                 const args = [_]json.Value{arg};
                 const call = inst.call(hooks_iface, "session-stopped", &args, session_stop_ms, null) catch continue;
-                asked.append(arena, .{ .part = p.ref(), .call = call }) catch {
+                asked.append(arena, .{ .part = p, .call = call }) catch {
                     call.release();
+                    continue;
                 };
+                _ = p.ref();
+                _ = p.owed.fetchAdd(1, .seq_cst);
             }
         }
         var first: ?protocol.PluginStopNotification = null;
@@ -1420,11 +1442,11 @@ pub const WasmPlugins = struct {
                 },
             };
             if (first != null or got == .null) continue;
-            const title = std.mem.trim(u8, json.Value.asString(got.get("title")) orelse "", " \t\r\n");
+            const title = trimmed(json.Value.asString(got.get("title")) orelse "");
             if (title.len == 0) continue;
             var body: ?[]const u8 = null;
             if (json.Value.asString(got.get("body"))) |b| {
-                const cut_body = jsSlice(arena, std.mem.trim(u8, b, " \t\r\n"), stop_body_max) catch return null;
+                const cut_body = jsSlice(arena, trimmed(b), stop_body_max) catch return null;
                 if (cut_body.len > 0) body = cut_body;
             }
             first = .{

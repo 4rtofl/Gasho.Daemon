@@ -211,3 +211,113 @@ test "once_connected_again_the_views_not_asked_for_are_closed" {
     }
     try testing.expect(try f.shows("v1"));
 }
+
+// ---- sessions.ask-copy (daemon/src/daemon/ask_copy/tests.rs; without a component) ------------------------------------
+
+const fs = @import("../../base/fs.zig");
+const util = @import("../../base/util.zig");
+const parts_host = @import("parts_host.zig");
+const ask_mod = @import("ask.zig");
+const imports = @import("imports.zig");
+
+/// What the handle's task asks the copy with, as sessions.ask-copy does.
+fn askThrough(ctx: *anyopaque, arena: std.mem.Allocator, _: std.Io, id: []const u8, prompt: []const u8, options: ask_mod.Options, stop: *const ask_mod.Stop) ask_mod.Result {
+    const host: *wp.PartHost = @ptrCast(@alignCast(ctx));
+    const got = host.vtable.ask_copy(host.ctx, arena, id, prompt, options, stop) catch |e| return .{ .internal = @errorName(e) };
+    return switch (got) {
+        .ok => |a| .{ .ok = a },
+        .user => |w| .{ .user = w },
+        .internal => |w| .{ .internal = w },
+    };
+}
+
+/// A stand-in for claude: it writes down how it was run in a folder of `dir`/ran, then does `body`.
+fn claudeDoes(a: std.mem.Allocator, dir: []const u8, body: []const u8) !void {
+    try util.writeProgram(io, try std.fmt.allocPrint(a, "{s}/claude-stand-in", .{dir}), try std.fmt.allocPrint(
+        a,
+        "#!/bin/sh\nn=\"{s}/ran/$$\"\nmkdir \"$n\"\nfor x in \"$@\"; do printf '%s\\0' \"$x\"; done > \"$n/args\"\necho $$ > \"$n/pid\"\n{s}\n",
+        .{ dir, body },
+    ));
+}
+
+fn entries(a: std.mem.Allocator, dir: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var d = std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true }) catch return out.items;
+    defer d.close(io);
+    var it = d.iterate();
+    while (try it.next(io)) |e| try out.append(a, try a.dupe(u8, e.name));
+    return out.items;
+}
+
+test "a_plugins_component_asks_a_copy_and_letting_go_of_it_stops_the_copy" {
+    var test_daemon: daemon_test.Test = undefined;
+    try test_daemon.init(.{});
+    defer test_daemon.deinit();
+    const d = test_daemon.d;
+    const a = test_daemon.alloc();
+    const dir = test_daemon.dir;
+    try fs.makeDirs(io, try test_daemon.path("ran", .{}), 0o700);
+    try fs.makeDirs(io, try test_daemon.path("claude/projects/-work-app", .{}), 0o700);
+    try fs.write(io, try test_daemon.path("claude/projects/-work-app/s1.jsonl", .{}),
+        \\{"type":"user","message":{"role":"user","content":"ベンチを作って"}}
+        \\{"type":"assistant","message":{"model":"claude-opus-5-5","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 25"}}]}}
+        \\
+    , .{});
+    d.cfg.claude_bin = try test_daemon.path("claude-stand-in", .{});
+    try claudeDoes(a, dir, "cat > \"$n/stdin\"\nprintf '%s' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\" いま: `sleep 25` を実行中\\n\"}'");
+    try test_daemon.trackInfo(state.newSession(.{ .session_id = "s1", .cwd = "/work/app" }));
+
+    var h = try parts_host.Host.init(d);
+    defer h.deinit();
+    var host = h.partHost();
+    try testing.expect(try host.vtable.can_ask_copy(host.ctx, a, "s1") == null);
+    try testing.expect(try host.vtable.can_ask_copy(host.ctx, a, "gone") != null);
+    const options: ask_mod.Options = .{ .model = "haiku", .effort = "high", .timeout_ms = 20_000 };
+    const asker: ask_mod.Asker = .{ .ctx = &host, .run = askThrough };
+    var group: std.Io.Group = .init;
+    defer group.cancel(io);
+
+    const first = try ask_mod.ask(gpa, io, &group, asker, "s1", "いまの様子は？", options);
+    defer first.drop();
+    try expectEqualStrings("いま: `sleep 25` を実行中", (try first.answer(io)).ok);
+    const ran = try entries(a, try test_daemon.path("ran", .{}));
+    try expectEqual(1, ran.len);
+    var args = std.mem.splitScalar(u8, try fs.readFile(a, io, try test_daemon.path("ran/{s}/args", .{ran[0]})), 0);
+    for (0..8) |_| _ = args.next();
+    for ([_][]const u8{ "--model", "haiku", "--effort", "high" }) |want| try expectEqualStrings(want, args.next() orelse "");
+
+    try claudeDoes(a, dir, "sleep 120 & echo $! > \"$n/child\"; touch \"$n/hangs\"; wait");
+    const second = try ask_mod.ask(gpa, io, &group, asker, "s1", "いまの様子は？", options);
+    second.retain();
+    defer second.release();
+    var hung: []const u8 = "";
+    for (0..1200) |_| {
+        for (try entries(a, try test_daemon.path("ran", .{}))) |n| {
+            if (fs.exists(io, try test_daemon.path("ran/{s}/hangs", .{n}))) hung = n;
+        }
+        if (hung.len > 0) break;
+        try t.sleep(50);
+    }
+    try testing.expect(hung.len > 0);
+    // The part lets go of what it asked.
+    second.drop();
+    try expectEqualStrings("覗くのを止めました。", (try second.answer(io)).user);
+
+    // Nothing is left: neither the copy's folders nor its processes.
+    try expectEqual(0, (try entries(a, try test_daemon.path("plugin-data/_copies", .{}))).len);
+    const projects = try entries(a, try test_daemon.path("claude/projects", .{}));
+    try expectEqual(1, projects.len);
+    for ([_][]const u8{ "pid", "child" }) |file| {
+        const text = try fs.readFile(a, io, try test_daemon.path("ran/{s}/{s}", .{ hung, file }));
+        const pid = try std.fmt.parseInt(std.c.pid_t, std.mem.trim(u8, text, " \n"), 10);
+        var gone = false;
+        for (0..200) |_| {
+            if (std.c.kill(pid, @fromBackingInt(0)) != 0) {
+                gone = true;
+                break;
+            }
+            try t.sleep(20);
+        }
+        try testing.expect(gone);
+    }
+}

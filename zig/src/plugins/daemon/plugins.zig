@@ -918,7 +918,11 @@ pub const Plugins = struct {
         defer host.release();
 
         const not_started = try host.ready();
-        if (not_started != null) host.stop();
+        // Ended on a task: it may ignore `stop`, and what failed is told without waiting for its end.
+        if (not_started != null) {
+            const ending = host.acquire();
+            x.tasks.concurrent(x.io, stopTask, .{ending}) catch stopTask(ending);
+        }
         var old: ?*HostProcess = null;
         var stop = false;
         {
@@ -1169,7 +1173,7 @@ fn valid(id: []const u8, hash: []const u8) bool {
 
 /// The first `max` characters (UTF-16 code units, as `slice` counts them), in `arena` or of `s`. A pair cut in half
 /// becomes U+FFFD.
-fn jsSlice(arena: Allocator, s: []const u8, max: usize) Allocator.Error![]const u8 {
+pub fn jsSlice(arena: Allocator, s: []const u8, max: usize) Allocator.Error![]const u8 {
     var units: usize = 0;
     var i: usize = 0;
     while (i < s.len) {
@@ -1200,7 +1204,7 @@ fn stopNotification(arena: Allocator, plugin: []const u8, said: ?json.Value) All
 }
 
 /// `str::trim`: the Unicode White_Space.
-fn trimmed(s: []const u8) []const u8 {
+pub fn trimmed(s: []const u8) []const u8 {
     var start: usize = 0;
     var end: usize = 0;
     var i: usize = 0;
@@ -1566,6 +1570,26 @@ test "the component runs in place of daemon js with no beta feature" {
     st = try none.lastStatus();
     try testing.expect(st.get("wasmApi") == null);
     try testing.expectEqual(@as(usize, 0), none.wasm.entries.len);
+}
+
+// A daemon part that says it failed and does not end: plugin.status says so at once, not after its process is killed.
+test "a daemon part that fails to start is told of before its process ends" {
+    if (!support.haveNode()) return error.SkipZigTest;
+    var t: Probe = undefined;
+    try t.init(true, false);
+    defer t.deinit();
+    t.runner.update(&.{entryOf(v1)});
+    try t.giveCode(v1,
+        \\import fs from "node:fs";
+        \\process.on("SIGTERM", () => {});
+        \\fs.writeSync(3, '{"t":"failed","error":"no"}\n');
+        \\setInterval(() => {}, 1000);
+        \\
+    );
+    const from = Io.Clock.awake.now(testing.io);
+    const s = try t.status(.failed);
+    try testing.expectEqualStrings("no", s.@"error".?);
+    try testing.expect(from.untilNow(testing.io, .awake).toSeconds() < 4);
 }
 
 test "runs reloads restarts and stops a daemon part" {

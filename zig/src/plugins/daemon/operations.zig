@@ -100,7 +100,7 @@ pub fn inShort(arena: Allocator, words: []const u8, max: usize) Allocator.Error!
 
 /// `name` trimmed with the folder, or the folder alone.
 fn named(arena: Allocator, name: ?[]const u8, cwd: []const u8) Allocator.Error![]const u8 {
-    const n = @import("../../base/js.zig").trim(name orelse "");
+    const n = @import("plugins.zig").trimmed(name orelse "");
     if (n.len == 0) return cwd;
     return std.fmt.allocPrint(arena, "{s}（{s}）", .{ n, cwd });
 }
