@@ -1477,3 +1477,6 @@ fn sidebar_ids(v: &Value, hidden: bool) -> Result<Vec<String>, String> {
     }
     Ok(ids)
 }
+
+#[cfg(test)]
+mod tests;

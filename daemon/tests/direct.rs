@@ -4,8 +4,9 @@
 
 // The direct way (4rtofl/Gasho.Epic#2164) with gasho-daemon as a process: `gasho-daemon run` with a home of its own and
 // without a registration, the mock agents in place of the real ones, and a screen of this test connected to its socket.
-// The numbers in the tests are the conditions of 4rtofl/Gasho.Daemon#615; 3 (another user) is tested in
-// src/direct/listen/tests.rs, as a test has one user alone.
+// The numbers in the tests are the conditions of 4rtofl/Gasho.Daemon#615, and with "#642" those of
+// 4rtofl/Gasho.Daemon#642; 3 (another user) is tested in src/direct/listen/tests.rs, as a test has one user alone. An
+// update to another version wants the service manager: scripts/check-direct-update.ts.
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -86,6 +87,9 @@ impl Home {
             .env("GASHO_MOCK_AGENTS", "1")
             .env("GASHO_MOCK_AGENTS_FOLDER", self.work())
             .env("GASHO_MOCK_AGENTS_DELAY_MS", "1")
+            .env("GASHO_LATEST_CHECK", "off")
+            // The shells of the terminals.
+            .env("SHELL", "/bin/sh")
             .stdin(Stdio::null());
         c
     }
@@ -102,6 +106,11 @@ impl Home {
 
     /// `gasho-daemon run`, once its control socket answers: it has started.
     fn run(&self) -> Daemon {
+        self.run_with(&[])
+    }
+
+    /// `run`, with these variables besides.
+    fn run_with(&self, env: &[(&str, &str)]) -> Daemon {
         let log = self.dir.join("log");
         let out = std::fs::OpenOptions::new()
             .create(true)
@@ -110,6 +119,7 @@ impl Home {
             .unwrap();
         let child = self
             .command(&["run"])
+            .envs(env.iter().copied())
             .stdout(out.try_clone().unwrap())
             .stderr(out)
             .spawn()
@@ -148,7 +158,8 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        // The relays of the mock agents' sessions go on without gasho-daemon: they are of this home, and end with it.
+        // The relays of the mock agents' sessions and the terminals go on without gasho-daemon: they are of this home, and
+        // end with it.
         let _ = Command::new("pkill").arg("-f").arg(&self.dir).status();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -339,6 +350,41 @@ impl Screen {
         id
     }
 
+    /// Asks for a terminal on the folder of `session`: the answer.
+    fn open_terminal(&mut self, session: &Value, cols: u16, rows: u16) -> Value {
+        self.asked += 1;
+        let id = format!("r{}", self.asked);
+        let machine = self.id();
+        self.say(json!({
+            "type": "terminal.open", "requestId": id, "plugin": "terminal", "machine": machine, "sessionId": session,
+            "cols": cols, "rows": rows,
+        }));
+        self.wait("the terminal", |m| {
+            m["type"] == "terminal.opened" && m["requestId"] == json!(id)
+        })
+    }
+
+    /// Opens a terminal: its id.
+    fn terminal(&mut self, session: &Value, cols: u16, rows: u16) -> Value {
+        self.machine_is("the terminals", |m| m["canTerminal"] == json!(true));
+        let opened = self.open_terminal(session, cols, rows);
+        assert!(opened["terminal"].is_string(), "{opened}");
+        opened["terminal"].clone()
+    }
+
+    fn types(&mut self, terminal: &Value, keys: &str) {
+        self.say(json!({ "type": "terminal.input", "terminal": terminal, "data": keys }));
+    }
+
+    /// Reads what the terminal shows until `text` is in it.
+    fn shows(&mut self, terminal: &Value, text: &str) {
+        let mut shown = String::new();
+        while !shown.contains(text) {
+            let out = self.wait(text, |m| m["type"] == "terminal.output" && m["terminal"] == *terminal);
+            shown.push_str(out["data"].as_str().unwrap());
+        }
+    }
+
     /// Sends `/mock:ask`, answers the question it asks, and waits for the work to end.
     fn works(&mut self, id: &Value) {
         let machine = self.id();
@@ -369,7 +415,8 @@ fn session(machine: &Value, id: &Value) -> Value {
 type Asked = Arc<Mutex<Vec<(String, Value)>>>;
 
 /// A Gasho server that registers and takes what is handed over, but for the WebSocket, which it closes: what
-/// gasho-daemon asked says that it connects. While `refuses`, it takes nothing handed over.
+/// gasho-daemon asked says that it connects. While `refuses`, it takes nothing handed over. Its /daemon stands in for where
+/// gasho-daemon's releases are: the latest is 99.0.0.
 struct Hub {
     url: String,
     asked: Asked,
@@ -444,6 +491,7 @@ fn answer(c: TcpStream, asked: &Asked, refuses: &AtomicBool, open: &Mutex<Vec<bo
                 ("200 OK", json!({ "ok": true }))
             }
         }
+        "/daemon/latest.json" => ("200 OK", json!({ "version": "99.0.0", "platforms": {} })),
         _ => ("404 Not Found", json!({ "error": "not found" })),
     };
     asked.lock().unwrap().push((path, body));
@@ -779,5 +827,144 @@ fn a_registered_machine_connects_to_its_gasho_server_as_before_and_has_no_direct
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("is incomplete"),
         "{out:?}"
+    );
+}
+
+// #642, 1
+#[test]
+fn a_screen_connected_directly_opens_a_terminal_types_into_it_and_changes_its_size() {
+    let home = Home::new("terminal");
+    home.enable();
+    let _d = home.run();
+    home.opened();
+    let mut screen = Screen::open(&home);
+    let mut other = Screen::open(&home);
+    let id = screen.launch(&home);
+
+    let terminal = screen.terminal(&id, 80, 24);
+    screen.types(&terminal, "echo a$((40 + 2))b; stty size; pwd\r");
+    screen.shows(&terminal, "a42b");
+    screen.types(&terminal, "stty size\r");
+    screen.shows(&terminal, "24 80");
+    screen.say(json!({ "type": "terminal.resize", "terminal": terminal, "cols": 100, "rows": 30 }));
+    screen.types(&terminal, "stty size\r");
+    screen.shows(&terminal, "30 100");
+
+    // A terminal is of the screen that opened it: another neither types into it nor is told what it shows.
+    other.types(&terminal, "echo c$((40 + 3))d\r");
+    other.say(json!({ "type": "ping" }));
+    other.wait("the pong", |m| m["type"] == "pong");
+    assert!(
+        other
+            .told
+            .iter()
+            .all(|m| !m["type"].as_str().unwrap().starts_with("terminal."))
+    );
+    screen.types(&terminal, "echo e$((40 + 4))f\r");
+    let mut shown = String::new();
+    while !shown.contains("e44f") {
+        let out = screen.wait("what the shell wrote", |m| m["type"] == "terminal.output");
+        shown.push_str(out["data"].as_str().unwrap());
+    }
+    assert!(!shown.contains("c43d"), "{shown}");
+
+    // What cannot be opened is told why.
+    let refused = screen.open_terminal(&json!("no-such-session"), 80, 24);
+    assert_eq!(refused["error"], json!("セッションが見つかりません。"));
+    let refused = screen.open_terminal(&id, 1, 24);
+    assert!(refused["error"].as_str().unwrap().contains("端末の大きさ"), "{refused}");
+
+    // Closed, its shell runs on; ended, it is told that it did.
+    screen.say(json!({ "type": "terminal.close", "terminal": terminal }));
+    let again = screen.terminal(&id, 80, 24);
+    assert_ne!(again, terminal);
+    screen.shows(&again, "e44f");
+    screen.say(json!({ "type": "terminal.end", "terminal": again }));
+    screen.wait("the end of the shell", |m| {
+        m["type"] == "terminal.exit" && m["terminal"] == again
+    });
+    // What was typed is in no record.
+    let log = std::fs::read_to_string(home.state().join("direct-log.json")).unwrap_or_default();
+    assert!(
+        !log.contains("stty")
+            && !screen
+                .told
+                .iter()
+                .any(|m| m["type"] == "event" && m.to_string().contains("stty"))
+    );
+}
+
+// #642, 2
+#[test]
+fn a_terminal_runs_on_while_gasho_daemon_restarts_and_a_screen_that_connects_again_goes_on_with_it() {
+    let home = Home::new("terminal-again");
+    home.enable();
+    let d = home.run();
+    home.opened();
+    let mut screen = Screen::open(&home);
+    let id = screen.launch(&home);
+    let terminal = screen.terminal(&id, 80, 24);
+    screen.types(&terminal, "kept=42; echo was$kept\r");
+    screen.shows(&terminal, "was42");
+    d.stop();
+    screen.closed();
+
+    let _d = home.run();
+    home.opened();
+    let mut screen = Screen::open(&home);
+    let of = id.clone();
+    screen.machine_is("the session again", move |m| session(m, &of).is_object());
+    let terminal = screen.terminal(&id, 90, 20);
+    // What it showed before, and the same shell.
+    screen.shows(&terminal, "was42");
+    screen.types(&terminal, "echo is$kept; stty size\r");
+    screen.shows(&terminal, "is42");
+    screen.types(&terminal, "stty size\r");
+    screen.shows(&terminal, "20 90");
+}
+
+// #642, 3
+#[test]
+fn a_newer_version_is_told_to_the_screen_and_its_update_reaches_gasho_daemon() {
+    let home = Home::new("latest");
+    let releases = Hub::start(home.socket());
+    let looked_up = || releases.asked("/daemon/latest.json").len();
+    home.enable();
+    let base = format!("{}/daemon", releases.url);
+    let _d = home.run_with(&[("GASHO_LATEST_CHECK", "on"), ("GASHO_DAEMON_RELEASES", &base)]);
+    home.opened();
+    // Nobody to tell yet.
+    assert_eq!(looked_up(), 0);
+
+    let mut screen = Screen::open(&home);
+    let told = screen.wait("the latest version", |m| {
+        m["type"] == "latest" && m["latest"]["daemon"] == json!("99.0.0")
+    });
+    assert!(told["latest"]["checkedAt"].is_i64(), "{told}");
+    assert!(told["latest"].get("checking").is_none(), "{told}");
+    // Another screen is told what is known, and asking again at once looks up nothing.
+    let mut other = Screen::open(&home);
+    assert_eq!(other.snapshot["latest"]["daemon"], json!("99.0.0"));
+    other.say(json!({ "type": "latest.check" }));
+    other.wait("the latest version again", |m| m["type"] == "latest");
+    assert_eq!(looked_up(), 1);
+
+    // This gasho-daemon is no service: whether it can be updated, and why not, is gasho-daemon's to say.
+    screen.machine_is("the update", |m| m["update"]["canUpdate"] == json!(false));
+    let why = screen.machine["update"]["reason"].clone();
+    assert!(why.as_str().unwrap().contains("git pull"), "{why}");
+    let machine = screen.id();
+    let update = |version: &str| json!({ "type": "daemon.update", "machine": machine, "version": version });
+    assert_eq!(screen.ask(update("99.0.0"))["error"], why);
+    assert_eq!(
+        screen.ask(update("latest"))["error"],
+        json!("版の指定が正しくありません。")
+    );
+    let record = screen.wait("the record of the update", |m| {
+        m["event"]["event"] == "Gasho:daemon.update"
+    });
+    assert!(
+        record["event"]["summary"].as_str().unwrap().contains("→ 99.0.0"),
+        "{record}"
     );
 }

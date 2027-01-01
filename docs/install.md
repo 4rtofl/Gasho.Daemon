@@ -189,4 +189,4 @@ node scripts/serve-releases.ts dist/releases --port 17760   # http://127.0.0.1:1
 echo GASHO_DAEMON_RELEASES=http://127.0.0.1:17760/daemon >> ~/.config/gasho/daemon.env
 ```
 
-`scripts/check-update.sh` は、これを使って、install.sh で入れた版から `gasho-daemon update` で次の版に更新して戻すまでを確かめます（PR の CI の `darwin-arm64` の update の step）。
+`scripts/check-update.sh` は、これを使って、install.sh で入れた版から `gasho-daemon update` で次の版に更新して戻すまでを確かめます（PR の CI の `darwin-arm64` の update の step）。`scripts/check-direct-update.ts` は、登録していないマシンで、直接の通り道（[direct-connection.md](direct-connection.md)）につないだ画面から更新し、途中で止めた新しい版が前の版に戻ること、セッションとターミナルが続くことを確かめます。
