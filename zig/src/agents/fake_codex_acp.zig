@@ -79,7 +79,19 @@ pub const World = struct {
     /// What the turns of "区切り" wait for, after their first words (release).
     gate: fake.Notify = .{},
     next: u64 = 0,
+    /// Approved before the login came to wait for it.
+    approved: bool = false,
+    /// The device-code login that waits for the person.
+    login: ?*Login = null,
+    /// The logins that can still be cancelled, by their request id.
+    logins: std.array_hash_map.String(*Login) = .empty,
 };
+
+/// A device-code login that waits: for the person (`approved`), or for the client to cancel the request.
+const Login = struct { done: Io.Event = .unset, approved: bool = false };
+
+pub const DEVICE_URL = "https://auth.openai.com/codex/device";
+pub const DEVICE_CODE = "ABCD-1234";
 
 const Ask = struct { done: Io.Event = .unset, answer: Value = .null };
 
@@ -92,6 +104,7 @@ const Conn = struct {
     asks: std.array_hash_map.String(*Ask) = .empty,
     next_ask: u64 = 0,
     forms: bool = false,
+    urls: bool = false,
     subagents: bool = false,
     compaction: bool = false,
     cursors: bool = false,
@@ -434,6 +447,47 @@ pub const FakeCodexAcp = struct {
         c.out.close(f.gpa, f.io, null);
     }
 
+    /// The person finished the login on the page the elicitation named.
+    pub fn approveLogin(f: *FakeCodexAcp) void {
+        f.lock();
+        defer f.unlock();
+        if (f.world.login) |l| {
+            l.approved = true;
+            l.done.set(f.io);
+            f.world.login = null;
+        } else f.world.approved = true;
+    }
+
+    /// Tells every open connection `method` (quota/status_update), as codex-acp tells its clients.
+    pub fn notify(f: *FakeCodexAcp, method: []const u8, params_: Value) void {
+        var arena: std.heap.ArenaAllocator = .init(f.gpa);
+        defer arena.deinit();
+        const a = arena.allocator();
+        f.lock();
+        defer f.unlock();
+        for (f.conns.items) |c| c.send(a, object(a, .{ .method = method, .params = params_ }));
+    }
+
+    /// The quota of a plan with a five-hour and a weekly window, `used` of the first used, as codex-acp's AccountQuota
+    /// makes it of Codex's rate limits. In `a`.
+    pub fn quotaOf(a: Allocator, used: f64) Value {
+        const text = std.fmt.allocPrint(a,
+            \\{{"pools":[{{"poolId":"codex","meters":[{{"meterId":"primary","usedPercent":{d},"window":"PT5H","label":"5h limit","resetsAt":"2026-12-20T18:00:00.000Z"}},{{"meterId":"secondary","usedPercent":3,"window":"P7D","label":"Weekly limit"}}]}},{{"poolId":"codex_other","label":"Other","meters":[{{"meterId":"primary","usedPercent":90,"window":"PT5H"}}]}},{{"poolId":"credits","label":"Credits","state":"available","meters":[{{"meterId":"balance","unit":"credits","remaining":10}}]}}]}}
+        , .{used}) catch @panic("OOM");
+        return json.parse(a, text) catch @panic("bad JSON of a test");
+    }
+
+    /// The requests of `method`, in order. In `a`.
+    pub fn received(f: *FakeCodexAcp, a: Allocator, method: []const u8) []const Value {
+        f.lock();
+        defer f.unlock();
+        var out: std.ArrayList(Value) = .empty;
+        for (f.world.received.items) |m| {
+            if (Value.asString(m.get("method"))) |name| if (eq(name, method)) out.append(a, m) catch @panic("OOM");
+        }
+        return out.items;
+    }
+
     /// Lets the turns of "区切り" go on past what they wrote first.
     pub fn release(f: *FakeCodexAcp) void {
         f.world.gate.notifyOne(f.io);
@@ -537,6 +591,7 @@ fn onMessage(c: *Conn, m: Value) Io.Cancelable!void {
         const urls = pointer(p, &.{ "clientCapabilities", "elicitation", "url" }) != null;
         f.lock();
         c.forms = pointer(p, &.{ "clientCapabilities", "elicitation", "form" }) != null;
+        c.urls = urls;
         c.subagents = isObject(pointer(p, &.{ "clientCapabilities", "subagents" }));
         c.compaction = isObject(pointer(p, &.{ "clientCapabilities", "session", "compaction" }));
         c.cursors = isObject(pointer(p, &.{ "clientCapabilities", "session", "cursors" }));
@@ -574,6 +629,24 @@ fn onMessage(c: *Conn, m: Value) Io.Cancelable!void {
             return;
         }
         c.result(a, id, c.status(a));
+    } else if (eq(method, "authenticate")) {
+        if (!eq(strOf(p, &.{"methodId"}) orelse "", "chat-gpt-device-code")) return c.fail(a, id, -32602, "Unknown authentication method");
+        f.lock();
+        const urls = c.urls;
+        const logged_in = f.world.logged_in;
+        f.unlock();
+        if (!urls) return c.fail(a, id, -32600, "Device code authentication requires URL elicitation support");
+        if (logged_in) return c.result(a, id, json.empty_object);
+        f.group.concurrent(f.io, deviceLogin, .{ c, m }) catch @panic("a task could not start");
+    } else if (eq(method, "$/cancel_request")) {
+        const key: []const u8 = switch (p.get("requestId") orelse Value.null) {
+            .int => |n| std.fmt.allocPrint(a, "{d}", .{n}) catch @panic("OOM"),
+            .string => |x| x,
+            else => return,
+        };
+        f.lock();
+        defer f.unlock();
+        if (f.world.logins.get(key)) |l| l.done.set(f.io);
     } else if (eq(method, "logout")) {
         f.lock();
         f.world.logged_in = false;
@@ -735,6 +808,61 @@ fn onMessage(c: *Conn, m: Value) Io.Cancelable!void {
     } else {
         c.fail(a, id, -32601, std.fmt.allocPrint(a, "Method not found: {s}", .{method}) catch @panic("OOM"));
     }
+}
+
+/// A device-code login: the page and the code go to the client as a URL elicitation scoped to the request; once the
+/// client accepted it, the login waits for the person (approveLogin), or for the client to cancel the request.
+fn deviceLogin(c: *Conn, m: Value) Io.Cancelable!void {
+    const f = c.f;
+    var arena: std.heap.ArenaAllocator = .init(f.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const id = m.get("id") orelse Value.null;
+    const key: []const u8 = switch (id) {
+        .int => |n| std.fmt.allocPrint(a, "{d}", .{n}) catch @panic("OOM"),
+        .string => |x| x,
+        else => return,
+    };
+    // The client may cancel from here on.
+    const login = made: {
+        f.lock();
+        defer f.unlock();
+        const login = f.one(Login);
+        login.* = .{};
+        f.world.logins.put(f.arena.allocator(), f.dupe(key), login) catch @panic("OOM");
+        break :made login;
+    };
+    const answer = try c.ask(a, "elicitation/create", object(a, .{
+        .mode = "url",
+        .requestId = id,
+        .elicitationId = "L1",
+        .url = DEVICE_URL,
+        .message = "Sign in to ChatGPT and enter this code: " ++ DEVICE_CODE,
+    }));
+    const complete = object(a, .{ .method = "elicitation/complete", .params = .{ .elicitationId = "L1" } });
+    if (!eq(Value.asString(answer.get("action")) orelse "", "accept")) {
+        c.send(a, complete);
+        return c.fail(a, id, -32000, "Sign-in did not complete");
+    }
+    {
+        f.lock();
+        defer f.unlock();
+        if (f.world.approved) {
+            f.world.approved = false;
+            login.approved = true;
+            login.done.set(f.io);
+        } else if (!login.done.isSet()) f.world.login = login;
+    }
+    try login.done.wait(f.io);
+    f.lock();
+    const approved = login.approved;
+    if (approved) f.world.logged_in = true;
+    if (f.world.login == login) f.world.login = null;
+    f.unlock();
+    c.send(a, complete);
+    if (!approved) return c.fail(a, id, -32800, "Request cancelled");
+    c.result(a, id, json.empty_object);
+    c.send(a, object(a, .{ .method = "auth/status_update", .params = c.status(a) }));
 }
 
 fn isObject(v: ?Value) bool {

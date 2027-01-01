@@ -33,6 +33,8 @@ const terminal = @import("../session/terminal.zig");
 const session_args = @import("../session/session_args.zig");
 const chat_mod = @import("../session/chat.zig");
 const codex_area = @import("../codex/area.zig");
+const accounts_area = @import("../system/accounts_area.zig");
+const orchestration_area = @import("../system/orchestration_area.zig");
 const repo_area = @import("../repo/area.zig");
 const acp = @import("../codex/acp_rpc.zig");
 const relay = @import("../codex/acp_relay.zig");
@@ -204,6 +206,15 @@ const Fixture = struct {
         var own: std.heap.ArenaAllocator = .init(gpa);
         defer own.deinit();
         for (env) |e| try pairs.append(own.allocator(), .{ e.name, e.value });
+        // The processes that read and log in the accounts are in no folder of a session's.
+        if (std.mem.eql(u8, cwd, "/")) {
+            f.mutex.lockUncancelable(io);
+            defer f.mutex.unlock(io);
+            const al = f.a();
+            const kept = try al.alloc(proc.EnvVar, env.len);
+            for (env, kept) |x, *o| o.* = .{ .name = try al.dupe(u8, x.name), .value = try al.dupe(u8, x.value) };
+            try f.envs.append(gpa, kept);
+        }
         const p = try codex.process(pairs.items);
         return try acp.AcpRpc.over(gpa, io, &f.d.tasks, "Codex", p.transport(), handler);
     }
@@ -255,6 +266,8 @@ const Fixture = struct {
         l.plugin_dir = try f.path("claude-plugin");
         l.mcp_program = f.mcp_program;
         f.d.session.wiring = try wiring_mod.Wiring.create(l);
+        try accounts_area.init(f.d);
+        try orchestration_area.init(f.d);
         try codex_area.init(f.d);
         f.d.agents.stand = .{ .ctx = f, .start = connect, .launch = f.fake_launch.launch() };
         try agents_area.init(f.d);
@@ -1696,4 +1709,310 @@ test "a_chat_and_a_session_of_qwen_code_are_not_started_with_the_orchestration_t
     try testing.expect(!r.get("ok").?.bool);
     try expectContains(str(r, "error"), "Qwen Code のセッションでは");
     try testing.expectEqual(0, (try f.controlSessions()).len);
+}
+
+// ---- Codex's accounts over codex-acp (4rtofl/Gasho.Daemon#349) ---------------------------------------------------
+
+/// A saved account of Codex besides "home" (the default).
+const WORK = "11111111-2222-3333-4444-555555555555";
+
+/// The CODEX_HOME each process of the stand-in that read or logged in an account was started with (null: Codex's own).
+fn accountHomes(f: *Fixture) ![]const ?[]const u8 {
+    f.mutex.lockUncancelable(io);
+    defer f.mutex.unlock(io);
+    var out: std.ArrayList(?[]const u8) = .empty;
+    for (f.envs.items) |env| {
+        var home: ?[]const u8 = null;
+        for (env) |e| if (std.mem.eql(u8, e.name, "CODEX_HOME")) {
+            home = e.value;
+        };
+        try out.append(f.a(), home);
+    }
+    return out.items;
+}
+
+/// The capabilities sent last once `ok` holds of them (emitted again until then).
+fn capabilitiesUntil(f: *Fixture, what: []const u8, comptime okay: fn (Value) bool) !Value {
+    var w: Fixture.Wait = .{};
+    while (true) {
+        f.d.emitCapabilities();
+        try f.sentNow();
+        var i = f.seen.items.len;
+        while (i > 0) {
+            i -= 1;
+            const m = f.seen.items[i];
+            if (!std.mem.eql(u8, str(m, "type"), "capabilities")) continue;
+            if (okay(m)) return m;
+            break;
+        }
+        try w.tick(what);
+    }
+}
+
+fn codexAccountsOf(caps: Value) []const Value {
+    const accounts = caps.get("accounts") orelse return &.{};
+    const codex = accounts.get("codex") orelse return &.{};
+    return if (Value.asArray(codex.get("accounts"))) |x| x else &.{};
+}
+
+fn codexLogin(caps: Value) ?Value {
+    const accounts = caps.get("accounts") orelse return null;
+    const codex = accounts.get("codex") orelse return null;
+    const login = codex.get("login") orelse return null;
+    return if (login == .null) null else login;
+}
+
+const LOGIN_START = .{ .type = "account.login.start", .requestId = "login", .agent = "codex" };
+
+/// A fixture with codex-acp on; the stand-in logged in or not.
+fn accountsFixture(f: *Fixture, logged_in: bool) !void {
+    try f.init();
+    try f.withCodex();
+    try f.set(settings.codex_acp, true);
+    f.codex.?.world.logged_in = logged_in;
+    try f.daemon(null);
+}
+
+test "the_sessions_of_codex_over_codex_acp_run_in_a_process_of_each_account_with_its_codex_home" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.withCodex();
+    try f.set(settings.codex_acp, true);
+    try fs.makeDirs(io, try f.path("accounts/codex/" ++ WORK), 0o700);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try f.path("accounts.json"), .data = "{\"codex\":{\"default\":\"home\",\"accounts\":[\"" ++ WORK ++ "\"]}}" });
+    try f.daemon(null);
+    // The process that reads codex-acp's models once Codex is found is not one of the sessions'.
+    try f.d.refreshCodex();
+    var w: Fixture.Wait = .{};
+    while (acpParams(&f, "session/options").len == 0) try w.tick("the models");
+    try untilAcpEnded(&f);
+    const launches = [_]struct { id: []const u8, account: ?[]const u8 }{
+        .{ .id = "w1", .account = WORK }, .{ .id = "h1", .account = null }, .{ .id = "w2", .account = WORK },
+    };
+    for (launches) |l| try ok(try f.ask(.{ .type = "session.launch", .requestId = l.id, .cwd = f.folder, .trust = true, .agent = "codex", .account = l.account }));
+    try testing.expectEqual(3, acpParams(&f, "session/new").len);
+    {
+        f.codex.?.lock();
+        defer f.codex.?.unlock();
+        try testing.expectEqual(2, f.codex.?.world.running);
+    }
+    const envs = f.codex.?.envsOf(f.a(), "session/new");
+    const homeOf = struct {
+        fn of(env: []const [2][]const u8) ?[]const u8 {
+            for (env) |e| if (std.mem.eql(u8, e[0], "CODEX_HOME")) return e[1];
+            return null;
+        }
+    }.of;
+    for ([_]usize{ 0, 2 }) |i| try testing.expect(std.mem.endsWith(u8, homeOf(envs[i]).?, "codex/" ++ WORK));
+    // The default account ("home") runs with Codex's own CODEX_HOME.
+    try testing.expectEqual(null, homeOf(envs[1]));
+    f.d.session.central.?.emitSessions();
+    try f.sentNow();
+    var work: usize = 0;
+    var home: usize = 0;
+    for (f.lastSessions()) |s| {
+        if (!std.mem.eql(u8, str(s, "agent"), "codex")) continue;
+        if (std.mem.eql(u8, str(s, "account"), WORK)) work += 1;
+        if (std.mem.eql(u8, str(s, "account"), "home")) home += 1;
+    }
+    try testing.expectEqual(2, work);
+    try testing.expectEqual(1, home);
+}
+
+test "with_codex_acp_on_a_login_of_codex_shows_the_page_and_the_code_codex_acp_gives" {
+    var f: Fixture = undefined;
+    try accountsFixture(&f, false);
+    defer f.deinit();
+    // Codex is looked for now, not waited for.
+    try f.d.refreshCodex();
+    const r = try f.ask(LOGIN_START);
+    try ok(r);
+    const login = r.get("login").?;
+    const page = @import("fake_codex_acp.zig");
+    try testing.expectEqualStrings(page.DEVICE_URL, str(login, "url"));
+    try testing.expectEqualStrings(page.DEVICE_CODE, str(login, "userCode"));
+    try testing.expect(!login.get("needsCode").?.bool);
+    // Asked of codex-acp, with the URL elicitation Gasho takes for it; not of the app-server.
+    const auth = acpParams(&f, "authenticate");
+    try testing.expectEqual(1, auth.len);
+    try testing.expectEqualStrings("chat-gpt-device-code", str(auth[0], "methodId"));
+    // (A process of the account's sessions, which reads codex-acp's models, is not told it.)
+    var told = false;
+    for (acpParams(&f, "initialize")) |i| {
+        const caps = i.get("clientCapabilities") orelse continue;
+        const elicitation = caps.get("elicitation") orelse continue;
+        if (elicitation.get("url")) |u| told = told or u == .object;
+    }
+    try testing.expect(told);
+    // In the folder of the account it logs in, as its CODEX_HOME.
+    const folder = try f.path("accounts/codex");
+    var in_folder = false;
+    for (try accountHomes(&f)) |h| {
+        if (h) |x| in_folder = in_folder or std.mem.startsWith(u8, x, folder);
+    }
+    try testing.expect(in_folder);
+    // The login is shown with its page and code, as Codex's are now.
+    const caps = try capabilitiesUntil(&f, "the login", struct {
+        fn of(c: Value) bool {
+            const l = codexLogin(c) orelse return false;
+            return std.mem.eql(u8, str(l, "url"), @import("fake_codex_acp.zig").DEVICE_URL);
+        }
+    }.of);
+    try testing.expectEqualStrings(page.DEVICE_CODE, str(codexLogin(caps).?, "userCode"));
+}
+
+test "with_codex_acp_on_a_login_once_finished_lists_the_account_logged_in_with_its_email_and_plan" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.withCodex();
+    try f.set(settings.codex_acp, true);
+    f.codex.?.world.logged_in = false;
+    // auth/status says "unknown" at first, and the state in auth/status_update.
+    f.codex.?.world.slow_status = true;
+    f.codex.?.world.email = "new@example.com";
+    f.codex.?.world.plan = "pro";
+    try f.daemon(null);
+    try f.d.refreshCodex();
+    try ok(try f.ask(LOGIN_START));
+    f.codex.?.approveLogin();
+    const caps = try capabilitiesUntil(&f, "the new account", struct {
+        fn of(c: Value) bool {
+            return codexAccountsOf(c).len == 2 and codexLogin(c) == null;
+        }
+    }.of);
+    const added = codexAccountsOf(caps)[1];
+    try testing.expectEqualStrings("available", str(added, "status"));
+    try testing.expectEqualStrings("new@example.com", str(added, "email"));
+    try testing.expectEqualStrings("pro", str(added, "plan"));
+    // Kept, with its folder.
+    _ = try Io.Dir.cwd().statFile(io, try f.path(try std.fmt.allocPrint(f.a(), "accounts/codex/{s}", .{str(added, "id")})), .{});
+    // The person's login is never read nor told.
+    try testing.expect(std.mem.find(u8, try json.stringifyAlloc(f.a(), caps), "auth.json") == null);
+}
+
+test "with_codex_acp_on_giving_a_login_up_cancels_its_request_in_codex_acp_and_ends_it" {
+    var f: Fixture = undefined;
+    try accountsFixture(&f, false);
+    defer f.deinit();
+    try f.d.refreshCodex();
+    const r = try f.ask(LOGIN_START);
+    try ok(r);
+    const login_id = str(r.get("login").?, "loginId");
+    const request = f.codex.?.received(f.a(), "authenticate")[0].get("id").?;
+    try ok(try f.ask(.{ .type = "account.login.cancel", .requestId = "cancel", .loginId = login_id }));
+    var w: Fixture.Wait = .{};
+    cancelled: while (true) {
+        for (acpParams(&f, "$/cancel_request")) |p| if (p.get("requestId").?.eql(request)) break :cancelled;
+        try w.tick("the cancel");
+    }
+    const no_login = struct {
+        fn of(c: Value) bool {
+            return codexLogin(c) == null;
+        }
+    }.of;
+    var caps = try capabilitiesUntil(&f, "no login", no_login);
+    try testing.expectEqual(1, codexAccountsOf(caps).len);
+    // Its folder is taken away, and approving it afterwards saves nothing.
+    f.codex.?.approveLogin();
+    try io.sleep(.fromMilliseconds(200), .awake);
+    var left: usize = 0;
+    if (Io.Dir.cwd().openDir(io, try f.path("accounts/codex"), .{ .iterate = true })) |dir_| {
+        var dir = dir_;
+        defer dir.close(io);
+        var it = dir.iterate();
+        while (try it.next(io)) |_| left += 1;
+    } else |_| {}
+    try testing.expectEqual(0, left);
+    caps = try capabilitiesUntil(&f, "still home alone", no_login);
+    try testing.expectEqual(1, codexAccountsOf(caps).len);
+}
+
+test "with_codex_acp_on_a_logout_goes_to_codex_acp_and_the_account_shows_logged_out" {
+    var f: Fixture = undefined;
+    try accountsFixture(&f, true);
+    defer f.deinit();
+    try f.d.refreshCodex();
+    _ = try capabilitiesUntil(&f, "home logged in", struct {
+        fn of(c: Value) bool {
+            const list = codexAccountsOf(c);
+            return list.len > 0 and std.mem.eql(u8, str(list[0], "status"), "available");
+        }
+    }.of);
+    try ok(try f.ask(.{ .type = "account.logout", .requestId = "logout", .agent = "codex", .account = "home" }));
+    try testing.expectEqual(1, f.codex.?.received(f.a(), "logout").len);
+    // In Codex's own CODEX_HOME, as "home" runs.
+    const homes = try accountHomes(&f);
+    try testing.expect(homes.len > 0);
+    for (homes) |h| try testing.expectEqual(null, h);
+    const caps = try capabilitiesUntil(&f, "home logged out", struct {
+        fn of(c: Value) bool {
+            const list = codexAccountsOf(c);
+            return list.len > 0 and std.mem.eql(u8, str(list[0], "status"), "loginRequired");
+        }
+    }.of);
+    const email = codexAccountsOf(caps)[0].get("email");
+    try testing.expect(email == null or email.? == .null);
+}
+
+/// The usage sent after the first `from` messages seen.
+fn nextUsage(f: *Fixture, from: usize) !Value {
+    var w: Fixture.Wait = .{};
+    while (true) {
+        try f.sentNow();
+        for (f.seen.items[from..]) |m| if (std.mem.eql(u8, str(m, "type"), "usage")) return m;
+        try w.tick("the usage");
+    }
+}
+
+fn untilPercent(f: *Fixture, percent: f64) !void {
+    var w: Fixture.Wait = .{};
+    while (true) {
+        const list = acpSessions(f).sessions(f.a());
+        if (list.len > 0) if (list[0].codex_limits) |l| if (l.primary) |x| if (x.percent == percent) return;
+        try w.tick("the session's limits");
+    }
+}
+
+test "with_codex_acp_on_the_usage_comes_from_quota_status_as_now_and_is_shown_again_on_an_update" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    try f.withCodex();
+    try f.set(settings.codex_acp, true);
+    const Quota = @import("fake_codex_acp.zig").FakeCodexAcp;
+    f.codex.?.world.quota = Quota.quotaOf(f.a(), 42);
+    try f.daemon(null);
+    const ask_usage = .{ .type = "usage.get", .agent = "codex", .account = "home" };
+    // The account's, before any session runs: read with quota/status, in the shape of Codex's limits.
+    try f.sentNow();
+    var from = f.seen.items.len;
+    try f.onHub(ask_usage);
+    var u = try nextUsage(&f, from);
+    const primary = u.get("codex").?.get("primary").?;
+    const secondary = u.get("codex").?.get("secondary").?;
+    try expectJson(&f, "{\"percent\":42.0,\"minutes\":300,\"resetsAt\":1797789600000}", primary);
+    try testing.expectEqualStrings("3.0", try json.stringifyAlloc(f.a(), secondary.get("percent").?));
+    try testing.expectEqual(10080, secondary.get("minutes").?.int);
+    try testing.expectEqualStrings("plus", str(u.get("codex").?, "plan"));
+    try testing.expect(f.codex.?.received(f.a(), "quota/status").len > 0);
+
+    // A session shows them as a session of Codex shows them.
+    try ok(try launchCodex(&f, "launch"));
+    try untilPercent(&f, 42);
+
+    // codex-acp tells them again: shown again, in the session and for the account.
+    {
+        f.codex.?.lock();
+        defer f.codex.?.unlock();
+        f.codex.?.world.quota = Quota.quotaOf(f.a(), 55);
+    }
+    f.codex.?.notify("quota/status_update", Quota.quotaOf(f.a(), 55));
+    try untilPercent(&f, 55);
+    try f.sentNow();
+    from = f.seen.items.len;
+    try f.onHub(ask_usage);
+    u = try nextUsage(&f, from);
+    try testing.expectEqualStrings("55.0", try json.stringifyAlloc(f.a(), u.get("codex").?.get("primary").?.get("percent").?));
 }

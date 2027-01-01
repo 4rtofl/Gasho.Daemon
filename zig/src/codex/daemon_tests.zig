@@ -25,6 +25,8 @@ const launch_zig = @import("../session/launch.zig");
 const terminal = @import("../session/terminal.zig");
 const session_args = @import("../session/session_args.zig");
 const codex_area = @import("area.zig");
+const accounts_area = @import("../system/accounts_area.zig");
+const orchestration_area = @import("../system/orchestration_area.zig");
 const fake = @import("fake_server.zig");
 
 const io = testing.io;
@@ -171,6 +173,8 @@ const Fixture = struct {
         l.plugin_dir = try f.path("claude-plugin");
         l.mcp_program = f.mcp_program;
         f.d.session.wiring = try wiring_mod.Wiring.create(l);
+        try accounts_area.init(f.d);
+        try orchestration_area.init(f.d);
         try codex_area.init(f.d);
         c.mutex.lockUncancelable(io);
         c.refreshed = true;
@@ -1407,4 +1411,198 @@ test "a_plugin_starts_codex_with_what_it_set_over_the_defaults" {
         if (want[0]) |m| try testing.expectEqualStrings(m, str(x, "model")) else try testing.expect(x.get("model") == null);
         try testing.expectEqualStrings(want[1], str(x.get("config").?, "model_reasoning_effort"));
     }
+}
+
+// ---- an app-server for each account (4rtofl/Gasho.Epic#499) ------------------------------------------------------
+
+/// A saved account of Codex besides "home" (the default).
+const WORK = "11111111-2222-3333-4444-555555555555";
+
+fn workThread(_: ?*anyopaque, al: Allocator, params: Value, _: *FakeAppServer) fake.Reply {
+    const cwd = util.strOf(params.get("cwd")) orelse "";
+    const text = std.fmt.allocPrint(al, "{{\"thread\":{{\"id\":\"thread-w\",\"cwd\":\"{s}\",\"status\":{{\"type\":\"idle\"}}}},\"model\":\"gpt-test\"}}", .{cwd}) catch @panic("OOM");
+    return .{ .ok = json.parse(al, text) catch @panic("bad JSON of a test") };
+}
+
+fn workLimits(_: ?*anyopaque, al: Allocator, _: Value, _: *FakeAppServer) fake.Reply {
+    return .{ .ok = json.parse(al, "{\"rateLimits\":{\"limitId\":\"codex\",\"primary\":{\"usedPercent\":70},\"planType\":\"pro\"}}") catch @panic("bad JSON of a test") };
+}
+
+/// WORK saved, whose `codex` answers with the app-server of the account its CODEX_HOME is: `work` for WORK's folder, the
+/// fixture's otherwise.
+fn withWork(f: *Fixture) !*FakeAppServer {
+    const work = try FakeAppServer.start(gpa, io, try f.path("work.sock"));
+    work.handle("thread/start", .{ .ctx = null, .call = workThread });
+    try fs.makeDirs(io, try f.path("accounts/codex/" ++ WORK), 0o700);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try f.path("accounts.json"), .data = "{\"codex\":{\"default\":\"home\",\"accounts\":[\"" ++ WORK ++ "\"]}}" });
+    try util.writeProgram(io, try f.path("codex"), try std.fmt.allocPrint(
+        f.a(),
+        "#!/bin/sh\ncase \"$1\" in\n--version) echo 'codex-cli 0.170.0';;\nlogin) echo 'Logged in using ChatGPT' >&2;;\napp-server) case \"$CODEX_HOME\" in *" ++ WORK ++ ") echo '{s}';; *) echo '{s}';; esac;;\nesac\n",
+        .{
+            try f.stringify(.{ .status = "started", .socketPath = try f.path("work.sock") }),
+            try f.stringify(.{ .status = "started", .socketPath = try f.path("s.sock") }),
+        },
+    ));
+    return work;
+}
+
+test "a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_nothing" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const work = try withWork(&f);
+    defer work.stop();
+    try f.daemon();
+
+    // Also before the Gasho server tells any Beta feature (Stable).
+    f.d.emitCapabilities();
+    try f.sentNow();
+    var picks: ?Value = null;
+    for (f.seen.items) |m| {
+        if (std.mem.eql(u8, str(m, "type"), "capabilities")) picks = m.get("canPickCodexAccount");
+    }
+    try f.expect("true", picks);
+    try f.expect("false", (try f.ask(launchCodex(f.folder, "nope", "nope"))).get("ok"));
+
+    try f.expect("{\"ok\":true,\"sessionId\":\"thread-w\"}", try f.ask(launchCodex(f.folder, "work", WORK)));
+    try f.expect("{\"ok\":true,\"sessionId\":" ++ T ++ "}", try f.ask(launchCodex(f.folder, "home", null)));
+    try testing.expectEqual(1, f.called("thread/start").len);
+    try testing.expectEqual(1, work.called(f.a(), "thread/start").len);
+    f.d.session.central.?.emitSessions();
+    try f.sentNow();
+    try testing.expectEqualStrings(WORK, str(f.listed("thread-w").?, "account"));
+    try testing.expectEqualStrings("home", str(f.listed(THREAD).?, "account"));
+
+    // The usage of an account is read on its app-server while one runs.
+    work.handle("account/rateLimits/read", .{ .ctx = null, .call = workLimits });
+    const read = work.called(f.a(), "account/rateLimits/read").len;
+    try f.onHub(.{ .type = "usage.get", .agent = "codex", .account = WORK });
+    const usage = try f.message("usage", "account", WORK);
+    try f.expect("70.0", usage.get("codex").?.get("primary").?.get("percent"));
+    try testing.expectEqual(read + 1, work.called(f.a(), "account/rateLimits/read").len);
+
+    // Switching the default starts no app-server again.
+    try f.expect("{\"ok\":true,\"stoppedTurns\":0}", try f.ask(.{ .type = "account.default.set", .requestId = "default", .agent = "codex", .account = WORK }));
+    try io.sleep(.fromMilliseconds(100), .awake);
+    try testing.expectEqual(1, f.server.clients());
+    try testing.expectEqual(1, work.clients());
+    try testing.expectEqual(0, f.called("thread/resume").len);
+
+    // An account a session runs with is logged out only with force.
+    const r = try f.ask(.{ .type = "account.logout", .requestId = "logout", .agent = "codex", .account = WORK });
+    try f.expect("[\"thread-w\"]", r.get("inUse"));
+    try f.expect("false", r.get("ok"));
+}
+
+/// withWork, whose `codex` starts WORK's app-server once: it runs already from then on. The starts and stops asked of it
+/// (not those of the default account's, which Codex's models are read from).
+const Once = struct {
+    f: *Fixture,
+    work: *FakeAppServer,
+    log: []const u8,
+
+    fn init(f: *Fixture) !Once {
+        const work = try withWork(f);
+        const log = try f.path("asked");
+        const ran = try f.path("ran");
+        const al = f.a();
+        const other = try f.stringify(.{ .status = "started", .socketPath = try f.path("s.sock") });
+        const running = try f.stringify(.{ .status = "alreadyRunning", .socketPath = try f.path("work.sock") });
+        const started = try f.stringify(.{ .status = "started", .socketPath = try f.path("work.sock") });
+        try util.writeProgram(io, try f.path("codex"), try std.fmt.allocPrint(
+            al,
+            "#!/bin/sh\ncase \"$1 $2\" in\n'--version '*) echo 'codex-cli 0.170.0';;\n'login '*) echo 'Logged in using ChatGPT' >&2;;\n'app-server daemon')\n  case \"$CODEX_HOME\" in *" ++ WORK ++ ") ;; *) echo '{s}'; exit;; esac\n  echo \"$3\" >> '{s}'\n  if [ -e '{s}' ]; then echo '{s}'; else touch '{s}'; echo '{s}'; fi;;\nesac\n",
+            .{ other, log, ran, running, ran, started },
+        ));
+        return .{ .f = f, .work = work, .log = log };
+    }
+
+    /// What was asked since the last look.
+    fn asked(o: Once) ![]const []const u8 {
+        const al = o.f.a();
+        const text = fs.readFile(al, io, o.log) catch "";
+        Io.Dir.cwd().deleteFile(io, o.log) catch {};
+        var out: std.ArrayList([]const u8) = .empty;
+        var lines = std.mem.tokenizeScalar(u8, text, '\n');
+        while (lines.next()) |l| try out.append(al, l);
+        return out.items;
+    }
+
+    /// A gasho-daemon that started WORK's app-server for a session, and has ended.
+    fn endedWithWorks(o: Once) !void {
+        const f = o.f;
+        try f.daemon();
+        try f.expect("{\"ok\":true,\"sessionId\":\"thread-w\"}", try f.ask(launchCodex(f.folder, "work", WORK)));
+        f.close();
+        try expectLines(&.{"start"}, try o.asked());
+    }
+};
+
+fn expectLines(want: []const []const u8, got: []const []const u8) !void {
+    try testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| try testing.expectEqualStrings(w, g);
+}
+
+fn untilResumed(f: *Fixture, server: *FakeAppServer) !void {
+    var w: Fixture.Wait = .{};
+    while (server.called(f.a(), "thread/resume").len < 1) try w.tick("loaded again");
+}
+
+const LOGOUT_OF_WORK = .{ .type = "account.logout", .requestId = "logout", .agent = "codex", .account = WORK, .force = true };
+
+// 4rtofl/Gasho.Daemon#528.
+test "the_app_server_of_an_account_outlives_gasho_daemon_and_the_next_one_stops_it_at_the_account_s_logout" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const o = try Once.init(&f);
+    defer o.work.stop();
+    try o.endedWithWorks();
+    var w: Fixture.Wait = .{};
+    while (o.work.clients() != 0) try w.tick("left");
+
+    try f.daemon();
+    try codex_area.start(f.d);
+    try untilResumed(&f, o.work);
+    try expectLines(&.{"start"}, try o.asked());
+    try f.expect("true", (try f.ask(LOGOUT_OF_WORK)).get("ok"));
+    const asked = try o.asked();
+    try testing.expectEqualStrings("stop", asked[0]);
+}
+
+test "the_next_gasho_daemon_stops_the_app_server_of_an_account_no_session_runs_with_any_more" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const o = try Once.init(&f);
+    defer o.work.stop();
+    try f.daemon();
+    try f.expect("{\"ok\":true,\"sessionId\":\"thread-w\"}", try f.ask(launchCodex(f.folder, "work", WORK)));
+    _ = try f.d.codex.sessions.?.remove(f.a(), "thread-w");
+    f.close();
+    try expectLines(&.{"start"}, try o.asked());
+
+    try f.daemon();
+    try f.d.codex.sessions.?.stopIdle();
+    try expectLines(&.{"stop"}, try o.asked());
+}
+
+test "an_app_server_started_again_apart_from_gasho_daemon_is_left_running" {
+    var f: Fixture = undefined;
+    try f.init();
+    defer f.deinit();
+    const o = try Once.init(&f);
+    try o.endedWithWorks();
+    // The person's own, on the same socket.
+    const socket = try f.path("work.sock");
+    o.work.stop();
+    Io.Dir.cwd().deleteFile(io, socket) catch {};
+    const own = try FakeAppServer.start(gpa, io, socket);
+    defer own.stop();
+
+    try f.daemon();
+    try codex_area.start(f.d);
+    try untilResumed(&f, own);
+    try f.expect("true", (try f.ask(LOGOUT_OF_WORK)).get("ok"));
+    for (try o.asked()) |x| try testing.expect(!std.mem.eql(u8, x, "stop"));
 }
