@@ -1,0 +1,233 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the calls of the orchestration tools take (orchestration.rs Task, Delegate, Collect). A field that the schema does
+// not have, and a value of another kind, are errors, worded as serde words them.
+
+namespace gasho.orchestration
+
+/// A subtask, as orchestration_delegate takes it: for a role, or for an agent (and one of its models).
+pub struct Task {
+    pub prompt: str
+    pub isolation: gasho.managed.Isolation
+    pub name: Option<str> = .None
+    pub role: Option<str> = .None
+    pub agent: Option<gasho.proto.AgentKind> = .None
+    pub model: Option<str> = .None
+    /// An API connection of Claude Code's, by the id orchestration_roster gives.
+    pub account: Option<str> = .None
+    pub effort: Option<str> = .None
+    /// Where it works, or whose repository its worktree is of, instead of the folder of the session that gives it.
+    pub folder: Option<str> = .None
+    /// Its worktree starts with the uncommitted changes of the repository it is made of. Not written with what was given.
+    pub include_uncommitted: bool = false
+}
+
+pub fn Task.copy_of(t: Task) -> Task {
+    let isolation: gasho.managed.Isolation = match t.isolation { .Read => .Read, .Worktree => .Worktree }
+    Task {
+        prompt: t.prompt.clone(),
+        isolation: isolation,
+        name: t.name.clone(),
+        role: t.role.clone(),
+        agent: t.agent,
+        model: t.model.clone(),
+        account: t.account.clone(),
+        effort: t.effort.clone(),
+        folder: t.folder.clone(),
+        include_uncommitted: t.include_uncommitted,
+    }
+}
+
+/// The role whose candidates it can go to; none when it names the model it is for.
+pub fn Task.by_role(t: Task) -> Option<str> {
+    if t.model.is_some() || t.account.is_some() { .None } else { t.role.clone() }
+}
+
+priv fn text_or_null(v: Option<str>) -> gasho.json.Value {
+    match v { .Some(s) => gasho.json.text(s), .None => gasho.json.Value.Null }
+}
+
+/// As it is kept in subtasks.json.
+pub fn Task.to_json(t: Task) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("prompt", t.prompt)
+    o.set_str("isolation", if t.isolation is .Read { "read" } else { "worktree" })
+    o.set("name", text_or_null(t.name))
+    o.set("role", text_or_null(t.role))
+    o.set("agent", match t.agent { .Some(a) => gasho.proto.AgentKind.write(a), .None => gasho.json.Value.Null })
+    o.set("model", text_or_null(t.model))
+    o.set("account", text_or_null(t.account))
+    o.set("effort", text_or_null(t.effort))
+    if t.folder is .Some(f) { o.set_str("folder", f) }
+    o
+}
+
+priv fn kind_of(v: gasho.json.Value) -> str {
+    match v {
+        .Null => "null".clone()
+        .Bool(b) => "boolean `$b`"
+        .Str(s) => "string \"$s\""
+        .Arr(_) => "sequence".clone()
+        .Obj(_) => "map".clone()
+        _ => "number".clone()
+    }
+}
+
+priv fn wrong_type(v: gasho.json.Value, wanted: str) -> str {
+    "invalid type: ${kind_of(v)}, expected $wanted"
+}
+
+/// The keys of an object, each of `known`; else serde's error for the first other one.
+priv fn only(v: gasho.json.Value, known: Vec<str>) fails { Invalid } {
+    match v {
+        .Obj(o) => {
+            for k in o.keys_view() {
+                if !known.contains(k.clone()) {
+                    let names: Vec<str> = []
+                    for n in known { names.push("`$n`") }
+                    fail Invalid { message: "unknown field `$k`, expected one of ${std.text.join(names, ", ")}" }
+                }
+            }
+        }
+        _ => { fail Invalid { message: wrong_type(v, "a map") } }
+    }
+}
+
+pub struct Invalid {
+    pub message: str
+}
+
+priv fn optional_text(v: gasho.json.Value, key: str) -> Option<str> fails { Invalid } {
+    match v.get(key) {
+        .None => .None
+        .Some(x) => match x {
+            .Null => .None
+            .Str(s) => .Some(s.clone())
+            _ => { fail Invalid { message: wrong_type(x, "a string") } }
+        }
+    }
+}
+
+priv fn isolation_of(v: gasho.json.Value) -> gasho.managed.Isolation fails { Invalid } {
+    match v.get("isolation") {
+        .None => { fail Invalid { message: "missing field `isolation`".clone() } }
+        .Some(x) => match x.as_str() {
+            .Some(s) => match s {
+                "read" => .Read
+                "worktree" => .Worktree
+                _ => { fail Invalid { message: "unknown variant `$s`, expected `read` or `worktree`" } }
+            }
+            .None => { fail Invalid { message: wrong_type(x, "a string") } }
+        }
+    }
+}
+
+priv fn agent_named(v: gasho.json.Value) -> Option<gasho.proto.AgentKind> fails { Invalid } {
+    match v.get("agent") {
+        .None => .None
+        .Some(x) => match x {
+            .Null => .None
+            _ => match try gasho.proto.AgentKind.read(x.clone()) {
+                .Ok(a) => .Some(a)
+                .Err(_) => { fail Invalid { message: wrong_type(x, "a string") } }
+            }
+        }
+    }
+}
+
+pub fn Task.read(v: gasho.json.Value) -> Task fails { Invalid } {
+    only(v, ["prompt".clone(), "isolation".clone(), "name".clone(), "role".clone(), "agent".clone(), "model".clone(), "account".clone(), "effort".clone(), "folder".clone(), "includeUncommitted".clone()])?
+    let prompt: str = match v.get("prompt") {
+        .Some(x) => match x.as_str() { .Some(s) => s.clone(), .None => { fail Invalid { message: wrong_type(x, "a string") } } }
+        .None => { fail Invalid { message: "missing field `prompt`".clone() } }
+    }
+    let include: bool = match v.get("includeUncommitted") {
+        .None => false
+        .Some(x) => match x.as_bool() { .Some(b) => b, .None => { fail Invalid { message: wrong_type(x, "a boolean") } } }
+    }
+    let isolation = isolation_of(v)?
+    let name = optional_text(v, "name")?
+    let role = optional_text(v, "role")?
+    let agent = agent_named(v)?
+    let model = optional_text(v, "model")?
+    let account = optional_text(v, "account")?
+    let effort = optional_text(v, "effort")?
+    let folder = optional_text(v, "folder")?
+    Task { prompt: prompt, isolation: isolation, name: name, role: role, agent: agent, model: model, account: account, effort: effort, folder: folder, include_uncommitted: include }
+}
+
+/// The tasks of a call of orchestration_delegate.
+pub fn read_delegate(v: gasho.json.Value) -> Vec<Task> fails { Invalid } {
+    only(v, ["tasks".clone()])?
+    let list = match v.get("tasks") {
+        .None => { fail Invalid { message: "missing field `tasks`".clone() } }
+        .Some(x) => match x {
+            .Arr(a) => a.clone()
+            _ => { fail Invalid { message: wrong_type(x, "a sequence") } }
+        }
+    }
+    let out: Vec<Task> = []
+    for t in list { out.push(Task.read(t)?) }
+    out
+}
+
+/// What orchestration_collect was asked.
+pub struct Collect {
+    /// The subtasks to wait for (their session ids); all of the session's when absent.
+    pub sessions: Option<Vec<str>> = .None
+    pub wait_seconds: Option<u64> = .None
+    /// Wait for one of them to end, not all.
+    pub any: bool = false
+    /// With one subtask in `sessions`: how many characters of its reply to pass over.
+    pub reply_from: Option<u64> = .None
+}
+
+priv fn optional_count(v: gasho.json.Value, key: str) -> Option<u64> fails { Invalid } {
+    match v.get(key) {
+        .None => .None
+        .Some(x) => match x {
+            .Null => .None
+            _ => match x.as_u64() {
+                .Some(n) => .Some(n)
+                .None => { fail Invalid { message: wrong_type(x, "a whole number that is not negative") } }
+            }
+        }
+    }
+}
+
+pub fn read_collect(v: gasho.json.Value) -> Collect fails { Invalid } {
+    only(v, ["sessions".clone(), "waitSeconds".clone(), "waitFor".clone(), "replyFrom".clone()])?
+    let sessions: Option<Vec<str>> = match v.get("sessions") {
+        .None => .None
+        .Some(x) => match x {
+            .Null => .None
+            .Arr(a) => {
+                let all: Vec<str> = []
+                for s in a {
+                    match s.as_str() {
+                        .Some(t) => all.push(t)
+                        .None => { fail Invalid { message: wrong_type(s, "a string") } }
+                    }
+                }
+                .Some(all)
+            }
+            _ => { fail Invalid { message: wrong_type(x, "a sequence") } }
+        }
+    }
+    let any: bool = match v.get("waitFor") {
+        .None => false
+        .Some(x) => match x.as_str() {
+            .Some(s) => match s {
+                "all" => false
+                "any" => true
+                _ => { fail Invalid { message: "unknown variant `$s`, expected `all` or `any`" } }
+            }
+            .None => { fail Invalid { message: wrong_type(x, "a string") } }
+        }
+    }
+    let wait_seconds = optional_count(v, "waitSeconds")?
+    let reply_from = optional_count(v, "replyFrom")?
+    Collect { sessions: sessions, wait_seconds: wait_seconds, any: any, reply_from: reply_from }
+}

@@ -1,0 +1,334 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// orchestration/tests.rs.
+
+namespace gasho.orchestration
+
+/// The value at `path` (keys and indexes joined by ".") of `v`.
+priv fn tt_get(v: gasho.json.Value, path: str) -> Option<gasho.json.Value> {
+    let x = v.clone()
+    for k in path.split(".") {
+        let next: Option<gasho.json.Value> = match x {
+            .Arr(a) => {
+                let n: u64 = 0
+                for c in k.chars() {
+                    let u: u32 = c
+                    n = n * 10u64 + (u - 48u32).to_u64()
+                }
+                if n < a.len() { .Some(a[n].clone()) } else { .None }
+            }
+            _ => x.get(k)
+        }
+        match move next {
+            .Some(y) => { x = move y }
+            .None => { return .None }
+        }
+    }
+    .Some(x)
+}
+
+priv fn tt_str(v: gasho.json.Value, path: str) -> str {
+    match tt_get(v, path) {
+        .Some(x) => x.as_str() ?? "".clone()
+        .None => "".clone()
+    }
+}
+
+priv fn tt_written(v: gasho.json.Value, path: str) -> str {
+    match tt_get(v, path) {
+        .Some(x) => gasho.json.write(x)
+        .None => "-".clone()
+    }
+}
+
+priv fn tool(i: u64) -> gasho.json.Value {
+    let tools = tool_list()
+    assert tools.len() == 3u64
+    tools[i].clone()
+}
+
+priv fn rule() -> str { gasho.mcp.ORCHESTRATION_RULE_TEXT.clone() }
+
+priv fn sorted(v: Vec<str>) -> str {
+    let all: Vec<str> = []
+    for x in v { all.push(x.clone()) }
+    all.sort()
+    std.text.join(all, " ")
+}
+
+priv fn keys_of(v: gasho.json.Value) -> str {
+    let all: Vec<str> = []
+    match v {
+        .Obj(o) => {
+            let keys = o.keys_view()
+            for i in 0..keys.len() { all.push(keys[i].clone()) }
+        }
+        _ => { assert false }
+    }
+    sorted(all)
+}
+
+test "every candidate of a role has a note and is there once" {
+    let guide = Guide.default_guide()
+    for r in defaults().roles {
+        assert !r.candidates.is_empty()
+        for i in 0..r.candidates.len() {
+            for j in 0..i {
+                assert !(r.candidates[i].agent == r.candidates[j].agent && r.candidates[i].model == r.candidates[j].model)
+            }
+        }
+        for c in r.candidates {
+            let p = guide.profile(c.agent, .None, c.model)
+            assert p.is_some()
+            if p is .Some(x) {
+                assert !x.tags.is_empty()
+                assert !x.note.is_empty()
+            }
+        }
+    }
+    // A model whose makers say nothing of it that Gasho knows has none, and Qwen Code's are the person's own.
+    assert guide.profile(.Claude, .None, "claude-mythos-5-2").is_none()
+    assert guide.profile(.Qwen, .None, "qwen4-coder").is_none()
+    assert guide.role("設計").is_some()
+    assert guide.role("調査").is_none()
+}
+
+test "the roles have their first models and recommended effort levels in the order of the work" {
+    let own = gasho.proto.OrchestrationDefaults.write(defaults())
+    let told: Vec<str> = []
+    let i: u64 = 0
+    while tt_get(own, "roles.$i") is .Some(r) {
+        told.push("${tt_str(r, "name")} ${tt_str(r, "candidates.0.agent")} ${tt_str(r, "candidates.0.model")} ${tt_written(r, "recommended")}")
+        i += 1u64
+    }
+    assert std.text.join(told, "\n") == "コード調査 claude opus {\"effort\":\"low\"}\n設計 antigravity gemini-4-neon {\"effort\":\"high\"}\n設計レビュー codex gpt-6.3-astra {\"effort\":\"medium\"}\n実装 claude opus {\"effort\":\"medium\",\"hard\":\"xhigh\"}\nコードレビュー codex gpt-6.3-astra {\"effort\":\"medium\"}\nUI・フロントエンド codex gpt-6.3-astra -\n軽量作業 claude haiku -"
+}
+
+priv fn guide_of_text(text: str) -> Guide {
+    match try gasho.proto.OrchestrationSettings.read(ot_json(text)) {
+        .Ok(s) => Guide.new(move s)
+        .Err(_) => {
+            assert false
+            Guide.default_guide()
+        }
+    }
+}
+
+test "what another version knows and this one does not leaves the rest of the settings as they are" {
+    let guide = guide_of_text("{\"added\":{\"x\":1},\"commander\":{\"agent\":\"claude\",\"added\":1},\"models\":[{\"agent\":\"claude\",\"model\":\"opus\",\"tags\":[\"設計\"],\"note\":\"\",\"added\":1}],\"roles\":[{\"name\":\"別の版の役割\",\"effort\":\"high\"},{\"name\":\"実装\",\"effort\":\"ultra\",\"added\":1,\"candidates\":[{\"agent\":\"another\",\"model\":\"x\"},{\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"ultra\",\"added\":1}]}]}")
+    assert guide.roles.len() == defaults().roles.len() + 1u64
+    let other = guide.role("別の版の役割")
+    assert other.is_some()
+    if other is .Some(k) {
+        assert guide.roles[k].effort == gasho.proto.OrchestrationEffort.High
+        assert guide.roles[k].candidates.len() == 0u64
+    }
+    let build = guide.role("実装")
+    assert build.is_some()
+    if build is .Some(k) {
+        assert guide.roles[k].effort == gasho.proto.OrchestrationEffort.Recommended
+        assert guide.roles[k].candidates.len() == 2u64
+        assert guide.roles[k].candidates[1].model == "gpt-6.2-sol"
+        assert guide.roles[k].candidates[1].effort.is_none()
+    }
+    let p = guide.profile(.Claude, .None, "opus")
+    assert p.is_some()
+    if p is .Some(x) { assert std.text.join(x.tags, ",") == "設計" }
+}
+
+test "the shares of the limits are those the person set and else gashos" {
+    let settings = [
+        "{}",
+        "{\"limits\":{}}",
+        "{\"limits\":{\"worker\":70,\"added\":1}}",
+        "{\"limits\":{\"worker\":1,\"commander\":100}}",
+        "{\"limits\":{\"worker\":0,\"commander\":101}}",
+    ]
+    let workers = [90i64, 90i64, 70i64, 1i64, 90i64]
+    let commanders = [95i64, 95i64, 95i64, 100i64, 95i64]
+    for i in 0..5u64 {
+        let l = guide_of_text(settings[i]).limits
+        assert l.worker == workers[i]
+        assert l.commander == commanders[i]
+    }
+}
+
+priv fn delegate_ok(text: str) -> bool {
+    match try read_delegate(ot_json(text)) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+}
+
+priv fn collect_ok(text: str) -> bool {
+    match try read_collect(ot_json(text)) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+}
+
+test "the calls take what their schemas say and nothing else" {
+    let tools = tool_list()
+    let listed: Vec<str> = []
+    for t in tools { listed.push(tt_str(t, "name")) }
+    assert std.text.join(listed, " ") == std.text.join(names(), " ")
+    let tasks = "inputSchema.properties.tasks"
+    assert tt_written(tool(1u64), "$tasks.maxItems") == "$MAX_TASKS"
+    // The person can add roles while a session runs: what they are now, orchestration_roster says.
+    assert tt_str(tool(1u64), "$tasks.items.properties.role.type") == "string"
+    assert tt_get(tool(1u64), "$tasks.items.properties.role.enum").is_none()
+    assert tt_written(tool(2u64), "inputSchema.properties.waitSeconds.maximum") == "$MAX_WAIT_SECONDS"
+
+    let whole = "{\"prompt\":\"調べる\",\"isolation\":\"read\",\"name\":\"調査\",\"role\":\"設計\",\"agent\":\"codex\",\"model\":\"gpt-6.3-astra\",\"account\":\"a\",\"effort\":\"high\",\"folder\":\"/other\",\"includeUncommitted\":true}"
+    let schema = tt_get(tool(1u64), "$tasks.items.properties")
+    assert schema.is_some()
+    if schema is .Some(s) { assert keys_of(ot_json(whole)) == keys_of(s) }
+    match try read_delegate(ot_json("{\"tasks\":[$whole]}")) {
+        .Ok(given) => {
+            assert given.len() == 1u64
+            assert given[0].isolation == gasho.managed.Isolation.Read
+            assert given[0].agent == .Some(gasho.proto.AgentKind.Codex)
+            // What an older gasho-daemon would refuse in the file of what the subtasks were given is not kept there.
+            assert given[0].include_uncommitted
+            assert given[0].to_json().get("includeUncommitted").is_none()
+        }
+        .Err(_) => { assert false }
+    }
+    for wrong in [
+        "{\"tasks\":[{\"prompt\":\"x\"}]}",
+        "{\"tasks\":[{\"prompt\":\"x\",\"isolation\":\"none\"}]}",
+        // What it may do is not the caller's to say.
+        "{\"tasks\":[{\"prompt\":\"x\",\"isolation\":\"read\",\"cwd\":\"/\"}]}",
+        "{\"tasks\":[{\"prompt\":\"x\",\"isolation\":\"read\",\"permissionMode\":\"bypassPermissions\"}]}",
+    ] {
+        assert !delegate_ok(wrong)
+    }
+    match try read_collect(ot_json("{\"sessions\":[\"s\"],\"waitSeconds\":5}")) {
+        .Ok(c) => {
+            assert c.wait_seconds == .Some(5u64)
+            let n: u64 = match c.sessions { .Some(v) => v.len(), .None => 0u64 }
+            assert n == 1u64
+        }
+        .Err(_) => { assert false }
+    }
+    match try read_collect(ot_json("{}")) {
+        .Ok(c) => { assert c.sessions.is_none() }
+        .Err(_) => { assert false }
+    }
+}
+
+test "a session is told when the effort level is its own to choose" {
+    let said: Vec<str> = [
+        tt_str(tool(0u64), "description"),
+        tt_str(tool(1u64), "inputSchema.properties.tasks.items.properties.effort.description"),
+        rule(),
+    ]
+    for s in said {
+        assert s.contains("recommended")
+        assert s.contains("固定")
+        assert s.contains("hard")
+    }
+}
+
+test "a session is told how the rest of a long reply is read" {
+    let collect = tool(2u64)
+    assert tt_str(collect, "description").contains("replyCut")
+    assert tt_str(collect, "inputSchema.properties.replyFrom.type") == "integer"
+    assert !tt_str(collect, "inputSchema.properties.sessions.description").contains("長く読める")
+    assert rule().contains("replyCut")
+    assert collect_ok("{\"sessions\":[\"s\"],\"replyFrom\":6000}")
+}
+
+test "a session is told how to take the results as they come" {
+    let collect = tool(2u64)
+    let i: u64 = 0
+    while tt_get(collect, "inputSchema.properties.waitFor.enum.$i") is .Some(each) {
+        assert collect_ok("{\"waitFor\":${gasho.json.write(each)}}")
+        i += 1u64
+    }
+    assert i == 2u64
+    assert !collect_ok("{\"waitFor\":\"first\"}")
+    let said: Vec<str> = [tt_str(collect, "description"), rule()]
+    for s in said {
+        assert s.contains("waitFor")
+        assert s.contains("残りの子の ID だけ")
+    }
+}
+
+test "a session is told to give the folder of another repository and which sessions can" {
+    assert rule().contains("別のリポジトリ")
+    let said = tt_str(tool(1u64), "inputSchema.properties.tasks.items.properties.folder.description")
+    for word in ["別のリポジトリ", "絶対パス", "auto", "danger-full-access"] { assert said.contains(word) }
+}
+
+test "a session is told that its uncommitted changes are not in a worktree and where it reads which" {
+    let said: Vec<str> = [tt_str(tool(1u64), "inputSchema.properties.tasks.items.properties.isolation.description"), rule()]
+    for s in said {
+        assert s.contains("コミットしていない変更は入らない")
+        assert s.contains("notIncluded")
+    }
+}
+
+test "a session is told how to give its uncommitted changes and how to take only what was changed after" {
+    let said: Vec<str> = [tt_str(tool(1u64), "inputSchema.properties.tasks.items.properties.includeUncommitted.description"), rule()]
+    for s in said {
+        assert s.contains("base")
+        assert s.contains("マージ")
+        // Not that of the session itself, when it gave the folder of another one.
+        assert s.contains("任せた元のリポジトリ")
+    }
+    for own in ["このセッションのリポジトリ", "このセッションのフォルダーに"] { assert !rule().contains(own) }
+    assert rule().contains("includeUncommitted")
+    assert rule().contains("git apply")
+}
+
+test "a session is told what a usage limit does to the work it gives" {
+    let words: Vec<str> = ["limit".clone(), "rerouted limit リセット".clone(), "rerouted".clone()]
+    for i in 0..3u64 {
+        let description = tt_str(tool(i), "description")
+        assert description.contains("利用枠")
+        for word in words[i].split(" ") { assert description.contains(word) }
+    }
+}
+
+test "a session is told the roles in the order of the work that ends in code" {
+    let flow: Vec<str> = []
+    for r in defaults().roles {
+        if flow.len() < 5u64 { flow.push(r.name.clone()) }
+    }
+    assert rule().contains(std.text.join(flow, " → "))
+}
+
+test "a session goes on without an answer and may keep small work and what it was given as a subagent" {
+    for said in ["返事を待たずに進めてよい", "小さな作業は、任せない判断でよい", "Subagent は、この 3 つをせず"] {
+        assert rule().contains(said)
+    }
+}
+
+test "a session is told to have the fixes of a code review reviewed again before it is done" {
+    for said in ["重大な指摘（High など）を直したら", "直した差分だけを、もう一度コードレビューに任せてから完了とする", "元の指摘と、直した差分の見方", "軽い指摘だけなら、再レビューを省いてよい"] {
+        assert rule().contains(said)
+    }
+}
+
+test "a session is told to show what is left at the end and to clean up only when the person says so" {
+    for said in ["結果をすべて受け取り、取り込みを終えたら", "取り込んだもの・取り込んでいないもの", "残っている worktree・ブランチ・子のセッション", "片付けるかを聞く", "返事があるまで片付けない", "取り込んでいない変更のあるものは、そう伝えて残す"] {
+        assert rule().contains(said)
+    }
+}
+
+test "a session is told the commands that clean up and when a worktree needs force" {
+    let commands = ["worktree remove", "session remove"]
+    let usages = [gasho.cli.WORKTREE_USAGE, gasho.cli.SESSION_USAGE]
+    for i in 0..2u64 {
+        let command = commands[i]
+        assert usages[i].contains("  $command <")
+        assert rule().contains("gasho-daemon $command <")
+    }
+    assert gasho.cli.WORKTREE_USAGE.contains("[--force]")
+    for said in ["リモートに無いコミット", "取り込んだと確かめたものだけ、--force を付ける", "ブランチは残る", "Codex なら"] {
+        assert rule().contains(said)
+    }
+}

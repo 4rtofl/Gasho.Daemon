@@ -1,0 +1,1547 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/orchestration/tests.rs and daemon/orchestration/handoff/tests.rs.
+
+namespace gasho.daemon.orchestration
+
+const OT_SID: str = "s-1"
+/// A subtask of the session OT_SID, on Claude Code, and another one.
+const OT_CHILD: str = "s-2"
+const OT_OTHER: str = "s-3"
+const OT_HOUR: i64 = 3600000
+
+// ---- values ----------------------------------------------------------------------------------------------------------
+
+priv fn dt_json(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => move v
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+/// The value at `path` (keys and indexes joined by ".") of `v`.
+priv fn dt_get(v: gasho.json.Value, path: str) -> Option<gasho.json.Value> {
+    let x = v.clone()
+    for k in path.split(".") {
+        let next: Option<gasho.json.Value> = match x {
+            .Arr(a) => {
+                let n: u64 = 0
+                for c in k.chars() {
+                    let u: u32 = c
+                    n = n * 10u64 + (u - 48u32).to_u64()
+                }
+                if n < a.len() { .Some(a[n].clone()) } else { .None }
+            }
+            _ => x.get(k)
+        }
+        match move next {
+            .Some(y) => { x = move y }
+            .None => { return .None }
+        }
+    }
+    .Some(x)
+}
+
+priv fn dt_str(v: gasho.json.Value, path: str) -> str {
+    match dt_get(v, path) {
+        .Some(x) => x.as_str() ?? "".clone()
+        .None => "".clone()
+    }
+}
+
+priv fn dt_w(v: gasho.json.Value, path: str) -> str {
+    match dt_get(v, path) {
+        .Some(x) => gasho.json.write(x)
+        .None => "-".clone()
+    }
+}
+
+priv fn dt_len(v: gasho.json.Value, path: str) -> u64 {
+    match dt_get(v, path) {
+        .Some(x) => match x {
+            .Arr(a) => a.len()
+            _ => 0u64
+        }
+        .None => 0u64
+    }
+}
+
+/// The index of the item of the list at `path` whose `key` is `is`.
+priv fn dt_find(v: gasho.json.Value, path: str, key: str, is: str) -> u64 {
+    for i in 0..dt_len(v, path) {
+        if dt_str(v, "$path.$i.$key") == is { return i }
+    }
+    assert false
+    0u64
+}
+
+// ---- offers and picks ---------------------------------------------------------------------------------------------
+
+priv fn offer(agent: gasho.proto.AgentKind, model: str, efforts: str) -> Offer {
+    let e: Vec<str> = []
+    if !efforts.is_empty() {
+        for x in efforts.split(" ") { e.push(x.clone()) }
+    }
+    Offer { agent: agent, model: model.clone(), name: "The $model", efforts: move e }
+}
+
+/// An API connection of Claude Code's that runs `model`.
+priv fn api(model: str) -> Offer {
+    let o = offer(.Claude, model, "")
+    o.account = .Some("api-1".clone())
+    o
+}
+
+priv fn copy_offers(all: Vec<Offer>) -> Vec<Offer> {
+    let out: Vec<Offer> = []
+    for o in all { out.push(o.copy_of()) }
+    out
+}
+
+priv fn guide_of_text(text: str) -> gasho.orchestration.Guide {
+    match try gasho.proto.OrchestrationSettings.read(dt_json(text)) {
+        .Ok(s) => gasho.orchestration.Guide.new(move s)
+        .Err(_) => {
+            assert false
+            gasho.orchestration.Guide.default_guide()
+        }
+    }
+}
+
+priv fn role_of(guide: gasho.orchestration.Guide, name: str) -> u64 {
+    let r = guide.role(name)
+    assert r.is_some()
+    r ?? 0u64
+}
+
+priv fn models_of(guide: gasho.orchestration.Guide, role: str, offered: Vec<Offer>) -> str {
+    let k = role_of(guide, role)
+    let all: Vec<str> = []
+    for i in candidates(guide.roles[k], offered) { all.push(offered[i].model.clone()) }
+    std.text.join(all, " ")
+}
+
+priv fn no_limits(n: u64) -> Vec<Option<gasho.proto.OrchestrationLimit>> {
+    let out: Vec<Option<gasho.proto.OrchestrationLimit>> = []
+    for _ in 0..n { out.push(.None) }
+    out
+}
+
+priv fn roster_of(guide: gasho.orchestration.Guide, offered: Vec<Offer>) -> gasho.json.Value needs { std.sys.Clock } {
+    roster(guide, offered, no_limits(offered.len()))
+}
+
+priv fn task(more: str) -> gasho.orchestration.Task {
+    let t = dt_json("{\"prompt\":\"x\",\"isolation\":\"read\"}")
+    match dt_json(more) {
+        .Obj(o) => {
+            let keys = o.keys_view()
+            let values = o.values_view()
+            for i in 0..keys.len() { t.set(keys[i], values[i].clone()) }
+        }
+        _ => { assert false }
+    }
+    match try gasho.orchestration.Task.read(move t) {
+        .Ok(x) => move x
+        .Err(_) => {
+            assert false
+            gasho.orchestration.Task { prompt: "".clone(), isolation: .Read }
+        }
+    }
+}
+
+/// The daemon offers `offered` (and nothing else) and goes by the settings `text`.
+priv fn dt_offers(mut d: gasho.daemon.Daemon, offered: Vec<Offer>, text: str) {
+    d.orchestration.other_models = copy_offers(offered)
+    on_settings(mut d, match try gasho.proto.OrchestrationSettings.read(dt_json(text)) {
+        .Ok(s) => move s
+        .Err(_) => {
+            assert false
+            gasho.proto.OrchestrationSettings {}
+        }
+    })
+}
+
+priv fn pick_ok(mut d: gasho.daemon.Daemon, more: str) -> Pick needs { std.sys.Clock } {
+    let none: Vec<gasho.proto.OrchestrationModel> = []
+    match pick(mut d, task(more), none) {
+        .Ok(p) => p
+        .Err(e) => {
+            gasho.util.log("$more: $e")
+            assert false
+            Pick { offer: offer(.Claude, "", ""), rerouted: Vec.new() }
+        }
+    }
+}
+
+priv fn pick_err(mut d: gasho.daemon.Daemon, more: str) -> str needs { std.sys.Clock } {
+    let none: Vec<gasho.proto.OrchestrationModel> = []
+    match pick(mut d, task(more), none) {
+        .Ok(_) => {
+            gasho.util.log("$more was picked")
+            assert false
+            "".clone()
+        }
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn effort_of(p: Pick) -> str { p.effort ?? "-".clone() }
+priv fn fixed_of(p: Pick) -> str { p.fixed ?? "-".clone() }
+
+// ---- the daemon ----------------------------------------------------------------------------------------------------
+
+/// The session OT_SID of Claude Code with the key "k", started with the orchestration tools or not.
+priv fn dt_session(mut d: gasho.daemon.Daemon, orchestration: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    gasho.daemon.sessions.lt_add(mut d, OT_SID, "t-1", 1i64, "/work", "作業")
+    d.sessions.managed.list[0].orchestration = orchestration
+    gasho.daemon.screen.bind_screen_key(mut d, "k", OT_SID)
+}
+
+priv fn dt_claude(status: gasho.proto.AgentStatus, plan: str) -> Option<gasho.daemon.sessions.ClaudeInfo> {
+    .Some(gasho.daemon.sessions.ClaudeInfo { status: status, subscription_type: .Some(plan.clone()), version: .Some("2.1.358".clone()) })
+}
+
+priv fn dt_tracked(mut d: gasho.daemon.Daemon, id: str, status: gasho.proto.SessionStatus) {
+    let info = gasho.daemon.sessions.new_session(id, "/work")
+    info.status = status
+    for i in 0..d.sessions.tracked.len() {
+        if d.sessions.tracked[i].session_id == id {
+            d.sessions.tracked[i] = move info
+            return
+        }
+    }
+    d.sessions.tracked.push(move info)
+}
+
+/// The subtask `id` of the session OT_SID, on Claude Code, is in this status.
+priv fn child_is(mut d: gasho.daemon.Daemon, id: str, status: gasho.proto.SessionStatus) needs { std.sys.Clock } {
+    if d.sessions.managed.find(id).is_none() {
+        gasho.daemon.sessions.lt_add(mut d, id, "t-$id", 2i64, "/work", "調査")
+        if d.sessions.managed.find(id) is .Some(k) {
+            d.sessions.managed.list[k].launched_by = .Some(gasho.proto.SessionParent { session_id: OT_SID.clone(), cwd: "/work".clone() })
+            d.sessions.managed.list[k].subtask = .Some(gasho.managed.Subtask { access: .Ask, isolation: .Read })
+        }
+    }
+    dt_tracked(mut d, id, status)
+}
+
+priv fn transcript_of(f: gasho.daemon.sessions.LtFix, id: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let project = "${f.claude_dir}/projects/${gasho.sessions.history.project_dir_name("/work")}"
+    gasho.daemon.sessions.lt_mkdirs(project)
+    "$project/$id.jsonl"
+}
+
+/// Has OT_CHILD end its turn with these lines in its transcript.
+priv fn child_said(mut d: gasho.daemon.Daemon, f: gasho.daemon.sessions.LtFix, lines: Vec<str>) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let text = "".clone()
+    for l in lines {
+        text.push(l)
+        text.push("\n")
+    }
+    gasho.daemon.sessions.lt_write(transcript_of(f, OT_CHILD), text)
+    child_is(mut d, OT_CHILD, .Idle)
+}
+
+priv fn line_of(role: str, block: gasho.json.Value) -> str {
+    let content: Vec<gasho.json.Value> = []
+    content.push(block.clone())
+    let message = gasho.json.object_new()
+    message.set_str("role", role)
+    message.set("content", gasho.json.Value.Arr(move content))
+    let v = gasho.json.object_new()
+    v.set_str("type", role)
+    v.set("message", move message)
+    gasho.json.write(v)
+}
+
+priv fn text_line(role: str, text: str) -> str {
+    let b = gasho.json.object_new()
+    b.set_str("type", "text")
+    b.set_str("text", text)
+    line_of(role, b)
+}
+
+/// A turn of Claude Code that says something, uses a tool, and then says `last`.
+priv fn turn_ending_with(last: str) -> Vec<str> {
+    [
+        text_line("user", "調べて"),
+        text_line("assistant", "入口から読みます。"),
+        line_of("assistant", dt_json("{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{}}")),
+        line_of("user", dt_json("{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"fn main() {}\"}")),
+        text_line("assistant", last),
+    ]
+}
+
+priv fn error_line(text: str) -> str {
+    let v = dt_json(text_line("assistant", text))
+    v.set("isApiErrorMessage", gasho.json.Value.Bool(true))
+    gasho.json.write(v)
+}
+
+/// A text of `n` characters, no part of which is in it twice.
+priv fn long(n: u64) -> str {
+    let out = "".clone()
+    let units: u64 = 0
+    let i: u64 = 0
+    while units < n {
+        let five = "$i"
+        while five.len() < 5u64 { five = "0$five" }
+        for c in five.chars() {
+            if units >= n { break }
+            let u: u32 = c
+            out.push_char(c)
+            units += 1u64
+        }
+        if units < n {
+            out.push("、")
+            units += 1u64
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// The characters [from, to) of `s` (to 0: to its end).
+priv fn chars(s: str, from: u64, to: u64) -> str {
+    let out = "".clone()
+    let k: u64 = 0
+    for c in s.chars() {
+        if k >= from && (to == 0u64 || k < to) { out.push_char(c) }
+        k += 1u64
+    }
+    out
+}
+
+priv fn char_count(s: str) -> u64 {
+    let k: u64 = 0
+    for _ in s.chars() { k += 1u64 }
+    k
+}
+
+struct Called {
+    text: str
+    failed: bool
+}
+
+/// The answer to a call of `tool` with the key "k": its text, and whether it is an error.
+priv fn call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, tool: str, arguments: str) -> Called needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let r = gasho.daemon.sessions.lt_control(mut d, mut l, fake, "{\"op\":\"orchestration.call\",\"key\":\"k\",\"tool\":\"$tool\",\"arguments\":$arguments}")
+    assert dt_w(r, "ok") == "true"
+    Called { text: dt_str(r, "result.content.0.text"), failed: dt_w(r, "result.isError") == "true" }
+}
+
+/// The models the roster gives, as "agent model", joined by ",".
+priv fn rostered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let c = call(mut d, mut l, fake, "orchestration_roster", "{}")
+    assert !c.failed
+    let r = dt_json(c.text)
+    let all: Vec<str> = []
+    for i in 0..dt_len(r, "models") { all.push("${dt_str(r, "models.$i.agent")} ${dt_str(r, "models.$i.model")}") }
+    std.text.join(all, ",")
+}
+
+/// orchestration_collect with `arguments`, by the session OT_SID: its answer.
+priv fn collected(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, arguments: str) -> Called needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    call(mut d, mut l, fake, "orchestration_collect", arguments)
+}
+
+/// The same, on OT_CHILD alone: what is told of it.
+priv fn told_of_child(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, arguments: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let c = collected(mut d, mut l, fake, arguments)
+    assert !c.failed
+    let r = dt_json(c.text)
+    assert dt_len(r, "subtasks") == 1u64
+    dt_get(r, "subtasks.0") ?? gasho.json.Value.Null
+}
+
+/// The arguments that what is told of a subtask says to read its reply on with; "" once it was read to its end.
+priv fn reads_on(t: gasho.json.Value) -> str {
+    let said = dt_str(t, "replyCut")
+    if said.is_empty() { return "".clone() }
+    let b = std.bytes.of_str(said)
+    let from: u64 = b.len()
+    let to: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '{' && from == b.len() { from = i }
+        if b[i] == '}' { to = i }
+    }
+    assert from < b.len()
+    said[from..(to + 1u64)].clone()
+}
+
+/// The whole reply of OT_CHILD, of which `first` was told, by the calls that each answer says.
+priv fn read_whole(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, first: gasho.json.Value) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let next = reads_on(first)
+    assert !next.is_empty()
+    let until: u64 = match dt_get(dt_json(next), "replyFrom") { .Some(v) => v.as_u64() ?? 0u64, .None => 0u64 }
+    let whole = chars(dt_str(first, "reply"), 0u64, until)
+    while !next.is_empty() {
+        assert dt_w(dt_json(next), "sessions") == "[\"$OT_CHILD\"]"
+        let t = told_of_child(mut d, mut l, fake, next)
+        assert dt_str(t, "status") == dt_str(first, "status")
+        let more = dt_str(t, "reply")
+        assert !more.is_empty()
+        whole.push(more)
+        next = reads_on(t)
+    }
+    whole
+}
+
+// ---- roles and the roster ---------------------------------------------------------------------------------------
+
+test "a role is given to its first model that can be used now" {
+    let offered: Vec<Offer> = [
+        offer(.Antigravity, "gemini-4-carbon", "low high"),
+        offer(.Claude, "opus", "high"),
+        // Its model has the name of a candidate, but it is another's API.
+        api("fable"),
+    ]
+    let own = gasho.orchestration.Guide.default_guide()
+    assert models_of(own, "設計", offered) == "gemini-4-carbon opus"
+    assert models_of(own, "実装", offered) == "opus gemini-4-carbon"
+    assert models_of(own, "軽量作業", offered) == ""
+
+    // In the order the person set: past an agent not logged in and an account that is gone, and an API connection only
+    // by its account and the model it runs.
+    let set = guide_of_text("{\"roles\":[{\"name\":\"実装\",\"candidates\":[{\"agent\":\"codex\",\"model\":\"gpt-6.3-astra\"},{\"agent\":\"claude\",\"account\":\"gone\",\"model\":\"fable\"},{\"agent\":\"claude\",\"model\":\"fable\"},{\"agent\":\"claude\",\"account\":\"api-1\",\"model\":\"fable\"},{\"agent\":\"antigravity\",\"model\":\"gemini-4-carbon\"}]}]}")
+    let first = candidates(set.roles[role_of(set, "実装")], offered)
+    assert first.len() == 2u64
+    assert first[0] == 2u64
+    assert first[1] == 0u64
+    assert models_of(set, "設計", offered) == models_of(own, "設計", offered)
+}
+
+test "the roster has the offered models with what they are good at their effort levels and roles" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let offered: Vec<Offer> = [
+            offer(.Claude, "haiku", ""),
+            offer(.Codex, "gpt-6.2-sol", "low high"),
+            offer(.Qwen, "qwen4-coder", "low"),
+            api("haiku"),
+        ]
+        let r = roster_of(gasho.orchestration.Guide.default_guide(), offered)
+        assert dt_len(r, "models") == 4u64
+        assert dt_str(r, "models.0.agent") == "claude"
+        assert dt_str(r, "models.0.model") == "haiku"
+        assert dt_str(r, "models.0.name") == "The haiku"
+        assert dt_w(r, "models.0.efforts") == "[]"
+        assert dt_w(r, "models.0.roles") == "[\"軽量作業\"]"
+        assert dt_str(r, "models.0.note").contains("安い")
+        assert dt_w(r, "models.1.efforts") == "[\"low\",\"high\"]"
+        assert dt_w(r, "models.1.roles") == "[\"コード調査\",\"設計\",\"設計レビュー\",\"実装\",\"コードレビュー\",\"軽量作業\"]"
+        // A model Gasho knows nothing of: listed, with no guess about it.
+        assert gasho.json.Value.same(dt_get(r, "models.2") ?? gasho.json.Value.Null, dt_json("{\"agent\":\"qwen\",\"model\":\"qwen4-coder\",\"name\":\"The qwen4-coder\",\"efforts\":[\"low\"],\"roles\":[]}"))
+        // An API connection is named by its account; the model behind it is not taken for the maker's.
+        assert dt_str(r, "models.3.account") == "api-1"
+        assert dt_get(r, "models.3.note").is_none()
+        assert dt_w(r, "models.3.roles") == "[]"
+
+        let light = dt_find(r, "roles", "role", "軽量作業")
+        assert gasho.json.Value.same(dt_get(r, "roles.$light.candidates") ?? gasho.json.Value.Null, dt_json("[{\"agent\":\"claude\",\"model\":\"haiku\"},{\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\"}]"))
+        // With nothing to use for a role, it says so with an empty list.
+        let ui = dt_find(r, "roles", "role", "UI・フロントエンド")
+        assert dt_w(r, "roles.$ui.candidates") == "[]"
+        // Until the person fixes one, the effort level is the session's to choose.
+        assert dt_len(r, "roles") == 7u64
+        for i in 0..7u64 { assert dt_str(r, "roles.$i.effort") == "recommended" }
+        assert dt_w(r, "roles.0.recommended") == "{\"effort\":\"low\"}"
+        assert dt_w(r, "roles.3.recommended") == "{\"effort\":\"medium\",\"hard\":\"xhigh\"}"
+        assert dt_w(r, "roles.5.recommended") == "-"
+        assert dt_w(r, "roles.6.recommended") == "-"
+    }
+}
+
+priv fn role_value(r: gasho.json.Value, name: str) -> gasho.json.Value {
+    let i = dt_find(r, "roles", "role", name)
+    dt_get(r, "roles.$i") ?? gasho.json.Value.Null
+}
+
+test "the roster has what the person changed and the rest as gasho has it" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let offered: Vec<Offer> = [
+            offer(.Claude, "haiku", ""),
+            offer(.Claude, "opus", "low high"),
+            offer(.Codex, "gpt-6.2-sol", "low high"),
+            api("qwen"),
+        ]
+        let own = roster_of(gasho.orchestration.Guide.default_guide(), offered)
+        let set = roster_of(guide_of_text("{\"models\":[{\"agent\":\"claude\",\"model\":\"haiku\",\"tags\":[\"下調べ\"],\"note\":\"うちでは下調べに使う\"},{\"agent\":\"claude\",\"account\":\"api-1\",\"model\":\"qwen\",\"tags\":[\"社内\"],\"note\":\"社内のモデル\"}],\"roles\":[{\"name\":\"軽量作業\",\"candidates\":[{\"agent\":\"claude\",\"account\":\"api-1\",\"model\":\"qwen\"},{\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"low\"}]},{\"name\":\"実装\",\"effort\":\"xhigh\"},{\"name\":\"コード調査\",\"candidates\":[{\"agent\":\"claude\",\"model\":\"haiku\"}]},{\"name\":\"翻訳\",\"effort\":\"high\",\"candidates\":[{\"agent\":\"antigravity\",\"model\":\"gemini-4-carbon\"},{\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"recommended\"}]}]}"), offered)
+        assert gasho.json.Value.same(role_value(set, "軽量作業"), dt_json("{\"role\":\"軽量作業\",\"effort\":\"recommended\",\"candidates\":[{\"agent\":\"claude\",\"account\":\"api-1\",\"model\":\"qwen\"},{\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"low\"}]}"))
+        // Only its effort level was changed: its models are Gasho's.
+        assert dt_str(role_value(set, "実装"), "effort") == "xhigh"
+        assert dt_w(role_value(set, "実装"), "candidates") == dt_w(role_value(own, "実装"), "candidates")
+        // Only its models were changed: the effort level recommended for the work stays.
+        assert gasho.json.Value.same(role_value(set, "コード調査"), dt_json("{\"role\":\"コード調査\",\"effort\":\"recommended\",\"recommended\":{\"effort\":\"low\"},\"candidates\":[{\"agent\":\"claude\",\"model\":\"haiku\"}]}"))
+        // One of the person's own.
+        assert gasho.json.Value.same(role_value(set, "翻訳"), dt_json("{\"role\":\"翻訳\",\"effort\":\"high\",\"candidates\":[{\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"recommended\"}]}"))
+        for name in ["設計", "設計レビュー", "コードレビュー", "UI・フロントエンド"] {
+            assert gasho.json.Value.same(role_value(set, name), role_value(own, name))
+        }
+
+        assert dt_w(set, "models.0.tags") == "[\"下調べ\"]"
+        assert dt_str(set, "models.0.note") == "うちでは下調べに使う"
+        for i in [1u64, 2u64] {
+            assert dt_w(set, "models.$i.tags") == dt_w(own, "models.$i.tags")
+            assert dt_w(set, "models.$i.note") == dt_w(own, "models.$i.note")
+        }
+        assert dt_str(set, "models.3.account") == "api-1"
+        assert dt_str(set, "models.3.note") == "社内のモデル"
+        assert dt_w(set, "models.3.roles") == "[\"軽量作業\"]"
+    }
+}
+
+// ---- who may call --------------------------------------------------------------------------------------------------
+
+test "only a session started with the orchestration tools is answered" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        // A key that names no session.
+        assert call(mut d, mut l, fake, "orchestration_roster", "{}").failed
+        // The key of a session without them, which it has for the screen tools: its agent can read it and call the socket.
+        dt_session(mut d, false)
+        let c = call(mut d, mut l, fake, "orchestration_roster", "{}")
+        assert c.failed
+        assert c.text.contains("オーケストレーションを使う設定で始まっていません")
+        d.sessions.managed.list[0].orchestration = true
+        assert !call(mut d, mut l, fake, "orchestration_roster", "{}").failed
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+test "while the person has switched orchestration off every call is refused with that" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        gasho.orchestration.switched_off(mut d.sessions.managed.list[0].switched)
+        for tool in gasho.orchestration.names() {
+            let c = call(mut d, mut l, fake, tool, "{}")
+            assert c.failed
+            assert c.text.contains("オーケストレーションをオフにしました")
+            assert c.text.contains("繰り返さず")
+        }
+        gasho.orchestration.switched_on(mut d.sessions.managed.list[0].switched)
+        assert !call(mut d, mut l, fake, "orchestration_roster", "{}").failed
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// ---- the models ----------------------------------------------------------------------------------------------------
+
+priv fn own_models(catalog: Vec<gasho.proto.CatalogModel>) -> str {
+    let all: Vec<str> = []
+    for m in catalog {
+        if m.value != "default" { all.push("claude ${m.value}") }
+    }
+    std.text.join(all, ",")
+}
+
+test "the models of claude code are offered while it is logged in here" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        // Nothing found yet.
+        assert rostered(mut d, mut l, fake) == ""
+
+        // Its account's list not read yet: the /model picker's names, without Fable on the plan that has not it.
+        d.sessions.can_launch = true
+        d.sessions.claude = dt_claude(.Available, "pro")
+        d.sessions.models = .Some(gasho.sessions.models.Models { at: 1i64, options: [
+            gasho.proto.ModelOption { id: "fable".clone(), name: "fable".clone() },
+            gasho.proto.ModelOption { id: "opus".clone(), name: "opus".clone() },
+        ] })
+        assert rostered(mut d, mut l, fake) == "claude opus"
+
+        // Read: its account's models, but the one that stands for another of them.
+        let catalog = gasho.sessions.model_catalog.catalog_2_1_353()
+        let own = own_models(catalog)
+        let _ = d.accounts.book.catalogs.put("home".clone(), gasho.accounts.Catalog { at: gasho.time.now_ms(), email: .None, plan: .None, models: .Some(gasho.sessions.model_catalog.catalog_2_1_353()) })
+        assert rostered(mut d, mut l, fake) == own
+
+        // An API connection runs with a key of its own: also while Claude Code is logged out.
+        let added = try {
+            let conn = gasho.accounts.checked_api("Local", "https://api.example.com/anthropic", "qwen", .None)?
+            d.accounts.book.add_api(move conn, "sk-gasho-test-key-not-real")?
+        }
+        assert added.is_ok()
+        d.sessions.claude = dt_claude(.LoginRequired, "pro")
+        assert rostered(mut d, mut l, fake) == "claude qwen"
+        // Not installed: nothing of it.
+        d.sessions.claude = .None
+        assert rostered(mut d, mut l, fake) == ""
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+test "the models of claude code are read for the roster when they are not known yet" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let answer = "${f.dir}/models.jsonl"
+        gasho.daemon.sessions.lt_write(answer, "${gasho.sessions.model_catalog.reply(gasho.sessions.model_catalog.models_2_1_353())}\n")
+        gasho.daemon.sessions.lt_program(f.claude, "#!/bin/sh\ncase \"$$1 $$2\" in\n\"auth status\") echo '{\"loggedIn\":true,\"email\":\"a@example.com\",\"subscriptionType\":\"max\"}';;\n\"-p --input-format\") IFS= read -r line; cat '$answer';;\nesac\n")
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        d.sessions.can_launch = true
+        d.sessions.claude = dt_claude(.Available, "max")
+        assert d.accounts.book.catalog("home").is_none()
+        assert rostered(mut d, mut l, fake) == own_models(gasho.sessions.model_catalog.catalog_2_1_353())
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// ---- picking ---------------------------------------------------------------------------------------------------
+
+priv fn picked(mut d: gasho.daemon.Daemon, more: str) -> str needs { std.sys.Clock } {
+    let p = pick_ok(mut d, more)
+    assert p.fixed.is_none()
+    "${p.offer.model} ${effort_of(p)}"
+}
+
+test "a subtask runs on the first model of its role or on the one it names at the nearest effort level" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        dt_offers(mut d, [
+            offer(.Antigravity, "gemini-4-carbon", "low medium high"),
+            offer(.Claude, "opus", "low medium high xhigh max"),
+            offer(.Claude, "haiku", ""),
+            offer(.Codex, "gpt-6.2-sol", "minimal medium xhigh ultra"),
+            api("qwen"),
+        ], "{}")
+        // A role alone: its first candidate that can be used now.
+        assert picked(mut d, "{\"role\":\"UI・フロントエンド\"}") == "opus -"
+        assert picked(mut d, "{\"role\":\"UI・フロントエンド\",\"agent\":\"antigravity\",\"effort\":\"high\"}") == "gemini-4-carbon high"
+        // An agent and a model: that one, whatever the role says of it. It has no effort levels: none is set.
+        assert picked(mut d, "{\"agent\":\"claude\",\"model\":\"haiku\",\"role\":\"設計\",\"effort\":\"max\"}") == "haiku -"
+        // The nearest level below the one asked for, else the lowest.
+        assert picked(mut d, "{\"agent\":\"antigravity\",\"model\":\"gemini-4-carbon\",\"effort\":\"max\"}") == "gemini-4-carbon high"
+        assert picked(mut d, "{\"agent\":\"antigravity\",\"model\":\"gemini-4-carbon\",\"effort\":\"xhigh\"}") == "gemini-4-carbon high"
+        assert picked(mut d, "{\"agent\":\"antigravity\",\"model\":\"gemini-4-carbon\",\"effort\":\"low\"}") == "gemini-4-carbon low"
+        assert picked(mut d, "{\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"max\"}") == "gpt-6.2-sol xhigh"
+        assert picked(mut d, "{\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"high\"}") == "gpt-6.2-sol medium"
+        assert picked(mut d, "{\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"low\"}") == "gpt-6.2-sol minimal"
+        // An API connection, by its account.
+        assert picked(mut d, "{\"account\":\"api-1\",\"effort\":\"high\"}") == "qwen -"
+
+        let refused = [
+            "{}", "{\"agent\":\"claude\"}", "{\"model\":\"opus\"}", "{\"agent\":\"codex\",\"model\":\"opus\"}",
+            // Its API's model is not Claude Code's own.
+            "{\"agent\":\"claude\",\"model\":\"qwen\"}", "{\"account\":\"api-2\"}", "{\"agent\":\"codex\",\"account\":\"api-1\"}", "{\"role\":\"作文\"}",
+            // Also when it names its model: the role can fix its effort level.
+            "{\"role\":\"作文\",\"agent\":\"claude\",\"model\":\"opus\"}", "{\"role\":\"軽量作業\",\"agent\":\"qwen\"}", "{\"role\":\"実装\",\"effort\":\"ultra\"}",
+        ]
+        let why = ["role か", "role か", "agent と一緒に", "opus", "qwen", "api-2", "api-1", "この役割はありません：作文", "作文", "軽量作業", "ultra"]
+        for i in 0..11u64 { assert pick_err(mut d, refused[i]).contains(why[i]) }
+    }
+}
+
+test "without an effort level asked for or fixed a model is given the one known as its own" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        let opus = offer(.Claude, "opus", "low medium high")
+        opus.default_effort = .Some("medium".clone())
+        dt_offers(mut d, [move opus], "{\"roles\":[{\"name\":\"実装\",\"effort\":\"high\"}]}")
+        let asked = [
+            "{\"agent\":\"claude\",\"model\":\"opus\"}",
+            "{\"role\":\"UI・フロントエンド\"}",
+            "{\"role\":\"UI・フロントエンド\",\"effort\":\"low\"}",
+            // The one recommended for the work goes before it.
+            "{\"role\":\"コード調査\"}",
+            "{\"role\":\"実装\"}",
+        ]
+        let efforts = ["medium", "medium", "low", "low", "high"]
+        for i in 0..5u64 { assert effort_of(pick_ok(mut d, asked[i])) == efforts[i] }
+    }
+}
+
+test "a subtask starts at the effort level recommended for its role unless another is asked for or fixed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        let all = "low medium high xhigh max"
+        let offered: Vec<Offer> = [
+            offer(.Claude, "opus", all),
+            offer(.Codex, "gpt-6.3-astra", all),
+            offer(.Codex, "gpt-6.2-sol", "low high"),
+            offer(.Antigravity, "gemini-4-neon", "low medium high xhigh"),
+        ]
+        dt_offers(mut d, offered, "{}")
+        let asked = ["{\"role\":\"コード調査\"}", "{\"role\":\"設計\"}", "{\"role\":\"設計レビュー\"}", "{\"role\":\"実装\"}", "{\"role\":\"コードレビュー\"}", "{\"role\":\"実装\",\"effort\":\"xhigh\"}"]
+        let told = ["opus low", "gemini-4-neon high", "gpt-6.3-astra medium", "opus medium", "gpt-6.3-astra medium", "opus xhigh"]
+        for i in 0..6u64 {
+            let p = pick_ok(mut d, asked[i])
+            assert "${p.offer.model} ${effort_of(p)}" == told[i]
+        }
+        // Its models alone changed, its level fixed, and a role of the person's own. The nearest its model has.
+        dt_offers(mut d, offered, "{\"roles\":[{\"name\":\"実装\",\"candidates\":[{\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\"}]},{\"name\":\"設計\",\"effort\":\"low\"},{\"name\":\"翻訳\",\"candidates\":[{\"agent\":\"claude\",\"model\":\"opus\"}]}]}")
+        let after = ["{\"role\":\"実装\"}", "{\"role\":\"設計\"}", "{\"role\":\"翻訳\"}"]
+        let after_told = ["gpt-6.2-sol low", "gemini-4-neon low", "opus -"]
+        for i in 0..3u64 {
+            let p = pick_ok(mut d, after[i])
+            assert "${p.offer.model} ${effort_of(p)}" == after_told[i]
+        }
+    }
+}
+
+test "a role without candidates is told as one that no model can be used for and the others go on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        let offered: Vec<Offer> = [offer(.Claude, "opus", "low high")]
+        let settings = "{\"roles\":[{\"name\":\"翻訳\",\"effort\":\"high\"},{\"name\":\"要約\",\"candidates\":[]},{\"name\":\"設計レビュー\",\"candidates\":[]}]}"
+        dt_offers(mut d, offered, settings)
+        let r = roster_of(guide_of_text(settings), offered)
+        for name in ["翻訳", "要約", "設計レビュー"] {
+            assert dt_w(role_value(r, name), "candidates") == "[]"
+            let e = pick_err(mut d, "{\"role\":\"$name\"}")
+            assert e.contains(name)
+            assert e.contains("いま使えるモデルがありません")
+        }
+        assert pick_ok(mut d, "{\"role\":\"実装\"}").offer.model == "opus"
+        // The effort level of such a role holds for a model the call names itself.
+        assert effort_of(pick_ok(mut d, "{\"role\":\"翻訳\",\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"low\"}")) == "high"
+    }
+}
+
+test "an effort level the person fixed goes before the one asked for and recommended leaves it to the call" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        dt_offers(mut d, [
+            offer(.Claude, "opus", "low medium high xhigh max"),
+            offer(.Claude, "haiku", ""),
+            offer(.Codex, "gpt-6.2-sol", "low medium high"),
+            offer(.Antigravity, "gemini-4-carbon", "low medium high"),
+            offer(.Qwen, "qwen4-coder", "none low high"),
+        ], "{\"roles\":[{\"name\":\"実装\",\"effort\":\"xhigh\"},{\"name\":\"コードレビュー\",\"effort\":\"high\",\"candidates\":[{\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"recommended\"},{\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"max\"},{\"agent\":\"antigravity\",\"model\":\"gemini-4-carbon\"}]},{\"name\":\"軽量作業\",\"effort\":\"none\",\"candidates\":[{\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\"},{\"agent\":\"qwen\",\"model\":\"qwen4-coder\"},{\"agent\":\"claude\",\"model\":\"haiku\"}]}]}")
+        // What is asked for; the level it starts at, and the one the person fixed.
+        let asked = [
+            "{\"role\":\"実装\"}",
+            "{\"role\":\"実装\",\"effort\":\"low\"}",
+            // The nearest its model has.
+            "{\"role\":\"実装\",\"agent\":\"antigravity\",\"effort\":\"low\"}",
+            // The role's also on a model the call names itself, and none without the role.
+            "{\"role\":\"実装\",\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"low\"}",
+            "{\"agent\":\"claude\",\"model\":\"opus\",\"effort\":\"low\"}",
+            // The candidate's goes before the role's, "recommended" too.
+            "{\"role\":\"コードレビュー\",\"effort\":\"low\"}",
+            "{\"role\":\"コードレビュー\"}",
+            "{\"role\":\"コードレビュー\",\"agent\":\"codex\",\"effort\":\"low\"}",
+            "{\"role\":\"コードレビュー\",\"agent\":\"antigravity\",\"effort\":\"low\"}",
+            // Thinking off, on a model that has it, on one that can only think little, and on one without levels.
+            "{\"role\":\"軽量作業\",\"agent\":\"qwen\",\"effort\":\"max\"}",
+            "{\"role\":\"軽量作業\",\"effort\":\"max\"}",
+            "{\"role\":\"軽量作業\",\"agent\":\"claude\"}",
+        ]
+        let told = ["xhigh xhigh", "xhigh xhigh", "high xhigh", "xhigh xhigh", "low -", "low -", "medium -", "high max", "high high", "none none", "low none", "- none"]
+        for i in 0..12u64 {
+            let p = pick_ok(mut d, asked[i])
+            assert "${effort_of(p)} ${fixed_of(p)}" == told[i]
+        }
+    }
+}
+
+test "the roster goes by the settings sent last until the gasho server connects again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        let more = "{\"roles\":[{\"name\":\"翻訳\",\"candidates\":[{\"agent\":\"claude\",\"model\":\"opus\"}]}]}"
+        // None sent yet.
+        let own = roles_rostered(mut d, mut l, fake)
+        assert own.split(",").len() == 7u64
+        gasho.daemon.sessions.lt_message(mut d, mut l, "{\"type\":\"orchestration.settings\",\"settings\":$more}")
+        assert roles_rostered(mut d, mut l, fake) == "$own,翻訳"
+        gasho.daemon.sessions.lt_message(mut d, mut l, "{\"type\":\"orchestration.settings\",\"settings\":{}}")
+        assert roles_rostered(mut d, mut l, fake) == own
+        gasho.daemon.sessions.lt_message(mut d, mut l, "{\"type\":\"orchestration.settings\",\"settings\":$more}")
+        gasho.daemon.sessions.launch_on_ready(mut d)
+        assert roles_rostered(mut d, mut l, fake) == own
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+priv fn roles_rostered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let c = call(mut d, mut l, fake, "orchestration_roster", "{}")
+    assert !c.failed
+    let r = dt_json(c.text)
+    let all: Vec<str> = []
+    for i in 0..dt_len(r, "roles") { all.push(dt_str(r, "roles.$i.role")) }
+    std.text.join(all, ",")
+}
+
+test "a subtasks worktree has a name that git and every file system take and its message is no command" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let names = ["Fix the parser!", "../../etc/passwd", "--force", "画面の部品", ""]
+        let starts = ["fix-the-parser-", "etc-passwd-", "force-", "subtask-", "subtask-"]
+        for i in 0..5u64 {
+            let n = folder_name(names[i])
+            assert n.starts_with(starts[i])
+            for c in n.chars() {
+                let u: u32 = c
+                assert (u >= 48u32 && u <= 57u32) || (u >= 65u32 && u <= 90u32) || (u >= 97u32 && u <= 122u32) || u == 45u32
+            }
+            assert n != folder_name(names[i])
+        }
+        let words = "".clone()
+        for _ in 0..40u64 { words.push("long ") }
+        assert folder_name(words).len() < 60u64
+    }
+    let places: Vec<Place> = [
+        .Shared,
+        .Other,
+        .Worktree { branch: "fix-1".clone(), commits: true },
+        .Worktree { branch: "fix-1".clone(), commits: false },
+    ]
+    let says = [
+        "ファイルは変えないでください。ここは任せた側と同じフォルダーで",
+        "ファイルは変えないでください。ここは任せた側とは別のフォルダーで",
+        "ブランチ fix-1）。変更はこの中だけで行い、終わったらコミットしてください",
+        "ブランチ fix-1）。変更はこの中だけで行い、コミットはしないでください",
+    ]
+    let i: u64 = 0
+    for place in move places {
+        let m = message("!rm -rf .", move place)
+        assert m.starts_with("Gasho の別のセッションから")
+        assert m.ends_with("\n\n!rm -rf .")
+        assert m.contains(says[i])
+        i += 1u64
+    }
+}
+
+test "only a session that leaves its folder without asking gives subtasks in another" {
+    let agents: Vec<gasho.proto.AgentKind> = [.Claude, .Codex, .Antigravity]
+    let accesses: Vec<gasho.managed.Access> = [.Read, .Ask, .Edit, .Auto]
+    for i in 0..3u64 {
+        for k in 0..4u64 {
+            let agent = agents[i]
+            let access = accesses[k]
+            let leaves = k == 3u64 && i != 2u64
+            let own = Giver { session_id: OT_SID.clone(), cwd: "/w".clone(), agent: agent, access: access, foreign: false, elsewhere: false }
+            assert own.leaves_its_folder() == leaves
+            // One that went on with the work of another agent's.
+            let other = Giver { session_id: OT_SID.clone(), cwd: "/w".clone(), agent: agent, access: access, foreign: true, elsewhere: false }
+            assert !other.leaves_its_folder()
+        }
+    }
+}
+
+test "codex is given another folder only where it can be kept from the settings there" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        // What kept_from goes by: the folder of Codex's settings, which codex-acp leaves it none of.
+        for codex_acp in [false, true] {
+            let set = try { gasho.settings.set(d.cfg.state_dir, gasho.settings.CODEX_ACP, codex_acp)? }
+            assert set.is_ok()
+            match serve(mut d, mut l, Ask.Home(.Codex)) {
+                .Text(h) => { assert h.is_none() == codex_acp }
+                _ => { assert false }
+            }
+        }
+    }
+}
+
+// ---- how a subtask goes ----------------------------------------------------------------------------------------
+
+priv fn state_text(s: SubState) -> str {
+    match s {
+        .Working => "working".clone()
+        .Waiting(a) => "waiting $a"
+        .Done(a) => "done $a"
+        .Cut(a, b) => "cut $a ${b ?? "".clone()}"
+        .Failed(a) => "failed $a"
+    }
+}
+
+priv fn info_of(more: str) -> gasho.proto.SessionInfo {
+    let i = dt_json("{\"sessionId\":\"c\",\"cwd\":\"/w\",\"status\":\"idle\",\"prLinks\":[],\"rcMode\":\"none\"}")
+    match dt_json(more) {
+        .Obj(o) => {
+            let keys = o.keys_view()
+            let values = o.values_view()
+            for k in 0..keys.len() { i.set(keys[k], values[k].clone()) }
+        }
+        _ => { assert false }
+    }
+    match try gasho.proto.SessionInfo.read(move i) {
+        .Ok(x) => move x
+        .Err(_) => {
+            assert false
+            gasho.daemon.sessions.new_session("c", "/w")
+        }
+    }
+}
+
+priv fn request_of(more: str) -> str {
+    let r = dt_json("{\"id\":\"p\",\"toolName\":\"Bash\",\"input\":\"{}\",\"at\":1}")
+    match dt_json(more) {
+        .Obj(o) => {
+            let keys = o.keys_view()
+            let values = o.values_view()
+            for k in 0..keys.len() { r.set(keys[k], values[k].clone()) }
+        }
+        _ => { assert false }
+    }
+    "{\"status\":\"waiting\",\"permissionRequests\":[${gasho.json.write(r)}]}"
+}
+
+priv fn said_of(roles: Vec<str>) -> Vec<gasho.daemon.sessions.Said> {
+    let out: Vec<gasho.daemon.sessions.Said> = []
+    for r in roles { out.push(gasho.daemon.sessions.Said { role: r.clone(), text: "$r の発言" }) }
+    out
+}
+
+test "how a subtask goes is told by what it asks its status and what was said last" {
+    let mores: Vec<str> = [
+        "{}".clone(),
+        "{\"status\":\"busy\"}".clone(),
+        "{\"status\":\"unknown\"}".clone(),
+        // An input not typed yet, and a turn that goes on by itself.
+        "{\"pendingInputs\":1}".clone(),
+        "{\"awaiting\":{\"for\":\"CI\",\"then\":\"直す\",\"at\":1}}".clone(),
+        "{\"status\":\"waiting\",\"waitingFor\":\"input needed\"}".clone(),
+        request_of("{\"summary\":\"cargo test\"}"),
+        request_of("{\"plan\":\"1. 直す\"}"),
+        request_of("{\"questions\":[{\"question\":\"どちらにしますか？\",\"header\":\"h\",\"multiSelect\":false,\"options\":[]}]}"),
+    ]
+    let states = ["", "working", "working", "working", "working", "waiting input needed", "waiting Bash を使う許可を求めています：cargo test", "waiting 計画の承認を求めています", "waiting 質問：どちらにしますか？"]
+    for i in 0..9u64 {
+        let told: str = match state_of(info_of(mores[i])) { .Some(s) => state_text(s), .None => "".clone() }
+        assert told == states[i]
+    }
+
+    let done = "done assistant の発言"
+    assert state_text(state_by(said_of(["user".clone(), "assistant".clone()]), 0i64, 1000000i64)) == done
+    // Its turn may be about to start; after a while it has stopped.
+    for k in 0..3u64 {
+        let roles: Vec<str> = []
+        if k >= 1u64 { roles.push("user".clone()) }
+        if k == 2u64 {
+            roles.push("assistant".clone())
+            roles.push("user".clone())
+        }
+        assert state_text(state_by(said_of(roles), 990000i64, 1000000i64)) == "working"
+        assert state_text(state_by(said_of(roles), 900000i64, 1000000i64)).starts_with("failed ")
+    }
+}
+
+test "a subtask that failed after its call was answered is told once by the next collect" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        let number = d.orchestration.subtasks.begin(OT_SID, "遅い起動")
+        let _ = d.orchestration.subtasks.begin("another", "ほかのセッションの")
+        assert subtasks_told(mut d, mut l, fake, 0u64) == "[{\"name\":\"遅い起動\",\"status\":\"working\"}]"
+        let _ = serve(mut d, mut l, Ask.Over { number: number, by: OT_SID.clone(), answer: .None, error: .Some("起動できませんでした。".clone()) })
+        assert subtasks_told(mut d, mut l, fake, 30u64) == "[{\"name\":\"遅い起動\",\"status\":\"failed\",\"error\":\"起動できませんでした。\"}]"
+        assert subtasks_told(mut d, mut l, fake, 30u64) == "[]"
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+priv fn subtasks_told(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, wait: u64) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let c = collected(mut d, mut l, fake, "{\"waitSeconds\":$wait}")
+    assert !c.failed
+    dt_w(dt_json(c.text), "subtasks")
+}
+
+// ---- usage limits --------------------------------------------------------------------------------------------------
+
+/// The week of `model`, used to `percent` and reset at `resets_at`.
+priv fn week(model: str, percent: f64, resets_at: Option<i64>) -> gasho.orchestration.Window {
+    gasho.orchestration.Window { models: .Named([model.clone()]), minutes: .Some(10080i64), percent: .Some(percent), resets_at: resets_at }
+}
+
+priv fn plan(agent: gasho.accounts.Agent) -> Plan { Plan { agent: agent, account: "home".clone() } }
+
+priv fn agent_of_kind(a: gasho.proto.AgentKind) -> gasho.accounts.Agent {
+    match a {
+        .Codex => .Codex
+        .Antigravity => .Antigravity
+        _ => .Claude
+    }
+}
+
+/// The limits of the models named: used to 93% (near) or 100% (reached), and when that is reset.
+priv fn limited(mut d: gasho.daemon.Daemon, agents: Vec<gasho.proto.AgentKind>, models: Vec<str>, percents: Vec<f64>, resets: Vec<Option<i64>>) needs { std.sys.Clock } {
+    d.orchestration.limits = KnownLimits.new()
+    let claude: Vec<gasho.orchestration.Window> = []
+    let codex: Vec<gasho.orchestration.Window> = []
+    let agy: Vec<gasho.orchestration.Window> = []
+    for i in 0..models.len() {
+        let w = week(models[i], percents[i], resets[i])
+        match agent_of_kind(agents[i]) {
+            .Claude => claude.push(move w)
+            .Codex => codex.push(move w)
+            .Antigravity => agy.push(move w)
+        }
+    }
+    let now = gasho.time.now_ms()
+    d.orchestration.limits.told(plan(.Claude), move claude, now)
+    d.orchestration.limits.told(plan(.Codex), move codex, now)
+    d.orchestration.limits.told(plan(.Antigravity), move agy, now)
+}
+
+priv fn passed_models(p: Pick) -> str {
+    let all: Vec<str> = []
+    for r in p.rerouted { all.push(r.from.model.clone()) }
+    std.text.join(all, " ")
+}
+
+test "a role passes over the models under a usage limit and says which and why" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        let offered: Vec<Offer> = [
+            offer(.Claude, "opus", "low medium high"),
+            offer(.Codex, "gpt-6.3-astra", "medium"),
+            offer(.Antigravity, "gemini-4-carbon", "low"),
+            offer(.Antigravity, "gemini-4-neon", "high"),
+        ]
+        dt_offers(mut d, offered, "{}")
+        let later = gasho.time.now_ms() + OT_HOUR
+        limited(mut d, [.Claude, .Codex], ["opus".clone(), "gpt-6.3-astra".clone()], [93.0, 100.0], [.Some(later + 9000i64), .Some(later + 5000i64)])
+        let role = "{\"role\":\"実装\"}"
+        let p = pick_ok(mut d, role)
+        // At the effort level of its own nearest to the one recommended for the work.
+        assert "${p.offer.model} ${effort_of(p)}" == "gemini-4-carbon low"
+        assert passed_models(p) == "opus gpt-6.3-astra"
+        assert p.rerouted[0].limit.kind == gasho.proto.OrchestrationLimitKind.Near
+        assert p.rerouted[1].limit.kind == gasho.proto.OrchestrationLimitKind.Reached
+        assert p.limit.is_none()
+
+        // The candidates of the agent that the call names, and the first free one: nothing was passed over.
+        let p = pick_ok(mut d, "{\"role\":\"実装\",\"agent\":\"antigravity\"}")
+        assert p.offer.model == "gemini-4-carbon"
+        assert p.rerouted.len() == 0u64
+
+        // Those it was given to already are not tried again.
+        let tried: Vec<gasho.proto.OrchestrationModel> = [
+            gasho.proto.OrchestrationModel { agent: .Claude, model: "opus".clone() },
+            gasho.proto.OrchestrationModel { agent: .Antigravity, model: "gemini-4-carbon".clone() },
+        ]
+        match pick(mut d, task(role), tried) {
+            .Ok(p) => {
+                assert p.offer.model == "gemini-4-neon"
+                assert passed_models(p) == "gpt-6.3-astra"
+            }
+            .Err(_) => { assert false }
+        }
+
+        // The roster says it of each role's candidates.
+        let guide = guide_of(d)
+        let r = roster(guide, offered, limits_of(mut d, offered, guide.limits.worker))
+        let told = role_value(r, "実装")
+        assert dt_str(told, "candidates.0.limit").contains("93%")
+        assert dt_str(told, "candidates.1.limit").contains("上限に達しています")
+        assert dt_get(told, "candidates.2.limit").is_none()
+    }
+}
+
+test "with every model of a role under a limit the one reset first is told with when" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        dt_offers(mut d, [offer(.Claude, "opus", ""), offer(.Antigravity, "gemini-4-carbon", ""), offer(.Antigravity, "gemini-4-neon", "")], "{}")
+        let first = gasho.time.now_ms() + OT_HOUR
+        let later = first + 100000000i64
+        let agents: Vec<gasho.proto.AgentKind> = [.Claude, .Antigravity, .Antigravity]
+        let models: Vec<str> = ["opus".clone(), "gemini-4-carbon".clone(), "gemini-4-neon".clone()]
+        limited(mut d, agents, models, [93.0, 100.0, 100.0], [.Some(later), .None, .Some(first)])
+        let e = pick_err(mut d, "{\"role\":\"実装\"}")
+        let when = gasho.orchestration.local_time(first)
+        assert e.contains("いちばん早くリセットされるのは Antigravity の gemini-4-neon（$when）")
+        // Why each is not used.
+        assert e.contains("93%")
+        assert e.contains("Claude Code の opus：")
+        assert e.contains("gemini-4-carbon：")
+        limited(mut d, agents, models, [100.0, 100.0, 100.0], [.None, .None, .None])
+        assert pick_err(mut d, "{\"role\":\"実装\"}").contains("分かりません")
+    }
+}
+
+test "a model the call names is not changed for another and its limit is told" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        dt_offers(mut d, [offer(.Claude, "opus", ""), offer(.Antigravity, "gemini-4-carbon", "")], "{}")
+        let at = gasho.time.now_ms() + OT_HOUR
+        for asked in ["{\"agent\":\"claude\",\"model\":\"opus\"}", "{\"agent\":\"claude\",\"model\":\"opus\",\"role\":\"実装\"}"] {
+            // Near it, it can still do the work.
+            limited(mut d, [.Claude], ["opus".clone()], [93.0], [.Some(at)])
+            let p = pick_ok(mut d, asked)
+            assert p.offer.model == "opus"
+            assert p.rerouted.len() == 0u64
+            match p.limit {
+                .Some(l) => { assert l.kind == gasho.proto.OrchestrationLimitKind.Near }
+                .None => { assert false }
+            }
+            limited(mut d, [.Claude], ["opus".clone()], [100.0], [.Some(at)])
+            let e = pick_err(mut d, asked)
+            assert e.contains("上限に達しています（リセット：")
+            assert e.contains("ほかのモデルには替えていません")
+        }
+    }
+}
+
+/// The limit of the plan on the model, as "near 93", "reached -", or "".
+priv fn on_of(mut known: KnownLimits, p: Plan, model: str, from: i64, now: i64) -> str {
+    match known.on(p, model, model, from, now) {
+        .Some(l) => {
+            let kind: str = match l.kind { .Near => "near".clone(), .Reached => "reached".clone(), _ => "?".clone() }
+            let percent: str = match l.percent { .Some(x) => "${x.to_i64()}", .None => "-".clone() }
+            "$kind $percent"
+        }
+        .None => "".clone()
+    }
+}
+
+const OT_MIN: i64 = 60000
+
+priv fn family_week(percent: f64, resets_at: Option<i64>) -> gasho.orchestration.Window {
+    gasho.orchestration.Window { models: .Family("Opus".clone()), minutes: .Some(10080i64), name: .Some("Opus".clone()), percent: .Some(percent), resets_at: resets_at }
+}
+
+test "what is known of a plan holds until it is reset or old and nothing known is nothing against it" {
+    let known = KnownLimits.new()
+    let p = plan(.Claude)
+    assert on_of(mut known, p, "opus", 90i64, 0i64) == ""
+
+    known.told(p.copy_of(), [family_week(93.0, .Some(1000i64 * OT_MIN))], 0i64)
+    assert on_of(mut known, p, "opus", 90i64, OT_MIN) == "near 93"
+    // By the share the person set, of another model, and of another account.
+    assert on_of(mut known, p, "opus", 94i64, OT_MIN) == ""
+    assert on_of(mut known, p, "sonnet", 90i64, OT_MIN) == ""
+    let other = Plan { agent: .Claude, account: "acc-2".clone() }
+    assert on_of(mut known, other, "opus", 90i64, OT_MIN) == ""
+    // Read too long ago to go by; and reset since.
+    assert on_of(mut known, p, "opus", 90i64, 6i64 * OT_MIN) == ""
+    known.told(p.copy_of(), [family_week(93.0, .Some(2i64 * OT_MIN))], 0i64)
+    assert on_of(mut known, p, "opus", 90i64, OT_MIN) == "near 93"
+    assert on_of(mut known, p, "opus", 90i64, 2i64 * OT_MIN) == ""
+
+    // One that a session stopped at: whatever was read since, until it is reset.
+    known.stopped_at(p.copy_of(), family_week(100.0, .Some(60i64 * OT_MIN)), 0i64)
+    let nothing: Vec<gasho.orchestration.Window> = []
+    known.told(p.copy_of(), move nothing, 58i64 * OT_MIN)
+    assert on_of(mut known, p, "opus", 90i64, 59i64 * OT_MIN).starts_with("reached")
+    assert on_of(mut known, p, "opus", 90i64, 60i64 * OT_MIN) == ""
+    // For an hour when nothing tells when that is.
+    known.stopped_at(p.copy_of(), family_week(100.0, .None), 100i64 * OT_MIN)
+    assert on_of(mut known, p, "opus", 90i64, 159i64 * OT_MIN) != ""
+    assert on_of(mut known, p, "opus", 90i64, 160i64 * OT_MIN) == ""
+}
+
+priv fn all_week(percent: f64, minutes: i64) -> gasho.orchestration.Window {
+    gasho.orchestration.Window { models: .All, minutes: .Some(10080i64), percent: .Some(percent), resets_at: .Some(minutes * OT_MIN) }
+}
+
+priv fn resets_of(mut known: KnownLimits, p: Plan, move windows: Vec<gasho.orchestration.Window>) -> str {
+    known.told(p.copy_of(), move windows, 0i64)
+    match known.on(p, "opus", "opus", 90i64, OT_MIN) {
+        .Some(l) => {
+            let kind: str = match l.kind { .Near => "near".clone(), .Reached => "reached".clone(), _ => "?".clone() }
+            "$kind ${(l.resets_at ?? 0i64) / OT_MIN}"
+        }
+        .None => "".clone()
+    }
+}
+
+test "a window read as used up is one that is reached and goes before those that are near" {
+    let known = KnownLimits.new()
+    let p = plan(.Claude)
+    assert resets_of(mut known, p, [all_week(99.9, 60i64)]) == "near 60"
+    assert resets_of(mut known, p, [all_week(100.0, 60i64)]) == "reached 60"
+    // Though the one that is near is reset later; and of two that are reached, the one reset last.
+    assert resets_of(mut known, p, [all_week(100.0, 60i64), all_week(95.0, 900i64)]) == "reached 60"
+    assert resets_of(mut known, p, [all_week(100.0, 60i64), all_week(100.0, 900i64)]) == "reached 900"
+}
+
+priv fn due_of(mut known: KnownLimits, now: i64) -> str {
+    let out: Vec<str> = []
+    for p in known.due([plan(.Claude), plan(.Antigravity), plan(.Claude)], now) { out.push(p.agent.label().clone()) }
+    std.text.join(out, " ")
+}
+
+test "a plan is read again only after a while also when it did not answer" {
+    let known = KnownLimits.new()
+    let claude = plan(.Claude).agent.label().clone()
+    let agy = plan(.Antigravity).agent.label().clone()
+    let start = 1790000000000i64
+    assert due_of(mut known, start) == "$claude $agy"
+    assert due_of(mut known, start + OT_MIN) == ""
+    // The screen read one of them meanwhile.
+    let nothing: Vec<gasho.orchestration.Window> = []
+    known.told(plan(.Claude), move nothing, start + 4i64 * OT_MIN)
+    assert due_of(mut known, start + 5i64 * OT_MIN) == agy
+    assert due_of(mut known, start + 9i64 * OT_MIN) == claude
+}
+
+priv fn api_error(more: str) -> str {
+    let v = dt_json("{\"type\":\"assistant\",\"isApiErrorMessage\":true,\"error\":\"rate_limit\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"API Error: Request rejected (429)\"}]}}")
+    match dt_json(more) {
+        .Obj(o) => {
+            let keys = o.keys_view()
+            let values = o.values_view()
+            for k in 0..keys.len() { v.set(keys[k], values[k].clone()) }
+        }
+        _ => { assert false }
+    }
+    gasho.json.write(v)
+}
+
+test "what a turn of claude code stopped at is read from its transcript also when that is written late" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        child_is(mut d, OT_CHILD, .Idle)
+        let user = text_line("user", "調べて")
+        gasho.daemon.sessions.lt_write(transcript_of(f, OT_CHILD), "$user\n")
+        assert limit_hit_now(mut d, OT_CHILD).is_none()
+
+        // The hook is run before the line is there.
+        subtask_stopped(mut d, OT_CHILD)
+        run_jobs(mut d, mut l)
+        gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 100u64)
+        assert d.orchestration.limits.reached.len() == 0u64
+        let error = api_error("{\"apiError\":\"usage_limit_reached\",\"apiErrorParams\":{\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":1790000000,\"rateLimitType\":\"five_hour\"}}}")
+        gasho.daemon.sessions.lt_write(transcript_of(f, OT_CHILD), "$user\n$error\n")
+        for _ in 0..300u64 {
+            if d.orchestration.limits.reached.len() > 0u64 { break }
+            gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 20u64)
+        }
+        assert d.orchestration.limits.reached.len() == 1u64
+        if d.orchestration.limits.reached.len() == 1u64 {
+            assert d.orchestration.limits.reached[0].window.resets_at == .Some(1790000000000i64)
+        }
+
+        // Too many requests at a time: a failure like any other.
+        gasho.daemon.sessions.lt_write(transcript_of(f, OT_CHILD), "$user\n${api_error("{}")}\n")
+        assert limit_hit_now(mut d, OT_CHILD).is_none()
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+test "a turn of claude code that ended with an error has failed with what it had said until the next one ends" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        child_is(mut d, OT_CHILD, .Idle)
+        let user = text_line("user", "調べて")
+        let begun = text_line("assistant", "途中まで調べました。")
+        let error = error_line("API Error: 529 Overloaded")
+        for k in 0..2u64 {
+            let text = if k == 0u64 { "$user\n$error\n" } else { "$user\n$begun\n$error\n" }
+            gasho.daemon.sessions.lt_write(transcript_of(f, OT_CHILD), text)
+            match state_at_end(mut d, OT_CHILD, 0i64) {
+                .Cut(why, reply) => {
+                    assert why.contains("API Error: 529 Overloaded")
+                    let until_then: str = reply ?? "-".clone()
+                    assert until_then == (if k == 0u64 { "-".clone() } else { "途中まで調べました。".clone() })
+                }
+                _ => { assert false }
+            }
+        }
+        let next = text_line("user", "続けて")
+        let end = text_line("assistant", "調べおわりました。")
+        gasho.daemon.sessions.lt_write(transcript_of(f, OT_CHILD), "$user\n$begun\n$error\n$next\n$end\n")
+        assert state_text(state_at_end(mut d, OT_CHILD, 0i64)) == "done 調べおわりました。"
+    }
+}
+
+// ---- long replies ------------------------------------------------------------------------------------------------
+
+test "a long reply is told with its beginning and its end and is read whole by the calls the answers say" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        let whole = long(30000u64)
+        child_said(mut d, f, turn_ending_with(whole))
+
+        let first = told_of_child(mut d, mut l, fake, "{\"sessions\":[\"$OT_CHILD\"]}")
+        assert dt_str(first, "status") == "done"
+        let reply = dt_str(first, "reply")
+        assert reply.starts_with(chars(whole, 0u64, 1000u64))
+        assert reply.ends_with(chars(whole, 29000u64, 0u64))
+        assert reply.contains("18000 文字を省いています")
+        assert !dt_str(first, "replyCut").contains("長く読めます")
+        assert read_whole(mut d, mut l, fake, first) == whole
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+test "a reply no longer than an answer has room for is told as it is without what was said on the way" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        let replies: Vec<str> = ["入口は main.rs です。\n\n- 1 つめ\n- 2 つめ".clone(), long(12000u64)]
+        for i in 0..2u64 {
+            child_said(mut d, f, turn_ending_with(replies[i]))
+            let t = told_of_child(mut d, mut l, fake, "{}")
+            assert dt_str(t, "status") == "done"
+            assert dt_get(t, "replyCut").is_none()
+            assert dt_str(t, "reply") == replies[i]
+        }
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+test "a turn that ended with an error is told with all that was said in it and that is read whole too" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        let lasts: Vec<str> = ["途中まで調べました。".clone(), long(20000u64)]
+        for i in 0..2u64 {
+            let lines = turn_ending_with(lasts[i])
+            lines.push(error_line("API Error: 529 Overloaded"))
+            child_said(mut d, f, move lines)
+            let t = told_of_child(mut d, mut l, fake, "{}")
+            assert dt_str(t, "status") == "failed"
+            assert dt_str(t, "error").contains("529 Overloaded")
+            let until_then = "入口から読みます。\n\n${lasts[i]}"
+            if char_count(lasts[i]) < 12000u64 {
+                assert dt_str(t, "reply") == until_then
+                assert dt_get(t, "replyCut").is_none()
+            } else {
+                assert read_whole(mut d, mut l, fake, t) == until_then
+            }
+        }
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+test "a reply is read on of one subtask at a time" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        child_said(mut d, f, turn_ending_with("調べました。"))
+        for arguments in ["{\"replyFrom\":1}", "{\"replyFrom\":1,\"sessions\":[]}", "{\"replyFrom\":1,\"sessions\":[\"s-2\",\"s-3\"]}"] {
+            let c = collected(mut d, mut l, fake, arguments)
+            assert c.failed
+            assert c.text.contains("1 つだけ")
+        }
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+/// How OT_CHILD and OT_OTHER go, and what OT_CHILD answered, as orchestration_collect tells them.
+priv fn both_of(text: str) -> str {
+    let r = dt_json(text)
+    let c = dt_find(r, "subtasks", "session", OT_CHILD)
+    let o = dt_find(r, "subtasks", "session", OT_OTHER)
+    "[${dt_w(r, "subtasks.$c.status")},${dt_w(r, "subtasks.$c.reply")},${dt_w(r, "subtasks.$o.status")}]"
+}
+
+/// The same, and whether that took as long as the 2 seconds that `arguments` have it wait.
+priv fn both_told(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, arguments: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let began = std.sys.Clock.now()
+    let c = collected(mut d, mut l, fake, arguments)
+    assert !c.failed
+    let waited = std.sys.Clock.now() - began >= 2000000000u64
+    "${both_of(c.text)} $waited"
+}
+
+test "waiting for any the answer comes as one ends with its reply while the other still works" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        child_is(mut d, OT_CHILD, .Busy)
+        child_is(mut d, OT_OTHER, .Busy)
+        let request = "{\"op\":\"orchestration.call\",\"key\":\"k\",\"tool\":\"orchestration_collect\",\"arguments\":{\"waitFor\":\"any\",\"sessions\":[\"$OT_CHILD\",\"$OT_OTHER\"]}}"
+        assert gasho.daemon.on_control(mut d, mut l, 700u64, request).is_none()
+        gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 100u64)
+        assert d.control_replies.is_empty()
+        child_said(mut d, f, turn_ending_with("調べました。"))
+        // Long before the time that it waits at most is up.
+        for _ in 0..3000u64 {
+            if !d.control_replies.is_empty() { break }
+            gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 10u64)
+        }
+        assert !d.control_replies.is_empty()
+        if !d.control_replies.is_empty() {
+            let r = dt_json(d.control_replies[0].body)
+            assert both_of(dt_str(r, "result.content.0.text")) == "[\"done\",\"調べました。\",\"working\"]"
+        }
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+test "with one that has ended only a call that waits for any is answered at once" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        child_said(mut d, f, turn_ending_with("調べました。"))
+        child_is(mut d, OT_OTHER, .Busy)
+        let told = "[\"done\",\"調べました。\",\"working\"]"
+        assert both_told(mut d, mut l, fake, "{\"waitSeconds\":2,\"waitFor\":\"any\"}") == "$told false"
+        assert both_told(mut d, mut l, fake, "{\"waitSeconds\":2,\"waitFor\":\"all\"}") == "$told true"
+        assert both_told(mut d, mut l, fake, "{\"waitSeconds\":2}") == "$told true"
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+test "waiting for any the answer comes when the time is up with none ended and at once when one waits" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        child_is(mut d, OT_CHILD, .Busy)
+        child_is(mut d, OT_OTHER, .Busy)
+        assert both_told(mut d, mut l, fake, "{\"waitSeconds\":2,\"waitFor\":\"any\"}") == "[\"working\",-,\"working\"] true"
+        child_is(mut d, OT_OTHER, .Waiting)
+        assert both_told(mut d, mut l, fake, "{\"waitSeconds\":2,\"waitFor\":\"any\"}") == "[\"working\",-,\"waiting\"] false"
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+test "waiting for any one that could not start is told while another is still starting" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let f = gasho.daemon.sessions.lt_fix(tmp.path().clone())
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
+        let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
+        dt_session(mut d, true)
+        let number = d.orchestration.subtasks.begin(OT_SID, "起動できない")
+        let _ = d.orchestration.subtasks.begin(OT_SID, "遅い起動")
+        let _ = serve(mut d, mut l, Ask.Over { number: number, by: OT_SID.clone(), answer: .None, error: .Some("起動できませんでした。".clone()) })
+        let c = collected(mut d, mut l, fake, "{\"waitFor\":\"any\"}")
+        assert !c.failed
+        assert dt_w(dt_json(c.text), "subtasks") == "[{\"name\":\"起動できない\",\"status\":\"failed\",\"error\":\"起動できませんでした。\"},{\"name\":\"遅い起動\",\"status\":\"working\"}]"
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}

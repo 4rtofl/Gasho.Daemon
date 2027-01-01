@@ -1,0 +1,263 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// orchestration/access/tests.rs.
+
+namespace gasho.orchestration
+
+priv fn all_access() -> Vec<gasho.managed.Access> { [.Read, .Ask, .Edit, .Auto] }
+
+priv fn subtask(access: gasho.managed.Access, isolation: gasho.managed.Isolation, foreign: bool) -> gasho.managed.Subtask {
+    gasho.managed.Subtask { access: access, isolation: isolation, foreign: foreign }
+}
+
+priv fn joined(v: Vec<str>) -> str { std.text.join(v, " ") }
+
+/// The value at `path` of `v`, written; "-" when there is none.
+priv fn at_of(v: gasho.json.Value, path: Vec<str>) -> str {
+    let x = v.clone()
+    for k in path {
+        match x.get(k) {
+            .Some(n) => { x = move n }
+            .None => { return "-".clone() }
+        }
+    }
+    gasho.json.write(x)
+}
+
+test "the modes of each agent are put on one scale and one that cannot be told is the narrowest" {
+    for m in ["manual", "default", "dontAsk"] { assert access_of_claude(.Some(m.clone())) == gasho.managed.Access.Ask }
+    for m in ["plan", "a new mode"] { assert access_of_claude(.Some(m.clone())) == gasho.managed.Access.Read }
+    assert access_of_claude(.Some("acceptEdits".clone())) == gasho.managed.Access.Edit
+    for m in ["auto", "bypassPermissions"] { assert access_of_claude(.Some(m.clone())) == gasho.managed.Access.Auto }
+    assert access_of_claude(.None) == gasho.managed.Access.Read
+    let settings = [
+        "{\"sandbox\":{\"type\":\"readOnly\"}}",
+        "{\"sandbox\":{\"type\":\"workspaceWrite\"}}",
+        "{\"sandboxPolicy\":{\"type\":\"workspaceWrite\"},\"approvalPolicy\":\"on-request\"}",
+        "{\"sandbox\":{\"type\":\"dangerFullAccess\"},\"approvalPolicy\":\"never\"}",
+        "{\"sandbox\":{\"type\":\"dangerFullAccess\"},\"approvalPolicy\":\"untrusted\"}",
+        "{\"sandbox\":{\"type\":\"externalSandbox\"}}",
+        "{}",
+    ]
+    let of_settings: Vec<gasho.managed.Access> = [.Read, .Edit, .Edit, .Auto, .Ask, .Read, .Read]
+    for i in 0..7u64 { assert access_of_codex(ot_value(settings[i])) == of_settings[i] }
+    let modes = ["plan", "read-only", "default", "accept-edits", "agent", "auto", "agent-full-access"]
+    let of_modes: Vec<gasho.managed.Access> = [.Read, .Read, .Ask, .Edit, .Edit, .Auto, .Auto]
+    for i in 0..7u64 { assert access_of_acp(.Some(modes[i].clone())) == of_modes[i] }
+    assert access_of_acp(.None) == gasho.managed.Access.Read
+}
+
+priv fn ot_value(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => move v
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+test "the mode that claude code noted last is read from its transcript" {
+    let mode_auto = "{\"type\":\"permission-mode\",\"permissionMode\":\"auto\",\"sessionId\":\"s\"}\n"
+    let mode_default = "{\"type\":\"permission-mode\",\"permissionMode\":\"default\",\"sessionId\":\"s\"}\n"
+    let mode_new = "{\"type\":\"permission-mode\",\"permissionMode\":\"a new mode\",\"sessionId\":\"s\"}\n"
+    let said_default = "{\"type\":\"user\",\"permissionMode\":\"default\",\"message\":{\"role\":\"user\",\"content\":\"\\\"permissionMode\\\":\\\"auto\\\"\"}}\n"
+    let limit = "{\"type\":\"assistant\",\"isApiErrorMessage\":true,\"error\":\"rate_limit\"}\n"
+    assert access_noted_by_claude("$mode_default$mode_auto$limit") == .Some(gasho.managed.Access.Auto)
+    assert access_noted_by_claude("$mode_auto$said_default$limit") == .Some(gasho.managed.Access.Ask)
+    assert access_noted_by_claude("$mode_auto$mode_new") == .Some(gasho.managed.Access.Read)
+    // What a tool was given or a message says is no note.
+    let used = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"x\",\"input\":{\"permissionMode\":\"auto\"}}]}}\n"
+    assert access_noted_by_claude("$used$limit").is_none()
+}
+
+test "a subtask of claude code goes no further than the mode of its giver and reads no settings for another agent" {
+    let modes: Vec<str> = []
+    for a in all_access() { modes.push(subtask_claude_args(subtask(a, .Worktree, false))[1].clone()) }
+    assert joined(modes) == "manual manual acceptEdits auto"
+    assert joined(subtask_claude_args(subtask(.Edit, .Worktree, false))) == "--permission-mode acceptEdits"
+    // To change nothing, it has not the tools that write.
+    assert joined(subtask_claude_args(subtask(.Auto, .Read, false))) == "--permission-mode auto --disallowedTools=Edit,Write,NotebookEdit"
+    // What the person and the folder allow Claude Code was not allowed the other agent, whatever its mode.
+    for access in all_access() {
+        let args = subtask_claude_args(subtask(access, .Read, true))
+        assert args.contains("--restricted".clone())
+        let tools: Option<str> = .None
+        for a in args {
+            if a.starts_with("--tools=") { tools = .Some(a.clone()) }
+        }
+        assert tools.is_some()
+        if tools is .Some(t) {
+            assert !t.contains("Edit")
+            assert !t.contains("Write")
+        }
+    }
+    let args = subtask_claude_args(subtask(.Edit, .Worktree, true))
+    let writes = false
+    for a in args {
+        if a.ends_with(",Edit,Write,NotebookEdit") { writes = true }
+    }
+    assert writes
+}
+
+test "a claude code that goes on with the work of one in plan mode plans too" {
+    let a = subtask(.Read, .Worktree, false)
+    a.commander = true
+    assert joined(subtask_claude_args(a)) == "--permission-mode plan"
+    let b = subtask(.Ask, .Worktree, false)
+    b.commander = true
+    assert joined(subtask_claude_args(b)) == "--permission-mode manual"
+    // The tools it is held to have none to show a plan with.
+    let c = subtask(.Read, .Worktree, true)
+    c.commander = true
+    assert subtask_claude_args(c)[1] == "manual"
+}
+
+test "a subtask of codex writes only where its giver does and the person answers what it asks" {
+    let config = ot_value("{\"config\":{\"mcp_servers\":{\"github\":{\"command\":\"x\"},\"db_1\":{\"url\":\"y\"}}}}")
+    let accesses: Vec<gasho.managed.Access> = [.Read, .Auto, .Ask, .Edit, .Auto]
+    let isolations: Vec<gasho.managed.Isolation> = [.Read, .Read, .Worktree, .Worktree, .Worktree]
+    let sandboxes = ["read-only", "read-only", "read-only", "workspace-write", "workspace-write"]
+    let approvals = ["never", "never", "on-request", "on-request", "on-request"]
+    for i in 0..5u64 {
+        for foreign in [false, true] {
+            let p = ot_value("{\"cwd\":\"/w\",\"config\":{\"model_reasoning_effort\":\"high\"}}")
+            let access = accesses[i]
+            let isolation = isolations[i]
+            subtask_codex_params(subtask(access, isolation, foreign), "/w", config, mut p)
+            assert p.str_at("sandbox") == .Some(sandboxes[i].clone())
+            assert p.str_at("approvalPolicy") == .Some(approvals[i].clone())
+            // Below the widest, its approvals are the person's, and its sandbox is no wider than its folder.
+            let below = access_rank(access) < access_rank(.Auto)
+            assert (p.str_at("approvalsReviewer") == .Some("user".clone())) == below
+            let network = at_of(p, ["config".clone(), "sandbox_workspace_write.network_access".clone()])
+            assert network == (if below { "false".clone() } else { "-".clone() })
+            // Codex runs MCP servers outside its sandbox: those of the person are not another agent's.
+            let off = if below && foreign { "false".clone() } else { "-".clone() }
+            assert at_of(p, ["config".clone(), "mcp_servers.github.enabled".clone()]) == off
+            assert at_of(p, ["config".clone(), "mcp_servers.db_1.enabled".clone()]) == off
+            assert at_of(p, ["config".clone(), "model_reasoning_effort".clone()]) == "\"high\""
+        }
+    }
+}
+
+test "a subtask of codex in another folder goes without the settings there and leaves it untrusted" {
+    let config = ot_value("{\"config\":{}}")
+    let isolations: Vec<gasho.managed.Isolation> = [.Worktree, .Read]
+    for k in 0..2u64 {
+        let own = subtask(.Auto, isolations[k], true)
+        let params = ot_value("{}")
+        subtask_codex_params(own, "/a/b.c", config, mut params)
+        assert params.get("config").is_none()
+
+        own.elsewhere = true
+        subtask_codex_params(own, "/a/b.c", config, mut params)
+        // Those above it too: Codex looks at each up to the top of the repository by itself.
+        let projects = at_of(params, ["config".clone(), "projects".clone()])
+        for folder in ["/a/b.c", "/a", "/"] {
+            assert at_of(params, ["config".clone(), "projects".clone(), folder.clone(), "trust_level".clone()]) == "\"untrusted\""
+        }
+        assert projects.len() == "{\"/a/b.c\":{\"trust_level\":\"untrusted\"},\"/a\":{\"trust_level\":\"untrusted\"},\"/\":{\"trust_level\":\"untrusted\"}}".len()
+    }
+}
+
+test "a subtask over acp is put in a mode that goes no further than its giver" {
+    let agents: Vec<gasho.proto.AgentKind> = [.Antigravity, .Qwen, .Codex]
+    let modes = ["default default accept-edits auto", "default default auto-edit auto", "read-only read-only agent agent"]
+    for i in 0..3u64 {
+        let agent = agents[i]
+        let all: Vec<str> = []
+        for a in all_access() { all.push(subtask_acp_mode(subtask(a, .Worktree, false), agent)) }
+        assert joined(all) == modes[i]
+        // To change nothing, it asks about each change.
+        let first = subtask_acp_mode(subtask(.Read, .Worktree, false), agent)
+        for a in all_access() { assert subtask_acp_mode(subtask(a, .Read, false), agent) == first }
+    }
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    try { gasho.fsx.make_dirs(gasho.util.parent(path), 0o700u32)? } catch { _ => {} }
+    let written = try std.sys.Fs.write(path, std.bytes.of_str(text))
+    assert written is .Ok(_)
+}
+
+priv fn drop_file(path: str) needs { std.sys.Fs } {
+    let gone = try std.sys.Fs.remove_file(path)
+    assert gone is .Ok(_)
+}
+
+test "what the person or the folder has allowed the agent is found" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-oa-")?
+        defer dir.close() catch { _ => {} }
+        let root = dir.path().to_string()
+        let home = "$root/home"
+        let top = "$root/repo"
+        let folder = "$top/crate"
+        try { gasho.fsx.make_dirs(folder, 0o700u32)? } catch { _ => {} }
+        try { gasho.fsx.make_dirs("$home/rules", 0o700u32)? } catch { _ => {} }
+        let others: Vec<gasho.proto.AgentKind> = [.Codex, .Antigravity, .Qwen]
+        for i in 0..3u64 { assert already_allowed(others[i], home, folder, top).is_none() }
+
+        let rules = "$home/rules/default.rules"
+        put(rules, "# nothing yet\n\n")
+        assert already_allowed(.Codex, home, folder, top).is_none()
+        put(rules, "prefix_rule(pattern=[\"git\", \"push\"], decision=\"allow\")\n")
+        let found = already_allowed(.Codex, home, folder, top)
+        assert found.is_some()
+        if found is .Some(why) { assert why.contains("今後も許可") }
+        drop_file(rules)
+
+        // agy's settings, then Qwen Code's: each in the folder it is given.
+        let settings = "$home/settings.json"
+        let texts = [
+            "{\"toolPermission\":\"request-review\"}",
+            "{\"permissions\":{\"allow\":[],\"deny\":[\"command(rm)\"]}}",
+            "{\"toolPermission\":\"always-proceed\"}",
+            "{\"permissions\":{\"allow\":[\"command(*)\"]}}",
+            "{\"allowNonWorkspaceAccess\":true}",
+            "not JSON",
+        ]
+        let allows = [false, false, true, true, true, true]
+        for i in 0..6u64 {
+            put(settings, texts[i])
+            assert already_allowed(.Antigravity, home, folder, top).is_some() == allows[i]
+        }
+        let qwen = [
+            "{\"tools\":{\"approvalMode\":\"yolo\"}}",
+            "{\"permissions\":{\"allow\":[\"Bash(npm *)\"]}}",
+            "{\"mcpServers\":{\"x\":{\"command\":\"x\",\"trust\":true}}}",
+        ]
+        let qwen_allows = [false, true, true]
+        for i in 0..3u64 {
+            put(settings, qwen[i])
+            assert already_allowed(.Qwen, home, folder, top).is_some() == qwen_allows[i]
+        }
+        drop_file(settings)
+
+        // What the repository has the agent run, in the folder or above it, but nothing above the repository.
+        let files = [".codex/config.toml", ".agents/hooks.json", ".qwen/settings.json"]
+        for i in 0..3u64 {
+            let agent = others[i]
+            let file = files[i]
+            put("$root/$file", "{}")
+            assert already_allowed(agent, home, folder, top).is_none()
+            for at in [folder.clone(), top.clone()] {
+                put("$at/$file", "{}")
+                let found = already_allowed(agent, home, folder, top)
+                assert found.is_some()
+                if found is .Some(why) { assert why.contains(file) }
+                drop_file("$at/$file")
+            }
+        }
+        // The home folder has the agent's own settings, which are the person's.
+        let own = "$top/.codex"
+        put("$own/config.toml", "")
+        assert already_allowed(.Codex, own, folder, top).is_none()
+        assert already_allowed(.Codex, home, folder, top).is_some()
+        // Claude Code reads neither when it is started for another agent's session.
+        assert already_allowed(.Claude, home, folder, top).is_none()
+    }
+}

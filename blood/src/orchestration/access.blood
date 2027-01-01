@@ -1,0 +1,330 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// How far a subtask may go without asking the person (orchestration/access.rs, 4rtofl/Gasho.Daemon#500): never further
+// than the session that gives it. The orchestration tools are called without asking, so a session with a read-only
+// sandbox, or one that asks before each change, must not write or run through a subtask what it could not itself. Each
+// agent has modes of its own: they are put on one scale here (gasho.managed.Access), and a subtask's session is started,
+// and started again, with its agent's nearest mode that goes no further.
+
+namespace gasho.orchestration
+
+/// The narrowest first.
+pub fn access_rank(a: gasho.managed.Access) -> u64 {
+    match a {
+        .Read => 0u64
+        .Ask => 1u64
+        .Edit => 2u64
+        .Auto => 3u64
+    }
+}
+
+pub fn access_min(a: gasho.managed.Access, b: gasho.managed.Access) -> gasho.managed.Access {
+    if access_rank(a) <= access_rank(b) { a } else { b }
+}
+
+/// Of a session of Claude Code, by its permission mode (screen.mode_shown).
+pub fn access_of_claude(mode: Option<str>) -> gasho.managed.Access {
+    match mode {
+        .Some(m) => match m {
+            // The manual mode is "default" where Claude Code notes it itself.
+            "manual" | "default" | "dontAsk" => .Ask
+            "acceptEdits" => .Edit
+            "auto" | "bypassPermissions" => .Auto
+            _ => .Read
+        }
+        .None => .Read
+    }
+}
+
+/// Of a session of Claude Code, by the mode it noted last in its `transcript`: in lines of their own and with each
+/// message of the person's (2.1.337 to 2.1.354).
+pub fn access_noted_by_claude(transcript: str) -> Option<gasho.managed.Access> {
+    let lines = transcript.lines()
+    let k = lines.len()
+    while k > 0u64 {
+        k -= 1
+        if !lines[k].contains("\"permissionMode\"") { continue }
+        let v = match try gasho.json.parse(lines[k]) { .Ok(v) => move v, .Err(_) => { continue } }
+        if v.str_at("permissionMode") is .Some(m) { return .Some(access_of_claude(.Some(m.clone()))) }
+    }
+    .None
+}
+
+/// Of a thread of Codex's app-server, by its sandbox (`sandbox` of the answer to thread/start, `sandboxPolicy` of its
+/// settings) and its `approvalPolicy`.
+pub fn access_of_codex(settings: gasho.json.Value) -> gasho.managed.Access {
+    let sandbox: Option<gasho.json.Value> = match settings.get("sandbox") {
+        .Some(s) => .Some(move s)
+        .None => settings.get("sandboxPolicy")
+    }
+    let kind: Option<str> = match sandbox { .Some(s) => s.str_at("type"), .None => .None }
+    let access: gasho.managed.Access = match kind {
+        .Some(k) => match k {
+            "workspaceWrite" => .Edit
+            "dangerFullAccess" => .Auto
+            _ => .Read
+        }
+        .None => .Read
+    }
+    // It asks about each command it does not know to be harmless.
+    if settings.str_at("approvalPolicy") == .Some("untrusted".clone()) { access_min(access, .Ask) } else { access }
+}
+
+/// Of a session over ACP (Antigravity, Codex over codex-acp), by its mode (configOptions' category "mode").
+pub fn access_of_acp(mode: Option<str>) -> gasho.managed.Access {
+    match mode {
+        .Some(m) => match m {
+            "default" => .Ask
+            "accept-edits" | "agent" => .Edit
+            "auto" | "agent-full-access" => .Auto
+            _ => .Read
+        }
+        .None => .Read
+    }
+}
+
+/// Whether a session over ACP in `mode` asks about each change and each command: a subtask may be left in it.
+pub fn asks_about_each(mode: str) -> bool {
+    mode == "default" || mode == "plan" || mode == "read-only"
+}
+
+/// The tools of Claude Code that change files.
+const CLAUDE_WRITES: str = "Edit,Write,NotebookEdit"
+
+priv fn reads_only(s: gasho.managed.Subtask) -> bool {
+    s.isolation is .Read
+}
+
+/// Whether what its agent is allowed besides its mode would let it go further than the session that gave it.
+pub fn subtask_confined(s: gasho.managed.Subtask) -> bool {
+    s.foreign && access_rank(s.access) < access_rank(.Auto)
+}
+
+/// What its Claude Code is started with. `--restricted` leaves out the settings of the person and of the folder, with the
+/// commands they allow and the hooks they run, and holds the file tools to the folder.
+pub fn subtask_claude_args(s: gasho.managed.Subtask) -> Vec<str> {
+    let mode: str = match s.access {
+        // The person takes its plan before it changes anything. Not with the tools of `--restricted` below, which lack
+        // the one that shows a plan.
+        .Read => if s.commander && !s.foreign { "plan".clone() } else { "manual".clone() }
+        .Ask => "manual".clone()
+        .Edit => "acceptEdits".clone()
+        .Auto => "auto".clone()
+    }
+    let args: Vec<str> = ["--permission-mode".clone(), mode]
+    if s.foreign {
+        args.push("--restricted".clone())
+        let more = if reads_only(s) { "".clone() } else { ",$CLAUDE_WRITES" }
+        args.push("--tools=Read,Grep,Glob,Bash,WebFetch,WebSearch,AskUserQuestion$more")
+    }
+    if reads_only(s) { args.push("--disallowedTools=$CLAUDE_WRITES") }
+    args
+}
+
+/// The config of the params of a thread, made when they have none.
+priv fn config_of(params: gasho.json.Value) -> gasho.json.Value {
+    match params.get("config") {
+        .Some(c) => if gasho.json.is_object(c) { c } else { gasho.json.object_new() }
+        .None => gasho.json.object_new()
+    }
+}
+
+/// Gives the params of thread/start, thread/resume or thread/fork its sandbox and approvals. `cwd`: the folder of the
+/// thread. `config`: the answer to config/read, which names the MCP servers a confined one goes without (Codex runs them
+/// outside its sandbox).
+pub fn subtask_codex_params(s: gasho.managed.Subtask, cwd: str, config: gasho.json.Value, mut params: gasho.json.Value) {
+    let writes = !reads_only(s) && access_rank(s.access) >= access_rank(.Edit)
+    params.set_str("sandbox", if writes { "workspace-write" } else { "read-only" })
+    params.set_str("approvalPolicy", if reads_only(s) { "never" } else { "on-request" })
+    if s.elsewhere {
+        // Codex (0.180.0) saves a folder it is to write in as trusted, unless it is told of its trust, and then goes by
+        // the config, the hooks and the rules there. It looks at each folder up to the top of the repository by itself.
+        // What is told here is not saved.
+        let projects = gasho.json.object_new()
+        let folder = cwd.clone()
+        loop {
+            let untrusted = gasho.json.object_new()
+            untrusted.set_str("trust_level", "untrusted")
+            projects.set(folder, move untrusted)
+            if folder == "/" || folder == "." { break }
+            folder = gasho.util.parent(folder)
+        }
+        let set = config_of(params)
+        set.set("projects", move projects)
+        params.set("config", move set)
+    }
+    if s.access is .Auto { return }
+    // The person answers, not a model in their place.
+    params.set_str("approvalsReviewer", "user")
+    let set = config_of(params)
+    set.set("sandbox_workspace_write.network_access", gasho.json.Value.Bool(false))
+    set.set("sandbox_workspace_write.writable_roots", gasho.json.Value.Arr(Vec.new()))
+    if s.foreign {
+        // Connectors, and what plugins bring: MCP servers too.
+        set.set("features.apps", gasho.json.Value.Bool(false))
+        set.set("features.plugins", gasho.json.Value.Bool(false))
+        if config.get("config") is .Some(c) {
+            if c.get("mcp_servers") is .Some(servers) {
+                match servers {
+                    .Obj(o) => {
+                        for name in o.keys_view() { set.set("mcp_servers.$name.enabled", gasho.json.Value.Bool(false)) }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    params.set("config", move set)
+}
+
+/// The mode its session over ACP is put in (Antigravity, Qwen Code, Codex over codex-acp). None of them has one that
+/// refuses each change and still works on: a subtask that is to change nothing asks about each.
+pub fn subtask_acp_mode(s: gasho.managed.Subtask, agent: gasho.proto.AgentKind) -> str {
+    let access: gasho.managed.Access = if reads_only(s) { .Ask } else { s.access }
+    let wide = access_rank(access) >= access_rank(.Edit)
+    match agent {
+        .Codex => if wide { "agent".clone() } else { "read-only".clone() }
+        _ => match access {
+            .Edit => if agent == gasho.proto.AgentKind.Qwen { "auto-edit".clone() } else { "accept-edits".clone() }
+            .Auto => "auto".clone()
+            _ => "default".clone()
+        }
+    }
+}
+
+/// What the folders from `folder` up to `top` (its repository's) have `agent` allow or run. None for Claude Code, which
+/// `--restricted` keeps from it.
+pub fn set_in_folder(agent: gasho.proto.AgentKind, home: str, folder: str, top: str) -> Option<str> needs { std.sys.Fs } {
+    let names: Vec<str> = match agent {
+        .Codex => [".codex/config.toml".clone(), ".codex/hooks.json".clone(), ".codex/rules".clone()]
+        .Antigravity => [".agents/hooks.json".clone(), ".agents/mcp_config.json".clone()]
+        .Qwen => [".qwen/settings.json".clone()]
+        _ => Vec.new()
+    }
+    if names.is_empty() { return .None }
+    let home_real = real_of(home)
+    let a = folder.clone()
+    while gasho.util.is_inside(a, top) {
+        for n in names {
+            let p = gasho.util.join(a, n)
+            if gasho.fsx.stat_follow(p).is_none() { continue }
+            // In the person's home folder, the agent's own is no folder's: already_allowed looks at it.
+            if real_of(gasho.util.parent(p)) == home_real { continue }
+            return .Some("このフォルダーに ${name_of(agent)} の設定があるため（$p）")
+        }
+        if a == "/" || a == "." { break }
+        a = gasho.util.parent(a)
+    }
+    .None
+}
+
+priv fn real_of(p: str) -> Option<str> needs { std.sys.Fs } {
+    match try gasho.fsx.canonical(p) {
+        .Ok(r) => .Some(move r)
+        .Err(_) => .None
+    }
+}
+
+/// What would let a confined subtask of `agent` go further than the session that gives it, whatever its mode: what the
+/// person has allowed the agent for good, in the settings in `home`, and what the folder has it allow or run
+/// (set_in_folder). None for Claude Code, which `--restricted` keeps from both.
+pub fn already_allowed(agent: gasho.proto.AgentKind, home: str, folder: str, top: str) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let of_person: Option<str> = match agent {
+        .Codex => codex_rules(gasho.util.join(home, "rules"))
+        .Antigravity => allowed_in(gasho.util.join(home, "settings.json"), .Antigravity)
+        .Qwen => allowed_in(gasho.util.join(home, "settings.json"), .Qwen)
+        _ => .None
+    }
+    match of_person {
+        .Some(why) => .Some(move why)
+        .None => set_in_folder(agent, home, folder, top)
+    }
+}
+
+priv fn codex_rules(rules: str) -> Option<str> needs { std.sys.Fs } {
+    let entries = match try std.sys.Fs.list(rules) { .Ok(v) => move v, .Err(_) => { return .None } }
+    for f in entries {
+        let read: Option<str> = try std.sys.Fs.read_text(gasho.util.join(rules, f.name))
+        let text = match move read {
+            .Some(t) => move t
+            .None => { continue }
+        }
+        for line in text.lines() {
+            let t = gasho.js.trim(line)
+            if !t.is_empty() && !t.starts_with("#") { return .Some("「今後も許可」したコマンドがあるため（$rules）") }
+        }
+    }
+    .None
+}
+
+/// The agent as the person knows it.
+pub fn name_of(agent: gasho.proto.AgentKind) -> str {
+    match agent {
+        .Codex => "Codex".clone()
+        .Antigravity => "Antigravity".clone()
+        .Qwen => "Qwen Code".clone()
+        _ => "Claude Code".clone()
+    }
+}
+
+/// Whether `s` has a list with something in it at `group`/`key`.
+priv fn lists(s: gasho.json.Value, group: str, key: str) -> bool {
+    match s.get(group) {
+        .Some(g) => match g.get(key) {
+            .Some(l) => match l {
+                .Arr(a) => !a.is_empty()
+                _ => false
+            }
+            .None => false
+        }
+        .None => false
+    }
+}
+
+priv fn allows(agent: gasho.proto.AgentKind, s: gasho.json.Value) -> bool {
+    match agent {
+        .Antigravity => {
+            let asks = match s.get("toolPermission") {
+                .Some(v) => match v {
+                    .Str(t) => t == "" || t == "request-review" || t == "strict"
+                    _ => true
+                }
+                .None => true
+            }
+            !asks || lists(s, "permissions", "allow") || s.bool_at("allowNonWorkspaceAccess") == .Some(true)
+        }
+        _ => {
+            let trusted = false
+            if s.get("mcpServers") is .Some(m) {
+                match m {
+                    .Obj(o) => {
+                        for name in o.keys_view() {
+                            if o.get_cloned_str(name) is .Some(v) {
+                                if v.bool_at("trust") == .Some(true) { trusted = true }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            trusted || lists(s, "permissions", "allow") || lists(s, "tools", "allowed")
+        }
+    }
+}
+
+/// Why the settings in `file` allow something for good, if they do (`allows`). Those that cannot be read may.
+priv fn allowed_in(file: str, agent: gasho.proto.AgentKind) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let bytes: Vec<u8> = match try std.sys.Fs.read(file) {
+        .Ok(b) => move b
+        .Err(e) => {
+            if e.kind is .NotFound { return .None }
+            return .Some("設定を読めないため（$file：${gasho.fsx.rust_error(e.kind)}）")
+        }
+    }
+    match try gasho.json.parse_bytes(bytes.view_of()) {
+        .Ok(s) => if !allows(agent, s) { .None } else { .Some("確認なしで使えるようにした道具があるため（$file）") }
+        .Err(e) => .Some("設定を読めないため（$file：${e.message}）")
+    }
+}
