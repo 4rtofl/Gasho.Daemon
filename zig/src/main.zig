@@ -126,14 +126,19 @@ fn dispatch(c: *Command) anyerror!u8 {
         .{ "worktree", worktree },
         .{ "setting", setting },
         .{ "attach", attachCommand },
+        .{ "mcp", mcpCommand },
         .{ "version", version },
         .{ "--version", version },
     };
     inline for (commands) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1](c);
-    inline for (.{ "install", "doctor", "service", "antigravity-hooks", "automation", "account", "update", "mcp", "acp-relay", "mock-agent" }) |unported| {
+    inline for (.{ "install", "doctor", "service", "antigravity-hooks", "automation", "account", "update", "acp-relay", "mock-agent" }) |unported| {
         if (std.mem.eql(u8, name, unported)) @panic("unported: " ++ unported);
     }
     return c.usage();
+}
+
+fn mcpCommand(c: *Command) !u8 {
+    return @import("visual/mcp.zig").main(c.gpa, c.io, c.args[1..]);
 }
 
 fn version(c: *Command) !u8 {

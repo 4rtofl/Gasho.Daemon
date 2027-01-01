@@ -128,6 +128,9 @@ fn embedded(b: *std.Build) *std.Build.Module {
     append(&out, arena, b.fmt("pub const daemon_version = \"{s}\";\n", .{version}));
     append(&out, arena, b.fmt("pub const cacert_pem = @embedFile(\"cacert.pem\");\n", .{}));
     _ = files.addCopyFile(b.path("vendor/cacert.pem"), "cacert.pem");
+    // The browser's script that runs in every page (browser/page.rs's include_str!).
+    append(&out, arena, "pub const page_js = @embedFile(\"page.js\");\n");
+    _ = files.addCopyFile(.{ .cwd_relative = rootPath(b, "../daemon/src/browser/page.js") }, "page.js");
 
     append(&out, arena, "pub const File = struct { name: []const u8, data: []const u8 };\n");
     for ([_][2][]const u8{ .{ "scenarios", "mock_scenarios" }, .{ "samples", "mock_samples" } }) |folder| {
@@ -152,6 +155,13 @@ fn embedded(b: *std.Build) *std.Build.Module {
         }
         append(&out, arena, "};\n");
     }
+    // The texts g2_guide ends with (g2/guide.rs's EXAMPLES).
+    append(&out, arena, "pub const g2_examples = [_][]const u8{\n");
+    for ([_][]const u8{ "choose.g2", "sun.g2", "seq.g2" }) |n| {
+        _ = files.addCopyFile(.{ .cwd_relative = rootPath(b, b.fmt("../g2rusl/fixtures/good/{s}", .{n})) }, b.fmt("g2/{s}", .{n}));
+        append(&out, arena, b.fmt("    @embedFile(\"g2/{s}\"),\n", .{n}));
+    }
+    append(&out, arena, "};\n");
     const root = files.add("embed.zig", out.items);
     return b.createModule(.{ .root_source_file = root });
 }

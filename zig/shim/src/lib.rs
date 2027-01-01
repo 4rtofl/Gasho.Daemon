@@ -7,6 +7,7 @@
 
 // The C functions of the WebAssembly glue (wasm-shim/include/gasho_wasm.h) are part of this library.
 extern crate gasho_wasm_shim;
+mod url_shim;
 
 use std::os::raw::c_void;
 use std::time::Duration;

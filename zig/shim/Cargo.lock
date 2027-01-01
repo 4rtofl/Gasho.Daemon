@@ -594,6 +594,7 @@ dependencies = [
  "gasho-wasm-shim",
  "regex",
  "unicode-normalization",
+ "url",
 ]
 
 [[package]]

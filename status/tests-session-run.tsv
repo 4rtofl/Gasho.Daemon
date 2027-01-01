@@ -72,17 +72,17 @@ ask_copy::an_agent_that_ignores_sigterm_does_not_outlive_gasho_daemon	ported	zig
 session_run::a_session_of_home_runs_claude_code_with_gasho_daemons_environment_cleaned	ported	zig/src/session/session_run.zig: "a session of home runs claude code with gasho-daemon's environment cleaned"（accounts は代役）
 session_run::a_session_of_an_api_connection_runs_with_its_url_and_key_only	skipped	API 接続は accounts（system の作業）
 session_run::a_session_of_an_account_logged_out_says_why_it_does_not_run	skipped	ログアウトの状態と文は accounts（system の作業）
-screen::session_list_has_the_permission_to_use_a_screen_that_a_session_waits_for	skipped	visual の作業の senju（Access・tools）が未移植。screen_tools.zig の道は書いたが、Senju を持てないので確かめられない
-screen::allow_sends_this_call_with_the_questions_id_and_the_answer_has_the_screenshot	skipped	visual の作業の senju（Access・tools）が未移植。screen_tools.zig の道は書いたが、Senju を持てないので確かめられない
-screen::always_lets_the_rest_of_the_session_go_and_deny_tells_the_agent_and_is_not_asked_again	skipped	visual の作業の senju（Access・tools）が未移植。screen_tools.zig の道は書いたが、Senju を持てないので確かめられない
-screen::with_another_session_operating_the_question_moves_it_and_allow_is_refused	skipped	visual の作業の senju（Access・tools）が未移植。screen_tools.zig の道は書いたが、Senju を持てないので確かめられない
-screen::not_allowed_from_the_gasho_server_drops_the_grant_and_asks_again	skipped	visual の作業の senju（Access・tools）が未移植。screen_tools.zig の道は書いたが、Senju を持てないので確かめられない
-screen::a_call_that_waits_too_long_says_so_and_a_late_answer_is_kept_for_the_next_call	skipped	visual の作業の senju（Access・tools）が未移植。screen_tools.zig の道は書いたが、Senju を持てないので確かめられない
-screen::the_policy_and_the_senjus_state_decide_before_anything_is_asked	skipped	visual の作業の senju（Access・tools）が未移植。screen_tools.zig の道は書いたが、Senju を持てないので確かめられない
-screen::a_key_gasho_daemon_did_not_make_names_no_session_and_an_ended_session_loses_its_grants	ported	zig/src/session/screen_tools_tests.zig: "a key gasho-daemon did not make names no session; the keys outlast a restart"（許可が消える部分は senju の作業待ち）
-screen::the_screen_tools_are_there_once_the_gasho_server_tells_of_a_senju	skipped	visual の作業の senju（Access・tools）が未移植。screen_tools.zig の道は書いたが、Senju を持てないので確かめられない
+screen::session_list_has_the_permission_to_use_a_screen_that_a_session_waits_for	ported	zig/src/session/screen_tools_tests.zig: "session list has the permission to use a screen that a session waits for"
+screen::allow_sends_this_call_with_the_questions_id_and_the_answer_has_the_screenshot	ported	zig/src/session/screen_tools_tests.zig: "allow sends this call with the question's id and the answer has the screenshot"
+screen::always_lets_the_rest_of_the_session_go_and_deny_tells_the_agent_and_is_not_asked_again	ported	zig/src/session/screen_tools_tests.zig: "always lets the rest of the session go, and deny tells the agent and is not asked again"
+screen::with_another_session_operating_the_question_moves_it_and_allow_is_refused	ported	zig/src/session/screen_tools_tests.zig: "with another session operating the question moves it, and allow is refused"
+screen::not_allowed_from_the_gasho_server_drops_the_grant_and_asks_again	ported	zig/src/session/screen_tools_tests.zig: "not allowed from the Gasho server drops the grant and asks again"
+screen::a_call_that_waits_too_long_says_so_and_a_late_answer_is_kept_for_the_next_call	ported	zig/src/session/screen_tools_tests.zig: "a call that waits too long says so, and a late answer is kept for the next call"
+screen::the_policy_and_the_senjus_state_decide_before_anything_is_asked	ported	zig/src/session/screen_tools_tests.zig: "the policy and the Senju's state decide before anything is asked"
+screen::a_key_gasho_daemon_did_not_make_names_no_session_and_an_ended_session_loses_its_grants	ported	zig/src/session/screen_tools_tests.zig: "a key gasho-daemon did not make names no session; the keys outlast a restart"、許可が消える部分は zig/src/session/screen_tools_tests.zig: "a session no longer listed loses its grants, which are in memory only"
+screen::the_screen_tools_are_there_once_the_gasho_server_tells_of_a_senju	ported	zig/src/session/screen_tools_tests.zig: "the screen tools are there once the Gasho server tells of a Senju"（capabilities の canSenju の確かめは、zig/src/session/area.zig の contribute が立てるまで入れていない）
 screen::the_control_socket_calls_the_screen_tools_only_and_cannot_make_a_grant_or_set_a_policy	ported	zig/src/session/screen_tools_tests.zig: "the control socket calls the screen tools only and cannot make a grant or set a policy"
-screen::a_call_through_the_control_socket_with_another_sessions_answer_does_not_answer_a_question	skipped	visual の作業の senju（Access・tools）が未移植。screen_tools.zig の道は書いたが、Senju を持てないので確かめられない
+screen::a_call_through_the_control_socket_with_another_sessions_answer_does_not_answer_a_question	ported	zig/src/session/screen_tools_tests.zig: "a decision given as an argument of a call does not answer a question"
 a_session_left_alone_ends_with_its_terminal_stays_listed_as_it_was_and_can_still_be_read	ported	zig/src/session/asleep_test.zig: a session left alone ends with its terminal and stays asleep, and an input brings it back
 text_in_the_prompt_box_an_open_terminal_or_a_waiting_input_keep_a_session_running	ported	zig/src/session/asleep_test.zig: text in the prompt box, an open terminal or a waiting input keep a session running
 an_input_brings_the_session_back_as_it_was_and_is_typed_once_it_runs	ported	zig/src/session/asleep_test.zig: a session left alone ends with its terminal and stays asleep, and an input brings it back

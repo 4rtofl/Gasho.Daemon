@@ -441,6 +441,95 @@ test "the hooks before a write have the transcript read 200 ms after the first a
     try testing.expect(msSince(at) >= 200);
 }
 
+// ---- the cards of a reply (4rtofl/Gasho.Daemon#410) ------------------------------------------------------------------
+
+/// The records Claude Code writes of a call of g2_check with `source`, its answer, and a reply that places it.
+fn cardRecords(t: *Test, n: usize, source: []const u8) ![3][]const u8 {
+    const a = t.alloc();
+    const id = try std.fmt.allocPrint(a, "toolu_{d}", .{n});
+    const said = (try @import("../visual/check.zig").answer(a, source)).text;
+    const ticket = @import("../visual/ticket.zig").ticket(source);
+    return .{
+        try json.stringifyAlloc(a, try json.from(a, .{ .type = "assistant", .uuid = try std.fmt.allocPrint(a, "c{d}", .{n}), .message = .{ .model = "claude-opus-5-5", .content = .{.{ .type = "tool_use", .id = id, .name = "mcp__gasho__g2_check", .input = .{ .source = source } }} } })),
+        try json.stringifyAlloc(a, try json.from(a, .{ .type = "user", .uuid = try std.fmt.allocPrint(a, "d{d}", .{n}), .message = .{ .role = "user", .content = .{.{ .type = "tool_result", .tool_use_id = id, .content = .{.{ .type = "text", .text = said }} }} } })),
+        try json.stringifyAlloc(a, try json.from(a, .{ .type = "assistant", .uuid = try std.fmt.allocPrint(a, "e{d}", .{n}), .message = .{ .model = "claude-opus-5-5", .content = .{.{ .type = "text", .text = try std.fmt.allocPrint(a, "結論です。\n\n[g2:{s}]\n\n以上です。", .{&ticket}) }} } })),
+    };
+}
+
+/// The cards of the entry `uuid` among `entries`, as they are sent: their texts, each with its words.
+fn cardsSent(t: *Test, entries: []const json.Value, uuid: []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (entries) |e| {
+        if (!std.mem.eql(u8, str(e, "uuid"), uuid)) continue;
+        const block = e.get("blocks").?.array.items[0];
+        const cards = block.get("cards") orelse return out.items;
+        for (cards.array.items) |c| {
+            const placed = try std.fmt.allocPrint(t.alloc(), "[g2:{s}]", .{str(c, "ticket")});
+            try testing.expect(std.mem.find(u8, str(block, "text"), placed) != null);
+            try testing.expect(str(c, "words").len != 0);
+            try out.append(t.alloc(), str(c, "source"));
+        }
+        return out.items;
+    }
+    return error.NoEntry;
+}
+
+fn pageEntries(t: *Test) ![]const json.Value {
+    try t.getPage("s1", 100, false);
+    return (try t.next("transcript.page")).get("entries").?.array.items;
+}
+
+test "a reply with a ticket its session passed is sent with the whole text, also opened again and in a fork" {
+    var t: Test = undefined;
+    try t.init(.{});
+    defer t.deinit();
+    const a = t.alloc();
+    const bike = try Io.Dir.cwd().readFileAlloc(io, "../g2rusl/fixtures/good/bike.g2", a, .unlimited);
+    const choose = try Io.Dir.cwd().readFileAlloc(io, "../g2rusl/fixtures/good/choose.g2", a, .unlimited);
+    const file = try followingS1(&t);
+    // Appended as it is written: a text longer than what is shown of a tool's input is whole.
+    try testing.expect(try std.unicode.utf8CountCodepoints(bike) > 2000);
+    for (try cardRecords(&t, 1, bike)) |line| try t.append(file, line);
+    // A ticket of another session's text, and one of none.
+    const other_ticket = @import("../visual/ticket.zig").ticket(choose);
+    try t.append(file, try json.stringifyAlloc(a, try json.from(a, .{ .type = "assistant", .uuid = "o1", .message = .{ .model = "claude-opus-5-5", .content = .{.{ .type = "text", .text = try std.fmt.allocPrint(a, "[g2:{s}]\n\n[g2:zzzzzz]", .{&other_ticket}) }} } })));
+    try hookOfS1(&t, "Stop");
+    var told: std.ArrayList(json.Value) = .empty;
+    const end = deadline(10_000);
+    while (true) {
+        for (try t.sentOf(&.{"transcript.append"})) |m| try told.appendSlice(a, m.get("entries").?.array.items);
+        var has_o1 = false;
+        for (told.items) |e| if (std.mem.eql(u8, str(e, "uuid"), "o1")) {
+            has_o1 = true;
+        };
+        if (has_o1) break;
+        try tick(end);
+    }
+    try expectStrings(&.{bike}, try cardsSent(&t, told.items, "e1"));
+    try expectStrings(&.{}, try cardsSent(&t, told.items, "o1"));
+    for (told.items) |e| if (std.mem.eql(u8, str(e, "uuid"), "o1")) {
+        const block = e.get("blocks").?.array.items[0];
+        try testing.expect(block.get("cards") == null);
+        try testing.expect(std.mem.find(u8, str(block, "text"), "[g2:zzzzzz]") != null);
+    };
+
+    const page = try pageEntries(&t);
+    try expectStrings(&.{bike}, try cardsSent(&t, page, "e1"));
+    try expectStrings(&.{}, try cardsSent(&t, page, "o1"));
+
+    // gasho-daemon started again reads them from the record; so does a fork, whose transcript has the records copied.
+    var again: Test = undefined;
+    try again.init(.{});
+    defer again.deinit();
+    _ = try again.projects();
+    try again.write(try again.transcriptOf("s1"), try fs.readFile(a, io, file));
+    try again.track("s1", again.dir);
+    try again.follow("s1");
+    const reread = try pageEntries(&again);
+    try expectStrings(&.{bike}, try cardsSent(&again, reread, "e1"));
+    try expectStrings(&.{}, try cardsSent(&again, reread, "o1"));
+}
+
 test "the answer written after the read for an earlier hook is sent 200 ms after its stop" {
     var t: Test = undefined;
     try t.init(.{});
