@@ -16,6 +16,7 @@ use crate::screen::tests::{
 
 mod in_use;
 mod plugins;
+mod trust;
 
 const SID: &str = "11111111-2222-3333-4444-666666666666";
 const HOST: &str = "/x/gasho-terminal-host";

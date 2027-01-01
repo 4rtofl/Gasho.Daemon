@@ -3144,6 +3144,7 @@ mod tests {
                 "orchestrate-near.md",
                 "orchestrate-read.md",
                 "orchestrate-stop.md",
+                "orchestrate-trust.md",
                 "orchestrate-worktree.md",
                 "plain.md",
                 "plan.md",
@@ -4121,5 +4122,40 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         session_in(dir.path(), None).run_turn("/mock:orchestrate-ask");
         assert_eq!(said(dir.path()).pop().unwrap(), NO_TOOLS_TEXT);
+    }
+
+    // 4rtofl/Gasho.Daemon#611, 10
+    #[test]
+    fn it_asks_whether_to_trust_a_folder_as_claude_code_does_and_goes_on_only_when_told_to() {
+        let draw = |on_yes: bool| {
+            let lines = trust_question("/s/mock-agents/untrusted/website", on_yes);
+            crate::screen::trust_question(&lines.join("\n")).expect("the question of Claude Code")
+        };
+        let (no, yes) = (draw(false), draw(true));
+        assert!(!no.on_yes && no.yes_below && yes.on_yes);
+        assert!(no.warnings[0].contains("pre-approves 2 tool permissions"), "{no:?}");
+        assert_eq!(no.warnings, yes.warnings);
+
+        let told = |keys: &[u8]| {
+            let mut drawn = 0;
+            let trusted = is_told_to_trust("/w", &mut &keys[..], &mut |_| drawn += 1);
+            (trusted, drawn)
+        };
+        // What gasho-daemon presses to trust it, and everything else.
+        assert_eq!(told(b"\x1b[B\r").0, true);
+        for no in [&b"\r"[..], b"\x1b[B\x1b[A\r", b"\x03", b""] {
+            assert_eq!(told(no).0, false, "{no:?}");
+        }
+        assert!(told(b"\x1b[B").1 > 1, "the cursor is drawn where it went");
+    }
+
+    // 4rtofl/Gasho.Daemon#611: only such a session gives work in another folder without the person's permission.
+    #[test]
+    fn a_step_puts_the_session_in_auto_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session_in(dir.path(), None);
+        s.run_turn("/mock:orchestrate-trust");
+        let shown = screen_of(&s.ui.tui.lock().unwrap()).plain;
+        assert_eq!(permission_mode_shown(&shown), Some("auto"));
     }
 }

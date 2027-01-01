@@ -42,6 +42,20 @@ fn a_turn_gives_its_subtasks_to_the_agents_there_are_in_turn_and_waits_for_those
     assert_eq!(turn.told("{subtasks}"), COLLECTED);
 }
 
+// 4rtofl/Gasho.Daemon#611, 10: a file cannot know where the mocks' folder is, nor what Claude Code's models are.
+#[test]
+fn a_subtask_in_a_folder_not_trusted_is_given_one_of_the_mocks_own_and_a_model_of_the_agent_it_names() {
+    let home = tempfile::tempdir().unwrap();
+    let mut turn = Giving::in_home(Some(home.path().into()));
+    turn.heard(ROSTER, &called(&answers()[0]));
+    let task = json!({ "prompt": "一", "isolation": "read", "folder": "{untrusted}/website", "agent": "codex" });
+    let given = turn.input(DELEGATE, json!({ "tasks": [task] }));
+    let folder = home.path().join(UNTRUSTED_DIR).join("website");
+    assert!(folder.is_dir());
+    assert_eq!(given["tasks"][0]["folder"], json!(folder));
+    assert_eq!(given["tasks"][0]["model"], "gpt-mock");
+}
+
 // One still starting has no id to ask for: a collect that named the others would leave it out.
 #[test]
 fn a_turn_with_a_subtask_still_starting_waits_for_all_it_gave() {

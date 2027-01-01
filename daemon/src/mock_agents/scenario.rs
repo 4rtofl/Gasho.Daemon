@@ -1287,7 +1287,7 @@ mod tests {
     use super::*;
     use crate::visuals::{CATALOG, VISUAL_LANG, check_visual};
 
-    const IDS: [&str; 39] = [
+    const IDS: [&str; 40] = [
         "plain",
         "handoff",
         "ask",
@@ -1324,6 +1324,7 @@ mod tests {
         "orchestrate-limit",
         "orchestrate-near",
         "orchestrate-stop",
+        "orchestrate-trust",
         "limit-near",
         "switches",
         "leave-plan",
@@ -1420,6 +1421,11 @@ mod tests {
             ),
             (one("x", r#", "steps": [{ "plan": "" }]"#), "plan"),
             (one("x", r#", "steps": [{ "plan_mode": "off" }]"#), "plan_mode"),
+            (one("x", r#", "steps": [{ "auto_mode": false }]"#), "auto_mode"),
+            (
+                r#"{ "id": "x", "name": "名", "description": "説明", "agents": ["claude", "codex"], "order": 1, "steps": [{ "auto_mode": true }] }"#.into(),
+                "auto_mode",
+            ),
             (
                 one("x", r#", "sample": { "order": 9, "prompt": "p" }, "steps": [{ "plan_mode": true }]"#),
                 "sample",
