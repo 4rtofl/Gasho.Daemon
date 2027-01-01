@@ -122,12 +122,12 @@ daemon::antigravity::tests::the_models_of_antigravity_and_qwen_code_are_read_for
 daemon::antigravity::tests::a_subtask_is_given_to_a_role_before_any_session_of_its_models_agent_has_run	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::a_subtask_starts_at_the_level_the_person_fixed_else_at_the_one_asked_for_else_at_its_models_own	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::subtasks_that_change_nothing_run_side_by_side_in_the_folder_of_the_session_that_gives_them	ported	blood/src/daemon/antigravity_orchestration_tests.blood "subtasks of Antigravity that change nothing run side by side in the folder of the session that gives them"
-daemon::antigravity::tests::each_subtask_that_changes_files_has_a_worktree_and_a_branch_of_its_own	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
-daemon::antigravity::tests::a_subtask_in_a_worktree_is_told_with_the_uncommitted_changes_that_are_not_in_it	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
+daemon::antigravity::tests::each_subtask_that_changes_files_has_a_worktree_and_a_branch_of_its_own	ported	blood/src/daemon/antigravity_orchestration_tests.blood "each subtask of Antigravity that changes files has a worktree and a branch of its own"
+daemon::antigravity::tests::a_subtask_in_a_worktree_is_told_with_the_uncommitted_changes_that_are_not_in_it	ported	blood/src/daemon/antigravity_orchestration_tests.blood "a subtask of Antigravity in a worktree is told with the uncommitted changes that are not in it"
 daemon::antigravity::tests::only_the_first_of_many_uncommitted_changes_are_told_with_how_many_more_there_are	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::a_subtask_starts_also_when_the_uncommitted_changes_cannot_be_read_and_is_told_with_that	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
-daemon::antigravity::tests::a_subtask_that_cannot_start_is_told_with_why_and_the_others_run	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
-daemon::antigravity::tests::a_subtask_goes_no_further_than_the_mode_the_session_that_gives_it_is_in	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
+daemon::antigravity::tests::a_subtask_that_cannot_start_is_told_with_why_and_the_others_run	ported	blood/src/daemon/antigravity_orchestration_tests.blood "a subtask of Antigravity that cannot start is told with why and the others run"
+daemon::antigravity::tests::a_subtask_goes_no_further_than_the_mode_the_session_that_gives_it_is_in	ported	blood/src/daemon/antigravity_orchestration_tests.blood "a subtask of Antigravity goes no further than the mode the session that gives it is in"
 daemon::antigravity::tests::the_replies_of_the_subtasks_that_ended_are_collected_with_what_their_worktrees_changed	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::a_subtask_that_the_person_stopped_is_told_as_failed_with_what_it_had_written_and_as_done_once_it_went_on	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::a_subtask_cut_with_gasho_daemon_is_told_as_failed_with_what_it_had_written_and_as_done_once_it_went_on	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
@@ -144,7 +144,7 @@ daemon::antigravity::tests::a_subtask_is_tried_once_on_each_model_and_then_told_
 daemon::antigravity::tests::a_subtask_on_the_model_it_names_and_one_that_ends_for_another_reason_stay_where_they_are	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::a_session_that_the_person_started_stops_at_a_usage_limit_as_it_did	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::a_subtask_that_asks_the_person_is_told_at_once_with_what_it_asks_and_ends_once_answered	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
-daemon::antigravity::tests::nothing_of_a_session_that_is_no_subtask_of_the_caller_is_collected	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
+daemon::antigravity::tests::nothing_of_a_session_that_is_no_subtask_of_the_caller_is_collected	ported	blood/src/daemon/antigravity_orchestration_tests.blood "nothing of a session of Antigravity that is no subtask of the caller is collected"
 daemon::antigravity::tests::the_mock_gives_work_to_sessions_of_their_own_and_sums_up_what_they_answered	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::the_mock_says_that_a_subtask_waits_for_the_person_and_it_goes_on_once_answered	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::the_mock_gives_work_that_asks_the_person_that_fails_and_that_is_done	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
