@@ -1,0 +1,1210 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of asleep/tests.rs on the orchestration tools: sessions that hibernate with them, subtasks of Claude Code,
+// handing the work of one on, and the tools switched with an input.
+
+namespace gasho.daemon.sessions
+
+const AO_NEXT: str = "44444444-2222-3333-4444-777777777777"
+const AO_MCP: str = "/opt/gasho/current/gasho-daemon"
+const AO_EDITS: str = "  ⏵⏵ accept edits on (shift+tab to cycle)"
+const AO_MANUAL: str = "  ⏸ manual mode on · ? for shortcuts"
+const AO_AT_LIMIT: str = "  Usage limit reached · limit resets 3:45pm\n  Continuing automatically at 3:45pm · esc to cancel"
+const AO_HAIKU: str = "claude-haiku-4-5-20251001"
+
+/// The string at a path; "" where there is none.
+priv fn ao_str(v: gasho.json.Value, path: str) -> str {
+    let t = lt_at(v, path)
+    match try gasho.json.parse(t) {
+        .Ok(x) => x.as_str() ?? "".clone()
+        .Err(_) => "".clone()
+    }
+}
+
+priv fn ao_claude(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.mem.Arena } {
+    d.sessions.claude = .Some(ClaudeInfo { status: gasho.proto.AgentStatus.Available, subscription_type: .Some("max".clone()), version: .Some("2.1.358".clone()) })
+    let _ = d.accounts.book.catalogs.put("home".clone(), gasho.accounts.Catalog { at: gasho.time.now_ms(), email: .None, plan: .None, models: .Some(gasho.sessions.model_catalog.catalog_2_1_353()) })
+}
+
+/// The session has the orchestration tools and the key "k".
+priv fn ao_commander(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.sys.Stdio, std.mem.Arena, gasho.c.C, std.sys.Fs } {
+    ao_claude(mut d)
+    if d.sessions.managed.index_of(AS_SID) is .Some(k) { d.sessions.managed.list[k].orchestration = true }
+    gasho.daemon.screen.bind_screen_key(mut d, "k", AS_SID)
+}
+
+priv fn ao_listed(x: AsFix, id: str) needs { std.sys.Threads } { as_with(x.term, { mut s => s.listed_as = id.clone() }) }
+
+priv fn ao_footer(x: AsFix, footer: str) needs { std.sys.Threads } { as_with(x.term, { mut s => s.footer = footer.clone() }) }
+
+/// The process the fake started last.
+priv fn ao_last_pid(x: AsFix) -> i64 needs { std.sys.Threads } {
+    let pid: i64 = 0i64
+    std.sync.Shared.with_mutex(x.term, { mut s => if !s.procs.is_empty() { pid = s.procs[s.procs.len() - 1u64] } })
+    pid
+}
+
+priv fn ao_cwd(x: AsFix, n: u64) -> str needs { std.sys.Threads } {
+    let out = ""
+    std.sync.Shared.with_mutex(x.term, { mut s => if n < s.started.len() { out = s.started[n].cwd.clone() } })
+    out
+}
+
+priv fn ao_entered_count(x: AsFix) -> u64 needs { std.sys.Threads } {
+    let n: u64 = 0u64
+    std.sync.Shared.with_mutex(x.term, { mut s => n = s.entered.len() })
+    n
+}
+
+priv fn ao_entry(x: AsFix, n: u64) -> str needs { std.sys.Threads } {
+    let out = ""
+    std.sync.Shared.with_mutex(x.term, { mut s => if n < s.entered.len() { out = s.entered[n].clone() } })
+    out
+}
+
+priv fn ao_after(args: Vec<str>, flag: str) -> str {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() { return args[i + 1u64].clone() }
+    }
+    "".clone()
+}
+
+priv fn ao_count_of(args: Vec<str>, flag: str) -> u64 {
+    let n: u64 = 0u64
+    for a in args {
+        if a == flag { n += 1u64 }
+    }
+    n
+}
+
+priv fn ao_config(args: Vec<str>) -> str {
+    for a in args {
+        if a.starts_with("--mcp-config=") { return a["--mcp-config=".len()..a.len()].clone() }
+    }
+    "".clone()
+}
+
+priv fn ao_has_tools(x: AsFix, n: u64) -> bool needs { std.sys.Threads } { ao_config(as_args(x.term, n)).contains("\"visuals,steps,orchestration\"") }
+
+priv fn ao_rule_given(args: Vec<str>) -> bool {
+    for a in args {
+        if a.ends_with(gasho.mcp.ORCHESTRATION_RULE_TEXT) { return true }
+    }
+    false
+}
+
+/// The answer of a tool of the orchestration tools, which is JSON.
+priv fn ao_told(r: gasho.json.Value) -> gasho.json.Value { lt_value(ao_str(r, "result.content.0.text")) }
+
+priv fn ao_call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, key: str, tool: str, args: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    lt_control(mut d, mut l, fake, "{\"op\":\"orchestration.call\",\"key\":\"$key\",\"tool\":\"orchestration_$tool\",\"arguments\":$args}")
+}
+
+priv fn ao_line(role: str, content: str, at: i64) -> str {
+    "{\"type\":\"$role\",\"uuid\":\"$role-$at\",\"timestamp\":\"${gasho.time.iso(at)}\",\"message\":{\"role\":\"$role\",\"content\":$content}}"
+}
+
+priv fn ao_text(text: str) -> str { "[{\"type\":\"text\",\"text\":\"$text\"}]" }
+
+priv fn ao_transcript(f: LtFix, id: str, lines: Vec<str>) needs { std.sys.Fs, gasho.c.C } {
+    lt_records("${f.claude_dir}/projects/p/$id.jsonl", lines)
+}
+
+/// What a Claude Code notes when it stops at the week's limit of Opus.
+priv fn ao_stopped_at_opus() -> str needs { std.sys.Clock } {
+    let now = gasho.time.now_ms()
+    "{\"type\":\"assistant\",\"uuid\":\"limit\",\"timestamp\":\"${gasho.time.iso(now)}\",\"message\":{\"role\":\"assistant\",\"model\":\"<synthetic>\",\"content\":[{\"type\":\"text\",\"text\":\"You've hit your Opus limit\"}]},\"isApiErrorMessage\":true,\"error\":\"rate_limit\",\"apiError\":\"usage_limit_reached\",\"apiErrorParams\":{\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":${now / 1000i64 + 3600i64},\"rateLimitType\":\"seven_day_opus\"}}}"
+}
+
+priv fn ao_git(dir: str, body: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let script = "$dir/ao-git.sh"
+    let out = "$dir/ao-git.out"
+    lt_program(script, "#!/bin/sh\nset -e\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\nexport GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com\ncd '$dir'\n{ $body\n} > '$out'\n")
+    let ran = try { gasho.proc.run(script, Vec.new(), gasho.proc.Run { timeout_ms: 30000u64 })? }
+    assert ran is .Ok(_)
+    lt_read(out)
+}
+
+priv fn ao_repository(folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let _ = ao_git(folder, "git init -q --initial-branch=main\ngit commit -q --allow-empty -m first")
+}
+
+/// Handles events until `n` Claude Codes were started.
+priv fn ao_wait_started(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, n: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    run_flushes(mut d, mut l)
+    for _ in 0..4000u64 {
+        if as_started(x.term) >= n { break }
+        let fake = as_fake(x)
+        lt_pump(mut d, mut l, fake, 5u64)
+        lt_release(move fake)
+    }
+    assert as_started(x.term) >= n
+    let fake = as_fake(x)
+    lt_pump(mut d, mut l, fake, 50u64)
+    lt_release(move fake)
+}
+
+priv fn ao_wake(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    assert lt_ok(as_input(mut d, mut l, fake, "続き"))
+    as_waked(mut d, mut l, fake)
+}
+
+/// Hibernates the session, whose process then ends.
+priv fn ao_hibernate(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, f: LtFix) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    as_idle(mut d, mut l, fake)
+    lt_write_agents(f, "[]")
+    as_refresh(mut d, mut l, fake)
+    assert as_hibernated(d)
+}
+
+// Rust: asleep::tests::a_session_with_the_orchestration_tools_has_them_again_when_it_comes_back_and_in_its_fork
+test "a session with the orchestration tools has them again when it comes back and in its fork" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        d.sessions.launch.mcp_program = .Some(AO_MCP.clone())
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        if d.sessions.managed.index_of(AS_SID) is .Some(k) { d.sessions.managed.list[k].orchestration = true }
+        ao_hibernate(mut d, mut l, fake, f)
+        ao_wake(mut d, mut l, fake)
+        as_wait_entered(mut d, mut l, x, "続き")
+
+        ao_listed(x, AS_FORK)
+        let r = as_ask(mut d, mut l, fake, "session.fork", AS_SID, "", "f1")
+        assert lt_ok(r)
+        let ids: Vec<str> = [AS_SID.clone(), AS_FORK.clone()]
+        for i in 0..2u64 {
+            let args = as_args(x.term, i)
+            assert ao_has_tools(x, i)
+            assert ao_rule_given(args)
+            let key = ao_str(lt_value(ao_config(args)), "mcpServers.gasho.env.GASHO_SCREEN_KEY")
+            let called = ao_call(mut d, mut l, fake, key, "roster", "{}")
+            assert lt_at(called, "result.isError") == "false"
+            assert lt_record(d, ids[i]).orchestration
+        }
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: asleep::tests::a_subtask_of_claude_code_starts_in_the_mode_of_the_session_that_gives_it_and_is_sent_its_instructions
+test "a subtask of claude code starts in the mode of the session that gives it and is sent its instructions" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        ao_commander(mut d)
+        ao_footer(x, AO_EDITS)
+        ao_listed(x, AS_FORK)
+        let r = ao_call(mut d, mut l, fake, "k", "delegate", "{\"tasks\":[{\"prompt\":\"入口を調べる\",\"isolation\":\"read\",\"name\":\"調査\",\"agent\":\"claude\",\"model\":\"$AO_HAIKU\",\"effort\":\"high\"}]}")
+        let told = ao_told(r)
+        // Haiku 4.5 has no effort levels: none is set.
+        assert lt_at(told, "tasks.0") == gasho.json.write(lt_value("{\"name\":\"調査\",\"status\":\"started\",\"session\":\"$AS_FORK\",\"agent\":\"claude\",\"model\":\"$AO_HAIKU\",\"isolation\":\"read\"}"))
+        assert ao_cwd(x, 0u64) == f.folder
+        let args = as_args(x.term, 0u64)
+        assert ao_after(args, "--permission-mode") == "acceptEdits"
+        assert ao_after(args, "--model") == AO_HAIKU
+        assert args.contains("--disallowedTools=Edit,Write,NotebookEdit".clone())
+        // It is Claude Code's session that gives it: the settings of both are the same.
+        for a in args {
+            assert a != "--restricted" && a != "--effort" && !a.contains("orchestration")
+        }
+        assert ao_entered_count(x) == 1u64 && ao_entry(x, 0u64).ends_with("入口を調べる")
+        let m = lt_record(d, AS_FORK)
+        assert m.launched_by is .Some(_)
+        if m.launched_by is .Some(by) { assert by.session_id == AS_SID }
+        assert m.subtask is .Some(_)
+        if m.subtask is .Some(k) { assert k.isolation == gasho.managed.Isolation.Read }
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// A commit is asked for only where the person is not asked about it: the subtasks would all stop at their ends.
+// Rust: asleep::tests::a_subtask_of_claude_code_is_told_to_commit_only_while_it_is_in_auto_mode
+test "a subtask of claude code is told to commit only while it is in auto mode" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let givers: Vec<str> = [AS_AUTO.clone(), AO_EDITS.clone(), AS_AUTO.clone()]
+        let owns: Vec<str> = [AS_AUTO.clone(), AO_EDITS.clone(), AO_MANUAL.clone()]
+        // Claude Code starts in its manual mode with a model that auto mode does not take.
+        let says: Vec<str> = ["終わったらコミットしてください".clone(), "コミットはしないでください".clone(), "コミットはしないでください".clone()]
+        for i in 0..3u64 {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let d = as_daemon(f)
+            let x = as_setup(mut d, f)
+            let fake = as_fake(x)
+            as_refresh(mut d, mut l, fake)
+            ao_repository(f.folder)
+            ao_commander(mut d)
+            ao_footer(x, givers[i])
+            let own = owns[i].clone()
+            as_with(x.term, { mut s => s.footer_started = .Some(own.clone()) })
+            ao_listed(x, AS_FORK)
+            let _ = ao_call(mut d, mut l, fake, "k", "delegate", "{\"tasks\":[{\"prompt\":\"直す\",\"isolation\":\"worktree\",\"agent\":\"claude\",\"model\":\"$AO_HAIKU\"}]}")
+            assert ao_entered_count(x) == 1u64 && ao_entry(x, 0u64).contains(says[i])
+            lt_release(move fake)
+            as_end(move x)
+        }
+    }
+}
+
+/// Has the session give a subtask to a Claude Code, which is the session AS_FORK: its process.
+priv fn ao_given(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, f: LtFix, x: AsFix, fake: LtFake) -> i64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    ao_commander(mut d)
+    ao_listed(x, AS_FORK)
+    let _ = ao_call(mut d, mut l, fake, "k", "delegate", "{\"tasks\":[{\"prompt\":\"a を作る\",\"isolation\":\"read\",\"agent\":\"claude\",\"model\":\"$AO_HAIKU\"}]}")
+    assert as_started(x.term) == 1u64
+    let pid = ao_last_pid(x)
+    lt_write_agents(f, "[${as_row(x.first, AS_SID, f.folder)},${as_row(pid, AS_FORK, f.folder)}]")
+    as_refresh(mut d, mut l, fake)
+    pid
+}
+
+priv fn ao_collected(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    ao_told(ao_call(mut d, mut l, fake, "k", "collect", "{\"waitSeconds\":0}"))
+}
+
+// 4rtofl/Gasho.Daemon#542: its transcript marks a call that the person refused as one they stopped.
+// Rust: asleep::tests::a_subtask_of_claude_code_is_told_as_refused_only_when_the_person_refused_what_it_asked_for_and_it_said_no_more
+test "a subtask of claude code is told as refused only when the person refused what it asked for and it said no more" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        // 0: refused; 1: told why, Claude goes on; 2: nothing was refused.
+        let statuses: Vec<str> = ["failed".clone(), "done".clone(), "failed".clone()]
+        let tolds: Vec<str> = ["断り".clone(), "作らずに答えます".clone(), "返答がないまま止まっています。Gasho の画面で、このセッションの様子を確かめてください。".clone()]
+        for i in 0..3u64 {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let d = as_daemon(f)
+            let x = as_setup(mut d, f)
+            let fake = as_fake(x)
+            as_refresh(mut d, mut l, fake)
+            let at = as_now() - AS_HOUR
+            ao_transcript(f, AS_FORK, [ao_line("user", "\"a を作る\"", at)])
+            let _ = ao_given(mut d, mut l, f, x, fake)
+
+            let input = "{\"command\":\"touch a\"}"
+            ao_transcript(f, AS_FORK, [ao_line("assistant", "[{\"type\":\"text\",\"text\":\"作ります\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":$input}]", at + 1i64)])
+            if i < 2u64 {
+                let hook = "{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"$AS_FORK\",\"cwd\":\"${f.folder}\",\"tool_name\":\"Bash\",\"tool_input\":$input}"
+                let answered = on_hook(mut d, mut l, 77u64, lt_value(hook))
+                assert !answered
+                let shown = as_shown_of(d, AS_FORK)
+                let permission = ao_str(shown, "permissionRequests.0.id")
+                let message = if i == 1u64 { ",\"message\":\"作らずに答えて\"" } else { "" }
+                lt_message(mut d, mut l, "{\"type\":\"permission.answer\",\"requestId\":\"r1\",\"sessionId\":\"$AS_FORK\",\"decision\":\"deny\",\"permissionId\":\"$permission\"$message}")
+                lt_pump(mut d, mut l, fake, 30u64)
+            }
+            let failed = "[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"denied\",\"is_error\":true}]"
+            let end = if i == 1u64 { ao_line("assistant", ao_text(tolds[i]), as_now()) } else { ao_line("user", "\"[Request interrupted by user for tool use]\"", at + 3i64) }
+            ao_transcript(f, AS_FORK, [ao_line("user", failed, at + 2i64), end])
+            as_refresh(mut d, mut l, fake)
+
+            let r = ao_collected(mut d, mut l, fake)
+            assert ao_str(r, "subtasks.0.status") == statuses[i]
+            let says = "${ao_str(r, "subtasks.0.error")} ${ao_str(r, "subtasks.0.reply")}"
+            assert says.contains(tolds[i])
+            lt_release(move fake)
+            as_end(move x)
+        }
+    }
+}
+
+// 4rtofl/Gasho.Daemon#554: a turn that the person stops ends without a hook, and its transcript with their side.
+// Rust: asleep::tests::a_subtask_of_claude_code_is_marked_as_failed_once_it_was_stopped_and_as_done_once_the_next_turn_ended
+test "a subtask of claude code is marked as failed once it was stopped and as done once the next turn ended" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        // Stopped with a part of its answer written, and before any of it was; and ended with an error (#563).
+        for i in 0..3u64 {
+            let begun = i != 1u64
+            let error = i == 2u64
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let d = as_daemon(f)
+            let x = as_setup(mut d, f)
+            let fake = as_fake(x)
+            as_refresh(mut d, mut l, fake)
+            // Long ago: one that is silent is taken to have stopped only after a while.
+            let at = as_now() - AS_HOUR
+            ao_transcript(f, AS_FORK, [ao_line("user", "\"a を作る\"", at)])
+            let pid = ao_given(mut d, mut l, f, x, fake)
+            let parent = as_row(x.first, AS_SID, f.folder)
+            let busy = "[$parent,${as_row(pid, AS_FORK, f.folder).replace("\"idle\"", "\"busy\"")}]"
+            let idle = "[$parent,${as_row(pid, AS_FORK, f.folder)}]"
+
+            lt_write_agents(f, busy)
+            as_refresh(mut d, mut l, fake)
+            assert ao_str(as_shown_of(d, AS_FORK), "subtask.firstSessionId") == AS_FORK
+            assert lt_at(as_shown_of(d, AS_FORK), "subtask.outcome") == "null"
+            if begun { ao_transcript(f, AS_FORK, [ao_line("assistant", ao_text("作ります"), at + 1i64)]) }
+            let end = if error {
+                "{\"type\":\"assistant\",\"uuid\":\"e\",\"timestamp\":\"${gasho.time.iso(at + 2i64)}\",\"isApiErrorMessage\":true,\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"API Error: 529 Overloaded\"}]}}"
+            } else {
+                ao_line("user", "\"[Request interrupted by user]\"", at + 2i64)
+            }
+            ao_transcript(f, AS_FORK, [end])
+            lt_write_agents(f, idle)
+            as_refresh(mut d, mut l, fake)
+            run_flushes(mut d, mut l)
+            for _ in 0..600u64 {
+                lt_pump(mut d, mut l, fake, 10u64)
+                if ao_str(as_shown_of(d, AS_FORK), "subtask.outcome") == "failed" { break }
+            }
+            assert ao_str(as_shown_of(d, AS_FORK), "subtask.outcome") == "failed"
+
+            lt_write_agents(f, busy)
+            as_refresh(mut d, mut l, fake)
+            let _ = on_hook(mut d, mut l, 78u64, lt_value("{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"$AS_FORK\",\"cwd\":\"${f.folder}\",\"prompt\":\"続けて\"}"))
+            lt_pump(mut d, mut l, fake, 50u64)
+            assert lt_at(as_shown_of(d, AS_FORK), "subtask.outcome") == "null"
+            ao_transcript(f, AS_FORK, [ao_line("user", "\"続けて\"", at + 3i64), ao_line("assistant", ao_text("作りました"), at + 4i64)])
+            lt_write_agents(f, idle)
+            as_refresh(mut d, mut l, fake)
+            run_flushes(mut d, mut l)
+            for _ in 0..600u64 {
+                lt_pump(mut d, mut l, fake, 10u64)
+                if ao_str(as_shown_of(d, AS_FORK), "subtask.outcome") == "done" { break }
+            }
+            assert ao_str(as_shown_of(d, AS_FORK), "subtask.outcome") == "done"
+            lt_release(move fake)
+            as_end(move x)
+        }
+    }
+}
+
+priv fn ao_permission_mode(mode: str) -> str { "{\"type\":\"permission-mode\",\"permissionMode\":\"$mode\",\"sessionId\":\"$AS_SID\"}" }
+
+/// A hook of the session, or of the subagent `agent` of it, that names a permission mode.
+priv fn ao_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, f: LtFix, mode: str, agent: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let more = if agent == "" { "".clone() } else { ",\"agent_id\":\"$agent\"" }
+    let _ = on_hook(mut d, mut l, 79u64, lt_value("{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"$AS_SID\",\"cwd\":\"${f.folder}\",\"prompt\":\"直して\",\"permission_mode\":\"$mode\"$more}"))
+}
+
+// 4rtofl/Gasho.Daemon#511: the session that gives the work and its subtask are under the same limit.
+// Rust: asleep::tests::a_subtask_goes_on_in_the_mode_its_giver_noted_last_when_the_screen_of_that_tells_of_a_limit_instead
+test "a subtask goes on in the mode its giver noted last when the screen of that tells of a limit instead" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        // What it noted is auto mode; its hooks may tell of a narrower one.
+        let tolds: Vec<str> = ["".clone(), "auto".clone(), "default".clone()]
+        let modes: Vec<str> = ["auto".clone(), "auto".clone(), "manual".clone()]
+        for i in 0..3u64 {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let d = as_daemon(f)
+            let x = as_setup(mut d, f)
+            let fake = as_fake(x)
+            as_refresh(mut d, mut l, fake)
+            ao_repository(f.folder)
+            ao_commander(mut d)
+            ao_listed(x, AS_FORK)
+            ao_transcript(f, AS_FORK, [ao_stopped_at_opus()])
+            let _ = ao_call(mut d, mut l, fake, "k", "delegate", "{\"tasks\":[{\"prompt\":\"直す\",\"isolation\":\"worktree\",\"role\":\"実装\"}]}")
+            assert as_started(x.term) == 1u64
+            ao_transcript(f, AS_SID, [ao_permission_mode("auto")])
+            if tolds[i] != "" { ao_hook(mut d, mut l, f, tolds[i], "") }
+            // A subagent has a mode of its own.
+            ao_hook(mut d, mut l, f, "plan", "a1")
+            // The list of sessions has only the subtask now: it leaves out the one that gave it, which runs on.
+            as_refresh(mut d, mut l, fake)
+            as_with(x.term, { mut s => s.footer_started = .Some(AO_AT_LIMIT.clone()) })
+            ao_listed(x, AO_NEXT)
+            gasho.daemon.orchestration.subtask_stopped(mut d, AS_FORK)
+            ao_wait_started(mut d, mut l, x, 2u64)
+            let args = as_args(x.term, 1u64)
+            assert ao_after(args, "--permission-mode") == modes[i]
+            assert ao_after(args, "--model") == "sonnet"
+            lt_release(move fake)
+            as_end(move x)
+        }
+    }
+}
+
+// 4rtofl/Gasho.Daemon#551
+// Rust: asleep::tests::a_subtask_in_another_folder_that_stops_at_a_usage_limit_goes_on_there_on_the_next_model_of_its_role
+test "a subtask in another folder that stops at a usage limit goes on there on the next model of its role" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        for isolation in ["read", "worktree"] {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let d = as_daemon(f)
+            let x = as_setup(mut d, f)
+            let fake = as_fake(x)
+            as_refresh(mut d, mut l, fake)
+            let repo = "${f.dir}/other"
+            let _ = ao_git(f.dir, "git init -q --initial-branch=main other\ngit -C other commit -q --allow-empty -m a")
+            ao_commander(mut d)
+            ao_listed(x, AS_FORK)
+            ao_transcript(f, AS_FORK, [ao_stopped_at_opus()])
+            let _ = ao_call(mut d, mut l, fake, "k", "delegate", "{\"tasks\":[{\"prompt\":\"進める\",\"isolation\":\"$isolation\",\"role\":\"実装\",\"folder\":\"$repo\"}]}")
+            assert as_started(x.term) == 1u64
+            let folder = ao_cwd(x, 0u64)
+            if isolation == "read" {
+                assert folder == repo
+            } else {
+                assert folder.starts_with("$repo-worktrees/")
+            }
+            let worktrees = ao_git(repo, "git worktree list")
+
+            as_refresh(mut d, mut l, fake)
+            ao_listed(x, AO_NEXT)
+            gasho.daemon.orchestration.subtask_stopped(mut d, AS_FORK)
+            ao_wait_started(mut d, mut l, x, 2u64)
+            assert ao_cwd(x, 1u64) == folder
+            assert ao_after(as_args(x.term, 1u64), "--model") == "sonnet"
+            // The settings of that folder are not the first one's to go by, nor the next one's.
+            for i in 0..2u64 {
+                assert as_args(x.term, i).contains("--restricted".clone())
+            }
+            assert ao_git(repo, "git worktree list") == worktrees
+            lt_release(move fake)
+            as_end(move x)
+        }
+    }
+}
+
+priv fn ao_subtask(foreign: bool, commander: bool) -> gasho.managed.Subtask {
+    gasho.managed.Subtask { access: gasho.managed.Access.Ask, isolation: gasho.managed.Isolation.Worktree, foreign: foreign, elsewhere: false, base: .None, commander: commander }
+}
+
+/// The arguments of the Claude Code that a hibernated session with `subtask` comes back with.
+priv fn ao_back_args(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, f: LtFix, x: AsFix, move subtask: gasho.managed.Subtask) -> Vec<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let fake = as_fake(x)
+    as_refresh(mut d, mut l, fake)
+    if d.sessions.managed.index_of(AS_SID) is .Some(k) { d.sessions.managed.list[k].subtask = .Some(move subtask) }
+    // It is in auto mode when it hibernates.
+    ao_hibernate(mut d, mut l, fake, f)
+    ao_wake(mut d, mut l, fake)
+    lt_release(move fake)
+    as_args(x.term, 0u64)
+}
+
+// Rust: asleep::tests::a_subtask_of_claude_code_comes_back_in_the_mode_it_is_kept_to_whatever_it_was_last_in
+test "a subtask of claude code comes back in the mode it is kept to whatever it was last in" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let args = ao_back_args(mut d, mut l, f, x, ao_subtask(true, false))
+        assert ao_after(args, "--permission-mode") == "manual"
+        assert ao_count_of(args, "--permission-mode") == 1u64
+        assert args.contains("--restricted".clone())
+        assert args.contains("--resume".clone())
+        as_end(move x)
+    }
+}
+
+// It is the person's to let go further, as a session they started.
+// Rust: asleep::tests::a_claude_code_that_went_on_with_anothers_work_comes_back_in_the_mode_it_was_left_in
+test "a claude code that went on with anothers work comes back in the mode it was left in" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let args = ao_back_args(mut d, mut l, f, x, ao_subtask(true, true))
+        assert ao_after(args, "--permission-mode") == "auto"
+        assert ao_count_of(args, "--permission-mode") == 1u64
+        // What it is given besides its mode stays.
+        assert args.contains("--restricted".clone())
+        as_end(move x)
+    }
+}
+
+/// What the person is asked about the session now.
+priv fn ao_asked(d: gasho.daemon.Daemon) -> Option<gasho.proto.SessionHandoff> needs { std.sys.Clock } {
+    d.orchestration.handoffs.asked_now(AS_SID, gasho.time.now_ms())
+}
+
+/// The session has the orchestration tools and stopped at the week's limit of Opus: what the person is asked then.
+priv fn ao_asked_at_opus(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, f: LtFix, fake: LtFake) -> gasho.proto.SessionHandoff needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    ao_claude(mut d)
+    if d.sessions.managed.index_of(AS_SID) is .Some(k) { d.sessions.managed.list[k].orchestration = true }
+    ao_transcript(f, AS_SID, [
+        "{\"type\":\"user\",\"uuid\":\"u1\",\"cwd\":\"${f.folder}\",\"message\":{\"role\":\"user\",\"content\":\"入口を直してほしい\"}}",
+        "{\"type\":\"assistant\",\"uuid\":\"a2\",\"cwd\":\"${f.folder}\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"直しています\"}]}}",
+        ao_stopped_at_opus(),
+    ])
+    as_refresh(mut d, mut l, fake)
+    gasho.daemon.orchestration.commander_ended(mut d, AS_SID, true)
+    run_flushes(mut d, mut l)
+    for _ in 0..2000u64 {
+        if ao_asked(d).is_some() { break }
+        lt_pump(mut d, mut l, fake, 5u64)
+    }
+    match ao_asked(d) {
+        .Some(h) => move h
+        .None => {
+            assert false
+            gasho.proto.SessionHandoff { id: "".clone(), limit: gasho.proto.OrchestrationLimit { agent: .Claude, account: .None, window: gasho.proto.OrchestrationLimitWindow {}, kind: .Reached, resets_at: .None }, candidates: Vec.new() }
+        }
+    }
+}
+
+/// The person answers with the first model offered.
+priv fn ao_answer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, h: gasho.proto.SessionHandoff, req: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    assert !h.candidates.is_empty()
+    if h.candidates.is_empty() { return gasho.json.Value.Null }
+    let to = gasho.json.write(gasho.proto.OrchestrationModel.write(h.candidates[0].clone()))
+    as_ask(mut d, mut l, fake, "session.handoff", AS_SID, ",\"handoff\":\"${h.id}\",\"to\":$to", req)
+}
+
+priv fn ao_candidates(h: gasho.proto.SessionHandoff) -> str {
+    let models: Vec<str> = []
+    for c in h.candidates { models.push(c.model.clone()) }
+    std.text.join(models, ",")
+}
+
+// 4rtofl/Gasho.Daemon#512
+// Rust: asleep::tests::the_work_of_a_claude_code_at_its_limit_goes_on_in_a_new_one_in_the_mode_it_was_in
+test "the work of a claude code at its limit goes on in a new one in the mode it was in" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        ao_footer(x, AO_EDITS)
+        let h = ao_asked_at_opus(mut d, mut l, f, fake)
+        assert h.limit.kind == gasho.proto.OrchestrationLimitKind.Reached
+        assert ao_candidates(h) == "fable,sonnet"
+        assert as_started(x.term) == 0u64
+
+        ao_listed(x, AS_FORK)
+        let r = ao_answer(mut d, mut l, fake, h, "h1")
+        assert lt_ok(r)
+        assert ao_str(r, "sessionId") == AS_FORK
+        assert ao_cwd(x, 0u64) == f.folder
+        let args = as_args(x.term, 0u64)
+        assert ao_after(args, "--permission-mode") == "acceptEdits"
+        assert ao_after(args, "--model") == "fable"
+        // It is the person's as any other: it may go on by itself once a limit of its own is reset.
+        for a in args {
+            assert !a.contains("--restricted") && !a.contains("--disallowedTools") && !a.contains("autoContinueAtUsageLimit")
+        }
+        assert ao_entered_count(x) == 1u64
+        let first = ao_entry(x, 0u64)
+        assert first.contains("Opus の週の利用枠の上限に達しています")
+        assert first.contains("\n\n入口を直してほしい\n\n")
+        assert first.contains("### 前のセッション\n\n")
+
+        let m = lt_record(d, AS_FORK)
+        assert m.orchestration && m.subtask is .Some(_)
+        if m.subtask is .Some(k) { assert k.commander }
+        assert m.name == "眠るセッション の引き継ぎ"
+        assert m.launched_by.is_none()
+        // The one before is left as it is.
+        assert d.sessions.managed.index_of(AS_SID).is_some() && as_killed(x.term) == ""
+        assert ao_asked(d).is_none()
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// 4rtofl/Gasho.Daemon#543
+// Rust: asleep::tests::what_the_person_pasted_is_handed_on_without_the_tags_claude_code_puts_around_it_and_a_reply_as_it_is
+test "what the person pasted is handed on without the tags claude code puts around it and a reply as it is" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let tagged = "<pasted_content id=\\\"7f3a\\\">\\n1. 調べる\\n2. 直す\\n</pasted_content id=\\\"7f3a\\\">"
+        let shown_tagged = "<pasted_content id=\"7f3a\">\n1. 調べる\n2. 直す\n</pasted_content id=\"7f3a\">"
+        let quoted = "記録には $shown_tagged とあります。"
+        ao_transcript(f, AS_SID, [
+            "{\"type\":\"user\",\"uuid\":\"u0\",\"cwd\":\"${f.folder}\",\"message\":{\"role\":\"user\",\"content\":\"入口を直して。\\n$tagged\"}}",
+            "{\"type\":\"assistant\",\"uuid\":\"a0\",\"cwd\":\"${f.folder}\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"記録には $tagged とあります。\"}]}}",
+        ])
+        let h = ao_asked_at_opus(mut d, mut l, f, fake)
+        ao_listed(x, AS_FORK)
+        assert lt_ok(ao_answer(mut d, mut l, fake, h, "h1"))
+        let parts = ao_entry(x, 0u64).split("## 直近のやりとり")
+        assert parts.len() == 2u64
+        if parts.len() == 2u64 {
+            let goal = parts[0].clone()
+            let last = parts[1].clone()
+            assert goal.contains("\n\n入口を直して。\n1. 調べる\n2. 直す\n\n")
+            assert last.contains("\n\n入口を直して。\n1. 調べる\n2. 直す\n\n")
+            assert !goal.contains("pasted_content")
+            assert last.contains(quoted)
+            assert last.split("<pasted_content").len() == 2u64
+        }
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: asleep::tests::the_work_goes_on_in_the_mode_noted_last_when_the_screen_tells_of_the_limit_instead
+test "the work goes on in the mode noted last when the screen tells of the limit instead" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let noteds: Vec<str> = ["auto".clone(), "default".clone(), "auto".clone(), "".clone(), "auto".clone(), "".clone()]
+        let tolds: Vec<str> = ["".clone(), "".clone(), "default".clone(), "auto".clone(), "a new mode".clone(), "".clone()]
+        let modes: Vec<str> = ["auto".clone(), "manual".clone(), "manual".clone(), "auto".clone(), "plan".clone(), "plan".clone()]
+        for i in 0..6u64 {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let d = as_daemon(f)
+            let x = as_setup(mut d, f)
+            let fake = as_fake(x)
+            as_refresh(mut d, mut l, fake)
+            ao_footer(x, AO_AT_LIMIT)
+            if noteds[i] != "" { ao_transcript(f, AS_SID, [ao_permission_mode(noteds[i])]) }
+            if tolds[i] != "" { ao_hook(mut d, mut l, f, tolds[i], "") }
+            let h = ao_asked_at_opus(mut d, mut l, f, fake)
+            ao_listed(x, AS_FORK)
+            assert lt_ok(ao_answer(mut d, mut l, fake, h, "h1"))
+            assert ao_after(as_args(x.term, 0u64), "--permission-mode") == modes[i]
+            lt_release(move fake)
+            as_end(move x)
+        }
+    }
+}
+
+// Both would change the same folder once the limit is reset.
+// Rust: asleep::tests::the_work_of_a_claude_code_that_cannot_be_kept_from_going_on_by_itself_is_not_handed_on
+test "the work of a claude code that cannot be kept from going on by itself is not handed on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        for i in 0..2u64 {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let d = as_daemon(f)
+            let x = as_setup(mut d, f)
+            let fake = as_fake(x)
+            as_refresh(mut d, mut l, fake)
+            ao_footer(x, AO_AT_LIMIT)
+            let h = ao_asked_at_opus(mut d, mut l, f, fake)
+            ao_listed(x, AS_FORK)
+            as_with(x.term, { mut s => s.esc = if i == 0u64 { AsEsc.Fails } else { AsEsc.Ignored } })
+            let r = ao_answer(mut d, mut l, fake, h, "h1")
+            assert !lt_ok(r) && ao_str(r, "error").contains("止められなかった")
+            assert ao_entered_count(x) == 0u64
+            assert d.sessions.managed.index_of(AS_SID).is_some() && d.sessions.managed.index_of(AS_FORK).is_none()
+            // The stand-in's list has only the one started last.
+            lt_write_agents(f, "[${as_row(x.first, AS_SID, f.folder)}]")
+            as_refresh(mut d, mut l, fake)
+            assert ao_asked(d).is_some()
+            if ao_asked(d) is .Some(still) { assert still.id == h.id }
+
+            // Once it can be, it is: the same question is still there to answer.
+            as_with(x.term, { mut s => s.esc = AsEsc.Taken })
+            assert lt_ok(ao_answer(mut d, mut l, fake, h, "h2"))
+            assert ao_entered_count(x) == 1u64
+            lt_release(move fake)
+            as_end(move x)
+        }
+    }
+}
+
+// The settings are the same for every working server, and the API connections are not.
+// Rust: asleep::tests::an_account_that_is_not_on_this_machine_is_not_taken_for_the_usual_one
+test "an account that is not on this machine is not taken for the usual one" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let accounts: Vec<str> = [",\"account\":\"api-elsewhere\"", ",\"account\":\"home\"", "".clone()]
+        let offered: Vec<str> = ["fable,sonnet".clone(), "$AO_HAIKU,fable,sonnet", "$AO_HAIKU,fable,sonnet"]
+        for i in 0..3u64 {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let d = as_daemon(f)
+            let x = as_setup(mut d, f)
+            let fake = as_fake(x)
+            as_refresh(mut d, mut l, fake)
+            lt_message(mut d, mut l, "{\"type\":\"orchestration.settings\",\"settings\":{\"commander\":{\"agent\":\"claude\",\"model\":\"$AO_HAIKU\"${accounts[i]}}}}")
+            let h = ao_asked_at_opus(mut d, mut l, f, fake)
+            assert ao_candidates(h) == offered[i]
+            lt_release(move fake)
+            as_end(move x)
+        }
+    }
+}
+
+// Rust: asleep::tests::when_claude_code_does_not_start_the_work_stays_where_it_was
+test "when claude code does not start the work stays where it was" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let h = ao_asked_at_opus(mut d, mut l, f, fake)
+        as_with(x.term, { mut s => s.fail_start = true })
+        let r = ao_answer(mut d, mut l, fake, h, "h1")
+        assert !lt_ok(r) && ao_str(r, "error").contains("起動できませんでした")
+        assert ao_asked(d).is_some()
+        if ao_asked(d) is .Some(still) { assert still.id == h.id }
+        assert d.sessions.managed.index_of(AS_SID).is_some()
+        assert d.sessions.managed.index_of(AS_FORK).is_none()
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: asleep::tests::a_subtask_stays_marked_as_one_hibernated_after_a_restart_and_woken_and_a_fork_of_it_is_none
+test "a subtask stays marked as one hibernated after a restart and woken and a fork of it is none" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        ao_hibernate(mut d, mut l, fake, f)
+        // As orchestration_delegate keeps it: it went on with what another session was given.
+        lt_write("${f.dir}/subtasks.json", "{\"$AS_SID\":{\"task\":{\"prompt\":\"調べる\",\"isolation\":\"read\"},\"name\":\"調査\",\"cwd\":\"${f.folder}\",\"outcome\":\"done\",\"on\":{\"agent\":\"claude\",\"model\":\"claude-haiku-5-5\"},\"tried\":[],\"rerouted\":[],\"before\":[\"first\"]}}")
+        let again = as_restart(f, as_no_live(), 500u64)
+        as_refresh(mut again, mut l, fake)
+        assert as_hibernated(again)
+        let marked = as_shown_of(again, AS_SID)
+        assert ao_str(marked, "subtask.firstSessionId") == "first"
+        assert ao_str(marked, "subtask.outcome") == "done"
+        ao_wake(mut again, mut l, fake)
+        as_wait_entered(mut again, mut l, x, "続き")
+        as_refresh(mut again, mut l, fake)
+        assert ao_str(as_shown_of(again, AS_SID), "subtask.firstSessionId") == "first"
+
+        ao_listed(x, AS_FORK)
+        assert lt_ok(as_ask(mut again, mut l, fake, "session.fork", AS_SID, "", "f1"))
+        assert lt_at(as_shown_of(again, AS_FORK), "subtask") == "null"
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// ---- the orchestration tools switched with an input (4rtofl/Gasho.Daemon#585) ----------------------------------
+
+/// Sends `text` with the orchestration tools switched, and waits until it is typed.
+priv fn ao_typed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, req: str, text: str, move switches: Switches) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let fake = as_fake(x)
+    let r = lt_input(mut d, mut l, fake, req, AS_SID, text, move switches, Vec.new(), .Screen)
+    lt_release(move fake)
+    as_wait_entered(mut d, mut l, x, text)
+    let fake = as_fake(x)
+    lt_pump(mut d, mut l, fake, 100u64)
+    lt_release(move fake)
+    r
+}
+
+priv fn ao_on(on: bool) -> Switches { Switches { orchestration: .Some(on) } }
+
+priv fn ao_went(r: gasho.json.Value) -> bool { lt_ok(r) && lt_at(r, "unapplied") == "null" && lt_at(r, "warning") == "null" }
+
+priv fn ao_went_without(r: gasho.json.Value, why: str) -> bool {
+    lt_ok(r) && lt_at(r, "unapplied") == "[\"orchestration\"]" && ao_str(r, "warning").contains(why)
+}
+
+/// What Claude is told with a message now; "" for nothing.
+priv fn ao_said(mut d: gasho.daemon.Daemon) -> str needs { gasho.c.C } {
+    let body = told_with_prompt(mut d, lt_value("{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"$AS_SID\"}"))
+    if body == "" { return "".clone() }
+    ao_str(lt_value(body), "hookSpecificOutput.additionalContext")
+}
+
+// Rust: asleep::tests::a_session_started_without_the_orchestration_tools_comes_back_with_them_before_the_message_that_asks
+test "a session started without the orchestration tools comes back with them before the message that asks" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        d.sessions.launch.mcp_program = .Some(AO_MCP.clone())
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        assert ao_went(ao_typed(mut d, mut l, x, "r1", "任せて", Switches { simplify: .Some(true), orchestration: .Some(true) }))
+        // The same conversation, in the mode it was in.
+        assert !as_alive(x.first)
+        let args = as_args(x.term, 0u64)
+        assert args[1] == "--resume" && args[2] == AS_SID
+        assert ao_after(args, "--permission-mode") == "auto"
+        assert ao_has_tools(x, 0u64)
+        assert as_entered(x.term) == "任せて"
+        assert !as_hibernated(d)
+        assert lt_at(as_shown(d), "orchestration") == "true"
+        // A conversation gone on with keeps the instructions of its start: the rule goes with the message, once.
+        let first = ao_said(mut d)
+        assert first.contains(gasho.mcp.ORCHESTRATION_RULE_TEXT) && first.contains("「回答を簡略化」をオンにしている")
+        assert ao_said(mut d).starts_with("利用者は「回答を簡略化」をオンにしている。")
+
+        assert ao_went(ao_typed(mut d, mut l, x, "r2", "続けて", ao_on(true)))
+        assert as_started(x.term) == 1u64
+        assert ao_said(mut d).starts_with("利用者は「回答を簡略化」をオンにしている。")
+        let m = lt_record(d, AS_SID)
+        assert m.orchestration && !m.switched.off
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Claude Code has no conversation to go on with before the first message.
+// Rust: asleep::tests::a_session_nothing_was_said_in_is_started_again_under_its_id_with_the_orchestration_tools_and_the_rule
+test "a session nothing was said in is started again under its id with the orchestration tools and the rule" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        d.sessions.launch.mcp_program = .Some(AO_MCP.clone())
+        let x = as_setup(mut d, f)
+        std.sys.Fs.remove(as_transcript(f)) catch { _ => {} }
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        assert ao_went(ao_typed(mut d, mut l, x, "r1", "任せて", ao_on(true)))
+        let args = as_args(x.term, 0u64)
+        assert args[1] == "--session-id" && args[2] == AS_SID
+        assert ao_has_tools(x, 0u64) && ao_rule_given(args)
+        assert ao_said(mut d) == ""
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: asleep::tests::a_hibernated_session_wakes_with_the_orchestration_tools_an_input_asks_for
+test "a hibernated session wakes with the orchestration tools an input asks for" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        d.sessions.launch.mcp_program = .Some(AO_MCP.clone())
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        ao_hibernate(mut d, mut l, fake, f)
+        let r = ao_typed(mut d, mut l, x, "r1", "任せて", ao_on(true))
+        assert lt_ok(r) && lt_at(r, "queued") == "true" && lt_at(r, "unapplied") == "null"
+        assert as_started(x.term) == 1u64
+        assert ao_has_tools(x, 0u64)
+        assert ao_said(mut d).contains(gasho.mcp.ORCHESTRATION_RULE_TEXT)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: asleep::tests::orchestration_switched_off_stays_so_when_the_session_wakes_after_a_restart_and_on_again_is_told_once
+test "orchestration switched off stays so when the session wakes after a restart and on again is told once" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        d.sessions.launch.mcp_program = .Some(AO_MCP.clone())
+        let x = as_setup(mut d, f)
+        if d.sessions.managed.index_of(AS_SID) is .Some(k) { d.sessions.managed.list[k].orchestration = true }
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        assert !lt_record(d, AS_SID).switched.off
+        assert ao_went(ao_typed(mut d, mut l, x, "r1", "やめて", ao_on(false)))
+        assert lt_record(d, AS_SID).switched.off
+        assert lt_at(as_shown(d), "orchestration") == "null"
+        // Only its calls are refused: nothing is started again, nor told.
+        assert as_started(x.term) == 0u64 && as_alive(x.first)
+        assert ao_said(mut d) == ""
+
+        ao_hibernate(mut d, mut l, fake, f)
+        let again = as_restart(f, as_no_live(), 500u64)
+        again.sessions.launch.mcp_program = .Some(AO_MCP.clone())
+        as_refresh(mut again, mut l, fake)
+        assert lt_record(again, AS_SID).switched.off
+        let _ = ao_typed(mut again, mut l, x, "r2", "続き", Switches {})
+        assert ao_has_tools(x, 0u64)
+        assert lt_record(again, AS_SID).switched.off && ao_said(mut again) == ""
+
+        assert ao_went(ao_typed(mut again, mut l, x, "r3", "また任せて", ao_on(true)))
+        assert !lt_record(again, AS_SID).switched.off && as_started(x.term) == 1u64
+        let told = ao_said(mut again)
+        assert told != "" && !told.contains(gasho.mcp.ORCHESTRATION_RULE_TEXT)
+        assert ao_said(mut again) == ""
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: asleep::tests::a_session_that_cannot_come_back_with_the_orchestration_tools_goes_on_without_them_and_the_text_goes
+test "a session that cannot come back with the orchestration tools goes on without them and the text goes" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        d.sessions.launch.mcp_program = .Some(AO_MCP.clone())
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        // Its work in the background would end with its Claude Code: it is left as it is.
+        if tracked_index(d, AS_SID) is .Some(t) {
+            d.sessions.tracked[t].background = .Some([gasho.proto.BackgroundTask { id: "b1".clone(), kind: .Shell, title: "npm run dev".clone() }])
+        }
+        let r = ao_typed(mut d, mut l, x, "r1", "一つめ", ao_on(true))
+        assert ao_went_without(r, "バックグラウンド")
+        assert as_started(x.term) == 0u64 && as_alive(x.first)
+        if tracked_index(d, AS_SID) is .Some(t) { d.sessions.tracked[t].background = .None }
+
+        as_with(x.term, { mut s => s.fail_once = true })
+        let r = ao_typed(mut d, mut l, x, "r2", "二つめ", ao_on(true))
+        assert ao_went_without(r, "端末を用意できませんでした")
+        assert as_started(x.term) == 1u64
+        assert !ao_has_tools(x, 0u64)
+        assert !lt_record(d, AS_SID).orchestration && ao_said(mut d) == ""
+
+        // Not even without them: the text waits, and the session says why.
+        as_with(x.term, { mut s => s.fail_start = true })
+        let r = lt_input(mut d, mut l, fake, "r3", AS_SID, "三つめ", ao_on(true), Vec.new(), .Screen)
+        assert ao_went_without(r, "端末を用意できませんでした")
+        assert lt_at(r, "queued") == "true"
+        lt_pump(mut d, mut l, fake, 200u64)
+        assert ao_str(as_shown(d), "hibernation") == "hibernated"
+        assert ao_str(as_shown(d), "resumeError").contains("端末を用意できませんでした")
+        as_with(x.term, { mut s => s.fail_start = false })
+        assert lt_ok(as_ask(mut d, mut l, fake, "session.wake", AS_SID, "", "w1"))
+        as_wait_entered(mut d, mut l, x, "三つめ")
+        assert !ao_has_tools(x, 1u64)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: busy::tests::a_chat_a_subtask_and_a_reactions_conversation_are_not_given_the_orchestration_tools_and_the_text_goes
+test "a chat a subtask and a reactions conversation are not given the orchestration tools and the text goes" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        d.sessions.launch.mcp_program = .Some(AO_MCP.clone())
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let texts: Vec<str> = ["チャット".clone(), "任された".clone(), "Reaction".clone()]
+        let cwd = f.folder.clone()
+        for i in 0..3u64 {
+            let k = d.sessions.managed.index_of(AS_SID) ?? 0u64
+            d.sessions.managed.list[k].profile = if i == 0u64 { .Some("chat".clone()) } else { .None }
+            d.sessions.managed.list[k].subtask = if i == 1u64 { .Some(ao_subtask(false, false)) } else { .None }
+            d.sessions.managed.list[k].cwd = if i == 2u64 { "${f.dir}/reactions/abc123" } else { cwd.clone() }
+            let r = ao_typed(mut d, mut l, x, "r$i", texts[i], ao_on(true))
+            assert ao_went_without(r, texts[i])
+            assert !lt_record(d, AS_SID).orchestration
+        }
+        assert as_entered(x.term) == "チャット|任された|Reaction"
+        // One that went on with the work of another gives subtasks itself.
+        if d.sessions.managed.index_of(AS_SID) is .Some(k) {
+            d.sessions.managed.list[k].cwd = cwd.clone()
+            d.sessions.managed.list[k].subtask = .Some(ao_subtask(false, true))
+        }
+        assert gasho.daemon.orchestration.orchestration_refused(mut d, AS_SID).is_none()
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Claude Code takes a while to end, and an input to a session that sleeps wakes it.
+// Rust: asleep::tests::an_input_sent_while_the_session_ends_to_be_given_the_orchestration_tools_does_not_bring_it_back_without_them
+test "an input sent while the session ends to be given the orchestration tools does not bring it back without them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        for on in [true, false] {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let d = as_daemon(f)
+            d.sessions.launch.mcp_program = .Some(AO_MCP.clone())
+            let x = as_setup(mut d, f)
+            let fake = as_fake(x)
+            as_refresh(mut d, mut l, fake)
+            let from = lt_mark(d)
+            let first = SentInput { request_id: "r1".clone(), session_id: AS_SID.clone(), text: "任せて".clone(), switches: ao_on(true), files: Vec.new(), from: .Screen }
+            // Queued, not waited for: the second input comes while the session ends.
+            d.sessions.launch.queued.push(Flow.Input { r: move first, to: .Hub("r1".clone()) })
+            for _ in 0..2000u64 {
+                if as_hibernated(d) { break }
+                lt_pump(mut d, mut l, fake, 1u64)
+            }
+            assert as_hibernated(d)
+            // No switches, and one that switches the tools off again.
+            let switches = if on { Switches {} } else { ao_on(false) }
+            let r = lt_input(mut d, mut l, fake, "r2", AS_SID, "続けて", move switches, Vec.new(), .Screen)
+            assert lt_ok(r) && lt_at(r, "queued") == "true" && lt_at(r, "unapplied") == "null"
+            assert ao_went(lt_answered(mut d, mut l, fake, from, "r1"))
+            as_wait_entered(mut d, mut l, x, "続けて")
+            assert ao_entry(x, 0u64) == "任せて"
+            assert as_started(x.term) == 1u64
+            assert ao_has_tools(x, 0u64)
+            assert lt_record(d, AS_SID).switched.off == !on
+            lt_release(move fake)
+            as_end(move x)
+        }
+    }
+}
+
+/// Holds the next Enter, with the Claude Code started after it listed as `id`.
+priv fn ao_hold(x: AsFix, id: str) needs { std.sys.Threads } {
+    as_with(x.term, { mut s =>
+        s.listed_as = id.clone()
+        s.hold_next = true
+    })
+}
+
+priv fn ao_release(x: AsFix, n: u64) needs { std.sys.Threads } { as_with(x.term, { mut s => s.released.push(n) }) }
+
+/// The name, status and reply of each subtask the session with the key "next" is told of.
+priv fn ao_subtasks(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, args: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let r = ao_told(ao_call(mut d, mut l, fake, "next", "collect", args))
+    let all: Vec<str> = []
+    for i in 0..4u64 {
+        let name = ao_str(r, "subtasks.$i.name")
+        if name != "" { all.push("$name ${ao_str(r, "subtasks.$i.status")} ${ao_str(r, "subtasks.$i.reply")}") }
+    }
+    std.text.join(all, "|")
+}
+
+// It can ask for them as soon as it reads that message: told that there are none, it would do their work again.
+// Rust: asleep::tests::the_new_session_has_the_subtasks_by_the_time_it_reads_its_first_message
+test "the new session has the subtasks by the time it reads its first message" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let ended = "44444444-2222-3333-4444-777777777777"
+        let starting = "55555555-2222-3333-4444-777777777777"
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let m = gasho.managed.ManagedSession.new(ended, "t2", 0i64, f.folder, "調査")
+        m.launched_by = .Some(gasho.proto.SessionParent { session_id: AS_SID.clone(), cwd: f.folder.clone() })
+        m.subtask = .Some(gasho.managed.Subtask { access: gasho.managed.Access.Ask, isolation: gasho.managed.Isolation.Read, foreign: false, elsewhere: false, base: .None, commander: false })
+        m.hibernated = .Some(gasho.managed.Hibernated { at: as_now() })
+        d.sessions.managed.add(m)
+        ao_transcript(f, ended, [
+            "{\"type\":\"user\",\"uuid\":\"u1\",\"cwd\":\"${f.folder}\",\"message\":{\"role\":\"user\",\"content\":\"調べて\"}}",
+            "{\"type\":\"assistant\",\"uuid\":\"a1\",\"cwd\":\"${f.folder}\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"調べました\"}]}}",
+        ])
+        track_hibernated(mut d, ended)
+        let h = ao_asked_at_opus(mut d, mut l, f, fake)
+
+        // Another is still being started: it is being sent its instructions.
+        gasho.daemon.screen.bind_screen_key(mut d, "k", AS_SID)
+        ao_hold(x, starting)
+        let from = lt_mark(d)
+        let call = "{\"op\":\"orchestration.call\",\"key\":\"k\",\"tool\":\"orchestration_delegate\",\"arguments\":{\"tasks\":[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"name\":\"起動中\",\"agent\":\"claude\",\"model\":\"$AO_HAIKU\"}]}}"
+        let _ = gasho.daemon.orchestration.orchestration_call(mut d, 900u64, lt_value(call))
+        run_flushes(mut d, mut l)
+        for _ in 0..4000u64 {
+            if ao_entered_count(x) == 1u64 { break }
+            lt_pump(mut d, mut l, fake, 5u64)
+        }
+        assert ao_entered_count(x) == 1u64
+        // The stand-in's list has only the one started last.
+        let pid = ao_last_pid(x)
+        lt_write_agents(f, "[${as_row(x.first, AS_SID, f.folder)},${as_row(pid, starting, f.folder)}]")
+        as_refresh(mut d, mut l, fake)
+
+        ao_hold(x, AS_FORK)
+        assert !h.candidates.is_empty()
+        let to = gasho.json.write(gasho.proto.OrchestrationModel.write(h.candidates[0].clone()))
+        lt_message(mut d, mut l, "{\"type\":\"session.handoff\",\"requestId\":\"h1\",\"sessionId\":\"$AS_SID\",\"handoff\":\"${h.id}\",\"to\":$to}")
+        run_flushes(mut d, mut l)
+        for _ in 0..4000u64 {
+            if ao_entered_count(x) == 2u64 { break }
+            lt_pump(mut d, mut l, fake, 5u64)
+        }
+        assert ao_entered_count(x) == 2u64
+        gasho.daemon.screen.bind_screen_key(mut d, "next", AS_FORK)
+        let now = ao_subtasks(mut d, mut l, fake, "{\"waitSeconds\":0}")
+        assert now.contains("調査 done 調べました") && now.contains("起動中 working ")
+        // Asked for by its id, it is not refused as another's.
+        assert ao_subtasks(mut d, mut l, fake, "{\"sessions\":[\"$ended\"]}") == "調査 done 調べました"
+        assert lt_result(d, from, "h1") is .Null
+
+        // They are its own from then on, the one that has started since too.
+        ao_release(x, 2u64)
+        assert lt_ok(lt_answered(mut d, mut l, fake, from, "h1"))
+        let now = ao_subtasks(mut d, mut l, fake, "{\"waitSeconds\":0}")
+        assert now.contains("調査 done 調べました") && now.contains("起動中 working ")
+        ao_release(x, 1u64)
+        lt_pump(mut d, mut l, fake, 500u64)
+        for id in [ended, starting] {
+            let m = lt_record(d, id)
+            assert m.launched_by is .Some(_)
+            if m.launched_by is .Some(b) { assert b.session_id == AS_FORK }
+        }
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+

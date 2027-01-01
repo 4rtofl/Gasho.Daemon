@@ -1,0 +1,303 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// automation_cli/tests.rs: `gasho-daemon automation` against a made-up daemon that answers automation.list with `list`
+// and the rest with ok.
+
+namespace gasho.cli
+
+priv struct AtDaemon {
+    list: str
+    asked: Vec<str>
+}
+
+priv fn at_value(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+priv fn at_answer(req: str, list: str) -> str {
+    let v = at_value(req)
+    if v.str_at("op") == .Some("automation.list".clone()) { return list.clone() }
+    let o = gasho.json.object_new()
+    o.set("ok", .Bool(true))
+    o.set("automation", v.get("automation") ?? gasho.json.Value.Null)
+    gasho.json.write(o)
+}
+
+priv layer AutomationIo.Made(state: view std.sync.Mutex<AtDaemon>): AutomationIo needs { gasho.c.C } {
+    fn request(req: str) -> Result<gasho.json.Value, str> {
+        let list = ""
+        state.with { mut s =>
+            s.asked.push(req.clone())
+            list = s.list.clone()
+        }
+        .Ok(at_value(at_answer(req, list)))
+    }
+
+    fn read_file(f: str) -> Result<str, str> { .Ok("file $f") }
+
+    fn read_stdin() -> Result<str, str> { .Ok("/auto-review-triage {number}\n".clone()) }
+
+    fn resolve(p: str) -> str { "/here/$p" }
+
+    fn here_repo() -> Option<str> { .Some("o/here".clone()) }
+}
+
+priv fn at_daemon(list: str) -> std.sync.Mutex<AtDaemon> {
+    std.sync.Mutex.new(AtDaemon { list: list.clone(), asked: Vec.new() })
+}
+
+/// A Mutex is consumed once.
+priv fn at_end(move d: std.sync.Mutex<AtDaemon>) { let _ = std.sync.Mutex.into_inner(move d) }
+
+priv fn at_run(d: std.sync.Mutex<AtDaemon>, args: Vec<str>) -> Result<str, str> needs { gasho.c.C } {
+    let out: Result<str, str> = .Err("".clone())
+    provide { AutomationIo.Made(d) } {
+        out = automation_command(args)
+    }
+    out
+}
+
+priv fn at_args(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in s.split(" ") { out.push(a.clone()) }
+    out
+}
+
+priv fn at_asked_all(d: std.sync.Mutex<AtDaemon>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    d.with { mut s => out = s.asked.clone() }
+    out
+}
+
+/// The request of `op` made.
+priv fn at_asked(d: std.sync.Mutex<AtDaemon>, op: str) -> gasho.json.Value {
+    for r in at_asked_all(d) {
+        let v = at_value(r)
+        if v.str_at("op") == .Some(op.clone()) { return v }
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
+priv fn at_field(v: gasho.json.Value, k: str) -> gasho.json.Value { v.get(k) ?? gasho.json.Value.Null }
+
+priv fn at_same(a: gasho.json.Value, b: str) -> bool { gasho.json.Value.same(a, at_value(b)) }
+
+const AT_TRIAGE: str = "{\"id\":\"a1\",\"name\":\"triage\",\"folder\":{\"type\":\"worktree\"},\"prompt\":\"p\",\"trigger\":{\"type\":\"review\",\"repo\":\"o/r\",\"author\":\"approver\",\"body\":\"Reject\"}}"
+
+priv fn at_listing(rows: str) -> str { "{\"ok\":true,\"active\":true,\"automations\":[$rows]}" }
+
+/// Refused, with nothing but the list asked.
+priv fn at_refused(wrong: str) needs { gasho.c.C } {
+    let d = at_daemon(at_listing(""))
+    assert at_run(d, at_args(wrong)) is .Err(_)
+    for r in at_asked_all(d) { assert at_value(r).str_at("op") == .Some("automation.list".clone()) }
+    at_end(move d)
+}
+
+test "add makes the automation of the options with the current folders repository" {
+    provide { gasho.c.C } {
+        let d = at_daemon(at_listing(""))
+        match at_run(d, at_args("add --name triage --on review --author approver --state changes_requested --worktree --prompt -")) {
+            .Ok(out) => assert out.contains("\"triage\"")
+            .Err(_) => assert false
+        }
+        assert at_same(at_field(at_asked(d, "automation.add"), "automation"), "{\"name\":\"triage\",\"folder\":{\"type\":\"worktree\"},\"prompt\":\"/auto-review-triage {number}\\n\",\"trigger\":{\"type\":\"review\",\"repo\":\"o/here\",\"author\":\"approver\",\"state\":\"changes_requested\"}}")
+
+        at_end(move d)
+        let d = at_daemon(at_listing(""))
+        assert at_run(d, at_args("add --name m --on schedule --at 09:00 --days mon,fri --cwd w --prompt-file f")) is .Ok(_)
+        assert at_same(at_field(at_asked(d, "automation.add"), "automation"), "{\"name\":\"m\",\"folder\":{\"type\":\"path\",\"path\":\"/here/w\"},\"prompt\":\"file f\",\"trigger\":{\"type\":\"schedule\",\"at\":\"09:00\",\"days\":[\"mon\",\"fri\"]}}")
+        at_end(move d)
+    }
+}
+
+test "edit changes only what its options say" {
+    provide { gasho.c.C } {
+        let d = at_daemon(at_listing(AT_TRIAGE))
+        assert at_run(d, at_args("edit triage --body  --state approved")) is .Ok(_)
+        let r = at_asked(d, "automation.update")
+        assert r.str_at("id") == .Some("a1".clone())
+        let a = at_field(r, "automation")
+        assert at_same(at_field(a, "trigger"), "{\"type\":\"review\",\"repo\":\"o/r\",\"author\":\"approver\",\"state\":\"approved\"}")
+        assert a.str_at("prompt") == .Some("p".clone())
+        assert at_field(a, "folder").str_at("type") == .Some("worktree".clone())
+
+        // Another event starts without the conditions of the one before.
+        at_end(move d)
+        let d = at_daemon(at_listing(AT_TRIAGE))
+        assert at_run(d, at_args("edit a1 --on checks --conclusion failure")) is .Ok(_)
+        assert at_same(at_field(at_field(at_asked(d, "automation.update"), "automation"), "trigger"), "{\"type\":\"checks\",\"repo\":\"o/r\",\"conclusion\":\"failure\"}")
+        at_end(move d)
+    }
+}
+
+test "wrong options are refused before the daemon is asked" {
+    provide { gasho.c.C } {
+        for wrong in ["add --name t --on review --worktree --cwd w --prompt p", "add --name t --on review --worktree", "add --name t --on review --conclusion failure --worktree --prompt p", "add --name t --on release --worktree --prompt p", "add --name t --on schedule --cwd w --prompt p", "add --name t --on review --worktree --prompt p --prompt q", "pause", "pause t --limit 3", "runs --limit many", "list --verbose"] {
+            at_refused(wrong)
+        }
+    }
+}
+
+test "pause resume remove and runs ask the daemon" {
+    provide { gasho.c.C } {
+        let d = at_daemon(at_listing(""))
+        for a in ["pause triage", "resume a1", "remove triage", "runs triage --limit 5"] {
+            assert at_run(d, at_args(a)) is .Ok(_)
+        }
+        let asked = at_asked_all(d)
+        assert asked.len() == 4u64
+        assert at_same(at_value(asked[0u64]), "{\"op\":\"automation.set\",\"id\":\"triage\",\"enabled\":false}")
+        assert at_same(at_value(asked[1u64]), "{\"op\":\"automation.set\",\"id\":\"a1\",\"enabled\":true}")
+        assert at_same(at_value(asked[2u64]), "{\"op\":\"automation.remove\",\"id\":\"triage\"}")
+        assert at_same(at_value(asked[3u64]), "{\"op\":\"automation.runs\",\"id\":\"triage\",\"limit\":5}")
+        at_end(move d)
+    }
+}
+
+test "add and edit make an automation of a review requested and put claude in chrome on and off" {
+    provide { gasho.c.C } {
+        let d = at_daemon(at_listing(""))
+        assert at_run(d, at_args("add --name epic-review --on review-request --repo o/e --reviewer @me --author bot --cwd e --chrome --prompt /epic-review")) is .Ok(_)
+        assert at_same(at_field(at_asked(d, "automation.add"), "automation"), "{\"name\":\"epic-review\",\"folder\":{\"type\":\"path\",\"path\":\"/here/e\"},\"prompt\":\"/epic-review\",\"chrome\":true,\"trigger\":{\"type\":\"reviewRequest\",\"repo\":\"o/e\",\"reviewer\":\"@me\",\"author\":\"bot\"}}")
+
+        let epic = "{\"id\":\"a2\",\"name\":\"epic-review\",\"folder\":{\"type\":\"path\",\"path\":\"/e\"},\"prompt\":\"p\",\"chrome\":true,\"trigger\":{\"type\":\"reviewRequest\",\"repo\":\"o/e\",\"reviewer\":\"@me\"}}"
+        // Changed: the same event keeps its conditions and Claude in Chrome unless told.
+        at_end(move d)
+        let d = at_daemon(at_listing(epic))
+        assert at_run(d, at_args("edit a2 --author bot")) is .Ok(_)
+        let r = at_field(at_asked(d, "automation.update"), "automation")
+        assert at_same(at_field(r, "trigger"), "{\"type\":\"reviewRequest\",\"repo\":\"o/e\",\"reviewer\":\"@me\",\"author\":\"bot\"}")
+        assert r.bool_at("chrome") == .Some(true)
+        at_end(move d)
+        let d = at_daemon(at_listing(epic))
+        assert at_run(d, at_args("edit epic-review --chrome=false")) is .Ok(_)
+        let r = at_field(at_asked(d, "automation.update"), "automation")
+        assert r.get("chrome").is_none()
+        assert at_field(r, "trigger").str_at("type") == .Some("reviewRequest".clone())
+
+        at_end(move d)
+        let d = at_daemon(at_listing(AT_TRIAGE))
+        assert at_run(d, at_args("edit triage --chrome")) is .Ok(_)
+        assert at_field(at_asked(d, "automation.update"), "automation").bool_at("chrome") == .Some(true)
+
+        for wrong in ["add --name t --on review-request --state approved --worktree --prompt p", "add --name t --on review --reviewer me --worktree --prompt p", "add --name t --on review --chrome=yes --worktree --prompt p", "add --name t --on review --chrome --chrome --worktree --prompt p", "pause t --chrome"] {
+            at_refused(wrong)
+        }
+        at_end(move d)
+    }
+}
+
+priv fn at_words(words: [str; 4]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..4u64 { out.push(words[i].clone()) }
+    out
+}
+
+test "add and edit give an emoji and take it away" {
+    provide { gasho.c.C } {
+        let d = at_daemon(at_listing(""))
+        assert at_run(d, at_args("add --name m --emoji 🔧 --on schedule --at 09:00 --cwd w --prompt p")) is .Ok(_)
+        assert at_field(at_asked(d, "automation.add"), "automation").str_at("emoji") == .Some("🔧".clone())
+
+        let with_emoji = "{\"id\":\"a1\",\"name\":\"triage\",\"emoji\":\"👀\",\"folder\":{\"type\":\"worktree\"},\"prompt\":\"p\",\"trigger\":{\"type\":\"review\",\"repo\":\"o/r\",\"author\":\"approver\",\"body\":\"Reject\"}}"
+        at_end(move d)
+        let d = at_daemon(at_listing(with_emoji))
+        assert at_run(d, at_args("edit triage --emoji 🩹")) is .Ok(_)
+        let sent = at_field(at_asked(d, "automation.update"), "automation")
+        assert sent.str_at("emoji") == .Some("🩹".clone())
+        assert gasho.json.Value.same(at_field(sent, "trigger"), at_field(at_value(AT_TRIAGE), "trigger"))
+        at_end(move d)
+        let d = at_daemon(at_listing(AT_TRIAGE))
+        assert at_run(d, at_words(["edit", "triage", "--emoji", ""])) is .Ok(_)
+        assert at_field(at_asked(d, "automation.update"), "automation").str_at("emoji") == .Some("".clone())
+        // Not given: the daemon keeps the one there is.
+        at_end(move d)
+        let d = at_daemon(at_listing(AT_TRIAGE))
+        assert at_run(d, at_args("edit triage --name t2")) is .Ok(_)
+        assert at_field(at_asked(d, "automation.update"), "automation").get("emoji").is_none()
+        at_end(move d)
+    }
+}
+
+const AT_DRAFT: str = "{\"id\":\"d1\",\"name\":\"朝のまとめ\",\"draft\":true,\"enabled\":false,\"emoji\":\"☀️\",\"chatSessionId\":\"c1\"}"
+
+test "edit defines a draft with all of its definition at once" {
+    provide { gasho.c.C } {
+        let d = at_daemon(at_listing(AT_DRAFT))
+        assert at_run(d, at_args("edit d1 --on schedule --at 09:00 --days mon,fri --cwd w --prompt /cur")) is .Ok(_)
+        assert at_same(at_asked(d, "automation.update"), "{\"op\":\"automation.update\",\"id\":\"d1\",\"automation\":{\"name\":\"朝のまとめ\",\"trigger\":{\"type\":\"schedule\",\"at\":\"09:00\",\"days\":[\"mon\",\"fri\"]},\"folder\":{\"type\":\"path\",\"path\":\"/here/w\"},\"prompt\":\"/cur\"}}")
+        // Renamed only, it stays a draft: no definition is sent.
+        at_end(move d)
+        let d = at_daemon(at_listing(AT_DRAFT))
+        assert at_run(d, at_args("edit 朝のまとめ --name 朝 --emoji 🌅")) is .Ok(_)
+        assert at_same(at_field(at_asked(d, "automation.update"), "automation"), "{\"name\":\"朝\",\"emoji\":\"🌅\"}")
+        // A part of a definition is refused before the daemon is asked.
+        at_end(move d)
+        for a in ["edit d1 --on schedule --at 09:00 --cwd w", "edit d1 --on schedule --at 09:00 --prompt p", "edit d1 --cwd w --prompt p", "edit d1 --chrome"] {
+            let d = at_daemon(at_listing(AT_DRAFT))
+            match at_run(d, at_args(a)) {
+                .Ok(_) => assert false
+                .Err(e) => assert e.contains("is a draft")
+            }
+            for r in at_asked_all(d) { assert at_value(r).str_at("op") == .Some("automation.list".clone()) }
+            at_end(move d)
+        }
+    }
+}
+
+test "add and edit make an automation of the sessions that stop in a folder" {
+    provide { gasho.c.C } {
+        let d = at_daemon(at_listing(""))
+        assert at_run(d, at_args("add --name answer --on session --state ended --body ❓ --in epic --worktree --prompt {session}")) is .Ok(_)
+        assert at_same(at_field(at_asked(d, "automation.add"), "automation"), "{\"name\":\"answer\",\"folder\":{\"type\":\"worktree\"},\"prompt\":\"{session}\",\"trigger\":{\"type\":\"session\",\"in\":\"/here/epic\",\"state\":\"ended\",\"body\":\"❓\"}}")
+
+        // Changed: the folder stays; made from one of GitHub's events, it has no repository.
+        let answer = "{\"id\":\"a3\",\"name\":\"answer\",\"folder\":{\"type\":\"worktree\"},\"prompt\":\"p\",\"trigger\":{\"type\":\"session\",\"in\":\"/w\",\"state\":\"ended\",\"body\":\"❓\"}}"
+        at_end(move d)
+        let d = at_daemon(at_listing("$answer,${AT_TRIAGE}"))
+        assert at_run(d, at_words(["edit", "answer", "--state", ""])) is .Ok(_)
+        assert at_same(at_field(at_field(at_asked(d, "automation.update"), "automation"), "trigger"), "{\"type\":\"session\",\"in\":\"/w\",\"body\":\"❓\"}")
+        at_end(move d)
+        let d = at_daemon(at_listing(AT_TRIAGE))
+        assert at_run(d, at_args("edit triage --on session --in w")) is .Ok(_)
+        assert at_same(at_field(at_field(at_asked(d, "automation.update"), "automation"), "trigger"), "{\"type\":\"session\",\"in\":\"/here/w\"}")
+        at_end(move d)
+    }
+}
+
+priv fn at_why(wrong: str, why: str) needs { gasho.c.C } {
+    let d = at_daemon(at_listing(""))
+    match at_run(d, at_args(wrong)) {
+        .Ok(_) => assert false
+        .Err(e) => assert e.contains(why)
+    }
+    assert at_asked_all(d).is_empty()
+    at_end(move d)
+}
+
+test "an automation of the sessions that stop is not made without their folder" {
+    provide { gasho.c.C } {
+        at_why("add --name t --on session --worktree --prompt p", "--in")
+        at_why("add --name t --on session --state question --cwd w --prompt p", "--in")
+        at_why("add --name t --on session --in w --repo o/r --worktree --prompt p", "--repo")
+        at_why("add --name t --on session --in w --author me --worktree --prompt p", "--author")
+        at_why("add --name t --on review --in w --worktree --prompt p", "--in")
+        // Taken away, it is as if not given.
+        let d = at_daemon(at_listing("{\"id\":\"a3\",\"name\":\"answer\",\"folder\":{\"type\":\"worktree\"},\"prompt\":\"p\",\"trigger\":{\"type\":\"session\",\"in\":\"/w\"}}"))
+        match at_run(d, at_words(["edit", "answer", "--in", ""])) {
+            .Ok(_) => assert false
+            .Err(e) => assert e.contains("--in")
+        }
+        at_end(move d)
+    }
+}

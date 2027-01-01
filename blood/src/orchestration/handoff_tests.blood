@@ -22,7 +22,7 @@ priv fn said(role: str, text: str) -> gasho.daemon.sessions.Said {
 }
 
 priv fn given(n: u64, state: str, branch: Option<str>) -> Given {
-    Given { id: "s-$n", name: "作業 $n", on: "Codex の gpt-6.2-sol".clone(), state: state.clone(), branch: move branch }
+    Given { id: "s-$n", name: "作業 $n", on: "Codex の gpt-6.2-sol".clone(), state: state.clone(), branch: branch.clone() }
 }
 
 priv fn steps_value(text: str) -> gasho.json.Value {

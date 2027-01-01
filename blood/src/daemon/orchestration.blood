@@ -53,7 +53,7 @@ pub fn orchestration_refused(mut d: gasho.daemon.Daemon, id: str) -> Option<str>
     if d.sessions.managed.list[k].is_chat() { return .Some(CHAT_NO_ORCHESTRATION.clone()) }
     if subtask_of(d, id).is_some() { return .Some(SUBTASK_NO_ORCHESTRATION.clone()) }
     let cwd = d.sessions.managed.list[k].cwd.clone()
-    match gasho.daemon.sessions.reaction_rule(mut d, cwd) {
+    match gasho.automations.reaction_of_folder(d.cfg, cwd) {
         .Some(_) => .Some(REACTION_NO_ORCHESTRATION.clone())
         .None => .None
     }

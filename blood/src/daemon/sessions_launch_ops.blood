@@ -21,6 +21,7 @@ const CHAT_NO_ORCHESTRATION: str = "チャットのセッションでは、オ�
 pub const NO_TERMINAL: str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。"
 const NOT_TOLD: str = "このセッションは前の gasho-daemon が起動したため、「回答を簡略化」をまだ Claude に伝えられません。休止から再開すると効きます。"
 pub const MCP_DECLINED: str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。"
+const HANDED_ON: str = "このセッションの作業は、利用枠の上限のため、ほかのセッションに引き継いでいます。続きは、引き継いだセッションに送ってください。"
 const CODEX_NO_CHROME: str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。"
 
 pub struct LaunchRequest {
@@ -217,7 +218,8 @@ priv fn no_goal(body: str) -> Option<str> {
 
 /// `input_from`: an input into a session started from Gasho, with the switches to make first.
 pub fn input_flow(c: Ctx, move r: SentInput) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
-    // unported: HANDED_ON (orchestration: the session whose work went on in another one).
+    // It would work beside the one that went on with its work, in the same folder: only the person has it do so.
+    if !(r.from is .Screen) && yes(Ask.Orchestration(gasho.daemon.orchestration.Ask.HandedTo(r.session_id.clone()))) { return failed(HANDED_ON) }
     let left_fields: Vec<gasho.proto.SwitchField> = []
     let left_why: Vec<str> = []
     if r.switches.goal {
@@ -225,6 +227,13 @@ pub fn input_flow(c: Ctx, move r: SentInput) -> gasho.proto.CommandResult needs 
             r.switches.goal = false
             left_fields.push(.Goal)
             left_why.push(why.clone())
+        }
+    }
+    if r.switches.orchestration == .Some(true) {
+        if text_of(Ask.Orchestration(gasho.daemon.orchestration.Ask.Refused(r.session_id.clone()))) is .Some(why) {
+            r.switches.orchestration = .None
+            left_fields.push(.Orchestration)
+            left_why.push(gasho.orchestration.not_given(why))
         }
     }
     let result = send_input(c, r)

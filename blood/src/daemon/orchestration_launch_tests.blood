@@ -1,0 +1,271 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of launch/tests.rs on sessions started with the orchestration tools and on subtasks.
+
+namespace gasho.daemon.sessions
+
+/// The string at a path; "" where there is none.
+priv fn ol_str(v: gasho.json.Value, path: str) -> str {
+    let t = lt_at(v, path)
+    match try gasho.json.parse(t) {
+        .Ok(x) => x.as_str() ?? "".clone()
+        .Err(_) => "".clone()
+    }
+}
+
+/// The daemon whose sessions are given Gasho's MCP server, with the session "giver" (with the orchestration tools and
+/// the key "k") at its prompt.
+priv fn ol_giver(mut d: gasho.daemon.Daemon, f: LtFix) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    lt_add(mut d, "giver", "t-g", lt_own_pid(), f.folder, "作業")
+    d.sessions.managed.list[0].orchestration = true
+    gasho.daemon.screen.bind_screen_key(mut d, "k", "giver")
+}
+
+priv fn ol_delegate(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, tasks: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    lt_control(mut d, mut l, fake, "{\"op\":\"orchestration.call\",\"key\":\"k\",\"tool\":\"orchestration_delegate\",\"arguments\":{\"tasks\":$tasks}}")
+}
+
+/// What the first task of the answer to orchestration_delegate tells.
+priv fn ol_first_task(r: gasho.json.Value) -> gasho.json.Value {
+    let text = ol_str(r, "result.content.0.text")
+    let told = lt_value(text)
+    match told.get("tasks") {
+        .Some(t) => match t {
+            .Arr(a) => if a.len() > 0u64 { a[0].clone() } else { gasho.json.Value.Null }
+            _ => gasho.json.Value.Null
+        }
+        .None => gasho.json.Value.Null
+    }
+}
+
+priv fn ol_args(st: view std.sync.Shared<std.sync.Mutex<LtStart>>) -> Vec<str> needs { std.sys.Threads } { lt_started(st, 0u64).args }
+
+priv fn ol_arg_after(args: Vec<str>, flag: str) -> str {
+    for i in 0..args.len() {
+        if args[i] == flag && i + 1u64 < args.len() { return args[i + 1u64].clone() }
+    }
+    "".clone()
+}
+
+priv fn ol_value_of(args: Vec<str>, head: str) -> str {
+    for a in args {
+        if a.starts_with(head) { return a[head.len()..a.len()].clone() }
+    }
+    "".clone()
+}
+
+priv fn ol_says_orchestration(args: Vec<str>) -> bool {
+    for a in args {
+        if a.contains("orchestration") { return true }
+    }
+    false
+}
+
+priv fn ol_claude(status: gasho.proto.AgentStatus) -> Option<ClaudeInfo> {
+    .Some(ClaudeInfo { status: status })
+}
+
+// Rust: launch::tests::a_session_of_claude_code_has_the_orchestration_tools_only_when_its_launch_asks_and_its_key_names_it
+test "a session of claude code has the orchestration tools only when its launch asks and its key names it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        for on in [false, true] {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let d = lt_daemon_with_mcp(f)
+            let st = std.sync.Shared.new_mutex(lt_start_new(f))
+            let fake = LtFake.Starting(std.sync.Shared.share(st))
+            let req = lt_req(f, "clone-test", true)
+            req.options.orchestration = on
+            let r = lt_launch(mut d, mut l, fake, move req)
+            assert lt_ok(r)
+            let args = ol_args(st)
+            let saved = lt_value(lt_read("${f.dir}/managed.json"))
+            let config = lt_value(ol_value_of(args, "--mcp-config="))
+            let prompt = ol_arg_after(args, "--append-system-prompt")
+            let record = lt_at(saved, "0.orchestration")
+            if !on {
+                assert ol_str(config, "mcpServers.gasho.command") == "/opt/gasho/current/gasho-daemon"
+                assert lt_at(config, "mcpServers.gasho.args") == "[\"mcp\",\"--tools\",\"visuals,steps\"]"
+                assert !ol_says_orchestration(args)
+                assert record == "null"
+            } else {
+                assert lt_at(config, "mcpServers.gasho.args") == "[\"mcp\",\"--tools\",\"visuals,steps,orchestration\"]"
+                assert prompt.ends_with(gasho.mcp.ORCHESTRATION_RULE_TEXT)
+                let allowed = ol_value_of(args, "--allowedTools=")
+                for t in gasho.orchestration.names() {
+                    let found = false
+                    for a in allowed.split(",") {
+                        if a == "mcp__gasho__$t" { found = true }
+                    }
+                    assert found
+                }
+                assert record == "true"
+                let key = ol_str(config, "mcpServers.gasho.env.GASHO_SCREEN_KEY")
+                let ask = "{\"op\":\"orchestration.call\",\"key\":\"$key\",\"tool\":\"orchestration_roster\",\"arguments\":{}}"
+                assert lt_at(lt_control(mut d, mut l, fake, ask), "result.isError") == "false"
+                let other = "{\"op\":\"orchestration.call\",\"key\":\"another\",\"tool\":\"orchestration_roster\",\"arguments\":{}}"
+                assert lt_at(lt_control(mut d, mut l, fake, other), "result.isError") == "true"
+            }
+            lt_release(move fake)
+            std.sync.Shared.release_mutex(move st)
+        }
+        // One it starts with `gasho-daemon session launch` has them not, also when the request says so.
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon_with_mcp(f)
+        let st = std.sync.Shared.new_mutex(lt_start_new(f))
+        let fake = LtFake.Starting(std.sync.Shared.share(st))
+        lt_add(mut d, "parent", "t-p", lt_own_pid(), f.folder, "親")
+        d.sessions.managed.list[0].orchestration = true
+        let child = "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"trust\":true,\"launchedBy\":\"parent\",\"orchestration\":true}"
+        let r = lt_control(mut d, mut l, fake, child)
+        assert lt_at(r, "ok") == "true"
+        assert !ol_says_orchestration(ol_args(st))
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: launch::tests::a_subtask_on_claude_code_without_an_effort_level_starts_at_its_models_own
+test "a subtask on claude code without an effort level starts at its models own" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon_with_mcp(f)
+        let start = lt_start_new(f)
+        start.trusted = true
+        // The screen of the session that gives the work: at its prompt.
+        start.shown = LtShown.Repl
+        let st = std.sync.Shared.new_mutex(move start)
+        let fake = LtFake.Starting(std.sync.Shared.share(st))
+        let catalog = gasho.sessions.model_catalog.catalog_of(gasho.sessions.model_catalog.reply("[{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-5-6\",\"displayName\":\"Opus 5.6\",\"supportsEffort\":true,\"supportedEffortLevels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}]"))
+        assert catalog.is_some()
+        let _ = d.accounts.book.catalogs.put("home".clone(), gasho.accounts.Catalog { at: gasho.time.now_ms(), email: .None, plan: .None, models: move catalog })
+        d.sessions.claude = ol_claude(.Available)
+        ol_giver(mut d, f)
+
+        let r = ol_delegate(mut d, mut l, fake, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"agent\":\"claude\",\"model\":\"opus\"}]")
+        assert lt_started_count(st) > 0u64
+        if lt_started_count(st) > 0u64 {
+            let args = ol_args(st)
+            assert ol_arg_after(args, "--effort") == "medium"
+            // It is neither given the tools nor told to give work on.
+            assert !ol_says_orchestration(args)
+            // Stopped at a usage limit, it does not go on by itself beside the one that took over.
+            assert lt_at(lt_settings(args), "autoContinueAtUsageLimit") == "false"
+        } else {
+            gasho.util.log(ol_str(r, "result.content.0.text"))
+        }
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+/// `git <body>` in `dir`; what it printed, from the file it was written to.
+priv fn ol_git(dir: str, body: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let script = "$dir/ol-git.sh"
+    let out = "$dir/ol-git.out"
+    lt_program(script, "#!/bin/sh\nset -e\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\nexport GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com\ncd '$dir'\n{ $body\n} > '$out'\n")
+    let ran = try { gasho.proc.run(script, Vec.new(), gasho.proc.Run { timeout_ms: 30000u64 })? }
+    assert ran is .Ok(_)
+    lt_read(out)
+}
+
+// Rust: launch::tests::a_subtask_of_claude_code_does_not_start_in_another_folder_that_the_person_has_not_trusted
+test "a subtask of claude code does not start in another folder that the person has not trusted" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        for isolation in ["read", "worktree"] {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let d = lt_daemon_with_mcp(f)
+            let start = lt_start_new(f)
+            start.asks = true
+            // The screen of the session that gives the work: at its prompt, in auto mode.
+            start.shown = LtShown.Repl
+            let st = std.sync.Shared.new_mutex(move start)
+            let fake = LtFake.Starting(std.sync.Shared.share(st))
+            let _ = d.accounts.book.catalogs.put("home".clone(), gasho.accounts.Catalog { at: gasho.time.now_ms(), email: .None, plan: .None, models: .Some(gasho.sessions.model_catalog.catalog_2_1_353()) })
+            d.sessions.claude = ol_claude(.Available)
+            ol_giver(mut d, f)
+
+            let other = "${f.dir}/other"
+            let _ = ol_git(f.dir, "git init -q other\ngit -C other commit -q --allow-empty -m a")
+            let before = ol_git(other, "git branch --format='%(refname)'\ngit worktree list")
+            let r = ol_delegate(mut d, mut l, fake, "[{\"prompt\":\"進める\",\"isolation\":\"$isolation\",\"folder\":\"$other\",\"agent\":\"claude\",\"model\":\"claude-haiku-4-5-20251001\"}]")
+            let t = ol_first_task(r)
+            assert ol_str(t, "status") == "failed"
+            let why = ol_str(t, "error")
+            assert why.contains("まだ Claude Code に信頼されていません")
+            assert why.contains("利用者")
+            assert lt_started_count(st) == 1u64
+            if lt_started_count(st) == 1u64 {
+                let started = lt_started(st, 0u64)
+                assert started.cwd.starts_with(other)
+                // Nor would it go by the settings of that folder.
+                assert lt_has(started.args, "--restricted")
+            }
+            assert lt_keys(st) == ""
+            assert lt_killed(st) == 1u64
+            // The worktree made for it is gone, with its branch.
+            assert ol_git(other, "git branch --format='%(refname)'\ngit worktree list") == before
+            lt_release(move fake)
+            std.sync.Shared.release_mutex(move st)
+        }
+    }
+}
+
+// Rust: launch::tests::a_subtask_of_a_role_whose_first_model_here_is_an_api_connection_runs_with_its_account
+test "a subtask of a role whose first model here is an api connection runs with its account" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let url = "https://api.example.com/anthropic"
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon_with_mcp(f)
+        let start = lt_start_new(f)
+        start.trusted = true
+        start.shown = LtShown.Repl
+        let st = std.sync.Shared.new_mutex(move start)
+        let fake = LtFake.Starting(std.sync.Shared.share(st))
+        // Logged out of its own account: an API connection needs none.
+        d.sessions.claude = ol_claude(.LoginRequired)
+        let added = try {
+            let conn = gasho.accounts.checked_api("Local", url, "qwen", .None)?
+            d.accounts.book.add_api(conn, "sk-gasho-test-key-not-real")?
+        }
+        assert added.is_ok()
+        let account: str = match added { .Ok(a) => a.clone(), .Err(_) => "".clone() }
+        ol_giver(mut d, f)
+        lt_message(mut d, mut l, "{\"type\":\"orchestration.settings\",\"settings\":{\"roles\":[{\"name\":\"翻訳\",\"candidates\":[{\"agent\":\"claude\",\"model\":\"opus\"},{\"agent\":\"claude\",\"account\":\"$account\",\"model\":\"qwen\"}]}]}}")
+
+        let r = ol_delegate(mut d, mut l, fake, "[{\"prompt\":\"訳す\",\"isolation\":\"read\",\"role\":\"翻訳\",\"effort\":\"high\"}]")
+        let t = ol_first_task(r)
+        assert ol_str(t, "status") == "started"
+        assert ol_str(t, "session") == LT_SID
+        assert ol_str(t, "model") == "qwen"
+        assert ol_str(t, "account") == account
+        assert lt_started_count(st) > 0u64
+        if lt_started_count(st) > 0u64 {
+            assert lt_env(lt_started(st, 0u64), "ANTHROPIC_BASE_URL") == .Some(url.clone())
+        }
+        assert gasho.daemon.accounts.claude_account_of(d, LT_SID) == account
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}

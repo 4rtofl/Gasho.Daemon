@@ -67,6 +67,18 @@ priv fn account(args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll,
     }
 }
 
+/// `gasho-daemon automation …`, asked of the daemon that runs on this machine.
+priv fn automation(args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let said: Result<str, str> = .Err("".clone())
+    provide { gasho.cli.AutomationIo.Real(gasho.control.socket_of(state_dir())) } {
+        said = gasho.cli.automation_command(args)
+    }
+    match said {
+        .Ok(out) => out_line(out)
+        .Err(e) => { fail Failed { message: e.clone() } }
+    }
+}
+
 /// The value after the option `name`.
 priv fn option(args: Vec<str>, name: str) -> Option<str> {
     for i in 0..args.len() {
@@ -121,6 +133,10 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
         let rest: Vec<str> = Vec.new()
         for i in 1..args.len() { rest.push(args[i].clone()) }
         account(rest)?
+    } else if name == "automation" {
+        let rest: Vec<str> = Vec.new()
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        automation(rest)?
     } else if name == "setting" {
         let rest: Vec<str> = Vec.new()
         for i in 1..args.len() { rest.push(args[i].clone()) }
@@ -147,7 +163,7 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
     } else if name == "install" || name == "doctor" || name == "service" || name == "update" {
         return setup_command(args, env_code)? ?? 0u8
     } else {
-        for known in ["antigravity-hooks", "antigravity-hook", "automation", "mcp", "acp-relay", "mock-agent", "wasm-check"] {
+        for known in ["antigravity-hooks", "antigravity-hook", "mcp", "acp-relay", "mock-agent", "wasm-check"] {
             // unported: the other commands
             if name == known { fail Failed { message: "unported: $name" } }
         }

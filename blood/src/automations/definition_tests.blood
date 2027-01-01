@@ -1,0 +1,508 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// automations/tests.rs.
+
+namespace gasho.automations
+
+priv fn dt_value(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+priv fn dt_trigger(text: str) -> gasho.proto.AutomationTrigger {
+    match try gasho.proto.AutomationTrigger.read(dt_value(text)) {
+        .Ok(t) => move t
+        .Err(_) => {
+            assert false
+            gasho.proto.AutomationTrigger.Unrecognized
+        }
+    }
+}
+
+priv fn dt_worktree() -> gasho.proto.AutomationFolder { .Worktree }
+
+priv fn dt_path(p: str) -> gasho.proto.AutomationFolder { .Path(gasho.proto.AutomationFolderPath { path: p.clone() }) }
+
+priv fn dt_review() -> Event {
+    Event {
+        key: "review:R1".clone(),
+        kind: .Review,
+        at: 1i64,
+        repo: .Some("O/R".clone()),
+        number: .Some(12i64),
+        title: .Some("直す".clone()),
+        url: .Some("https://github.com/O/R/pull/12".clone()),
+        author: .Some("Approver".clone()),
+        state: .Some("changes_requested".clone()),
+        branch: .Some("feat/1".clone()),
+        body: .Some("判定: ❌ Reject".clone()),
+        pr: true,
+    }
+}
+
+priv fn dt_request(reviewer: str, author: str) -> Event {
+    Event {
+        key: "review-request:RR1".clone(),
+        kind: .ReviewRequest,
+        at: 1i64,
+        repo: .Some("O/R".clone()),
+        number: .Some(12i64),
+        author: .Some(author.clone()),
+        reviewer: .Some(reviewer.clone()),
+        viewer: .Some("Me".clone()),
+        branch: .Some("epic/730".clone()),
+        pr: true,
+    }
+}
+
+priv fn dt_of(more: str) -> gasho.proto.AutomationTrigger {
+    let sep = if more.is_empty() { "" } else { "," }
+    dt_trigger("{\"type\":\"reviewRequest\",\"repo\":\"o/r\"$sep$more}")
+}
+
+test "a review requested matches by whom it is requested of and who opened the pull request" {
+    provide { std.sys.Host } {
+        let e = dt_request("me", "gasho-bot[bot]")
+        assert matches(dt_of(""), e)
+        // @me is the one gh is logged in as when it is read.
+        assert matches(dt_of("\"reviewer\":\"@me\""), e)
+        assert matches(dt_of("\"reviewer\":\"ME\",\"author\":\"Gasho-Bot[bot]\""), e)
+        assert !matches(dt_of("\"reviewer\":\"@me\""), dt_request("other", "x"))
+        assert !matches(dt_of("\"reviewer\":\"other\""), e)
+        assert !matches(dt_of("\"author\":\"someone\""), e)
+        // Not known who gh is logged in as: not of @me.
+        let unknown = e.clone()
+        unknown.viewer = .None
+        assert !matches(dt_of("\"reviewer\":\"@me\""), unknown)
+        // Another repository, another kind of event.
+        assert !matches(dt_trigger("{\"type\":\"reviewRequest\",\"repo\":\"o/x\"}"), e)
+        assert !matches(dt_of(""), dt_review())
+        assert !matches(dt_trigger("{\"type\":\"review\",\"repo\":\"o/r\"}"), e)
+        assert e.protocol().kind == .ReviewRequest
+        assert e.protocol().reviewer == .Some("me".clone())
+
+        // Checked: no team, no line breaks; a worktree and {branch} are of its pull request.
+        let wt = dt_worktree()
+        assert check("n", dt_of("\"reviewer\":\"@me\""), wt, "/epic-review {number} {branch}").is_none()
+        assert (check("n", dt_of("\"reviewer\":\"o/team\""), wt, "p") ?? "".clone()).contains("チーム")
+        assert check("n", dt_of("\"author\":\"a\\nb\""), wt, "p").is_some()
+        assert check("n", dt_of("\"reviewer\":\"\""), wt, "p").is_some()
+    }
+}
+
+test "the reviews requested of people are read each time they are requested" {
+    provide { std.sys.Host } {
+        let data = dt_value("{\"viewer\":{\"login\":\"me\"},\"updated\":{\"nodes\":[{\"__typename\":\"PullRequest\",\"number\":5,\"title\":\"Epic\",\"url\":\"https://github.com/O/R/pull/5\",\"updatedAt\":\"2026-12-10T01:00:00Z\",\"headRefName\":\"epic/730\",\"isCrossRepository\":false,\"author\":{\"login\":\"bot\"},\"reviews\":{\"nodes\":[]},\"comments\":{\"nodes\":[]},\"timelineItems\":{\"nodes\":[{\"id\":\"RR1\",\"createdAt\":\"2026-12-10T00:50:00Z\",\"requestedReviewer\":{\"__typename\":\"User\",\"login\":\"me\"}},{\"id\":\"RR2\",\"createdAt\":\"2026-12-10T00:51:00Z\",\"requestedReviewer\":{\"__typename\":\"Team\"}},{\"id\":\"RR3\",\"createdAt\":\"2026-12-10T00:59:00Z\",\"requestedReviewer\":{\"__typename\":\"User\",\"login\":\"me\"}}]}}]}}")
+        let read = read_of(data, "O/R", 9i64)
+        assert read.events.len() == 2u64
+        assert read.events[0u64].key == "review-request:RR1" && read.events[1u64].key == "review-request:RR3"
+        for i in 0..2u64 {
+            assert read.events[i].kind == .ReviewRequest
+            assert read.events[i].reviewer == .Some("me".clone())
+            assert read.events[i].author == .Some("bot".clone())
+            assert read.events[i].viewer == .Some("me".clone())
+        }
+        assert read.events[0u64].branch == .Some("epic/730".clone())
+        assert read.events[0u64].number == .Some(5i64) && read.events[0u64].pr
+    }
+}
+
+priv fn dt_wrong(name: str, trigger: str, folder: gasho.proto.AutomationFolder, prompt: str) {
+    assert check(name, dt_trigger(trigger), folder, prompt).is_some()
+}
+
+test "a definition is checked before it is kept" {
+    let review = "{\"type\":\"review\",\"repo\":\"o/r\"}"
+    let worktree = dt_worktree()
+    assert check("triage", dt_trigger(review), worktree, "/auto-review-triage {number}").is_none()
+    dt_wrong(" triage", review, dt_worktree(), "x")
+    dt_wrong("t", "{\"type\":\"review\",\"repo\":\"o\"}", dt_worktree(), "x")
+    // The worktree of a pull request is had only for an event of one.
+    dt_wrong("t", "{\"type\":\"comment\",\"repo\":\"o/r\"}", dt_worktree(), "x")
+    dt_wrong("t", "{\"type\":\"schedule\",\"at\":\"9:00\"}", dt_path("/w"), "x")
+    dt_wrong("t", "{\"type\":\"schedule\",\"at\":\"09:00\",\"days\":[\"mon\",\"mon\"]}", dt_path("/w"), "x")
+    dt_wrong("t", review, dt_path("w"), "x")
+    dt_wrong("t", review, dt_worktree(), "{pr} を見る")
+    // No pull request's branch for a comment on an issue, nor anything for a time.
+    dt_wrong("t", "{\"type\":\"comment\",\"repo\":\"o/r\"}", dt_path("/w"), "{branch}")
+    dt_wrong("t", "{\"type\":\"schedule\",\"at\":\"09:00\"}", dt_path("/w"), "{number}")
+    dt_wrong("t", review, dt_worktree(), " ")
+    // Braces that are no placeholder are text.
+    assert check("t", dt_trigger(review), worktree, "{\"a\": 1} {}").is_none()
+}
+
+test "an event matches a trigger by its repository author verdict and text" {
+    provide { std.sys.Host } {
+        let e = dt_review()
+        assert matches(dt_trigger("{\"type\":\"review\",\"repo\":\"o/r\"}"), e)
+        assert matches(dt_trigger("{\"type\":\"review\",\"repo\":\"o/r\",\"author\":\"approver\",\"state\":\"changes_requested\",\"body\":\"❌ Reject\"}"), e)
+        for no in ["{\"type\":\"review\",\"repo\":\"o/x\"}", "{\"type\":\"review\",\"repo\":\"o/r\",\"author\":\"someone\"}", "{\"type\":\"review\",\"repo\":\"o/r\",\"state\":\"approved\"}", "{\"type\":\"review\",\"repo\":\"o/r\",\"body\":\"Accept\"}", "{\"type\":\"comment\",\"repo\":\"o/r\"}", "{\"type\":\"checks\",\"repo\":\"o/r\"}"] {
+            assert !matches(dt_trigger(no), e)
+        }
+        let comment = dt_review()
+        comment.kind = .Comment
+        comment.pr = false
+        assert matches(dt_trigger("{\"type\":\"comment\",\"repo\":\"o/r\",\"on\":\"issue\"}"), comment)
+        assert !matches(dt_trigger("{\"type\":\"comment\",\"repo\":\"o/r\",\"on\":\"pr\"}"), comment)
+        let checks = dt_review()
+        checks.kind = .Checks
+        checks.state = .Some("failure".clone())
+        assert matches(dt_trigger("{\"type\":\"checks\",\"repo\":\"o/r\",\"conclusion\":\"failure\"}"), checks)
+        assert !matches(dt_trigger("{\"type\":\"checks\",\"repo\":\"o/r\",\"conclusion\":\"success\"}"), checks)
+    }
+}
+
+test "a prompt is filled in with the events values" {
+    provide { gasho.c.C } {
+        assert fill("/auto-review-triage {number} ({repo} {branch}) {url} by {author}: {title} {other}", dt_review())
+            == "/auto-review-triage 12 (O/R feat/1) https://github.com/O/R/pull/12 by Approver: 直す {other}"
+        // A value is put in as it is, once: no placeholder in it is filled, and no control character goes to the terminal.
+        let e = dt_review()
+        e.title = .Some("{branch}\x1b[2J\r直す".clone())
+        assert fill("PR {title} {{number}}", e) == "PR {branch}[2J直す {12}"
+    }
+}
+
+priv fn dt_titled(branch: Option<str>, title: str) -> Event {
+    let e = dt_review()
+    e.branch = branch.clone()
+    e.title = .Some(title.clone())
+    e
+}
+
+// 4rtofl/Gasho.Epic#1424: the same rule as the templates of Gasho.Plugins' github-review.
+test "a value that starts the text loses its leading symbols and spaces" {
+    provide { gasho.c.C } {
+        for title in ["!直す", "  ! 直す", "/直す", " \u{200b}\t!/ 直す", "\x1b!直す"] {
+            let e = dt_titled(.Some("!/feat".clone()), title)
+            assert fill("{title} を見て", e) == "直す を見て"
+            assert fill(" \n{title}", e) == " \n直す"
+            // The value before it came to nothing: none, or symbols only.
+            assert fill("{branch}{title}", dt_titled(.None, title)) == "直す"
+            assert fill("{branch} {title}", dt_titled(.Some("!/".clone()), title)) == "直す"
+        }
+        assert fill("{branch}: {title}", dt_titled(.Some("!/feat".clone()), "!直す")) == "feat: !直す"
+        // The text's own words that a value which came to nothing leaves at the start lose them too.
+        assert fill("{branch}!{title}", dt_titled(.None, "/直す")) == "直す"
+        assert fill("{branch} / {other} {number}", dt_titled(.None, "")) == "other} 12"
+        assert fill("{title}", dt_titled(.None, "!!!")) == ""
+    }
+}
+
+test "a text that starts with its own words is filled in as it is" {
+    provide { gasho.c.C } {
+        let e = dt_titled(.Some("!feat".clone()), "!/ 直す")
+        assert fill("/auto-review-triage {number}", e) == "/auto-review-triage 12"
+        assert fill("/triage {branch} {title}", e) == "/triage !feat !/ 直す"
+        assert fill("次の PR を見て：{title}", e) == "次の PR を見て：!/ 直す"
+        assert fill("!{title}", e) == "!!/ 直す"
+        assert fill("- {title}", e) == "- !/ 直す"
+        assert fill("/毎朝のまとめ", e) == "/毎朝のまとめ"
+    }
+}
+
+test "githubs answer gives the submitted reviews the comments and the ended checks" {
+    provide { std.sys.Host } {
+        let data = dt_value("{\"updated\":{\"nodes\":[{\"__typename\":\"PullRequest\",\"number\":12,\"title\":\"直す\",\"url\":\"https://github.com/O/R/pull/12\",\"updatedAt\":\"2026-12-10T01:00:00Z\",\"headRefName\":\"feat/1\",\"isCrossRepository\":false,\"reviews\":{\"nodes\":[{\"id\":\"R1\",\"url\":\"u1\",\"state\":\"CHANGES_REQUESTED\",\"body\":\"b\",\"submittedAt\":\"2026-12-10T00:59:00Z\",\"author\":{\"login\":\"a\"}},{\"id\":\"R2\",\"state\":\"PENDING\",\"body\":\"\",\"submittedAt\":null,\"author\":{\"login\":\"a\"}}]},\"comments\":{\"nodes\":[{\"id\":\"C1\",\"url\":\"u2\",\"body\":\"c\",\"createdAt\":\"2026-12-10T00:58:00Z\",\"author\":null}]}},{\"__typename\":\"Issue\",\"number\":3,\"title\":\"i\",\"url\":\"https://github.com/O/R/issues/3\",\"updatedAt\":\"2026-12-10T01:01:00Z\",\"comments\":{\"nodes\":[{\"id\":\"C2\",\"url\":\"u3\",\"body\":\"d\",\"createdAt\":\"2026-12-10T00:57:00Z\",\"author\":{\"login\":\"b\"}}]}}]},\"open\":{\"nodes\":[{\"number\":12,\"title\":\"直す\",\"url\":\"https://github.com/O/R/pull/12\",\"headRefName\":\"feat/1\",\"isCrossRepository\":true,\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"abc\",\"statusCheckRollup\":{\"state\":\"ERROR\",\"contexts\":{\"nodes\":[{\"__typename\":\"CheckRun\",\"completedAt\":\"2026-12-10T00:50:00Z\"},{\"__typename\":\"StatusContext\",\"createdAt\":\"2026-12-10T00:55:00Z\"}]}}}}]}},{\"number\":14,\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"def\",\"statusCheckRollup\":{\"state\":\"PENDING\",\"contexts\":{\"nodes\":[]}}}}]}}]}}")
+        let read = read_of(data, "O/R", 9i64)
+        assert read.events.len() == 4u64
+        assert read.events[0u64].key == "checks:o/r#12@abc:failure" && read.events[0u64].kind == .Checks && read.events[0u64].state == .Some("failure".clone())
+        assert read.events[1u64].key == "comment:C2" && read.events[1u64].kind == .Comment && read.events[1u64].state.is_none()
+        assert read.events[2u64].key == "comment:C1" && read.events[2u64].kind == .Comment
+        assert read.events[3u64].key == "review:R1" && read.events[3u64].kind == .Review && read.events[3u64].state == .Some("changes_requested".clone())
+        assert !read.events[1u64].pr && read.events[1u64].branch.is_none() && read.events[1u64].number == .Some(3i64)
+        assert read.events[0u64].fork
+        assert read.events[3u64].branch == .Some("feat/1".clone())
+        // Less than a page: the next read begins where this one began.
+        assert read.until == 9i64
+
+        let page: Vec<str> = []
+        for i in 0..50u64 { page.push("{\"__typename\":\"Issue\",\"number\":$i,\"updatedAt\":\"2026-12-10T01:00:00Z\",\"comments\":{\"nodes\":[]}}") }
+        let read = read_of(dt_value("{\"updated\":{\"nodes\":[${std.text.join(page, ",")}]}}"), "O/R", 9i64)
+        let at = gasho.js.date_parse("2026-12-10T01:00:00Z") ?? 0i64
+        assert read.until == at + OVERLAP_MS
+    }
+}
+
+priv fn dt_has(args: Vec<str>, a: str) -> bool {
+    for x in args { if x == a { return true } }
+    false
+}
+
+test "a read of github asks for what its automations need" {
+    let args = read_args("o/r", 1796697175123i64, Wants { updates: true })
+    assert dt_has(args, "updated=repo:o/r updated:>=2026-12-08T02:32:55Z sort:updated-asc")
+    assert dt_has(args, "withUpdated=true") && dt_has(args, "withOpen=false")
+    assert dt_has(args, "withRequests=false")
+    // The reviews requested are of the pull requests updated.
+    let args = read_args("o/r", 1796697175123i64, Wants { requests: true })
+    assert dt_has(args, "withUpdated=true") && dt_has(args, "withRequests=true")
+}
+
+/// The local time of `ms`: hours, minutes, and the day of the week (0 is Sunday).
+priv fn dt_local(ms: i64) -> (i64, i64, i64) needs { std.sys.Clock } {
+    let local = ms + gasho.time.zone_offset_ms(ms)
+    let days = gasho.time.div_euclid(local, 86400000i64)
+    let rest = local - days * 86400000i64
+    (rest / 3600000i64, (rest / 60000i64) % 60i64, gasho.time.rem_euclid(days + 4i64, 7i64))
+}
+
+priv fn dt_day(wday: i64) -> gasho.proto.AutomationDay {
+    match wday {
+        0 => .Sun
+        1 => .Mon
+        2 => .Tue
+        3 => .Wed
+        4 => .Thu
+        5 => .Fri
+        _ => .Sat
+    }
+}
+
+test "a schedule gives the last time of the day not after now" {
+    provide { std.sys.Host } {
+        assert clock_of("09:05") == .Some((9i64, 5i64))
+        for wrong in ["9:05", "24:00", "09:60", "09-05", ""] {
+            assert clock_of(wrong).is_none()
+        }
+        let now = gasho.time.now_ms()
+        let t = latest("07:30", .None, now) ?? 0i64
+        assert t <= now && now - t < 25i64 * 3600000i64
+        let (h, m, _) = dt_local(t)
+        assert h == 7i64 && m == 30i64
+        // Only on another day of the week than today's: before today.
+        let (_, _, today) = dt_local(now)
+        let days: Vec<gasho.proto.AutomationDay> = Vec.new()
+        days.push(dt_day((today + 1i64) % 7i64))
+        let t = latest("23:59", .Some(move days), now) ?? 0i64
+        assert now - t > 24i64 * 3600000i64 && now - t < 7i64 * 24i64 * 3600000i64
+        let (_, _, wday) = dt_local(t)
+        assert wday == (today + 1i64) % 7i64
+        let mid = midnight(now)
+        let (h, m, _) = dt_local(mid)
+        assert mid <= now && now - mid < 25i64 * 3600000i64 && h == 0i64 && m == 0i64
+    }
+}
+
+priv fn dt_done(e: Events) -> str {
+    let keys: Vec<str> = []
+    for k in e.done.keys_view() { keys.push(k.clone()) }
+    keys.sort()
+    std.text.join(keys, ",")
+}
+
+test "the events done with are kept while a read may list them again" {
+    let day = 86400000i64
+    let now = 100i64 * day
+    let st = empty_store("/x")
+    let _ = st.events.read.put("o/r".clone(), now - 30i64 * day)
+    let _ = st.events.done.put("a old".clone(), now - 31i64 * day)
+    let _ = st.events.done.put("a kept".clone(), now - 30i64 * day - OVERLAP_MS)
+    st.events.prune(now)
+    assert dt_done(st.events) == "a kept"
+    // Read just now: a week and a day back are kept, for a schedule.
+    let _ = st.events.read.put("o/r".clone(), now)
+    let _ = st.events.done.put("a schedule".clone(), now - 7i64 * day)
+    st.events.prune(now)
+    assert dt_done(st.events) == "a schedule"
+}
+
+priv fn dt_run(id: str, automation: str, session: Option<str>, at: i64) -> gasho.proto.AutomationRun {
+    gasho.proto.AutomationRun { id: id.clone(), automation_id: automation.clone(), name: "t".clone(), at: at, event: dt_review().protocol(), session_id: session.clone() }
+}
+
+priv fn dt_ids(a: Vec<gasho.proto.Automation>) -> str {
+    let ids: Vec<str> = []
+    for x in a { ids.push(x.id.clone()) }
+    std.text.join(ids, ",")
+}
+
+test "the store keeps the latest runs and leaves out an automation it cannot run" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let dir = tmp.path().clone()
+        let good = "{\"id\":\"a1\",\"name\":\"t\",\"trigger\":{\"type\":\"review\",\"repo\":\"o/r\"},\"folder\":{\"type\":\"worktree\"},\"prompt\":\"p\",\"enabled\":true,\"createdAt\":1,\"activeSince\":1}"
+        let unknown = "{\"id\":\"a2\",\"name\":\"u\",\"trigger\":{\"type\":\"release\",\"repo\":\"o/r\"},\"folder\":{\"type\":\"worktree\"},\"prompt\":\"p\",\"enabled\":true,\"createdAt\":1,\"activeSince\":1}"
+        std.sys.Fs.write("$dir/automations.json", std.bytes.of_str("{\"automations\":[$good,$unknown]}"))?
+        let s = load_store(dir)
+        assert dt_ids(s.automations) == "a1"
+        for i in 0..(RUNS_KEPT + 2u64) {
+            let mine = i % 2u64 == 0u64
+            let session: Option<str> = if mine { .Some("s$i") } else { .None }
+            s.add_run(dt_run("r$i", if mine { "a1" } else { "a9" }, session, i.to_i64()))
+        }
+        s.save_runs()
+        let s = load_store(dir)
+        assert s.runs.len() == RUNS_KEPT
+        let latest = s.runs_of(.Some("a1".clone()), 2u64)
+        assert latest.len() == 2u64 && latest[0u64].id == "r500" && latest[1u64].id == "r498"
+        assert s.started_since(RUNS_KEPT.to_i64()) == 1u64
+    }
+}
+
+priv fn dt_automation(id: str, more: str) -> str {
+    let sep = if more.is_empty() { "" } else { "," }
+    "{\"id\":\"$id\",\"name\":\"$id\",\"enabled\":false,\"createdAt\":1,\"activeSince\":1$sep$more}"
+}
+
+test "a draft is kept without a definition and one with a wrong emoji is left out" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let dir = tmp.path().clone()
+        let defined = "\"trigger\":{\"type\":\"schedule\",\"at\":\"09:00\"},\"folder\":{\"type\":\"path\",\"path\":\"/w\"},\"prompt\":\"p\""
+        let all: Vec<str> = []
+        all.push(dt_automation("draft", "\"draft\":true,\"emoji\":\"🧪\",\"chatSessionId\":\"c1\""))
+        all.push(dt_automation("draft-defined", "$defined,\"draft\":true"))
+        all.push(dt_automation("undefined", ""))
+        all.push(dt_automation("emoji", "$defined,\"emoji\":\"👀\""))
+        all.push(dt_automation("bad-emoji", "$defined,\"emoji\":\"ab\""))
+        all.push(dt_automation("not-draft", "$defined,\"draft\":false"))
+        std.sys.Fs.write("$dir/automations.json", std.bytes.of_str("{\"automations\":[${std.text.join(all, ",")}]}"))?
+        let s = load_store(dir)
+        assert dt_ids(s.automations) == "draft,emoji,not-draft"
+        assert s.automations[0u64].draft == .Some(true)
+        assert s.automations[0u64].emoji == .Some("🧪".clone())
+        assert s.automations[0u64].chat_session_id == .Some("c1".clone())
+        assert definition(s.automations[0u64]).is_none()
+        assert definition(s.automations[1u64]).is_some()
+        // `false` is read as absent, and written so.
+        assert s.automations[2u64].draft.is_none()
+        s.save_automations()
+        let text: Option<str> = try std.sys.Fs.read_text("$dir/automations.json")
+        assert !(text ?? "".clone()).contains("\"draft\": false")
+    }
+}
+
+test "an emoji is one emoji of any kind" {
+    for e in ["👀", "☀️", "☀", "🔧", "👍🏽", "👨\u{200D}👩\u{200D}👧\u{200D}👦", "🏳️\u{200D}🌈", "🇯🇵", "1️⃣", "#⃣", "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}", "©️", "🧑🏻\u{200D}💻"] {
+        assert is_emoji(e)
+        assert check_emoji(e).is_none()
+    }
+    for e in ["", "a", "ab", "1", "👀👀", "👀 ", " 👀", "👀a", "🇯", "🇯🇵🇺", "👀\u{200D}", "\u{200D}👀", "🏴\u{E0067}\u{E0062}", "👀\n", "あ"] {
+        assert !is_emoji(e)
+        assert check_emoji(e).is_some()
+    }
+    // At most 32 UTF-16 code units.
+    let parts: Vec<str> = []
+    for _ in 0..12u64 { parts.push("👨".clone()) }
+    let long = std.text.join(parts, "\u{200D}")
+    assert gasho.js.utf16_len(long) > 32u64
+    assert !is_emoji(long)
+}
+
+test "a summary is cut at its limit" {
+    assert summary_of("  \n ").is_none()
+    assert summary_of(" 直しました。\n") == .Some("直しました。".clone())
+    let exact = "".clone()
+    for _ in 0..MAX_SUMMARY { exact.push("あ") }
+    assert summary_of(exact) == .Some(exact.clone())
+    let over = exact.clone()
+    over.push("あ")
+    let cut = summary_of(over) ?? "".clone()
+    let count: u64 = 0u64
+    for _ in cut.chars() { count += 1u64 }
+    assert count == MAX_SUMMARY
+    assert cut.ends_with("あ…")
+}
+
+test "a run is finished once by its session" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let s = load_store(tmp.path().clone())
+        s.add_run(dt_run("r1", "a1", .Some("s1".clone()), 1i64))
+        s.add_run(dt_run("r2", "a1", .Some("s2".clone()), 1i64))
+        match s.finish_run("s1", .Some("直しました。".clone()), 5i64) {
+            .Some(done) => {
+                assert done.id == "r1"
+                assert done.summary == .Some("直しました。".clone())
+                assert done.finished_at == .Some(5i64)
+            }
+            .None => assert false
+        }
+        // Its next turn is not the run's.
+        assert s.finish_run("s1", .Some("また".clone()), 6i64).is_none()
+        assert s.finish_run("s9", .None, 6i64).is_none()
+        assert s.runs[0u64].summary == .Some("直しました。".clone())
+        assert s.runs[1u64].finished_at.is_none()
+    }
+}
+
+// ---- the sessions that stopped (4rtofl/Gasho.Epic#1251) ----
+
+priv fn dt_stop(state: str, cwd: str, body: str) -> Event {
+    Event {
+        key: "session:s1:$state:1",
+        kind: .Session,
+        at: 1i64,
+        title: .Some("#241 直す".clone()),
+        state: .Some(state.clone()),
+        body: .Some(body.clone()),
+        session_id: .Some("s1".clone()),
+        cwd: .Some(cwd.clone()),
+    }
+}
+
+priv fn dt_in(dir: str, more: str) -> gasho.proto.AutomationTrigger {
+    let sep = if more.is_empty() { "" } else { "," }
+    dt_trigger("{\"type\":\"session\",\"in\":\"$dir\"$sep$more}")
+}
+
+test "a session that stopped matches by its folder how it stopped and the text" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let ended = dt_stop("ended", "/w/epic/issue-1", "❓ 確認: どちら？")
+        assert matches(dt_in("/w/epic", ""), ended)
+        assert matches(dt_in("/w/epic", "\"state\":\"ended\""), ended)
+        assert matches(dt_in("/w/epic", "\"state\":\"ended\",\"body\":\"❓\""), ended)
+        assert matches(dt_in("/w/epic/issue-1", ""), ended)
+        assert matches(dt_in("/", ""), ended)
+        assert !matches(dt_in("/w/epic", "\"state\":\"question\""), ended)
+        assert !matches(dt_in("/w/epic", "\"body\":\"✅\""), ended)
+        assert !matches(dt_in("/w/epic/issue", ""), ended)
+        assert !matches(dt_in("/w/epic/issue-1/daemon", ""), ended)
+        assert matches(dt_in("/w/epic", "\"state\":\"question\",\"body\":\"どちら\""), dt_stop("question", "/w/epic", "どちらにしますか？"))
+        // Neither GitHub's events are a session's, nor a session's one of theirs.
+        assert !matches(dt_in("/w/epic", ""), dt_review())
+        assert !matches(dt_trigger("{\"type\":\"review\",\"repo\":\"o/r\"}"), ended)
+
+        // The folder as its symbolic links lead: a session may have been started through one.
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let dir = tmp.path().clone()
+        try { gasho.fsx.make_dirs("$dir/real/issue-1", 448u32)? } catch { _ => {} }
+        std.sys.Fs.symlink("$dir/real", "$dir/link")?
+        let through = dt_stop("ended", "$dir/link/issue-1", "")
+        assert matches(dt_in("$dir/real", ""), through)
+    }
+}
+
+test "an automation of a session that stopped starts in its folder with its values only" {
+    provide { gasho.c.C } {
+        let t = dt_in("/w", "\"state\":\"ended\",\"body\":\"❓\"")
+        let worktree = dt_worktree()
+        let prompt = "{session}（{title}）が {cwd} で止まった"
+        assert check("answer", t, worktree, prompt).is_none()
+        assert fill(prompt, dt_stop("ended", "/w/1", "")) == "s1（#241 直す）が /w/1 で止まった"
+        let review = "{\"type\":\"review\",\"repo\":\"o/r\"}"
+        let session = "{\"type\":\"session\",\"in\":\"/w\",\"state\":\"ended\",\"body\":\"❓\"}"
+        // No pull request's values for a session, nor a session's for the rest.
+        dt_wrong("answer", session, dt_worktree(), "{number}")
+        dt_wrong("answer", session, dt_worktree(), "{branch}")
+        dt_wrong("answer", session, dt_worktree(), "{url}")
+        dt_wrong("answer", review, dt_worktree(), "{session}")
+        dt_wrong("answer", review, dt_worktree(), "{cwd}")
+        dt_wrong("answer", "{\"type\":\"schedule\",\"at\":\"09:00\"}", dt_path("/w"), "{title}")
+        dt_wrong("answer", "{\"type\":\"session\",\"in\":\"w\"}", dt_worktree(), "p")
+        dt_wrong("answer", "{\"type\":\"session\",\"in\":\"/w\",\"body\":\"\"}", dt_worktree(), "p")
+        dt_wrong("answer", "{\"type\":\"session\",\"in\":\"/w\",\"state\":\"asleep\"}", dt_worktree(), "p")
+    }
+}

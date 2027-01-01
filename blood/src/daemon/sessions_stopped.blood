@@ -31,6 +31,7 @@ pub fn load_automations(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.s
     d.sessions.run.automations_loaded = true
     let dir = d.sessions.run.automations.dir.clone()
     d.sessions.run.automations = gasho.automations.load_store(dir)
+    d.sessions.run.runner.roots = gasho.automations.canonical_roots(d.cfg)
 }
 
 /// What `--body` is looked for in, and what tells a question from the next one: the words of all it asks.

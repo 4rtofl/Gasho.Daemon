@@ -421,7 +421,7 @@ pub fn forget_folder(mut d: gasho.daemon.Daemon, dir: str) {
 // ---- telling the Gasho server ------------------------------------------------------------------------------------
 
 /// The sessions as the screens are told them, from those tracked.
-pub fn sessions_view(mut d: gasho.daemon.Daemon, move given: Vec<gasho.proto.SessionInfo>) -> Vec<gasho.proto.SessionInfo> {
+pub fn sessions_view(mut d: gasho.daemon.Daemon, move given: Vec<gasho.proto.SessionInfo>) -> Vec<gasho.proto.SessionInfo> needs { std.sys.Clock } {
     let sessions = move given
     launched_view(mut d, mut sessions)
     with_permission_requests(mut d, mut sessions)
@@ -435,7 +435,7 @@ pub fn sessions_view(mut d: gasho.daemon.Daemon, move given: Vec<gasho.proto.Ses
 }
 
 /// The sessions as the screens see them now, for the plugins' components (sessions.all).
-pub fn plugin_sessions(mut d: gasho.daemon.Daemon) -> Vec<gasho.proto.SessionInfo> {
+pub fn plugin_sessions(mut d: gasho.daemon.Daemon) -> Vec<gasho.proto.SessionInfo> needs { std.sys.Clock } {
     let copy = d.sessions.tracked.clone()
     sessions_view(mut d, move copy)
 }
@@ -592,8 +592,8 @@ pub fn emit_capabilities(mut d: gasho.daemon.Daemon) {
         // Chats of Claude Code and of Codex (chat.rs).
         profiles: .Some([gasho.proto.SessionProfile.Chat]),
         update: .Some(d.updates.info.clone()),
+        orchestration_defaults: .Some(gasho.orchestration.defaults()),
     }
-    note_unported(mut d, "orchestration_defaults of the capabilities")
     d.hub.send(gasho.proto.DaemonToHub.Capabilities(move m))
 }
 

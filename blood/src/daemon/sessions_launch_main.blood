@@ -36,8 +36,7 @@ pub fn parent_at(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.Sess
 pub fn switch_orchestration(mut d: gasho.daemon.Daemon, id: str, on: bool) -> bool {
     let k = match d.sessions.managed.index_of(id) { .Some(k) => k, .None => { return false } }
     if d.sessions.managed.list[k].orchestration {
-        // unported: Switched.set (orchestration): tells Claude of the switch.
-        note_unported(mut d, "switching the orchestration tools a session has (orchestration)")
+        gasho.orchestration.switched_set(mut d.sessions.managed.list[k].switched, on)
     } else if !on {
         d.sessions.managed.ask_no_orchestration(id)
     } else if d.sessions.managed.list[k].hibernated.is_some() && !is_waking(d, id) {
@@ -289,7 +288,7 @@ priv fn view_managed(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.S
     sessions[i].account = match m.account { .Some(a) => .Some(a.clone()), .None => .None }
     sessions[i].reaction_id = match m.reaction_id { .Some(r) => .Some(r.clone()), .None => .None }
     sessions[i].cvp = gasho.daemon.accounts.session_cvp(d, match m.account { .Some(a) => .Some(a.clone()), .None => .None })
-    // unported: automation_id (automations).
+    sessions[i].automation_id = automation_of_folder(d, m.cwd)
     if m.hibernated is .Some(h) {
         hibernated_info(d, id, h, mut sessions, i)
     } else if pending > 0u64 && d.sessions.launch.resume_blocked.contains(m.terminal) {
@@ -299,8 +298,9 @@ priv fn view_managed(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.S
     }
 }
 
-/// The Gasho server connected again: it tells its defaults again, if it has them. unported: guide_by (orchestration).
+/// The Gasho server connected again: it tells its defaults again, if it has them.
 pub fn launch_on_ready(mut d: gasho.daemon.Daemon) {
+    gasho.daemon.orchestration.forget_settings(mut d)
     d.sessions.launch.default_effort = .None
     d.sessions.launch.default_model = .None
     d.sessions.launch.agent_defaults = .None
@@ -446,6 +446,54 @@ pub fn cancel_input(mut d: gasho.daemon.Daemon, session_id: str, input_id: str) 
     ok_result()
 }
 
+/// The launch a session.launch request of the control socket asks for (also those the automations make).
+pub fn launch_of_request(mut d: gasho.daemon.Daemon, req: gasho.json.Value) -> LaunchRequest needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let cwd = req.str_at("cwd") ?? "".clone()
+    gasho.util.log("session.launch in $cwd from the control socket")
+    let agent: Option<gasho.proto.AgentKind> = match req.str_at("agent") {
+        .Some(a) => match a {
+            "codex" => .Some(.Codex)
+            "antigravity" => .Some(.Antigravity)
+            "qwen" => .Some(.Qwen)
+            "claude" => .Some(.Claude)
+            _ => .None
+        }
+        .None => .None
+    }
+    // The Gasho server's default effort level is Claude Code's: Codex goes on at its own without --effort.
+    let effort: Option<str> = match req.str_at("effort") {
+        .Some(e) => .Some(e)
+        .None => match d.sessions.launch.default_effort {
+            .Some(e) => if agent is .Some(.Codex) { .None } else { .Some(effort_word(e)) }
+            .None => .None
+        }
+    }
+    // So is its default model.
+    let claude = match agent { .None => true, .Some(.Claude) => true, _ => false }
+    let model: Option<str> = match req.str_at("model") {
+        .Some(m) => .Some(m)
+        .None => if claude {
+            match d.sessions.launch.default_model { .Some(m) => .Some(m.clone()), .None => .None }
+        } else {
+            .None
+        }
+    }
+    LaunchRequest {
+        cwd: cwd,
+        name: req.str_at("name"),
+        trust: request_flag(req, "trust"),
+        agent: agent,
+        chrome: request_flag(req, "chrome"),
+        effort: effort,
+        model: model,
+        launched_by: req.str_at("launchedBy"),
+        account: req.str_at("account"),
+        // Not the orchestration tools: only the person's screen gives them.
+        options: gasho.managed.StartOptions { no_screen: request_flag(req, "noScreen"), tables: request_flag(req, "tables"), g2rusl: request_flag(req, "g2rusl") },
+        reaction: req.str_at("reactionId"),
+    }
+}
+
 /// session.launch, input, rename and remove of the control socket. None: the answer comes later.
 pub fn control_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, request: gasho.json.Value) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let req = match try gasho.control.parse_request(request) {
@@ -456,50 +504,7 @@ pub fn control_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
     let session_id = req.str_at("sessionId") ?? "".clone()
     match op {
         "session.launch" => {
-            let cwd = req.str_at("cwd") ?? "".clone()
-            gasho.util.log("session.launch in $cwd from the control socket")
-            let agent: Option<gasho.proto.AgentKind> = match req.str_at("agent") {
-                .Some(a) => match a {
-                    "codex" => .Some(.Codex)
-                    "antigravity" => .Some(.Antigravity)
-                    "qwen" => .Some(.Qwen)
-                    "claude" => .Some(.Claude)
-                    _ => .None
-                }
-                .None => .None
-            }
-            // The Gasho server's default effort level is Claude Code's: Codex goes on at its own without --effort.
-            let effort: Option<str> = match req.str_at("effort") {
-                .Some(e) => .Some(e)
-                .None => match d.sessions.launch.default_effort {
-                    .Some(e) => if agent is .Some(.Codex) { .None } else { .Some(effort_word(e)) }
-                    .None => .None
-                }
-            }
-            // So is its default model.
-            let claude = match agent { .None => true, .Some(.Claude) => true, _ => false }
-            let model: Option<str> = match req.str_at("model") {
-                .Some(m) => .Some(m)
-                .None => if claude {
-                    match d.sessions.launch.default_model { .Some(m) => .Some(m.clone()), .None => .None }
-                } else {
-                    .None
-                }
-            }
-            let launch = LaunchRequest {
-                cwd: cwd,
-                name: req.str_at("name"),
-                trust: request_flag(req, "trust"),
-                agent: agent,
-                chrome: request_flag(req, "chrome"),
-                effort: effort,
-                model: model,
-                launched_by: req.str_at("launchedBy"),
-                account: req.str_at("account"),
-                // Not the orchestration tools: only the person's screen gives them.
-                options: gasho.managed.StartOptions { no_screen: request_flag(req, "noScreen"), tables: request_flag(req, "tables"), g2rusl: request_flag(req, "g2rusl") },
-                reaction: req.str_at("reactionId"),
-            }
+            let launch = launch_of_request(mut d, req)
             spawn_flow(mut d, mut l, Flow.Launch { r: move launch, to: .Control(id) })
             .None
         }

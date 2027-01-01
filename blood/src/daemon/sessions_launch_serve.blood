@@ -26,6 +26,7 @@ pub enum Flow {
     ControlRemoveWorktree { dir: str, force: bool, id: u64 }
     ControlNameWorktree { dir: str, name: Option<str>, id: u64 }
     Asleep(AsleepFlow)
+    Orchestrate(gasho.daemon.orchestration.Job)
 }
 
 struct FlowJob {
@@ -84,6 +85,7 @@ pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.
             done(Ask.ControlLine { id: id, line: line })
         }
         .Asleep(f) => run_asleep_flow(c, move f)
+        .Orchestrate(job) => gasho.daemon.orchestration.run_job(c, move job)
         .ControlNameWorktree { dir, name, id } => {
             let line = control_name_worktree_flow(dir, name)
             done(Ask.ControlLine { id: id, line: line })
@@ -125,6 +127,7 @@ pub fn spawn_flow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
 /// The inputs a hook, a refresh or an answer asked to be typed since this was last called.
 pub fn run_flushes(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
     run_asleep(mut d, mut l)
+    gasho.daemon.orchestration.run_jobs(mut d, mut l)
     if d.sessions.launch.flush_wanted {
         d.sessions.launch.flush_wanted = false
         let ids: Vec<str> = []
@@ -234,6 +237,7 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
             answer_request(mut d, mut l, move to, move result)
             .Unit
         }
+        .ReactionRule(dir) => .Text(reaction_rule(mut d, dir))
         .SessionIn(terminal) => match d.sessions.managed.by_terminal(terminal) {
             .Some(k) => {
                 let id = d.sessions.managed.list[k].session_id.clone()
@@ -542,6 +546,12 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
             .Unit
         }
         .Asleep(a) => serve_asleep(mut d, mut l, move a)
+        // The questions of the sessions' own flows are answered as they ask any other.
+        .Orchestration(a) => match gasho.daemon.orchestration.serve(mut d, mut l, move a) {
+            .Yes(y) => .Yes(y)
+            .Text(t) => .Text(t)
+            other => .Orchestration(move other)
+        }
         .Reopening { id, on } => .Yes(if on {
             d.sessions.launch.reopening.insert(id.clone())
         } else {
@@ -647,6 +657,12 @@ pub fn answer_request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
         .Scheduled { m, session_id } => scheduled_sent(mut d, mut l, move m, session_id, move result)
         .ScreenLate { session_id } => {
             if !result.ok { d.hub.notes.push("could not tell $session_id the answer about the screens: ${result.error ?? "".clone()}") }
+        }
+        .Runner(ticket) => {
+            // Taken up by the main loop: the runner goes on with more than an answer may do here.
+            let post = gasho.rt.post(l)
+            let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Runner(RunnerEvent.Replied { ticket: ticket, result: move result })), { move e => gasho.daemon.drop_event(move e) })
+            gasho.rt.done(move post)
         }
         .Nobody => {}
     }

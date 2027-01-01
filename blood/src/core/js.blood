@@ -13,7 +13,7 @@ pub fn is_space(c: u32) -> bool {
 }
 
 /// The byte length of the UTF-8 sequence that starts with `b`, and its code point, at `i`.
-priv fn decode(s: [u8], i: u64) -> (u32, u64) {
+pub fn decode(s: [u8], i: u64) -> (u32, u64) {
     let b = s[i].to_u32()
     if b < 0x80 { return (b, 1) }
     let n: u64 = if b >= 0xf0 { 4 } else if b >= 0xe0 { 3 } else { 2 }

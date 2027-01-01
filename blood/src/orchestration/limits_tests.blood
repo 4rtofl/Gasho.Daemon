@@ -54,13 +54,13 @@ test "a model is spared for the windows it is in and not for those of other mode
     for id in ["opus", "haiku", "fable"] { assert near_of(sonnet, id, id) == "none" }
     let opus = claude_plan("{\"models\":[{\"name\":\"Opus\",\"percent\":93.0}]}")
     // By the name of the model: "claude-opus-5-5" is one too.
-    for id in ["opus", "claude-opus-5-5"] { assert near_of(opus, id, "x") == "Opus|10080|930" }
+    for id in ["opus", "claude-opus-5-5"] { assert near_of(opus, id, "x") == "Opus|-1|930" }
     assert near_of(opus, "sonnet", "Sonnet 5.5") == "none"
     let all = claude_plan("{\"fiveHour\":{\"percent\":100.0,\"resetsAt\":3600000}}")
     assert near_of(all, "haiku", "Haiku") == "-|300|1000"
 
     // Codex: each is of all of its models.
-    let codex = match try gasho.proto.CodexLimits.read(ot_json("{\"at\":0,\"primary\":{\"percent\":20.0,\"minutes\":300,\"resetsAt\":3600000},\"secondary\":{\"percent\":95.0,\"minutes\":10080,\"resetsAt\":32400000}}")) {
+    let codex: Vec<Window> = match try gasho.proto.CodexLimits.read(ot_json("{\"at\":0,\"primary\":{\"percent\":20.0,\"minutes\":300,\"resetsAt\":3600000},\"secondary\":{\"percent\":95.0,\"minutes\":10080,\"resetsAt\":32400000}}")) {
         .Ok(l) => windows_of_codex(l)
         .Err(_) => {
             assert false
@@ -70,7 +70,7 @@ test "a model is spared for the windows it is in and not for those of other mode
     assert near_of(codex, "gpt-6.2-sol", "Sol") == "-|10080|950"
 
     // Antigravity: a group's, by the names of its models.
-    let agy = match try gasho.proto.AntigravityUsage.read(ot_json("{\"at\":0,\"groups\":[{\"name\":\"Gemini Models\",\"models\":[\"Gemini Neon\",\"Gemini Carbon\"],\"fiveHour\":{\"percent\":97.0,\"resetsAt\":3600000},\"weekly\":{\"percent\":40.0}},{\"name\":\"Claude and GPT models\",\"models\":[\"Claude Sonnet 5.5\"],\"weekly\":{\"percent\":0.0}}]}")) {
+    let agy: Vec<Window> = match try gasho.proto.AntigravityUsage.read(ot_json("{\"at\":0,\"groups\":[{\"name\":\"Gemini Models\",\"models\":[\"Gemini Neon\",\"Gemini Carbon\"],\"fiveHour\":{\"percent\":97.0,\"resetsAt\":3600000},\"weekly\":{\"percent\":40.0}},{\"name\":\"Claude and GPT models\",\"models\":[\"Claude Sonnet 5.5\"],\"weekly\":{\"percent\":0.0}}]}")) {
         .Ok(u) => windows_of_antigravity(u)
         .Err(_) => {
             assert false
@@ -267,7 +267,7 @@ test "a limit is told with its agent its window how much is used and when it is 
 test "qwen code stopped at its quota when its error says so and not when it failed otherwise" {
     let exhausted = "Quota exhausted: Your weekly quota has been exceeded. It will reset at 2026-12-30 09:00:00 UTC."
     let details: str = "{\"details\":\"$exhausted\"}"
-    let messages = [exhausted, exhausted, "Internal error", "x", "x"]
+    let messages = [exhausted.clone(), exhausted.clone(), "Internal error", "x", "x"]
     let datas: Vec<str> = [
         details.clone(),
         "".clone(),

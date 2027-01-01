@@ -184,7 +184,7 @@ priv fn put(path: str, text: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena }
 }
 
 priv fn drop_file(path: str) needs { std.sys.Fs } {
-    let gone = try std.sys.Fs.remove_file(path)
+    let gone = try std.sys.Fs.remove(path)
     assert gone is .Ok(_)
 }
 
@@ -192,7 +192,7 @@ test "what the person or the folder has allowed the agent is found" {
     provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-oa-")?
         defer dir.close() catch { _ => {} }
-        let root = dir.path().to_string()
+        let root = dir.path().clone()
         let home = "$root/home"
         let top = "$root/repo"
         let folder = "$top/crate"

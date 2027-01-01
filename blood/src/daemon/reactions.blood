@@ -1,0 +1,526 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The Reactions (daemon/reactions.rs, 4rtofl/Gasho.Epic#823): the screens' name for the automations. A screen makes one
+// as a draft with a name and an emoji (automation.create), renames it (automation.edit), removes it (automation.remove),
+// runs it now (automation.run), and talks with it in its conversation: a session of Claude Code that gasho-daemon starts
+// in the automation's own empty folder (reactions/<id>, DaemonConfig.reactions_dir), told by its rule
+// (session_args.reaction_args) to change that automation only. The folder tells the sessions of a conversation
+// (SessionInfo.automationId), also once one is opened again or woken: one in the automations' folder too, where they
+// were kept before (4rtofl/Gasho.Epic#892), until it goes to reactions_dir with a new conversation (start_chat).
+// Nothing starts a conversation's session by itself: automation.create does, and automation.chat when a screen opens one
+// that has none (or whose session is gone).
+
+namespace gasho.daemon.sessions
+
+pub const DRAFT_NOT_RUN: str = "作りかけの Reaction は、いつ何をするかが決まるまで動かせません。会話で決めてください。"
+const WORKTREE_NOT_RUN: str = "PR のブランチの worktree で動く Reaction は、動かす PR が決まらないので、今すぐ動かせません。"
+const STOPPED_NOT_RUN: str = "止まったセッションのフォルダーで動く Reaction は、止まったセッションが決まらないので、今すぐ動かせません。"
+const NO_SUCH_REACTION: str = "その Reaction はありません。"
+
+/// The rule a Reaction's conversation is given (appended to the system prompt; session_args.reaction_args): which
+/// automation it changes, and how.
+pub fn reaction_rule_text(id: str, name: str) -> str {
+    let lines: Vec<str> = []
+    lines.push("この会話は、Gasho の Reaction（gasho-daemon の自動処理）の 1 つ、ID $id の会話である（今の名前は「$name」。名前と絵文字は画面からも変わる）。利用者はこの会話で、この Reaction がいつ（GitHub の出来事・決まった時刻・ほかのセッションが止まったとき）、どのフォルダーで、何を送るかを決め、直す。")
+    lines.push("- 決める・直す・止める・再開するときは、スキル gasho:manage-gasho-automations に従い、この Reaction だけを `gasho-daemon automation edit $id …`（止めるのは `gasho-daemon automation pause $id`、再開は `gasho-daemon automation resume $id`）で直す。ほかの自動処理は作らず、直さず、消さない（`automation add` と `automation remove` は使わない。Reaction を消すのは画面のごみ箱から）。")
+    lines.push("- コマンドは `gasho-daemon automation …` の形のまま実行する（前に変数やパスを付けない。この形は許可を聞かずに動く）。")
+    lines.push("- 今の決めは `gasho-daemon automation list` の id が $id のもの、動いた記録は `gasho-daemon automation runs $id` で読める。作りかけ（\"draft\": true）のあいだは、いつ何をするかが決まっていない。`--on`・`--worktree` か `--cwd`・`--prompt` をまとめて渡すと、作りかけでなくなり有効になる。")
+    lines.push("- 頼まれた文で出来事・条件・フォルダー・送る文が決まるなら、確かめを挟まずに直し、決めたこと（出来事・条件・フォルダー・送る文）を表にして返す。決まらないところがあれば、直す前に聞く。")
+    lines.push("- Reaction が動いた結果（起動したセッションの最後の返答）は、Gasho の画面がこの会話に投稿として並べる。この会話から動かすのではない。")
+    std.text.join(lines, "\n")
+}
+
+/// The rule of the conversation in `dir`, when it is the folder of an automation that is there (or being made).
+pub fn reaction_rule(mut d: gasho.daemon.Daemon, dir: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    load_automations(mut d)
+    let id = match gasho.automations.reaction_of_folder(d.cfg, dir) { .Some(x) => x.clone(), .None => { return .None } }
+    if automation_index(d, id) is .Some(i) {
+        return .Some(reaction_rule_text(id, d.sessions.run.automations.automations[i].name))
+    }
+    match d.sessions.run.runner.making.get_cloned_str(id) {
+        .Some(name) => .Some(reaction_rule_text(id, name))
+        .None => .None
+    }
+}
+
+/// The automation whose conversation is in `cwd` (SessionInfo.automationId): of those there are and those being made
+/// (automation.create), also in what is sent while the one of a draft starts, before the draft is kept.
+/// The store is the one read at the start (start), and the folders' canonical paths those found with it: a view of the
+/// sessions reads nothing.
+pub fn automation_of_folder(d: gasho.daemon.Daemon, cwd: str) -> Option<str> {
+    let id = match gasho.automations.folder_automation(d.sessions.run.runner.roots, d.cfg, cwd) { .Some(x) => x.clone(), .None => { return .None } }
+    if automation_index(d, id).is_some() || d.sessions.run.runner.making.contains_str(id) { .Some(move id) } else { .None }
+}
+
+/// The sessions started from Gasho in the folder of the automation `id`, the latest started last.
+priv fn rx_sessions_of(d: gasho.daemon.Daemon, id: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<(i64, str)> = Vec.new()
+    for m in d.sessions.managed.list {
+        if gasho.automations.reaction_of_folder(d.cfg, m.cwd) != .Some(id.clone()) { continue }
+        let at = m.launched_at
+        let k: u64 = 0u64
+        while k < found.len() {
+            let (t, s) = (found[k].0, found[k].1.clone())
+            if t > at || (t == at && s > m.session_id) { break }
+            k += 1u64
+        }
+        let _ = try found.insert(k, (at, m.session_id.clone()))
+    }
+    let out: Vec<str> = []
+    for (_, s) in move found { out.push(move s) }
+    out
+}
+
+/// An automation's chatSessionId follows its conversation: to its id now after /clear (an id it had before), or to a
+/// session opened again in its folder (session.resume) once the one it named is gone. Saved when it changes.
+pub fn follow_chat_ids(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    // (automation, session) and the ids the session had before.
+    let mine: Vec<(str, str)> = Vec.new()
+    let before: Vec<Vec<str>> = Vec.new()
+    for m in d.sessions.managed.list {
+        if gasho.automations.reaction_of_folder(d.cfg, m.cwd) is .Some(id) {
+            mine.push((id.clone(), m.session_id.clone()))
+            before.push(match m.previous_ids { .Some(p) => p.clone(), .None => Vec.new() })
+        }
+    }
+    if mine.is_empty() { return }
+    let changed = false
+    for i in 0..d.sessions.run.automations.automations.len() {
+        let a_id = d.sessions.run.automations.automations[i].id.clone()
+        let chat = match d.sessions.run.automations.automations[i].chat_session_id { .Some(c) => c.clone(), .None => { continue } }
+        let here = false
+        let old: Option<str> = .None
+        let last: Option<str> = .None
+        for k in 0..mine.len() {
+            if mine[k].0 != a_id { continue }
+            if mine[k].1 == chat { here = true }
+            if old.is_none() && before[k].contains(chat) { old = .Some(mine[k].1.clone()) }
+            last = .Some(mine[k].1.clone())
+        }
+        if here { continue }
+        let now = match old { .Some(x) => Option.Some(x.clone()), .None => last.clone() }
+        if now is .Some(now) {
+            gasho.util.log("automation ${d.sessions.run.automations.automations[i].name}: its conversation is the session $now now")
+            d.sessions.run.automations.automations[i].chat_session_id = .Some(now.clone())
+            changed = true
+        }
+    }
+    if changed { d.sessions.run.automations.save_automations() }
+}
+
+// ---- the Gasho server (canReactions) ----------------------------------------------------------------------------
+
+/// A conversation to make or to open, one at a time.
+pub enum ChatOp {
+    Create { name: str, emoji: Option<str>, request_id: str }
+    Open { id: str, request_id: str }
+}
+
+/// The conversation whose session is being started.
+pub enum ChatJob {
+    Creating { ticket: u64, id: str, name: str, emoji: Option<str>, request_id: str }
+    Opening { ticket: u64, id: str, name: str, resumed: bool, request_id: str }
+}
+
+/// The removal of an automation: its conversation's sessions are removed one at a time, then its folders.
+pub struct RemoveJob {
+    pub ticket: u64
+    pub automation: gasho.proto.Automation
+    pub sessions: Vec<str>
+    pub to: ReplyTo
+}
+
+/// A conversation's session the tests' stand-in would have started: folder, name, and the conversation opened again.
+pub struct StandInChat {
+    pub dir: str
+    pub name: str
+    pub resume_from: Option<str>
+}
+
+priv fn rx_result(mut d: gasho.daemon.Daemon, request_id: str, move result: gasho.proto.CommandResult) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Stdio } {
+    d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: request_id.clone(), result: move result }))
+}
+
+/// Answers automation.create, automation.edit, automation.remove, automation.run and automation.chat; gives back the
+/// rest.
+pub fn on_reaction_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match m {
+        .AutomationCreate(x) => {
+            let why: Option<str> = match gasho.automations.check_name(x.name) {
+                .Some(w) => .Some(w.clone())
+                .None => match x.emoji { .Some(e) => gasho.automations.check_emoji(e), .None => .None }
+            }
+            if why is .Some(why) {
+                rx_result(mut d, x.request_id, failed(why))
+            } else {
+                d.sessions.run.runner.chats.push(ChatOp.Create { name: x.name.clone(), emoji: x.emoji.clone(), request_id: x.request_id.clone() })
+                rx_pump(mut d, mut l)
+            }
+        }
+        .AutomationEdit(x) => {
+            let result = rx_edit(mut d, x.id, x.name, x.emoji)
+            rx_result(mut d, x.request_id, move result)
+        }
+        .AutomationRemove(x) => {
+            if automation_index(d, x.id).is_none() {
+                rx_result(mut d, x.request_id, failed(NO_SUCH_REACTION))
+            } else if remove_automation(mut d, mut l, x.id, .Hub(x.request_id.clone())) is .Err(e) {
+                rx_result(mut d, x.request_id, failed(e))
+            }
+        }
+        .AutomationRun(x) => rx_run(mut d, mut l, x.id, x.request_id)
+        .AutomationChat(x) => {
+            d.sessions.run.runner.chats.push(ChatOp.Open { id: x.id.clone(), request_id: x.request_id.clone() })
+            rx_pump(mut d, mut l)
+        }
+        _ => { return .Some(move m) }
+    }
+    .None
+}
+
+/// Renames an automation and changes its emoji (Some(None) takes it away); its definition stays.
+priv fn rx_edit(mut d: gasho.daemon.Daemon, id: str, name: Option<str>, emoji: Option<Option<str>>) -> gasho.proto.CommandResult needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    if name is .Some(n) {
+        if gasho.automations.check_name(n) is .Some(why) { return failed(why) }
+    }
+    if emoji is .Some(x) {
+        if x is .Some(e) {
+            if gasho.automations.check_emoji(e) is .Some(why) { return failed(why) }
+        }
+    }
+    let i = match automation_index(d, id) { .Some(i) => i, .None => { return failed(NO_SUCH_REACTION) } }
+    if name is .Some(n) {
+        for j in 0..d.sessions.run.automations.automations.len() {
+            if j != i && d.sessions.run.automations.automations[j].name == n { return failed("同じ名前の Reaction があります：$n") }
+        }
+        d.sessions.run.automations.automations[i].name = n.clone()
+    }
+    if emoji is .Some(e) { d.sessions.run.automations.automations[i].emoji = e.clone() }
+    gasho.util.log("automation ${d.sessions.run.automations.automations[i].name} renamed or given another emoji")
+    d.sessions.run.automations.save_automations()
+    emit_automations(mut d)
+    ok_result()
+}
+
+/// Removes the automation `id` (or of that name), and the sessions of its conversation with its folder. Its runs stay.
+/// `to` is answered once they are gone.
+pub fn remove_automation(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, move to: ReplyTo) -> Result<(), str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let i = match d.sessions.run.automations.find(id) { .Some(i) => i, .None => { return .Err(NO_SUCH.clone()) } }
+    let a = match try d.sessions.run.automations.automations.remove(i) { .Ok(a) => move a, .Err(_) => { return .Err(NO_SUCH.clone()) } }
+    d.sessions.run.automations.save_automations()
+    gasho.util.log("automation ${a.name} removed")
+    emit_automations(mut d)
+    let sessions = rx_sessions_of(d, a.id)
+    if a.chat_session_id is .Some(chat) {
+        if !sessions.contains(chat) && d.sessions.managed.find(chat).is_some() { sessions.push(chat.clone()) }
+    }
+    let ticket = runner_ticket(mut d)
+    rx_remove_next(mut d, mut l, RemoveJob { ticket: ticket, automation: move a, sessions: move sessions, to: move to })
+    .Ok(())
+}
+
+/// Removes the next session of the conversation from Gasho, ending its Claude Code (session.remove); once there is none,
+/// the folders, and answers.
+priv fn rx_remove_next(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move job: RemoveJob) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    while !job.sessions.is_empty() {
+        let session = match try job.sessions.remove(0u64) { .Ok(s) => move s, .Err(_) => { break } }
+        if d.sessions.run.runner.chat_stand_in.is_some() {
+            d.sessions.run.runner.removed_chats.push(move session)
+            continue
+        }
+        let ticket = job.ticket
+        // The session being removed is kept first in the job for the log of a failure.
+        job.sessions.push(session.clone())
+        d.sessions.run.runner.removals.push(move job)
+        spawn_flow(mut d, mut l, Flow.Remove { id: move session, to: .Runner(ticket) })
+        return
+    }
+    let RemoveJob { ticket: _, automation, sessions: _, to } = move job
+    for folder in [gasho.util.join(d.cfg.reactions_dir, automation.id), gasho.util.join(d.cfg.old_reactions_dir(), automation.id)] {
+        if gasho.fsx.is_dir(folder) {
+            if (try std.sys.Fs.remove_tree(folder)) is .Err(e) { gasho.util.log("could not remove $folder: $e") }
+        }
+    }
+    match move to {
+        .Control(id) => {
+            let o = gasho.json.object_new()
+            o.set("removed", gasho.proto.Automation.write(automation))
+            o.set("ok", .Bool(true))
+            d.answer_control(id, gasho.json.write(o))
+        }
+        other => answer_request(mut d, mut l, move other, ok_result())
+    }
+}
+
+/// The answer to a session.remove of a removal.
+pub fn removal_replied(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ticket: u64, move result: gasho.proto.CommandResult) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    for i in 0..d.sessions.run.runner.removals.len() {
+        if d.sessions.run.runner.removals[i].ticket != ticket { continue }
+        let job = match try d.sessions.run.runner.removals.remove(i) { .Ok(j) => move j, .Err(_) => { return } }
+        let session = match try job.sessions.remove(job.sessions.len() - 1u64) { .Ok(s) => move s, .Err(_) => "".clone() }
+        if !result.ok {
+            gasho.util.log("could not remove the session $session of a Reaction's conversation: ${result.error ?? "".clone()}")
+        }
+        rx_remove_next(mut d, mut l, move job)
+        return
+    }
+}
+
+/// Runs an automation now, as an event of the kind "manual": also a paused one, not a draft, nor one whose folder is a
+/// pull request's worktree.
+priv fn rx_run(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, request_id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let i = match automation_index(d, id) {
+        .Some(i) => i
+        .None => {
+            rx_result(mut d, request_id, failed(NO_SUCH_REACTION))
+            return
+        }
+    }
+    let a = d.sessions.run.automations.automations[i].clone()
+    let trigger = match gasho.automations.definition(a) {
+        .Some(t) => t.clone()
+        .None => {
+            rx_result(mut d, request_id, failed(DRAFT_NOT_RUN))
+            return
+        }
+    }
+    let worktree = match a.folder { .Some(f) => match f { .Worktree => true, _ => false }, .None => false }
+    if worktree {
+        let why = if gasho.automations.of_sessions(trigger) { STOPPED_NOT_RUN } else { WORKTREE_NOT_RUN }
+        rx_result(mut d, request_id, failed(why))
+        return
+    }
+    let now = gasho.time.now_ms()
+    let event = gasho.automations.Event { key: "manual:$now", kind: .Manual, at: now }
+    gasho.util.log("automation ${a.name} run from a screen")
+    start_run(mut d, mut l, move a, move event, .Manual(.Hub(request_id.clone())))
+}
+
+/// Notes the session of an automation's conversation, saved and told when it changes.
+priv fn rx_set_chat(mut d: gasho.daemon.Daemon, id: str, session_id: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    let i = match automation_index(d, id) { .Some(i) => i, .None => { return } }
+    if d.sessions.run.automations.automations[i].chat_session_id == .Some(session_id.clone()) { return }
+    d.sessions.run.automations.automations[i].chat_session_id = .Some(session_id.clone())
+    d.sessions.run.automations.save_automations()
+    emit_automations(mut d)
+}
+
+/// The conversations asked for, while none is being started.
+priv fn rx_pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    while d.sessions.run.runner.chatting.is_none() && !d.sessions.run.runner.chats.is_empty() {
+        let op = match try d.sessions.run.runner.chats.remove(0u64) { .Ok(o) => move o, .Err(_) => { return } }
+        match move op {
+            .Create { name, emoji, request_id } => rx_create(mut d, mut l, move name, move emoji, move request_id)
+            .Open { id, request_id } => rx_open(mut d, mut l, move id, move request_id)
+        }
+    }
+}
+
+/// Makes a draft automation named `name` with `emoji`, and starts the session of its conversation: nothing is kept when
+/// that does not start.
+priv fn rx_create(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move name: str, move emoji: Option<str>, move request_id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let taken = false
+    for a in d.sessions.run.automations.automations { if a.name == name { taken = true } }
+    for k in d.sessions.run.runner.making.keys_view() {
+        if d.sessions.run.runner.making.get_cloned_str(k) == .Some(name.clone()) { taken = true }
+    }
+    if taken {
+        rx_result(mut d, request_id, failed("同じ名前の Reaction があります：$name"))
+        return
+    }
+    let id = gasho.managed.random_hex(4u64)
+    while automation_index(d, id).is_some() || d.sessions.run.runner.making.contains_str(id) { id = gasho.managed.random_hex(4u64) }
+    // Its session's rule names it while it starts (reaction_rule).
+    let _ = d.sessions.run.runner.making.put(id.clone(), name.clone())
+    let ticket = runner_ticket(mut d)
+    d.sessions.run.runner.chatting = .Some(ChatJob.Creating { ticket: ticket, id: id.clone(), name: name.clone(), emoji: move emoji, request_id: move request_id })
+    rx_start_chat(mut d, mut l, ticket, id, name, .None)
+}
+
+/// The session of an automation's conversation: the one it has (by its id now), else one opened again in its folder,
+/// else its conversation opened again (when Claude Code has its transcript), else a new one.
+priv fn rx_open(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move id: str, move request_id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    follow_chat_ids(mut d)
+    let i = match automation_index(d, id) {
+        .Some(i) => i
+        .None => {
+            rx_result(mut d, request_id, failed(NO_SUCH_REACTION))
+            return
+        }
+    }
+    let name = d.sessions.run.automations.automations[i].name.clone()
+    let chat = d.sessions.run.automations.automations[i].chat_session_id.clone()
+    let there: Option<str> = .None
+    if chat is .Some(c) {
+        if d.sessions.managed.find(c) is .Some(k) { there = .Some(d.sessions.managed.list[k].session_id.clone()) }
+    }
+    if there.is_none() {
+        let mine = rx_sessions_of(d, id)
+        if !mine.is_empty() { there = .Some(mine[mine.len() - 1u64].clone()) }
+    }
+    if there is .Some(session_id) {
+        rx_set_chat(mut d, id, session_id)
+        rx_result(mut d, request_id, gasho.proto.CommandResult { ok: true, session_id: .Some(session_id.clone()) })
+        return
+    }
+    let resume_from: Option<str> = .None
+    if chat is .Some(old) {
+        if gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, old).is_some() { resume_from = .Some(old.clone()) }
+    }
+    let ticket = runner_ticket(mut d)
+    d.sessions.run.runner.chatting = .Some(ChatJob.Opening { ticket: ticket, id: id.clone(), name: name.clone(), resumed: resume_from.is_some(), request_id: move request_id })
+    rx_start_chat(mut d, mut l, ticket, id, name, move resume_from)
+}
+
+/// Starts the session of the conversation of the automation `id` in its folder (made when it is not there), named `name`,
+/// or opens the conversation `resume_from` again there: its rule comes with it (reaction_rule). The folder is the
+/// automation's own and empty: Claude Code's question whether to trust it is answered.
+priv fn rx_start_chat(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ticket: u64, id: str, name: str, move resume_from: Option<str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let dir = gasho.util.join(d.cfg.reactions_dir, id)
+    let made = rx_make(d.cfg.reactions_dir)
+    if made is .Ok(_) {
+        // A new conversation takes the folder kept where they were before with it, with what Claude Code wrote there
+        // (.claude/settings.local.json), in place of an empty one (made when an old conversation was opened again: that
+        // is opened in the folder its transcript names, so that folder stays).
+        let old = gasho.util.join(d.cfg.old_reactions_dir(), id)
+        if resume_from.is_none() && old != dir && gasho.fsx.is_dir(old) {
+            match try std.sys.Fs.rename(old, dir) {
+                .Ok(_) => gasho.util.log("moved $old to $dir")
+                .Err(e) => gasho.util.log("could not move $old to $dir: $e")
+            }
+        }
+        made = rx_make(dir)
+    }
+    if made is .Err(why) {
+        rx_started(mut d, mut l, .Err(why.clone()))
+        return
+    }
+    if d.sessions.run.runner.chat_stand_in.is_some() {
+        let session_id = rx_stand_in(mut d, dir, name, move resume_from)
+        rx_started(mut d, mut l, .Ok(move session_id))
+        return
+    }
+    if resume_from is .Some(old) {
+        resume_asked(mut d, mut l, old, .None, .Runner(ticket))
+        return
+    }
+    let request = gasho.json.object_new()
+    request.set_str("op", "session.launch")
+    request.set_str("cwd", dir)
+    request.set_str("name", name)
+    request.set("trust", .Bool(true))
+    let launch = launch_of_request(mut d, request)
+    spawn_flow(mut d, mut l, Flow.Launch { r: move launch, to: .Runner(ticket) })
+}
+
+priv fn rx_make(dir: str) -> Result<(), str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try { gasho.fsx.make_dirs(dir, 448u32)? } {
+        .Ok(_) => .Ok(())
+        .Err(e) => .Err("会話のフォルダーを作れませんでした（$dir）：$e")
+    }
+}
+
+/// The tests' stand-in for start_chat: notes the session it would have started, and the automation that a session in its
+/// folder is said to be the conversation of while it starts (as a real one is there before its answer).
+priv fn rx_stand_in(mut d: gasho.daemon.Daemon, dir: str, name: str, move resume_from: Option<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let n: u64 = 0u64
+    match std.mem.replace(mut d.sessions.run.runner.chat_stand_in, .None) {
+        .Some(chats) => {
+            let chats = move chats
+            chats.push(StandInChat { dir: dir.clone(), name: name.clone(), resume_from: move resume_from })
+            n = chats.len()
+            d.sessions.run.runner.chat_stand_in = .Some(move chats)
+        }
+        .None => {}
+    }
+    let session_id = "chat$n"
+    let terminal = "t-$session_id"
+    d.sessions.managed.add(gasho.managed.ManagedSession.new(session_id, terminal, 1i64, dir, name))
+    let view: Vec<gasho.proto.SessionInfo> = Vec.new()
+    view.push(new_session(session_id, dir))
+    launched_view(mut d, mut view)
+    let said: Option<str> = if view.is_empty() { .None } else { view[view.len() - 1u64].automation_id.clone() }
+    d.sessions.managed.remove(session_id)
+    d.sessions.run.runner.chat_views.push(move said)
+    session_id
+}
+
+/// The answer to the launch or the resume of a conversation's session. False: not this one's.
+pub fn chat_replied(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ticket: u64, result: gasho.proto.CommandResult) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let resumed = false
+    let mine = match d.sessions.run.runner.chatting {
+        .Some(j) => match j {
+            .Creating { ticket: t, .. } => t == ticket
+            .Opening { ticket: t, resumed: r, .. } => {
+                resumed = r
+                t == ticket
+            }
+        }
+        .None => false
+    }
+    if !mine { return false }
+    let id: Option<str> = if result.ok { result.session_id.clone() } else { .None }
+    let started: Result<str, str> = match move id {
+        .Some(id) => .Ok(move id)
+        .None => {
+            let why: str = match result.error {
+                .Some(e) => e.clone()
+                .None => if resumed { "会話を開き直せませんでした。".clone() } else { "会話のセッションを起動できませんでした。".clone() }
+            }
+            .Err(move why)
+        }
+    }
+    rx_started(mut d, mut l, move started)
+    true
+}
+
+/// The session of the conversation being started is there, or is not.
+priv fn rx_started(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move started: Result<str, str>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let job = match std.mem.replace(mut d.sessions.run.runner.chatting, .None) { .Some(j) => move j, .None => { return } }
+    match move job {
+        .Creating { ticket: _, id, name, emoji, request_id } => {
+            let _ = d.sessions.run.runner.making.remove(id.clone())
+            match move started {
+                .Err(why) => {
+                    gasho.util.log("automation $name: its conversation did not start ($why); nothing was made")
+                    let _ = try std.sys.Fs.remove_tree(gasho.util.join(d.cfg.reactions_dir, id))
+                    rx_result(mut d, request_id, failed(why))
+                }
+                .Ok(session_id) => {
+                    let now = gasho.time.now_ms()
+                    let a = gasho.proto.Automation {
+                        id: id.clone(),
+                        name: name.clone(),
+                        emoji: move emoji,
+                        draft: .Some(true),
+                        enabled: false,
+                        created_at: now,
+                        active_since: now,
+                        chat_session_id: .Some(session_id.clone()),
+                    }
+                    d.sessions.run.automations.automations.push(move a)
+                    d.sessions.run.automations.save_automations()
+                    gasho.util.log("automation $name made as a draft, its conversation the session $session_id")
+                    emit_automations(mut d)
+                    emit_sessions(mut d)
+                    rx_result(mut d, request_id, gasho.proto.CommandResult { ok: true, automation_id: .Some(id.clone()), session_id: .Some(session_id.clone()) })
+                }
+            }
+        }
+        .Opening { ticket: _, id, name, resumed, request_id } => {
+            match move started {
+                .Ok(session_id) => {
+                    let how = if resumed { "opened again" } else { "started" }
+                    gasho.util.log("automation $name: its conversation $how as the session $session_id")
+                    rx_set_chat(mut d, id, session_id)
+                    emit_sessions(mut d)
+                    rx_result(mut d, request_id, gasho.proto.CommandResult { ok: true, session_id: .Some(session_id.clone()) })
+                }
+                .Err(why) => rx_result(mut d, request_id, failed(why))
+            }
+        }
+    }
+    rx_pump(mut d, mut l)
+}

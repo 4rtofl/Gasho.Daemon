@@ -2,10 +2,9 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// What of automations.rs the sessions that stopped need (daemon/stopped.rs): the event, whether a trigger starts on it,
-// and what is kept of the events done with (automation-events.json) beside the automations and their runs. The rest of
-// automations.rs (checking a definition, filling a prompt, writing the automations and runs, GitHub and schedules) is
-// unported; the automations' part adds it here or beside this.
+// automations.rs: the events, whether a trigger starts on one, and the store of the automations, their runs and the
+// events done with in the state folder. Checking a definition and filling a prompt are in definition.blood, GitHub and
+// schedules in github.blood and schedule.blood.
 
 namespace gasho.automations
 
@@ -311,24 +310,44 @@ priv fn read_events(v: gasho.json.Value) -> Events {
     Events { done: read_times(v, "done"), read: read_times(v, "read"), ended: move ended, asked: move asked }
 }
 
-/// The automations and their runs as written in `dir`; one this version cannot read is left out. unported: the check of
-/// an automation's definition (check), by which the Rust version also leaves out one it cannot run.
+/// The automations and their runs as written in `dir`; one this version cannot run is left out (it could not be written
+/// again either). A draft is not run. A file that cannot be read is logged and started without.
 pub fn load_store(dir: str) -> Store needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let automations: Vec<gasho.proto.Automation> = Vec.new()
-    if stops_json(gasho.util.join(dir, AUTOMATIONS_FILE)) is .Some(v) {
+    let file = gasho.util.join(dir, AUTOMATIONS_FILE)
+    if stops_json(file) is .Some(v) {
+        let read: Vec<gasho.proto.Automation> = Vec.new()
+        let bad: Option<str> = .None
         for x in array_items(v.get("automations")) {
-            let read = try { gasho.proto.Automation.read(x.clone())? }
-            if move read is .Ok(a) {
+            match try gasho.proto.Automation.read(x.clone()) {
+                .Ok(a) => read.push(move a)
+                .Err(e) => bad = .Some(e.message.clone())
+            }
+        }
+        if bad is .Some(why) {
+            gasho.util.log("$file: cannot read it ($why); starting without it")
+        } else {
+            for x in move read {
+                let a = move x
+                // `false` read as absent: Automation.draft is only ever true.
                 if a.draft == .Some(false) { a.draft = .None }
-                automations.push(move a)
+                if usable(a) { automations.push(move a) }
             }
         }
     }
     let runs: Vec<gasho.proto.AutomationRun> = Vec.new()
-    if stops_json(gasho.util.join(dir, RUNS_FILE)) is .Some(v) {
+    let file = gasho.util.join(dir, RUNS_FILE)
+    if stops_json(file) is .Some(v) {
+        let bad: Option<str> = .None
         for x in array_items(v.get("runs")) {
-            let read = try { gasho.proto.AutomationRun.read(x.clone())? }
-            if move read is .Ok(r) { runs.push(move r) }
+            match try gasho.proto.AutomationRun.read(x.clone()) {
+                .Ok(r) => runs.push(move r)
+                .Err(e) => bad = .Some(e.message.clone())
+            }
+        }
+        if bad is .Some(why) {
+            gasho.util.log("$file: cannot read it ($why); starting without it")
+            runs = Vec.new()
         }
     }
     let events = match stops_json(gasho.util.join(dir, EVENTS_FILE)) {
@@ -336,6 +355,116 @@ pub fn load_store(dir: str) -> Store needs { std.sys.Clock, std.sys.Fs, std.sys.
         .None => no_events()
     }
     Store { dir: dir.clone(), automations: move automations, runs: move runs, events: move events }
+}
+
+/// The index of the automation an id names, or else a name.
+pub fn Store.find(s: Store, id_or_name: str) -> Option<u64> {
+    for i in 0..s.automations.len() {
+        if s.automations[i].id == id_or_name { return .Some(i) }
+    }
+    for i in 0..s.automations.len() {
+        if s.automations[i].name == id_or_name { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Store.add_run(mut s: Store, move run: gasho.proto.AutomationRun) {
+    for i in 0..s.automations.len() {
+        if s.automations[i].id == run.automation_id {
+            s.automations[i].last_run_at = .Some(run.at)
+            break
+        }
+    }
+    s.runs.push(move run)
+    while s.runs.len() > RUNS_KEPT { let _ = try s.runs.remove(0u64) }
+}
+
+/// The run of the session `session_id` that has not ended yet (the latest), with its summary and the time it ended
+/// filled in: the run as it is then. None when no such run is waiting for it.
+pub fn Store.finish_run(mut s: Store, session_id: str, move summary: Option<str>, at: i64) -> Option<gasho.proto.AutomationRun> {
+    let i = s.runs.len()
+    while i > 0u64 {
+        i -= 1u64
+        if s.runs[i].session_id == .Some(session_id.clone()) && s.runs[i].finished_at.is_none() {
+            s.runs[i].summary = move summary
+            s.runs[i].finished_at = .Some(at)
+            return .Some(s.runs[i].clone())
+        }
+    }
+    .None
+}
+
+/// The sessions started since `since` (the day's midnight).
+pub fn Store.started_since(s: Store, since: i64) -> u64 {
+    let n: u64 = 0u64
+    for r in s.runs {
+        if r.session_id.is_some() && r.at >= since { n += 1u64 }
+    }
+    n
+}
+
+/// The runs of the automation `id` (or of all), the latest first, at most `limit`.
+pub fn Store.runs_of(s: Store, id: Option<str>, limit: u64) -> Vec<gasho.proto.AutomationRun> {
+    let out: Vec<gasho.proto.AutomationRun> = Vec.new()
+    let i = s.runs.len()
+    while i > 0u64 && out.len() < limit {
+        i -= 1u64
+        let mine = match id { .Some(id) => s.runs[i].automation_id == id, .None => true }
+        if mine { out.push(s.runs[i].clone()) }
+    }
+    out
+}
+
+/// Forgets the events that no read looks at any more: older than every repository's last read (less the overlap), and
+/// older than KEPT_MS.
+pub fn Events.prune(mut e: Events, now: i64) {
+    let oldest = now
+    let seen = false
+    for k in e.read.keys_view() {
+        let at = e.read.get_cloned_str(k) ?? now
+        if !seen || at < oldest {
+            oldest = at
+            seen = true
+        }
+    }
+    let before = if oldest - 2 * OVERLAP_MS < now - KEPT_MS { oldest - 2 * OVERLAP_MS } else { now - KEPT_MS }
+    let gone: Vec<str> = []
+    for k in e.done.keys_view() { if (e.done.get_cloned_str(k) ?? 0i64) < before { gone.push(k.clone()) } }
+    for k in gone { let _ = e.done.remove(k) }
+    let ended: Vec<str> = []
+    for k in e.ended.keys_view() { if e.ended.get_view(k) is .Some(t) { if t.at < now - KEPT_MS { ended.push(k.clone()) } } }
+    for k in ended { let _ = e.ended.remove(k) }
+    let asked: Vec<str> = []
+    for k in e.asked.keys_view() { if e.asked.get_view(k) is .Some(q) { if q.at < now - KEPT_MS { asked.push(k.clone()) } } }
+    for k in asked { let _ = e.asked.remove(k) }
+}
+
+/// Written beside the file and renamed over it, only its owner can read it.
+priv fn stops_write(dir: str, name: str, value: gasho.json.Value) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    let file = gasho.util.join(dir, name)
+    provide { std.mem.Arena } { gasho.fsx.make_dirs(dir, 448u32) catch { _ => {} } }
+    let tmp = "$file.${gasho.c.C.getpid()}.tmp"
+    let text = "${gasho.json.write_pretty(value)}\n"
+    match try { gasho.terminals.write_private(tmp, text)? } {
+        .Ok(_) => std.sys.Fs.rename(tmp, file) catch { _ => { gasho.util.log("could not save $file") } }
+        .Err(e) => gasho.util.log("could not save $file ${e.message}")
+    }
+}
+
+pub fn Store.save_automations(s: Store) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    let list: Vec<gasho.json.Value> = Vec.new()
+    for a in s.automations { list.push(gasho.proto.Automation.write(a)) }
+    let o = gasho.json.object_new()
+    o.set("automations", gasho.json.Value.Arr(move list))
+    stops_write(s.dir, AUTOMATIONS_FILE, o)
+}
+
+pub fn Store.save_runs(s: Store) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    let list: Vec<gasho.json.Value> = Vec.new()
+    for r in s.runs { list.push(gasho.proto.AutomationRun.write(r)) }
+    let o = gasho.json.object_new()
+    o.set("runs", gasho.json.Value.Arr(move list))
+    stops_write(s.dir, RUNS_FILE, o)
 }
 
 priv fn sorted_keys(keys: Vec<str>) -> Vec<str> {
@@ -391,16 +520,8 @@ priv fn events_value(e: Events) -> gasho.json.Value {
     o
 }
 
-/// Written beside the file and renamed over it, only its owner can read it: an exit while writing leaves the last one.
 pub fn Store.save_events(s: Store) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
-    let file = gasho.util.join(s.dir, EVENTS_FILE)
-    provide { std.mem.Arena } { gasho.fsx.make_dirs(s.dir, 448u32) catch { _ => {} } }
-    let tmp = "$file.${gasho.c.C.getpid()}.tmp"
-    let text = "${gasho.json.write_pretty(events_value(s.events))}\n"
-    match try { gasho.terminals.write_private(tmp, text)? } {
-        .Ok(_) => std.sys.Fs.rename(tmp, file) catch { _ => { gasho.util.log("could not save $file") } }
-        .Err(e) => gasho.util.log("could not save $file ${e.message}")
-    }
+    stops_write(s.dir, EVENTS_FILE, events_value(s.events))
 }
 
 /// The automation whose run started the session `session_id` (as it was then), while that run is kept.
@@ -427,18 +548,35 @@ priv fn is_automation_id(s: str) -> bool {
 /// The automation whose conversation's folder `dir` is (reactions/<id>, or one kept where they were before), whether or
 /// not the automation is there (daemon/reactions.rs reaction_of_folder).
 pub fn reaction_of_folder(cfg: gasho.config.DaemonConfig, dir: str) -> Option<str> needs { std.sys.Fs } {
-    let dir = gasho.util.resolve(dir)
+    folder_automation(canonical_roots(cfg), cfg, dir)
+}
+
+/// The folders of the conversations where symbolic links lead, of those that are there.
+pub fn canonical_roots(cfg: gasho.config.DaemonConfig) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new()
+    for root in [cfg.reactions_dir.clone(), cfg.old_reactions_dir()] {
+        match try { std.sys.Fs.resolve(root)? } {
+            .Ok(r) => out.push(r.clone())
+            .Err(_) => {}
+        }
+    }
+    out
+}
+
+/// reaction_of_folder with the canonical folders found before: a view of the sessions reads no files.
+pub fn folder_automation(canonical: Vec<str>, cfg: gasho.config.DaemonConfig, dir: str) -> Option<str> {
+    let dir = folder_norm(dir)
     let parts = gasho.util.components(dir)
     if parts.is_empty() { return .None }
     let id = parts[parts.len() - 1u64].clone()
     let parent = gasho.util.parent(dir)
     let inside = false
     for root in [cfg.reactions_dir.clone(), cfg.old_reactions_dir()] {
-        if parent == gasho.util.resolve(root) { inside = true }
-        match try { std.sys.Fs.resolve(root)? } {
-            .Ok(r) => { if r == parent { inside = true } }
-            .Err(_) => {}
-        }
+        if parent == folder_norm(root) { inside = true }
     }
+    for r in canonical { if r == parent { inside = true } }
     if inside && is_automation_id(id) { .Some(move id) } else { .None }
 }
+
+/// An absolute path without `.` and `..`, as text.
+priv fn folder_norm(p: str) -> str { "/${std.text.join(gasho.util.components(p), "/")}" }

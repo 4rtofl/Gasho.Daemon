@@ -990,6 +990,8 @@ pub fn lt_pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
             .Ready(token) => on_fd(mut d, mut l, token)
             .Signal(_) => {}
         }
+        // As the daemon does after each event (daemon.blood).
+        gasho.daemon.orchestration.run_jobs(mut d, mut l)
         lt_queued(mut d, mut l, fake)
     }
     lt_queued(mut d, mut l, fake)

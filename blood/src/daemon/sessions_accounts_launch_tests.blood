@@ -571,3 +571,23 @@ test "the capabilities and the sessions are sent again when an account is judged
 priv fn sl_row(pid: i64, id: str, cwd: str) -> str {
     "{\"pid\":$pid,\"sessionId\":\"$id\",\"cwd\":\"$cwd\",\"status\":\"idle\"}"
 }
+
+// Rust: launch::tests::a_subtask_that_another_agents_session_gave_is_told_the_memory_only_when_that_session_could_write_there
+test "a subtask that another agents session gave is told the memory only when that session could write there" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let accesses: Vec<gasho.managed.Access> = [.Ask, .Edit, .Auto, .Edit]
+        // Claude Code's own session is told the folder too.
+        let foreign = [true, true, true, false]
+        let told = [false, false, true, true]
+        for i in 0..4u64 {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let f = lt_fix(tmp.path().clone())
+            let repo = sl_repository(f, "Foo.Bar")
+            let access = accesses[i]
+            let options = gasho.managed.StartOptions { subtask: .Some(gasho.managed.Subtask { access: access, isolation: .Worktree, foreign: foreign[i] }) }
+            let given = sl_memory_given(f, repo, SA_ACCOUNT, move options)?
+            assert given == (if told[i] { sl_memory_of(f, repo) } else { Option.None })
+        }
+    }
+}

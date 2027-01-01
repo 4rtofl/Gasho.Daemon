@@ -2,13 +2,14 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// daemon/automations/tests.rs's tests of the sessions that stopped (daemon/stopped.rs). The run of an automation is
-// its runner's: here a stop that still stands is marked done with, as run_automation marks it.
+// daemon/automations/tests.rs's tests of the sessions that stopped (daemon/stopped.rs), run as the runner runs them:
+// its runner's, with the start of a session recorded in its place (Runner.stand_in).
 
 namespace gasho.daemon.sessions
 
 /// A session Gasho started in the folder `cwd`, which is made. Its Claude Code is this process.
 priv fn sp_session(mut d: gasho.daemon.Daemon, id: str, cwd: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    au_home(d.cfg.state_dir)
     lt_mkdirs(cwd)
     lt_add(mut d, id, "t-$id", lt_own_pid(), cwd, "$id の題")
     d.sessions.tracked.push(new_session(id, cwd))
@@ -72,26 +73,22 @@ priv fn sp_asks_in_transcript(mut d: gasho.daemon.Daemon, id: str, call: str, te
     d.sessions.tracked[i].status = gasho.proto.SessionStatus.Waiting
 }
 
-/// The stops of `due` that still stand (Claude Code idle or not by `status`) are marked done with: how many.
-priv fn sp_run(mut d: gasho.daemon.Daemon, move due: Vec<Due>, status: gasho.proto.SessionStatus) -> u64 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
-    let started = 0u64
-    for x in due {
-        let stands = match still_stopped(mut d, x.event) {
-            .Told(t) => t
-            .Check(_) => still_stopped_idle(d, x.event, .Some(status))
-        }
-        if !stands { continue }
-        let _ = d.sessions.run.automations.events.done.put(gasho.automations.Events.key(x.automation, x.event.key), x.event.at)
-        d.sessions.run.automations.save_events()
-        started += 1u64
-    }
-    started
+/// The stops of `due` are run as look_at_stops runs them, Claude Code idle or not by `status`: how many sessions were
+/// started.
+priv fn sp_run(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move due: Vec<Due>, status: gasho.proto.SessionStatus) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let word = match status { .Busy => "busy", .Waiting => "waiting", _ => "idle" }
+    lt_write("${d.cfg.claude_dir}/sessions/${lt_own_pid()}.json", "{\"pid\":${lt_own_pid()},\"status\":\"$word\"}")
+    if d.sessions.run.runner.stand_in.is_none() { d.sessions.run.runner.stand_in = .Some(Vec.new()) }
+    let before = au_started(d).len()
+    for x in move due { d.sessions.run.runner.queue.push(Waiting { due: move x, origin: .Stops }) }
+    au_pump(mut d, mut l)
+    au_started(d).len() - before
 }
 
 /// look_at_stops: how many sessions were started.
-priv fn sp_look(mut d: gasho.daemon.Daemon, status: gasho.proto.SessionStatus) -> u64 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+priv fn sp_look(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, status: gasho.proto.SessionStatus) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let due = stopped_sessions(mut d, gasho.time.now_ms())
-    sp_run(mut d, move due, status)
+    sp_run(mut d, mut l, move due, status)
 }
 
 test "a session that asks a question starts a session in its folder once for each question" {
@@ -106,7 +103,7 @@ test "a session that asks a question starts a session in its folder once for eac
         let folder = "$work/issue-1"
         sp_session(mut d, "w1", folder)
         sp_automation(d, work, "question", "")
-        assert sp_look(mut d, .Waiting) == 0u64
+        assert sp_look(mut d, mut l, .Waiting) == 0u64
 
         sp_asks(mut d, 1u64, "w1", "どちらの案で進めますか？")
         let due = stopped_sessions(mut d, gasho.time.now_ms())
@@ -114,23 +111,23 @@ test "a session that asks a question starts a session in its folder once for eac
         let e = due[0].event.clone()
         assert e.kind == .Session && e.state == .Some("question".clone()) && e.title == .Some("w1 の題".clone())
         assert e.session_id == .Some("w1".clone()) && e.cwd == .Some(folder.clone())
-        assert sp_run(mut d, move due, .Waiting) == 1u64
+        assert sp_run(mut d, mut l, move due, .Waiting) == 1u64
 
         // The same question seen again: nothing more. The next one, though it asks the same: once more.
-        assert sp_look(mut d, .Waiting) == 0u64
+        assert sp_look(mut d, mut l, .Waiting) == 0u64
         sp_answered(mut d, mut l, "w1", "どちらの案で進めますか？")
         sp_asks(mut d, 2u64, "w1", "どちらの案で進めますか？")
-        assert sp_look(mut d, .Waiting) == 1u64
-        assert sp_look(mut d, .Waiting) == 0u64
+        assert sp_look(mut d, mut l, .Waiting) == 1u64
+        assert sp_look(mut d, mut l, .Waiting) == 0u64
 
         // gasho-daemon starts again while it is asked: its hook is gone, and the transcript has it.
         let d = lt_daemon(f)
         sp_session(mut d, "w1", folder)
-        assert sp_look(mut d, .Waiting) == 0u64
+        assert sp_look(mut d, mut l, .Waiting) == 0u64
         sp_asks_in_transcript(mut d, "w1", "toolu_2", "どちらの案で進めますか？")
-        assert sp_look(mut d, .Waiting) == 0u64
+        assert sp_look(mut d, mut l, .Waiting) == 0u64
         sp_asks_in_transcript(mut d, "w1", "toolu_3", "どちらの案で進めますか？")
-        assert sp_look(mut d, .Waiting) == 1u64
+        assert sp_look(mut d, mut l, .Waiting) == 1u64
     }
 }
 
@@ -148,25 +145,25 @@ test "a turn whose last reply has the words starts a session once and one withou
         sp_automation(d, work, "ended", "❓")
 
         sp_ends(mut d, mut l, "w1", "✅ 完了: 直した")
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
 
         sp_goes_on(mut d, mut l, "w1")
         sp_ends(mut d, mut l, "w1", "❓ 確認: どちらにしますか\\n\\nA 案と B 案があります。")
         let due = stopped_sessions(mut d, gasho.time.now_ms())
         assert due.len() == 1u64 && due[0].event.state == .Some("ended".clone())
-        assert sp_run(mut d, move due, .Idle) == 1u64
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_run(mut d, mut l, move due, .Idle) == 1u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
 
         // The next turn: nothing while it runs, once more when it ends so.
         sp_goes_on(mut d, mut l, "w1")
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
         sp_ends(mut d, mut l, "w1", "❓ 確認: いつ出しますか")
-        assert sp_look(mut d, .Idle) == 1u64
+        assert sp_look(mut d, mut l, .Idle) == 1u64
 
         // gasho-daemon starts again: the turn is done with.
         let d = lt_daemon(f)
         sp_session(mut d, "w1", "$work/issue-1")
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
     }
 }
 
@@ -183,14 +180,14 @@ test "a turn that a hook has go on starts a session once when claude is done" {
         // A Stop hook of the person's sends Claude back to work.
         sp_claude(f, "busy")
         sp_ends(mut d, mut l, "w1", "❓ Which one?")
-        assert sp_look(mut d, .Busy) == 0u64
+        assert sp_look(mut d, mut l, .Busy) == 0u64
         let last = ",\"last_assistant_message\":\"❓ 確認: どちらにしますか\",\"stop_hook_active\":true"
         sp_hook(mut d, mut l, "w1", "Stop", last)
         sp_claude(f, "idle")
-        assert sp_look(mut d, .Idle) == 1u64
+        assert sp_look(mut d, mut l, .Idle) == 1u64
         // The same end told again, by the person's own hooks.
         sp_hook(mut d, mut l, "w1", "Stop", last)
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
     }
 }
 
@@ -212,11 +209,11 @@ test "a turn that ended to go on later by itself starts nothing" {
         std.sync.Shared.release_mutex(move screens)
         assert lt_ok(r)
         sp_ends(mut d, mut l, "w1", "⏳ 途中: CI を待っています")
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
         // What it waited for has come, and it is done.
         sp_goes_on(mut d, mut l, "w1")
         sp_ends(mut d, mut l, "w1", "✅ 完了: 直した")
-        assert sp_look(mut d, .Idle) == 1u64
+        assert sp_look(mut d, mut l, .Idle) == 1u64
     }
 }
 
@@ -236,14 +233,14 @@ test "a session that stops outside the automations folder starts nothing" {
         sp_automation(d, work, "", "")
         sp_asks(mut d, 1u64, "beside", "どちら？")
         sp_asks(mut d, 2u64, "above", "どちら？")
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
         for id in ["beside", "above"] {
             sp_answered(mut d, mut l, id, "どちら？")
             sp_ends(mut d, mut l, id, "❓ 確認")
         }
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
         sp_ends(mut d, mut l, "in", "❓ 確認")
-        assert sp_look(mut d, .Idle) == 1u64
+        assert sp_look(mut d, mut l, .Idle) == 1u64
     }
 }
 
@@ -261,22 +258,22 @@ test "a session answered or gone on before the start starts nothing" {
         // Before the look.
         sp_asks(mut d, 1u64, "w1", "どちら？")
         sp_answered(mut d, mut l, "w1", "どちら？")
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
         sp_ends(mut d, mut l, "w1", "❓ 確認")
         sp_goes_on(mut d, mut l, "w1")
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
 
         // Between the look and the start.
         sp_asks(mut d, 2u64, "w1", "いつ？")
         let due = stopped_sessions(mut d, gasho.time.now_ms())
         assert due.len() == 1u64
         sp_answered(mut d, mut l, "w1", "いつ？")
-        assert sp_run(mut d, move due, .Idle) == 0u64
+        assert sp_run(mut d, mut l, move due, .Idle) == 0u64
         sp_ends(mut d, mut l, "w1", "❓ 確認")
         let due = stopped_sessions(mut d, gasho.time.now_ms())
         assert due.len() == 1u64
         sp_goes_on(mut d, mut l, "w1")
-        assert sp_run(mut d, move due, .Idle) == 0u64
+        assert sp_run(mut d, mut l, move due, .Idle) == 0u64
     }
 }
 
@@ -296,12 +293,12 @@ test "the sessions of the automations start nothing when they stop" {
         sp_claude(f, "idle")
         sp_asks(mut d, 1u64, "ran", "どちら？")
         sp_asks(mut d, 2u64, "chat", "どちら？")
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
         for id in ["ran", "chat"] {
             sp_answered(mut d, mut l, id, "どちら？")
             sp_ends(mut d, mut l, id, "❓ 確認")
         }
-        assert sp_look(mut d, .Idle) == 0u64
+        assert sp_look(mut d, mut l, .Idle) == 0u64
     }
 }
 
@@ -319,6 +316,6 @@ test "a permission and a plan to approve start nothing" {
         sp_automation(d, f.dir, "question", "")
         sp_asks_with(mut d, 1u64, "w1", "Bash", "{\"command\":\"rm -rf x\"}")
         sp_asks_with(mut d, 2u64, "w1", "ExitPlanMode", "{\"plan\":\"# 計画\\n1. 直す\"}")
-        assert sp_look(mut d, .Waiting) == 0u64
+        assert sp_look(mut d, mut l, .Waiting) == 0u64
     }
 }

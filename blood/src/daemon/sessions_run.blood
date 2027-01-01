@@ -13,6 +13,8 @@ pub struct RunState {
     /// The automations, their runs and the events done with (read at the first use).
     pub automations: gasho.automations.Store
     pub automations_loaded: bool
+    /// The runs and the conversations under way (accounts_automations.blood).
+    pub runner: Runner
     /// The copies of sessions that are asked once (ask_copy/).
     pub copies: gasho.ask_copy.AskCopies
 }
@@ -22,6 +24,7 @@ pub fn new_run(cfg: gasho.config.DaemonConfig) -> RunState {
         scheduled: gasho.scheduled.empty(gasho.util.join(cfg.state_dir, "scheduled-messages.json")),
         automations: gasho.automations.empty_store(cfg.automations_state_dir()),
         automations_loaded: false,
+        runner: new_runner(),
         copies: gasho.ask_copy.new_copies(cfg.plugin_data_dir),
     }
 }

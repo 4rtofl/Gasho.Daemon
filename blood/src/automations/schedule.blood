@@ -1,0 +1,93 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// automations/schedule.rs: the times of the automations that start at a time of day (trigger "schedule"), in the working
+// server's local time.
+
+namespace gasho.automations
+
+const SCHEDULE_DAY_MS: i64 = 86400000
+
+priv fn schedule_number(s: str) -> Option<i64> {
+    let from: u64 = 0u64
+    let minus = false
+    if s.byte(0u64) == '+' || s.byte(0u64) == '-' {
+        minus = s.byte(0u64) == '-'
+        from = 1u64
+    }
+    if from >= s.len() { return .None }
+    let n: i64 = 0
+    for i in from..s.len() {
+        let b = s.byte(i)
+        if !(b >= '0' && b <= '9') { return .None }
+        n = n * 10 + (b - '0').to_i64()
+    }
+    .Some(if minus { -n } else { n })
+}
+
+/// "HH:MM" as hours and minutes.
+pub fn clock_of(at: str) -> Option<(i64, i64)> {
+    let colon: Option<u64> = .None
+    for i in 0..at.len() {
+        if at.byte(i) == ':' {
+            colon = .Some(i)
+            break
+        }
+    }
+    let c = match colon { .Some(c) => c, .None => { return .None } }
+    let h = at[0..c].clone()
+    let m = at[c + 1u64..at.len()].clone()
+    if h.len() != 2u64 || m.len() != 2u64 { return .None }
+    let h = match schedule_number(h) { .Some(h) => h, .None => { return .None } }
+    let m = match schedule_number(m) { .Some(m) => m, .None => { return .None } }
+    if h >= 0 && h < 24 && m >= 0 && m < 60 { .Some((h, m)) } else { .None }
+}
+
+priv fn day_of(wday: i64) -> gasho.proto.AutomationDay {
+    match gasho.time.rem_euclid(wday, 7) {
+        0 => .Sun
+        1 => .Mon
+        2 => .Tue
+        3 => .Wed
+        4 => .Thu
+        5 => .Fri
+        _ => .Sat
+    }
+}
+
+/// The local date of `now`, `back` days before, at h:m: its time (ms) and day of the week. A time that a change of the
+/// clock skips is put into the hour after.
+priv fn local_at(now: i64, back: i64, h: i64, m: i64) -> (i64, gasho.proto.AutomationDay) needs { std.sys.Clock } {
+    let local_now = now + gasho.time.zone_offset_ms(now)
+    let days = gasho.time.div_euclid(local_now, SCHEDULE_DAY_MS) - back
+    let wall = days * SCHEDULE_DAY_MS + h * 3600000 + m * 60000
+    let t = wall - gasho.time.local_offset_ms(wall)
+    // 1970-01-01 was a Thursday.
+    (t, day_of(days + 4))
+}
+
+/// The last time at `at` ("HH:MM") not after `now`, on one of `days` (any day when none): within the last 8 days, so that
+/// a time missed while gasho-daemon was stopped is run once.
+pub fn latest(at: str, days: Option<Vec<gasho.proto.AutomationDay>>, now: i64) -> Option<i64> needs { std.sys.Clock } {
+    let (h, m) = match clock_of(at) { .Some(x) => x, .None => { return .None } }
+    for back in 0i64..8i64 {
+        let (t, day) = local_at(now, back, h, m)
+        let on = match days {
+            .Some(d) => {
+                let found = false
+                for x in d { if x == day { found = true } }
+                found
+            }
+            .None => true
+        }
+        if t <= now && on { return .Some(t) }
+    }
+    .None
+}
+
+/// The local midnight that began the day of `now`: the day the limit of sessions counts.
+pub fn midnight(now: i64) -> i64 needs { std.sys.Clock } {
+    let (t, _) = local_at(now, 0, 0, 0)
+    t
+}

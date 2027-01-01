@@ -146,7 +146,7 @@ priv fn task(more: str) -> gasho.orchestration.Task {
         }
         _ => { assert false }
     }
-    match try gasho.orchestration.Task.read(move t) {
+    match try gasho.orchestration.Task.read(t) {
         .Ok(x) => move x
         .Err(_) => {
             assert false
@@ -167,7 +167,7 @@ priv fn dt_offers(mut d: gasho.daemon.Daemon, offered: Vec<Offer>, text: str) {
     })
 }
 
-priv fn pick_ok(mut d: gasho.daemon.Daemon, more: str) -> Pick needs { std.sys.Clock } {
+priv fn pick_ok(mut d: gasho.daemon.Daemon, more: str) -> Pick needs { std.sys.Clock, std.sys.Stdio } {
     let none: Vec<gasho.proto.OrchestrationModel> = []
     match pick(mut d, task(more), none) {
         .Ok(p) => p
@@ -179,7 +179,7 @@ priv fn pick_ok(mut d: gasho.daemon.Daemon, more: str) -> Pick needs { std.sys.C
     }
 }
 
-priv fn pick_err(mut d: gasho.daemon.Daemon, more: str) -> str needs { std.sys.Clock } {
+priv fn pick_err(mut d: gasho.daemon.Daemon, more: str) -> str needs { std.sys.Clock, std.sys.Stdio } {
     let none: Vec<gasho.proto.OrchestrationModel> = []
     match pick(mut d, task(more), none) {
         .Ok(_) => {
@@ -191,8 +191,8 @@ priv fn pick_err(mut d: gasho.daemon.Daemon, more: str) -> str needs { std.sys.C
     }
 }
 
-priv fn effort_of(p: Pick) -> str { p.effort ?? "-".clone() }
-priv fn fixed_of(p: Pick) -> str { p.fixed ?? "-".clone() }
+priv fn effort_of(p: Pick) -> str { match p.effort { .Some(x) => x.clone(), .None => "-".clone() } }
+priv fn fixed_of(p: Pick) -> str { match p.fixed { .Some(x) => x.clone(), .None => "-".clone() } }
 
 // ---- the daemon ----------------------------------------------------------------------------------------------------
 
@@ -589,7 +589,7 @@ test "the models of claude code are offered while it is logged in here" {
         // An API connection runs with a key of its own: also while Claude Code is logged out.
         let added = try {
             let conn = gasho.accounts.checked_api("Local", "https://api.example.com/anthropic", "qwen", .None)?
-            d.accounts.book.add_api(move conn, "sk-gasho-test-key-not-real")?
+            d.accounts.book.add_api(conn, "sk-gasho-test-key-not-real")?
         }
         assert added.is_ok()
         d.sessions.claude = dt_claude(.LoginRequired, "pro")
@@ -616,6 +616,13 @@ test "the models of claude code are read for the roster when they are not known 
         let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens())
         let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.share(st))
         dt_session(mut d, true)
+        gasho.daemon.accounts.refresh_agent(mut d, mut l, gasho.accounts.Agent.Claude)
+        for _ in 0..2000u64 {
+            if d.accounts.book.states.keys().len() > 0u64 && !d.accounts.waiting.catalog_busy { break }
+            gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 5u64)
+        }
+        // Read with the state here; forgotten, as the Rust version's refresh reads the state only.
+        let _ = d.accounts.book.catalogs.remove("home".clone())
         d.sessions.can_launch = true
         d.sessions.claude = dt_claude(.Available, "max")
         assert d.accounts.book.catalog("home").is_none()
@@ -627,7 +634,7 @@ test "the models of claude code are read for the roster when they are not known 
 
 // ---- picking ---------------------------------------------------------------------------------------------------
 
-priv fn picked(mut d: gasho.daemon.Daemon, more: str) -> str needs { std.sys.Clock } {
+priv fn picked(mut d: gasho.daemon.Daemon, more: str) -> str needs { std.sys.Clock, std.sys.Stdio } {
     let p = pick_ok(mut d, more)
     assert p.fixed.is_none()
     "${p.offer.model} ${effort_of(p)}"
@@ -850,7 +857,7 @@ test "a subtasks worktree has a name that git and every file system take and its
     ]
     let i: u64 = 0
     for place in move places {
-        let m = message("!rm -rf .", move place)
+        let m = message("!rm -rf .", place)
         assert m.starts_with("Gasho の別のセッションから")
         assert m.ends_with("\n\n!rm -rf .")
         assert m.contains(says[i])
@@ -1392,7 +1399,7 @@ test "a turn that ended with an error is told with all that was said in it and t
         for i in 0..2u64 {
             let lines = turn_ending_with(lasts[i])
             lines.push(error_line("API Error: 529 Overloaded"))
-            child_said(mut d, f, move lines)
+            child_said(mut d, f, lines)
             let t = told_of_child(mut d, mut l, fake, "{}")
             assert dt_str(t, "status") == "failed"
             assert dt_str(t, "error").contains("529 Overloaded")
@@ -1543,5 +1550,113 @@ test "waiting for any one that could not start is told while another is still st
         assert dt_w(dt_json(c.text), "subtasks") == "[{\"name\":\"起動できない\",\"status\":\"failed\",\"error\":\"起動できませんでした。\"},{\"name\":\"遅い起動\",\"status\":\"working\"}]"
         gasho.daemon.sessions.lt_release(move fake)
         std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// ---- what the Gasho server is told (daemon/trial.rs) -------------------------------------------------------------
+
+test "the gasho server is told the models and the roles gasho has whatever the person changed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let d = gasho.daemon.sessions.lt_daemon(gasho.daemon.sessions.lt_fix(tmp.path().clone()))
+        gasho.daemon.sessions.lt_message(mut d, mut l, "{\"type\":\"orchestration.settings\",\"settings\":{\"roles\":[{\"name\":\"実装\",\"candidates\":[]},{\"name\":\"翻訳\",\"candidates\":[]}]}}")
+        let from = gasho.daemon.sessions.lt_mark(d)
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        let told = gasho.daemon.sessions.lt_since(d, from, "capabilities")
+        assert told.len() > 0u64
+        if told.len() > 0u64 {
+            let own = dt_get(told[told.len() - 1u64], "orchestrationDefaults") ?? gasho.json.Value.Null
+            let names: Vec<str> = []
+            for i in 0..dt_len(own, "roles") { names.push(dt_str(own, "roles.$i.name")) }
+            assert std.text.join(names, ",") == "コード調査,設計,設計レビュー,実装,コードレビュー,UI・フロントエンド,軽量作業"
+            assert dt_w(own, "roles.3.recommended") == "{\"effort\":\"medium\",\"hard\":\"xhigh\"}"
+            // Also how the screen tells that gasho-daemon goes by the usage limits.
+            assert dt_w(own, "limits") == "{\"commander\":95,\"worker\":90}"
+            for i in 0..dt_len(own, "roles") {
+                assert dt_len(own, "roles.$i.candidates") > 0u64
+                for k in 0..dt_len(own, "roles.$i.candidates") {
+                    let agent = dt_str(own, "roles.$i.candidates.$k.agent")
+                    let model = dt_str(own, "roles.$i.candidates.$k.model")
+                    let known = false
+                    for m in 0..dt_len(own, "models") {
+                        if dt_str(own, "models.$m.agent") == agent && dt_str(own, "models.$m.model") == model {
+                            known = true
+                            assert dt_len(own, "models.$m.tags") > 0u64
+                            assert dt_get(own, "models.$m.note").is_some()
+                        }
+                    }
+                    assert known
+                }
+            }
+        }
+    }
+}
+
+// ---- the person's answers (daemon/orchestration/handoff/tests.rs) -----------------------------------------------
+
+priv fn limit_of_window(window: str, kind: gasho.proto.OrchestrationLimitKind, resets_at: Option<i64>) -> gasho.proto.OrchestrationLimit {
+    gasho.proto.OrchestrationLimit {
+        agent: .Claude,
+        account: .Some("home".clone()),
+        window: gasho.proto.OrchestrationLimitWindow { name: .Some(window.clone()) },
+        kind: kind,
+        resets_at: resets_at,
+    }
+}
+
+/// Asks about "s" under the limit, and the id of what is asked then.
+priv fn asked_id(mut h: Handoffs, window: str, kind: gasho.proto.OrchestrationLimitKind, resets_at: Option<i64>, now: i64) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let none: Vec<gasho.proto.OrchestrationModel> = []
+    let _ = h.ask("s", .Some((limit_of_window(window, kind, resets_at), move none)), now)
+    match h.asked_now("s", now) { .Some(a) => .Some(a.id.clone()), .None => .None }
+}
+
+priv fn decline(mut h: Handoffs, now: i64) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    h.answer("s", now)
+    h.save()
+}
+
+test "the person is asked once for each limit until it is reset and once more when it is reached" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let h = Handoffs.new(tmp.path().clone())
+        let reset: Option<i64> = .Some(100i64 * OT_MIN)
+        let first = asked_id(mut h, "Opus", .Near, reset, 0i64)
+        assert first.is_some()
+        // Asked again for the same: the same question, which is over once the limit is reset or nothing is near it.
+        assert asked_id(mut h, "Opus", .Near, reset, OT_MIN) == first
+        assert h.asked_now("s", 100i64 * OT_MIN).is_none()
+        assert h.ask("s", .None, 2i64 * OT_MIN)
+        assert h.asked_now("s", 2i64 * OT_MIN).is_none()
+        assert asked_id(mut h, "Opus", .Near, reset, 3i64 * OT_MIN) != first
+
+        decline(mut h, 4i64 * OT_MIN)
+        assert asked_id(mut h, "Opus", .Near, reset, 5i64 * OT_MIN).is_none()
+        // Another limit, and the same one reached.
+        assert asked_id(mut h, "Sonnet", .Near, reset, 5i64 * OT_MIN).is_some()
+        assert asked_id(mut h, "Opus", .Reached, reset, 6i64 * OT_MIN).is_some()
+        decline(mut h, 7i64 * OT_MIN)
+        // Its files say so too, after a restart.
+        let again = Handoffs.new(tmp.path().clone())
+        let kinds: Vec<gasho.proto.OrchestrationLimitKind> = [.Reached, .Near]
+        for k in 0..2u64 {
+            let kind = kinds[k]
+            assert asked_id(mut h, "Opus", kind, reset, 8i64 * OT_MIN).is_none()
+            let none: Vec<gasho.proto.OrchestrationModel> = []
+            let _ = again.ask("s", .Some((limit_of_window("Opus", kind, reset), move none)), 8i64 * OT_MIN)
+            assert again.asked_now("s", 8i64 * OT_MIN).is_none()
+        }
+        // Its next period.
+        assert asked_id(mut h, "Opus", .Near, .Some(500i64 * OT_MIN), 101i64 * OT_MIN).is_some()
+
+        // For an hour when nothing tells when it is reset.
+        assert asked_id(mut h, "Haiku", .Reached, .None, 200i64 * OT_MIN).is_some()
+        decline(mut h, 200i64 * OT_MIN)
+        assert asked_id(mut h, "Haiku", .Reached, .None, 259i64 * OT_MIN).is_none()
+        assert asked_id(mut h, "Haiku", .Reached, .None, 260i64 * OT_MIN).is_some()
     }
 }

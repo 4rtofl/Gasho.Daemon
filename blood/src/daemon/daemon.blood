@@ -25,6 +25,7 @@ pub struct Daemon {
     pub accounts: gasho.daemon.accounts.State
     pub shells: gasho.daemon.shells.State
     pub updates: gasho.daemon.updates.State
+    pub orchestration: gasho.daemon.orchestration.State
     /// Answers of held hooks and of control requests, sent by the loop after what is being handled.
     pub hook_replies: Vec<Reply>
     pub control_replies: Vec<Reply>
@@ -60,7 +61,8 @@ pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon needs { std.sys.Fs, ga
         screen: gasho.daemon.screen.new()
         accounts: gasho.daemon.accounts.new_for(cfg)
         shells: gasho.daemon.shells.new()
-        updates: gasho.daemon.updates.new()
+        updates: gasho.daemon.updates.new(),
+        orchestration: gasho.daemon.orchestration.new(cfg)
         hook_replies: Vec.new()
         control_replies: Vec.new()
     }
@@ -171,6 +173,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
                 gasho.daemon.sessions.on_fd(mut state.daemon, mut l, token)
             }
         }
+        gasho.daemon.orchestration.run_jobs(mut state.daemon, mut l)
         gasho.daemon.flush_replies(mut hooks, mut control, mut l, mut state.daemon)
         link.flush(mut state.daemon.hub)
         if state.daemon.updates.quit is .Some(q) {

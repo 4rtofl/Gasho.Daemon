@@ -52,7 +52,7 @@ pub fn iso(ms: i64) -> str {
 }
 
 /// The offset of local time from UTC (ms) at `ms`.
-priv fn zone_offset_ms(ms: i64) -> i64 needs { std.sys.Clock } {
+pub fn zone_offset_ms(ms: i64) -> i64 needs { std.sys.Clock } {
     let t = std.time.Timestamp { ns: ms * 1000000 }
     let off = std.sys.Clock.zone_offset(t) catch { _ => { return 0 } }
     off * 1000

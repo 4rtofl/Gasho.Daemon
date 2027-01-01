@@ -291,6 +291,32 @@ priv fn limits_message(mut d: gasho.daemon.Daemon, move agent: Option<gasho.prot
     d.hub.send(gasho.proto.DaemonToHub.Usage(gasho.proto.DaemonToHubUsage { account: move account, agent: move agent, codex: move codex, antigravity: move antigravity, error: move error }))
 }
 
+/// The usage limits of Claude Code's account `account`, for the orchestration: those read lately, else none while they
+/// are read (usage_done tells them).
+pub fn read_plan(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, account: str) -> Option<gasho.proto.PlanUsage> needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Stdio, gasho.c.C, std.mem.Arena, std.sys.Process } {
+    d.sessions.usage_count += 1
+    let ask = "o${d.sessions.usage_count}"
+    match d.sessions.plan_usage.start(account, ask, gasho.time.now_ms()) {
+        .Cached(u) => .Some(u.clone())
+        .Joined => .None
+        .Run { run, cell } => {
+            let job = UsageJob {
+                post: gasho.rt.post(l),
+                account: account.clone(),
+                env: d.accounts.book.env(.Claude, account),
+                run: run,
+                cell: cell,
+                claude: d.sessions.plan_usage.claude.clone(),
+                dir: d.sessions.plan_usage.dir.clone(),
+                run_ms: d.sessions.plan_usage.run_ms,
+                stopped: d.sessions.plan_usage.stopped,
+            }
+            let _ = gasho.rt.spawn(mut l, move job, usage_work, usage_lost)
+            .None
+        }
+    }
+}
+
 /// usage.get: the usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's default.
 pub fn usage_get(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move agent: Option<gasho.proto.UsageAgent>, move account: Option<str>) needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     let kind: gasho.accounts.Agent = match agent {
@@ -364,13 +390,14 @@ priv fn answer_usage(mut d: gasho.daemon.Daemon, ask: str, move result: Result<g
     }
 }
 
-pub fn usage_done(mut d: gasho.daemon.Daemon, account: str, run: u64, move asked: Option<gasho.sessions.plan_usage.Asked>, error: str) needs { std.sys.Clock } {
+pub fn usage_done(mut d: gasho.daemon.Daemon, account: str, run: u64, move asked: Option<gasho.sessions.plan_usage.Asked>, error: str) needs { std.sys.Clock, std.sys.Stdio } {
     let asked: Result<gasho.sessions.plan_usage.Asked, str> = match move asked {
         .Some(a) => .Ok(move a)
         .None => .Err(error.clone())
     }
     let finished = d.sessions.plan_usage.finish(account, run, asked, gasho.time.now_ms())
     let gasho.sessions.plan_usage.Finished { result, waiting } = move finished
+    gasho.daemon.orchestration.usage_read(mut d, account, match result { .Ok(u) => .Ok(u.clone()), .Err(e) => .Err(e.clone()) })
     for ask in waiting {
         let one: Result<gasho.proto.PlanUsage, str> = match result { .Ok(u) => .Ok(u.clone()), .Err(e) => .Err(e.clone()) }
         answer_usage(mut d, ask, move one)

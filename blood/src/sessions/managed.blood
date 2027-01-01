@@ -83,6 +83,7 @@ pub fn Switched.is_default(s: Switched) -> bool {
 }
 
 /// How far a session goes without asking the person, the narrowest first (orchestration/access.rs Access).
+@derive(Copy, Eq)
 pub enum Access {
     Read
     Ask
@@ -91,6 +92,7 @@ pub enum Access {
 }
 
 /// How a subtask is kept apart from the session that gives it (orchestration.rs Isolation).
+@derive(Copy, Eq)
 pub enum Isolation {
     Read
     Worktree

@@ -14,14 +14,14 @@ pub fn screen_questions(mut d: gasho.daemon.Daemon, session_id: str) -> Vec<gash
     gasho.daemon.screen.screen_questions(d, session_id)
 }
 
-/// orchestration reroutes.refused: a permission was denied. unported: orchestration.
+/// orchestration reroutes.refused: a permission was denied.
 pub fn reroutes_refused(mut d: gasho.daemon.Daemon, session_id: str, at: i64) {
-    note_unported(mut d, "reroutes.refused (daemon/orchestration)")
+    d.orchestration.reroutes.keep_refusal(session_id, .Some(at))
 }
 
-/// orchestration: the sessions that are gone (reroutes, handoffs, subtasks).
+/// The sessions that are gone, for the screens and the browsers.
 pub fn sessions_gone(mut d: gasho.daemon.Daemon, gone: Vec<str>) {
-    note_unported(mut d, "sessions_gone (daemon/orchestration, screen, browsers)")
+    note_unported(mut d, "sessions_gone (screen, browsers)")
 }
 
 // ---- accounts (gasho.daemon.accounts) --------------------------------------------------------------------------
@@ -75,8 +75,8 @@ pub fn agent_infos(mut d: gasho.daemon.Daemon, mut agents: gasho.proto.MachineAg
 
 // ---- orchestration, screen, browsers, plugins -------------------------------------------------------------------
 
-pub fn with_orchestration(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
-    note_unported(mut d, "with_rerouted, with_subtasks and with_handoff (daemon/orchestration)")
+pub fn with_orchestration(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) needs { std.sys.Clock } {
+    gasho.daemon.orchestration.with_orchestration(d, mut sessions)
 }
 
 pub fn with_screen_and_browsers(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
@@ -86,23 +86,20 @@ pub fn with_screen_and_browsers(mut d: gasho.daemon.Daemon, mut sessions: Vec<ga
 }
 
 pub fn see_subtasks(mut d: gasho.daemon.Daemon, sessions: Vec<gasho.proto.SessionInfo>) {
-    note_unported(mut d, "see_subtasks (daemon/orchestration) and sessions_now (plugins)")
+    gasho.daemon.orchestration.see_subtasks(mut d, sessions)
+    note_unported(mut d, "sessions_now (plugins)")
 }
 
 pub fn reroutes_went_on(mut d: gasho.daemon.Daemon, session_id: str) {
-    note_unported(mut d, "reroutes.went_on (daemon/orchestration)")
+    d.orchestration.reroutes.went_on(session_id)
 }
 
 pub fn subtask_stopped(mut d: gasho.daemon.Daemon, session_id: str) {
-    note_unported(mut d, "subtask_stopped (daemon/orchestration)")
+    gasho.daemon.orchestration.subtask_stopped(mut d, session_id)
 }
 
 pub fn commander_ended(mut d: gasho.daemon.Daemon, session_id: str, failed: bool) {
-    note_unported(mut d, "commander_ended (daemon/orchestration)")
-}
-
-pub fn automation_turn_ended(mut d: gasho.daemon.Daemon, session_id: str, payload: gasho.json.Value) {
-    note_unported(mut d, "automation_turn_ended (daemon/automations)")
+    gasho.daemon.orchestration.commander_ended(mut d, session_id, failed)
 }
 
 pub fn note_ended_turn(mut d: gasho.daemon.Daemon, session_id: str, payload: gasho.json.Value) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Stdio } {
@@ -175,17 +172,25 @@ pub fn refreshed(mut d: gasho.daemon.Daemon) {
 }
 
 /// launch.rs told_with_prompt: what Claude is told with a message that reaches it, the body of the answer to POST
-/// /prompt ("" for none). unported: what the person switched the orchestration tools to (orchestration).
+/// /prompt ("" for none).
 pub fn told_with_prompt(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) -> str needs { gasho.c.C } {
     let session = match payload.str_at("session_id") { .Some(s) => s, .None => { return "".clone() } }
     let k = match d.sessions.managed.find(session) { .Some(k) => k, .None => { return "".clone() } }
-    if d.sessions.managed.list[k].switched.tell.is_some() {
-        note_unported(mut d, "telling Claude what the orchestration tools were switched to (orchestration)")
+    let told: Vec<str> = []
+    // Not with the /plan that Gasho types before the message: it does not reach Claude.
+    let plan = match payload.str_at("prompt") { .Some(p) => gasho.js.trim(p) == "/plan", .None => false }
+    if !plan {
+        if gasho.orchestration.switched_due(d.sessions.managed.list[k].switched) is .Some(due) {
+            d.sessions.managed.list[k].switched.tell = .None
+            told.push(gasho.orchestration.tell_text(due))
+            d.orchestration.save_managed = true
+        }
     }
-    if !d.sessions.managed.list[k].simplify { return "".clone() }
+    if d.sessions.managed.list[k].simplify { told.push(SIMPLIFY_TOLD.clone()) }
+    if told.is_empty() { return "".clone() }
     let out = gasho.json.object_new()
     out.set_str("hookEventName", "UserPromptSubmit")
-    out.set_str("additionalContext", SIMPLIFY_TOLD)
+    out.set_str("additionalContext", std.text.join(told, "\n\n"))
     let body = gasho.json.object_new()
     body.set("hookSpecificOutput", move out)
     gasho.json.write(body)

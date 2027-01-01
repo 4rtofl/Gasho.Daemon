@@ -30,14 +30,14 @@ pub fn new() -> State {
 /// The messages of the Gasho server that this part answers; the others are given back.
 pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let m = match on_account_message(mut d, mut l, move m) { .Some(m) => m, .None => { return .None } }
+    let m = match gasho.daemon.sessions.on_automation_message(mut d, mut l, move m) { .Some(m) => m, .None => { return .None } }
     match m {
         .DaemonUpdate(u) => {
             gasho.daemon.updates.on_update_message(mut d, mut l, u.request_id, u.version)
             .None
         }
-        .AutomationSet(_) | .AutomationRuns(_) | .AutomationCreate(_) | .AutomationEdit(_) | .AutomationRemove(_) | .AutomationRun(_) | .AutomationChat(_) | .OrchestrationSettings(_) => {
-            // unported: the accounts, the automations, the orchestration and updates (accounts.rs, automations.rs, daemon/orchestration, self_update.rs).
-            gasho.daemon.unported(mut d, m)
+        .OrchestrationSettings(x) => {
+            gasho.daemon.orchestration.on_settings(mut d, x.settings.clone())
             .None
         }
         _ => .Some(move m)
@@ -79,7 +79,8 @@ pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
         return .Some(gasho.json.write(gasho.proto.CommandResult.write(gasho.daemon.updates.start_update(mut d, mut l, version))))
     }
     if op.starts_with("account.") { return .Some(on_account_control(mut d, op, request)) }
-    // unported: control automation.*, update
+    if op.starts_with("automation.") { return gasho.daemon.sessions.on_automation_control(mut d, mut l, id, op, request) }
+    // unported: control update
     d.hub.notes.push("unported: control $op")
     .Some(gasho.control.failure("unported: $op"))
 }

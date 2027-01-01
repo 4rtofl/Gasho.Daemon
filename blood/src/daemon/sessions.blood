@@ -263,24 +263,17 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
             let rest = on_hub_launch(mut d, mut l, move other)
             run_flushes(mut d, mut l)
             match move rest {
-                .Some(m) => if moves_a_session(m) {
-                    // unported: handoff and
-                    // worktree.* (the other parts of this task).
-                    gasho.daemon.unported(mut d, m)
-                    .None
-                } else {
-                    .Some(move m)
+                .Some(m) => match move m {
+                    .SessionHandoff(h) => {
+                        gasho.daemon.orchestration.answer_handoff(mut d, move h)
+                        run_flushes(mut d, mut l)
+                        .None
+                    }
+                    other => .Some(move other)
                 }
                 .None => .None
             }
         }
-    }
-}
-
-priv fn moves_a_session(m: gasho.proto.HubToDaemon) -> bool {
-    match m {
-        .SessionHandoff(_) => true
-        _ => false
     }
 }
 
@@ -306,6 +299,8 @@ pub enum Event {
     Ask { ask: Ask, reply: std.sync.Sink<Answer> }
     /// `claude agents` of a Claude Code that is starting was read.
     ClaudeListed { ticket: u64, rc: str, rows: Vec<gasho.sessions.sessions.AgentRow>, error: Option<str> }
+    /// A thread of the automations ended (accounts_automations.blood).
+    Runner(RunnerEvent)
 }
 
 /// An event that nothing will handle: a flow that waits gets no answer.
@@ -330,6 +325,7 @@ pub fn drop_event(move e: Event) {
         }
         .History { request_id: _, conversations } => { let _ = conversations }
         .ClaudeListed { ticket: _, rc: _, rows, error: _ } => { let _ = rows }
+        .Runner(e) => { let _ = e }
     }
 }
 
@@ -349,6 +345,7 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
             reply.release()
         }
         .ClaudeListed { ticket, rc, rows, error } => claude_listed_done(mut d, ticket, rc, move rows, move error)
+        .Runner(e) => runner_event(mut d, mut l, move e)
     }
     run_flushes(mut d, mut l)
     flush_notes(mut d)
@@ -360,6 +357,7 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     if !d.sessions.can_launch { gasho.util.log("no pseudo-terminal on this machine; sessions cannot be started from Gasho") }
     d.sessions.models = gasho.sessions.models.read_models(d.cfg.state_dir)
     load_managed(mut d)
+    load_automations(mut d)
     d.sessions.launch.mcp_program = .Some(gasho.terminals.lasting_program())
     d.sessions.launch.plugin_dir = gasho.session_args.plugin_dir()
     if d.sessions.launch.plugin_dir.is_none() {
@@ -370,7 +368,9 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     let gasho.sessions.chat.Loaded { folders, warning } = move chats
     if warning is .Some(w) { gasho.util.log(w) }
     d.sessions.launch.chat_folders = .Some(move folders)
-    note_unported(mut d, "automations, the browsers' sweep and prune_attachments (the other agents' sessions are not loaded yet) of daemon.rs's run")
+    // The first look at once, then every AUTOMATIONS_EVERY_MS.
+    gasho.rt.after(mut l, "sessions.automations", "", 1u64, AUTOMATIONS_EVERY_MS)
+    note_unported(mut d, "the browsers' sweep and prune_attachments (the other agents' sessions are not loaded yet) of daemon.rs's run")
     start_scheduled(mut d, mut l)
     provide { std.mem.Arena } { start_copies(mut d, mut l) }
     refresh_folders(mut d, mut l)
@@ -399,6 +399,10 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
 /// A timer of this part: one whose name starts with "sessions." (gasho.rt.after).
 pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match name {
+        "sessions.automations" => {
+            look_at_automations(mut d, mut l)
+            look_at_stops(mut d, mut l)
+        }
         "sessions.hibernate" => hibernate_timer(mut d, mut l)
         "sessions.scheduled" => scheduled_due(mut d, mut l)
         "sessions.emit" => {
@@ -431,7 +435,8 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 
 /// The connection to the Gasho server was made.
 pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-    note_unported(mut d, "automations_on_ready, the browsers' views and the plugins' status on connection")
+    note_unported(mut d, "the browsers' views and the plugins' status on connection")
+    automations_on_ready(mut d)
     launch_on_ready(mut d)
     scheduled_on_ready(mut d)
     d.sessions.sent.forget()
@@ -442,6 +447,7 @@ pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
     emit_repos(mut d)
     emit_all_token_days(mut d)
     emit_memory(mut d)
+    emit_automations(mut d)
     flush_notes(mut d)
 }
 

@@ -40,7 +40,7 @@ priv fn events(text: str, port: u16, form: HookForm) -> str {
     std.text.join(installed_hook_events(text, port, form), " ")
 }
 
-priv fn put_command(event: str, command: str, o: gasho.json.Value) {
+priv fn put_command(event: str, command: str, mut o: gasho.json.Value) {
     let h = gasho.json.object_new()
     h.set_str("type", "command")
     h.set_str("command", command)
