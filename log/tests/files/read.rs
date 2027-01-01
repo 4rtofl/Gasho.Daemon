@@ -6,9 +6,8 @@ use std::fs;
 use std::path::Path;
 
 use gasho_log::{Cursor, Level, Log, Page, Query, Reader};
-use tempfile::tempdir;
 
-use crate::common::{At, DAY, NOW, names, options, put_gz, written_at};
+use crate::common::{At, DAY, NOW, names, options, put_gz, tempdir, written_at};
 
 fn line(at: &str, level: &str, text: &str) -> String {
     format!("{{\"at\":\"{at}\",\"level\":\"{level}\",\"from\":\"x\",\"text\":\"{text}\"}}\n")
@@ -34,7 +33,7 @@ fn all(dir: &Path, mut q: Query) -> (Vec<String>, usize) {
 
 #[test]
 fn pages_go_on_past_a_switch_and_a_sweep_without_a_gap_or_a_line_twice() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::new(NOW);
     let mut o = options(tmp.path(), &clock);
     o.limits.segment_bytes = 300;
@@ -74,7 +73,7 @@ fn pages_go_on_past_a_switch_and_a_sweep_without_a_gap_or_a_line_twice() {
 
 #[test]
 fn lines_are_found_by_level_words_and_time() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::new(NOW);
     let log = Log::open(options(tmp.path(), &clock));
     for (level, from, text) in [
@@ -140,7 +139,7 @@ fn lines_are_found_by_level_words_and_time() {
 
 #[test]
 fn a_page_ends_at_each_of_its_limits_and_the_next_goes_on_from_there() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::new(NOW);
     let mut o = options(tmp.path(), &clock);
     o.limits.segment_bytes = 500;
@@ -187,7 +186,7 @@ fn a_page_ends_at_each_of_its_limits_and_the_next_goes_on_from_there() {
 
 #[test]
 fn a_segment_that_is_gone_is_passed_over() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     for day in 1..=3 {
         let at = format!("2027-01-0{day}T00:00:00.000Z");
         put_gz(
@@ -217,7 +216,7 @@ fn a_segment_that_is_gone_is_passed_over() {
 
 #[test]
 fn what_is_no_line_is_passed_over_and_counted_and_other_files_are_not_read() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let at = "2027-01-02T00:00:00.000Z";
     let more = format!("{{\"new\":[1],\"at\":\"{at}\",\"level\":\"warn\",\"from\":\"y\",\"text\":\"more\"}}\n");
     let held = [
@@ -248,7 +247,7 @@ fn what_is_no_line_is_passed_over_and_counted_and_other_files_are_not_read() {
 // A panic writes to the segment that is open, whatever the day is by then.
 #[test]
 fn a_line_of_a_later_day_than_its_segment_is_found_by_its_time() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let today = NOW - NOW % DAY;
     let at = "2027-01-02T00:00:05.000Z";
     let before = line("2027-01-01T10:00:00.000Z", "info", "the day before");
@@ -279,7 +278,7 @@ fn a_line_of_a_later_day_than_its_segment_is_found_by_its_time() {
 
 #[test]
 fn a_compressed_segment_that_is_broken_is_read_as_far_as_it_goes_and_told_of_each_time() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let at = "2027-01-02T00:00:00.000Z";
     let whole: String = (0..2000).map(|i| line(at, "info", &i.to_string())).collect();
     put_gz(tmp.path(), "20270102-000.jsonl.gz", &whole);
@@ -297,7 +296,7 @@ fn a_compressed_segment_that_is_broken_is_read_as_far_as_it_goes_and_told_of_eac
 // A page that has looked at enough says where it got to, be it within what is no line.
 #[test]
 fn what_has_no_line_break_is_passed_over_a_piece_at_a_time() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let at = "2027-01-02T00:00:00.000Z";
     let long = "x".repeat(5 << 20);
     let held = [
@@ -323,7 +322,7 @@ fn what_has_no_line_break_is_passed_over_a_piece_at_a_time() {
 
 #[test]
 fn a_folder_that_is_not_there_has_no_lines() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let p = Reader::new(tmp.path().join("none")).page(&Query::default()).unwrap();
     assert!(p.lines.is_empty() && p.next.is_none());
 }

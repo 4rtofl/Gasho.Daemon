@@ -11,11 +11,13 @@
 pub(crate) fn step(_: &str) {}
 
 #[cfg(test)]
-pub(crate) use acts::{at, forget, step};
+pub(crate) use acts::{alone, at, forget, step, tempdir};
 
 #[cfg(test)]
 mod acts {
     use std::cell::RefCell;
+    use std::path::Path;
+    use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
     type Act = Box<dyn FnOnce()>;
 
@@ -41,5 +43,33 @@ mod acts {
     /// Forgets what was not done, and gives how many that are.
     pub(crate) fn forget() -> usize {
         ACTS.with_borrow_mut(std::mem::take).len()
+    }
+
+    /// A child has all that this process has open, and so the locks of the other tests' logs, until it runs another program
+    /// or ends. A test that makes one is alone until then.
+    static CHILDREN: RwLock<()> = RwLock::new(());
+
+    pub(crate) fn alone() -> RwLockWriteGuard<'static, ()> {
+        CHILDREN.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A folder for a test that makes no child, and while it is there no other test does.
+    pub(crate) struct Dir {
+        dir: tempfile::TempDir,
+        _no_child: RwLockReadGuard<'static, ()>,
+    }
+
+    impl Dir {
+        pub(crate) fn path(&self) -> &Path {
+            self.dir.path()
+        }
+    }
+
+    pub(crate) fn tempdir() -> Dir {
+        let no_child = CHILDREN.read().unwrap_or_else(PoisonError::into_inner);
+        Dir {
+            dir: tempfile::tempdir().unwrap(),
+            _no_child: no_child,
+        }
     }
 }

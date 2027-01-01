@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Writes the log: each line at once, by the thread that logs it, to the segment this process has locked.
+//
+// Two paths may not wait, and need nothing but what is there already: a panic, whose thread may hold any lock of this
+// (`panicked`), and a child that was forked, in which a lock may be held by a thread that is not there (`is_forked`).
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -10,9 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 
 use crate::line::{Level, Line};
-use crate::lock::{Locked, TryLock, is_at, try_lock, unlock};
+use crate::lock::{Locked, TryLock, is_at, try_lock, wait};
 use crate::redact::Redactor;
-use crate::segment::{Key, Kind, list, open};
+use crate::segment::{Key, Kind, NEW, Segment, list, open, open_gate};
 use crate::step::step;
 use crate::sweep::{SweepReport, sweep};
 use crate::time::{Clock, SystemClock, day_of, iso};
@@ -20,6 +23,8 @@ use crate::time::{Clock, SystemClock, day_of, iso};
 /// How long it waits before it tries again to open a segment, after one could not be opened or written; and how often
 /// it looks whether its segment is still there.
 const AGAIN_MS: i64 = 30_000;
+/// How many numbers it tries for a new segment: the first is free, unless something else than a segment has its name.
+const NUMBERS: usize = 1000;
 
 /// How much a log keeps.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,7 +35,7 @@ pub struct Limits {
     pub keep_days: u32,
     /// Past this in all, the oldest compressed segments are removed.
     pub total_bytes: u64,
-    /// A longer text is cut.
+    /// A longer text is cut. `Reader` passes over a line of more than half a MiB, so this is to be far less.
     pub line_bytes: usize,
 }
 
@@ -91,6 +96,8 @@ impl Options {
 }
 
 /// A log. Its clones are the same one.
+///
+/// It is the process's that opened it: in a child that was forked and runs no other program, it does nothing.
 #[derive(Clone)]
 pub struct Log(Arc<Inner>);
 
@@ -110,8 +117,11 @@ const OS: Os = Os {
 struct Inner {
     options: Options,
     os: Os,
+    /// The process that opened it.
+    pid: u32,
     writer: Mutex<Writer>,
-    /// The file `writer` writes to, for a panic that cannot have `writer`. Locked only to read or change it.
+    /// The file `writer` writes to, for a panic that cannot have `writer`. Locked only to read or change it. It has the
+    /// next one before `writer` lets go of the one before: whoever has a file here has it locked (lock.rs).
     spare: Mutex<Option<Arc<File>>>,
     dropped: AtomicU64,
     sweeper: Mutex<Sweeper>,
@@ -119,8 +129,9 @@ struct Inner {
 
 #[derive(Default)]
 struct Writer {
+    /// While no other can be opened, the one that is done.
     open: Option<Open>,
-    /// When the last segment could not be opened.
+    /// When the next segment could not be opened, if none was since.
     failed_at: Option<i64>,
     /// The lines not written since the last that was, and why.
     lost: u64,
@@ -135,8 +146,8 @@ struct Open {
     size: u64,
     /// Whether it ends within a line.
     torn: bool,
-    /// Since when nothing could be written to it.
-    failed_at: Option<i64>,
+    /// Since when nothing can be written to it, and why not.
+    failed: Option<(i64, io::ErrorKind)>,
     /// When it was last known to be at its path.
     seen_at: i64,
 }
@@ -168,6 +179,7 @@ impl Log {
         let log = Log(Arc::new(Inner {
             options,
             os,
+            pid: std::process::id(),
             writer: Mutex::default(),
             spare: Mutex::default(),
             dropped: AtomicU64::new(0),
@@ -199,14 +211,14 @@ impl Log {
     /// a plugin's output.
     pub fn only_mirror(&self, level: Level, text: &str) {
         let of = &self.0.options;
-        if level <= of.min_level {
+        if level <= of.min_level && !self.0.is_forked() {
             self.0.show(of.clock.now_ms(), level, &of.redactor.redact(text), false);
         }
     }
 
     fn log(&self, level: Level, from: &str, text: &str, shown: Option<&str>, always: bool) {
         let of = &self.0.options;
-        if level > of.min_level {
+        if level > of.min_level || self.0.is_forked() {
             return;
         }
         let now = of.clock.now_ms();
@@ -241,41 +253,39 @@ impl Log {
 
     /// Compresses and removes the old segments now, in this thread. `WouldBlock` while another does.
     pub fn sweep_now(&self) -> io::Result<SweepReport> {
+        if self.0.is_forked() {
+            return Err(io::Error::other("the log is another process's"));
+        }
         self.0.sweep()
     }
 
-    /// Writes the line of a panic. It waits for nothing: the thread that panicked may hold what it would wait for, and
-    /// the program goes on to its other hooks, or ends, after it.
+    /// Writes the line of a panic, to the file that is open and whatever its day and size are. It waits for nothing: the
+    /// thread that panicked may hold what it would wait for, and the program goes on to its other hooks, or ends, after it.
     pub(crate) fn panicked(&self, place: &str, why: &str) {
-        let of = &self.0.options;
-        let now = of.clock.now_ms();
-        let text = match of.redactor.redact_at_once(why) {
+        let me = &self.0;
+        if me.is_forked() {
+            return;
+        }
+        let text = match me.options.redactor.redact_at_once(why) {
             Some(why) => format!("panicked at {place}: {why}"),
             None => format!("panicked at {place}"),
         };
-        let writer = match self.0.writer.try_lock() {
+        // Not by the program's clock, which may wait too.
+        let line = me.line(SystemClock.now_ms(), Level::Error, "panic", &text);
+        let writer = match me.writer.try_lock() {
             Ok(writer) => Some(writer),
             Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
             Err(TryLockError::WouldBlock) => None,
         };
-        if let Some(mut writer) = writer {
-            self.0.put(&mut writer, now, Level::Error, "panic", &text);
-            return;
-        }
-        // Another thread may be changing it, which it does at once.
-        let spare = (0..1000).find_map(|_| match self.0.spare.try_lock() {
-            Ok(file) => Some(file.clone()),
-            Err(TryLockError::Poisoned(p)) => Some(p.into_inner().clone()),
-            Err(TryLockError::WouldBlock) => {
-                std::hint::spin_loop();
-                None
-            }
-        });
-        step("spared");
-        if let Some(Some(file)) = spare {
-            // Whoever holds the writer may have left half a line.
-            let line = self.0.line(now, Level::Error, "panic", &text);
-            let _ = (&*file).write_all(format!("\n{line}\n").as_bytes());
+        let written = match writer {
+            Some(mut w) => w.open.as_mut().map(|open| open.write(me.os, &line)),
+            // Whoever has the writer may have left half a line.
+            None => me
+                .spared()
+                .map(|file| (&*file).write_all(format!("\n{line}\n").as_bytes())),
+        };
+        if !matches!(written, Some(Ok(()))) {
+            me.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -300,6 +310,26 @@ impl Log {
 }
 
 impl Inner {
+    /// Whether this is a child of the process that opened the log.
+    fn is_forked(&self) -> bool {
+        std::process::id() != self.pid
+    }
+
+    /// The file that is open, for a panic while another thread, or its own, has the writer.
+    fn spared(&self) -> Option<Arc<File>> {
+        // Whoever changes it is done at once.
+        let file = (0..1000).find_map(|_| match self.spare.try_lock() {
+            Ok(file) => Some(file.clone()),
+            Err(TryLockError::Poisoned(p)) => Some(p.into_inner().clone()),
+            Err(TryLockError::WouldBlock) => {
+                std::hint::spin_loop();
+                None
+            }
+        });
+        step("spared");
+        file.flatten()
+    }
+
     fn show(&self, now: i64, level: Level, text: &str, always: bool) {
         let (Mirror::Stdout { prefix, all } | Mirror::Stderr { prefix, all }) = self.options.mirror else {
             return;
@@ -364,32 +394,21 @@ impl Inner {
 
     /// Makes sure that there is a segment to write a line of `now` to. Gives whether it is a new one.
     fn ready(&self, w: &mut Writer, now: i64) -> io::Result<bool> {
-        if let Some(open) = &mut w.open {
-            let full = day_of(now) > open.key.day || open.size >= self.options.limits.segment_bytes;
-            let failing = open.failed_at.is_some_and(|t| is_time(t, now));
-            if !full && !failing {
-                if !is_time(open.seen_at, now) {
-                    return Ok(false);
-                }
-                open.seen_at = now;
-                if is_at(&open.file, &open.path) {
-                    return Ok(false);
-                }
-            }
-            // At once, so that the sweep can have it.
-            unlock(&open.file);
-            w.open = None;
-            step("switching");
-        } else if w.failed_at.is_some_and(|t| !is_time(t, now)) {
+        if w.failed_at.is_some_and(|t| !is_time(t, now)) {
             return Err(io::Error::other(w.why.clone()));
         }
+        if let Some(open) = &mut w.open
+            && !self.is_done(open, now)
+        {
+            w.failed_at = None;
+            return Ok(false);
+        }
+        step("switching");
         let opened = self.open_segment(now);
         step("opened");
-        let file = opened.as_ref().ok().map(|o| o.file.clone());
-        let before = std::mem::replace(&mut *lock(&self.spare), file);
-        drop(before);
         match opened {
             Ok(open) => {
+                *lock(&self.spare) = Some(open.file.clone());
                 w.open = Some(open);
                 w.failed_at = None;
                 Ok(true)
@@ -402,10 +421,34 @@ impl Inner {
         }
     }
 
+    /// Whether a line of `now` goes to another segment.
+    fn is_done(&self, open: &mut Open, now: i64) -> bool {
+        if day_of(now) > open.key.day || open.size >= self.options.limits.segment_bytes {
+            return true;
+        }
+        // Another may do where this one fails, but not on a full disk; and where a new one fails too, no third is made.
+        let full = [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded];
+        let fails = open
+            .failed
+            .is_some_and(|(t, why)| is_time(t, now) && !full.contains(&why));
+        if fails && open.size > 0 {
+            return true;
+        }
+        if !is_time(open.seen_at, now) {
+            return false;
+        }
+        open.seen_at = now;
+        // What cannot be told now is asked again.
+        !is_at(&open.file, &open.path).unwrap_or(true)
+    }
+
     /// Goes on with the newest segment that no process writes, if it is of today and not full; else makes the next.
     fn open_segment(&self, now: i64) -> io::Result<Open> {
         let dir = &self.options.dir;
         make_dir(dir)?;
+        // Locked until the segment is, at the end: no other process is given its number, and none is compressed meanwhile.
+        let gate = open_gate(dir, NEW)?;
+        wait(&gate, self.os.try_lock)?;
         let (all, alone) = list(dir)?;
         step("listed");
         if alone {
@@ -413,43 +456,27 @@ impl Inner {
         }
         // No segment is dated before another that is there, whatever the clock says: they are read in this order.
         let day = all.last().map_or(0, |s| s.key.day).max(day_of(now));
-        for s in all.iter().rev().take_while(|s| s.key.day == day) {
-            // Past one that is done, its lines would be read before older ones.
-            if s.plain.is_none_or(|size| size >= self.options.limits.segment_bytes) {
-                break;
-            }
-            let path = s.key.path(dir, Kind::Plain);
-            let Ok(file) = open(File::options().read(true).append(true), &path) else {
-                continue;
-            };
-            match (self.os.try_lock)(&file) {
-                // Compressed since, by a sweep that had it: there is another file at its path, or none.
-                Locked::Yes if is_at(&file, &path) => {
-                    if let Ok(open) = Open::of(s.key, path, file, now) {
-                        return Ok(open);
-                    }
-                }
-                Locked::Unsupported => break,
-                _ => {}
-            }
+        if let Some(open) = self.go_on(&all, day, now)? {
+            return Ok(open);
         }
         let last = all.iter().rev().find(|s| s.key.day == day);
         let mut key = Key {
             day,
             number: last.map_or(0, |s| s.key.number + 1),
         };
-        loop {
+        for _ in 0..NUMBERS {
             let path = key.path(dir, Kind::Plain);
             match open(File::options().read(true).append(true).create_new(true), &path) {
                 Ok(file) => {
                     step("made");
-                    let mine = match (self.os.try_lock)(&file) {
-                        Locked::Yes => is_at(&file, &path),
+                    let mine = match (self.os.try_lock)(&file)? {
+                        Locked::Yes => is_at(&file, &path)?,
+                        // By a sweep that saw it first.
                         Locked::Busy => false,
                         Locked::Unsupported => true,
                     };
-                    // Unless another process had this number in the meantime, and it was compressed already.
-                    if mine && !key.path(dir, Kind::Gz).exists() {
+                    // Where there are no locks, another process may have had this number, and it was compressed already.
+                    if mine && !key.path(dir, Kind::Gz).try_exists()? {
                         return Open::of(key, path, file, now);
                     }
                     if mine {
@@ -461,6 +488,30 @@ impl Inner {
             }
             key.number += 1;
         }
+        Err(io::Error::other("no number is free for the next file"))
+    }
+
+    /// The newest segment of `day` that no process writes, if it is not full.
+    fn go_on(&self, all: &[Segment], day: u32, now: i64) -> io::Result<Option<Open>> {
+        for s in all.iter().rev().take_while(|s| s.key.day == day) {
+            // Past one that is done, its lines would be read before older ones. One that was compressed is, whatever is
+            // beside it: what is written there would take its place.
+            if s.gz.is_some() || s.plain.is_none_or(|size| size >= self.options.limits.segment_bytes) {
+                break;
+            }
+            let path = s.key.path(&self.options.dir, Kind::Plain);
+            let Ok(file) = open(File::options().read(true).append(true), &path) else {
+                break;
+            };
+            match (self.os.try_lock)(&file)? {
+                Locked::Yes if is_at(&file, &path)? && narrow_file(&file).is_ok() => {
+                    return Open::of(s.key, path, file, now).map(Some);
+                }
+                Locked::Busy => {}
+                _ => break,
+            }
+        }
+        Ok(None)
     }
 
     fn sweep(&self) -> io::Result<SweepReport> {
@@ -515,7 +566,7 @@ impl Open {
             file: Arc::new(file),
             size,
             torn: last != *b"\n",
-            failed_at: None,
+            failed: None,
             seen_at: now,
         })
     }
@@ -523,7 +574,8 @@ impl Open {
     /// Writes a line at the end.
     fn add(&mut self, os: Os, now: i64, line: &str) -> io::Result<()> {
         let done = self.write(os, line);
-        self.failed_at = done.as_ref().err().map(|_| self.failed_at.unwrap_or(now));
+        let since = self.failed.map_or(now, |(t, _)| t);
+        self.failed = done.as_ref().err().map(|e| (since, e.kind()));
         done
     }
 
@@ -569,6 +621,20 @@ fn narrow(dir: &Path) {
     let _ = dir;
 }
 
+/// Keeps them from reading a segment that was there, which another program may have made.
+fn narrow_file(file: &File) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file.metadata()?.permissions().mode() & 0o077 != 0 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+    Ok(())
+}
+
 static GLOBAL: OnceLock<Log> = OnceLock::new();
 
 /// Makes `log` the program's own, for the rest of its life. False when it has one already.
@@ -584,12 +650,30 @@ pub fn global() -> Option<&'static Log> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::step::tempdir;
     use std::cell::Cell;
+    use std::sync::atomic::AtomicI64;
 
     fn options(dir: &Path) -> Options {
         Options {
             sweep: Sweep::Off,
             ..Options::new(dir)
+        }
+    }
+
+    /// A clock that stands still until it is moved.
+    #[derive(Default)]
+    struct At(AtomicI64);
+
+    impl At {
+        fn add(&self, ms: i64) {
+            self.0.fetch_add(ms, Ordering::SeqCst);
+        }
+    }
+
+    impl Clock for At {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
         }
     }
 
@@ -599,10 +683,10 @@ mod tests {
 
     #[test]
     fn without_locks_each_log_makes_a_segment_of_its_own() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir();
         for _ in 0..3 {
             let os = Os {
-                try_lock: |_| Locked::Unsupported,
+                try_lock: |_| Ok(Locked::Unsupported),
                 ..OS
             };
             let log = Log::open_with(options(tmp.path()), os);
@@ -615,13 +699,17 @@ mod tests {
     thread_local! {
         /// How many bytes the disk has room for.
         static ROOM: Cell<usize> = const { Cell::new(usize::MAX) };
+        /// What it says when it has none.
+        static WHY: Cell<io::ErrorKind> = const { Cell::new(io::ErrorKind::StorageFull) };
+        /// How often `every_other_fails` was asked.
+        static ASKED: Cell<u32> = const { Cell::new(0) };
     }
 
     /// Writes what there is room for, as a disk that fills up does.
     fn write_in_room(file: &File, bytes: &[u8]) -> io::Result<usize> {
         let n = bytes.len().min(ROOM.get());
         if n == 0 {
-            return Err(io::ErrorKind::StorageFull.into());
+            return Err(WHY.get().into());
         }
         ROOM.set(ROOM.get() - n);
         (OS.write)(file, &bytes[..n])
@@ -629,7 +717,7 @@ mod tests {
 
     #[test]
     fn half_a_line_is_set_apart_from_the_next_once_the_same_file_has_room() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir();
         let os = Os {
             write: write_in_room,
             ..OS
@@ -656,8 +744,103 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_that_fails_is_left_for_one_other_and_on_a_full_disk_for_none() {
+        for (why, want) in [(io::ErrorKind::Other, 2), (io::ErrorKind::StorageFull, 1)] {
+            let tmp = tempdir();
+            let clock = Arc::new(At::default());
+            let o = Options {
+                clock: clock.clone(),
+                ..options(tmp.path())
+            };
+            let os = Os {
+                write: write_in_room,
+                ..OS
+            };
+            let log = Log::open_with(o, os);
+            log.write(Level::Info, "x", "one");
+            WHY.set(why);
+            ROOM.set(0);
+            for _ in 0..5 {
+                clock.add(AGAIN_MS);
+                log.write(Level::Info, "x", "lost");
+            }
+            assert_eq!((log.dropped(), files(tmp.path()).len()), (5, want));
+            ROOM.set(usize::MAX);
+            log.write(Level::Info, "x", "two");
+            assert_eq!((log.dropped(), files(tmp.path()).len()), (5, want));
+        }
+    }
+
+    /// Of the gate it can be told, and of the segment after it not.
+    fn every_other_fails(file: &File) -> io::Result<Locked> {
+        ASKED.set(ASKED.get() + 1);
+        if ASKED.get() % 2 == 0 {
+            return Err(io::ErrorKind::Other.into());
+        }
+        (OS.try_lock)(file)
+    }
+
+    #[test]
+    fn a_segment_of_which_it_cannot_be_told_whether_another_writes_it_is_not_written() {
+        let tmp = tempdir();
+        let clock = Arc::new(At::default());
+        let o = Options {
+            clock: clock.clone(),
+            ..options(tmp.path())
+        };
+        let os = Os {
+            try_lock: every_other_fails,
+            ..OS
+        };
+        let log = Log::open_with(o, os);
+        for _ in 0..3 {
+            log.write(Level::Info, "x", "lost");
+            clock.add(AGAIN_MS);
+        }
+        // The same is tried each time.
+        assert_eq!((log.dropped(), files(tmp.path()).len()), (3, 1));
+        assert_eq!(list(tmp.path()).unwrap().0[0].plain, Some(0));
+    }
+
+    #[test]
+    fn who_keeps_the_gate_is_waited_for_once_and_not_by_each_line() {
+        let tmp = tempdir();
+        let gate = open_gate(tmp.path(), NEW).unwrap();
+        assert_eq!(try_lock(&gate).unwrap(), Locked::Yes);
+        let clock = Arc::new(At::default());
+        let log = Log::open(Options {
+            clock: clock.clone(),
+            ..options(tmp.path())
+        });
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            log.write(Level::Info, "x", "lost");
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!((log.dropped(), files(tmp.path()).len()), (10, 0));
+        drop(gate);
+        clock.add(AGAIN_MS);
+        log.write(Level::Info, "x", "one");
+        assert_eq!((log.dropped(), files(tmp.path()).len()), (10, 1));
+    }
+
+    #[test]
+    fn it_does_not_look_for_a_number_for_ever() {
+        let tmp = tempdir();
+        for n in 0..NUMBERS {
+            fs::create_dir(tmp.path().join(format!("19700101-{n:03}.jsonl"))).unwrap();
+        }
+        let log = Log::open(Options {
+            clock: Arc::new(At::default()),
+            ..options(tmp.path())
+        });
+        log.write(Level::Info, "x", "lost");
+        assert_eq!((log.dropped(), files(tmp.path()).len()), (1, 0));
+    }
+
+    #[test]
     fn a_segment_that_was_compressed_in_the_meantime_is_not_made_again() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir();
         let day = day_of(SystemClock.now_ms());
         // As if it was not there yet when the folder was read: a folder is no segment.
         fs::create_dir(tmp.path().join(format!("{day}-000.jsonl.gz"))).unwrap();

@@ -6,14 +6,13 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use gasho_log::{Level, Log, Sweep};
-use tempfile::tempdir;
 
-use crate::common::{At, DAY, NOW, names, options, put_gz, text, texts};
+use crate::common::{At, DAY, NOW, names, options, put_gz, tempdir, text, texts};
 
 #[test]
 fn the_day_before_is_compressed_whole_once_a_line_of_the_next_day_is_written() {
     for thread in [false, true] {
-        let tmp = tempdir().unwrap();
+        let tmp = tempdir();
         let clock = At::new(NOW);
         let mut o = options(tmp.path(), &clock);
         if thread {
@@ -44,7 +43,7 @@ fn the_day_before_is_compressed_whole_once_a_line_of_the_next_day_is_written() {
 
 #[test]
 fn only_what_is_older_than_30_days_is_removed() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::new(NOW);
     let log = Log::open(options(tmp.path(), &clock));
     log.write(Level::Info, "x", "one");
@@ -85,7 +84,7 @@ fn only_what_is_older_than_30_days_is_removed() {
 
 #[test]
 fn past_the_total_the_oldest_go_first_and_the_one_being_written_stays() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::new(NOW);
     for day in 27..=31 {
         fs::write(tmp.path().join(format!("202612{day}-000.jsonl.gz")), [0; 400]).unwrap();
@@ -112,7 +111,7 @@ fn past_the_total_the_oldest_go_first_and_the_one_being_written_stays() {
 
 #[test]
 fn a_segment_that_another_log_writes_is_left_until_that_one_ends() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::new(NOW);
     let a = Log::open(options(tmp.path(), &clock));
     a.write(Level::Info, "a", "one");
@@ -132,7 +131,7 @@ fn a_segment_that_another_log_writes_is_left_until_that_one_ends() {
 
 #[test]
 fn a_sweep_that_ended_on_the_way_is_put_right() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let whole = "one\ntwo\n";
     // Ended while it compressed.
     fs::write(tmp.path().join("20261230-000.jsonl"), whole).unwrap();

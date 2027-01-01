@@ -9,6 +9,10 @@ use crate::write::global;
 
 /// From now on, a panic is written to the program's own log (`global`), with where and why, after what the hook before
 /// this one does with it.
+///
+/// Writing it waits for nothing that the thread that panicked may hold: it goes to the end of the file that is open, by
+/// the system's clock, and if the redactor cannot be had, without the why. What the hook before does is its own: one that
+/// waits keeps this one from being reached.
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -74,14 +78,17 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let name = module_path!().split_once("::").unwrap().1;
             let name = format!("{name}::a_panic_while_the_log_is_held_is_written_and_the_hook_after_it_runs");
-            let mut child = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", &name])
-                .env(DIR, tmp.path())
-                .env(HELD, held)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
+            let mut child = {
+                let _alone = crate::step::alone();
+                Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &name])
+                    .env(DIR, tmp.path())
+                    .env(HELD, held)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap()
+            };
             let until = Instant::now() + Duration::from_secs(60);
             let ended = loop {
                 if let Some(status) = child.try_wait().unwrap() {

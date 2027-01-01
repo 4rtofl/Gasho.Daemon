@@ -181,7 +181,7 @@ jobs:
         run: |
           for target in wasm32-unknown-unknown aarch64-apple-ios aarch64-linux-android; do
             rustup target add "$target"
-            cargo clippy -p gasho-log --target "$target" --locked -- -D warnings
+            cargo clippy -p gasho-log --target "$target" --all-targets --locked -- -D warnings
           done
 
   # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests

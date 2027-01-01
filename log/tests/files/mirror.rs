@@ -3,9 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use gasho_log::{Level, Log, Mirror, Options};
-use tempfile::tempdir;
 
-use crate::common::{again, child, names, texts};
+use crate::common::{again, child, names, output, texts};
 
 fn lines_with(all: bool, name: &str) -> (Vec<String>, Vec<String>) {
     if let Some(dir) = child() {
@@ -27,8 +26,8 @@ fn lines_with(all: bool, name: &str) -> (Vec<String>, Vec<String>) {
         log.only_mirror(Level::Warn, "a plugin warns");
         std::process::exit(0);
     }
-    let tmp = tempdir().unwrap();
-    let out = again(name, tmp.path()).output().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let out = output(&mut again(name, tmp.path()));
     let shown = String::from_utf8(out.stdout).unwrap();
     // What the test harness itself prints is not the log's.
     let shown = shown

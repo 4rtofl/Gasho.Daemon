@@ -12,10 +12,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
-use tempfile::tempdir;
-
 use crate::lock::try_lock;
-use crate::step::{at, forget};
+use crate::step::{alone, at, forget, tempdir};
 use crate::sweep::sweep;
 use crate::{Clock, Level, Limits, Log, Options, Query, Reader, Sweep, SweepReport};
 
@@ -87,7 +85,7 @@ fn is_killed<T>(f: impl FnOnce() -> T) -> bool {
 // right after it made its file, before it can see that.
 #[test]
 fn a_number_that_another_used_meanwhile_does_not_cost_what_was_written_under_it() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::now();
     let written = Rc::new(Cell::new(false));
     at("listed", {
@@ -117,7 +115,7 @@ fn a_number_that_another_used_meanwhile_does_not_cost_what_was_written_under_it(
 
 #[test]
 fn an_empty_segment_beside_its_compressed_one_goes_and_not_the_other() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::now();
     open(tmp.path(), &clock).write(Level::Info, "x", "kept");
     assert_eq!(swept(tmp.path()).unwrap().sealed, 1);
@@ -130,7 +128,7 @@ fn an_empty_segment_beside_its_compressed_one_goes_and_not_the_other() {
 
 #[test]
 fn a_sweep_right_after_a_segment_is_made_does_not_take_it_from_the_one_that_makes_it() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::now();
     let dir = tmp.path().to_path_buf();
     at("made", move || drop(swept(&dir)));
@@ -146,7 +144,7 @@ fn a_sweep_right_after_a_segment_is_made_does_not_take_it_from_the_one_that_make
 #[test]
 fn a_panic_during_a_switch_is_not_lost_to_a_sweep() {
     for place in ["switching", "opened"] {
-        let tmp = tempdir().unwrap();
+        let tmp = tempdir();
         let clock = At::now();
         let log = open(tmp.path(), &clock);
         log.write(Level::Info, "x", "one");
@@ -180,7 +178,7 @@ fn a_panic_during_a_switch_is_not_lost_to_a_sweep() {
 // The thread that panics has found the file, and before it writes to it the writer switches, and what it left is swept.
 #[test]
 fn a_panic_that_found_its_file_before_a_switch_is_not_lost_to_a_sweep() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::now();
     let log: &'static Log = Box::leak(Box::new(open(tmp.path(), &clock)));
     log.write(Level::Info, "x", "one");
@@ -205,7 +203,7 @@ fn a_panic_that_found_its_file_before_a_switch_is_not_lost_to_a_sweep() {
 // Only what is there already may be needed: the thread that panicked may hold what anything else waits for.
 #[test]
 fn a_panic_switches_nothing_and_asks_no_clock_of_the_program() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::now();
     let log = open(tmp.path(), &clock);
     log.write(Level::Info, "x", "one");
@@ -225,7 +223,7 @@ fn a_panic_switches_nothing_and_asks_no_clock_of_the_program() {
 fn a_reader_does_not_pass_over_a_segment_that_is_compressed_while_it_lists_them() {
     // At the first time that it gets to the segment's name, and at the second, if it reads the folder again.
     for before in [0, 1] {
-        let tmp = tempdir().unwrap();
+        let tmp = tempdir();
         let clock = At::now();
         open(tmp.path(), &clock).write(Level::Info, "x", "one");
         for _ in 0..before {
@@ -241,7 +239,7 @@ fn a_reader_does_not_pass_over_a_segment_that_is_compressed_while_it_lists_them(
 #[test]
 fn a_sweep_killed_on_the_way_loses_nothing_and_the_next_puts_it_right() {
     for place in ["packed", "published"] {
-        let tmp = tempdir().unwrap();
+        let tmp = tempdir();
         open(tmp.path(), &At::now()).write(Level::Info, "x", "one");
         at(place, killed);
         assert!(is_killed(|| swept(tmp.path())), "{place}");
@@ -265,11 +263,12 @@ fn a_child_that_was_forked_writes_nothing_and_waits_for_nothing() {
         fn _exit(code: i32) -> !;
     }
     const WNOHANG: i32 = 1;
-    let tmp = tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let clock = At::now();
     let log = open(tmp.path(), &clock);
     log.write(Level::Info, "x", "one");
     let writes = log.hold();
+    let alone = alone();
     // SAFETY: the child calls only what must return at once, and ends.
     let child = unsafe { fork() };
     if child == 0 {
@@ -294,6 +293,7 @@ fn a_child_that_was_forked_writes_nothing_and_waits_for_nothing() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    drop(alone);
     assert_eq!(status >> 8, 7);
     // The segment is still this log's: another makes its own.
     open(tmp.path(), &clock).write(Level::Info, "y", "two");
@@ -304,7 +304,7 @@ fn a_child_that_was_forked_writes_nothing_and_waits_for_nothing() {
 
 #[test]
 fn a_sweep_asked_for_while_one_runs_is_run_after_it() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let log = open(tmp.path(), &At::now());
     std::fs::write(tmp.path().join("20270101-000.jsonl"), "\n").unwrap();
     let (dir, asks) = (tmp.path().to_path_buf(), log.clone());

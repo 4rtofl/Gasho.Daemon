@@ -6,17 +6,30 @@
 //
 // A cursor is a place in the lines of a segment. A segment keeps its name, its lines are only added to, and compressing
 // it changes none of them, so that a cursor says the same place ever after.
+//
+// What a page costs does not depend on what is in the files: a segment is read from its end, a piece at a time, a line has
+// a most that is looked at, and what a compressed segment is unpacked to has one too.
+use std::borrow::Cow;
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::str::FromStr;
 
 use flate2::read::GzDecoder;
 
 use crate::line::{Level, Line};
-use crate::segment::{Key, Kind, list};
+use crate::segment::{Key, Kind, State, list_for_reader, state};
 use crate::time::{day_of, parse_iso};
+use crate::write::Limits;
+
+/// How much of a file is read at once.
+const PIECE: u64 = 64 << 10;
+/// A longer line is passed over. One has 8 KiB of text (`Limits::line_bytes`), each byte of which JSON may make six.
+const LONGEST: u64 = 512 << 10;
+/// How much earlier than its last line a file may be said to have been written: by a disk that counts in seconds, or
+/// another computer's clock.
+const EARLIER_MS: i64 = 3_600_000;
 
 /// Where a page goes on: before this place. As text, `20270102-003:48211`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -58,7 +71,8 @@ impl FromStr for Cursor {
     }
 }
 
-/// What to read. A page ends at the first of its three limits, and always goes on by a line at least.
+/// What to read. A page ends at the first of its three limits. It always goes on by a line at least, so that its `next` is
+/// older than its `before`: so each limit may be exceeded by that one line, which is half a MiB long at most.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Query {
     /// The `next` of the page before; None for the newest lines.
@@ -101,14 +115,27 @@ pub struct Page {
     pub lines: Vec<Line>,
     /// Where the next page goes on, even when this one found nothing; None when there is nothing older.
     pub next: Option<Cursor>,
-    /// What was looked at and is no line, as one that was cut short, and the segments that could not be read whole.
+    /// What was looked at and is no line, as one that was cut short or is longer than half a MiB, and the segments that
+    /// could not be read whole: of a compressed one that is broken, or unpacks to more than a segment can be, what comes
+    /// before that is read. What follows the last line break of a segment is not counted: it is being written.
     pub skipped: u32,
 }
 
 pub struct Reader {
     dir: PathBuf,
-    /// The segment read last, when it was a compressed one.
-    unpacked: Option<(Key, Vec<u8>)>,
+    /// The most that a compressed segment is unpacked to.
+    most: u64,
+    /// The compressed segment read last.
+    unpacked: Option<Unpacked>,
+}
+
+struct Unpacked {
+    key: Key,
+    /// The file's.
+    state: State,
+    lines: Vec<u8>,
+    /// Whether these are all, or it is broken or too large.
+    whole: bool,
 }
 
 /// What a page looks for.
@@ -137,9 +164,16 @@ impl Wanted<'_> {
 }
 
 impl Reader {
+    /// Reads the log in `dir`, of a program that has the `Limits` that are there by default.
     pub fn new(dir: impl Into<PathBuf>) -> Reader {
+        Reader::with_limits(dir, &Limits::default())
+    }
+
+    /// Reads the log of a program with other `Limits`: a compressed segment is unpacked up to four times `segment_bytes`.
+    pub fn with_limits(dir: impl Into<PathBuf>, limits: &Limits) -> Reader {
         Reader {
             dir: dir.into(),
+            most: limits.segment_bytes.saturating_mul(4),
             unpacked: None,
         }
     }
@@ -147,17 +181,20 @@ impl Reader {
     /// Reads a page. A folder that is not there has no lines. It reads files, and may unpack one: a while, for a thread
     /// that waits for nothing.
     pub fn page(&mut self, q: &Query) -> io::Result<Page> {
-        let all = match list(&self.dir) {
-            Ok((all, _)) => all,
+        let all = match list_for_reader(&self.dir) {
+            Ok(all) => all,
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
-        // No line is of a later day than its segment.
-        let since = q.since_ms.map_or(0, day_of);
+        // A segment has lines of the days after its own too, as of a panic: only what was last written before goes.
+        let older = |day: u32, written_ms: i64| {
+            q.since_ms
+                .is_some_and(|t| day < day_of(t) && written_ms.saturating_add(EARLIER_MS) < t)
+        };
         let keys: Vec<Key> = all
             .iter()
             .rev()
-            .filter(|s| (s.plain.is_some() || s.gz.is_some()) && s.key.day >= since)
+            .filter(|s| (s.plain.is_some() || s.gz.is_some()) && !older(s.key.day, s.written_ms))
             .map(|s| s.key)
             .filter(|k| q.before.is_none_or(|b| *k <= b.key))
             .collect();
@@ -169,8 +206,11 @@ impl Reader {
         let (mut scanned, mut given) = (0, 0);
         for (i, key) in keys.iter().enumerate() {
             let before = q.before.filter(|b| b.key == *key).map(|b| b.offset);
-            let held = match self.lines_of(*key, before, &mut page.skipped) {
-                Ok(held) => held,
+            let (mut held, mut at) = match self.open(*key, before) {
+                Ok((held, at, whole)) => {
+                    page.skipped += u32::from(!whole);
+                    (held, at)
+                }
                 // Removed since: what is older goes on.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(_) => {
@@ -178,32 +218,31 @@ impl Reader {
                     continue;
                 }
             };
-            let next = |at: usize| {
-                (at > 0 || i + 1 < keys.len()).then_some(Cursor {
-                    key: *key,
-                    offset: at as u64,
-                })
-            };
-            // Past the last line break: what follows it is being written, or was cut short.
-            let mut at = held.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
+            let next = |at: u64| (at > 0 || i + 1 < keys.len()).then_some(Cursor { key: *key, offset: at });
             while at > 0 {
-                let start = held[..at - 1].iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
-                let line = &held[start..at - 1];
-                match wanted.of(line) {
-                    Ok(Some(line)) => {
-                        let size = line.text.len() + line.from.len();
-                        if !page.lines.is_empty() && given + size > q.text_bytes {
-                            page.next = next(at);
-                            return Ok(page);
+                let Ok((start, found)) = held.before(at) else {
+                    page.skipped += 1;
+                    break;
+                };
+                match found {
+                    Found::Line(line) => match wanted.of(line) {
+                        Ok(Some(line)) => {
+                            let size = line.text.len() + line.from.len();
+                            if !page.lines.is_empty() && given + size > q.text_bytes {
+                                page.next = next(at);
+                                return Ok(page);
+                            }
+                            given += size;
+                            page.lines.push(line);
                         }
-                        given += size;
-                        page.lines.push(line);
-                    }
-                    Ok(None) => {}
-                    // A panic starts its line with a line break.
-                    Err(()) => page.skipped += u32::from(!line.is_empty()),
+                        Ok(None) => {}
+                        // A panic starts its line with a line break.
+                        Err(()) => page.skipped += u32::from(!line.is_empty()),
+                    },
+                    Found::TooLong => page.skipped += 1,
+                    Found::Rest => {}
                 }
-                scanned += (at - start) as u64;
+                scanned += at - start;
                 at = start;
                 if page.lines.len() >= q.limit.max(1) || given >= q.text_bytes.max(1) || scanned >= q.scan_bytes {
                     page.next = next(at);
@@ -214,39 +253,221 @@ impl Reader {
         Ok(page)
     }
 
-    /// The lines of a segment as they were written, up to `before`.
-    fn lines_of(&mut self, key: Key, before: Option<u64>, skipped: &mut u32) -> io::Result<&[u8]> {
-        let plain = File::open(key.path(&self.dir, Kind::Plain));
-        let bytes = match plain {
+    /// The lines of a segment as they were written, where to go on in them from, and whether they are all.
+    fn open(&mut self, key: Key, before: Option<u64>) -> io::Result<(Back<'_>, u64, bool)> {
+        let upto = |len: u64| before.map_or(len, |b| b.min(len));
+        match File::open(key.path(&self.dir, Kind::Plain)) {
             Ok(file) => {
-                let mut bytes = Vec::new();
-                file.take(before.unwrap_or(u64::MAX)).read_to_end(&mut bytes)?;
-                // Kept only to be given: a plain one is read again each time, as it grows.
-                &self.unpacked.insert((NONE, bytes)).1
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                // It is there before the plain one goes.
-                if self.unpacked.as_ref().is_none_or(|(k, _)| *k != key) {
-                    let file = File::open(key.path(&self.dir, Kind::Gz))?;
-                    let mut bytes = Vec::new();
-                    if GzDecoder::new(io::BufReader::new(file))
-                        .read_to_end(&mut bytes)
-                        .is_err()
-                    {
-                        *skipped += 1;
-                    }
-                    self.unpacked = Some((key, bytes));
+                let len = file.metadata()?.len();
+                // With nothing in it, it was made under a number that had been used, if a compressed one is there.
+                if len > 0 {
+                    let at = upto(len);
+                    let held = Back {
+                        file: Some(file),
+                        start: at,
+                        held: Cow::Owned(Vec::new()),
+                    };
+                    return Ok((held, at, true));
                 }
-                &self.unpacked.as_ref().expect("unpacked just now").1
             }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
+        }
+        // It is there before the plain one goes.
+        let file = File::open(key.path(&self.dir, Kind::Gz))?;
+        let state = state(&file)?;
+        let of = match self.unpacked.take() {
+            Some(of) if of.key == key && of.state == state => of,
+            _ => unpack(file, key, state, self.most),
         };
-        let end = before.map_or(bytes.len(), |b| {
-            bytes.len().min(usize::try_from(b).unwrap_or(usize::MAX))
-        });
-        Ok(&bytes[..end])
+        let of = self.unpacked.insert(of);
+        let held = Back {
+            file: None,
+            start: 0,
+            held: Cow::Borrowed(&of.lines),
+        };
+        Ok((held, upto(of.lines.len() as u64), of.whole))
     }
 }
 
-/// No segment's key.
-const NONE: Key = Key { day: 0, number: 0 };
+fn unpack(file: File, key: Key, state: State, most: u64) -> Unpacked {
+    let mut lines = Vec::new();
+    // One more, to tell whether there is more.
+    let read = GzDecoder::new(BufReader::new(file))
+        .take(most.saturating_add(1))
+        .read_to_end(&mut lines);
+    let whole = read.is_ok() && lines.len() as u64 <= most;
+    lines.truncate(usize::try_from(most).unwrap_or(usize::MAX));
+    Unpacked {
+        key,
+        state,
+        lines,
+        whole,
+    }
+}
+
+/// The lines of a segment, read from the end to the start.
+struct Back<'a> {
+    /// What is before `start`, if that is not all held.
+    file: Option<File>,
+    /// Where `held` starts.
+    start: u64,
+    held: Cow<'a, [u8]>,
+}
+
+/// What is before a place.
+enum Found<'a> {
+    /// What is between two line breaks, without them.
+    Line(&'a [u8]),
+    /// The end of what is longer than a line may be.
+    TooLong,
+    /// More of that, or what no line break follows.
+    Rest,
+}
+
+impl Back<'_> {
+    /// What is before `at`, which is not 0, and where that starts.
+    fn before(&mut self, at: u64) -> io::Result<(u64, Found<'_>)> {
+        // Elsewhere than past a line break, it is at the end of what is written, or within what is too long.
+        let ended = self.last_break(at - 1, at)?.is_some();
+        let end = at - u64::from(ended);
+        // With the line break before it.
+        let most = end.saturating_sub(LONGEST + 1);
+        let start = match self.last_break(most, end)? {
+            Some(at) => at + 1,
+            None if end <= LONGEST => 0,
+            None => {
+                let found = if ended { Found::TooLong } else { Found::Rest };
+                return Ok((end - LONGEST, found));
+            }
+        };
+        if !ended {
+            return Ok((start, Found::Rest));
+        }
+        let of = |at: u64| (at - self.start) as usize;
+        Ok((start, Found::Line(&self.held[of(start)..of(end)])))
+    }
+
+    /// The last line break from `from` on and before `to`, up to which all is held that was read.
+    fn last_break(&mut self, from: u64, to: u64) -> io::Result<Option<u64>> {
+        let mut upto = to;
+        loop {
+            let low = from.max(self.start);
+            if low < upto {
+                let part = &self.held[(low - self.start) as usize..(upto - self.start) as usize];
+                if let Some(i) = part.iter().rposition(|b| *b == b'\n') {
+                    return Ok(Some(low + i as u64));
+                }
+                upto = low;
+            }
+            if self.start <= from {
+                return Ok(None);
+            }
+            self.read_before(to)?;
+        }
+    }
+
+    /// Reads the piece before what is held, and lets go of what is held from `to` on.
+    fn read_before(&mut self, to: u64) -> io::Result<()> {
+        let Some(file) = &mut self.file else {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        };
+        let start = self.start.saturating_sub(PIECE);
+        let mut held = vec![0; (self.start - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut held)?;
+        held.extend_from_slice(&self.held[..(to - self.start) as usize]);
+        self.start = start;
+        self.held = Cow::Owned(held);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::time::{Duration, SystemTime};
+
+    use flate2::write::GzEncoder;
+
+    use super::*;
+    use crate::step::tempdir;
+
+    /// A line of `len` bytes.
+    fn line(len: u64) -> String {
+        let of = |pad: usize| {
+            let line = Line {
+                at: "2027-01-02T00:00:00.000Z".into(),
+                level: Level::Info,
+                from: "x".into(),
+                text: "a".repeat(pad),
+            };
+            line.to_json()
+        };
+        let line = of(len as usize - of(0).len());
+        assert_eq!(line.len() as u64, len);
+        line
+    }
+
+    fn gz(text: &str) -> Vec<u8> {
+        let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(text.as_bytes()).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn a_line_may_be_as_long_wherever_it_is_and_no_longer() {
+        let q = Query {
+            text_bytes: usize::MAX,
+            ..Query::default()
+        };
+        for (len, want) in [(LONGEST - 1, (3, 0)), (LONGEST, (3, 0)), (LONGEST + 1, (1, 2))] {
+            let long = line(len);
+            let text = format!("{long}\n{}\n{long}\n", line(100));
+            let tmp = tempdir();
+            std::fs::write(tmp.path().join("20270102-000.jsonl"), &text).unwrap();
+            let p = Reader::new(tmp.path()).page(&q).unwrap();
+            assert_eq!((p.lines.len(), p.skipped), want, "{len}");
+            std::fs::remove_file(tmp.path().join("20270102-000.jsonl")).unwrap();
+            std::fs::write(tmp.path().join("20270102-000.jsonl.gz"), gz(&text)).unwrap();
+            let p = Reader::new(tmp.path()).page(&q).unwrap();
+            assert_eq!((p.lines.len(), p.skipped), want, "{len}, compressed");
+        }
+    }
+
+    // A file of a few KiB may unpack to as many GiB.
+    #[test]
+    fn a_compressed_segment_is_unpacked_to_four_times_what_one_holds_and_no_further() {
+        let tmp = tempdir();
+        let limits = Limits {
+            segment_bytes: 1000,
+            ..Limits::default()
+        };
+        for (lines, want) in [(40, (40, 0)), (41, (40, 1))] {
+            let text = format!("{}\n", line(99)).repeat(lines);
+            std::fs::write(tmp.path().join("20270102-000.jsonl.gz"), gz(&text)).unwrap();
+            let mut reader = Reader::with_limits(tmp.path(), &limits);
+            for _ in 0..2 {
+                let p = reader.page(&Query::default()).unwrap();
+                assert_eq!((p.lines.len(), p.skipped), want);
+            }
+            assert_eq!(reader.unpacked.as_ref().unwrap().lines.len(), 4000);
+        }
+    }
+
+    // As after one of the same name was removed: what was unpacked before is another's.
+    #[test]
+    fn a_compressed_segment_that_is_another_by_now_is_read_again() {
+        let tmp = tempdir();
+        let mut reader = Reader::new(tmp.path());
+        for lines in 1..=3 {
+            let text = format!("{}\n", line(99)).repeat(lines);
+            let path = tmp.path().join("20270102-000.jsonl.gz");
+            std::fs::write(&path, gz(&text)).unwrap();
+            let written = SystemTime::UNIX_EPOCH + Duration::from_secs(lines as u64);
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(written).unwrap();
+            assert_eq!(reader.page(&Query::default()).unwrap().lines.len(), lines);
+        }
+    }
+}

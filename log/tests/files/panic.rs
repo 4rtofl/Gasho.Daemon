@@ -3,9 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use gasho_log::{Level, Log, Options, install_panic_hook, set_global};
-use tempfile::tempdir;
 
-use crate::common::{again, child, lines, names};
+use crate::common::{again, child, lines, names, output, quiet};
 
 #[test]
 fn a_panic_leaves_where_and_why_with_the_time_and_the_next_start_goes_on_after_it() {
@@ -14,18 +13,17 @@ fn a_panic_leaves_where_and_why_with_the_time_and_the_next_start_goes_on_after_i
         install_panic_hook();
         panic!("no way with token=abcdef");
     }
-    let tmp = tempdir().unwrap();
-    let out = again(
+    let tmp = tempfile::tempdir().unwrap();
+    let out = output(&mut again(
         "panic::a_panic_leaves_where_and_why_with_the_time_and_the_next_start_goes_on_after_it",
         tmp.path(),
-    )
-    .output()
-    .unwrap();
+    ));
     assert!(!out.status.success());
     // The hook before it still says it on stderr.
     let said = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     assert!(said.contains("no way with token=abcdef"), "{said}");
 
+    let _quiet = quiet();
     Log::open(Options::new(tmp.path())).start("again");
     let all: Vec<_> = names(tmp.path()).iter().flat_map(|n| lines(tmp.path(), n)).collect();
     assert_eq!(all.len(), 2);

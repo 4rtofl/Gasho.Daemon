@@ -5,13 +5,16 @@
 use std::fs;
 
 use gasho_log::{Level, Limits, Log, Options, Sweep};
-use tempfile::tempdir;
 
-use crate::common::{At, DAY, NOW, again, child, ended, lines, names, options, text, texts, until};
+#[cfg(unix)]
+use crate::common::output;
+use crate::common::{
+    At, DAY, NOW, again, child, ended, lines, names, options, quiet, start, tempdir, text, texts, until,
+};
 
 #[test]
 fn a_start_leaves_a_line_with_the_time_the_level_and_the_version() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("state/logs");
     let log = Log::open(options(&dir, &At::new(NOW)));
     log.start("gasho-x 1.2.3 started (pid 1)");
@@ -33,7 +36,7 @@ fn a_start_leaves_a_line_with_the_time_the_level_and_the_version() {
 #[test]
 fn a_folder_of_its_own_is_narrowed_and_one_with_other_files_is_left() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     for (name, other, want) in [("own", false, 0o700), ("shared", true, 0o755)] {
         let dir = tmp.path().join(name);
         fs::create_dir(&dir).unwrap();
@@ -52,7 +55,7 @@ fn a_folder_of_its_own_is_narrowed_and_one_with_other_files_is_left() {
 #[test]
 fn a_segment_gone_on_with_is_kept_from_others_even_in_a_folder_that_is_not() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(tmp.path().join("notes.txt"), "").unwrap();
     let file = tmp.path().join("20270102-000.jsonl");
@@ -65,7 +68,7 @@ fn a_segment_gone_on_with_is_kept_from_others_even_in_a_folder_that_is_not() {
 
 #[test]
 fn a_line_says_who_wrote_it_and_keeps_its_own_lines_in_one() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let log = Log::open(options(tmp.path(), &At::new(NOW)));
     log.write(Level::Error, "hub_client", "a\n\"b\"\tあ");
     log.write(Level::Debug, "hub_client", "not by default");
@@ -79,7 +82,7 @@ fn a_line_says_who_wrote_it_and_keeps_its_own_lines_in_one() {
 
 #[test]
 fn a_restart_goes_on_in_the_segment_of_the_day_until_it_is_full() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::new(NOW);
     let full = || Options {
         limits: Limits {
@@ -99,7 +102,7 @@ fn a_restart_goes_on_in_the_segment_of_the_day_until_it_is_full() {
 
 #[test]
 fn a_line_that_was_cut_short_does_not_join_the_next_one() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     fs::write(tmp.path().join("20270102-000.jsonl"), r#"{"at":"2027-01-02T03"#).unwrap();
     Log::open(options(tmp.path(), &At::new(NOW))).write(Level::Info, "x", "whole");
     let held = text(tmp.path(), "20270102-000.jsonl");
@@ -111,7 +114,7 @@ fn a_line_that_was_cut_short_does_not_join_the_next_one() {
 
 #[test]
 fn a_clock_that_goes_back_does_not_switch_and_no_segment_is_dated_before_the_newest() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::new(NOW);
     let log = Log::open(options(tmp.path(), &clock));
     log.write(Level::Info, "x", "one");
@@ -128,7 +131,7 @@ fn a_clock_that_goes_back_does_not_switch_and_no_segment_is_dated_before_the_new
 
 #[test]
 fn past_999_segments_in_a_day_the_number_grows() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let clock = At::new(NOW);
     fs::write(tmp.path().join("20270102-998.jsonl.gz"), "").unwrap();
     let mut o = options(tmp.path(), &clock);
@@ -144,7 +147,7 @@ fn past_999_segments_in_a_day_the_number_grows() {
 
 #[test]
 fn lines_that_cannot_be_written_are_dropped_and_told_of_once_they_can_be() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let file = tmp.path().join("in the way");
     fs::write(&file, "x").unwrap();
     let dir = file.join("logs");
@@ -172,7 +175,7 @@ fn lines_that_cannot_be_written_are_dropped_and_told_of_once_they_can_be() {
 #[test]
 fn a_folder_that_may_not_be_written_drops_the_lines() {
     use std::os::unix::fs::PermissionsExt;
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("logs");
     fs::create_dir(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
@@ -207,14 +210,14 @@ fn a_full_disk_drops_the_lines_and_the_log_goes_on_once_there_is_room() {
         assert!(texts(&dir, "20270103-000.jsonl")[0].starts_with(&format!("{dropped} lines were not written (")));
         return;
     }
-    let tmp = tempdir().unwrap();
-    let out = std::process::Command::new("sh")
-        .args(["-c", r#"trap '' XFSZ; ulimit -f 1; exec "$0" "$@""#])
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", NAME])
-        .envs(again(NAME, tmp.path()).get_envs().filter_map(|(k, v)| Some((k, v?))))
-        .output()
-        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let out = output(
+        std::process::Command::new("sh")
+            .args(["-c", r#"trap '' XFSZ; ulimit -f 1; exec "$0" "$@""#])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .envs(again(NAME, tmp.path()).get_envs().filter_map(|(k, v)| Some((k, v?)))),
+    );
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(
         out.status.success() && said.contains("1 passed"),
@@ -235,7 +238,7 @@ fn a_full_disk_drops_the_lines_and_the_log_goes_on_once_there_is_room() {
 
 #[test]
 fn a_folder_taken_away_is_made_again() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let dir = tmp.path().join("logs");
     let clock = At::new(NOW);
     let log = Log::open(options(&dir, &clock));
@@ -252,7 +255,7 @@ fn a_folder_taken_away_is_made_again() {
 #[test]
 fn a_token_does_not_reach_the_file_and_a_path_and_a_session_do() {
     const TOKEN: &str = "Q29udHJvbC1QbGFuZS1Ub2tlbl8xMjM0NTY3ODkwYWI";
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let mut o = options(tmp.path(), &At::new(NOW));
     o.limits.line_bytes = 300;
     let log = Log::open(o);
@@ -281,7 +284,7 @@ fn a_token_does_not_reach_the_file_and_a_path_and_a_session_do() {
 
 #[test]
 fn a_long_line_is_cut_between_letters_and_says_how_much_is_gone() {
-    let tmp = tempdir().unwrap();
+    let tmp = tempdir();
     let mut o = options(tmp.path(), &At::new(NOW));
     o.limits.line_bytes = 10;
     let log = Log::open(o);
@@ -311,19 +314,19 @@ fn two_processes_in_one_folder_lose_no_line_and_mix_none() {
         assert_eq!(log.dropped(), 0);
         return;
     }
-    let tmp = tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
     let whos = ["a", "b"];
     let running: Vec<_> = whos
         .iter()
         .map(|who| {
-            again(
-                "write::two_processes_in_one_folder_lose_no_line_and_mix_none",
-                tmp.path(),
+            start(
+                again(
+                    "write::two_processes_in_one_folder_lose_no_line_and_mix_none",
+                    tmp.path(),
+                )
+                .env("GASHO_LOG_TEST_WHO", who)
+                .stdout(std::process::Stdio::null()),
             )
-            .env("GASHO_LOG_TEST_WHO", who)
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap()
         })
         .collect();
     until("both", || {
@@ -333,6 +336,7 @@ fn two_processes_in_one_folder_lose_no_line_and_mix_none() {
     });
     fs::write(tmp.path().join("go"), "").unwrap();
     assert!(ended(running).iter().all(|s| s.success()));
+    let _quiet = quiet();
     let dir = tmp.path().join("logs");
     // What a process that ended left half done is put right.
     let mut o = Options::new(&dir);

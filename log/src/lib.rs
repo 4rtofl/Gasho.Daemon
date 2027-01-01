@@ -11,7 +11,9 @@
 //! - A line is written at once, by the thread that logs it: there is nothing left to write when the process ends or
 //!   panics.
 //! - Another thread only compresses what nothing writes any more, and removes what is old. It starts no process.
-//! - Whatever fails, nothing here panics or blocks: a line that cannot be written is dropped and counted.
+//! - Whatever fails, nothing here panics: a line that cannot be written is dropped and counted. What another process may
+//!   keep is waited for a second at most, once in 30.
+//! - A panic waits for nothing, and a child that was forked neither: its copy of the log does nothing.
 //!
 //! On wasm32 there are no files: only `Level`, `Line` and `Redactor` are built.
 #![deny(unsafe_code)]

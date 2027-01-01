@@ -5,9 +5,13 @@
 // Compresses the segments that nothing writes any more, and removes the old ones.
 //
 // A segment that a process writes is locked, so one whose lock can be had is left over: by a switch to the next, or by a
-// process that ended. It is compressed beside itself and only then removed. Whatever a sweep that ends on the way leaves
-// (a half compressed file, or both), the next one puts right: while the lines are there as they were written, they are
-// what counts.
+// process that ended. It is compressed beside itself and only then removed, the last two steps under the gate of the
+// numbers (segment.rs). Whatever a sweep that ends on the way leaves (a half compressed file, or both), the next one puts
+// right: while the lines are there as they were written, they are what counts, unless there are none.
+//
+// Where there are no locks, nothing says for sure that a file is left: one that was not written to for two days is taken to
+// be, and what is written to it while it is compressed keeps it from being removed. Between that last look and the
+// removal a line may still be lost, as of a process that stood still for days and goes on just then.
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -15,8 +19,8 @@ use std::path::Path;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
-use crate::lock::{Locked, TryLock, is_at};
-use crate::segment::{GATE, Key, Kind, Segment, list, open};
+use crate::lock::{Locked, TryLock, is_at, wait};
+use crate::segment::{Key, Kind, NEW, SWEEP, Segment, State, list, open, open_gate, state};
 use crate::step::step;
 use crate::time::{day_of, days_of, ms_of};
 use crate::write::Limits;
@@ -29,7 +33,8 @@ const LEFT_MS: i64 = 2 * 86_400_000;
 pub struct SweepReport {
     /// Segments compressed.
     pub sealed: u32,
-    /// Segments compressed again, over what an earlier sweep left.
+    /// Segments put right that were there twice: compressed again, or, where nothing was written to it, rid of the one
+    /// that was not compressed.
     pub repaired: u32,
     /// Segments removed, for their age or for the total.
     pub removed: u32,
@@ -39,11 +44,8 @@ pub struct SweepReport {
 /// at it, or another thread.
 pub(crate) fn sweep(dir: &Path, limits: &Limits, now_ms: i64, try_lock: TryLock) -> io::Result<SweepReport> {
     // Locked until it is closed, at the end.
-    let gate = open(
-        File::options().write(true).create(true).truncate(false),
-        &dir.join(GATE),
-    )?;
-    let locks = match try_lock(&gate) {
+    let gate = open_gate(dir, SWEEP)?;
+    let locks = match try_lock(&gate)? {
         Locked::Yes => true,
         Locked::Busy => return Err(io::ErrorKind::WouldBlock.into()),
         Locked::Unsupported => false,
@@ -101,13 +103,16 @@ impl Sweeping<'_> {
             Ok(file) => file,
             Err(e) => return self.fail(e),
         };
-        let left = match (self.try_lock)(&file) {
+        let left = (self.try_lock)(&file).and_then(|locked| match locked {
             Locked::Yes => is_at(&file, &path),
-            Locked::Busy => false,
-            Locked::Unsupported => self.is_left(&path),
-        };
-        if !left {
-            return;
+            Locked::Busy => Ok(false),
+            Locked::Unsupported => Ok(self.is_left(&path)),
+        });
+        match left {
+            Ok(true) => {}
+            Ok(false) => return,
+            // Another time it may be told.
+            Err(e) => return self.fail(e),
         }
         if expired {
             // Not compressed first: that would take room, which a full disk does not have.
@@ -116,11 +121,42 @@ impl Sweeping<'_> {
             }
             return;
         }
-        match compress(&file, self.dir, key) {
-            Ok(()) if segment.gz.is_some() => self.report.repaired += 1,
-            Ok(()) => self.report.sealed += 1,
+        // Made by a process that ended before it wrote to it, under a number that had been used.
+        if segment.gz.is_some() && file.metadata().is_ok_and(|m| m.len() == 0) {
+            self.report.repaired += u32::from(self.remove(key, Kind::Plain));
+            return;
+        }
+        match self.compress(&file, key) {
+            Ok(true) if segment.gz.is_some() => self.report.repaired += 1,
+            Ok(true) => self.report.sealed += 1,
+            Ok(false) => {}
             Err(e) => self.fail(e),
         }
+    }
+
+    /// Writes `<key>.jsonl.gz`, whole or not at all, and removes `<key>.jsonl`, which `file` is. False: something was
+    /// written to it meanwhile, and all is as it was.
+    fn compress(&self, file: &File, key: Key) -> io::Result<bool> {
+        let [plain, gz, tmp] = [Kind::Plain, Kind::Gz, Kind::Tmp].map(|k| key.path(self.dir, k));
+        // Where there are no locks, another process may be at it: then its file is there.
+        let out = open(File::options().write(true).create_new(true), &tmp)?;
+        let done = pack(file, out).and_then(|packed| {
+            step("packed");
+            // Who numbers a segment sees the one file or the other.
+            let gate = open_gate(self.dir, NEW)?;
+            wait(&gate, self.try_lock)?;
+            if state(file)? != packed || !is_at(file, &plain)? {
+                return Ok(false);
+            }
+            fs::rename(&tmp, &gz)?;
+            step("published");
+            fs::remove_file(&plain)?;
+            Ok(true)
+        });
+        if !matches!(done, Ok(true)) {
+            let _ = fs::remove_file(&tmp);
+        }
+        done
     }
 
     /// Whether nothing was written to the file for so long that nothing will be.
@@ -148,41 +184,39 @@ impl Sweeping<'_> {
     }
 }
 
-/// Writes `<key>.jsonl.gz`, whole or not at all, and removes `<key>.jsonl`, which `file` is.
-fn compress(mut file: &File, dir: &Path, key: Key) -> io::Result<()> {
-    let tmp = key.path(dir, Kind::Tmp);
-    // Where there are no locks, another process may be at it: then its file is there.
-    let out = open(File::options().write(true).create_new(true), &tmp)?;
-    let write = || {
-        let mut gz = GzEncoder::new(BufWriter::new(out), Compression::default());
-        io::copy(&mut file, &mut gz)?;
-        let mut out = gz.finish()?;
-        out.flush()?;
-        out.get_ref().sync_all()?;
-        drop(out);
-        step("packed");
-        fs::rename(&tmp, key.path(dir, Kind::Gz))
-    };
-    write().inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })?;
-    step("published");
-    fs::remove_file(key.path(dir, Kind::Plain))
+/// Compresses what `file` holds to `out`, which is on the disk then, and as old as `file`: a reader goes by that. Gives
+/// what `file` was like, with the size of what was compressed.
+fn pack(mut file: &File, out: File) -> io::Result<State> {
+    let (_, written) = state(file)?;
+    let mut gz = GzEncoder::new(BufWriter::new(out), Compression::default());
+    let packed = io::copy(&mut file, &mut gz)?;
+    let mut out = gz.finish()?;
+    out.flush()?;
+    if let Some(t) = written {
+        // Taken for younger than it is, it is read where it need not be.
+        let _ = out.get_ref().set_modified(t);
+    }
+    out.get_ref().sync_all()?;
+    Ok((packed, written))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::step::{at, tempdir};
     use std::time::{Duration, SystemTime};
+
+    fn hours_ago(hours: u64) -> SystemTime {
+        SystemTime::now() - Duration::from_secs(hours * 3600)
+    }
 
     #[test]
     fn without_locks_only_what_was_not_written_for_two_days_is_compressed() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = tempdir();
         let now = ms_of(SystemTime::now());
         let put = |name: &str, hours: u64| {
             let file = File::create(tmp.path().join(name)).unwrap();
-            file.set_modified(SystemTime::now() - Duration::from_secs(hours * 3600))
-                .unwrap();
+            file.set_modified(hours_ago(hours)).unwrap();
         };
         let day = day_of(now);
         put(&format!("{day}-000.jsonl"), 49);
@@ -190,17 +224,24 @@ mod tests {
         // Of a sweep that ended, and of one that may be at it.
         put(&format!("{day}-002.jsonl.gz.tmp"), 49);
         put(&format!("{day}-003.jsonl.gz.tmp"), 1);
-        let done = sweep(tmp.path(), &Limits::default(), now, |_| Locked::Unsupported).unwrap();
+        let written = || {
+            let all = list(tmp.path()).unwrap().0;
+            all[0].written_ms
+        };
+        let before = written();
+        let done = sweep(tmp.path(), &Limits::default(), now, |_| Ok(Locked::Unsupported)).unwrap();
         assert_eq!((done.sealed, done.repaired, done.removed), (1, 0, 0));
+        // Compressed, it is as old as it was: a reader goes by that.
+        assert_eq!(written(), before);
         let mut names: Vec<_> = fs::read_dir(tmp.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| !n.starts_with('.'))
             .collect();
         names.sort();
         assert_eq!(
             names,
             [
-                ".sweep".to_string(),
                 format!("{day}-000.jsonl.gz"),
                 format!("{day}-001.jsonl"),
                 format!("{day}-003.jsonl.gz.tmp")
@@ -208,10 +249,44 @@ mod tests {
         );
     }
 
+    // Of a process that stood still for two days, and goes on.
+    #[test]
+    fn without_locks_what_is_written_while_it_is_compressed_keeps_it() {
+        let tmp = tempdir();
+        let now = ms_of(SystemTime::now());
+        let path = tmp.path().join(format!("{}-000.jsonl", day_of(now)));
+        fs::write(&path, "one\n").unwrap();
+        let file = File::options().append(true).open(&path).unwrap();
+        file.set_modified(hours_ago(49)).unwrap();
+        at("packed", move || (&file).write_all(b"two\n").unwrap());
+        let done = sweep(tmp.path(), &Limits::default(), now, |_| Ok(Locked::Unsupported)).unwrap();
+        assert_eq!(done, SweepReport::default());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+        let all = list(tmp.path()).unwrap().0;
+        assert_eq!((all.len(), all[0].gz, all[0].tmp), (1, None, None));
+    }
+
+    #[test]
+    fn a_segment_of_which_it_cannot_be_told_whether_it_is_left_is_left_alone() {
+        let tmp = tempdir();
+        let path = tmp.path().join("20270102-000.jsonl");
+        fs::write(&path, "one\n").unwrap();
+        // The gates hold nothing.
+        let done = sweep(tmp.path(), &Limits::default(), i64::MAX, |file| {
+            match file.metadata()?.len() {
+                0 => Ok(Locked::Yes),
+                _ => Err(io::ErrorKind::Other.into()),
+            }
+        });
+        assert_eq!(done.unwrap_err().kind(), io::ErrorKind::Other);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\n");
+        assert_eq!(list(tmp.path()).unwrap().0.len(), 1);
+    }
+
     #[test]
     fn one_sweeps_at_a_time() {
-        let tmp = tempfile::tempdir().unwrap();
-        let busy = sweep(tmp.path(), &Limits::default(), 0, |_| Locked::Busy);
+        let tmp = tempdir();
+        let busy = sweep(tmp.path(), &Limits::default(), 0, |_| Ok(Locked::Busy));
         assert_eq!(busy.unwrap_err().kind(), io::ErrorKind::WouldBlock);
     }
 }

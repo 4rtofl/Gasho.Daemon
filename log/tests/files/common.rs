@@ -4,14 +4,15 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
-use std::sync::Arc;
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use gasho_log::{Clock, Line, Options, Sweep};
+use tempfile::TempDir;
 
 /// 2027-01-02T03:04:05.678Z
 pub const NOW: i64 = 1_798_859_045_678;
@@ -42,6 +43,48 @@ pub fn options(dir: &Path, clock: &Arc<At>) -> Options {
         sweep: Sweep::Off,
         ..Options::new(dir)
     }
+}
+
+/// A program that is being started has all that this process has open, and so the locks of the other tests' logs, until it
+/// runs. So none is started while a test has a `Dir`.
+static STARTS: RwLock<()> = RwLock::new(());
+
+/// A folder for a test that starts no program.
+pub struct Dir {
+    dir: TempDir,
+    _quiet: RwLockReadGuard<'static, ()>,
+}
+
+impl Dir {
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+pub fn tempdir() -> Dir {
+    let quiet = quiet();
+    Dir {
+        dir: tempfile::tempdir().unwrap(),
+        _quiet: quiet,
+    }
+}
+
+/// Until it is dropped, no program is started: for one that did, and now has a log itself.
+pub fn quiet() -> RwLockReadGuard<'static, ()> {
+    STARTS.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts a program.
+pub fn start(c: &mut Command) -> Child {
+    let _alone = STARTS.write().unwrap_or_else(PoisonError::into_inner);
+    c.spawn().unwrap()
+}
+
+/// Starts a program and waits for what it says.
+pub fn output(c: &mut Command) -> Output {
+    start(c.stdout(Stdio::piped()).stderr(Stdio::piped()))
+        .wait_with_output()
+        .unwrap()
 }
 
 /// The files of the folder, sorted, without the gates.

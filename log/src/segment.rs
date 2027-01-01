@@ -6,12 +6,17 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::step::step;
-use crate::time::days_of;
+use crate::time::{days_of, ms_of};
 
 /// The gate of the sweep: who has it locked sweeps.
-pub(crate) const GATE: &str = ".sweep";
+pub(crate) const SWEEP: &str = ".sweep";
+/// The gate of the numbers: only who has it locked reads which are used, and makes the next; and a segment that was
+/// compressed takes the place of what was written only under it. So no number is used twice. It is locked for moments, and
+/// waited for.
+pub(crate) const NEW: &str = ".new";
 
 /// What tells a segment from the others: the day it was made on and its number in that day, in the order they are
 /// written and read. Numbers go past 999, so the names themselves do not sort.
@@ -85,9 +90,12 @@ pub(crate) struct Segment {
     pub plain: Option<u64>,
     pub gz: Option<u64>,
     pub tmp: Option<u64>,
+    /// When it was last written to, as far as the system tells; what was compressed keeps the time of its lines.
+    pub written_ms: i64,
 }
 
-/// The segments in a folder, the oldest first, and whether there is nothing else in it.
+/// The segments in a folder, the oldest first, and whether there is nothing else in it. One that is compressed meanwhile
+/// may be missing, but not while the gate `NEW` is locked.
 pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Segment>, bool)> {
     let mut all = std::collections::BTreeMap::new();
     let mut alone = true;
@@ -95,7 +103,7 @@ pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Segment>, bool)> {
         let entry = entry?;
         let name = entry.file_name();
         let Some((key, kind)) = name.to_str().and_then(parse_name) else {
-            alone &= name.to_str() == Some(GATE);
+            alone &= matches!(name.to_str(), Some(SWEEP | NEW));
             continue;
         };
         step("listing");
@@ -108,10 +116,14 @@ pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Segment>, bool)> {
             plain: None,
             gz: None,
             tmp: None,
+            written_ms: i64::MIN,
         });
-        // Windows tells the size in a folder's list late while a file is open: of one that is written, it is asked itself.
+        // Windows tells the size and the time in a folder's list late while a file is open: of one that is written, it is
+        // asked itself.
         let asked = (cfg!(windows) && kind == Kind::Plain).then(|| fs::metadata(entry.path()).ok());
-        let size = Some(asked.flatten().unwrap_or(meta).len());
+        let meta = asked.flatten().unwrap_or(meta);
+        s.written_ms = s.written_ms.max(meta.modified().map_or(i64::MAX, ms_of));
+        let size = Some(meta.len());
         match kind {
             Kind::Plain => s.plain = size,
             Kind::Gz => s.gz = size,
@@ -121,11 +133,40 @@ pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Segment>, bool)> {
     Ok((all.into_values().collect(), alone))
 }
 
+/// The segments for who waits for no gate. One may be compressed just while the folder is read, and then be seen by neither
+/// of its names: it is read twice, as that happens to a segment once.
+pub(crate) fn list_for_reader(dir: &Path) -> io::Result<Vec<Segment>> {
+    let (mut all, _) = list(dir)?;
+    for s in list(dir)?.0 {
+        match all.binary_search_by_key(&s.key, |s| s.key) {
+            Ok(i) => all[i] = s,
+            Err(i) => all.insert(i, s),
+        }
+    }
+    Ok(all)
+}
+
+/// The size of a file and when it was written to: once something is, one of them is another.
+pub(crate) type State = (u64, Option<SystemTime>);
+
+pub(crate) fn state(file: &File) -> io::Result<State> {
+    let m = file.metadata()?;
+    Ok((m.len(), m.modified().ok()))
+}
+
 /// Opens a file that only the person's user may read, when it makes one.
 pub(crate) fn open(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     options.open(path)
+}
+
+/// Opens one of the folder's gates, to be locked until it is closed.
+pub(crate) fn open_gate(dir: &Path, name: &str) -> io::Result<File> {
+    open(
+        File::options().write(true).create(true).truncate(false),
+        &dir.join(name),
+    )
 }
 
 #[cfg(test)]
@@ -146,6 +187,7 @@ mod tests {
         for name in [
             "",
             ".sweep",
+            ".new",
             "20270102-000",
             "20270102-000.json",
             "20270102-000.jsonl.bak",

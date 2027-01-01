@@ -2,23 +2,31 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// Hides secrets in a line of the log, in this order, each over what the one before left:
+// Hides secrets in a line of the log:
 //
-// 1. What was told to be secret (add_secret), as it is and as a URL has it.
-// 2. URLs (http, https, ws, wss): the user and the password, and everything from "?" or "#" on.
-// 3. Values by their keys: `token: x`, `"password":"x"`, `Cookie: x`, and the word after Bearer and Basic.
-// 4. Words by their shape: the API keys' beginnings, a JWT, Gasho's registration code and its tokens.
+// - What was told to be secret (add_secret), as it is and as a URL has it.
+// - URLs (http, https, ws, wss): the user and the password, and everything from "?" or "#" on.
+// - Values by their keys: `token: x`, `"password":"x"`, `Cookie: x`, and what follows Bearer and Basic.
+// - Words by their shape: the API keys' beginnings, a JWT, Gasho's registration code and its tokens.
+//
+// Each of them is looked for in the text as it is, and what they find is hidden at once, parts that overlap as one: so none
+// keeps another from finding its own, as a secret that is also the name of a key would.
 //
 // gasho-hub (Go) and Gasho.iOS (Swift) hide the same: testdata/redact.json holds the examples all of them go by, and
-// what is not in it is the same as here only as far as they were written to be. So each step is a plain walk over the
-// text, without regular expressions.
+// what is not in it is the same as here only as far as they were written to be. So each is a plain walk over the text,
+// without regular expressions. Each takes as long as the text is long: a line is hidden before it is cut.
 //
 // It cannot tell a conversation, a command's output or what was typed from anything else: who logs must not pass them.
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
 /// What a secret is replaced with.
 const HIDDEN: &str = "…";
+/// What the query and the fragment of a URL are replaced with.
+const QUERY: &str = "?…";
+/// How often a text is gone over at most. Once is enough but where what was hidden has made a word of its rest.
+const PASSES: usize = 8;
 /// A shorter one is not taken: it would be found in everything.
 const SHORTEST: usize = 6;
 const SCHEMES: [&str; 4] = ["http", "https", "ws", "wss"];
@@ -38,10 +46,13 @@ const WORD_KEYS: [&str; 8] = [
 ];
 
 /// Hides secrets in text. Its clones know the same secrets.
+///
+/// In a child that was forked and has not run another program yet, `redact` may wait for a lock that no one has there:
+/// `Log` does not get to it then, and neither may what calls it itself.
 #[derive(Clone, Default)]
 pub struct Redactor {
-    /// Longest first, so that one within another does not leave the rest of it.
-    secrets: Arc<RwLock<Vec<String>>>,
+    /// Replaced when one is told, so that who reads it has the lock only to get at it.
+    secrets: Arc<RwLock<Arc<Secrets>>>,
 }
 
 impl Redactor {
@@ -55,17 +66,17 @@ impl Redactor {
             return;
         }
         let mut all = self.secrets.write().unwrap_or_else(PoisonError::into_inner);
-        for s in [value.to_string(), percent_encoded(value)] {
-            if !all.contains(&s) {
-                all.push(s);
-            }
+        let all = Arc::make_mut(&mut all);
+        all.add(value);
+        for hex in [b"0123456789ABCDEF", b"0123456789abcdef"] {
+            all.add(&percent_encoded(value, hex));
         }
-        all.sort_by_key(|s| std::cmp::Reverse(s.len()));
     }
 
     /// `text` without its secrets. Hiding them again changes nothing.
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        hide(text, &self.secrets.read().unwrap_or_else(PoisonError::into_inner))
+        let secrets = self.secrets.read().unwrap_or_else(PoisonError::into_inner).clone();
+        hide(text, &secrets)
     }
 
     /// `redact` for a panic, which waits for nothing: None while a secret is being added, by the thread that panicked
@@ -73,135 +84,164 @@ impl Redactor {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn redact_at_once(&self, text: &str) -> Option<String> {
         use std::sync::TryLockError;
-        let all = match self.secrets.try_read() {
-            Ok(all) => all,
-            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+        let secrets = match self.secrets.try_read() {
+            Ok(all) => all.clone(),
+            Err(TryLockError::Poisoned(p)) => p.into_inner().clone(),
             Err(TryLockError::WouldBlock) => return None,
         };
-        Some(hide(text, &all).into_owned())
+        Some(hide(text, &secrets).into_owned())
     }
 
     /// Keeps the secrets from being read, as while one is added.
     #[cfg(all(test, not(target_family = "wasm")))]
-    pub(crate) fn hold(&self) -> std::sync::RwLockWriteGuard<'_, Vec<String>> {
+    pub(crate) fn hold(&self) -> impl Sized + '_ {
         self.secrets.write().unwrap()
     }
 }
 
-fn percent_encoded(value: &str) -> String {
+/// What was told to be secret.
+#[derive(Clone, Default)]
+struct Secrets {
+    /// By their first bytes: a secret has as many at least. So each place of a text is looked at once, however many they
+    /// are.
+    by_start: HashMap<[u8; SHORTEST], Vec<String>>,
+    /// Which bytes one of them starts with, a bit each.
+    first: [u64; 4],
+}
+
+impl Secrets {
+    fn add(&mut self, value: &str) {
+        let Some(start) = value.as_bytes().first_chunk::<SHORTEST>() else {
+            return;
+        };
+        self.first[usize::from(start[0] / 64)] |= 1 << (start[0] % 64);
+        let all = self.by_start.entry(*start).or_default();
+        if !all.iter().any(|s| s == value) {
+            all.push(value.into());
+        }
+    }
+
+    fn find(&self, text: &str, parts: &mut Vec<Part>) {
+        let b = text.as_bytes();
+        for (from, start) in b.windows(SHORTEST).enumerate() {
+            if (self.first[usize::from(start[0] / 64)] >> (start[0] % 64)) & 1 == 0 {
+                continue;
+            }
+            let Some(all) = self.by_start.get(start) else {
+                continue;
+            };
+            let found = all.iter().filter(|s| b[from..].starts_with(s.as_bytes()));
+            if let Some(longest) = found.map(String::len).max() {
+                parts.push(Part {
+                    from,
+                    to: from + longest,
+                    with: HIDDEN,
+                });
+            }
+        }
+    }
+}
+
+/// As a URL has it, with these digits.
+fn percent_encoded(value: &str, hex: &[u8; 16]) -> String {
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
             out.push(b.into());
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            let digits = [b >> 4, b & 15].map(|d| char::from(hex[usize::from(d)]));
+            out.push('%');
+            out.extend(digits);
         }
     }
     out
 }
 
-fn hide<'a>(text: &'a str, secrets: &[String]) -> Cow<'a, str> {
+fn hide<'a>(text: &'a str, secrets: &Secrets) -> Cow<'a, str> {
     let mut out = Cow::Borrowed(text);
-    for s in secrets {
-        if out.contains(s.as_str()) {
-            out = Cow::Owned(out.replace(s.as_str(), HIDDEN));
-        }
-    }
-    for step in [urls, values, shapes] {
-        if let Some(hidden) = step(&out).done() {
-            out = Cow::Owned(hidden);
+    for _ in 0..PASSES {
+        match hide_once(&out, secrets) {
+            Some(hidden) => out = Cow::Owned(hidden),
+            None => break,
         }
     }
     out
 }
 
-/// A text of which some parts, from the first to the last, are replaced.
-struct Hiding<'a> {
-    text: &'a str,
-    out: String,
-    /// How far `text` is in `out`.
-    copied: usize,
+/// A part of a text that is to be hidden, and what is put in its place.
+#[derive(Clone, Copy)]
+struct Part {
+    from: usize,
+    to: usize,
+    with: &'static str,
 }
 
-impl<'a> Hiding<'a> {
-    fn of(text: &'a str) -> Self {
-        Hiding {
-            text,
-            out: String::new(),
-            copied: 0,
-        }
+/// The text with its secrets hidden; None when that changes nothing.
+fn hide_once(text: &str, secrets: &Secrets) -> Option<String> {
+    let mut parts = Vec::new();
+    urls(text, &mut parts);
+    // Before the others are among them.
+    let queries: Vec<Part> = parts.iter().filter(|p| p.with == QUERY).copied().collect();
+    secrets.find(text, &mut parts);
+    values(text, &queries, &mut parts);
+    shapes(text, &mut parts);
+    if parts.is_empty() {
+        return None;
     }
-
-    fn replace(&mut self, from: usize, to: usize, with: &str) {
-        if &self.text[from..to] != with {
-            self.out.push_str(&self.text[self.copied..from]);
-            self.out.push_str(with);
-            self.copied = to;
+    // Of those that start at the same place, the one found first says what is put there.
+    parts.sort_by_key(|p| p.from);
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut parts = parts.into_iter().peekable();
+    while let Some(Part { from, mut to, with }) = parts.next() {
+        while let Some(next) = parts.next_if(|next| next.from < to) {
+            to = to.max(next.to);
         }
+        out.push_str(&text[copied..from]);
+        out.push_str(with);
+        copied = to;
     }
-
-    /// The text with the parts replaced; None when none was.
-    fn done(mut self) -> Option<String> {
-        if self.copied == 0 {
-            return None;
-        }
-        self.out.push_str(&self.text[self.copied..]);
-        Some(self.out)
-    }
+    out.push_str(&text[copied..]);
+    (out != text).then_some(out)
 }
 
 // ---- URLs ----
 
-/// What no URL goes on past.
+/// What no URL goes on past. Brackets and single quotes may be of a URL, and may close around one: they are taken for its
+/// own, and hidden with its query, rather than that some of it is left.
 fn ends_url(c: char) -> bool {
-    c.is_whitespace() || c.is_control() || "\"'<>`\\(){}[]".contains(c)
+    c.is_whitespace() || c.is_control() || "\"<>`".contains(c)
 }
 
-/// The length of the host and what is before it (the user, the password) and after (the port), at the start of `rest`.
-fn authority(rest: &str) -> usize {
-    let (mut host, mut in_ipv6) = (0, false);
-    for (i, c) in rest.char_indices() {
-        match c {
-            '[' if i == host => in_ipv6 = true,
-            ']' if in_ipv6 => in_ipv6 = false,
-            '@' => host = i + 1,
-            '/' | '?' | '#' => return i,
-            c if ends_url(c) => return i,
-            _ => {}
-        }
-    }
-    rest.len()
-}
-
-fn urls(text: &str) -> Hiding<'_> {
-    let mut out = Hiding::of(text);
-    let mut at = 0;
+fn urls(text: &str, parts: &mut Vec<Part>) {
+    // The end of the URL that was found last: one within it ends there too, and has the same query.
+    let (mut at, mut end) = (0, 0);
     while let Some(found) = text[at..].find("://") {
         let colon = at + found;
         at = colon + 3;
         if !SCHEMES.iter().any(|s| ends_with(&text[..colon], s)) {
             continue;
         }
-        let host = at + authority(&text[at..]);
-        if let Some(user) = text[at..host].rfind('@') {
-            out.replace(at, at + user, HIDDEN);
+        if at > end {
+            end = at + text[at..].find(ends_url).unwrap_or(text.len() - at);
+            if let Some(query) = text[at..end].find(['?', '#']) {
+                parts.push(Part {
+                    from: at + query,
+                    to: end,
+                    with: QUERY,
+                });
+            }
         }
-        // The path, and then the query or the fragment: it may hold brackets, which are hidden with it.
-        let path = &text[host..];
-        let query = host
-            + path
-                .find(|c: char| c == '?' || c == '#' || ends_url(c))
-                .unwrap_or(path.len());
-        at = query;
-        if text[query..].starts_with(['?', '#']) {
-            let rest = &text[query..];
-            at += rest
-                .find(|c: char| ends_url(c) && !"(){}[]".contains(c))
-                .unwrap_or(rest.len());
-            out.replace(query, at, "?…");
+        // The host, with the user and the password before it, and the port after.
+        let host = text[at..end].split(['/', '?', '#']).next().unwrap_or_default();
+        if let Some(user) = host.rfind('@') {
+            parts.push(Part {
+                from: at,
+                to: at + user,
+                with: HIDDEN,
+            });
         }
     }
-    out
 }
 
 /// Whether `text` ends with `end`, which is in lower case, in any case.
@@ -221,13 +261,14 @@ fn word_end(b: &[u8], at: usize) -> usize {
     at + b[at..].iter().take_while(|b| is_word(**b)).count()
 }
 
-/// Past the blanks at `at`.
-fn past_blanks(b: &[u8], at: usize) -> usize {
-    at + b[at..].iter().take_while(|b| matches!(b, b' ' | b'\t')).count()
+/// Past the blanks at `at`, and past line breaks, if `lines` says so.
+fn past_blanks(b: &[u8], at: usize, lines: bool) -> usize {
+    let blank = |b: &&u8| matches!(b, b' ' | b'\t') || (lines && matches!(b, b'\r' | b'\n'));
+    at + b[at..].iter().take_while(blank).count()
 }
 
 /// A quote, with the backslashes before it: within a string within a string, it is written `\"`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Quote {
     mark: u8,
     slashes: usize,
@@ -248,28 +289,32 @@ impl Quote {
         matches!(mark, b'"' | b'\'').then_some(Quote { mark, slashes })
     }
 
-    /// Where the quote that closes this one starts, from `from` on. One within what is quoted has more backslashes.
-    fn closing(self, b: &[u8], from: usize) -> Option<usize> {
+    /// Where the quote that closes this one starts, from `from` on. One within what is quoted has more backslashes. Err,
+    /// when there is none: where the text ends, or the line, if it may not go on past that.
+    fn closing(self, b: &[u8], from: usize, in_line: bool) -> Result<usize, usize> {
         let mut slashes = 0;
         for (i, c) in b.iter().enumerate().skip(from) {
             if *c == b'\\' {
                 slashes += 1;
                 continue;
             }
+            if in_line && matches!(c, b'\r' | b'\n') {
+                return Err(i);
+            }
             if *c == self.mark && slashes % (2 * (self.slashes + 1)) == self.slashes {
-                return Some(i - self.slashes);
+                return Ok(i - self.slashes);
             }
             slashes = 0;
         }
-        None
+        Err(b.len())
     }
 }
 
 /// Where the value of the key that ends at `end` starts, whether the key was in quotes, and what is between them (":" or
-/// "="). None when it is no key.
+/// "="). None when it is no key. JSON may have a line break on either side of its ":".
 fn value_of(b: &[u8], end: usize) -> Option<(usize, bool, u8)> {
     let (at, quoted) = Quote::at(b, end).map_or((end, false), |(_, past)| (past, true));
-    let at = past_blanks(b, at);
+    let at = past_blanks(b, at, quoted);
     let between = *b.get(at).filter(|b| matches!(b, b':' | b'='))?;
     // A path of Rust or C++: token::Kind.
     if between == b':' && b.get(at + 1) == Some(&b':') {
@@ -277,11 +322,13 @@ fn value_of(b: &[u8], end: usize) -> Option<(usize, bool, u8)> {
     }
     // == and =>, too.
     let at = at + 1 + b[at + 1..].iter().take_while(|b| matches!(b, b'=' | b'>')).count();
-    Some((past_blanks(b, at), quoted, between))
+    Some((past_blanks(b, at, quoted), quoted, between))
 }
 
-/// The end of the word at `at` that a value is, with its scheme (`Bearer x`).
-fn value_end(text: &str, at: usize) -> usize {
+/// The end of the word at `at` that a value is, with its scheme (`Bearer x`, `Bearer "x"`). `around`: the quote that what
+/// it is in starts with, which is not one of the value's.
+fn value_end(text: &str, at: usize, around: Option<Quote>) -> usize {
+    let b = text.as_bytes();
     let of = |at: usize| {
         let rest = &text[at..];
         at + rest
@@ -289,20 +336,35 @@ fn value_end(text: &str, at: usize) -> usize {
             .unwrap_or(rest.len())
     };
     let end = of(at);
-    if is_scheme(&text[at..end]) {
-        of(past_blanks(text.as_bytes(), end))
-    } else {
-        end
+    if !is_scheme(&text[at..end]) {
+        return end;
     }
+    let value = past_blanks(b, end, false);
+    match quoted_value(b, end, value, around) {
+        Some((quote, inner)) => quote
+            .closing(b, inner, false)
+            .map_or_else(|end| end, |close| close + quote.slashes + 1),
+        None => of(value),
+    }
+}
+
+/// The quote that the value at `value` of a scheme that ends at `end` is in, and where what it quotes starts.
+fn quoted_value(b: &[u8], end: usize, value: usize, around: Option<Quote>) -> Option<(Quote, usize)> {
+    Quote::at(b, value).filter(|(quote, _)| value > end && Some(*quote) != around)
 }
 
 fn is_scheme(word: &str) -> bool {
     word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic")
 }
 
-fn values(text: &str) -> Hiding<'_> {
+fn values(text: &str, queries: &[Part], parts: &mut Vec<Part>) {
     let b = text.as_bytes();
-    let mut out = Hiding::of(text);
+    let mut hide = |from: usize, to: usize| {
+        if to > from {
+            parts.push(Part { from, to, with: HIDDEN });
+        }
+    };
+    let mut queries = queries.iter().peekable();
     let mut at = 0;
     while at < b.len() {
         if !is_word(b[at]) {
@@ -313,52 +375,54 @@ fn values(text: &str) -> Hiding<'_> {
         at = word_end(b, from);
         let word = &text[from..at];
         if is_scheme(word) {
-            let value = past_blanks(b, at);
-            let end = value_end(text, value);
-            if value > at && end > value {
-                out.replace(value, end, HIDDEN);
-                at = end;
+            let value = past_blanks(b, at, false);
+            if value == at {
+                continue;
             }
+            let around = Quote::before(b, from);
+            let (value, end) = match quoted_value(b, at, value, around) {
+                Some((quote, inner)) => (inner, quote.closing(b, inner, false).unwrap_or_else(|end| end)),
+                None => (value, value_end(text, value, around)),
+            };
+            hide(value, end);
+            at = end;
             continue;
         }
-        let line = LINE_KEYS.iter().any(|k| ends_with(word, k));
-        if !line && !WORD_KEYS.iter().any(|k| ends_with(word, k)) {
+        let of_line = LINE_KEYS.iter().any(|k| ends_with(word, k));
+        if !of_line && !WORD_KEYS.iter().any(|k| ends_with(word, k)) {
             continue;
         }
         let Some((value, key_quoted, between)) = value_of(b, at) else {
             continue;
         };
+        // Within the query of a URL, `cookie=x` has the line go on after it.
+        while queries.next_if(|q| q.to <= from).is_some() {}
+        let of_line = of_line && queries.peek().is_none_or(|q| from < q.from);
+        let around = Quote::before(b, from).filter(|_| !key_quoted);
         let end = match Quote::at(b, value) {
             // `Cookie: "a"; b` goes on to the end of the line; `"cookie":"a"` and `cookie="a"` do not.
-            Some((quote, inner)) if !line || key_quoted || between == b'=' => {
-                let end = quote.closing(b, inner).unwrap_or(b.len());
-                if end > inner {
-                    out.replace(inner, end, HIDDEN);
-                }
+            Some((quote, inner)) if !of_line || key_quoted || between == b'=' => {
+                let end = quote.closing(b, inner, false).unwrap_or_else(|end| end);
+                hide(inner, end);
                 at = end;
                 continue;
             }
-            _ if line => {
-                let eol = text[value..].find(['\r', '\n']).map_or(b.len(), |n| value + n);
+            _ if of_line => match around {
                 // `'Cookie: a'`: to the quote that closes what the header is in.
-                let quote = Quote::before(b, from).filter(|_| !key_quoted);
-                quote.and_then(|q| q.closing(&b[..eol], value)).unwrap_or(eol)
-            }
-            _ => value_end(text, value),
+                Some(quote) => quote.closing(b, value, true).unwrap_or_else(|end| end),
+                None => text[value..].find(['\r', '\n']).map_or(b.len(), |n| value + n),
+            },
+            _ => value_end(text, value, around),
         };
-        if end > value {
-            out.replace(value, end, HIDDEN);
-        }
+        hide(value, end);
         at = end.max(at);
     }
-    out
 }
 
 // ---- Shapes ----
 
-fn shapes(text: &str) -> Hiding<'_> {
+fn shapes(text: &str, parts: &mut Vec<Part>) {
     let b = text.as_bytes();
-    let mut out = Hiding::of(text);
     let mut at = 0;
     while at < b.len() {
         if !is_word(b[at]) {
@@ -378,9 +442,12 @@ fn shapes(text: &str) -> Hiding<'_> {
                 continue;
             }
         }
-        out.replace(from, at, HIDDEN);
+        parts.push(Part {
+            from,
+            to: at,
+            with: HIDDEN,
+        });
     }
-    out
 }
 
 /// The end of a JWT (eyJ….eyJ….…) or of a token of Google (ya29.…) whose first word is from `from` to `end`.
