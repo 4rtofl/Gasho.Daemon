@@ -2497,6 +2497,22 @@
             "machine": {
               "type": "string"
             },
+            "type": {
+              "const": "monitor.watch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "machine": {
+              "type": "string"
+            },
             "repo": {
               "type": "string"
             },
@@ -6512,6 +6528,26 @@
         {
           "additionalProperties": false,
           "properties": {
+            "machine": {
+              "type": "string"
+            },
+            "sample": {
+              "$ref": "#/definitions/MonitorSample"
+            },
+            "type": {
+              "const": "machine.monitor",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "machine"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "days": {
               "additionalProperties": {
                 "items": {
@@ -7699,6 +7735,10 @@
           "description": "Whether gasho-daemon saves several accounts of Antigravity too, and answers account.login.start, account.login.code, account.login.cancel, account.logout and account.default.set for agent \"antigravity\" (`accounts.antigravity`). Absent from an older one.",
           "type": "boolean"
         },
+        "canMonitor": {
+          "description": "Whether gasho-daemon reads what the hardware monitor shows (monitor.watch, 4rtofl/Gasho.Epic#2234). Absent from an older one, and from an older Gasho server.",
+          "type": "boolean"
+        },
         "canPickAccount": {
           "description": "Whether gasho-daemon starts a session of Claude Code with one of its accounts other than the default (session.launch, session.fork and session.resume's `account`). Absent from an older one: the Gasho server refuses an `account` for it.",
           "type": "boolean"
@@ -7982,6 +8022,221 @@
       "required": [
         "id",
         "name"
+      ],
+      "type": "object"
+    },
+    "MonitorDisk": {
+      "additionalProperties": false,
+      "description": "A file system of a working server, in bytes.",
+      "properties": {
+        "fs": {
+          "description": "Its kind (\"ext4\", \"apfs\").",
+          "type": "string"
+        },
+        "mount": {
+          "description": "Where it is mounted (\"/\"). Up to 100 characters.",
+          "type": "string"
+        },
+        "total": {
+          "$ref": "#/definitions/Int"
+        },
+        "used": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "mount",
+        "total",
+        "used"
+      ],
+      "type": "object"
+    },
+    "MonitorGpu": {
+      "additionalProperties": false,
+      "description": "A GPU of a working server, as the hardware monitor reads it (4rtofl/Gasho.Epic#2234). Only what was read this time is here: gasho-daemon never repeats an earlier value.",
+      "properties": {
+        "clockMaxMhz": {
+          "$ref": "#/definitions/Int"
+        },
+        "clockMhz": {
+          "$ref": "#/definitions/Int",
+          "description": "The clock it runs at now and the highest it may: for an Intel one, whose usage cannot be read."
+        },
+        "id": {
+          "description": "The same GPU's in every sample: its PCI address on Linux (\"0000:01:00.0\", lowercase), \"apple\" on Apple silicon.",
+          "type": "string"
+        },
+        "memoryTotal": {
+          "$ref": "#/definitions/Int"
+        },
+        "memoryUsed": {
+          "$ref": "#/definitions/Int",
+          "description": "Its own memory, in bytes."
+        },
+        "name": {
+          "description": "Up to 100 characters.",
+          "type": "string"
+        },
+        "unreadable": {
+          "description": "Why there is no `usage`. driver: the vendor's driver or its tool is not there, or failed. permission: reading it takes an administrator. unsupported: this GPU, or its driver, does not tell it.",
+          "enum": [
+            "driver",
+            "permission",
+            "unsupported"
+          ],
+          "type": "string"
+        },
+        "usage": {
+          "description": "How busy it is, 0 to 100.",
+          "type": "number"
+        },
+        "vendor": {
+          "enum": [
+            "nvidia",
+            "amd",
+            "intel",
+            "apple",
+            "other"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "MonitorNet": {
+      "additionalProperties": false,
+      "description": "A network interface of a working server.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "rxBytesPerSec": {
+          "$ref": "#/definitions/Int"
+        },
+        "txBytesPerSec": {
+          "$ref": "#/definitions/Int"
+        }
+      },
+      "required": [
+        "name",
+        "rxBytesPerSec",
+        "txBytesPerSec"
+      ],
+      "type": "object"
+    },
+    "MonitorSample": {
+      "additionalProperties": false,
+      "description": "What the hardware monitor read of a working server at a time (4rtofl/Gasho.Epic#2234). A part that could not be read is absent; the others are there all the same. As JSON, at most 16 KB: the Gasho server drops a larger one.",
+      "properties": {
+        "at": {
+          "$ref": "#/definitions/Int",
+          "description": "When it was read (ms since the epoch, the working server's clock)."
+        },
+        "cpu": {
+          "additionalProperties": false,
+          "description": "`usage`: of all the cores together, `cores`: of each (up to 256), both 0 to 100. `load1`: the load average of 1 minute.",
+          "properties": {
+            "cores": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "load1": {
+              "type": "number"
+            },
+            "usage": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "usage"
+          ],
+          "type": "object"
+        },
+        "diskIo": {
+          "additionalProperties": false,
+          "description": "What the physical disks read and write, all together.",
+          "properties": {
+            "readBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            },
+            "writeBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "readBytesPerSec",
+            "writeBytesPerSec"
+          ],
+          "type": "object"
+        },
+        "disks": {
+          "description": "The largest first, up to 8. Neither those in memory nor those over the network.",
+          "items": {
+            "$ref": "#/definitions/MonitorDisk"
+          },
+          "type": "array"
+        },
+        "gpus": {
+          "description": "Up to 16. Absent: they could not be told; []: there is none.",
+          "items": {
+            "$ref": "#/definitions/MonitorGpu"
+          },
+          "type": "array"
+        },
+        "memory": {
+          "additionalProperties": false,
+          "description": "In bytes. `used` is MachineMemory.used.",
+          "properties": {
+            "swapTotal": {
+              "$ref": "#/definitions/Int"
+            },
+            "swapUsed": {
+              "$ref": "#/definitions/Int"
+            },
+            "total": {
+              "$ref": "#/definitions/Int"
+            },
+            "used": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "total",
+            "used"
+          ],
+          "type": "object"
+        },
+        "net": {
+          "additionalProperties": false,
+          "description": "What the physical interfaces receive and send: all together, and each (up to 8).",
+          "properties": {
+            "interfaces": {
+              "items": {
+                "$ref": "#/definitions/MonitorNet"
+              },
+              "type": "array"
+            },
+            "rxBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            },
+            "txBytesPerSec": {
+              "$ref": "#/definitions/Int"
+            }
+          },
+          "required": [
+            "rxBytesPerSec",
+            "txBytesPerSec"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "at"
       ],
       "type": "object"
     },

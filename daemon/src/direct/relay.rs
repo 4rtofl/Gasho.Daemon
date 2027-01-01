@@ -44,6 +44,8 @@ const LOG_AFTER: Duration = Duration::from_secs(2);
 const MAX_WAITING: usize = 256 << 20;
 const MAX_VIEWS: usize = 8;
 const MAX_WATCHED: usize = 100;
+/// The bytes of a sample of the hardware monitor at most (MonitorSample). A larger one is dropped.
+const MAX_MONITOR_SAMPLE: usize = 16 * 1024;
 const MAX_HEADINGS: usize = 100;
 const MAX_SIDEBAR_ITEMS: usize = 200;
 const MAX_SIDEBAR_ID: usize = 200;
@@ -85,6 +87,8 @@ struct Screen {
     takes_accounts: bool,
     /// The conversations it shows; None: it never said, and is told of all.
     watches: Option<HashSet<String>>,
+    /// It shows the hardware monitor of this machine (monitor.watch).
+    monitor: bool,
 }
 
 /// What a screen waits for.
@@ -134,6 +138,8 @@ pub struct Relay {
     /// The fields of the machine the last capabilities said.
     capabilities: Vec<String>,
     memory: Option<Value>,
+    /// gasho-daemon was told to read for the hardware monitor.
+    monitored: bool,
     usage: HashMap<UsageKey, Usage>,
     token_days: Option<BTreeMap<String, Value>>,
     screens: BTreeMap<u64, Screen>,
@@ -217,6 +223,7 @@ impl Relay {
             machine,
             capabilities: Vec::new(),
             memory: None,
+            monitored: false,
             usage: HashMap::new(),
             token_days: None,
             screens: BTreeMap::new(),
@@ -265,6 +272,7 @@ impl Relay {
     /// The direct way is closed: the screens are, with this code and reason, and what was asked is forgotten.
     pub fn close(&mut self, code: u16, reason: &str) {
         self.hub.closed();
+        self.end_monitor();
         for s in std::mem::take(&mut self.screens).into_values() {
             let _ = s.out.send(Out::Close(code, reason.into()));
         }
@@ -307,6 +315,7 @@ impl Relay {
                 self.memory = m.get("memory").filter(|v| v.is_object()).cloned();
                 self.broadcast_of_machine(m);
             }
+            "monitor" => self.on_monitor(&m["sample"]),
             "usage" => self.on_usage(&m),
             "token.days" => {
                 let known = self.token_days.get_or_insert_default();
@@ -352,7 +361,12 @@ impl Relay {
             machine.remove(&key);
         }
         for (key, v) in said {
-            if !NOT_TOLD.contains(&key.as_str()) && !v.is_null() {
+            let told = match key.as_str() {
+                // As the Gasho server has it: nothing but true says so.
+                "canMonitor" => v == Value::Bool(true),
+                key => !NOT_TOLD.contains(&key) && !v.is_null(),
+            };
+            if told {
                 machine.insert(key.clone(), v);
                 self.capabilities.push(key);
             }
@@ -360,6 +374,7 @@ impl Relay {
         if before != self.machine {
             self.broadcast_machine();
         }
+        self.tell_monitored();
     }
 
     fn set_machine(&mut self, key: &str, v: Value) {
@@ -519,6 +534,7 @@ impl Relay {
                 takes_changes: false,
                 takes_accounts: false,
                 watches: None,
+                monitor: false,
             },
         );
         let mut events: Vec<&Value> = self.log.events.iter().chain(&self.tool_hooks).collect();
@@ -566,6 +582,45 @@ impl Relay {
             self.tell(json!({ "type": "browser.close", "view": view }));
         }
         self.close_terminals(Some(id));
+        self.tell_monitored();
+    }
+
+    // The hardware monitor, by the rules of the Gasho server (Gasho.Hub's docs/monitor.md).
+
+    /// Has gasho-daemon read this machine while a screen shows its monitor, and no longer. Who does is looked for anew
+    /// among all the screens there are, and never counted up and down.
+    fn tell_monitored(&mut self) {
+        let can = self.machine["canMonitor"] == Value::Bool(true);
+        let shown = can && self.screens.values().any(|s| s.monitor);
+        if shown && !self.monitored {
+            self.monitored = true;
+            self.tell(json!({ "type": "monitor.set", "on": true }));
+        } else if !shown {
+            self.end_monitor();
+        }
+    }
+
+    /// Nothing is read any longer, and the screens that still show it are told that no sample follows.
+    fn end_monitor(&mut self) {
+        if std::mem::take(&mut self.monitored) {
+            self.tell(json!({ "type": "monitor.set", "on": false }));
+            self.send_to(
+                &json!({ "type": "machine.monitor", "machine": self.machine["id"] }),
+                |s| s.monitor,
+            );
+        }
+    }
+
+    fn on_monitor(&self, sample: &Value) {
+        if !self.monitored {
+            // It was on its way as the last screen went, or gasho-daemon reads for none.
+            self.tell(json!({ "type": "monitor.set", "on": false }));
+        } else if sample["at"].is_number() && sample.to_string().len() <= MAX_MONITOR_SAMPLE {
+            self.send_to(
+                &json!({ "type": "machine.monitor", "machine": self.machine["id"], "sample": sample }),
+                |s| s.monitor,
+            );
+        }
     }
 
     fn write(&self, s: &Screen, text: &Arc<str>) {
@@ -642,6 +697,19 @@ impl Relay {
                 if let Some(s) = self.screens.get_mut(&screen) {
                     s.watches = Some(shown);
                 }
+            }
+            "monitor.watch" => {
+                let shows = match m.get("machine") {
+                    None => false,
+                    // Another one is not here, and takes the place of this one all the same.
+                    Some(Value::String(id)) if !id.is_empty() => self.is_this(&m),
+                    // What is no machine is not taken: the screen keeps what it said.
+                    Some(_) => return,
+                };
+                if let Some(s) = self.screens.get_mut(&screen) {
+                    s.monitor = shows;
+                }
+                self.tell_monitored();
             }
             "transcript.get" | "git.graph.get" | "dir.get" | "file.get" => self.read(screen, &kind, m),
             "notification.read" => {

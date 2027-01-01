@@ -33,6 +33,7 @@ pub mod claude;
 pub mod codex;
 pub mod limits;
 pub mod login;
+pub mod monitor;
 pub mod orchestration;
 pub mod reactions;
 pub mod scenario;
