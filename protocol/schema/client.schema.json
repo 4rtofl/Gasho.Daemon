@@ -7598,6 +7598,24 @@
       ],
       "type": "object"
     },
+    "MachineHost": {
+      "additionalProperties": false,
+      "description": "The machine a gasho-daemon, a gasho-senju or a gasho-hub runs on (4rtofl/Gasho.Epic#2165), so that a screen shows those of one machine as one. Each is told by what runs there (the capabilities, gasho-senju's hello), and passed on by the Gasho server to the browsers and the apps, never to a gasho-daemon.",
+      "properties": {
+        "mark": {
+          "description": "The same for what runs on the same machine as the same person, and no other's: 32 lowercase hexadecimal digits, random, kept in a file on the machine (the crate gasho-machine). Nothing of the machine can be read from it. Absent when it could not be kept.",
+          "type": "string"
+        },
+        "os": {
+          "$ref": "#/definitions/MachineOs"
+        },
+        "osName": {
+          "description": "What a Linux calls itself (\"Ubuntu\": NAME of its os-release).",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "MachineInfo": {
       "additionalProperties": false,
       "description": "A working server: a machine that runs Claude Code and gasho-daemon.",
@@ -7793,6 +7811,10 @@
           },
           "type": "array"
         },
+        "host": {
+          "$ref": "#/definitions/MachineHost",
+          "description": "The machine it runs on, as it last told, also while it is offline. Absent from an older gasho-daemon or Gasho server."
+        },
         "id": {
           "description": "Id issued when the machine was registered.",
           "type": "string"
@@ -7909,6 +7931,15 @@
         "used"
       ],
       "type": "object"
+    },
+    "MachineOs": {
+      "description": "The kind of a machine's OS.",
+      "enum": [
+        "macos",
+        "linux",
+        "windows"
+      ],
+      "type": "string"
     },
     "MachineUsage": {
       "additionalProperties": false,
@@ -14432,6 +14463,10 @@
         "connected": {
           "type": "boolean"
         },
+        "host": {
+          "$ref": "#/definitions/MachineHost",
+          "description": "The machine it runs on, as it last told. Absent from an older gasho-senju or Gasho server. Only for the browsers and the apps, as `update`."
+        },
         "id": {
           "description": "The id of its registered device.",
           "type": "string"
@@ -14723,6 +14758,10 @@
             "$ref": "#/definitions/NotificationKind"
           },
           "type": "array"
+        },
+        "host": {
+          "$ref": "#/definitions/MachineHost",
+          "description": "The machine it runs on: a working server whose `host` has the same mark is on it. Absent from an older one."
         },
         "orchestration": {
           "$ref": "#/definitions/OrchestrationSettings",

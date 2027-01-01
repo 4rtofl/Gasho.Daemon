@@ -644,6 +644,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "g2rusl",
+ "gasho-machine",
  "gasho-os",
  "gasho-protocol",
  "gasho-wasm-host",
@@ -685,6 +686,15 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "gasho-machine"
+version = "0.1.0"
+dependencies = [
+ "gasho-protocol",
+ "getrandom 0.3.4",
+ "tempfile",
 ]
 
 [[package]]

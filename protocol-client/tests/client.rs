@@ -81,7 +81,14 @@ fn the_messages_gasho_hub_sends_are_read_and_written_as_they_came() {
     let mut machine = snapshot()["machines"][0].clone();
     machine["canCheckWorktrees"] = json!(true);
     machine["canSetUpTools"] = json!(true);
+    let host = json!({"mark": "0123456789abcdef0123456789abcdef", "os": "linux", "osName": "Ubuntu"});
+    machine["host"] = host.clone();
+    let mut server = snapshot()["server"].clone();
+    server["host"] = host.clone();
     for m in [
+        json!({"type": "server", "server": server}),
+        json!({"type": "senju", "devices": [{"id": "s1", "name": "desk", "connected": true, "screens": [],
+            "policy": "ask", "host": host}]}),
         json!({"type": "automationRun", "machine": "m", "run": run}),
         json!({"type": "beta", "beta": {"channel": "beta", "features": [], "concluded": []}}),
         json!({"type": "machine", "machine": machine}),

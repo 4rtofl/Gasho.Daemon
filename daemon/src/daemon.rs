@@ -302,6 +302,9 @@ pub struct Daemon {
     /// Updates of gasho-daemon from Gasho (#8): set by `run`, as it was installed. Without it, as from a clone: Gasho
     /// cannot update it.
     pub(crate) updater: std::sync::OnceLock<Arc<Updater>>,
+    /// The machine it runs on, as the Gasho server is told (4rtofl/Gasho.Daemon#641): set by `run`, which makes the
+    /// machine's mark when there is none. Without it, as in the tests, nothing is told of it.
+    host: std::sync::OnceLock<gasho_protocol::MachineHost>,
     /// Where gasho-daemon could not listen for the hooks, once `start_hooks` has tried.
     hooks_failed: std::sync::OnceLock<HooksFailed>,
     /// gasho-daemon has begun to end (`quit`).
@@ -586,6 +589,7 @@ impl Daemon {
             repos_read: AtomicU64::new(0),
             repos_periodic: AtomicBool::new(false),
             updater: std::sync::OnceLock::new(),
+            host: std::sync::OnceLock::new(),
             hooks_failed: std::sync::OnceLock::new(),
             exiting: AtomicBool::new(false),
             shells,
@@ -652,6 +656,11 @@ impl Daemon {
         });
         let d = Daemon::new(cfg, launched, hub);
         let _ = RUNNING.set(Arc::downgrade(&d));
+        let host = gasho_machine::host();
+        if host.mark.is_none() {
+            log!("the mark of this machine could not be kept: a screen does not show it as one with its Senju");
+        }
+        let _ = d.host.set(host);
         d.start_updates(update);
         // On trial (just started by an update): a failure from here on is recorded for the version before (trial.rs).
         let on_trial = d.begin_trial();
@@ -1922,6 +1931,7 @@ impl Daemon {
             features: Some(INPUT_FEATURES.to_vec()),
             folder_repos: Some(s.folder_repos.clone()),
             folders: s.folders.clone(),
+            host: self.host.get().cloned(),
             model_catalog,
             models,
             models_at: s.models.as_ref().map(|m| m.at),
