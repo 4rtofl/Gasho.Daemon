@@ -1998,7 +1998,8 @@ impl AgySessions {
         Ok(entries)
     }
 
-    /// Why a session cannot start on `model`, given the configOptions (`config`) the agent offers.
+    /// Why a session cannot start on `model`, given the configOptions (`config`) the agent offers; as a line of the log
+    /// has it (`util::aside`).
     fn model_problem(&self, model: &str, config: &Value) -> Option<String> {
         let offered = config
             .as_array()
@@ -2849,47 +2850,41 @@ impl AgySessions {
         });
         let (model_set, level_set) = self.switch(&id, serial, model, level, effort.is_some()).await;
         if let Err(e) = model_set {
-            log!(
-                "could not set the model of {}'s session {id} {e}",
-                self.o.flavor.name,
-                e = aside(&e)
-            );
+            log!("could not set the model of {}'s session {id} {e}", self.o.flavor.name);
             if let Some(m) = asked {
                 self.remove(&id).await;
                 return Err(format!("モデル「{m}」に切り替えられませんでした：{e}"));
             }
             why.push(format!(
-                "モデルを設定できず、{} の既定のモデルで起動しました：{e}",
-                self.o.flavor.name
+                "モデルを設定できず、{} の既定のモデルで起動しました：{}",
+                self.o.flavor.name,
+                shown(&e)
             ));
         }
         if let Err(e) = level_set {
             log!(
                 "could not set the thinking level of {}'s session {id} {e}",
-                self.o.flavor.name,
-                e = aside(&e)
+                self.o.flavor.name
             );
             why.push(format!(
-                "思考レベルを設定できず、{} の既定のまま起動しました：{e}",
-                self.o.flavor.name
+                "思考レベルを設定できず、{} の既定のまま起動しました：{}",
+                self.o.flavor.name,
+                shown(&e)
             ));
         }
         // Told at the start only: one opened again is put in it again without a word (see open).
         if let Err(e) = self.set_mode(&id, serial).await {
-            log!(
-                "could not set the mode of {}'s session {id} {e}",
-                self.o.flavor.name,
-                e = aside(&e)
-            );
+            log!("could not set the mode of {}'s session {id} {e}", self.o.flavor.name);
             // A subtask is not left in a mode that may go further than the session that gave it.
             if self.unkept(&id) {
                 self.remove(&id).await;
-                return Err(format!("権限のモードを設定できませんでした：{}", aside(&e)));
+                return Err(format!("権限のモードを設定できませんでした：{e}"));
             }
             why.push(format!(
-                "{} を {} のモードにできず、既定のモードのまま起動しました：{e}",
+                "{} を {} のモードにできず、既定のモードのまま起動しました：{}",
                 self.o.flavor.name,
-                self.o.flavor.mode.unwrap_or_default()
+                self.o.flavor.mode.unwrap_or_default(),
+                shown(&e)
             ));
         }
         let warning = (!why.is_empty()).then(|| why.join("\n"));
@@ -2901,7 +2896,7 @@ impl AgySessions {
 
     /// Sets the thinking level nearest to `effort`, and remembers it to set it again. A model without thinking levels
     /// is left as it is: refused when the level is `asked` for, else (one set again) without a word, the level kept for
-    /// a model that has them.
+    /// a model that has them. Why not, as a line of the log has it (`util::aside`).
     async fn set_level(&self, id: &str, serial: u64, effort: &str, asked: bool) -> Result<(), String> {
         let (rpc, config_id, level) = {
             let mut inner = self.lock();
@@ -2915,7 +2910,7 @@ impl AgySessions {
             };
             let values: Vec<String> = choices.into_iter().map(|(v, _)| v).collect();
             let level = level_for(self.o.flavor.levels, effort, &values)
-                .ok_or(format!("この思考レベルは選べません：{effort}"))?;
+                .ok_or_else(|| format!("この思考レベルは選べません：{}", aside(effort)))?;
             s.saved.level = Some(level.clone());
             if current == level {
                 return Ok(());
@@ -2938,7 +2933,7 @@ impl AgySessions {
                 Some(REQUEST_TIMEOUT),
             )
             .await
-            .map_err(|e| message_of(self.o.flavor, &e))?;
+            .map_err(|e| refused_at(self.o.flavor, "session/set_config_option", &e))?;
         self.take_config(id, serial, answer.get("configOptions").unwrap_or(&Value::Null), true);
         self.changed();
         Ok(())
@@ -2962,7 +2957,8 @@ impl AgySessions {
 
     /// Puts the session in the flavor's mode (agy's "auto"; a subtask, in the one it is kept to), unless it is a chat
     /// (which keeps the web-only agent's) or is in it already. Refused when agy offers no such mode, will not switch to
-    /// it (agy's "auto" needs the sandbox of its terminal), or says after the switch that it is in another one.
+    /// it (agy's "auto" needs the sandbox of its terminal), or says after the switch that it is in another one; why, as a
+    /// line of the log has it (`util::aside`).
     async fn set_mode(&self, id: &str, serial: u64) -> Result<(), String> {
         let kept = self.kept_mode(id);
         let mode = {
@@ -3030,7 +3026,7 @@ impl AgySessions {
                 Some(REQUEST_TIMEOUT),
             )
             .await
-            .map_err(|e| message_of(self.o.flavor, &e))?;
+            .map_err(|e| refused_at(self.o.flavor, "session/set_config_option", &e))?;
         // The mode is no model: the one the session runs on is kept as it is.
         self.take_config(id, serial, answer.get("configOptions").unwrap_or(&Value::Null), false);
         self.changed();
@@ -3043,14 +3039,16 @@ impl AgySessions {
             .ok_or_else(|| format!("{} にモードの設定がありません。", self.o.flavor.name))?;
         if current != mode {
             return Err(format!(
-                "{} が、切り替えのあとも {current} のモードのままです。",
-                self.o.flavor.name
+                "{} が、切り替えのあとも {} のモードのままです。",
+                self.o.flavor.name,
+                aside(current)
             ));
         }
         Ok(())
     }
 
-    /// Switches the session to agy's `model`, and remembers it to set it again.
+    /// Switches the session to agy's `model`, and remembers it to set it again. Why not, as a line of the log has it
+    /// (`util::aside`): the model may be one that agy named, as it is set again.
     async fn set_model(&self, id: &str, serial: u64, model: &str) -> Result<(), String> {
         let (rpc, config_id) = {
             let mut inner = self.lock();
@@ -3060,8 +3058,9 @@ impl AgySessions {
                 .ok_or_else(|| format!("{} にモデルの設定がありません。", self.o.flavor.name))?;
             if !choices.iter().any(|(v, _)| v == model) {
                 return Err(format!(
-                    "このモデルは、この {} にありません：{model}",
-                    self.o.flavor.name
+                    "このモデルは、この {} にありません：{}",
+                    self.o.flavor.name,
+                    aside(model)
                 ));
             }
             s.saved.model = Some(model.into());
@@ -3082,7 +3081,7 @@ impl AgySessions {
                 Some(REQUEST_TIMEOUT),
             )
             .await
-            .map_err(|e| message_of(self.o.flavor, &e))?;
+            .map_err(|e| refused_at(self.o.flavor, "session/set_config_option", &e))?;
         let config = answer.get("configOptions").unwrap_or(&Value::Null);
         self.take_config(id, serial, config, true);
         // agy keeps the level, or takes the nearest below that the new model has: what it says stands.
@@ -3097,7 +3096,7 @@ impl AgySessions {
 
     /// Switches the session to `model`, then to the thinking level nearest to `level`; without a level, agy's (it keeps
     /// the one it had, or takes the nearest below). `asked`: the level was asked for (not one set again). Says how each
-    /// went.
+    /// went (see set_model and set_level).
     async fn switch(
         &self,
         id: &str,
@@ -3346,25 +3345,19 @@ impl AgySessions {
         if let Err(e) = model_set {
             log!(
                 "could not set the model of {}'s session {id} again {e}",
-                self.o.flavor.name,
-                e = aside(&e)
+                self.o.flavor.name
             );
         }
         if let Err(e) = level_set {
             log!(
                 "could not set the thinking level of {}'s session {id} again {e}",
-                self.o.flavor.name,
-                e = aside(&e)
+                self.o.flavor.name
             );
         }
         // agy opens it again in its default mode.
         let mut planning = self.lock().session(id, serial).is_some_and(|s| s.saved.plan);
         if planning && let Err(e) = self.go_to_mode(id, serial, PLAN).await {
-            log!(
-                "could not put {}'s session {id} in Plan again {e}",
-                self.o.flavor.name,
-                e = aside(&e)
-            );
+            log!("could not put {}'s session {id} in Plan again {e}", self.o.flavor.name);
             planning = false;
             if let Some(s) = self.lock().session(id, serial) {
                 s.saved.plan = false;
@@ -3376,13 +3369,11 @@ impl AgySessions {
         if !planning && let Err(e) = self.set_mode(id, serial).await {
             log!(
                 "could not set the mode of {}'s session {id} again {e}",
-                self.o.flavor.name,
-                e = aside(&e)
+                self.o.flavor.name
             );
             // Nor is a subtask gone on with then (see start).
             if self.unkept(id) {
-                let failed =
-                    self.failed_to_open(id, serial, format!("権限のモードを設定できませんでした：{}", aside(&e)));
+                let failed = self.failed_to_open(id, serial, format!("権限のモードを設定できませんでした：{e}"));
                 self.let_go(id, rpc, true).await;
                 return failed;
             }
@@ -3541,10 +3532,10 @@ impl AgySessions {
                 let why: Vec<String> = [
                     model_set
                         .err()
-                        .map(|e| format!("モデルを切り替えられませんでした：{e}")),
+                        .map(|e| format!("モデルを切り替えられませんでした：{}", shown(&e))),
                     level_set
                         .err()
-                        .map(|e| format!("思考レベルを切り替えられませんでした：{e}")),
+                        .map(|e| format!("思考レベルを切り替えられませんでした：{}", shown(&e))),
                 ]
                 .into_iter()
                 .flatten()
@@ -3554,7 +3545,8 @@ impl AgySessions {
             if let Some(on) = plan
                 && let Err(e) = self.set_plan(id, serial, on).await
             {
-                left.push((SwitchField::Plan, format!("Plan を切り替えられませんでした：{e}")));
+                let why = format!("Plan を切り替えられませんでした：{}", shown(&e));
+                left.push((SwitchField::Plan, why));
             }
             // The same session only: one removed and opened again under its id meanwhile was not held.
             if let Some(s) = self.lock().session(id, serial) {
@@ -5301,8 +5293,7 @@ impl AgySessions {
         for e in [model_set.err(), level_set.err()].into_iter().flatten() {
             log!(
                 "could not set the fork {fork} of {}'s session {id} as it ran {e}",
-                self.o.flavor.name,
-                e = aside(&e)
+                self.o.flavor.name
             );
         }
         // A copy of a subtask is kept to what it was.
@@ -5310,7 +5301,7 @@ impl AgySessions {
             && self.unkept(&fork)
         {
             self.remove(&fork).await;
-            return Err(format!("権限のモードを設定できませんでした：{}", aside(&e)));
+            return Err(format!("権限のモードを設定できませんでした：{e}"));
         }
         self.describe(&fork, serial).await;
         self.save().await;

@@ -996,7 +996,7 @@ impl CodexSessions {
                     }
                     let configured = config.pointer("/config/model").and_then(Value::as_str);
                     (model, default_effort, warning) = usable(&models, configured, model, default_effort);
-                    if let Some(problem) = effort.and_then(|e| effort_problem(&models, model.or(configured), e)) {
+                    if let Some(problem) = effort.and_then(|e| effort_problem(&models, model, configured, e)) {
                         return Err(problem);
                     }
                     // Without a level, Codex would take the one of the person's config.
@@ -3862,7 +3862,8 @@ fn efforts_on<'a>(models: &'a [CodexModel], model: Option<&'a str>) -> (&'a str,
     (shown, offered)
 }
 
-/// Why a session of `agent` (its name) cannot start on `model`, given the ids of the models the agent `offered`.
+/// Why a session of `agent` (its name) cannot start on `model`, given the ids of the models the agent `offered`. As a line
+/// of the log has it (`util::aside`): the files have the model asked for, and not what the agent said it offers.
 pub(crate) fn model_problem<'a>(agent: &str, model: &str, offered: impl Iterator<Item = &'a str>) -> Option<String> {
     let offered: Vec<&str> = offered.collect();
     if offered.contains(&model) {
@@ -3873,23 +3874,31 @@ pub(crate) fn model_problem<'a>(agent: &str, model: &str, offered: impl Iterator
     } else {
         format!(
             "モデル「{model}」は、この working server の {agent} にありません。あるのは {} です。",
-            offered.join("・")
+            aside(offered.join("・"))
         )
     })
 }
 
-/// Why a thread of `model` (None: Codex's default) cannot start at `effort`, given the `models` Codex offers.
-fn effort_problem(models: &[CodexModel], model: Option<&str>, effort: &str) -> Option<String> {
-    let (shown, offered) = efforts_on(models, model);
+/// Why a thread of `model` (None: that of the person's config, `configured`, else Codex's default) cannot start at
+/// `effort`, given the `models` Codex offers. As a line of the log has it, as model_problem: a model that was not asked for
+/// is one that Codex named.
+fn effort_problem(
+    models: &[CodexModel],
+    model: Option<&str>,
+    configured: Option<&str>,
+    effort: &str,
+) -> Option<String> {
+    let (on, offered) = efforts_on(models, model.or(configured));
     if offered.iter().any(|o| o == effort) {
         return None;
     }
     Some(if offered.is_empty() {
         format!("Codex がモデルの一覧を返さなかったので、Effort「{effort}」を使えるか分かりません。")
     } else {
+        let on = if model.is_some() { on.to_string() } else { aside(on) };
         format!(
-            "Codex（{shown}）は Effort「{effort}」を受け付けません。受け付けるのは {} です。",
-            offered.join("・")
+            "Codex（{on}）は Effort「{effort}」を受け付けません。受け付けるのは {} です。",
+            aside(offered.join("・"))
         )
     })
 }

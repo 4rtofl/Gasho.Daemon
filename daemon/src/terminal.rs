@@ -28,7 +28,7 @@ use tokio::sync::OnceCell;
 use crate::log;
 use crate::managed::{NO_EXPANSION, scope_args, signal};
 use crate::screen::{Screen, read_screen};
-use crate::util::{Run, aside, run, terminal_label};
+use crate::util::{Run, aside, filed, run, terminal_label};
 
 /// The size of a terminal while nobody is attached: that of zellij's background sessions, which the screen readers know.
 pub const TERMINAL_COLS: u16 = 50;
@@ -352,7 +352,8 @@ impl Terminals {
         Err(format!(
             "the terminal {} did not start{}{}",
             terminal_label(&o.name),
-            failed.map(|f| format!(" ({f})")).unwrap_or_default(),
+            // Its host runs, and gave no answer in HOST_START; stdout has the line as it was.
+            failed.map_or_else(|| filed(" (timeout)"), |f| format!(" ({f})")),
             if tail.is_empty() {
                 String::new()
             } else {

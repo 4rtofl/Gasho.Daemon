@@ -79,7 +79,9 @@ gasho-daemon は、動いているあいだのログをファイルに残しま�
 | 名前だけのセッションと自動処理 | ID（`… (1f0c…)`）。起動の途中のセッションは、端末の名前の末尾 |
 | コマンドの失敗 | 終了コード（`… (exit code 1)`）か、時間や大きさの上限で止めたこと。始められなかったときは、OS のエラーをそのまま |
 | Codex・Antigravity・Qwen Code が返したエラー | エラーのコード（`… (code -32600)`）。切れた・時間切れは、そのまま |
-| Codex・Antigravity・Qwen Code を起動できない・セッションを開けない理由 | どの段階で失敗したかと、そのコード（`codex app-server daemon start: … (exit code 1)`、`initialize: … (code -32600)`、`thread/start: … (code -32600)`）。ソケットにつながらないときは、OS のエラーをそのまま |
+| Codex・Antigravity・Qwen Code を起動できない・セッションを開けない理由 | どの段階で失敗したかと、そのコード（`codex app-server daemon start: … (exit code 1)`、`initialize: … (code -32600)`、`thread/start: … (code -32600)`）。モデル・思考レベル・モードの切り替えを断られたときは `session/set_config_option: … (code -32603)`。ソケットにつながらないときは、OS のエラーをそのまま |
+| 頼んだモデルや Effort が無いという理由 | 頼んだ値（`モデル「gpt-x」は、この working server の Codex にありません。あるのは … です。`）。エージェントの挙げた候補と、エージェントが言った今のモデル・モードは残さない |
+| 端末のホストが起動しない理由 | 端末の名前の末尾と、終了コードかシグナル。答えないまま時間が過ぎたときは `(timeout)`（標準出力には無い） |
 | 読めなかった JSON のファイル | どこが読めないか。型に合わない値は、引用の代わりに行と桁（`… (a value that does not fit, at line 2 column 9)`） |
 | Gasho サーバーの言った理由 | WebSocket の終わりのコードか HTTP の状態。理由は、Gasho サーバーがいつも同じ言葉で返すもの（`daemon/src/hub_client.rs` の `HUB_SAYS`）だけを残す |
 | つながったあとで、どちらも閉じずに切れた理由 | OS や WebSocket のエラーを足す（標準出力は `hub: disconnected (1006 )` のまま） |
