@@ -668,6 +668,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gasho-log"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "gasho-plugin-host"
 version = "0.1.0"
 dependencies = [

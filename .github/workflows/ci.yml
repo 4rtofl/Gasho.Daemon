@@ -161,6 +161,29 @@ jobs:
       - if: needs.changes.outputs.light == 'true' && matrix.command == 'test'
         run: node --test scripts/*.test.ts
 
+  # gasho-log, which other repositories take from here at a commit: Gasho.Senju runs it on Windows, whose locks and open
+  # files are not Unix's, and Gasho.GPUI builds it for wasm32 and for phones as well. Its tests run on Windows here
+  # (Linux's and macOS's are among the workspace's), and it is checked for the others. Not a required check.
+  log:
+    name: gasho-log (windows-x64)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.light != 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo clippy -p gasho-log --all-targets --locked -- -D warnings
+      - run: cargo test -p gasho-log --locked
+      - name: for the other machines
+        shell: bash
+        run: |
+          for target in wasm32-unknown-unknown aarch64-apple-ios aarch64-linux-android; do
+            rustup target add "$target"
+            cargo clippy -p gasho-log --target "$target" --locked -- -D warnings
+          done
+
   # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests
   # (on main, only they: a run on main saves their cache, and its pull request checked the rest). A pull request then
   # builds the release's files for darwin-arm64, as native builds them for Linux, and the next version the update
