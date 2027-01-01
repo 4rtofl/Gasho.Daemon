@@ -17,6 +17,8 @@ pub struct GiverFacts {
     pub record: Option<gasho.managed.ManagedSession> = .None
     /// The session is itself kept to what an agent of another kind may do.
     pub foreign: bool = false
+    /// How far a session of Codex goes without asking; none for another agent's.
+    pub codex_access: Option<gasho.managed.Access> = .None
 }
 
 pub struct Looked {
@@ -235,7 +237,8 @@ fn facts(mut d: gasho.daemon.Daemon, id: str) -> GiverFacts {
         .None => .None
     }
     let foreign = match kept_to(d, id) { .Some(k) => k.foreign, .None => false }
-    GiverFacts { parent: gasho.daemon.sessions.parent_at(mut d, id), record: record, foreign: foreign }
+    let codex_access: Option<gasho.managed.Access> = match d.codex.facts.get_view(id) { .Some(f) => .Some(f.access), .None => .None }
+    GiverFacts { parent: gasho.daemon.sessions.parent_at(mut d, id), record: record, foreign: foreign, codex_access: codex_access }
 }
 
 fn collect_look(mut d: gasho.daemon.Daemon, me: str, sessions: Option<Vec<str>>, wait_any: bool, late: bool, move before: Vec<(str, SubState)>) -> Result<Looked, str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
@@ -506,6 +509,7 @@ fn story(mut d: gasho.daemon.Daemon, id: str, me: str, limit: gasho.proto.Orches
 pub fn give_to(mut d: gasho.daemon.Daemon, ids: Vec<str>, to: str) needs { std.sys.Fs, gasho.c.C } {
     let parent = match gasho.daemon.sessions.parent_at(mut d, to) { .Some(p) => move p, .None => { return } }
     let any = false
+    d.codex.asked.push(.SetParent { ids: ids.clone(), parent: parent.clone() })
     for id in ids {
         if d.sessions.managed.find(id) is .Some(k) {
             d.sessions.managed.list[k].launched_by = .Some(parent.clone())

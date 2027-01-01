@@ -582,6 +582,18 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
             for id in tmp_shown_by_others(mut d, if except.is_empty() { .None } else { .Some(except.clone()) }).items_view() { out.push(id.clone()) }
             .Texts(out)
         }
+        .CodexLaunch(r) => {
+            let ticket = gasho.daemon.codex.take_ticket(mut d.codex)
+            d.codex.asked.push(.Launch { r: move r, to: ReplyTo.Flow(ticket) })
+            .Num(ticket.to_i64())
+        }
+        .CodexInput(r) => {
+            let ticket = gasho.daemon.codex.take_ticket(mut d.codex)
+            d.codex.asked.push(.Input { r: move r, to: ReplyTo.Flow(ticket) })
+            .Num(ticket.to_i64())
+        }
+        .CodexHas(id) => .Yes(codex_has(d, id))
+        .CodexResult(ticket) => .Done(gasho.daemon.codex.take_result(mut d.codex, ticket))
         .IsChatFolder(dir) => .Yes(match d.sessions.launch.chat_folders {
             .Some(f) => f.contains(dir)
             .None => false
@@ -714,6 +726,7 @@ pub fn answer_request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
             let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Runner(RunnerEvent.Replied { ticket: ticket, result: move result })), { move e => gasho.daemon.drop_event(move e) })
             gasho.rt.done(move post)
         }
+        .Flow(ticket) => gasho.daemon.codex.keep_result(mut d.codex, ticket, move result)
         .Nobody => {}
     }
 }

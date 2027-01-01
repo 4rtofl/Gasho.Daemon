@@ -123,7 +123,7 @@ priv fn squeezed(text: str) -> str {
 }
 
 /// A message as one line, without tags; None if nothing is left.
-priv fn plain(text: str) -> Option<str> {
+pub fn plain(text: str) -> Option<str> {
     let t = gasho.js.trim(squeezed(without_tags(text)))
     if t.is_empty() { .None } else { .Some(move t) }
 }

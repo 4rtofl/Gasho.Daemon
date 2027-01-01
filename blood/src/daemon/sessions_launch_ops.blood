@@ -24,6 +24,22 @@ pub const MCP_DECLINED: str = "このフォルダーの .mcp.json にある MCP 
 const HANDED_ON: str = "このセッションの作業は、利用枠の上限のため、ほかのセッションに引き継いでいます。続きは、引き継いだセッションに送ってください。"
 const CODEX_NO_CHROME: str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。"
 
+/// What the part of Codex's sessions answers what a flow asks of it, waited for on the flow's thread.
+priv fn codex_answer(move ask: Ask) -> gasho.proto.CommandResult needs { Main, Tty } {
+    let ticket = num(move ask).to_u64()
+    for _ in 0..CODEX_LOOKS {
+        if Main.ask(Ask.CodexResult(ticket)) is .Done(r) {
+            if r is .Some(result) { return result.clone() }
+        }
+        Tty.sleep(CODEX_LOOK_MS)
+    }
+    failed("Codex が答えませんでした。")
+}
+
+const CODEX_LOOK_MS: u64 = 20
+/// Longer than the app-server is waited for.
+const CODEX_LOOKS: u64 = 6000
+
 pub struct LaunchRequest {
     pub cwd: str
     pub name: Option<str> = .None
@@ -86,7 +102,7 @@ pub fn launch_flow(c: Ctx, move r: LaunchRequest) -> gasho.proto.CommandResult n
     // A profile this version does not know is not started as an ordinary session.
     if r.profile is .Some(.Unrecognized) { return failed(UNKNOWN_PROFILE) }
     match r.agent {
-        .Some(.Codex) => { return failed(if r.chrome { CODEX_NO_CHROME.clone() } else { "unported: the sessions of Codex".clone() }) }
+        .Some(.Codex) => { return codex_answer(Ask.CodexLaunch(move r)) }
         .Some(.Antigravity) => { return failed(if r.chrome { "Antigravity のセッションは、Claude in Chrome つきでは起動できません。".clone() } else { "unported: the sessions of Antigravity".clone() }) }
         .Some(.Qwen) => { return failed(if r.chrome { "Qwen Code のセッションは、Claude in Chrome つきでは起動できません。".clone() } else { "unported: the sessions of Qwen Code".clone() }) }
         _ => {}
@@ -218,6 +234,7 @@ priv fn no_goal(body: str) -> Option<str> {
 
 /// `input_from`: an input into a session started from Gasho, with the switches to make first.
 pub fn input_flow(c: Ctx, move r: SentInput) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    if yes(Ask.CodexHas(r.session_id.clone())) { return codex_answer(Ask.CodexInput(move r)) }
     // It would work beside the one that went on with its work, in the same folder: only the person has it do so.
     if !(r.from is .Screen) && yes(Ask.Orchestration(gasho.daemon.orchestration.Ask.HandedTo(r.session_id.clone()))) { return failed(HANDED_ON) }
     let left_fields: Vec<gasho.proto.SwitchField> = []

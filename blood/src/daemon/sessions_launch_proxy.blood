@@ -163,11 +163,18 @@ pub enum ReplyTo {
     ScreenLate { session_id: str }
     /// A step of an automation or of a Reaction (accounts_automations.blood), by its ticket.
     Runner(u64)
+    /// A flow that waits for the part of Codex's sessions (Ask.CodexResult), by its ticket.
+    Flow(u64)
     Nobody
 }
 
 /// What a flow asks of the main thread.
 pub enum Ask {
+    /// A launch or an input of Codex's, which its part does; the answer is its ticket (CodexResult).
+    CodexLaunch(LaunchRequest)
+    CodexInput(SentInput)
+    CodexHas(str)
+    CodexResult(u64)
     Log(str)
     Emit
     Save
@@ -294,6 +301,7 @@ pub enum Answer {
     At(Option<SessionAt>)
     Item(Option<gasho.managed.QueuedInput>)
     Needed(Needed)
+    Done(Option<gasho.proto.CommandResult>)
     Context(SwitchContext)
     Fast(i64, Option<bool>, Option<str>)
     Record(Option<gasho.managed.ManagedSession>)
