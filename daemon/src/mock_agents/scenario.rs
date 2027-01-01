@@ -1380,12 +1380,19 @@ mod tests {
         assert_eq!(FILES.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>(), on_disk);
         let ids: Vec<&str> = all().0.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, IDS);
-        // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
-        // in the background in Claude Code and Codex.
-        assert_eq!(all().offered(Agent::Claude).count(), 39);
+        // The plan, the files, the subagents, the Reactions, the older page that fails and the folders not trusted only in
+        // Claude Code; the work in the background in Claude Code and Codex.
+        assert_eq!(all().offered(Agent::Claude).count(), 40);
         assert_eq!(all().offered(Agent::Codex).count(), 34);
         assert_eq!(all().offered(Agent::Antigravity).count(), 33);
-        for id in ["plan", "files", "subagent", "reaction", "older-page-error"] {
+        for id in [
+            "plan",
+            "files",
+            "subagent",
+            "reaction",
+            "older-page-error",
+            "orchestrate-trust",
+        ] {
             assert!(!all().offered(Agent::Codex).any(|s| s.id == id), "{id}");
         }
         assert!(all().offered(Agent::Codex).any(|s| s.id == "background"));
