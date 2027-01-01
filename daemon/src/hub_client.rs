@@ -179,7 +179,7 @@ impl Hub {
     pub fn taken(&self, len: usize) {
         let _ = self
             .pending
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| Some(n.saturating_sub(len)));
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| Some(n.saturating_sub(len)));
     }
 }
 
