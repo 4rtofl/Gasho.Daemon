@@ -16,7 +16,7 @@ fn both_ways<T: serde::de::DeserializeOwned + serde::Serialize>(v: &Value) -> T 
 #[test]
 fn the_monitor_is_turned_on_and_off() {
     for on in [true, false] {
-        let m = both_ways(&json!({ "type": "monitor.set", "on": on }));
+        let m: HubToDaemon = both_ways(&json!({ "type": "monitor.set", "on": on }));
         assert_eq!(m, HubToDaemon::MonitorSet { on });
     }
 }
