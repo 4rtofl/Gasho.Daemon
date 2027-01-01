@@ -37,6 +37,14 @@ pub enum Call {
     Models
     /// Reads a thread's conversation into State.said.
     Read(str)
+    /// session.fork of a thread, from the control socket (asleep.rs fork).
+    Fork { session_id: str, name: Option<str>, chrome: bool, account: Option<str> }
+    /// session.resume of a session listed: loaded again if it is hibernated.
+    Wake { session_id: str, account: Option<str> }
+    /// A thread among the past conversations opened again (resume_codex).
+    Resume { thread_id: str, account: Option<str> }
+    /// The past conversations of Codex in a folder (codex_history), answered in `history`.
+    History { folder: str, subfolders: bool }
 }
 
 pub struct LaunchSpec {
@@ -49,6 +57,8 @@ pub struct LaunchSpec {
     pub chat: bool = false
     pub options: gasho.managed.StartOptions = gasho.managed.StartOptions {}
     pub account: Option<str> = .None
+    /// Instead of the defaults picked in Gasho (a plugin's).
+    pub defaults: Option<gasho.proto.AgentDefault> = .None
 }
 
 pub struct InputSpec {
@@ -104,6 +114,8 @@ pub struct State {
     pub turns: Map<str, Vec<gasho.proto.TranscriptTurn>>
     /// What an input of the screen's could not switch before it was sent, by its request.
     pub left: Map<str, Left>
+    /// The tickets of the threads being started, forked or opened again (Happened.Starting).
+    pub opening: Map<str, u64>
 }
 
 pub struct Left {
@@ -126,7 +138,7 @@ pub enum AccountTask {
 }
 
 pub fn new() -> State {
-    State { infos: Vec.new(), models: .None, info: .None, requests: Vec.new(), changed: false, models_changed: false, due: Vec.new(), accounts: "".clone(), tasks: Vec.new(), facts: Vec.new(), calls: Vec.new(), waiting: Set.new(), done: Map.new(), call_count: 0u64, said: Map.new(), turns: Map.new(), left: Map.new() }
+    State { infos: Vec.new(), models: .None, info: .None, requests: Vec.new(), changed: false, models_changed: false, due: Vec.new(), accounts: "".clone(), tasks: Vec.new(), facts: Vec.new(), calls: Vec.new(), waiting: Set.new(), done: Map.new(), call_count: 0u64, said: Map.new(), turns: Map.new(), left: Map.new(), opening: Map.new() }
 }
 
 pub fn has(s: State, session_id: str) -> bool {
@@ -148,7 +160,16 @@ pub fn facts_at(s: State, id: str) -> Option<u64> {
 pub fn ask_call(mut d: gasho.daemon.Daemon, move call: Call) -> u64 {
     d.codex.call_count += 1
     let ticket = d.codex.call_count
-    d.codex.calls.push(Asked { key: call_key(ticket), call: move call })
+    // Without Codex there is no thread to open again, and nothing need be asked of its handle.
+    let absent = !codex_available(d) && (match call {
+        .Resume { thread_id: _, account } => account.is_none()
+        _ => false
+    })
+    if absent {
+        let _ = d.codex.done.put(call_key(ticket), failure(gasho.sessions.history.NO_RECORD))
+    } else {
+        d.codex.calls.push(Asked { key: call_key(ticket), call: move call })
+    }
     ticket
 }
 
@@ -278,12 +299,15 @@ priv fn forward_lost(move f: Forward) {
 pub fn open(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) -> Codex needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let kept = gasho.util.join(d.cfg.state_dir, "codex-app-servers.json")
     let started = gasho.codex.server.StartedServers.load(kept)
-    let mcp = gasho.session_args.GashoMcp { program: gasho.terminals.lasting_program(), tools: gasho.mcp.Tools {} }
+    let mcp: Option<gasho.session_args.GashoMcp> = match d.sessions.launch.mcp_program {
+        .Some(p) => .Some(gasho.session_args.GashoMcp { program: p.clone(), tools: gasho.mcp.Tools {} })
+        .None => .None
+    }
     let host = gasho.codex.sessions.Host {
         file: gasho.util.join(d.cfg.state_dir, "codex-threads.json"),
         version: gasho.daemon.DAEMON_VERSION.clone(),
         default_account: d.accounts.book.default_id(.Codex),
-        mcp: .Some(move mcp),
+        mcp: move mcp,
         control_socket: .Some(gasho.control.socket_of(d.cfg.state_dir)),
         plugin_dir: gasho.session_args.plugin_dir(),
         starter: .Commands(Vec.new()),
@@ -394,6 +418,58 @@ priv fn do_call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         .Interrupt(id) => run_job(mut d, mut l, c, .Interrupt { request_id: key, session_id: id })
         .Models => run_job(mut d, mut l, c, .ModelsFor(key))
         .Read(id) => run_job(mut d, mut l, c, .Read { request_id: key, session_id: id })
+        .Fork { session_id, name, chrome, account } => {
+            if chrome {
+                reply(mut d, key, failure("Codex のセッションは、Claude in Chrome つきではフォークできません。"))
+                return
+            }
+            match gasho.daemon.accounts.account_to_start(d, .Some(gasho.proto.AgentKind.Codex), account, c.sessions.account_of(session_id)) {
+                .Ok(a) => run_job(mut d, mut l, c, .Fork { request_id: key, session_id: session_id, name: name, account: .Some(a.clone()) })
+                .Err(e) => reply(mut d, key, failure(e))
+            }
+        }
+        .Wake { session_id, account } => {
+            match gasho.daemon.accounts.account_to_start(d, .Some(gasho.proto.AgentKind.Codex), account, .None) {
+                .Ok(_) => run_job(mut d, mut l, c, .Wake { request_id: key, session_id: session_id })
+                .Err(e) => reply(mut d, key, failure(e))
+            }
+        }
+        .Resume { thread_id, account } => {
+            let picked: Option<str> = match account {
+                .Some(asked) => match gasho.daemon.accounts.account_to_start(d, .Some(gasho.proto.AgentKind.Codex), .Some(asked), .None) {
+                    .Ok(a) => .Some(a.clone())
+                    .Err(e) => {
+                        reply(mut d, key, failure(e))
+                        return
+                    }
+                }
+                .None => .None
+            }
+            if !codex_available(d) {
+                reply(mut d, key, failure(gasho.sessions.history.NO_RECORD))
+                return
+            }
+            let folders: gasho.sessions.chat.ChatFolders = match d.sessions.launch.chat_folders {
+                .Some(f) => gasho.sessions.chat.ChatFolders { file: f.file.clone(), folders: f.folders.clone() }
+                .None => gasho.sessions.chat.ChatFolders { file: "".clone(), folders: Set.new() }
+            }
+            // unported: over codex-acp while the setting codex-acp is on (blood-agents).
+            run_job(mut d, mut l, c, .Resume { request_id: key, thread_id: thread_id, account: picked, folders: move folders })
+        }
+        .History { folder, subfolders } => {
+            if !codex_available(d) {
+                reply(mut d, key, success(.None))
+                return
+            }
+            run_job(mut d, mut l, c, .History { request_id: key, folder: folder, subfolders: subfolders })
+        }
+    }
+}
+
+priv fn codex_available(d: gasho.daemon.Daemon) -> bool {
+    match d.codex.info {
+        .Some(i) => i.status == .Available
+        .None => false
     }
 }
 
@@ -525,7 +601,10 @@ priv fn prepare_launch(mut d: gasho.daemon.Daemon, key: str, move spec: LaunchSp
         name: move name,
         effort: spec.effort.clone(),
         model: spec.model.clone(),
-        defaults: gasho.daemon.sessions.agent_default(d, gasho.proto.AgentKind.Codex),
+        defaults: match spec.defaults {
+            .Some(set) => .Some(set.clone())
+            .None => gasho.daemon.sessions.agent_default(d, gasho.proto.AgentKind.Codex)
+        },
         launched_by: move parent,
         chat: chat,
         options: move options,
@@ -661,6 +740,9 @@ enum Work {
     Interrupt { request_id: str, session_id: str }
     ModelsFor(str)
     Read { request_id: str, session_id: str }
+    Fork { request_id: str, session_id: str, name: Option<str>, account: Option<str> }
+    Resume { request_id: str, thread_id: str, account: Option<str>, folders: gasho.sessions.chat.ChatFolders }
+    History { request_id: str, folder: str, subfolders: bool }
     Input { request_id: str, session_id: str, input: gasho.codex.sessions.CodexInput, unapplied: Vec<gasho.proto.SwitchField> }
     Hub(gasho.proto.HubToDaemon)
     Task(AccountTask)
@@ -790,6 +872,29 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
         }
         .Rename { request_id, session_id, name } => result_of(post, request_id, s.rename(session_id, name))
         .Interrupt { request_id, session_id } => result_of(post, request_id, s.interrupt(session_id))
+        .Fork { request_id, session_id, name, account } => result_of(post, request_id, fork(s, session_id, name, account))
+        .Resume { request_id, thread_id, account, folders } => {
+            match try s.reopen(thread_id, folders, account) {
+                .Ok(id) => {
+                    gasho.util.log("opened Codex's thread $id again")
+                    tell(post, .Loaded)
+                    result_of(post, request_id, success(.Some(id.clone())))
+                }
+                .Err(e) => {
+                    gasho.util.log("could not open Codex's thread $thread_id again ${e.message}")
+                    result_of(post, request_id, failure(e.message))
+                }
+            }
+        }
+        .History { request_id, folder, subfolders } => {
+            let found: Vec<gasho.proto.PastConversation> = []
+            for thread in s.history(folder, subfolders, gasho.sessions.history.HISTORY_LIMIT, CODEX_HISTORY_WAIT_MS) {
+                if gasho.sessions.history.codex_conversation(thread) is .Some(x) { found.push(x.clone()) }
+            }
+            let r = success(.None)
+            r.history = .Some(move found)
+            result_of(post, request_id, move r)
+        }
         .ModelsFor(request_id) => {
             match try s.read_models_now() {
                 .Ok(_) => {
@@ -1054,6 +1159,14 @@ priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         }
         .Command { id, command } => gasho.daemon.sessions.command_started(mut d, id, command)
         .ModelsChanged => d.codex.models_changed = true
+        .Starting { key, cwd } => {
+            let ticket = d.sessions.launch.starting.begin(cwd)
+            if d.codex.opening.remove(key) is .Some(before) { d.sessions.launch.starting.done(before) }
+            let _ = d.codex.opening.put(key.clone(), ticket)
+        }
+        .Started { key } => {
+            if d.codex.opening.remove(key) is .Some(ticket) { d.sessions.launch.starting.done(ticket) }
+        }
         .Tokens { id, days } => gasho.daemon.sessions.record_token_days(mut d, id, move days)
         .BindKey { key, id } => gasho.daemon.screen.bind_screen_key(mut d, key, id)
     }

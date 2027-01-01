@@ -53,7 +53,12 @@ pub fn agent_turns(mut d: gasho.daemon.Daemon, id: str) -> Option<Vec<gasho.prot
 }
 
 pub fn codex_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
-    for i in d.codex.infos { sessions.push(i.clone()) }
+    for i in d.codex.infos {
+        let s = i.clone()
+        // A parent that goes on under a new id (/clear) is named by that one.
+        if i.launched_by is .Some(lb) { s.launched_by = .Some(gasho.managed.parent_now(d.sessions.managed, lb.clone())) }
+        sessions.push(move s)
+    }
 }
 
 pub fn antigravity_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {

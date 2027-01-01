@@ -230,8 +230,10 @@ priv fn Sessions.open_link(s: Sessions, account: str) -> gasho.codex.rpc.Rpc nee
         rpc.release()
         fail gasho.codex.rpc.other("Codex との接続が切れました。")
     }
-    // Codex reads them from OpenAI's servers: the threads load meanwhile.
-    s.spawn_work(Work.ReadLimits { rpc: rpc.share(), connection: connection })
+    // Codex reads the limits from OpenAI's servers: the threads load meanwhile. Both are asked in the background, so they
+    // follow the first thing asked of this connection from here on.
+    let limits = rpc.request_later("account/rateLimits/read", gasho.json.Value.Null)
+    s.spawn_work(Work.ReadLimits { rpc: rpc.share(), connection: connection, asked: move limits })
     s.put_link(account, rpc.share())
     // A shutdown that looked for the connections before this one was kept does not see it.
     if s.stopped() {
@@ -256,11 +258,14 @@ priv fn Sessions.open_link(s: Sessions, account: str) -> gasho.codex.rpc.Rpc nee
             }
         }
     }
+    let resumed = !threads.is_empty()
     s.resume_all(rpc, threads)
     // A retry that came while the threads were loading found this connection still opening, and left it at that.
     if !rpc.open() { s.retry_later(account) }
     s.changed()
-    s.spawn_work(Work.ReadModels { rpc: rpc.share() })
+    // After the threads: at once when some were loaded, else after the first thing asked of this connection.
+    let models = if resumed { rpc.request_now("model/list", first_page()) } else { rpc.request_later("model/list", first_page()) }
+    s.spawn_work(Work.ReadModels { rpc: rpc.share(), asked: move models })
     move rpc
 }
 
@@ -283,9 +288,18 @@ pub fn Sessions.resume_all(s: Sessions, rpc: gasho.codex.rpc.Rpc, threads: Vec<(
 
 /// Reads the models Codex offers (model/list, as its own picker lists them), and tells when they changed. A Codex
 /// without model/list offers none.
-pub fn Sessions.read_models(s: Sessions, rpc: gasho.codex.rpc.Rpc) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+pub fn Sessions.read_models(s: Sessions, rpc: gasho.codex.rpc.Rpc, move asked: Option<gasho.codex.rpc.Asked>) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
     let models: Vec<gasho.proto.AgentModel> = Vec.new()
-    match try list_models(rpc) {
+    let listed = try {
+        match move asked {
+            .Some(a) => {
+                let first = move a.answer_of()?
+                list_models_from(rpc, .Some(move first))?
+            }
+            .None => list_models(rpc)?
+        }
+    }
+    match move listed {
         .Ok(found) => { for m in found { models.push(m.agent_model()) } }
         .Err(e) => {
             gasho.util.log("could not read the models of Codex ${e.message}")
@@ -320,7 +334,7 @@ pub fn Sessions.read_models_now(s: Sessions) needs { std.sys.Fs, std.sys.Threads
     let failed: Option<str> = .None
     match try s.ensure(account) {
         .Ok(rpc) => {
-            s.read_models(rpc)
+            s.read_models(rpc, .None)
             rpc.release()
         }
         .Err(e) => { failed = .Some(e.message.clone()) }

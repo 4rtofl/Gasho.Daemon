@@ -208,7 +208,7 @@ priv fn claude_lists(d: gasho.daemon.Daemon, model: str) -> bool {
 
 /// Starts a session for a plugin's component. A model and an effort level it does not set are those picked in Gasho's
 /// settings, as for the sessions a person starts; one of its own that does not work is told in the warning.
-priv fn launch_for_plugin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, req: u64, o: gasho.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn launch_for_plugin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, req: u64, o: gasho.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let agent: Option<gasho.proto.AgentKind> = match o.str_at("agent") {
         .Some(a) => match try gasho.proto.AgentKind.read(gasho.json.text(a)) {
             .Ok(k) => .Some(move k)
@@ -275,7 +275,16 @@ priv fn launch_for_plugin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho
             .None => default_effort
         }
     }
+    // Codex takes what the plugin set as the defaults: what it does not offer of it is left out, with why.
+    let agent_defaults: Option<gasho.proto.AgentDefault> = .None
+    let renamed: Vec<(str, str)> = Vec.new()
+    if other is .Some(.Codex) {
+        agent_defaults = .Some(gasho.proto.AgentDefault { effort: std.mem.replace(mut effort, .None), model: std.mem.replace(mut model, .None) })
+        if o.str_at("model") is .Some(m) { renamed.push(("既定のモデル「$m」".clone(), "モデル「$m」".clone())) }
+        if o.str_at("effort") is .Some(e) { renamed.push(("既定の Effort「$e」".clone(), "Effort「$e」".clone())) }
+    }
     let r = gasho.daemon.sessions.LaunchRequest {
+        agent_defaults: agent_defaults,
         cwd: o.str_at("cwd") ?? "".clone(),
         name: o.str_at("name"),
         trust: o.bool_at("trust") == .Some(true),
@@ -289,13 +298,24 @@ priv fn launch_for_plugin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho
     let id = "$COMMAND_ID${d.plugins.next_command}"
     d.plugins.commands.push((id.clone(), req))
     if said.len() > 0 { d.plugins.launch_said.push((id.clone(), move said)) }
+    for pair in renamed { d.plugins.launch_renamed.push((id.clone(), pair.0.clone(), pair.1.clone())) }
     d.hub.ask(id)
     gasho.daemon.sessions.spawn_flow(mut d, mut l, gasho.daemon.sessions.Flow.Launch { r: move r, to: gasho.daemon.sessions.ReplyTo.Hub(id.clone()) })
 }
 
 /// The result of a launch, with what is said of the model and the effort it was asked with before its own warning.
-priv fn with_said(mut d: gasho.daemon.Daemon, id: str, move given: gasho.json.Value) -> gasho.json.Value {
+pub fn with_said(mut d: gasho.daemon.Daemon, id: str, move given: gasho.json.Value) -> gasho.json.Value {
     let result = move given
+    let k: u64 = 0
+    while k < d.plugins.launch_renamed.len() {
+        let (n, from, to) = d.plugins.launch_renamed[k].clone()
+        if n != id {
+            k += 1
+            continue
+        }
+        let _ = try d.plugins.launch_renamed.remove(k)
+        if result.str_at("warning") is .Some(w) { result.set_str("warning", w.replace(from, to)) }
+    }
     let i: u64 = 0
     while i < d.plugins.launch_said.len() {
         let (n, said) = d.plugins.launch_said[i].clone()
