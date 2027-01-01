@@ -57,6 +57,7 @@ fn what_is_in_memory_or_of_another_machine_is_not_told_whatever_its_source() {
         "tmpfs",
         "devtmpfs",
         "ramfs",
+        "efivarfs",
         "nfs",
         "nfs4",
         "cifs",
