@@ -228,11 +228,12 @@ impl Terminals {
     /// systemd runs. Resolves with the program's PID once the terminal answers; fails (with the end of its log) if it
     /// does not. A terminal of that name that runs is left as it is, and the start refused.
     pub async fn start_terminal(&self, o: TerminalStart) -> Result<i64, String> {
-        self.start_sized(o, TERMINAL_COLS, TERMINAL_ROWS).await
+        let scope = o.name.clone();
+        self.start_sized(o, &scope, TERMINAL_COLS, TERMINAL_ROWS).await
     }
 
-    /// `start_terminal` with the size the terminal has while nobody is attached.
-    pub async fn start_sized(&self, o: TerminalStart, cols: u16, rows: u16) -> Result<i64, String> {
+    /// `start_terminal` with the name of its systemd scope, and the size the terminal has while nobody is attached.
+    pub async fn start_sized(&self, o: TerminalStart, scope: &str, cols: u16, rows: u16) -> Result<i64, String> {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         std::fs::DirBuilder::new()
             .recursive(true)
@@ -281,7 +282,7 @@ impl Terminals {
         let command: Vec<String> = match self.scope_flags().await {
             Some(extra) => ["systemd-run".to_string()]
                 .into_iter()
-                .chain(scope_args(&o.name, extra))
+                .chain(scope_args(scope, extra))
                 .chain(host)
                 .collect(),
             None => host.to_vec(),
