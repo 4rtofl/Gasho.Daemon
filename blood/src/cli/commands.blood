@@ -88,6 +88,11 @@ priv fn option(args: Vec<str>, name: str) -> Option<str> {
 }
 
 pub fn dispatch(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+    // agy's hook answers before anything else is read: nothing may keep it from answering.
+    if args.len() > 0 && args[0] == gasho.agy.HOOK_WORD {
+        gasho.agy.hook_main(args)
+        return 0u8
+    }
     // The daemon's own settings, read by every command; a value set in the shell wins.
     let file = gasho.util.join(state_dir(), "daemon.env")
     try { gasho.envfile.load(file)? } catch {
@@ -158,6 +163,23 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
             .Ok(said) => out_line(said)
             .Err(e) => { fail Failed { message: e.clone() } }
         }
+    } else if name == "antigravity-hooks" {
+        let layout = gasho.install.layout_of()
+        let program = gasho.install.lasting_program(gasho.install.this_install(layout), layout)
+        match try gasho.agy.hooks_command(args, state_dir(), program) {
+            .Ok(lines) => {
+                for line in lines { out_line(line) }
+            }
+            .Err(e) => {
+                if e.message.is_empty() { fail usage_error() }
+                fail Failed { message: e.message.clone() }
+            }
+        }
+    } else if name == "acp-relay" {
+        // The relay that keeps `agy acp` or `qwen --acp` running while gasho-daemon starts again.
+        let rest: Vec<str> = Vec.new()
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        return gasho.acp.relay.main(rest)
     } else if name == "attach" {
         if second != "" {
             try { gasho.attach.attach(state_dir(), second)? } catch {
@@ -175,7 +197,7 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
     } else if name == "install" || name == "doctor" || name == "service" || name == "update" {
         return setup_command(args, env_code)? ?? 0u8
     } else {
-        for known in ["antigravity-hooks", "antigravity-hook", "acp-relay", "mock-agent"] {
+        for known in ["mock-agent"] {
             // unported: the other commands
             if name == known { fail Failed { message: "unported: $name" } }
         }

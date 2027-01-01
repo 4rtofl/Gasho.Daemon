@@ -81,8 +81,15 @@ priv fn answer_page(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
         page_message(mut d, request_id, session_id, Vec.new(), 0i64, 0i64, .Some("session not found".clone()), .None)
         return
     }
-    // unported: the older page that a mock made fail (mock_agents.rs).
-    if before.is_some() && d.cfg.mock_home.is_some() { note_unported(mut d, "take_older_page_error of the mock agents") }
+    // With the mock agents on only: an older page that a mock made fail (mock_agents/mock.blood).
+    if before.is_some() {
+        if d.cfg.mock_home is .Some(home) {
+            if gasho.mock.take_older_page_error(home, session_id) is .Some(e) {
+                page_message(mut d, request_id, session_id, Vec.new(), 0i64, 0i64, .Some(e.clone()), .None)
+                return
+            }
+        }
+    }
     let i = match conv_index(d, session_id) {
         .Some(i) => i
         .None => {
@@ -182,15 +189,25 @@ pub fn history(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
     for t in d.sessions.tracked {
         let _ = open.insert(t.session_id.clone())
     }
+    let _ = d.antigravity.histories.put(request_id.clone(), (gasho.util.resolve(cwd), subfolders))
     let job = HistoryJob { post: gasho.rt.post(l), request_id: request_id.clone(), claude_dir: d.cfg.claude_dir.clone(), folder: gasho.util.resolve(cwd), subfolders: subfolders, open: move open }
     let _ = gasho.rt.spawn(mut l, move job, history_work, history_lost)
 }
 
+/// Claude Code's conversations are read: those of Antigravity and Qwen Code are added to them.
 pub fn history_done(mut d: gasho.daemon.Daemon, request_id: str, move conversations: Vec<gasho.proto.PastConversation>) needs { std.sys.Stdio, std.sys.Clock } {
-    note_unported(mut d, "the past conversations of Codex and Antigravity (codex_history, antigravity_history)")
+    if d.antigravity.histories.remove(request_id) is .Some(of) {
+        d.antigravity.requests.push(gasho.daemon.antigravity.Request.History { request_id: request_id.clone(), conversations: move conversations, folder: of.0.clone(), subfolders: of.1 })
+        return
+    }
     let none: Vec<gasho.proto.PastConversation> = []
+    history_listed(mut d, request_id, move conversations, move none)
+}
+
+pub fn history_listed(mut d: gasho.daemon.Daemon, request_id: str, move conversations: Vec<gasho.proto.PastConversation>, move more: Vec<gasho.proto.PastConversation>) needs { std.sys.Stdio, std.sys.Clock } {
+    note_unported(mut d, "the past conversations of Codex (codex_history)")
     let result = ok_result()
-    result.history = .Some(gasho.sessions.history.merged(move conversations, none, gasho.sessions.history.HISTORY_LIMIT))
+    result.history = .Some(gasho.sessions.history.merged(move conversations, more, gasho.sessions.history.HISTORY_LIMIT))
     command_result(mut d, request_id, move result)
 }
 

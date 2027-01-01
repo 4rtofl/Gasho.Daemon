@@ -1,0 +1,312 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.agy
+
+/// A PreToolUse of agy as its hooks get it: `tool` writing `path`, in a conversation whose folder is `cwd`.
+priv fn pre_call(tool: str, path: str, cwd: str) -> gasho.json.Value {
+    let text = "{\"hookEventName\":\"PreToolUse\",\"conversationId\":\"c1\",\"cwd\":\"$cwd\",\"workspacePaths\":[\"$cwd\"],\"toolCall\":{\"id\":\"call_1\",\"name\":\"$tool\",\"args\":{\"Path\":\"$path\",\"Content\":\"x\"}},\"stepIdx\":3}"
+    gasho.json.parse(text) catch { _ => { gasho.json.object_new() } }
+}
+
+priv fn json_of(text: str) -> gasho.json.Value {
+    gasho.json.parse(text) catch { _ => { gasho.json.object_new() } }
+}
+
+priv fn decision_of(v: gasho.json.Value) -> str {
+    v.str_at("decision") ?? "".clone()
+}
+
+priv fn asked(input: gasho.json.Value) -> str needs { std.sys.Fs } {
+    decision_of(decide(.Some(input.clone()), true))
+}
+
+// Rust: agy_hooks::tests::a_write_outside_the_workspace_is_asked_about_and_one_inside_is_left_to_agy
+test "a write outside the workspace is asked about and one inside is left to agy" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
+        defer dir.close() catch { _ => {} }
+        let work = "${dir.path()}/work"
+        gasho.fsx.make_dirs("$work/src", 0o777u32)?
+        let inside = "$work/src/new.rs"
+        assert asked(pre_call("write_file", inside, work)) == "allow"
+        std.sys.Fs.write(inside, std.bytes.of_str(""))?
+        assert asked(pre_call("edit_file", inside, work)) == "allow"
+        assert asked(pre_call("write_file", "$work/a/b/c.txt", work)) == "allow"
+        assert asked(pre_call("write_file", "/tmp/agy-check.txt", work)) == "force_ask"
+        assert asked(pre_call("write_file", "${dir.path()}/work2/x.txt", work)) == "force_ask"
+        assert asked(pre_call("edit_file", "${dir.path()}/x.txt", work)) == "force_ask"
+        let answer = decide(.Some(pre_call("write_file", "/tmp/x", work)), true)
+        assert answer.str_at("reason") == .Some(OUTSIDE.clone())
+    }
+}
+
+// Rust: agy_hooks::tests::relative_paths_dots_and_links_are_taken_as_the_file_system_takes_them
+test "relative paths dots and links are taken as the file system takes them" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
+        defer dir.close() catch { _ => {} }
+        let work = "${dir.path()}/work"
+        let out = "${dir.path()}/out"
+        gasho.fsx.make_dirs(work, 0o777u32)?
+        gasho.fsx.make_dirs(out, 0o777u32)?
+        assert asked(pre_call("write_file", "src/x.rs", work)) == "allow"
+        assert asked(pre_call("write_file", "../out/x.txt", work)) == "force_ask"
+        assert asked(pre_call("write_file", "./a/../b.txt", work)) == "allow"
+        assert asked(pre_call("write_file", "$work/../out/x.txt", work)) == "force_ask"
+        assert asked(pre_call("write_file", "$work/none/../../out/x.txt", work)) == "force_ask"
+        std.sys.Fs.symlink(out, "$work/link")?
+        assert asked(pre_call("write_file", "$work/link/x.txt", work)) == "force_ask"
+        std.sys.Fs.write("$out/f.txt", std.bytes.of_str(""))?
+        std.sys.Fs.symlink("$out/f.txt", "$work/f.txt")?
+        assert asked(pre_call("edit_file", "$work/f.txt", work)) == "force_ask"
+        // A workspace reached through a link is the folder it leads to.
+        let alias = "${dir.path()}/alias-of-work"
+        std.sys.Fs.symlink(work, alias)?
+        assert asked(pre_call("write_file", "$work/y.txt", alias)) == "allow"
+        assert asked(pre_call("write_file", "src/x.rs", alias)) == "allow"
+        assert asked(pre_call("write_file", "./a/../b.txt", alias)) == "allow"
+        assert asked(pre_call("write_file", "none/../c.txt", alias)) == "allow"
+        assert asked(pre_call("write_file", "$alias/none/../d.txt", alias)) == "allow"
+        assert asked(pre_call("write_file", "$alias/none/../d.txt", work)) == "allow"
+        assert asked(pre_call("write_file", "../out/x.txt", alias)) == "force_ask"
+        // `..` goes up from where a link led, not from the link.
+        assert asked(pre_call("write_file", "$work/link/../x.txt", work)) == "force_ask"
+        // A file URI is a path.
+        assert asked(pre_call("write_file", "file://$work/z.txt", work)) == "allow"
+    }
+}
+
+// Rust: agy_hooks::tests::the_workspace_is_any_of_its_folders_else_cwd
+test "the workspace is any of its folders else cwd" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
+        defer dir.close() catch { _ => {} }
+        let a = "${dir.path()}/a"
+        let b = "${dir.path()}/b"
+        gasho.fsx.make_dirs(a, 0o777u32)?
+        gasho.fsx.make_dirs(b, 0o777u32)?
+        let call = "\"toolCall\":{\"name\":\"write_file\",\"args\":{\"Path\":\"$b/x\"}}"
+        assert asked(json_of("{\"cwd\":\"$a\",\"workspacePaths\":[\"$a\"],$call}")) == "force_ask"
+        assert asked(json_of("{\"cwd\":\"$a\",\"workspacePaths\":[\"$a\",\"$b\"],$call}")) == "allow"
+        assert asked(json_of("{\"cwd\":\"$a\",\"workspacePaths\":[],$call}")) == "force_ask"
+        let own = "\"toolCall\":{\"name\":\"write_file\",\"args\":{\"Path\":\"$a/x\"}}"
+        assert asked(json_of("{\"cwd\":\"$a\",\"workspacePaths\":[],$own}")) == "allow"
+        assert asked(json_of("{\"cwd\":\"$a\",$own}")) == "allow"
+        assert asked(json_of("{$own}")) == "force_ask"
+    }
+}
+
+// Rust: agy_hooks::tests::what_cannot_be_read_is_asked_about_in_gasho_and_left_to_agy_outside_it
+test "what cannot be read is asked about in gasho and left to agy outside it" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
+        defer dir.close() catch { _ => {} }
+        let w = dir.path().clone()
+        assert asked(pre_call("write_file", "", w)) == "force_ask"
+        let no_path = json_of("{\"cwd\":\"$w\",\"workspacePaths\":[\"$w\"],\"toolCall\":{\"name\":\"write_file\",\"args\":{}}}")
+        assert asked(no_path.clone()) == "force_ask"
+        assert decide(.Some(no_path.clone()), true).str_at("reason") == .Some(NO_PATH.clone())
+        // A relative path with no cwd.
+        let relative = json_of("{\"workspacePaths\":[\"$w\"],\"toolCall\":{\"name\":\"write_file\",\"args\":{\"Path\":\"x.txt\"}}}")
+        assert asked(relative) == "force_ask"
+        assert decision_of(decide(.None, true)) == "force_ask"
+        assert gasho.json.write(decide(.None, false)) == "{\"decision\":\"allow\"}"
+        assert gasho.json.write(decide(.Some(no_path), false)) == "{\"decision\":\"allow\"}"
+        assert gasho.json.write(decide(.Some(pre_call("write_file", "/tmp/x", w)), false)) == "{\"decision\":\"allow\"}"
+    }
+}
+
+// Rust: agy_hooks::tests::the_entry_runs_the_hook_for_the_tools_that_write
+test "the entry runs the hook for the tools that write" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let want = json_of("{\"PreToolUse\":[{\"matcher\":\"write_file|edit_file\",\"hooks\":[{\"type\":\"command\",\"command\":\"'/h/gasho/current/gasho-daemon' 'antigravity-hook'\",\"timeout\":10}]}]}")
+        assert gasho.setup.same_json(hook_entry("/h/gasho/current/gasho-daemon"), want)
+        assert hooks_file("/h") == "/h/.gemini/config/hooks.json"
+    }
+}
+
+priv fn is_written(c: Changed, backup: Option<str>) -> bool {
+    match c {
+        .Written { backup: b } => b == backup
+        _ => false
+    }
+}
+
+priv fn kept(c: Changed) -> bool {
+    match c { .Kept => true, _ => false }
+}
+
+priv fn off_(c: Changed) -> bool {
+    match c { .TurnedOff => true, _ => false }
+}
+
+priv fn text_of(file: str) -> str needs { std.sys.Fs } {
+    gasho.fsx.read_text(file) ?? "".clone()
+}
+
+// Rust: agy_hooks::tests::install_adds_gashos_entry_keeping_the_others_and_uninstall_takes_it_alone_away
+test "install adds gashos entry keeping the others and uninstall takes it alone away" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
+        defer dir.close() catch { _ => {} }
+        let file = hooks_file(dir.path())
+        let program = "/h/current/gasho-daemon"
+        assert gasho.setup.agy_entry_of(.None, program) == .Missing
+        assert is_written(install(file, program, false)?, .None)
+        let text = text_of(file)
+        assert gasho.setup.agy_entry_of(.Some(text.clone()), program) == .Installed
+        assert gasho.setup.agy_entry_of(.Some(text), "/other/gasho-daemon") == .Other
+        assert kept(install(file, program, false)?)
+        let own = json_of("{\"mine\":{\"PreToolUse\":[{\"matcher\":\"run_command\",\"hooks\":[{\"command\":\"/x/check.sh\"}]}]},\"gasho\":{\"PreToolUse\":[]}}")
+        let own_text = gasho.js.stringify_pretty(own.clone())
+        std.sys.Fs.write(file, std.bytes.of_str(own_text))?
+        let backup = "$file.bak"
+        assert is_written(install(file, program, false)?, .Some(backup.clone()))
+        assert text_of(backup) == own_text
+        let now = json_of(text_of(file))
+        assert gasho.setup.same_json(now.get("mine") ?? gasho.json.Value.Null, own.get("mine") ?? gasho.json.Value.Null)
+        assert gasho.setup.same_json(now.get("gasho") ?? gasho.json.Value.Null, hook_entry(program))
+        assert is_written(uninstall(file)?, .Some(backup.clone()))
+        let after = json_of(text_of(file))
+        assert after.get("gasho").is_none()
+        assert after.get("mine").is_some()
+        assert kept(uninstall(file)?)
+        assert kept(uninstall("${dir.path()}/none.json")?)
+    }
+}
+
+// Rust: agy_hooks::tests::an_entry_the_person_turned_off_is_not_written_over_and_an_older_one_is
+test "an entry the person turned off is not written over and an older one is" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/hooks.json"
+        let old = gasho.json.object_new()
+        old.set("gasho", hook_entry("/old/gasho-daemon"))
+        std.sys.Fs.write(file, std.bytes.of_str(gasho.json.write(old)))?
+        match install(file, "/new/gasho-daemon", false)? {
+            .Written { backup: _ } => {}
+            _ => assert false
+        }
+        let entry = hook_entry("/old/gasho-daemon")
+        entry.set("enabled", gasho.json.Value.Bool(false))
+        let off = gasho.json.object_new()
+        off.set("gasho", entry)
+        let text = gasho.json.write(off)
+        std.sys.Fs.write(file, std.bytes.of_str(text))?
+        assert off_(install(file, "/new/gasho-daemon", false)?)
+        assert text_of(file) == text
+        assert gasho.setup.agy_entry_of(.Some(text), "/old/gasho-daemon") == .TurnedOff
+        match install(file, "/new/gasho-daemon", true)? {
+            .Written { backup: _ } => {}
+            _ => assert false
+        }
+        assert gasho.setup.agy_entry_of(.Some(text_of(file)), "/new/gasho-daemon") == .Installed
+    }
+}
+
+// Rust: agy_hooks::tests::a_launch_puts_the_entry_in_saying_so_once_and_not_after_it_was_taken_out_or_turned_off
+test "a launch puts the entry in saying so once and not after it was taken out or turned off" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/config/hooks.json"
+        let state = "${dir.path()}/state"
+        gasho.fsx.make_dirs(state, 0o777u32)?
+        let program = "/h/current/gasho-daemon"
+        let said = ensure(file, state, program) ?? "".clone()
+        assert said.contains("Antigravity の hook を") && said.contains("に入れました")
+        assert ensure(file, state, program).is_none()
+        std.sys.Fs.remove(file)?
+        assert (ensure(file, state, program) ?? "".clone()).contains("に入れました")
+        let _ = uninstall(file)?
+        std.sys.Fs.write("$state/${gasho.setup.AGY_OFF_FILE}", std.bytes.of_str(""))?
+        assert (ensure(file, state, program) ?? "".clone()).contains("hook を外している")
+        assert (ensure(file, state, program) ?? "".clone()).contains("hook を外している")
+        assert gasho.setup.agy_entry_of(.Some(text_of(file)), program) == .Missing
+        std.sys.Fs.remove("$state/${gasho.setup.AGY_OFF_FILE}")?
+        let entry = hook_entry(program)
+        entry.set("enabled", gasho.json.Value.Bool(false))
+        let off = gasho.json.object_new()
+        off.set("gasho", entry)
+        std.sys.Fs.write(file, std.bytes.of_str(gasho.json.write(off)))?
+        assert (ensure(file, state, program) ?? "".clone()).contains("hook を外している")
+        std.sys.Fs.write(file, std.bytes.of_str("[]"))?
+        assert (ensure(file, state, program) ?? "".clone()).contains("入れられませんでした")
+        assert text_of(file) == "[]"
+    }
+}
+
+// Rust: agy_hooks::tests::doctor_tells_the_entry_apart
+test "doctor tells the entry apart" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/hooks.json"
+        let program = "/h/current/gasho-daemon"
+        assert level_of(file, dir.path(), program, false) == ""
+        assert level_of(file, dir.path(), program, true) == "ok"
+        let _ = install(file, program, false)?
+        assert level_of(file, dir.path(), program, false) == "ok"
+        let _ = install(file, "/old/gasho-daemon", false)?
+        assert level_of(file, dir.path(), program, true) == "warn hint"
+        let _ = uninstall(file)?
+        std.sys.Fs.write("${dir.path()}/${gasho.setup.AGY_OFF_FILE}", std.bytes.of_str(""))?
+        assert level_of(file, dir.path(), program, true) == "warn hint"
+    }
+}
+
+priv fn level_of(file: str, state: str, program: str, agy: bool) -> str needs { std.sys.Fs } {
+    match gasho.setup.agy_check(file, state, program, agy, "/nowhere") {
+        .Some(c) => {
+            let l = match c.level { .Ok => "ok", .Warn => "warn", _ => "other" }
+            if c.hint.is_some() { "$l hint" } else { l.clone() }
+        }
+        .None => "".clone()
+    }
+}
+
+// Rust: agy_hooks::tests::a_hooks_file_that_is_not_an_object_is_left_alone
+test "a hooks file that is not an object is left alone" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/hooks.json"
+        for text in ["[1]", "{ not json"] {
+            std.sys.Fs.write(file, std.bytes.of_str(text))?
+            assert refused(file, "/p")
+            assert text_of(file) == text.clone()
+            assert gasho.setup.agy_entry_of(.Some(text.clone()), "/p") == .Unreadable
+        }
+        std.sys.Fs.write(file, std.bytes.of_str(""))?
+        match install(file, "/p", false)? {
+            .Written { backup: _ } => {}
+            _ => assert false
+        }
+    }
+}
+
+priv fn refused(file: str, program: str) -> bool needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let i = match try install(file, program, false) { .Ok(_) => false, .Err(_) => true }
+    let u = match try uninstall(file) { .Ok(_) => false, .Err(_) => true }
+    i && u
+}
+
+priv fn web_call(tool: str) -> str {
+    "{\"hookEventName\":\"PreToolUse\",\"cwd\":\"/chat\",\"toolCall\":{\"id\":\"call_1\",\"name\":\"$tool\",\"args\":{}}}"
+}
+
+// Rust: agy_hooks::tests::the_hook_of_a_chat_allows_searching_and_reading_the_web_and_denies_every_other_tool
+test "the hook of a chat allows searching and reading the web and denies every other tool" {
+    assert gasho.json.write(decide_chat(.Some(json_of(web_call("search_web"))))) == "{\"decision\":\"allow\"}"
+    for tool in ["read_url_content", "run_command", "read_file", "view_file", "write_file", "edit_file", "list_dir", "grep_search", "invoke_subagent", "mcp_tool", "browser_subagent", "search_web_extra", ""] {
+        let answer = decide_chat(.Some(json_of(web_call(tool.clone()))))
+        assert decision_of(answer) == "deny"
+        assert answer.str_at("reason") == .Some(CHAT_ONLY.clone())
+    }
+    assert decision_of(decide_chat(.None)) == "deny"
+    assert decision_of(decide_chat(.Some(json_of("{\"toolCall\":{\"name\":3}}")))) == "deny"
+    assert decision_of(decide_chat(.Some(json_of("\"search_web\"")))) == "deny"
+}

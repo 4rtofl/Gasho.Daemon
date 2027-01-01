@@ -204,7 +204,7 @@ priv fn launch_effort_of(word: str) -> Option<gasho.proto.EffortLevel> {
 // ---- typing into a session ---------------------------------------------------------------------------------------
 
 /// Why `body` is sent as it is and not made the session's goal, if it is not.
-priv fn no_goal(body: str) -> Option<str> {
+pub fn no_goal(body: str) -> Option<str> {
     if body.is_empty() {
         .Some("文が無いため、ゴールにしませんでした。".clone())
     } else if body.starts_with("/") || body.starts_with("!") {

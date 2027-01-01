@@ -1,0 +1,1051 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The sessions of an agent over ACP that Gasho started (antigravity.rs's AgySessions): Antigravity CLI's, Qwen Code's,
+// and, with its Flavor, codex-acp's. This file has the handle: what it is given, what it tells, its connections and its
+// threads.
+//
+// What the Rust version calls back is sent as `Happened` on a channel; what it asks for is data in `Host`. The state is
+// behind a mutex, and what is appended is sent while it is locked. Each connection has a thread that reads what the
+// agent says; what must be heard after an answer is awaited with `barrier`.
+namespace gasho.antigravity
+
+pub enum Happened {
+    /// The sessions changed.
+    Changed
+    /// A hook of a session's (UserPromptSubmit, PreToolUse, Stop, …).
+    Event(gasho.proto.HookEvent)
+    Append { id: str, entries: Vec<gasho.proto.TranscriptEntry> }
+    /// A turn that the entries just appended began.
+    Turn { id: str, turn: gasho.proto.TranscriptTurn }
+    /// A turn that ended as the agent answered its prompt, with what it said last.
+    TurnEnded { id: str, reply: str }
+    /// A command that a session's agent began to run.
+    Command { id: str, command: str }
+    /// The agent said it is not logged in: that of the account (None: the default).
+    LoggedOut(Option<str>)
+    /// The models the agent offers changed.
+    ModelsChanged
+    /// The screen tools' key of a start is the session's now.
+    BindKey { key: str, id: str }
+}
+
+/// The rule a conversation is started with, as it depends on the tools it is given.
+pub enum Rules {
+    Antigravity { plugin_dir: Option<str> }
+    Qwen { plugin_dir: Option<str> }
+    Codex { plugin_dir: Option<str> }
+    /// "worktree のルール" and the words of the tools (the tests').
+    Marked
+}
+
+pub fn Rules.of(r: Rules, tools: gasho.mcp.Tools) -> str {
+    match r {
+        .Antigravity { plugin_dir } => gasho.session_args.antigravity_instructions(plugin_dir, tools)
+        .Qwen { plugin_dir } => gasho.session_args.qwen_instructions(plugin_dir, tools)
+        .Codex { plugin_dir } => gasho.session_args.codex_instructions(plugin_dir, tools)
+        .Marked => {
+            let s = "worktree のルール"
+            if tools.visuals { s = "$s＋図" }
+            if tools.steps { s = "$s＋工程" }
+            if tools.orchestration { s = "$s＋委譲" }
+            s
+        }
+    }
+}
+
+/// An agent asked to be started over pipes (the tests').
+pub struct PipeRequest {
+    pub cwd: str
+    pub chat: bool
+    pub account: Option<str>
+    pub instructions: str
+    pub args: Vec<str>
+    pub env: Vec<str>
+    /// (the fd to read what the agent says from, the fd to write to it); negative: it does not start.
+    pub reply: std.sync.Sink<(i32, i32)>
+}
+
+pub enum Launcher {
+    /// The program, run as the person installed it.
+    Program
+    /// Asked of one who serves it over pipes (the tests').
+    Pipes(std.sync.Sink<PipeRequest>)
+}
+
+/// What the daemon gives the sessions, as data it keeps up to date.
+pub struct Host {
+    /// Where the sessions are kept.
+    pub file: str
+    /// gasho-daemon's version, told in initialize.
+    pub version: str
+    pub rules: Rules
+    /// Gasho's MCP server, when the program that runs it is known.
+    pub mcp: Option<gasho.session_args.GashoMcp>
+    /// The tools a conversation started now is given.
+    pub mcp_tools: gasho.mcp.Tools
+    /// Whether sessions are given the screen tools' keys (not Qwen Code's).
+    pub screen_keys: bool = false
+    /// The control socket, which the screen tools are answered on.
+    pub control_socket: Option<str> = .None
+    /// The agent's program.
+    pub bin: str
+    /// The environment of gasho-daemon's own, cleaned ("NAME=value").
+    pub env: Vec<str> = Vec.new()
+    /// The environment of each account (key: account_key).
+    pub account_envs: Map<str, Vec<str>>
+    /// gasho-daemon's program, which a chat of agy's hook runs.
+    pub hook_program: str = ""
+    /// The state folder, whose settings say whether agents run in relays (None: never).
+    pub settings_dir: Option<str> = .None
+    pub describing: gasho.codex.sessions.Describing
+}
+
+pub struct Link {
+    pub conn: u64
+}
+
+priv linear struct Held {
+    conn: u64
+    rpc: gasho.acp.rpc.Rpc
+    sink: std.sync.Sink<gasho.acp.rpc.Incoming>
+    /// Barriers sent, the last one read, and whether the connection has ended (gn_counter).
+    sent: u64
+    done: u64
+    ended: u64
+}
+
+priv linear struct Links {
+    held: Vec<Held>
+    next: u64
+}
+
+priv linear struct Tasks {
+    running: Vec<std.sys.Thread<()>>
+}
+
+priv linear struct RelayBox {
+    relays: Vec<gasho.acp.relay.Relays>
+}
+
+/// A handle of the sessions; `share` gives another, `release` gives one up.
+pub linear struct Sessions {
+    flavor: std.sync.Shared<std.sync.Mutex<Flavor>>
+    inner: std.sync.Shared<std.sync.Mutex<Inner>>
+    host: std.sync.Shared<std.sync.Mutex<Host>>
+    out: std.sync.Sink<Happened>
+    launcher: std.sync.Shared<std.sync.Mutex<Launcher>>
+    links: std.sync.Shared<std.sync.Mutex<Links>>
+    relays: std.sync.Shared<std.sync.Mutex<RelayBox>>
+    tasks: std.sync.Shared<std.sync.Mutex<Tasks>>
+    /// One write of the file at a time.
+    saving: std.sync.Shared<std.sync.Mutex<u64>>
+    /// One shared process starts at a time.
+    spawning: std.sync.Shared<std.sync.Mutex<u64>>
+    /// Set once the sessions end (gn_counter), and once gasho-daemon is ending (detach_all).
+    stop: u64
+    exiting: u64
+}
+
+pub fn Sessions.new(flavor: Flavor, move host: Host, move launcher: Launcher, move out: std.sync.Sink<Happened>, move relays: Vec<gasho.acp.relay.Relays>) -> Sessions needs { gasho.c.C } {
+    let links: Vec<Held> = Vec.new()
+    let running: Vec<std.sys.Thread<()>> = Vec.new()
+    Sessions {
+        flavor: std.sync.Shared.new_mutex(flavor.clone()),
+        inner: std.sync.Shared.new_mutex(Inner.new()),
+        host: std.sync.Shared.new_mutex(move host),
+        out: move out,
+        launcher: std.sync.Shared.new_mutex(move launcher),
+        links: std.sync.Shared.new_mutex(Links { held: move links, next: 0 }),
+        relays: std.sync.Shared.new_mutex(RelayBox { relays: move relays }),
+        tasks: std.sync.Shared.new_mutex(Tasks { running: move running }),
+        saving: std.sync.Shared.new_mutex(0u64),
+        spawning: std.sync.Shared.new_mutex(0u64),
+        stop: gasho.c.C.counter_new(0),
+        exiting: gasho.c.C.counter_new(0),
+    }
+}
+
+pub fn Sessions.share(s: Sessions) -> Sessions {
+    Sessions { flavor: s.flavor.share(), inner: s.inner.share(), host: s.host.share(), out: s.out.share(), launcher: s.launcher.share(), links: s.links.share(), relays: s.relays.share(), tasks: s.tasks.share(), saving: s.saving.share(), spawning: s.spawning.share(), stop: s.stop, exiting: s.exiting }
+}
+
+pub fn Sessions.release(move s: Sessions) needs { std.sys.Threads } {
+    let Sessions { flavor, inner, host, out, launcher, links, relays, tasks, saving, spawning, stop: _, exiting: _ } = move s
+    flavor.release_mutex()
+    inner.release_mutex()
+    host.release_mutex()
+    out.release()
+    std.sync.Shared.release_mutex_with(move launcher, { move l => drop_launcher(move l) })
+    std.sync.Shared.release_mutex_with(move links, { move l => drop_links(move l) })
+    std.sync.Shared.release_mutex_with(move relays, { move r => drop_relays(move r) })
+    std.sync.Shared.release_mutex_with(move tasks, { move t => drop_tasks(move t) })
+    saving.release_mutex()
+    spawning.release_mutex()
+}
+
+priv fn drop_launcher(move l: Launcher) {
+    match move l {
+        .Program => {}
+        .Pipes(sink) => sink.release()
+    }
+}
+
+priv fn drop_links(move l: Links) {
+    let Links { held, next: _ } = move l
+    match held.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move h => drop_held(move h) })
+    }
+}
+
+priv fn drop_held(move h: Held) {
+    let Held { conn: _, rpc, sink, sent: _, done: _, ended: _ } = move h
+    rpc.release()
+    sink.release()
+}
+
+priv fn drop_relays(move r: RelayBox) {
+    let RelayBox { relays } = move r
+    match relays.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move x => x.release() })
+    }
+}
+
+priv fn drop_tasks(move t: Tasks) needs { std.sys.Threads } {
+    let Tasks { running } = move t
+    match running.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move x => std.sys.Thread.join(move x) })
+    }
+}
+
+pub fn Sessions.flavor_of(s: Sessions) -> Flavor {
+    s.flavor.with_mutex { mut f => f.clone() }
+}
+
+pub fn Sessions.say(s: Sessions, move h: Happened) {
+    match s.out.try_send(move h) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+}
+
+pub fn Sessions.changed(s: Sessions) {
+    s.say(Happened.Changed)
+}
+
+pub fn Sessions.stopped(s: Sessions) -> bool needs { gasho.c.C } { gasho.c.C.counter_get(s.stop) != 0 }
+
+pub fn Sessions.is_exiting(s: Sessions) -> bool needs { gasho.c.C } { gasho.c.C.counter_get(s.exiting) != 0 }
+
+/// Reads or changes the data the daemon keeps up to date.
+pub fn Sessions.set_tools(s: Sessions, tools: gasho.mcp.Tools) {
+    s.host.with_mutex { mut h => h.mcp_tools = tools }
+}
+
+pub fn Sessions.set_account_env(s: Sessions, account: Option<str>, env: Vec<str>) {
+    s.host.with_mutex { mut h =>
+        let _ = h.account_envs.put(account_key(account), env.clone())
+    }
+}
+
+pub fn Sessions.version(s: Sessions) -> str { s.host.with_mutex { mut h => h.version.clone() } }
+
+// ---- connections --------------------------------------------------------------------------------------------------
+
+priv fn one_rpc(move found: Vec<gasho.acp.rpc.Rpc>) -> Option<gasho.acp.rpc.Rpc> {
+    let rest = move found
+    let first: Option<gasho.acp.rpc.Rpc> = match rest.try_pop() {
+        .Some(r) => .Some(move r)
+        .None => .None
+    }
+    drop_rpcs(move rest)
+    move first
+}
+
+priv fn drop_rpcs(move v: Vec<gasho.acp.rpc.Rpc>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move r => r.release() })
+    }
+}
+
+/// A handle of the connection `conn`, to release.
+pub fn Sessions.rpc_of(s: Sessions, conn: u64) -> Option<gasho.acp.rpc.Rpc> {
+    let found: Vec<gasho.acp.rpc.Rpc> = Vec.new()
+    s.links.with_mutex { mut l =>
+        for h in l.held {
+            if h.conn == conn { found.push(h.rpc.share()) }
+        }
+    }
+    one_rpc(move found)
+}
+
+pub fn Sessions.open_conn(s: Sessions, conn: u64) -> bool needs { gasho.c.C } {
+    match s.rpc_of(conn) {
+        .Some(r) => {
+            let open = r.open()
+            r.release()
+            open
+        }
+        .None => false
+    }
+}
+
+pub fn Sessions.relayed_conn(s: Sessions, conn: u64) -> bool {
+    match s.rpc_of(conn) {
+        .Some(r) => {
+            let relayed = r.relayed()
+            r.release()
+            relayed
+        }
+        .None => false
+    }
+}
+
+pub fn Sessions.close_conn(s: Sessions, conn: u64) needs { gasho.c.C } {
+    if s.rpc_of(conn) is .Some(r) {
+        r.close()
+        r.release()
+    }
+}
+
+pub fn Sessions.respond(s: Sessions, conn: u64, id: gasho.json.Value, move result: gasho.json.Value) needs { gasho.c.C } {
+    match s.rpc_of(conn) {
+        .Some(r) => {
+            r.respond(id, move result)
+            r.release()
+        }
+        .None => { let _ = result }
+    }
+}
+
+pub fn Sessions.respond_error(s: Sessions, conn: u64, id: gasho.json.Value, code: i64, message: str) needs { gasho.c.C } {
+    if s.rpc_of(conn) is .Some(r) {
+        r.respond_error(id, code, message)
+        r.release()
+    }
+}
+
+pub fn Sessions.notify(s: Sessions, conn: u64, method: str, move params: gasho.json.Value) needs { gasho.c.C } {
+    match s.rpc_of(conn) {
+        .Some(r) => {
+            r.notify(method, move params)
+            r.release()
+        }
+        .None => { let _ = params }
+    }
+}
+
+/// An answer, or why there is none.
+pub fn Sessions.request(s: Sessions, conn: u64, method: str, move params: gasho.json.Value, timeout_ms: u64) -> Result<gasho.json.Value, gasho.codex.rpc.RpcError> needs { gasho.c.C, std.sys.Clock } {
+    let r = match s.rpc_of(conn) {
+        .Some(r) => move r
+        .None => {
+            let _ = params
+            return .Err(gasho.codex.rpc.closed(s.flavor_of().disconnected()))
+        }
+    }
+    let got: Result<gasho.json.Value, gasho.codex.rpc.RpcError> = match try r.request(method, move params, timeout_ms) {
+        .Ok(v) => .Ok(v)
+        .Err(e) => .Err(e)
+    }
+    r.release()
+    // What the agent said before its answer is heard first.
+    s.barrier(conn)
+    got
+}
+
+/// Waits until what the agent said on `conn` before now has been read.
+pub fn Sessions.barrier(s: Sessions, conn: u64) needs { gasho.c.C, std.sys.Clock } {
+    let done: u64 = 0
+    let ended: u64 = 0
+    let n: u64 = 0
+    s.links.with_mutex { mut l =>
+        for h in l.held {
+            if h.conn != conn { continue }
+            n = gasho.c.C.counter_get(h.sent) + 1
+            gasho.c.C.counter_set(h.sent, n)
+            done = h.done
+            ended = h.ended
+            let params = gasho.json.object_new()
+            params.set("n", gasho.json.num(n.to_i64()))
+            match h.sink.try_send(gasho.acp.rpc.Incoming.Notification { method: "gasho/barrier".clone(), params: move params }) {
+                .Ok(_) => {}
+                .Err(e) => {
+                    match move e {
+                        .Full { item } => { let _ = item }
+                        .Closed { item } => { let _ = item }
+                    }
+                }
+            }
+        }
+    }
+    if n == 0 { return }
+    while gasho.c.C.counter_get(done) < n && gasho.c.C.counter_get(ended) == 0 && !s.stopped() {
+        std.sys.Clock.sleep(std.time.millis(1i64))
+    }
+}
+
+/// A connection's thread: what to run, and the channel the agent's words come on.
+priv linear struct Reader {
+    s: Sessions
+    conn: u64
+    heard: std.sync.Channel<gasho.acp.rpc.Incoming>
+    done: u64
+}
+
+priv fn run_reader(move r: Reader) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let Reader { s, conn, heard, done } = move r
+    provide { std.mem.Arena } {
+        read_loop(s.share(), conn, heard, done)
+    }
+    s.release()
+}
+
+priv fn read_loop(move s: Sessions, conn: u64, move heard: std.sync.Channel<gasho.acp.rpc.Incoming>, done: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    loop {
+        let next = try heard.recv()
+        let m = match move next { .Ok(x) => move x, .Err(_) => break }
+        match m {
+            .Notification { method, params } => {
+                if method == "gasho/barrier" {
+                    gasho.c.C.counter_set(done, (params.i64_at("n") ?? 0i64).to_u64())
+                    continue
+                }
+            }
+            _ => {}
+        }
+        if m is .Closed {
+            s.on_incoming(conn, .Closed)
+            break
+        }
+        s.on_incoming(conn, m)
+    }
+    s.drop_conn(conn)
+    heard.close_drain({ move x => let _ = x })
+    s.release()
+}
+
+priv fn Sessions.drop_conn(s: Sessions, conn: u64) needs { gasho.c.C } {
+    let gone: Vec<Held> = Vec.new()
+    s.links.with_mutex { mut l =>
+        let k: u64 = 0
+        while k < l.held.len() {
+            if l.held[k].conn == conn {
+                match try l.held.remove(k) {
+                    .Ok(h) => gone.push(move h)
+                    .Err(_) => {}
+                }
+            } else {
+                k += 1
+            }
+        }
+    }
+    match gone.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move h =>
+            gasho.c.C.counter_set(h.ended, 1)
+            drop_held(move h)
+        })
+    }
+}
+
+/// A connection made, and the thread that reads it; its number.
+priv fn Sessions.adopt(s: Sessions, move rpc: gasho.acp.rpc.Rpc, move sink: std.sync.Sink<gasho.acp.rpc.Incoming>, move heard: std.sync.Channel<gasho.acp.rpc.Incoming>, thread: Option<u64>) -> u64 needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let done = gasho.c.C.counter_new(0)
+    let conn: u64 = 0
+    let held: Vec<Held> = Vec.new()
+    held.push(Held { conn: 0, rpc: move rpc, sink: move sink, sent: gasho.c.C.counter_new(0), done: done, ended: gasho.c.C.counter_new(0) })
+    s.links.with_mutex { mut l =>
+        l.next += 1
+        conn = l.next
+        while held.try_pop() is .Some(h) {
+            let x = move h
+            x.conn = conn
+            l.held.push(move x)
+        }
+    }
+    drop_helds(move held)
+    let reader = Reader { s: s.share(), conn: conn, heard: move heard, done: done }
+    match std.sys.Thread.spawn(move reader, std.sys.Thread.Options {}, run_reader) {
+        .Ok(t) => s.keep_thread(move t)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            lost_reader(move arg)
+        }
+    }
+    conn
+}
+
+priv fn drop_helds(move v: Vec<Held>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move h => drop_held(move h) })
+    }
+}
+
+priv fn lost_reader(move r: Reader) needs { std.sys.Threads } {
+    let Reader { s, conn: _, heard, done: _ } = move r
+    heard.close_drain({ move x => let _ = x })
+    s.release()
+}
+
+/// A connection spawned or attached to, and its reading thread kept; `conn`'s thread is joined at the end.
+pub fn Sessions.adopt_conn(s: Sessions, move c: gasho.acp.rpc.Conn, move sink: std.sync.Sink<gasho.acp.rpc.Incoming>, move heard: std.sync.Channel<gasho.acp.rpc.Incoming>) -> u64 needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let (rpc, thread) = c.split()
+    s.keep_thread(move thread)
+    s.adopt(move rpc, move sink, move heard, .None)
+}
+
+pub fn Sessions.keep_thread(s: Sessions, move t: std.sys.Thread<()>) needs { std.sys.Threads } {
+    let incoming: Vec<std.sys.Thread<()>> = Vec.new()
+    incoming.push(move t)
+    s.tasks.with_mutex { mut tasks =>
+        while incoming.try_pop() is .Some(x) { tasks.running.push(move x) }
+    }
+    drop_extra(move incoming)
+}
+
+priv fn drop_extra(move v: Vec<std.sys.Thread<()>>) needs { std.sys.Threads } {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
+}
+
+priv fn join_all(move v: Vec<std.sys.Thread<()>>) needs { std.sys.Threads } {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
+}
+
+/// Waits for the threads of the sessions to end, those started while it waits too.
+pub fn Sessions.join_threads(s: Sessions) needs { std.sys.Threads } {
+    loop {
+        let taken: Vec<std.sys.Thread<()>> = Vec.new()
+        s.tasks.with_mutex { mut t =>
+            while t.running.try_pop() is .Some(x) { taken.push(move x) }
+        }
+        let none = taken.is_empty()
+        join_all(move taken)
+        if none { break }
+    }
+}
+
+// ---- starting the agent -------------------------------------------------------------------------------------------
+
+/// The words the agent is started with.
+priv fn Sessions.command_of(s: Sessions, cwd: str, chat: bool, account: Option<str>, instructions: str) -> Result<gasho.acp.relay.AgentCommand, str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    let bin = ""
+    let env: Vec<str> = Vec.new()
+    let program = ""
+    s.host.with_mutex { mut h =>
+        bin = h.bin.clone()
+        program = h.hook_program.clone()
+        env = h.env.clone()
+        if f.kind != gasho.proto.AgentKind.Qwen {
+            if h.account_envs.lookup(account_key(account)) is .Some(more) {
+                for x in more { env.push(x.clone()) }
+            }
+        }
+    }
+    let args: Vec<str> = Vec.new()
+    if f.kind == gasho.proto.AgentKind.Qwen {
+        args.push("--acp".clone())
+        if !instructions.is_empty() {
+            args.push("--append-system-prompt".clone())
+            args.push(instructions.clone())
+        }
+    } else if f.kind == gasho.proto.AgentKind.Codex {
+        if chat {
+            let (key, value) = gasho.sessions.chat.codex_acp_chat_env()
+            env.push("$key=$value")
+        }
+    } else if chat {
+        match try gasho.sessions.chat.prepare_agy_chat(cwd, program) {
+            .Ok(_) => {}
+            .Err(e) => { return .Err("チャットの設定をフォルダーに書けませんでした：${e.message}") }
+        }
+        args = gasho.sessions.chat.agy_chat_args()
+    } else {
+        args.push("acp".clone())
+    }
+    if f.kind == gasho.proto.AgentKind.Antigravity { env.push("${gasho.agy.SESSION_ENV}=1") }
+    .Ok(gasho.acp.relay.AgentCommand { bin: bin, args: args, cwd: cwd.clone(), env: env })
+}
+
+/// Whether an agent started now runs in a relay.
+priv fn Sessions.relay_on(s: Sessions) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let dir = s.host.with_mutex { mut h => h.settings_dir.clone() }
+    match dir {
+        .Some(d) => gasho.settings.read(d).acp_relay
+        .None => false
+    }
+}
+
+/// A connection and, when it runs in a relay, the relay's name.
+pub struct Spawned {
+    pub relay: Option<str>
+    pub conn: u64
+}
+
+/// Starts the agent: in a new relay, with the setting acp-relay, else as gasho-daemon's child. A relay that does not
+/// start leaves the agent to run as gasho-daemon's child.
+pub fn Sessions.spawn_agent(s: Sessions, cwd: str, chat: bool, account: Option<str>, instructions: str) -> Result<Spawned, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    if s.relay_on() {
+        let command = s.command_of(cwd, chat, account, instructions)?
+        let ch = std.sync.Channel.unbounded<gasho.acp.rpc.Incoming>()
+        let hear = ch.sink()
+        let barrier = ch.sink()
+        let started: Vec<gasho.acp.relay.Started> = Vec.new()
+        let failed: Option<str> = .None
+        let had = false
+        s.relays.with_mutex { mut b =>
+            if !b.relays.is_empty() {
+                had = true
+                match b.relays[0].start(f.name, command, hear.share()) {
+                    .Ok(x) => started.push(move x)
+                    .Err(e) => failed = .Some(e.clone())
+                }
+            }
+        }
+        hear.release()
+        match started.try_pop() {
+            .Some(x) => {
+                drop_started(move started)
+                let (name, conn) = x.split()
+                let n = s.adopt_conn(move conn, move barrier, move ch)
+                return .Ok(Spawned { relay: .Some(name.clone()), conn: n })
+            }
+            .None => {
+                drop_started(move started)
+                barrier.release()
+                ch.close_drain({ move x => let _ = x })
+                if failed is .Some(e) { gasho.util.log("${f.name} runs as gasho-daemon's child: $e") }
+            }
+        }
+    }
+    let ch = std.sync.Channel.unbounded<gasho.acp.rpc.Incoming>()
+    let hear = ch.sink()
+    let barrier = ch.sink()
+    let pipes_box: Vec<std.sync.Sink<PipeRequest>> = Vec.new()
+    s.launcher.with_mutex { mut l =>
+        if l is .Pipes(sink) { pipes_box.push(sink.share()) }
+    }
+    let piped: Option<std.sync.Sink<PipeRequest>> = match pipes_box.try_pop() {
+        .Some(x) => .Some(move x)
+        .None => .None
+    }
+    drop_sinks(move pipes_box)
+    let made: Result<gasho.acp.rpc.Conn, str> = match move piped {
+        .Some(sink) => over_pipes(move sink, f.name, cwd, chat, account, instructions, s.command_of(cwd, chat, account, instructions), move hear)
+        .None => {
+            match s.command_of(cwd, chat, account, instructions) {
+                .Ok(c) => {
+                    match try gasho.acp.rpc.spawn(f.name, c.bin, c.args, c.cwd, c.env, move hear) {
+                        .Ok(conn) => .Ok(move conn)
+                        .Err(e) => .Err(e.message)
+                    }
+                }
+                .Err(e) => {
+                    hear.release()
+                    .Err(e.clone())
+                }
+            }
+        }
+    }
+    match move made {
+        .Ok(conn) => {
+            let n = s.adopt_conn(move conn, move barrier, move ch)
+            .Ok(Spawned { relay: .None, conn: n })
+        }
+        .Err(e) => {
+            barrier.release()
+            ch.close_drain({ move x => let _ = x })
+            .Err(e.clone())
+        }
+    }
+}
+
+priv fn drop_started(move v: Vec<gasho.acp.relay.Started>) needs { std.sys.Threads, gasho.c.C } {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move x =>
+            let (_, c) = x.split()
+            let (rpc, t) = c.split()
+            rpc.close()
+            rpc.release()
+            std.sys.Thread.join(move t)
+        })
+    }
+}
+
+priv fn drop_sinks(move v: Vec<std.sync.Sink<PipeRequest>>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move x => x.release() })
+    }
+}
+
+priv fn over_pipes(move sink: std.sync.Sink<PipeRequest>, name: str, cwd: str, chat: bool, account: Option<str>, instructions: str, command: Result<gasho.acp.relay.AgentCommand, str>, move hear: std.sync.Sink<gasho.acp.rpc.Incoming>) -> Result<gasho.acp.rpc.Conn, str> needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let c = match command {
+        .Ok(c) => c
+        .Err(e) => {
+            sink.release()
+            hear.release()
+            return .Err(e.clone())
+        }
+    }
+    let ch = std.sync.Channel.unbounded<(i32, i32)>()
+    let reply = ch.sink()
+    match sink.try_send(PipeRequest { cwd: cwd.clone(), chat: chat, account: account.clone(), instructions: instructions.clone(), args: c.args.clone(), env: c.env.clone(), reply: move reply }) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => drop_request(move item)
+                .Closed { item } => drop_request(move item)
+            }
+        }
+    }
+    sink.release()
+    let got = try ch.recv()
+    ch.close_drain({ move x => let _ = x })
+    let fds = match got {
+        .Ok(x) => x
+        .Err(_) => (-1i32, -1i32)
+    }
+    if fds.0 < 0 {
+        hear.release()
+        return .Err("$name を起動できませんでした。")
+    }
+    match try gasho.acp.rpc.over(name, fds.0, fds.1, move hear) {
+        .Ok(conn) => .Ok(move conn)
+        .Err(_) => .Err("$name を起動できませんでした。")
+    }
+}
+
+priv fn drop_request(move r: PipeRequest) {
+    let PipeRequest { cwd: _, chat: _, account: _, instructions: _, args: _, env: _, reply } = move r
+    reply.release()
+}
+
+// ---- files --------------------------------------------------------------------------------------------------------
+
+pub fn Sessions.file(s: Sessions) -> str { s.host.with_mutex { mut h => h.file.clone() } }
+
+/// Where the agent's models are kept, beside the sessions.
+pub fn Sessions.models_file(s: Sessions) -> str {
+    let name = match s.flavor_of().kind {
+        .Qwen => "qwen-models.json"
+        .Codex => "codex-acp-models.json"
+        _ => "antigravity-models.json"
+    }
+    gasho.util.join(gasho.util.parent(s.file()), name)
+}
+
+/// Written one at a time, each whole: to a file of their own, then renamed.
+pub fn Sessions.write_over(s: Sessions, file: str, text: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    match try gasho.terminals.replace_private(file, text) {
+        .Ok(_) => {}
+        .Err(e) => gasho.util.log("could not save $file ${e.message}")
+    }
+}
+
+pub fn Sessions.save(s: Sessions) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let file = s.file()
+    s.saving.with_mutex { mut n =>
+        n += 1
+        let list: Vec<gasho.json.Value> = Vec.new()
+        let exiting = s.is_exiting()
+        s.inner.with_mutex { mut i =>
+            for x in i.sessions { list.push(saved_value(x.saved_now(exiting))) }
+        }
+        s.write_over(file, gasho.json.write(gasho.json.Value.Arr(move list)))
+    }
+}
+
+pub fn Sessions.save_models(s: Sessions) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let file = s.models_file()
+    s.saving.with_mutex { mut n =>
+        n += 1
+        let list: Vec<gasho.json.Value> = Vec.new()
+        s.inner.with_mutex { mut i =>
+            for m in i.models { list.push(known_value(m)) }
+        }
+        s.write_over(file, gasho.json.write(gasho.json.Value.Arr(move list)))
+    }
+}
+
+/// What is known of the agent's models changed: it is kept, and told.
+pub fn Sessions.models_learnt(s: Sessions) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    s.say(Happened.ModelsChanged)
+    s.save_models()
+}
+
+// ---- what is asked of them ------------------------------------------------------------------------------------------
+
+/// Gasho's MCP server for a start of a session with `tools` (`session`: its id, when it is known, which the screen
+/// tools' key is bound to).
+pub fn Sessions.server(s: Sessions, tools: gasho.mcp.Tools, session: Option<str>) -> Option<gasho.session_args.GashoMcp> needs { std.sys.Random } {
+    let mcp: Option<gasho.session_args.GashoMcp> = .None
+    let socket: Option<str> = .None
+    let keys = false
+    s.host.with_mutex { mut h =>
+        mcp = h.mcp.clone()
+        socket = h.control_socket.clone()
+        keys = h.screen_keys
+    }
+    let m = match move mcp { .Some(m) => move m, .None => { return .None } }
+    let env: Option<gasho.session_args.ScreenEnv> = .None
+    if tools.needs_key() && keys {
+        if socket is .Some(path) {
+            let key = gasho.managed.random_uuid()
+            if session is .Some(id) { s.say(Happened.BindKey { key: key.clone(), id: id.clone() }) }
+            env = .Some(gasho.session_args.ScreenEnv { key: key.clone(), socket: path.clone() })
+        }
+    }
+    m.for_start(tools, move env)
+}
+
+/// The agent's models it offers to switch to, as its sessions told them; None until one has run.
+pub fn Sessions.models(s: Sessions) -> Option<Vec<gasho.proto.AgentModel>> {
+    let levels = s.flavor_of().levels
+    s.inner.with_mutex { mut i =>
+        if i.models.is_empty() {
+            Option<Vec<gasho.proto.AgentModel>>.None
+        } else {
+            let out: Vec<gasho.proto.AgentModel> = Vec.new()
+            for m in i.models { out.push(m.agent_model(levels)) }
+            .Some(out)
+        }
+    }
+}
+
+pub fn Sessions.has(s: Sessions, id: str) -> bool {
+    s.inner.with_mutex { mut i => i.index_of(id).is_some() }
+}
+
+pub fn Sessions.cwd_of(s: Sessions, id: str) -> Option<str> {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) { .Some(k) => .Some(i.sessions[k].info.cwd.clone()), .None => Option<str>.None }
+    }
+}
+
+/// Whether the orchestration tools of the session answer; None without them.
+pub fn Sessions.orchestration(s: Sessions, id: str) -> Option<bool> {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) { .Some(k) => i.sessions[k].orchestration(), .None => Option<bool>.None }
+    }
+}
+
+/// What the session is kept to, as a subtask that another session gave.
+pub fn Sessions.subtask(s: Sessions, id: str) -> Option<gasho.managed.Subtask> {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) { .Some(k) => i.sessions[k].saved.subtask.clone(), .None => Option<gasho.managed.Subtask>.None }
+    }
+}
+
+/// The usage limit that the last turn of the session stopped at, as far as its agent told it.
+pub fn Sessions.stopped_at_limit(s: Sessions, id: str) -> Option<gasho.orchestration.Hit> needs { std.sys.Clock } {
+    let kind = s.flavor_of().kind
+    let spent: Option<gasho.orchestration.Hit> = .None
+    let said = ""
+    let ts: Option<str> = .None
+    let found = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            if kind != gasho.proto.AgentKind.Antigravity {
+                spent = i.sessions[k].spent.clone()
+            } else if !i.sessions[k].saved.entries.is_empty() {
+                // Kept with the conversation, so also after gasho-daemon started again.
+                let last = i.sessions[k].saved.entries[i.sessions[k].saved.entries.len() - 1].clone()
+                if last.role == gasho.proto.TranscriptEntryRole.Assistant {
+                    for b in last.blocks {
+                        if b is .Text(t) {
+                            said = t.text.clone()
+                            found = true
+                        }
+                    }
+                    ts = last.ts.clone()
+                }
+            }
+        }
+    }
+    if kind != gasho.proto.AgentKind.Antigravity { return spent }
+    if !found { return .None }
+    let at = match ts { .Some(t) => gasho.js.date_parse(t), .None => Option<i64>.None }
+    gasho.orchestration.antigravity_hit(said, at ?? gasho.time.now_ms())
+}
+
+/// Whether the session is a subtask in a mode that may go further than what it is kept to.
+pub fn Sessions.unkept(s: Sessions, id: str) -> bool {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) {
+            .Some(k) => {
+                let asks = match i.sessions[k].select("mode") { .Some(m) => gasho.orchestration.asks_about_each(m.current), .None => false }
+                i.sessions[k].saved.subtask.is_some() && !asks
+            }
+            .None => false
+        }
+    }
+}
+
+/// How far the session goes without asking the person, by the mode it is in.
+pub fn Sessions.access(s: Sessions, id: str) -> gasho.managed.Access {
+    let mode = s.inner.with_mutex { mut i =>
+        match i.index_of(id) { .Some(k) => i.sessions[k].mode(), .None => Option<str>.None }
+    }
+    gasho.orchestration.access_of_acp(mode)
+}
+
+priv fn Sessions.tools_of(s: Sessions, id: str) -> Option<gasho.mcp.Tools> {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) { .Some(k) => .Some(i.sessions[k].saved.tools), .None => Option<gasho.mcp.Tools>.None }
+    }
+}
+
+pub fn Sessions.has_tables(s: Sessions, id: str) -> bool { match s.tools_of(id) { .Some(t) => t.table, .None => false } }
+
+pub fn Sessions.has_g2rusl(s: Sessions, id: str) -> bool { match s.tools_of(id) { .Some(t) => t.g2rusl, .None => false } }
+
+pub fn Sessions.has_no_screen(s: Sessions, id: str) -> bool { match s.tools_of(id) { .Some(t) => t.no_screen, .None => false } }
+
+/// Makes `parent` the session that started those among `ids`, for good.
+pub fn Sessions.set_parent(s: Sessions, ids: Vec<str>, parent: gasho.proto.SessionParent) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let any = false
+    s.inner.with_mutex { mut i =>
+        for id in ids {
+            if i.index_of(id) is .Some(k) {
+                i.sessions[k].saved.launched_by = .Some(parent.clone())
+                i.sessions[k].info.launched_by = .Some(parent.clone())
+                any = true
+            }
+        }
+    }
+    if any { s.save() }
+}
+
+/// The sessions that run with the account of Antigravity `account`.
+pub fn Sessions.sessions_with_account(s: Sessions, account: str) -> Vec<str> {
+    s.inner.with_mutex { mut i =>
+        let out: Vec<str> = Vec.new()
+        for x in i.sessions {
+            if x.saved.account == .Some(account.clone()) { out.push(x.info.session_id.clone()) }
+        }
+        out
+    }
+}
+
+/// Makes the session run with `account` from its next start (refused while its agent runs with another).
+pub fn Sessions.set_account(s: Sessions, id: str, account: Option<str>) -> Result<(), str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let done: Option<Result<(), str>> = .None
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) {
+            .None => { done = .Some(.Err(NO_SESSION.clone())) }
+            .Some(k) => {
+                if same_opt(i.sessions[k].saved.account, account) {
+                    done = .Some(.Ok(()))
+                } else if i.sessions[k].conn != 0 || i.sessions[k].opening != 0 {
+                    done = .Some(.Err("動いているセッションは、アカウントを替えて再開できません。".clone()))
+                } else {
+                    i.sessions[k].saved.account = account.clone()
+                    i.sessions[k].info.account = account.clone()
+                }
+            }
+        }
+    }
+    if done is .Some(r) { return r }
+    s.save()
+    s.changed()
+    .Ok(())
+}
+
+/// Moves the sessions of the account `from` (logged out) to `to`: their agent stops and starts again with `to` when
+/// used. Gives how many turns stopped.
+pub fn Sessions.move_account(s: Sessions, from: str, to: Option<str>) -> u64 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let stopped: u64 = 0
+    let closing: Vec<u64> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        for k in 0..i.sessions.len() {
+            if i.sessions[k].saved.account != .Some(from.clone()) { continue }
+            if i.sessions[k].turn.is_some() { stopped += 1 }
+            if i.sessions[k].conn != 0 { closing.push(i.sessions[k].conn) }
+            i.sessions[k].saved.account = to.clone()
+            i.sessions[k].info.account = to.clone()
+        }
+    }
+    for c in closing { s.close_conn(c) }
+    s.save()
+    s.changed()
+    stopped
+}
+
+/// The inputs still to be sent: an update waits for them.
+pub fn Sessions.waiting_inputs(s: Sessions) -> u64 {
+    s.inner.with_mutex { mut i =>
+        let n: u64 = 0
+        for x in i.sessions {
+            if !x.hibernated || x.opening != 0 { n += x.saved.queue.len() }
+        }
+        n
+    }
+}
+
+pub fn Sessions.sessions(s: Sessions) -> Vec<gasho.proto.SessionInfo> {
+    let as_codex = s.flavor_of().as_codex
+    s.inner.with_mutex { mut i =>
+        let out: Vec<gasho.proto.SessionInfo> = Vec.new()
+        for k in 0..i.sessions.len() {
+            let x = i.sessions[k].clone()
+            let info = x.info.clone()
+            info.orchestration = match x.orchestration() { .Some(on) => if on { .Some(true) } else { .None }, .None => .None }
+            if as_codex {
+                info.codex_limits = match i.limits.lookup(account_key(x.saved.account)) { .Some(l) => .Some(l.clone()), .None => .None }
+            }
+            info.pending_inputs = if x.saved.queue.is_empty() { .None } else { .Some(x.saved.queue.len().to_i64()) }
+            info.queued_inputs = .Some(waiting_of(x))
+            info.permission_requests = if x.pending.is_empty() {
+                .None
+            } else {
+                let p: Vec<gasho.proto.PermissionRequestInfo> = Vec.new()
+                for y in x.pending { p.push(y.info.clone()) }
+                .Some(p)
+            }
+            if x.hibernated {
+                info.status = gasho.proto.SessionStatus.Idle
+                info.hibernation = .Some(if x.opening != 0 { gasho.proto.SessionInfoHibernation.Resuming } else { gasho.proto.SessionInfoHibernation.Hibernated })
+                info.resume_error = x.resume_error.clone()
+            }
+            out.push(info)
+        }
+        out
+    }
+}
+
+/// The requests the session waits on, as `gasho-daemon session list` tells them: its permission_requests, with the
+/// questions of those that ask them as a permission.
+pub fn Sessions.asked(s: Sessions, id: str) -> Vec<gasho.proto.PermissionRequestInfo> {
+    s.inner.with_mutex { mut i =>
+        let out: Vec<gasho.proto.PermissionRequestInfo> = Vec.new()
+        if i.index_of(id) is .Some(k) {
+            for p in i.sessions[k].pending {
+                let info = p.info.clone()
+                if p.questions is .Some(q) { info.questions = .Some(q.clone()) }
+                out.push(info)
+            }
+        }
+        out
+    }
+}

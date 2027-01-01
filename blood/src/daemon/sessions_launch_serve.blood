@@ -125,6 +125,7 @@ priv fn flow_lost(move job: FlowJob) {
 }
 
 pub fn spawn_flow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move flow: Flow) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    let flow = match gasho.daemon.antigravity.intercept(mut d, move flow) { .Some(f) => move f, .None => { return } }
     if d.sessions.launch.manual {
         d.sessions.launch.queued.push(move flow)
         return

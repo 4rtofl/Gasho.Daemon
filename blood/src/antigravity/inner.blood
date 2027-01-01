@@ -1,0 +1,611 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A session of an agent over ACP as gasho-daemon holds it (antigravity.rs's Session, Child, Proc and Inner), and what
+// it does of itself. What is appended is sent while the state is locked, so its order is the order it is recorded in.
+namespace gasho.antigravity
+
+/// What a request of the agent's asks.
+pub enum Ask {
+    /// session/request_permission: the options to allow once, to reject once, and to allow from now on.
+    Permission { allow: Option<str>, deny: Option<str>, always: Option<str> }
+    /// elicitation/create: each question's key, the values of its options, and the key of its free answer.
+    Question(Vec<QKey>)
+}
+
+pub struct QKey {
+    pub key: str
+    pub options: Vec<str>
+    pub other: Option<str>
+}
+
+/// A request of the agent waiting for the person's answer.
+pub struct Pending {
+    pub id: gasho.json.Value
+    pub info: gasho.proto.PermissionRequestInfo
+    pub ask: Ask
+    /// The tool call it asks for (ask_question), whose result is to say the answer.
+    pub tool: Option<str>
+    /// What a permission asks when it is a question of Qwen Code's.
+    pub questions: Option<Vec<gasho.proto.AskedQuestion>>
+}
+
+/// A tool told as a hook: its name and what it is about.
+pub struct Told {
+    pub name: str
+    pub summary: str
+}
+
+/// A subagent of a session: a session of its own, whose updates come over the parent's process.
+pub struct Child {
+    pub id: str
+    pub title: Option<str> = .None
+    /// What it was asked (the parent's first message to it).
+    pub prompt: Option<str> = .None
+    /// What it said since it last started working.
+    pub said: str = ""
+    /// Its call of Agent is recorded.
+    pub called: bool = false
+    pub running: bool = false
+    pub started_at: Option<i64> = .None
+    pub told: Map<str, Told>
+    pub ended: Set<str>
+    pub resulted: bool = false
+}
+
+pub fn Child.new(id: str) -> Child {
+    Child { id: id.clone(), told: Map.new(), ended: Set.new() }
+}
+
+/// A shared process of the agent (Flavor::shared): its connection and what initialize said it can do.
+pub struct Proc {
+    pub account: Option<str>
+    pub chat: bool
+    pub conn: u64
+    pub caps: gasho.json.Value
+    /// The relay it runs in.
+    pub relay: Option<str>
+    /// Starts (and model readings) under way on it, with no session using it yet.
+    pub starting: u64
+}
+
+/// What the agent says of a session before it is known here (session/new is answered before the session is added).
+pub struct Early {
+    pub conn: u64
+    pub heard: Vec<gasho.acp.rpc.Incoming>
+}
+
+pub struct Session {
+    pub serial: u64
+    pub saved: Saved
+    pub info: gasho.proto.SessionInfo
+    /// The connection it has (0: none).
+    pub conn: u64
+    /// The start of its agent under way (0: none), and the number of the last one with how it failed.
+    pub opening: u64
+    pub open_seq: u64 = 0
+    pub open_error: Option<str> = .None
+    /// The text being written, not recorded yet, and the message it is of.
+    pub chunk: Option<(gasho.proto.TranscriptEntryRole, str)> = .None
+    pub chunk_id: Option<str> = .None
+    /// The entries Gasho let go of, as the agent gave them again: until then, None.
+    pub older: Option<Vec<gasho.proto.TranscriptEntry>> = .None
+    /// A session/load gave the end of the session: it is where the conversation ends once merged.
+    pub end_replayed: bool = false
+    /// Only a conversation being read, not a session: what it says is told to no one.
+    pub reading: bool = false
+    /// While session/load gives the conversation again.
+    pub replay: Option<Vec<gasho.proto.TranscriptEntry>> = .None
+    /// The prompts sent, and the last one: the turn goes on until it is answered.
+    pub prompts: u64 = 0
+    pub turn: Option<u64> = .None
+    /// What the turn said last, for its Stop.
+    pub last_said: Option<str> = .None
+    /// The usage limit that the last turn stopped at.
+    pub spent: Option<gasho.orchestration.Hit> = .None
+    pub pending: Vec<Pending> = Vec.new()
+    /// ask_question's calls not ended yet, and the answers given to them.
+    pub asking: Vec<str> = Vec.new()
+    pub answers: Map<str, str>
+    /// The tools already recorded as used, and those whose result is recorded.
+    pub tools: Set<str>
+    pub results: Set<str>
+    /// configOptions as the agent last told them.
+    pub config: Vec<gasho.json.Value> = Vec.new()
+    pub commands: Vec<gasho.proto.SkillInfo> = Vec.new()
+    pub hibernated: bool = true
+    pub resume_error: Option<str> = .None
+    /// Sending what waits in the queue (one at a time).
+    pub sending: bool = false
+    /// Inputs switching the thinking level first: what waits is not sent until they have.
+    pub holding: u64 = 0
+    pub children: Vec<Child> = Vec.new()
+    /// The process group of the command after "!" running (0: none).
+    pub shell: i32 = 0
+    /// The tools whose start was told as a hook.
+    pub told: Map<str, Told>
+    /// Codex's web searches under way.
+    pub searching: Map<str, gasho.json.Value>
+}
+
+pub struct Inner {
+    pub sessions: Vec<Session> = Vec.new()
+    pub serial: u64 = 0
+    pub early: Vec<Early> = Vec.new()
+    /// The past conversations as the agent last listed them for a folder, and when.
+    pub listed: Map<str, Listed>
+    /// The agent's models as its sessions told them.
+    pub models: Vec<KnownModel> = Vec.new()
+    pub procs: Vec<Proc> = Vec.new()
+    /// The plan's usage limits of each account (key: account_key).
+    pub limits: Map<str, gasho.proto.CodexLimits>
+    pub plans: Map<str, str>
+    /// The conversations being read, by their serials.
+    pub reads: Vec<Session> = Vec.new()
+    /// The number of the last opening.
+    pub openings: u64 = 0
+}
+
+pub struct Listed {
+    pub at: i64
+    pub list: Vec<gasho.json.Value>
+}
+
+pub fn Inner.new() -> Inner {
+    Inner { listed: Map.new(), limits: Map.new(), plans: Map.new() }
+}
+
+/// The key of an account (None: the default) in `limits` and `plans`.
+pub fn account_key(account: Option<str>) -> str {
+    match account { .Some(a) => "a$a", .None => "".clone() }
+}
+
+pub fn same_opt(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x == y, .None => false }
+        .None => b.is_none()
+    }
+}
+
+/// Where the session `id` is.
+pub fn Inner.index_of(i: Inner, id: str) -> Option<u64> {
+    for k in 0..i.sessions.len() {
+        if i.sessions[k].info.session_id == id { return .Some(k) }
+    }
+    .None
+}
+
+/// Where the session `id` of the serial `serial` is.
+pub fn Inner.find(i: Inner, id: str, serial: u64) -> Option<u64> {
+    for k in 0..i.sessions.len() {
+        if i.sessions[k].serial == serial && i.sessions[k].info.session_id == id { return .Some(k) }
+    }
+    .None
+}
+
+pub fn Inner.read_of(i: Inner, serial: u64) -> Option<u64> {
+    for k in 0..i.reads.len() {
+        if i.reads[k].serial == serial { return .Some(k) }
+    }
+    .None
+}
+
+/// Puts the session in place of one with the same id, or at the end.
+pub fn Inner.insert(mut i: Inner, move s: Session) {
+    match i.index_of(s.info.session_id) {
+        .Some(k) => i.sessions[k] = move s
+        .None => i.sessions.push(move s)
+    }
+}
+
+/// Stops keeping what a starting process says; returns what it said.
+pub fn Inner.forget_early(mut i: Inner, conn: u64) -> Vec<gasho.acp.rpc.Incoming> {
+    for k in 0..i.early.len() {
+        if i.early[k].conn == conn {
+            let heard = i.early[k].heard.clone()
+            let _ = try i.early.remove(k)
+            return heard
+        }
+    }
+    Vec.new()
+}
+
+/// Takes what a shared process said of the session `id` before it was known here; what it said of others stays.
+pub fn Inner.take_early(mut i: Inner, conn: u64, id: str) -> Vec<gasho.acp.rpc.Incoming> {
+    for k in 0..i.early.len() {
+        if i.early[k].conn == conn {
+            let mine: Vec<gasho.acp.rpc.Incoming> = Vec.new()
+            let rest: Vec<gasho.acp.rpc.Incoming> = Vec.new()
+            for m in i.early[k].heard {
+                if session_of(m) == .Some(id.clone()) { mine.push(m.clone()) } else { rest.push(m.clone()) }
+            }
+            i.early[k].heard = rest
+            return mine
+        }
+    }
+    Vec.new()
+}
+
+/// The session a message of the agent is about.
+pub fn session_of(m: gasho.acp.rpc.Incoming) -> Option<str> {
+    match m {
+        .Notification { method: _, params } => params.str_at("sessionId")
+        .Request { id: _, method: _, params } => params.str_at("sessionId")
+        .Closed => .None
+    }
+}
+
+// ---- entries ------------------------------------------------------------------------------------------------------
+
+pub fn tool_ids(e: gasho.proto.TranscriptEntry) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for b in e.blocks {
+        if b is .ToolUse(u) {
+            if u.id is .Some(id) { out.push(id.clone()) }
+        }
+    }
+    out
+}
+
+pub fn text_block(text: str) -> gasho.proto.TranscriptBlock {
+    gasho.proto.TranscriptBlock.Text(gasho.proto.TranscriptBlockText { text: text.clone() })
+}
+
+pub fn result_block(content: str, is_error: bool, tool_use_id: str) -> gasho.proto.TranscriptBlock {
+    gasho.proto.TranscriptBlock.ToolResult(gasho.proto.TranscriptBlockToolResult { content: content.clone(), is_error: is_error, tool_use_id: .Some(tool_use_id.clone()) })
+}
+
+pub fn blocks1(b: gasho.proto.TranscriptBlock) -> Vec<gasho.proto.TranscriptBlock> {
+    let v: Vec<gasho.proto.TranscriptBlock> = Vec.new()
+    v.push(b.clone())
+    v
+}
+
+/// An entry of a conversation, made now.
+pub fn entry_now(role: gasho.proto.TranscriptEntryRole, blocks: Vec<gasho.proto.TranscriptBlock>, interrupted: bool) -> gasho.proto.TranscriptEntry needs { std.sys.Clock, std.sys.Random } {
+    gasho.proto.TranscriptEntry {
+        blocks: blocks.clone(),
+        interrupted: if interrupted { .Some(true) } else { .None },
+        role: role,
+        ts: .Some(gasho.time.iso(gasho.time.now_ms())),
+        uuid: gasho.managed.random_uuid(),
+    }
+}
+
+/// A message of the person's in a conversation: not a tool's result, a compaction, nor a command run after "!".
+pub fn said_by_person(e: gasho.proto.TranscriptEntry) -> bool {
+    if e.role != gasho.proto.TranscriptEntryRole.User || e.compaction.is_some() { return false }
+    if e.blocks.is_empty() { return false }
+    let text = match e.blocks[0] {
+        .Text(t) => t.text.clone()
+        _ => { return false }
+    }
+    for b in e.blocks {
+        if b is .ToolResult(_) { return false }
+    }
+    !(text.starts_with("<bash-stdout>") || (text.starts_with("<bash-input>") && text.ends_with("</bash-input>")))
+}
+
+pub fn count_said(entries: Vec<gasho.proto.TranscriptEntry>) -> u64 {
+    let n: u64 = 0
+    for e in entries { if said_by_person(e) { n += 1 } }
+    n
+}
+
+/// What of a conversation the agent gave again goes after what Gasho kept of it.
+pub fn merge_replayed(kept: Vec<gasho.proto.TranscriptEntry>, dropped: u64, replayed: Vec<gasho.proto.TranscriptEntry>) -> Vec<gasho.proto.TranscriptEntry> {
+    if kept.is_empty() && dropped == 0 { return replayed.clone() }
+    let had = dropped + count_said(kept)
+    let seen: u64 = 0
+    let out: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    let after = false
+    for e in replayed {
+        if !after {
+            if said_by_person(e) { seen += 1 }
+            if seen > had { after = true }
+        }
+        if after { out.push(e.clone()) }
+    }
+    out
+}
+
+/// The last turn Gasho has of a conversation, as the agent gives it when read again.
+pub fn last_turn_again(kept: Vec<gasho.proto.TranscriptEntry>, dropped: u64, replayed: Vec<gasho.proto.TranscriptEntry>) -> Vec<gasho.proto.TranscriptEntry> {
+    let had = dropped + count_said(kept)
+    if had == 0 { return replayed.clone() }
+    let seen: u64 = 0
+    let out: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    let found = false
+    for e in replayed {
+        if found {
+            out.push(e.clone())
+            continue
+        }
+        if said_by_person(e) { seen += 1 }
+        if seen == had { found = true }
+    }
+    out
+}
+
+/// The thinking level of the agent (its `levels`) for an effort level: the same, or the highest it has below it.
+pub fn level_for(levels: Vec<str>, effort: str, choices: Vec<str>) -> Option<str> {
+    if effort == NO_THINKING {
+        let off = levels.contains(NO_THINKING.clone()) && choices.contains(NO_THINKING.clone())
+        return if off { .Some(NO_THINKING.clone()) } else { .None }
+    }
+    let wanted: Option<u64> = .None
+    if effort == "max" {
+        wanted = .Some(levels.len() - 1)
+    } else {
+        for i in 0..levels.len() { if levels[i] == effort { wanted = .Some(i) } }
+    }
+    let w = wanted?
+    // The nearest below (or the same), else the lowest it has.
+    let k = w + 1
+    while k > 0 {
+        k -= 1
+        if levels[k] != NO_THINKING && choices.contains(levels[k].clone()) { return .Some(levels[k].clone()) }
+    }
+    for i in 0..(w + 1) {
+        if levels[i] != NO_THINKING && choices.contains(levels[i].clone()) { return .Some(levels[i].clone()) }
+    }
+    .None
+}
+
+// ---- a session's own ------------------------------------------------------------------------------------------------
+
+/// The effort level of Claude Code's named so.
+pub fn effort_level(word: str) -> Option<gasho.proto.EffortLevel> {
+    if word == "low" { return .Some(.Low) }
+    if word == "medium" { return .Some(.Medium) }
+    if word == "high" { return .Some(.High) }
+    if word == "xhigh" { return .Some(.Xhigh) }
+    if word == "max" { return .Some(.Max) }
+    .None
+}
+
+pub fn Session.new(serial: u64, saved: Saved, kind: gasho.proto.AgentKind) -> Session {
+    let info = gasho.proto.SessionInfo {
+        agent: .Some(kind),
+        cwd: saved.cwd.clone(),
+        session_id: saved.session_id.clone(),
+        status: .Idle,
+        rc_mode: .None,
+        pr_links: Vec.new(),
+        managed: .Some(true),
+        started_at: .Some(saved.launched_at),
+        last_activity_at: .Some(if saved.last_activity_at > saved.launched_at { saved.last_activity_at } else { saved.launched_at }),
+    }
+    let s = Session { serial: serial, saved: saved.clone(), info: info, conn: 0, opening: 0, answers: Map.new(), tools: Set.new(), results: Set.new(), told: Map.new(), searching: Map.new() }
+    s.info.name = s.saved.name.clone()
+    s.info.title = match s.saved.title { .Some(t) => .Some(t.clone()), .None => s.saved.name.clone() }
+    s.info.launched_by = s.saved.launched_by.clone()
+    s.info.account = s.saved.account.clone()
+    s.info.profile = gasho.sessions.chat.profile_of(s.saved.profile)
+    // Until the agent says its configOptions, the model and level kept stand for them.
+    s.info.simplify = if s.saved.simplify { .Some(true) } else { .None }
+    s.info.plan = if s.saved.plan { .Some(true) } else { .None }
+    s.info.model = s.saved.model.clone()
+    s.info.agent_effort = s.saved.level.clone()
+    s.info.effort = match s.saved.level { .Some(l) => effort_level(l), .None => .None }
+    for e in s.saved.entries {
+        for id in tool_ids(e) { let _ = s.tools.insert(id.clone()) }
+    }
+    s
+}
+
+/// Whether its orchestration tools answer; None without them.
+pub fn Session.orchestration(s: Session) -> Option<bool> {
+    if s.saved.tools.orchestration { .Some(!s.saved.switched.off) } else { .None }
+}
+
+pub fn Session.status(mut s: Session) {
+    s.info.status = if !s.pending.is_empty() {
+        gasho.proto.SessionStatus.Waiting
+    } else if s.turn.is_some() || s.shell != 0 {
+        gasho.proto.SessionStatus.Busy
+    } else {
+        gasho.proto.SessionStatus.Idle
+    }
+    s.info.waiting_for = if s.pending.is_empty() { .None } else { .Some("permission prompt".clone()) }
+}
+
+pub fn Session.touch(mut s: Session) needs { std.sys.Clock } {
+    let now = gasho.time.now_ms()
+    s.saved.last_activity_at = now
+    s.info.last_activity_at = .Some(now)
+}
+
+/// Records an entry; returns it when the browsers are to be told of it.
+pub fn Session.record(mut s: Session, role: gasho.proto.TranscriptEntryRole, blocks: Vec<gasho.proto.TranscriptBlock>, interrupted: bool) -> Option<gasho.proto.TranscriptEntry> needs { std.sys.Clock, std.sys.Random } {
+    s.put(entry_now(role, blocks, interrupted))
+}
+
+/// Records the error that a turn ended with.
+pub fn Session.record_error(mut s: Session, text: str) -> Option<gasho.proto.TranscriptEntry> needs { std.sys.Clock, std.sys.Random } {
+    let entry = entry_now(.System, blocks1(text_block(text)), false)
+    entry.uuid = "${entry.uuid}${gasho.codex.map.TURN_ERROR}"
+    s.put(entry)
+}
+
+pub fn Session.put(mut s: Session, entry: gasho.proto.TranscriptEntry) -> Option<gasho.proto.TranscriptEntry> {
+    if s.replay is .Some(r) {
+        let all = r.clone()
+        all.push(entry.clone())
+        s.replay = .Some(all)
+        return .None
+    }
+    s.keep(entry)
+    .Some(entry.clone())
+}
+
+/// Keeps an entry of the conversation: the latest MAX_ENTRIES are kept, from a message of the person's on.
+pub fn Session.keep(mut s: Session, entry: gasho.proto.TranscriptEntry) {
+    s.saved.entries.push(entry.clone())
+    let n = s.saved.entries.len()
+    if n <= MAX_ENTRIES { return }
+    let over = n - MAX_ENTRIES
+    let cut = over
+    for i in over..n {
+        if said_by_person(s.saved.entries[i]) {
+            cut = i
+            break
+        }
+    }
+    let gone: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    let rest: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    for i in 0..n {
+        if i < cut { gone.push(s.saved.entries[i].clone()) } else { rest.push(s.saved.entries[i].clone()) }
+    }
+    s.saved.entries = rest
+    s.saved.dropped += gone.len()
+    s.saved.dropped_said += count_said(gone)
+    if s.older is .Some(o) {
+        let all = o.clone()
+        for e in gone { all.push(e.clone()) }
+        s.older = .Some(all)
+    }
+}
+
+/// The whole conversation as the pages count it.
+pub fn Session.whole(s: Session) -> Vec<gasho.proto.TranscriptEntry> {
+    let out: Vec<gasho.proto.TranscriptEntry> = match s.older { .Some(o) => o.clone(), .None => Vec.new() }
+    for e in s.saved.entries { out.push(e.clone()) }
+    out
+}
+
+/// Records the text being written.
+pub fn Session.flush(mut s: Session) -> Option<gasho.proto.TranscriptEntry> needs { std.sys.Clock, std.sys.Random } {
+    s.chunk_id = .None
+    let (role, text) = match s.chunk {
+        .Some(c) => (c.0, c.1.clone())
+        .None => { return .None }
+    }
+    s.chunk = .None
+    if role == gasho.proto.TranscriptEntryRole.User {
+        let said = gasho.g2.without_note(text)
+        if said != text {
+            // What was told with a message may be a message of its own in the agent's record.
+            if said.is_empty() { return .None }
+            text = said
+        }
+    }
+    if role == gasho.proto.TranscriptEntryRole.Assistant { s.last_said = .Some(text.clone()) }
+    s.record(role, blocks1(text_block(text)), false)
+}
+
+/// `flush` into a list.
+pub fn Session.flushed(mut s: Session) -> Vec<gasho.proto.TranscriptEntry> needs { std.sys.Clock, std.sys.Random } {
+    let out: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    if s.flush() is .Some(e) { out.push(e.clone()) }
+    out
+}
+
+pub fn push_some(mut out: Vec<gasho.proto.TranscriptEntry>, e: Option<gasho.proto.TranscriptEntry>) {
+    if e is .Some(x) { out.push(x.clone()) }
+}
+
+pub fn Session.select(s: Session, category: str) -> Option<Select> { select_of(s.config, category) }
+
+/// The mode the agent has it in.
+pub fn Session.mode(s: Session) -> Option<str> {
+    match s.select("mode") { .Some(x) => .Some(x.current.clone()), .None => .None }
+}
+
+/// Takes whether it is in Plan now, and what it was in `before`, to go back to.
+pub fn Session.note_mode(mut s: Session, before: Option<str>) {
+    if s.opening != 0 { return }
+    let mode = match s.mode() { .Some(m) => m.clone(), .None => { return } }
+    let plan = mode == PLAN
+    if !plan {
+        s.saved.before_plan = .None
+    } else if !s.saved.plan {
+        s.saved.before_plan = before.clone()
+    }
+    s.saved.plan = plan
+    s.info.plan = if plan { .Some(true) } else { .None }
+}
+
+/// Takes configOptions: the model, and the thinking level, also as Gasho's effort level. `remember`: the model is kept
+/// as the session's, to be set again.
+pub fn Session.apply_config(mut s: Session, options: gasho.json.Value, remember: bool) {
+    let list = match options {
+        .Arr(l) => l.clone()
+        _ => { return }
+    }
+    let mode = s.mode()
+    s.config = list
+    s.note_mode(mode)
+    s.info.model = match s.select("model") { .Some(m) => .Some(m.current.clone()), .None => .None }
+    if remember { s.saved.model = s.info.model.clone() }
+    let level: Option<str> = .None
+    if s.select("thought_level") is .Some(l) {
+        if l.current != DEFAULT_LEVEL { level = .Some(l.current.clone()) }
+    }
+    s.info.effort = match level { .Some(l) => effort_level(l), .None => .None }
+    s.info.agent_effort = level
+}
+
+pub fn Session.config_id(s: Session, category: str) -> Option<str> {
+    for o in s.config {
+        if o.str_at("category") == .Some(category.clone()) { return o.str_at("id") }
+    }
+    .None
+}
+
+/// What is kept of it: with what a gasho-daemon attaching to its relay again needs, and, as this one ends
+/// (`exiting`), what is being written.
+pub fn Session.saved_now(s: Session, exiting: bool) -> Saved needs { std.sys.Clock, std.sys.Random } {
+    let saved = s.saved.clone()
+    saved.turn = saved.turn || s.turn.is_some()
+    if saved.relay is .Some(relay) {
+        let r = relay.clone()
+        r.config = s.config.clone()
+        r.commands = s.commands.clone()
+        r.context = s.info.context.clone()
+        r.last_said = s.last_said.clone()
+        r.asking = s.asking.clone()
+        r.answers = s.answers.clone()
+        if exiting && s.replay.is_none() {
+            if s.chunk is .Some(c) {
+                let (role, text) = (c.0, c.1.clone())
+                if role == gasho.proto.TranscriptEntryRole.Assistant { r.last_said = .Some(text.clone()) }
+                r.writing = true
+                r.message = s.chunk_id.clone()
+                saved.entries.push(entry_now(role, blocks1(text_block(text)), false))
+            }
+        }
+        saved.relay = .Some(r)
+    }
+    saved
+}
+
+/// Takes what was kept of what the agent said, attached to its relay again.
+pub fn Session.take_kept(mut s: Session) {
+    let r = match s.saved.relay {
+        .Some(r) => r.clone()
+        .None => { return }
+    }
+    s.saved.relay = .None
+    if !r.config.is_empty() {
+        let a: Vec<gasho.json.Value> = r.config.clone()
+        s.apply_config(gasho.json.Value.Arr(a), false)
+    }
+    s.commands = r.commands.clone()
+    if r.context is .Some(c) { s.info.context = .Some(c.clone()) }
+    s.last_said = r.last_said.clone()
+    s.asking = r.asking.clone()
+    s.answers = r.answers.clone()
+    if r.writing && !s.saved.entries.is_empty() {
+        let e = s.saved.entries[s.saved.entries.len() - 1].clone()
+        let _ = try s.saved.entries.remove(s.saved.entries.len() - 1)
+        let text = ""
+        for b in e.blocks {
+            if b is .Text(t) { text = "$text${t.text}" }
+        }
+        s.chunk = .Some((e.role, text))
+        s.chunk_id = r.message.clone()
+    }
+    s.saved.relay = .Some(RelayKept.named(r.name))
+}

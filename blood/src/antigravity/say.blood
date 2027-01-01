@@ -1,0 +1,669 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What is sent to a session (antigravity.rs's input, run_shell, send_waiting, send_prompt, turn_ended), and the work
+// done on threads.
+namespace gasho.antigravity
+
+/// Work done on a thread of its own.
+pub linear enum Work {
+    Wake { id: str }
+    ReadAccount { conn: u64, account: Option<str> }
+    /// The answer to a prompt sent, to end its turn; `reread`: the conversation is read again then.
+    TurnEnded { id: str, serial: u64, prompt: u64, waiting: gasho.acp.rpc.Waiting, conn: u64, reread: bool }
+    ReadAgain { id: str, serial: u64 }
+    /// The command after "!" under way.
+    Shell { id: str, serial: u64, command: str, cwd: str, child: std.sys.IoChild }
+}
+
+priv linear struct Job {
+    s: Sessions
+    work: Work
+}
+
+pub fn Sessions.spawn_work(s: Sessions, move work: Work) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let job = Job { s: s.share(), work: move work }
+    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, run_job) {
+        .Ok(t) => s.keep_thread(move t)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            drop_job(move arg)
+        }
+    }
+}
+
+priv fn drop_job(move job: Job) needs { std.sys.Threads, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let Job { s, work } = move job
+    match move work {
+        .Wake { id: _ } => {}
+        .ReadAccount { conn: _, account: _ } => {}
+        .TurnEnded { id: _, serial: _, prompt: _, waiting, conn: _, reread: _ } => waiting.forget()
+        .ReadAgain { id: _, serial: _ } => {}
+        .Shell { id: _, serial: _, command: _, cwd: _, child } => { let _ = try { child.close_exit()? } }
+    }
+    s.release()
+}
+
+priv fn run_job(move job: Job) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let Job { s, work } = move job
+    provide { std.mem.Arena } {
+        match move work {
+            .Wake { id } => {
+                if s.ensure(id) is .Ok(_) { s.send_waiting(id) }
+            }
+            .ReadAccount { conn, account } => s.read_account(conn, account)
+            .TurnEnded { id, serial, prompt, waiting, conn, reread } => {
+                let answer: Result<gasho.json.Value, gasho.codex.rpc.RpcError> = match try waiting.wait() {
+                    .Ok(v) => .Ok(v)
+                    .Err(e) => .Err(e)
+                }
+                s.barrier(conn)
+                s.turn_ended(id, serial, prompt, answer)
+                if reread { s.read_again(id, serial) }
+            }
+            .ReadAgain { id, serial } => s.read_again(id, serial)
+            .Shell { id, serial, command, cwd: _, child } => s.shell_ended(id, serial, command, move child)
+        }
+    }
+    s.release()
+}
+
+// ---- inputs ---------------------------------------------------------------------------------------------------------
+
+/// A switch of session.input that was left out, and why.
+pub struct Left {
+    pub field: gasho.proto.SwitchField
+    pub why: str
+}
+
+pub fn cr_ok() -> gasho.proto.CommandResult { gasho.proto.CommandResult { ok: true } }
+
+pub fn cr_error(why: str) -> gasho.proto.CommandResult { gasho.proto.CommandResult { ok: false, error: .Some(why.clone()) } }
+
+/// The result with the switches left out said: their names in `unapplied`, and why in `warning` (launch.rs's without).
+priv fn without_left(move r: gasho.proto.CommandResult, left: Vec<Left>) -> gasho.proto.CommandResult {
+    let out = move r
+    if left.is_empty() { return out }
+    let fields: Vec<gasho.proto.SwitchField> = Vec.new()
+    let why: Vec<str> = Vec.new()
+    if out.warning is .Some(w) { why.push(w.clone()) }
+    for l in left {
+        fields.push(l.field.clone())
+        why.push(l.why.clone())
+    }
+    out.unapplied = .Some(fields)
+    out.warning = .Some(std.text.join(why, "\n"))
+    out
+}
+
+/// Why an input cannot switch session `x` as `switch` asks.
+priv fn switch_problem(flavor: Flavor, x: Session, known: Vec<KnownModel>, switch: AgySwitch) -> Option<str> {
+    if switch.model.is_none() && switch.agent_effort.is_none() { return .None }
+    let listed: Vec<str> = Vec.new()
+    if x.select("model") is .Some(sel) {
+        for c in sel.choices { listed.push(c.0.clone()) }
+    }
+    if listed.is_empty() {
+        for m in known { listed.push(m.id.clone()) }
+    }
+    if listed.is_empty() { return .Some("${flavor.name} のモデルの一覧を読めていないため、モデルと Effort を切り替えられません。") }
+    if switch.model is .Some(m) {
+        if !listed.contains(m.clone()) { return .Some("このモデルは、この working server の ${flavor.name} にありません。") }
+    }
+    let effort = match switch.agent_effort { .Some(e) => e.clone(), .None => { return .None } }
+    // The model the level is for: the one asked for, or the session's.
+    let on: Option<str> = match switch.model { .Some(m) => .Some(m.clone()), .None => x.info.model.clone() }
+    let current: Option<str> = match x.select("model") { .Some(m) => .Some(m.current.clone()), .None => .None }
+    let levels: Option<Vec<str>> = .None
+    if on is .Some(m) {
+        if current == .Some(m.clone()) {
+            // The session's own, as the agent said them: none for a model without thought_level.
+            let own: Vec<str> = Vec.new()
+            if x.select("thought_level") is .Some(sel) {
+                for c in sel.choices { own.push(c.0.clone()) }
+            }
+            levels = .Some(own)
+        } else {
+            for k in known {
+                if k.id == m { levels = k.levels.clone() }
+            }
+        }
+    }
+    let have = match levels { .Some(l) => l.clone(), .None => flavor.levels.clone() }
+    if have.contains(effort) { .None } else { .Some("この Effort は、このモデルでは選べません。".clone()) }
+}
+
+/// What the input does before it is queued.
+priv struct Queued {
+    problem: Option<str> = .None
+    busy: bool = false
+    holds: bool = false
+    give: bool = false
+    plan: Option<bool> = .None
+    serial: u64 = 0
+}
+
+/// An input: sent at once while the agent runs, else when it runs again. `switch`: what to switch to first.
+pub fn Sessions.input(s: Sessions, id: str, input: AgyInput, switch: AgySwitch) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    if input.shell && f.shell && input.text.starts_with("!") {
+        return s.run_shell(id, gasho.js.trim(input.text[1..input.text.len()].clone()))
+    }
+    let q = Queued {}
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) {
+            .None => { q.problem = .Some(NO_SESSION.clone()) }
+            .Some(k) => {
+                let problem = switch_problem(f, i.sessions[k], i.models, switch)
+                if problem is .Some(e) {
+                    q.problem = .Some(e.clone())
+                } else {
+                    q.busy = i.sessions[k].turn.is_some()
+                    q.give = switch.orchestration == .Some(true) && !i.sessions[k].saved.tools.orchestration
+                    if i.sessions[k].saved.tools.orchestration {
+                        if switch.orchestration is .Some(on) { gasho.orchestration.switched_set(mut i.sessions[k].saved.switched, on) }
+                    }
+                    if switch.plan is .Some(on) {
+                        if on != i.sessions[k].saved.plan { q.plan = .Some(on) }
+                    }
+                    i.sessions[k].saved.queue.push(input.clone())
+                    // What waits (this input too) is sent once the session is switched.
+                    q.holds = !q.busy && (switch.of_model() || q.give || q.plan.is_some())
+                    if q.holds { i.sessions[k].holding += 1 }
+                    q.serial = i.sessions[k].serial
+                }
+            }
+        }
+    }
+    if q.problem is .Some(e) { return cr_error(e) }
+    let warning: Option<str> = .None
+    let left: Vec<Left> = Vec.new()
+    if q.busy {
+        if switch.of_model() {
+            warning = .Some("作業中はモデルと思考レベルを切り替えられません。今のモデルと思考レベルのまま送りました。".clone())
+        }
+        if q.give { left.push(Left { field: .Orchestration, why: gasho.orchestration.not_given(WORKING) }) }
+        if q.plan.is_some() { left.push(Left { field: .Plan, why: "Plan を切り替えられませんでした：$WORKING" }) }
+    } else if q.holds {
+        if q.give {
+            if s.give_orchestration(id, q.serial) is .Err(e) { left.push(Left { field: .Orchestration, why: gasho.orchestration.not_given(e) }) }
+        }
+        if switch.of_model() || q.plan.is_some() {
+            // At once when it runs.
+            let _ = s.ensure(id)
+        }
+        if switch.of_model() {
+            let level: Option<str> = match switch.agent_effort { .Some(e) => .Some(e.clone()), .None => switch.effort.clone() }
+            let sw = s.switch_to(id, q.serial, switch.model.clone(), level, true)
+            let why: Vec<str> = Vec.new()
+            if sw.model is .Err(e) { why.push("モデルを切り替えられませんでした：$e") }
+            if sw.level is .Err(e) { why.push("思考レベルを切り替えられませんでした：$e") }
+            if !why.is_empty() { warning = .Some(std.text.join(why, "\n")) }
+        }
+        if q.plan is .Some(on) {
+            if s.set_plan_of(id, q.serial, on) is .Err(e) { left.push(Left { field: .Plan, why: "Plan を切り替えられませんでした：$e" }) }
+        }
+        // The same session only: one removed and opened again meanwhile was not held.
+        s.inner.with_mutex { mut i =>
+            if i.find(id, q.serial) is .Some(k) {
+                if i.sessions[k].holding > 0 { i.sessions[k].holding -= 1 }
+            }
+        }
+    }
+    s.save()
+    s.changed()
+    if s.connected(id) {
+        s.send_waiting(id)
+        let r = cr_ok()
+        r.warning = warning
+        return without_left(move r, left)
+    }
+    s.wake(id)
+    let r = cr_ok()
+    r.queued = .Some(true)
+    r.warning = warning
+    without_left(move r, left)
+}
+
+// ---- "!" ------------------------------------------------------------------------------------------------------------
+
+/// Runs a command typed after "!" in the session's folder, with the person's shell.
+priv fn Sessions.run_shell(s: Sessions, id: str, command: str) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if command.is_empty() { return cr_error("「!」のあとに、走らせるコマンドを書いてください。") }
+    let cwd = ""
+    let serial: u64 = 0
+    let problem: Option<str> = .None
+    s.inner.with_mutex { mut i =>
+        match i.index_of(id) {
+            .None => { problem = .Some(NO_SESSION.clone()) }
+            .Some(k) => {
+                if i.sessions[k].turn.is_some() || i.sessions[k].shell != 0 {
+                    problem = .Some("作業中は「!」のコマンドを走らせられません。終わってから送ってください。".clone())
+                } else {
+                    cwd = i.sessions[k].info.cwd.clone()
+                    serial = i.sessions[k].serial
+                }
+            }
+        }
+    }
+    if problem is .Some(p) { return cr_error(p) }
+    let env = gasho.terminals.own_clean_env()
+    let shell = "/bin/sh"
+    for e in env {
+        if e.starts_with("SHELL=") && e.len() > 6 { shell = e[6..e.len()].clone() }
+    }
+    let cmd = std.sys.command(shell)
+    std.sys.arg(mut cmd, "-lc")
+    std.sys.arg(mut cmd, command)
+    std.sys.in_dir(mut cmd, cwd)
+    cmd.env = .Some(env)
+    // Its own group, ended whole by "止める" (with what it started).
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = match try std.sys.spawn_io(cmd, options) {
+        .Ok(c) => move c
+        .Err(e) => { return cr_error("コマンドを走らせられませんでした：$e") }
+    }
+    let pid = child.pid().to_i32()
+    let there = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            there = true
+            let appended = i.sessions[k].flushed()
+            push_some(mut appended, i.sessions[k].record(.User, blocks1(text_block("<bash-input>$command</bash-input>")), false))
+            i.sessions[k].shell = pid
+            i.sessions[k].touch()
+            i.sessions[k].status()
+            s.appended_locked(mut i, k, appended)
+        }
+    }
+    if !there {
+        let _ = gasho.c.C.kill(-pid, 9i32)
+        let _ = try { child.close_exit()? }
+        return cr_error(NO_SESSION)
+    }
+    s.save()
+    s.changed()
+    s.spawn_work(Work.Shell { id: id.clone(), serial: serial, command: command.clone(), cwd: cwd.clone(), child: move child })
+    cr_ok()
+}
+
+priv fn Sessions.shell_ended(s: Sessions, id: str, serial: u64, command: str, move child: std.sys.IoChild) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let out_done = false
+    let err_done = false
+    while !(out_done && err_done) {
+        if !out_done {
+            match try { child.read_stdout_within(mut out, 5000000u64)? } {
+                .Ok(n) => { out_done = n == 0 }
+                .Err(e) => { out_done = !timed_out_kind(e) }
+            }
+        }
+        if !err_done {
+            match try { child.read_stderr_within(mut err, 5000000u64)? } {
+                .Ok(n) => { err_done = n == 0 }
+                .Err(e) => { err_done = !timed_out_kind(e) }
+            }
+        }
+        // Kept from growing past what is shown.
+        if out.len() > 4u64 * MAX_SHELL || err.len() > 4u64 * MAX_SHELL {
+            if s.stopped() { break }
+        }
+    }
+    let stopped = match try { child.close_exit()? } {
+        .Ok(x) => match x { .Code { code: _ } => false, _ => true }
+        .Err(_) => false
+    }
+    let said = "<bash-stdout>${gasho.util.clip(std.text.from_utf8_lossy(out.view_of()), MAX_SHELL)}</bash-stdout><bash-stderr>${gasho.util.clip(std.text.from_utf8_lossy(err.view_of()), MAX_SHELL)}</bash-stderr>"
+    let there = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            there = true
+            i.sessions[k].shell = 0
+            let appended: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+            push_some(mut appended, i.sessions[k].record(.User, blocks1(text_block(said)), stopped))
+            i.sessions[k].saved.shell_said.push("<bash-input>$command</bash-input>\n$said")
+            i.sessions[k].touch()
+            i.sessions[k].status()
+            s.appended_locked(mut i, k, appended)
+        }
+    }
+    if !there { return }
+    s.save()
+    s.changed()
+}
+
+priv fn timed_out_kind(e: std.sys.IoError) -> bool {
+    match e.kind {
+        .TimedOut => true
+        .WouldBlock => true
+        _ => false
+    }
+}
+
+// ---- sending --------------------------------------------------------------------------------------------------------
+
+/// An input taken from the queue.
+priv struct Taken {
+    conn: u64
+    input: AgyInput
+    serial: u64
+    prompt: u64
+}
+
+/// Reads the images of an input that has their files only; Err: the file that could not be read.
+priv fn read_images(input: AgyInput) -> Result<AgyInput, str> needs { std.sys.Fs } {
+    let out = input.clone()
+    for k in 0..out.images.len() {
+        if !out.images[k].data.is_empty() { continue }
+        let path = out.images[k].path.clone()
+        let bytes: Option<Vec<u8>> = match try std.sys.Fs.read(path) {
+            .Ok(b) => .Some(b)
+            .Err(_) => .None
+        }
+        match bytes {
+            .Some(b) => {
+                let img = out.images[k].clone()
+                img.data = std.enc.base64_str(b, .Standard)
+                out.images[k] = img
+            }
+            .None => { return .Err(path) }
+        }
+    }
+    .Ok(out)
+}
+
+/// Sends what waits in the session's queue, one after the other.
+pub fn Sessions.send_waiting(s: Sessions, id: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    loop {
+        if !s.connected(id) { return }
+        let taken: Option<Taken> = .None
+        s.inner.with_mutex { mut i =>
+            if i.index_of(id) is .Some(k) {
+                let x = i.sessions[k].clone()
+                if !x.sending && x.holding == 0 && !x.hibernated && x.opening == 0 && x.conn != 0 && !x.saved.queue.is_empty() {
+                    let input = x.saved.queue[0].clone()
+                    let _ = try x.saved.queue.remove(0)
+                    x.sending = true
+                    x.prompts += 1
+                    taken = .Some(Taken { conn: x.conn, input: input, serial: x.serial, prompt: x.prompts })
+                    i.sessions[k] = x
+                }
+            }
+        }
+        let t = match move taken { .Some(t) => move t, .None => { return } }
+        // An input kept over a restart keeps its images' files, not their data.
+        match read_images(t.input) {
+            .Err(path) => {
+                s.not_sent(id, t.serial, "添付の画像を読めなかったため、この発言を送りませんでした：$path")
+                s.done_sending(id, t.serial)
+                s.save()
+                continue
+            }
+            .Ok(input) => {
+                let sent = s.send_prompt(id, t.serial, t.conn, input, t.prompt)
+                s.done_sending(id, t.serial)
+                if !sent { return }
+                s.save()
+            }
+        }
+    }
+}
+
+priv fn Sessions.done_sending(s: Sessions, id: str, serial: u64) {
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) { i.sessions[k].sending = false }
+    }
+}
+
+/// An input that is not sent: the conversation says why.
+priv fn Sessions.not_sent(s: Sessions, id: str, serial: u64, why: str) needs { std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let there = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            there = true
+            let appended = i.sessions[k].flushed()
+            push_some(mut appended, i.sessions[k].record(.System, blocks1(text_block(why)), false))
+            s.appended_locked(mut i, k, appended)
+        }
+    }
+    if !there { return }
+    gasho.util.log("an input to ${s.flavor_of().name}'s session $id was not sent: $why")
+    s.changed()
+}
+
+priv fn base_name(path: str) -> str {
+    let parts = gasho.util.components(path)
+    if parts.is_empty() { return path.clone() }
+    let last = parts[parts.len() - 1].clone()
+    if last == "/" || last == ".." { path.clone() } else { last }
+}
+
+priv fn text_part(text: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("type", "text")
+    o.set_str("text", text)
+    o
+}
+
+/// What was read of the session while it took the input.
+priv struct Sending {
+    cwd: str = ""
+    named: bool = false
+    ran: Vec<str> = Vec.new()
+    simplify: bool = false
+    due: Option<gasho.managed.Tell> = .None
+    gone: bool = false
+}
+
+/// Sends an input taken from the queue; false (and it goes back to the queue) when the agent no longer runs.
+priv fn Sessions.send_prompt(s: Sessions, id: str, serial: u64, conn: u64, input: AgyInput, prompt: u64) -> bool needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let blocks: Vec<gasho.json.Value> = Vec.new()
+    let shown: Vec<gasho.proto.TranscriptBlock> = Vec.new()
+    let mentions: Vec<str> = Vec.new()
+    for image in input.images {
+        let o = gasho.json.object_new()
+        o.set_str("type", "image")
+        o.set_str("mimeType", image.mime_type)
+        o.set_str("data", image.data)
+        blocks.push(o)
+        mentions.push("@${image.path}")
+    }
+    for file in input.files {
+        let o = gasho.json.object_new()
+        o.set_str("type", "resource_link")
+        o.set_str("uri", file_uri(file))
+        o.set_str("name", base_name(file))
+        blocks.push(o)
+        mentions.push("@$file")
+    }
+    // The text first, then the files sent, as @path lines.
+    let parts: Vec<str> = Vec.new()
+    if !input.text.is_empty() { parts.push(input.text.clone()) }
+    let m = std.text.join(mentions, "\n")
+    if !m.is_empty() { parts.push(m) }
+    shown.push(text_block(std.text.join(parts, "\n\n")))
+    for _ in input.images { shown.push(.Image) }
+    // The agent's own commands after "/" are read from the whole of what is sent: nothing is told with one.
+    let command = input.text.starts_with("/")
+    let open = s.open_conn(conn)
+    let x = Sending {}
+    s.inner.with_mutex { mut i =>
+        match i.find(id, serial) {
+            .None => { x.gone = true }
+            .Some(k) => {
+                // The agent ended since it was taken (on_closed): it waits for the agent to run again.
+                if i.sessions[k].conn != conn || !open {
+                    let rest: Vec<AgyInput> = Vec.new()
+                    rest.push(input.clone())
+                    for q in i.sessions[k].saved.queue { rest.push(q.clone()) }
+                    i.sessions[k].saved.queue = rest
+                    x.gone = true
+                } else {
+                    let t = i.sessions[k].clone()
+                    x.ran = t.saved.shell_said.clone()
+                    t.saved.shell_said = Vec.new()
+                    let appended = t.flushed()
+                    // Sent while the agent works: it takes it into the turn going on (queued).
+                    let working = t.turn.is_some()
+                    if t.record(.User, shown, false) is .Some(recorded) {
+                        let e = recorded.clone()
+                        if working {
+                            e.queued = .Some(true)
+                            if !t.saved.entries.is_empty() {
+                                let last = t.saved.entries.len() - 1
+                                if t.saved.entries[last].uuid == e.uuid { t.saved.entries[last] = e.clone() }
+                            }
+                        }
+                        appended.push(e)
+                    }
+                    if input.simplify is .Some(on) {
+                        t.saved.simplify = on
+                        t.info.simplify = if on { .Some(true) } else { .None }
+                    }
+                    t.turn = .Some(prompt)
+                    t.last_said = .None
+                    t.spent = .None
+                    t.touch()
+                    t.status()
+                    if t.saved.auto_name && t.saved.name.is_none() {
+                        if gasho.codex.sessions.name_line(input.text) is .Some(line) {
+                            if gasho.dialogs.title_name(line) is .Some(n) {
+                                t.saved.name = .Some(n.clone())
+                                t.info.name = .Some(n.clone())
+                                t.saved.auto_name = false
+                                x.named = true
+                            }
+                        }
+                    }
+                    let due = gasho.orchestration.switched_due(t.saved.switched)
+                    if !command && due.is_some() {
+                        x.due = due.clone()
+                        t.saved.switched = gasho.managed.Switched { off: t.saved.switched.off, tell: .None }
+                    }
+                    x.cwd = t.info.cwd.clone()
+                    x.simplify = t.saved.simplify
+                    i.sessions[k] = t
+                    s.appended_locked(mut i, k, appended)
+                }
+            }
+        }
+    }
+    if x.gone { return false }
+    let sent: Vec<str> = Vec.new()
+    let ran = std.text.join(x.ran, "\n\n")
+    if !ran.is_empty() { sent.push(ran) }
+    if !input.text.is_empty() { sent.push(input.text.clone()) }
+    let all = std.text.join(sent, "\n\n")
+    if !all.is_empty() { blocks.push(text_part(all)) }
+    // Not shown (it is not in what was recorded above).
+    if x.simplify && !command { blocks.push(text_part(gasho.g2.note())) }
+    if x.due is .Some(d) { blocks.push(text_part(gasho.g2.note_of("orchestration", gasho.orchestration.tell_text(d)))) }
+    let summary = gasho.util.clip(input.text, MAX_SUMMARY)
+    s.say(Happened.Event(hook_event(id, x.cwd, "UserPromptSubmit", .Some(summary), .None)))
+    if x.named { gasho.util.log("named ${s.flavor_of().name}'s session $id after its first message") }
+    s.changed()
+    let params = gasho.json.object_new()
+    params.set_str("sessionId", id)
+    params.set("prompt", gasho.json.Value.Arr(blocks))
+    let waiting: Vec<gasho.acp.rpc.Waiting> = Vec.new()
+    let failed: Option<gasho.codex.rpc.RpcError> = .None
+    match s.rpc_of(conn) {
+        .Some(r) => {
+            match try r.begin("session/prompt", move params) {
+                .Ok(w) => waiting.push(move w)
+                .Err(e) => failed = .Some(e.clone())
+            }
+            r.release()
+        }
+        .None => {
+            let _ = params
+            failed = .Some(gasho.codex.rpc.closed(s.flavor_of().disconnected()))
+        }
+    }
+    match waiting.try_pop() {
+        .Some(w) => s.spawn_work(Work.TurnEnded { id: id.clone(), serial: serial, prompt: prompt, waiting: move w, conn: conn, reread: false })
+        .None => {
+            if failed is .Some(e) { s.turn_ended(id, serial, prompt, .Err(e.clone())) }
+        }
+    }
+    drop_waiting(move waiting)
+    true
+}
+
+priv fn drop_waiting(move v: Vec<gasho.acp.rpc.Waiting>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move w => w.forget() })
+    }
+}
+
+priv struct TurnEnd {
+    events: Vec<gasho.proto.HookEvent> = Vec.new()
+    reply: Option<str> = .None
+    account: Option<str> = .None
+    done: bool = false
+}
+
+pub fn Sessions.turn_ended(s: Sessions, id: str, serial: u64, prompt: u64, answer: Result<gasho.json.Value, gasho.codex.rpc.RpcError>) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let f = s.flavor_of()
+    let closed = match answer { .Err(e) => e.kind == .Closed, .Ok(_) => false }
+    let t = TurnEnd {}
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            let x = i.sessions[k].clone()
+            // Answered at once as another prompt was sent while it ran: the turn goes on. The process ended: its end
+            // ends the turn (on_closed), unless it has already come; then it ends here, as failed.
+            if x.turn == .Some(prompt) && !(closed && x.conn != 0) {
+                t.done = true
+                let appended = x.flushed()
+                let events: Vec<(str, Option<str>)> = Vec.new()
+                match answer {
+                    .Ok(a) => {
+                        if a.str_at("stopReason") == .Some("cancelled".clone()) {
+                            push_some(mut appended, x.record(.System, blocks1(text_block("割り込まれました")), true))
+                            events.push(("Stop".clone(), .Some("割り込まれました".clone())))
+                        } else {
+                            let said: Option<str> = match x.last_said { .Some(v) => .Some(gasho.util.clip(v, MAX_SUMMARY)), .None => .None }
+                            events.push(("Stop".clone(), said))
+                            t.reply = x.last_said.clone()
+                        }
+                    }
+                    .Err(e) => {
+                        x.spent = .None
+                        if e.kind == .Failed {
+                            if f.kind == gasho.proto.AgentKind.Codex {
+                                if e.code == .Some(gasho.orchestration.CODEX_ACP_SPENT) { x.spent = .Some(gasho.orchestration.Hit {}) }
+                            } else if f.kind == gasho.proto.AgentKind.Qwen {
+                                x.spent = gasho.orchestration.qwen_hit(e.message, e.data.clone())
+                            }
+                        }
+                        let m = message_of(f, e)
+                        push_some(mut appended, x.record_error(m))
+                        events.push(("StopFailure".clone(), .Some(gasho.util.clip(m, MAX_SUMMARY))))
+                    }
+                }
+                x.turn = .None
+                // What the agent still asks belongs to the turn that ended.
+                x.pending = Vec.new()
+                x.touch()
+                x.status()
+                for ev in events { t.events.push(hook_event(id, x.info.cwd, ev.0, ev.1.clone(), .None)) }
+                t.account = x.saved.account.clone()
+                i.sessions[k] = x
+                if !appended.is_empty() { s.appended_locked(mut i, k, appended) }
+            }
+        }
+    }
+    if !t.done { return }
+    if answer is .Err(e) {
+        if not_logged_in(e) { s.say(Happened.LoggedOut(t.account.clone())) }
+    }
+    for e in t.events { s.say(Happened.Event(e.clone())) }
+    if t.reply is .Some(r) {
+        if !gasho.js.trim(r).is_empty() { s.say(Happened.TurnEnded { id: id.clone(), reply: r.clone() }) }
+    }
+    s.save()
+    s.changed()
+}

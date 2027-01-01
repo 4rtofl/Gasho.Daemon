@@ -38,13 +38,19 @@ pub fn codex_has(d: gasho.daemon.Daemon, id: str) -> bool {
     gasho.daemon.codex.has(d.codex, id)
 }
 
-/// unported: the sessions of the agents over ACP: none is known.
+/// Whether `id` is a session of Antigravity or Qwen Code. unported: those of codex-acp (not wired yet).
 pub fn acp_has(d: gasho.daemon.Daemon, id: str) -> bool {
-    false
+    gasho.daemon.antigravity.has(d.antigravity, id)
 }
 
 /// The turns of a session of Codex or an agent over ACP.
 pub fn agent_turns(mut d: gasho.daemon.Daemon, id: str) -> Option<Vec<gasho.proto.TranscriptTurn>> {
+    // Of Antigravity and Qwen Code, the last one begun: what a title is made for.
+    if d.antigravity.last_turns.lookup(id) is .Some(t) {
+        let turns: Vec<gasho.proto.TranscriptTurn> = Vec.new()
+        turns.push(t.clone())
+        return .Some(turns)
+    }
     note_unported(mut d, "the turns of Codex and ACP sessions")
     .None
 }
@@ -54,13 +60,14 @@ pub fn codex_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.Sess
 }
 
 pub fn antigravity_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
-    note_unported(mut d, "antigravity_view")
+    gasho.daemon.antigravity.view(d.antigravity, mut sessions)
 }
 
 /// The folders of the sessions of the other agents, for the folders a session can be launched in.
 pub fn agent_cwds(mut d: gasho.daemon.Daemon, mut cwds: Vec<str>) {
     for i in d.codex.infos { cwds.push(i.cwd.clone()) }
-    note_unported(mut d, "the folders of ACP sessions")
+    for i in d.antigravity.agy { cwds.push(i.cwd.clone()) }
+    for i in d.antigravity.qwen { cwds.push(i.cwd.clone()) }
 }
 
 /// The agents besides Claude Code in the capabilities. Whether Antigravity is found.
@@ -71,8 +78,8 @@ pub fn agent_infos(mut d: gasho.daemon.Daemon, mut agents: gasho.proto.MachineAg
         info.models = d.codex.models.clone()
         agents.codex = .Some(move info)
     }
-    note_unported(mut d, "antigravity and qwen in the capabilities")
-    false
+    gasho.daemon.antigravity.add_agents(d.antigravity, mut agents)
+    d.antigravity.agy_info.is_some()
 }
 
 // ---- orchestration, screen, browsers, plugins -------------------------------------------------------------------
@@ -140,10 +147,11 @@ pub fn is_from_plugin(d: gasho.daemon.Daemon, payload: gasho.json.Value) -> bool
     runs_for_plugin(d, cwd, id)
 }
 
-/// The folder of a session this daemon tracks (or one of another agent: unported).
-/// unported: the folders of the sessions of Codex and ACP.
+/// The folder of a session this daemon tracks, or of one of Antigravity or Qwen Code.
+/// unported: the folders of the sessions of Codex.
 pub fn known_folder(d: gasho.daemon.Daemon, session_id: str) -> Option<str> {
     if tracked_index(d, session_id) is .Some(t) { return .Some(d.sessions.tracked[t].cwd.clone()) }
+    if gasho.daemon.antigravity.info_of(d.antigravity, session_id) is .Some(i) { return .Some(i.cwd.clone()) }
     .None
 }
 

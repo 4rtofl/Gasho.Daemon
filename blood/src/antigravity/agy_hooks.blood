@@ -1,0 +1,329 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Antigravity's hook that asks before a file is written outside the session's folder (agy_hooks.rs,
+// 4rtofl/Gasho.Daemon#129). agy asks before it writes outside its workspace, except into /tmp: a PreToolUse hook answers
+// `force_ask` there. The hook is an entry named `gasho` in agy's global hooks file (~/.gemini/config/hooks.json); its
+// command is `gasho-daemon antigravity-hook`. The agy Gasho starts has SESSION_ENV, which its hooks inherit; in any
+// other agy the hook answers `allow`. agy lets the call through when its hook fails, so it always answers.
+//
+// The daemon puts the entry in when it starts a session of Antigravity and the entry is not there, and says so once.
+// `antigravity-hooks uninstall` takes it out and leaves OFF_FILE, so that the daemon does not put it back.
+
+namespace gasho.agy
+
+/// The words that end the hook's command, after the program.
+pub const HOOK_WORD: str = "antigravity-hook"
+/// Set on the agy Gasho starts (and so on its hooks).
+pub const SESSION_ENV: str = "GASHO_AGY_SESSION"
+/// The word after HOOK_WORD of the hook of a chat's folder (chat.rs): only the web is let through.
+pub const CHAT_WORD: str = "chat"
+/// Why the write is asked about.
+pub const OUTSIDE: str = "Gasho: このファイルは、セッションのフォルダーの外にあります。"
+/// Why a chat's tool call is refused (said to the agent).
+pub const CHAT_ONLY: str = "Gasho: このチャットでは、Web の検索と取得（search_web）のほかの道具は使えません。"
+pub const NO_PATH: str = "Gasho: 書き込むファイルのパスが分かりません。"
+
+/// agy's global hooks file under `home`.
+pub fn hooks_file(home: str) -> str {
+    gasho.util.join(gasho.util.join(gasho.util.join(home, ".gemini"), "config"), "hooks.json")
+}
+
+/// `file` as the messages show it: under the home folder, from `~`.
+pub fn shown(file: str) -> str needs { gasho.c.C, std.mem.Arena } {
+    let under = "${gasho.util.home_dir()}/"
+    if under.len() > 1 && file.starts_with(under) { "~/${file[under.len()..file.len()]}" } else { file.clone() }
+}
+
+/// The command of the hook: `program` (a path an update keeps) with HOOK_WORD.
+pub fn hook_command(program: str) -> str {
+    let words: Vec<str> = [program.clone(), HOOK_WORD.clone()]
+    gasho.session_args.command_of(words)
+}
+
+/// Gasho's entry of the hooks file.
+pub fn hook_entry(program: str) -> gasho.json.Value {
+    gasho.setup.agy_hook_entry(program)
+}
+
+// ---- the decision -------------------------------------------------------------------------------------------------
+
+priv fn allow() -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("decision", "allow")
+    o
+}
+
+priv fn said(decision: str, reason: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("decision", decision)
+    o.set_str("reason", reason)
+    o
+}
+
+/// What the hook answers agy for a tool call (`input`, the JSON on its standard input). `gasho`: the agy that calls it
+/// was started by Gasho. Outside Gasho, and for a file inside the workspace, `allow` leaves the decision to agy's own
+/// rules. A file outside the workspace, or one whose path cannot be read, is asked about (`force_ask`).
+pub fn decide(input: Option<gasho.json.Value>, gasho_: bool) -> gasho.json.Value needs { std.sys.Fs } {
+    if !gasho_ { return allow() }
+    let target: Option<Target> = match input {
+        .Some(v) => write_target(v)
+        .None => .None
+    }
+    match move target {
+        .None => said("force_ask", NO_PATH)
+        .Some(t) => {
+            for w in t.workspace {
+                if starts_under(t.file, w) { return allow() }
+            }
+            said("force_ask", OUTSIDE)
+        }
+    }
+}
+
+/// `Path::starts_with`: by whole components.
+priv fn starts_under(file: str, dir: str) -> bool {
+    file == dir || dir == "/" || file.starts_with("$dir/")
+}
+
+/// What the hook of a chat's folder answers agy for a tool call: the tools of a chat are allowed, any other is refused.
+pub fn decide_chat(input: Option<gasho.json.Value>) -> gasho.json.Value {
+    let tool: Option<str> = match input {
+        .Some(v) => match v.get("toolCall") {
+            .Some(c) => c.str_at("name")
+            .None => .None
+        }
+        .None => .None
+    }
+    match move tool {
+        .Some(t) => {
+            for known in gasho.sessions.chat.AGY_CHAT_TOOLS {
+                if t == known { return allow() }
+            }
+            said("deny", CHAT_ONLY)
+        }
+        .None => said("deny", CHAT_ONLY)
+    }
+}
+
+pub struct Target {
+    pub file: str
+    pub workspace: Vec<str>
+}
+
+/// The file a tool call writes, and the folders of the workspace, as real paths. None when the input does not say the
+/// file, or says it relative to no folder.
+priv fn write_target(input: gasho.json.Value) -> Option<Target> needs { std.sys.Fs } {
+    let cwd: Option<str> = gasho.util.non_empty(input, "cwd")
+    let path: str = match input.get("toolCall") {
+        .Some(c) => match c.get("args") {
+            .Some(a) => match a.str_at("Path") { .Some(p) => p.clone(), .None => { return .None } }
+            .None => { return .None }
+        }
+        .None => { return .None }
+    }
+    let path: str = if path.starts_with("file://") { path[7..path.len()].clone() } else { path }
+    if path.is_empty() { return .None }
+    let full: str = if path.starts_with("/") {
+        path
+    } else {
+        match cwd { .Some(c) => gasho.util.join(c, path), .None => { return .None } }
+    }
+    let workspace: Vec<str> = []
+    if input.get("workspacePaths") is .Some(list) {
+        match list {
+            .Arr(all) => {
+                for w in all {
+                    match w {
+                        .Str(s) => if s.starts_with("/") { workspace.push(real_path(s)) }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if workspace.is_empty() {
+        match cwd {
+            .Some(c) => if c.starts_with("/") { workspace.push(real_path(c)) }
+            .None => {}
+        }
+    }
+    .Some(Target { file: real_path(full), workspace: workspace })
+}
+
+/// `path` (absolute) as the file system will take it, part by part from the root: each part that is there with its links
+/// followed (so that `..` goes up from where a link led), the parts not there yet as they are, `.` left out.
+pub fn real_path(path: str) -> str needs { std.sys.Fs } {
+    let out: str = "/".clone()
+    // Whether `out` is there (and so already its real path).
+    let there = true
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            out = gasho.util.parent(out)
+            if out.is_empty() { out = "/".clone() }
+            there = there || gasho.fsx.exists(out)
+            continue
+        }
+        out = gasho.util.join(out, part)
+        if there {
+            match try gasho.fsx.canonical(out) {
+                .Ok(real) => { out = real.clone() }
+                .Err(_) => { there = false }
+            }
+        }
+    }
+    out
+}
+
+// ---- the hooks file -----------------------------------------------------------------------------------------------
+
+/// What became of the hooks file.
+pub enum Changed {
+    /// It was as asked already: not written.
+    Kept
+    /// Gasho's entry is there turned off (`"enabled": false`): the person's choice, not written over.
+    TurnedOff
+    /// Written; the backup of what it was (None when there was no file).
+    Written { backup: Option<str> }
+}
+
+pub struct Refused {
+    pub message: str
+}
+
+priv fn turned_off(entry: gasho.json.Value) -> bool {
+    entry.get("enabled") is .Some(.Bool(false))
+}
+
+/// Puts Gasho's entry into the hooks file, in place of an earlier one; the other entries are kept as they are. Not
+/// written when it is there already, nor (unless `force`) when the person turned it off. A file that is not a JSON
+/// object is left alone (an error).
+pub fn install(file: str, program: str, force: bool) -> Changed needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let read = read_hooks(file)?
+    let entry = hook_entry(program)
+    let hooks = read.hooks.clone()
+    let write = match hooks.get(gasho.setup.AGY_HOOK_NAME) {
+        .Some(e) => {
+            if gasho.setup.same_json(e, entry) {
+                false
+            } else if turned_off(e) && !force {
+                return .TurnedOff
+            } else {
+                true
+            }
+        }
+        .None => true
+    }
+    if !write { return .Kept }
+    hooks.set(gasho.setup.AGY_HOOK_NAME, entry)
+    write_hooks(file, read.original, move hooks)?
+}
+
+/// Takes Gasho's entry out of the hooks file; the others are kept. Not written when it is not there.
+pub fn uninstall(file: str) -> Changed needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let read = read_hooks(file)?
+    let hooks = read.hooks.clone()
+    if hooks.get(gasho.setup.AGY_HOOK_NAME).is_none() { return .Kept }
+    let left = gasho.json.object_new()
+    match hooks {
+        .Obj(m) => {
+            for k in gasho.js.keys(m) {
+                if k != gasho.setup.AGY_HOOK_NAME {
+                    left.set(k, m.get_cloned(k) ?? gasho.json.Value.Null)
+                }
+            }
+        }
+        _ => {}
+    }
+    write_hooks(file, read.original, move left)?
+}
+
+struct Read {
+    original: Option<str>
+    hooks: gasho.json.Value
+}
+
+priv fn read_hooks(file: str) -> Read needs { std.sys.Fs } fails { Refused } {
+    let original: Option<str> = match try std.sys.Fs.read(file) {
+        .Ok(bytes) => match try std.text.from_utf8(bytes) {
+            .Ok(t) => .Some(t.clone())
+            .Err(_) => { fail Refused { message: "$file: stream did not contain valid UTF-8" } }
+        }
+        .Err(e) => {
+            if !gasho.fsx.not_found(e) { fail Refused { message: "$file: ${gasho.fsx.rust_error(e.kind)}" } }
+            .None
+        }
+    }
+    let hooks: gasho.json.Value = match original {
+        .Some(t) => {
+            if gasho.js.trim(t).is_empty() {
+                gasho.json.object_new()
+            } else {
+                match try gasho.json.parse(t) {
+                    .Ok(v) => {
+                        if !gasho.json.is_object(v) { fail Refused { message: "$file: not a JSON object" } }
+                        v.clone()
+                    }
+                    .Err(e) => { fail Refused { message: "$file: ${e.message}" } }
+                }
+            }
+        }
+        .None => gasho.json.object_new()
+    }
+    Read { original: original.clone(), hooks: hooks }
+}
+
+priv fn write_hooks(file: str, original: Option<str>, move hooks: gasho.json.Value) -> Changed needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let backup: Option<str> = match original {
+        .Some(o) => {
+            let backup = "$file.bak"
+            match try std.sys.Fs.write(backup, std.bytes.of_str(o)) {
+                .Ok(_) => {}
+                .Err(e) => { fail Refused { message: "$backup: ${gasho.fsx.rust_error(e.kind)}" } }
+            }
+            .Some(backup)
+        }
+        .None => .None
+    }
+    let text = "${gasho.js.stringify_pretty(hooks)}\n"
+    let dir = gasho.util.parent(file)
+    match try { gasho.fsx.make_dirs(dir, 0o777u32)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail Refused { message: "$file: ${gasho.fsx.rust_error(e.kind)}" } }
+    }
+    match try gasho.selfupdate.write_whole(file, std.bytes.of_str(text)) {
+        .Ok(_) => {}
+        .Err(e) => { fail Refused { message: "$file: ${gasho.fsx.rust_error(e.kind)}" } }
+    }
+    .Written { backup: backup }
+}
+
+/// What a session of Antigravity is started with: puts Gasho's entry into `file` unless it was taken out with
+/// `antigravity-hooks uninstall` (OFF_FILE in `state_dir`) or turned off. Returns what to tell the person: that it was
+/// put in (once), that it is off, or that it could not be put in.
+pub fn ensure(file: str, state_dir: str, program: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let off = "Antigravity の hook を外しているので、セッションのフォルダーの外（/tmp など）へのファイルの書き込みに確認が出ません。入れ直すには gasho-daemon antigravity-hooks install を実行してください（${shown(file)}）。"
+    if gasho.fsx.exists(gasho.util.join(state_dir, gasho.setup.AGY_OFF_FILE)) { return .Some(off) }
+    if program.is_empty() { return .Some("Antigravity の hook を入れられませんでした：gasho-daemon の場所が分かりません。".clone()) }
+    match try install(file, program, false) {
+        .Ok(c) => match move c {
+            .Kept => .None
+            .TurnedOff => .Some(off)
+            .Written { backup } => {
+                let was: str = match backup {
+                    .Some(b) => "（元のファイル：${shown(b)}）"
+                    .None => "".clone()
+                }
+                gasho.util.log("put Gasho's hook of Antigravity into $file")
+                .Some("Antigravity の hook を ${shown(file)} に入れました$was。Gasho のセッションで、セッションのフォルダーの外（/tmp など）へのファイルの書き込みに確認を出します。Gasho の外で使う agy の動きは変わりません。外すには gasho-daemon antigravity-hooks uninstall を実行してください。")
+            }
+        }
+        .Err(e) => {
+            gasho.util.log("could not put Gasho's hook of Antigravity in: ${e.message}")
+            .Some("Antigravity の hook を入れられませんでした（${e.message}）。セッションのフォルダーの外（/tmp など）へのファイルの書き込みに確認が出ません。")
+        }
+    }
+}
