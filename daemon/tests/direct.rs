@@ -599,6 +599,20 @@ fn a_screen_that_shows_the_hardware_monitor_and_no_other_is_told_what_is_read() 
         assert!(other.read().is_none(), "closed");
     }
     assert!(!other.told.iter().any(is_sample), "{:?}", other.told);
+
+    // Closed, none follows; opened again, it is read for who shows it then.
+    other.say(json!({ "type": "monitor.watch", "machine": machine }));
+    other.wait("a sample", is_sample);
+    assert!(home.direct("disable").status.success());
+    other.closed();
+    let last = other.told.iter().rfind(|m| is_sample(m)).unwrap();
+    assert_eq!(last.get("sample"), None, "{last}");
+    home.enable();
+    home.opened();
+    let mut again = Screen::open(&home);
+    again.say(json!({ "type": "monitor.watch", "machine": machine }));
+    let m = again.wait("a sample", is_sample);
+    assert!(m["sample"]["cpu"]["usage"].is_number(), "{m}");
 }
 
 // 4
