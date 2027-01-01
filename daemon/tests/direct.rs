@@ -6,6 +6,9 @@
 // without a registration, the mock agents in place of the real ones, and a screen of this test connected to its socket.
 // The numbers in the tests are the conditions of 4rtofl/Gasho.Daemon#615; 3 (another user) is tested in
 // src/direct/listen/tests.rs, as a test has one user alone.
+// On Windows, tests/windows.rs has its own.
+#![cfg(unix)]
+
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;

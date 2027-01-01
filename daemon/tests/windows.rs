@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use gasho_os::ipc::blocking::LocalStream;
 use gasho_os::{fs, process};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
@@ -43,6 +44,8 @@ struct Told {
     connections: usize,
     to_send: Vec<String>,
     asked: u64,
+    /// How often what was set on the direct way was handed over.
+    handed_over: usize,
 }
 
 /// A Gasho server that pairs every machine, and welcomes every gasho-daemon.
@@ -107,6 +110,9 @@ impl Hub {
                 "200 OK",
                 json!({ "deviceId": "m1", "name": "box", "token": TOKEN }).to_string(),
             )
+        } else if head.starts_with("post /api/handover ") {
+            self.lock().handed_over += 1;
+            ("200 OK", "{}".into())
         } else if head.starts_with("get / ") {
             ("200 OK", String::new())
         } else {
@@ -289,7 +295,7 @@ struct Machine {
 
 impl Machine {
     fn new(name: &str) -> Machine {
-        let home = fs::plain(&fs::real_path(&std::env::temp_dir()).unwrap())
+        let home = fs::plain(&fs::real_path(std::env::temp_dir()).unwrap())
             .join(format!("gasho 窓 {} {name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("作業 フォルダー")).unwrap();
@@ -631,4 +637,90 @@ fn sessions_go_on_while_gasho_daemon_is_started_again() {
     hub.says(&claude, "「まえの文」を受け取りました");
     hub.talks_and_asks(&claude);
     hub.talks_and_asks(&codex);
+}
+
+/// Runs `f` as the other user CI makes on this machine; None where there is none.
+fn as_another_user<T>(f: impl FnOnce() -> T) -> Option<T> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Security::{
+        ImpersonateLoggedOnUser, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, LogonUserW, RevertToSelf,
+    };
+    let (Ok(name), Ok(password)) = (std::env::var("GASHO_OTHER_USER"), std::env::var("GASHO_OTHER_PASSWORD")) else {
+        assert!(std::env::var_os("CI").is_none(), "CI makes another user");
+        return None;
+    };
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let mut token = std::ptr::null_mut();
+    // SAFETY: the texts end with a 0; the token is owned after, and the thread is itself again before anything else.
+    unsafe {
+        let signed_in = LogonUserW(
+            wide(&name).as_ptr(),
+            wide(".").as_ptr(),
+            wide(&password).as_ptr(),
+            LOGON32_LOGON_NETWORK,
+            LOGON32_PROVIDER_DEFAULT,
+            &mut token,
+        );
+        assert_ne!(signed_in, 0, "{}", std::io::Error::last_os_error());
+        let token = OwnedHandle::from_raw_handle(token);
+        assert_ne!(ImpersonateLoggedOnUser(token.as_raw_handle()), 0);
+        let r = f();
+        assert_ne!(RevertToSelf(), 0);
+        Some(r)
+    }
+}
+
+// 9: the direct way (docs/direct-connection.md) answers this user, and refuses another, who knows the pipe's name too.
+// Once registered, gasho-daemon hands over and ends for its service to start it again, and the session goes on.
+#[test]
+fn the_direct_way_is_this_users_alone_and_gives_way_to_a_gasho_server() {
+    let m = Machine::new("direct");
+    let direct = |what: &str| {
+        let o = m.command(&["direct", what]).output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    direct("enable");
+    let mut d = m.run();
+    let socket = m.registration().with_file_name("direct.sock");
+    let mut c = until("the direct way", || LocalStream::connect(&socket).ok());
+    assert!(
+        direct("status").starts_with("enabled: open at "),
+        "{}",
+        direct("status")
+    );
+    c.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    c.write_all(b"GET /api/health HTTP/1.1\r\nhost: gasho\r\nconnection: close\r\n\r\n")
+        .unwrap();
+    let mut said = String::new();
+    c.read_to_string(&mut said).unwrap();
+    assert!(
+        said.starts_with("HTTP/1.1 200") && said.contains(r#""direct":true"#),
+        "{said}"
+    );
+
+    assert!(fs::is_private(&socket).unwrap());
+    let pipe = std::fs::read_to_string(&socket).unwrap();
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(pipe.trim())
+            .map(drop)
+    };
+    if let Some(refused) = as_another_user(|| (LocalStream::connect(&socket).err(), open().err())) {
+        let why = |e: Option<std::io::Error>| e.expect("it is refused").kind();
+        assert_eq!(why(refused.0), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(why(refused.1), std::io::ErrorKind::PermissionDenied);
+    }
+    open().unwrap();
+
+    let hub = Hub::start();
+    m.register(&hub);
+    let ended = until("the end of gasho-daemon", || d.child.try_wait().unwrap());
+    assert_eq!(ended.code(), Some(75), "its service starts it again");
+    assert_eq!(hub.lock().handed_over, 1);
+    assert!(LocalStream::connect(&socket).is_err());
+    let _d = m.run();
+    hub.connected(1);
 }
