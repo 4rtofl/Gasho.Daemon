@@ -7,9 +7,10 @@
 // state of the machine told to each screen, what a screen asks passed on and its answer given back, and what the person
 // set kept (record.rs).
 //
-// Not here, for a screen connected directly does without (docs/direct-connection.md): the plugins, the Senjus, the
-// terminals, Web Push and the updates of the Gasho server and gasho-daemon. What asks for them is refused in words, not
-// left without an answer.
+// The terminals are in relay/terminals.rs, and the latest version of gasho-daemon in relay/latest.rs.
+//
+// Not here, for a screen connected directly does without (docs/direct-connection.md): the plugins, the Senjus, Web Push
+// and the update of the Gasho server. What asks for them is refused in words, not left without an answer.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
@@ -26,6 +27,9 @@ use crate::hub_client::{Hub, HubEvent};
 use crate::js;
 use crate::util::{js_len, non_empty, now_ms};
 use crate::{log, log_warn};
+
+mod latest;
+mod terminals;
 
 /// Who the record says asked, in place of the name of a device registered with the Gasho server.
 const BY: &str = "direct";
@@ -44,8 +48,8 @@ const MAX_HEADINGS: usize = 100;
 const MAX_SIDEBAR_ITEMS: usize = 200;
 const MAX_SIDEBAR_ID: usize = 200;
 
-const ONLY_WITH_HUB: &str = "gasho-hub を通さずにつないでいるあいだは使えません。gasho-hub に登録すると使えます。";
-pub const BEING_HANDED: &str = "設定を gasho-hub に引き継いでいます。少し待ってから、もう一度操作してください。";
+const ONLY_WITH_HUB: &str = "中継サーバーを通さずにつないでいるあいだは使えません。中継サーバーに登録すると使えます。";
+pub const BEING_HANDED: &str = "設定を中継サーバーに引き継いでいます。少し待ってから、もう一度操作してください。";
 
 const AGENTS: [&str; 4] = ["claude", "codex", "antigravity", "qwen"];
 /// The agents with defaults of their own (AgentDefaults).
@@ -62,14 +66,7 @@ const HOME_KINDS: &str = "home_notification_kinds";
 const ORCHESTRATION: &str = "orchestration_settings";
 
 /// What of the capabilities the screens are not told: what they do without here.
-const NOT_TOLD: [&str; 6] = [
-    "type",
-    "update",
-    "canFollowHub",
-    "canTerminal",
-    "canSenju",
-    "canTakePluginCaller",
-];
+const NOT_TOLD: [&str; 4] = ["type", "canFollowHub", "canSenju", "canTakePluginCaller"];
 
 /// What a screen is sent.
 pub enum Out {
@@ -143,6 +140,11 @@ pub struct Relay {
     asked: HashMap<String, Asked>,
     parts: HashMap<String, Part>,
     views: HashMap<String, View>,
+    terminals: HashMap<String, terminals::Terminal>,
+    /// Terminals that lost output are looked at again in a while.
+    catching_up: bool,
+    /// The latest version of gasho-daemon (LatestVersions); None: it is not looked up.
+    latest: Option<Value>,
     gate: notify::Gate,
     last_id: u64,
 }
@@ -221,6 +223,9 @@ impl Relay {
             asked: HashMap::new(),
             parts: HashMap::new(),
             views: HashMap::new(),
+            terminals: HashMap::new(),
+            catching_up: false,
+            latest: latest::start(),
             gate: notify::Gate::default(),
             last_id: 0,
         };
@@ -266,6 +271,7 @@ impl Relay {
         self.asked.clear();
         self.parts.clear();
         self.views.clear();
+        self.close_terminals(None);
         self.save_log();
     }
 
@@ -332,7 +338,8 @@ impl Relay {
                 }));
             }
             _ if kind.starts_with("browser.") => self.on_browser_event(&kind, m),
-            // The plugins' (plugin.*) and the terminals' (terminal.*), which the screens do without.
+            _ if kind.starts_with("terminal.") => self.on_terminal_event(&kind, m),
+            // The plugins' (plugin.*), which the screens do without.
             _ => {}
         }
     }
@@ -501,6 +508,7 @@ impl Relay {
         latest: bool,
     ) -> u64 {
         self.log.trim(now_ms());
+        self.look_up_latest(false);
         self.last_id += 1;
         let id = self.last_id;
         self.screens.insert(
@@ -529,6 +537,9 @@ impl Relay {
         if latest {
             snapshot["sentAt"] = json!(self.log.sent_at);
         }
+        if let Some(latest) = &self.latest {
+            snapshot["latest"] = latest.clone();
+        }
         if let Some(memory) = &self.memory {
             snapshot["memory"][&machine] = memory.clone();
         }
@@ -539,7 +550,7 @@ impl Relay {
         id
     }
 
-    /// A screen is gone: nothing is answered to it, and the views it opened are closed.
+    /// A screen is gone: nothing is answered to it, and the views and terminals it opened are closed.
     pub fn leave(&mut self, id: u64) {
         self.screens.remove(&id);
         self.asked.retain(|_, a| a.screen != id);
@@ -554,6 +565,7 @@ impl Relay {
         for view in views {
             self.tell(json!({ "type": "browser.close", "view": view }));
         }
+        self.close_terminals(Some(id));
     }
 
     fn write(&self, s: &Screen, text: &Arc<str>) {
@@ -600,7 +612,7 @@ impl Relay {
     }
 
     /// A message of a screen's (ClientToHub).
-    pub fn on_screen(&mut self, screen: u64, mut m: Value) {
+    pub fn on_screen(&mut self, screen: u64, m: Value) {
         if !self.screens.contains_key(&screen) {
             return;
         }
@@ -689,20 +701,15 @@ impl Relay {
             "plugin.view.event" => {
                 self.refuse(screen, "plugin.view.result", &m, |m| m["error"] = ONLY_WITH_HUB.into());
             }
-            "terminal.open" => {
-                let machine = m["machine"].take();
-                self.refuse(screen, "terminal.opened", &m, |m| {
-                    m["machine"] = machine;
-                    m["error"] = ONLY_WITH_HUB.into();
-                });
-            }
+            "latest.check" => self.look_up_latest(true),
+            _ if kind.starts_with("terminal.") => self.on_terminal(screen, &kind, &m),
             "browser.open" => self.open_view(screen, m),
             _ if kind.starts_with("browser.") => self.on_view(screen, &kind, m),
-            "daemon.update" | "screen.grant" | "screen.revoke" => {
+            "screen.grant" | "screen.revoke" => {
                 self.answer(screen, &m, failed(ONLY_WITH_HUB));
             }
             _ if commands::is_command(&kind) => self.command(screen, &kind, m),
-            // presence, push.*, latest.check, plugin.catalog.get: nothing to do or to answer here.
+            // presence, push.*, plugin.catalog.get: nothing to do or to answer here.
             _ => {}
         }
     }
@@ -1018,7 +1025,7 @@ impl Relay {
         self.tell(m);
     }
 
-    /// What stands in place of the Gasho server (ServerInfo): gasho-daemon itself, which a screen does not update.
+    /// What stands in place of the Gasho server (ServerInfo): gasho-daemon itself, which a screen updates as its machine's.
     fn server(&self) -> Value {
         let mut s = json!({
             "version": crate::daemon::DAEMON_VERSION,
@@ -1322,7 +1329,7 @@ impl Relay {
         });
     }
 
-    /// Records what the person did with a view: never what is typed, selected or shown.
+    /// Records what the person did with a view or a terminal: never what is typed, selected or shown.
     fn audit_view(&mut self, kind: &str, session_id: &Value, what: &str) {
         let session = commands::session_in(&self.machine, session_id);
         let place = non_empty(session, "cwd").or(session_id.as_str()).unwrap_or_default();
@@ -1477,3 +1484,6 @@ fn sidebar_ids(v: &Value, hidden: bool) -> Result<Vec<String>, String> {
     }
     Ok(ids)
 }
+
+#[cfg(test)]
+mod tests;
