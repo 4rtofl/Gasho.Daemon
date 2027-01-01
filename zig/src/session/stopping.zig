@@ -9,6 +9,7 @@
 //! suggestion for the next message.
 
 const std = @import("std");
+const codex_daemon = @import("../codex/daemon.zig");
 const Allocator = std.mem.Allocator;
 const util = @import("../base/util.zig");
 const log = @import("../base/log.zig").log;
@@ -193,7 +194,7 @@ pub const HandedOn = union(enum) {
 /// to go on by itself once its usage limit is reset. One that does nothing is left as it is. (Codex's and the other
 /// agents' sessions are interrupted by their own areas, which have no sessions until they are ported.)
 pub fn stopHandedOn(l: *Launched, a: Allocator, id: []const u8) Error!HandedOn {
-    const r = try interrupt(l, a, id);
+    const r = if (codex_daemon.has(l.d, id)) try l.d.codex.sessions.?.interrupt(a, id) else try interrupt(l, a, id);
     const background = if (r.@"error") |e| std.mem.eql(u8, e, ONLY_BACKGROUND) else false;
     if (r.@"error") |e| {
         if (!std.mem.eql(u8, e, NOT_WORKING) and !std.mem.eql(u8, e, ONLY_BACKGROUND)) return .{ .still = e };

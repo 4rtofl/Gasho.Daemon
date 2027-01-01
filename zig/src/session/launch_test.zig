@@ -2837,3 +2837,16 @@ test "a subtask of a role whose first model here is an api connection runs with 
     try testing.expectEqualStrings(URL, envOf(w.started(0), "ANTHROPIC_BASE_URL").?);
     try testing.expectEqualStrings(account, try accounts_area.claudeAccountOf(w.t.d, w.al(), SID));
 }
+
+test "codex is never started with Claude in Chrome nor where it is not installed" {
+    var w: World = undefined;
+    try w.init(.{});
+    defer w.deinit();
+    var r = try w.run(.{ .cwd = w.folder, .name = "x", .trust = true, .agent = .codex, .chrome = true });
+    try testing.expect(std.mem.indexOf(u8, r.@"error".?, "Claude Code のセッションでだけ") != null);
+    r = try w.run(.{ .cwd = w.folder, .name = "x", .trust = true, .agent = .codex });
+    try testing.expectEqualStrings("この working server には Codex が入っていません。", r.@"error".?);
+    try testing.expectEqual(0, w.f.started.items.len);
+    r = try w.run(.{ .cwd = "/nonexistent/folder", .name = "x", .trust = true });
+    try testing.expect(std.mem.indexOf(u8, r.@"error".?, "フォルダーがありません") != null);
+}

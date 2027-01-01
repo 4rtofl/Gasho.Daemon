@@ -108,8 +108,8 @@ pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonTo
     c.can_read_account_usage = true;
     c.can_pick_account = true;
     c.can_switch_account = true;
-    // Not canPickCodexAccount nor canPickAntigravityAccount (their sessions are not started yet), nor
-    // canReadAntigravityUsage (agy_usage.rs's).
+    c.can_pick_codex_account = true;
+    // Not canPickAntigravityAccount (its sessions are not started yet), nor canReadAntigravityUsage (agy_usage.rs's).
 }
 
 pub fn onReady(d: *Daemon) void {

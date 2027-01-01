@@ -573,10 +573,11 @@ fn seeOutcome(d: *Daemon, _: Allocator, id: []const u8) anyerror!void {
 
 /// Whether Gasho has the session `id`, started by it.
 pub fn isKnown(d: *Daemon, id: []const u8) bool {
+    if (d.codex.sessions) |s| if (s.has(id)) return true;
+    // The other agents' are their areas'.
     const l = d.session.launched orelse return false;
     l.lock();
     defer l.unlock();
-    // The sessions of Codex and of the other agents are their areas'.
     return l.managed.has(id);
 }
 
@@ -599,7 +600,8 @@ pub fn keepGiven(d: *Daemon, a: Allocator, id: []const u8, given: Given) Allocat
 /// The usage limit that the last turn of the session `id` stopped at, as far as its agent told it. `ended`: it ended
 /// just now, and what tells it may not be written yet. In `a`.
 pub fn limitHit(d: *Daemon, a: Allocator, id: []const u8, ended: bool) !?limits.Hit {
-    // The sessions of Codex and of the other agents are their areas'.
+    // Codex's sessions tell it themselves.
+    if (d.codex.sessions) |s| if (s.has(id)) return if (s.stoppedAtLimit(id)) .{} else null;
     const c = d.session.central.?;
     const looks: usize = if (ended) LOOKS else 1;
     for (0..looks) |_| {

@@ -65,6 +65,8 @@ pub const Daemon = struct {
     claude_arena: std.heap.ArenaAllocator,
     codex_info: ?protocol.AgentInfo = null,
     codex_arena: std.heap.ArenaAllocator,
+    /// How many times Codex has been looked for: a read that a later one overtook is left.
+    codex_read: std.atomic.Value(u64) = .init(0),
     models: ?machine.Models = null,
     hook_socket_error: ?[]const u8 = null,
     hook_port_error: ?[]const u8 = null,
@@ -441,40 +443,44 @@ pub const Daemon = struct {
         d.emitCapabilities();
     }
 
+    /// Looks for Codex again (refresh_codex).
     pub fn refreshCodex(d: *Daemon) !void {
+        codex.beforeRefresh(d);
+        const read = d.codex_read.fetchAdd(1, .seq_cst) + 1;
         var arena: std.heap.ArenaAllocator = .init(d.gpa);
         errdefer arena.deinit();
-        const a = arena.allocator();
-        const accounts = accounts_area.of(d);
-        const env: []const util.EnvVar = if (accounts) |x| try x.defaultEnv(a, .codex) else &.{};
-        const found = try machine.detectCodex(a, d.io, d.cfg.codex_bin, env);
+        const env = try codex.daemon.accountEnv(d, arena.allocator());
+        const found = try machine.detectCodex(arena.allocator(), d.io, d.cfg.codex_bin, env);
         var accounts_changed = false;
-        if (accounts) |x| {
+        if (accounts_area.of(d)) |x| {
             if (found != null) accounts_changed = try x.refresh(.codex) else x.forgetStates(.codex);
         }
-        const same = same: {
+        const Took = enum { stale, same, new };
+        const took: Took = took: {
             d.mutex.lockUncancelable(d.io);
             defer d.mutex.unlock(d.io);
+            // A later read was started meanwhile (another default): it tells.
+            if (read != d.codex_read.load(.seq_cst)) break :took .stale;
             const same = if (d.codex_info) |old|
                 (if (found) |new| old.status == new.status and sameText(old.version, new.version) else false)
             else
                 found == null;
-            if (!same) {
-                d.codex_arena.deinit();
-                d.codex_arena = arena;
-                d.codex_info = found;
-            }
-            break :same same;
+            if (same) break :took .same;
+            d.codex_arena.deinit();
+            d.codex_arena = arena;
+            d.codex_info = found;
+            break :took .new;
         };
-        if (same) {
+        if (took != .new) {
             arena.deinit();
-            if (accounts_changed) d.emitCapabilities();
+            if (took == .same and accounts_changed) d.emitCapabilities();
             return;
         }
         if (found) |c| {
             log("Codex {s}: {t}", .{ c.version orelse "(version unknown)", c.status });
         } else log("Codex is not installed", .{});
         d.emitCapabilities();
+        codex.afterRefresh(d);
     }
 
     // ---- hooks ------------------------------------------------------------------------------------------------------

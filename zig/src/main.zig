@@ -140,11 +140,12 @@ fn dispatch(c: *Command) anyerror!u8 {
         .{ "service", serviceCommand },
         .{ "update", updateCommand },
         .{ "mcp", mcpCommand },
+        .{ "acp-relay", acpRelayCommand },
         .{ "version", version },
         .{ "--version", version },
     };
     inline for (commands) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1](c);
-    inline for (.{ "antigravity-hooks", "acp-relay", "mock-agent" }) |unported| {
+    inline for (.{ "antigravity-hooks", "mock-agent" }) |unported| {
         if (std.mem.eql(u8, name, unported)) @panic("unported: " ++ unported);
     }
     return c.usage();
@@ -152,6 +153,10 @@ fn dispatch(c: *Command) anyerror!u8 {
 
 fn mcpCommand(c: *Command) !u8 {
     return @import("visual/mcp.zig").main(c.gpa, c.io, c.args[1..]);
+}
+
+fn acpRelayCommand(c: *Command) !u8 {
+    return @import("codex/acp_relay.zig").main(c.gpa, c.io, c.args[1..]);
 }
 
 fn version(c: *Command) !u8 {

@@ -175,10 +175,10 @@ fn readOn(a: Allocator, id: []const u8, from: usize) Allocator.Error![]const u8 
 
 /// What the session `id` is kept to, as a subtask that another session gave or as one that went on with another's work.
 pub fn keptTo(d: *Daemon, a: Allocator, id: []const u8) Allocator.Error!?Subtask {
-    // The sessions of Codex and of the other agents are their areas'.
-    const l = d.session.launched orelse return null;
-    const m = try l.record(a, id) orelse return null;
-    return m.subtask;
+    if (d.session.launched) |l| if (try l.record(a, id)) |m| if (m.subtask) |s| return s;
+    // The other agents' are their areas'.
+    const s = d.codex.sessions orelse return null;
+    return s.subtask(a, id);
 }
 
 /// What the session `id` is kept to, as a subtask that another session gave.
@@ -233,7 +233,7 @@ fn older(_: void, x: Found, y: Found) bool {
 
 /// What was said in `id`, each message as it was said. In `a`.
 fn eachSaid(d: *Daemon, a: Allocator, id: []const u8, why: *Why) ![]const Message {
-    return said.eachSaidIn(d.session.central.?, a, id, why);
+    return said.eachSaidIn(d.session.central.?, a, id, REPLIES, why);
 }
 
 /// Whether the session `id`, whose turn ended, said nothing more once the person had refused what it asked for. Also when
@@ -243,7 +243,7 @@ pub fn wasRefused(d: *Daemon, a: Allocator, id: []const u8) !bool {
     const given = try o.reroutes.givenOf(a, id) orelse return false;
     const at = given.refused_at orelse return false;
     var why: Why = .{};
-    const messages_said = said.saidIn(d.session.central.?, a, id, &why) catch |e| switch (e) {
+    const messages_said = said.saidIn(d.session.central.?, a, id, REPLIES, &why) catch |e| switch (e) {
         error.Canceled => return error.Canceled,
         error.OutOfMemory => return error.OutOfMemory,
         else => &.{},

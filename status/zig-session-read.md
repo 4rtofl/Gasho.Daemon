@@ -27,7 +27,7 @@ SPDX-License-Identifier: MPL-2.0
 
 - 書き込み側（起動・入力の送信・停止・権限への回答・hibernate、`managed.json`）が要る：`busy/tests.rs` の 62 件、`conversation/tests.rs` の fork・ページの turn・hibernate したセッションのトークン
 - repo の `media.get`・`dir.get`・`file.get`、mock agents、`visual/check.zig` の `words`：`conversation/tests.rs` の残り
-- accounts・Codex・agy・Qwen・プラグイン・`plugins/messages.zig`：reads・said・sessions_sent・pins・awaiting の残り
+- accounts・agy・Qwen・プラグイン・`plugins/messages.zig`：reads・said・sessions_sent・pins・awaiting の残り
 
 ## 残した unported
 
@@ -36,7 +36,7 @@ SPDX-License-Identifier: MPL-2.0
 - `session/area.zig`：`session.launch`・`input`・`end` などの書き込みの Hub のメッセージとコントロールの操作（呼ばれると panic）
 - `plugins/messages.zig`（6 件）、`system/orchestration.zig` の `claudeError`・`lastSteps`：`said.zig` が使う
 - `visual/check.zig` の `words`：**会話の記録に g2_check の呼び出しがあると、読んだ時点で panic して daemon が止まる**。visual の作業が最初に移すこと
-- モックが失敗させる古いページ（`mock_agents`）、Codex・Antigravity の使用量
+- モックが失敗させる古いページ（`mock_agents`）、Antigravity の使用量
 
 ## Rust 版との違い
 

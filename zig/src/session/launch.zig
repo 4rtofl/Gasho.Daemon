@@ -36,6 +36,7 @@ const reading = @import("reading.zig");
 const transcript = @import("transcript.zig");
 const asleep = @import("asleep.zig");
 const input = @import("input.zig");
+const codex = @import("../codex/daemon.zig");
 
 const result = launched.result;
 const failed = launched.failed;
@@ -564,6 +565,7 @@ pub fn parentAt(l: *Launched, a: Allocator, id: []const u8) Allocator.Error!?pro
     if (try l.c.info(a, id)) |i| {
         if (i.cwd.len > 0) return .{ .session_id = try a.dupe(u8, id), .cwd = i.cwd };
     }
+    if (codex.cwdOf(l.d, a, id)) |cwd| return .{ .session_id = try a.dupe(u8, id), .cwd = cwd };
     log("a session was launched from {s}, which gasho-daemon does not know; it has no parent", .{id});
     return null;
 }
@@ -587,7 +589,47 @@ pub const Launch = struct {
     account: ?[]const u8 = null,
     options: StartOptions = .{},
     reaction: ?[]const u8 = null,
+    /// What an agent starts with in place of the defaults picked in Gasho: a plugin's over them.
+    defaults: ?protocol.AgentDefault = null,
 };
+
+/// launch_agent, for Codex.
+fn launchCodex(l: *Launched, a: Allocator, q: Launch) !CommandResult {
+    const defaults: ?protocol.AgentDefault = defaults: {
+        if (q.defaults) |x| break :defaults x;
+        l.lock();
+        defer l.unlock();
+        break :defaults if (l.agent_defaults.codex) |x| try @import("../base/clone.zig").clone(a, x) else null;
+    };
+    const here = l.starting.begin(l.io, q.cwd);
+    defer @import("starting.zig").finish(here);
+    var options = q.options;
+    if (q.launched_by) |id| {
+        if (try l.found(a, id)) |m| {
+            options.tables = options.tables or m.tables;
+            options.g2rusl = options.g2rusl or m.g2rusl;
+        }
+        if (l.d.codex.sessions) |s| {
+            options.tables = options.tables or s.hasTables(id);
+            options.g2rusl = options.g2rusl or s.hasG2rusl(id);
+        }
+    }
+    var why: Why = .{};
+    const account = try asleep.accountToStart(l, a, .codex, q.account, null, &why) orelse return failed(why.text);
+    const is_chat = try isChatStart(l, a, q.profile, q.cwd);
+    if (options.orchestration and is_chat) return failed(CHAT_NO_ORCHESTRATION);
+    return codex.launch(l.d, a, .{
+        .cwd = q.cwd,
+        .name = q.name,
+        .effort = q.effort,
+        .model = q.model,
+        .defaults = defaults,
+        .launched_by = q.launched_by,
+        .chat = is_chat,
+        .options = options,
+        .account = account,
+    });
+}
 
 /// launch_with_profile.
 pub fn launch(l: *Launched, a: Allocator, q: Launch) !CommandResult {
@@ -603,7 +645,9 @@ pub fn launch(l: *Launched, a: Allocator, q: Launch) !CommandResult {
                 if (try isChatStart(l, a, q.profile, q.cwd)) return failed(CHAT_NO_ORCHESTRATION);
                 if (kind == .qwen) return failed("Qwen Code のセッションでは、オーケストレーションを使えません。Claude Code・Codex・Antigravity のどれかで始めてください。");
             }
-            @panic("unported: launching a session of another agent");
+            // unported: Antigravity and Qwen Code (the agents' area).
+            if (kind != .codex) @panic("unported: launching a session of another agent");
+            return launchCodex(l, a, q);
         },
         else => {},
     };
@@ -614,6 +658,10 @@ pub fn launch(l: *Launched, a: Allocator, q: Launch) !CommandResult {
         if (try l.found(a, id)) |m| {
             options.tables = options.tables or m.tables;
             options.g2rusl = options.g2rusl or m.g2rusl;
+        }
+        if (l.d.codex.sessions) |s| {
+            options.tables = options.tables or s.hasTables(id);
+            options.g2rusl = options.g2rusl or s.hasG2rusl(id);
         }
     }
     var account_why: Why = .{};
@@ -694,11 +742,12 @@ pub fn launch(l: *Launched, a: Allocator, q: Launch) !CommandResult {
 }
 
 /// The folders Gasho offers are read again (the repo area's).
-fn refreshFolders(l: *Launched) void {
+pub fn refreshFolders(l: *Launched) void {
     if (l.d.repo.service) |service| service.refreshFoldersSoon();
 }
 
 pub fn rename(l: *Launched, a: Allocator, session_id: []const u8, name: []const u8, request_id: []const u8) !CommandResult {
+    if (codex.has(l.d, session_id)) return codex.rename(l.d, a, session_id, name);
     const found = try l.found(a, session_id) orelse
         return failed("このセッションの名前は変えられません。変えられるのは、Gasho が起動したセッションだけです。");
     var id = found.session_id;
@@ -877,6 +926,12 @@ pub fn remove(l: *Launched, a: Allocator, session_id: []const u8) !CommandResult
 
 fn removeSession(l: *Launched, a: Allocator, session_id: []const u8) !CommandResult {
     const not_ours = "このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。";
+    if (codex.has(l.d, session_id)) {
+        log("removing Codex's session {s}; its conversation stays with Codex", .{session_id});
+        const r = try l.d.codex.sessions.?.remove(a, session_id);
+        Io.Dir.cwd().deleteTree(l.io, try l.attachmentsOf(a, session_id)) catch {};
+        return r;
+    }
     if (!l.has(session_id)) return failed(not_ours);
     // One going to sleep or coming back is removed as what it turns out to be.
     try asleep.settledAsleep(l, session_id);

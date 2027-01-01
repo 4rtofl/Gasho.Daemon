@@ -165,7 +165,8 @@ pub fn inputsToType(d: *Daemon) usize {
         defer l.unlock();
         n += l.managed.pendingInputs(id);
     }
-    // unported: the inputs waiting for Codex, Antigravity, Qwen Code and codex-acp, whose areas are not ported.
+    if (d.codex.sessions) |s| n += s.waitingInputs();
+    // unported: the inputs waiting for Antigravity, Qwen Code and codex-acp, whose areas are not ported.
     return n;
 }
 

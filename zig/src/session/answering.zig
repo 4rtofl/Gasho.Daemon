@@ -10,6 +10,7 @@
 //! question (4rtofl/Gasho.Epic#1251).
 
 const std = @import("std");
+const codex_daemon = @import("../codex/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
@@ -144,8 +145,9 @@ pub fn answerFromControl(
     id: ?[]const u8,
     answers: ?[]const []const u8,
 ) error{ OutOfMemory, Canceled }!json.Value {
-    // Codex's, Antigravity's and Qwen Code's sessions are refused with CLAUDE_ONLY; there are none until those
-    // areas are ported.
+    // Codex's sessions are refused with CLAUDE_ONLY, as Antigravity's and Qwen Code's (of which there are none until
+    // their area is ported).
+    if (codex_daemon.has(l.d, session_id)) return failure(a, CLAUDE_ONLY);
     if (!l.has(session_id)) return failure(a, NOT_STARTED_BY_GASHO);
     const requests = try requestsOf(l, a, session_id);
     const q: Info = q: {

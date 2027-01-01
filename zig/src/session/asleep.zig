@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const accounts_area = @import("../system/accounts_area.zig");
+const codex_daemon = @import("../codex/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const clone = @import("../base/clone.zig").clone;
@@ -61,6 +62,7 @@ const NOTHING_SAID = "このセッションには、まだ会話がありませ�
 const RESUME_FAILED = "Claude Code を再開できませんでした。";
 
 pub const NOT_GASHOS = "アカウントを切り替えられるのは、Gasho から起動したセッションだけです。";
+pub const NOT_CLAUDE = "アカウントを切り替えられるのは、Claude Code のセッションだけです。";
 pub const SAME_ACCOUNT = "このセッションは、すでにそのアカウントで動いています。";
 /// The rule of claudeAccountOf: what runs for a conversation of an API connection never sends it elsewhere.
 pub const API_STAYS = "API 接続で動いている会話は、ほかのアカウントへ切り替えられません（会話の中身を、別の接続先へ送らないため）。";
@@ -680,7 +682,8 @@ pub fn readyToHibernate(l: *Launched, a: Allocator, id: []const u8, after_ms: i6
     return mode;
 }
 
-/// Hibernates the sessions that nobody uses, one at a time. (The other agents have no sessions until they are ported.)
+/// Hibernates the sessions that nobody uses, one at a time, Codex's too. (The other agents have no sessions until they
+/// are ported.)
 pub fn hibernateIdle(l: *Launched) !void {
     const after_ms = l.d.cfg.hibernate_after_ms orelse return;
     if (l.asleep.sweeping_idle.swap(true, .seq_cst)) return;
@@ -697,6 +700,7 @@ pub fn hibernateIdle(l: *Launched) !void {
     for (ids.items) |id| {
         if (try readyToHibernate(l, a, id, after_ms)) |mode| try hibernate(l, id, mode);
     }
+    if (l.d.codex.sessions) |s| try s.hibernateIdle(after_ms);
 }
 
 /// Ends a session's Claude Code and terminal as a removal does, and keeps the session: what it goes on with is saved
@@ -1122,7 +1126,7 @@ fn answerResume(l: *Launched, a: Allocator, name: []const u8, label: []const u8)
 // ---- forks and conversations opened again ----
 
 /// The account `asked`, else `otherwise`, else the default; or why not.
-fn accountToStart(
+pub fn accountToStart(
     l: *Launched,
     a: Allocator,
     agent: protocol.AgentKind,
@@ -1148,6 +1152,12 @@ pub fn fork(
     chrome: ?bool,
     account: ?[]const u8,
 ) !CommandResult {
+    if (codex_daemon.has(l.d, session_id)) {
+        var why: Why = .{};
+        const picked = try accountToStart(l, a, .codex, account, l.d.codex.sessions.?.accountOf(a, session_id), &why) orelse
+            return failed(why.text);
+        return codex_daemon.fork(l.d, a, session_id, name, chrome, picked);
+    }
     const source = try l.record(a, session_id) orelse
         return failed("このセッションはフォークできません。フォークできるのは、Gasho が起動したセッションだけです。");
     const starting = l.starting.begin(l.io, source.cwd);
@@ -1257,7 +1267,7 @@ pub fn fork(
     return withWarnings(a, try asleepResult(a, fork_id), warnings.items);
 }
 
-/// The conversations of a folder that no session has open now: Claude Code's. (Codex's and Antigravity's join them when
+/// The conversations of a folder that no session has open now: Claude Code's and Codex's. (Antigravity's join them when
 /// ported.)
 pub fn history(l: *Launched, a: Allocator, cwd: []const u8, subfolders: bool) !CommandResult {
     var open: std.array_hash_map.String(void) = .empty;
@@ -1268,7 +1278,8 @@ pub fn history(l: *Launched, a: Allocator, cwd: []const u8, subfolders: bool) !C
     }
     const folder = try util.resolve(a, cwd);
     const claude = try history_zig.pastConversations(a, l.io, l.d.cfg.claude_dir, folder, subfolders, &open, history_zig.HISTORY_LIMIT);
-    return .{ .ok = true, .history = try history_zig.merged(a, claude, &.{}, history_zig.HISTORY_LIMIT) };
+    const codex = try codex_daemon.pastConversations(l.d, a, folder, subfolders);
+    return .{ .ok = true, .history = try history_zig.merged(a, claude, codex, history_zig.HISTORY_LIMIT) };
 }
 
 /// Opens a conversation that no Claude Code has open again, in its folder, as a session started from Gasho. Its name is
@@ -1289,6 +1300,14 @@ pub fn @"resume"(l: *Launched, a: Allocator, session_id: []const u8, account: ?[
         }
         return wakeAsked(l, a, session_id);
     };
+    // A session of Codex goes on with its account; hibernated, it is loaded again, as Claude Code's is woken above.
+    if (codex_daemon.has(l.d, session_id)) {
+        _ = try accountToStart(l, a, .codex, account, null, &why) orelse return failed(why.text);
+        l.d.codex.sessions.?.wake(session_id);
+        var r = launched.result(true);
+        r.session_id = session_id;
+        return r;
+    }
     const hs = host(l);
     const open = l.c.isTracked(session_id);
     const file = try transcript.findTranscript(a, l.io, l.d.cfg.claude_dir, session_id);
@@ -1416,6 +1435,7 @@ fn setAccount(l: *Launched, id: []const u8, account: ?[]const u8) !void {
 /// session.switchAccount: what is refused is refused before the session is touched; once it is hibernated, it comes back
 /// with `account`, or with the account it had if it cannot.
 pub fn switchAccount(l: *Launched, a: Allocator, session_id: []const u8, account: []const u8) !CommandResult {
+    if (codex_daemon.has(l.d, session_id)) return failed(NOT_CLAUDE);
     // Also by an id it had before /clear.
     const m = try l.found(a, session_id) orelse return failed(NOT_GASHOS);
     const id = m.session_id;

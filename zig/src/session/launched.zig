@@ -470,14 +470,18 @@ pub const Launched = struct {
     }
 
     /// The attachment folders whose files a session's conversation may show (media.get): those of a session started
-    /// from Gasho, by any id it has had. None for any other session. (Codex's and the others' join when ported.)
+    /// from Gasho, by any id it has had, and those of a session of Codex's. None for any other session. (The other
+    /// agents' join when ported.)
     pub fn attachmentDirs(l: *Launched, a: Allocator, session_id: []const u8) Allocator.Error![]const []const u8 {
+        if (l.d.codex.sessions) |s| if (s.cwdOf(a, session_id) != null) {
+            return a.dupe([]const u8, &.{try l.attachmentsOf(a, session_id)});
+        };
         const m = try l.found(a, session_id) orelse return &.{};
         return l.attachmentsOfSession(a, &m);
     }
 
-    /// Removes attachment folders of sessions that are no longer running from Gasho. (Codex's and the others'
-    /// sessions, of which there are none until they are ported, keep theirs then.)
+    /// Removes attachment folders of sessions that are no longer running from Gasho. Codex's sessions keep theirs:
+    /// called once they are loaded.
     pub fn pruneAttachments(l: *Launched) !void {
         var arena: std.heap.ArenaAllocator = .init(l.gpa);
         defer arena.deinit();
@@ -493,6 +497,7 @@ pub const Launched = struct {
                 if (m.previous_ids) |ids| for (ids) |id| try kept.put(a, id, {});
             }
         }
+        if (l.d.codex.sessions) |s| for (s.sessions(a)) |x| try kept.put(a, x.session_id, {});
         var it = dir.iterate();
         var gone: std.ArrayList([]const u8) = .empty;
         while (it.next(l.io) catch null) |e| {

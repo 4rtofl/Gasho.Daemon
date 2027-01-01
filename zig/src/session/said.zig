@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What the person and the agent said in a session, whole, for the components of plugins (daemon/said.rs): from the end
-//! of Claude Code's transcript (plugins/messages.zig), a page at a time from the end. The conversations of the other
-//! agents are their areas'. Tools, thinking, subagents, commands run after "!" and their output, and what gasho-daemon
+//! of Claude Code's transcript (plugins/messages.zig), a page at a time from the end; Codex's by pages of its threads.
+//! The conversations of the other agents are their area's. Tools, thinking, subagents, commands run after "!" and their output, and what gasho-daemon
 //! says itself in a conversation are left out.
 
 const std = @import("std");
@@ -17,6 +17,8 @@ const messages = @import("../plugins/messages.zig");
 const orchestration = @import("../system/orchestration.zig");
 const reading = @import("reading.zig");
 const Central = @import("state.zig").Central;
+const codex_daemon = @import("../codex/daemon.zig");
+const codex_map = @import("../codex/map.zig");
 
 const Message = messages.Message;
 
@@ -89,8 +91,24 @@ pub fn endsWithError(arena: Allocator, entries: []const protocol.TranscriptEntry
     return null;
 }
 
-/// The error that the last turn of a session of Claude Code ended with, in words.
+/// Whether the last turn of the session `id` of Codex was cut: the person stopped it, or its agent stopped with
+/// gasho-daemon. Not told of Claude Code's sessions.
+pub fn wasTurnCut(c: *Central, arena: Allocator, id: []const u8) !bool {
+    const s = c.d.codex.sessions orelse return false;
+    const p = try s.page(arena, id, null, page);
+    return endsCut(arena, p.entries);
+}
+
+/// The error that the last turn of a session ended with, in words.
 pub fn turnError(c: *Central, arena: Allocator, id: []const u8) !?[]const u8 {
+    if (codex_daemon.has(c.d, id)) {
+        var why: Why = .{};
+        const before = pageBefore(c, arena, id, null, &why) catch |e| switch (e) {
+            error.Failed => return null,
+            else => |other| return other,
+        };
+        return endsWithError(arena, before.entries);
+    }
     const error_line = try claudeError(c, arena, id) orelse return null;
     const content = error_line.get("message") orelse return null;
     const list = content.get("content") orelse return null;
@@ -108,12 +126,13 @@ pub fn claudeError(c: *Central, arena: Allocator, id: []const u8) !?json.Value {
 pub const Error = error{ Failed, OutOfMemory, Canceled };
 
 /// The end of what was said in a session, the oldest first: `max` messages, or more, or all there are.
-pub fn saidIn(c: *Central, arena: Allocator, id: []const u8, why: *Why) ![]const Message {
-    return messages.joined(arena, try eachSaidIn(c, arena, id, why));
+pub fn saidIn(c: *Central, arena: Allocator, id: []const u8, max: usize, why: *Why) ![]const Message {
+    return messages.joined(arena, try eachSaidIn(c, arena, id, max, why));
 }
 
 /// The same, with each message as it was said: not joined to what the same side said before it.
-pub fn eachSaidIn(c: *Central, arena: Allocator, id: []const u8, why: *Why) ![]const Message {
+pub fn eachSaidIn(c: *Central, arena: Allocator, id: []const u8, max: usize, why: *Why) ![]const Message {
+    if (codex_daemon.has(c.d, id)) return saidInPages(c, arena, id, max, why);
     if (!c.isTracked(id)) return why.fail(arena, "{s}", .{orchestration.no_session});
     // Claude Code writes it on the first message.
     const file = try reading.transcriptFile(c, arena, id) orelse return &.{};
@@ -125,6 +144,19 @@ pub fn eachSaidIn(c: *Central, arena: Allocator, id: []const u8, why: *Why) ![]c
 
 /// The first message of the person's in a session.
 pub fn saidFirst(c: *Central, arena: Allocator, id: []const u8) !?[]const u8 {
+    if (codex_daemon.has(c.d, id)) {
+        var why: Why = .{};
+        const first = pageBefore(c, arena, id, page, &why) catch |e| switch (e) {
+            error.Failed => return null,
+            else => |other| return other,
+        };
+        var said: std.ArrayList(Message) = .empty;
+        for (first.entries) |e| if (try messageOf(arena, e)) |m| try said.append(arena, m);
+        for (try messages.joined(arena, said.items)) |m| {
+            if (std.mem.eql(u8, m.role, "user")) return m.text;
+        }
+        return null;
+    }
     const file = try reading.transcriptFile(c, arena, id) orelse return null;
     const head = messages.readHead(arena, c.io, file, messages.tail_bytes) catch return null;
     for (try messages.ofTranscript(arena, head)) |m| {
@@ -137,12 +169,83 @@ pub fn saidFirst(c: *Central, arena: Allocator, id: []const u8) !?[]const u8 {
 pub fn stepsIn(c: *Central, arena: Allocator, id: []const u8) !?json.Value {
     var before: ?i64 = null;
     for (0..step_pages) |_| {
-        const p = try reading.transcriptPage(c, arena, id, before, page) orelse return null;
+        var why: Why = .{};
+        const p = pageBefore(c, arena, id, before, &why) catch |e| switch (e) {
+            error.Failed => return null,
+            else => |other| return other,
+        };
         if (try orchestration.lastSteps(arena, p.entries)) |steps| return steps;
         if (p.start == 0) break;
         before = p.start;
     }
     return null;
+}
+
+/// The message of an entry, when it is one the person or the agent said.
+fn messageOf(arena: Allocator, e: protocol.TranscriptEntry) Allocator.Error!?Message {
+    const text = try messageText(arena, e) orelse return null;
+    return .{
+        .id = e.uuid,
+        .role = if (e.role == .assistant) "assistant" else "user",
+        .text = text,
+        .at = if (e.ts) |ts| messages.timeOf(ts) else null,
+    };
+}
+
+const Before = struct { entries: []const protocol.TranscriptEntry, start: i64 };
+
+fn notRead(arena: Allocator, why: *Why, e: []const u8) Error {
+    return why.fail(arena, "セッションの会話を読めませんでした：{s}", .{e});
+}
+
+/// The entries of a session's conversation just before the entry `before` (its last ones without it), and where they
+/// start.
+fn pageBefore(c: *Central, arena: Allocator, id: []const u8, before: ?i64, why: *Why) !Before {
+    if (codex_daemon.has(c.d, id)) {
+        const p = try c.d.codex.sessions.?.page(arena, id, before, page);
+        if (p.why) |e| return notRead(arena, why, e);
+        return .{ .entries = p.entries, .start = p.start };
+    }
+    const p = try reading.transcriptPage(c, arena, id, before, page) orelse return why.fail(arena, "{s}", .{orchestration.no_session});
+    return .{ .entries = p.entries, .start = p.start };
+}
+
+fn saidInPages(c: *Central, arena: Allocator, id: []const u8, max: usize, why: *Why) ![]const Message {
+    var said: std.ArrayList(Message) = .empty;
+    var before: ?i64 = null;
+    while (true) {
+        const p = try pageBefore(c, arena, id, before, why);
+        var older: std.ArrayList(Message) = .empty;
+        for (p.entries) |e| if (try messageOf(arena, e)) |m| try older.append(arena, m);
+        try said.insertSlice(arena, 0, older.items);
+        // One message more than asked: the first of them is then whole.
+        if (p.start == 0 or (try messages.joined(arena, said.items)).len > max) break;
+        before = p.start;
+    }
+    var cut: std.ArrayList([]const u8) = .empty;
+    for (said.items) |m| {
+        if (codex_map.wasCut(m.text)) if (m.id) |x| try cut.append(arena, x);
+    }
+    if (cut.items.len > 0) {
+        var failure: Why = .{};
+        const whole = c.d.codex.sessions.?.wholeTexts(arena, id, cut.items, &failure) catch |e| switch (e) {
+            error.Failed => return notRead(arena, why, failure.text),
+            error.Canceled => return error.Canceled,
+        };
+        // Each whole text goes to one message: the first of its id.
+        const used = try arena.alloc(bool, whole.len);
+        @memset(used, false);
+        for (said.items) |*m| {
+            const x = m.id orelse continue;
+            for (whole, used) |w, *u| {
+                if (u.* or !std.mem.eql(u8, w.id, x)) continue;
+                m.text = w.text;
+                u.* = true;
+                break;
+            }
+        }
+    }
+    return said.items;
 }
 
 test "a conversation ends cut until something is said after the mark of it" {

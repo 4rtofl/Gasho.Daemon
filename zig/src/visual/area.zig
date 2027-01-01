@@ -172,7 +172,8 @@ fn openTask(d: *Daemon, opening: browser.Opening, in: *hub.Incoming) std.Io.Canc
     var arena: std.heap.ArenaAllocator = .init(d.gpa);
     defer arena.deinit();
     // As a terminal finds its session.
-    const there = if (d.session.central) |c| (c.trackedSession(arena.allocator(), m.session_id) catch |e| switch (e) {
+    const codex = @import("../codex/daemon.zig").has(d, m.session_id);
+    const there = codex or if (d.session.central) |c| (c.trackedSession(arena.allocator(), m.session_id) catch |e| switch (e) {
         error.Canceled => {
             d.gpa.free(opening.view);
             return error.Canceled;

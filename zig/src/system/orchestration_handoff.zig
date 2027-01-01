@@ -611,7 +611,7 @@ fn handOn(d: *Daemon, a: Allocator, id: []const u8, asked: p.SessionHandoff, to:
     const goal = try o.handoffs.goal(a, id) orelse try said.saidFirst(c, a, id);
     const said_last: []const @import("../plugins/messages.zig").Message = said_last: {
         var read_why: Why = .{};
-        break :said_last said.saidIn(c, a, id, &read_why) catch |e| switch (e) {
+        break :said_last said.saidIn(c, a, id, SAID, &read_why) catch |e| switch (e) {
             error.Canceled => return error.Canceled,
             error.OutOfMemory => return error.OutOfMemory,
             else => {
@@ -737,7 +737,6 @@ pub fn giveTo(d: *Daemon, a: Allocator, ids: []const []const u8, to: []const u8)
         l.lock();
         defer l.unlock();
         var any = false;
-        // The sessions of Codex and of the other agents are their areas'.
         for (ids) |id| {
             const m = l.managed.getPtr(id) orelse continue;
             const into = l.managed.allocatorOf(id).?;
@@ -750,4 +749,6 @@ pub fn giveTo(d: *Daemon, a: Allocator, ids: []const []const u8, to: []const u8)
         break :any any;
     };
     if (any) l.save();
+    // The other agents' sessions are their areas'.
+    if (d.codex.sessions) |s| try s.setParent(ids, parent);
 }

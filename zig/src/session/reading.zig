@@ -843,8 +843,9 @@ pub fn makeTitle(c: *Central, id: []const u8, turn: protocol.TranscriptTurn, rep
     tellTurn(c, id, now);
 }
 
-/// The turns of a session's conversation as they are now (Claude Code's; Codex's and Antigravity's are theirs).
+/// The turns of a session's conversation as they are now (Claude Code's or Codex's; Antigravity's are theirs).
 pub fn turnsNow(c: *Central, arena: Allocator, id: []const u8) !?[]const protocol.TranscriptTurn {
+    if (c.d.codex.sessions) |s| if (s.has(id)) return s.turns(arena, id);
     const conv = c.reading.get(c.io, id) orelse return null;
     defer conv.release();
     try readConversation(c.io, conv);

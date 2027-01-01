@@ -431,7 +431,7 @@ pub fn message(a: Allocator, prompt: []const u8, place: Place) Allocator.Error![
 
 /// How far the session `id` goes without asking the person, now.
 pub fn accessOf(d: *Daemon, a: Allocator, id: []const u8) !Access {
-    // The sessions of Codex and of the other agents are their areas'.
+    if (d.codex.sessions) |s| if (s.has(id)) return s.access(id);
     const l = d.session.launched orelse return .read;
     const m = try l.record(a, id) orelse return .read;
     if (m.hibernated) |h| return access.ofClaude(h.permission_mode);
@@ -470,7 +470,7 @@ pub fn giverOf(d: *Daemon, a: Allocator, me: []const u8, why: *Why) !Giver {
     const at = try launch.parentAt(l, a, me) orelse return why.fail(a, "このセッションのフォルダーが分かりません。", .{});
     return .{
         .at = at,
-        .agent = .claude,
+        .agent = if (d.codex.sessions != null and d.codex.sessions.?.has(me)) .codex else .claude,
         .access = try accessOf(d, a, me),
         .foreign = if (try collect.keptTo(d, a, me)) |k| k.foreign else false,
     };

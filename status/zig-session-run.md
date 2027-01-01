@@ -25,7 +25,7 @@ SPDX-License-Identifier: MPL-2.0
 ## 移していないもの（呼ばれると panic）
 
 - home 以外のアカウント（`launch.zig` の 2 か所）：system の accounts
-- Codex・Antigravity・Qwen の起動（`launch.zig`）
+- Antigravity・Qwen の起動（`launch.zig`）。Codex は移した（zig-codex.md）
 - `session.handoff`（`hub_ops.zig`）：orchestration
 - `resumeCodex`（`wiring.zig`）以外の orchestration・automations への通知は、何もしない（`write_side.zig`）
 - `visual/senju.zig` の `Access` と、`gasho-daemon mcp`：visual

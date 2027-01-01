@@ -130,6 +130,32 @@ pub const Connection = struct {
         return c;
     }
 
+    /// Upgrades over a Unix socket (Codex's app-server), as `client_async("ws://localhost/", stream)`, on a stream
+    /// already connected to it. The stream is this connection's, closed also when this fails.
+    pub fn openStream(gpa: Allocator, io: Io, stream: Io.net.Stream) OpenError!*Connection {
+        errdefer stream.close(io);
+        const c = try gpa.create(Connection);
+        errdefer gpa.destroy(c);
+        const buffers = try gpa.alloc(u8, 2 * tls_buffer);
+        errdefer gpa.free(buffers);
+        c.* = .{
+            .gpa = gpa,
+            .io = io,
+            .stream = stream,
+            .stream_reader = stream.reader(io, buffers[0..tls_buffer]),
+            .stream_writer = stream.writer(io, buffers[tls_buffer..][0..tls_buffer]),
+            .buffers = buffers,
+        };
+        const uri = std.Uri.parse("ws://localhost/") catch unreachable;
+        try c.upgrade(uri, "localhost", 80, false);
+        return c;
+    }
+
+    /// Ends both directions: a read under way ends with error.Closed.
+    pub fn shutdown(c: *Connection) void {
+        c.stream.shutdown(c.io, .both) catch {};
+    }
+
     fn connectTcp(io: Io, host: []const u8, port: u16) !Io.net.Stream {
         if (Io.net.IpAddress.parse(host, port)) |address| {
             return address.connect(io, .{ .mode = .stream });

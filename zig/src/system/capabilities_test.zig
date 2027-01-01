@@ -157,8 +157,8 @@ test "gasho-daemon says no beta feature and what was beta is there for all" {
     defer e.deinit();
     const c = try e.capabilities();
     try t.expect(c.get("betaFeatures") == null);
-    // canPickCodexAccount and canPickAntigravityAccount are the Codex and Antigravity areas'.
-    for ([_][]const u8{ "canPickAccount", "canReadAccountUsage", "canPinSessions", "canScheduleMessages", "canSwitchAccount", "canManageAntigravityAccounts", "canAddApiAccount", "canSenju", "canReadGitHubRefs", "canReactions" }) |k| try isTrue(c, k);
+    // canPickAntigravityAccount is the Antigravity area's.
+    for ([_][]const u8{ "canPickAccount", "canPickCodexAccount", "canReadAccountUsage", "canPinSessions", "canScheduleMessages", "canSwitchAccount", "canManageAntigravityAccounts", "canAddApiAccount", "canSenju", "canReadGitHubRefs", "canReactions" }) |k| try isTrue(c, k);
     // `beta` is a type this version does not know: taken as unrecognized, and nothing changes.
     _ = try e.fromHub(.{ .type = "beta", .enabled = [_][]const u8{"scheduled-messages"} });
     e.d.onReady();

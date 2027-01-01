@@ -16,6 +16,7 @@ const Daemon = @import("../core/daemon.zig").Daemon;
 const p = @import("../proto/protocol.zig");
 const accounts = @import("accounts.zig");
 const accounts_area = @import("accounts_area.zig");
+const codex_daemon = @import("../codex/daemon.zig");
 const limits = @import("orchestration_limits.zig");
 const state = @import("orchestration_state.zig");
 const tools = @import("orchestration_tools.zig");
@@ -196,6 +197,14 @@ pub fn claudeUsageRead(d: *Daemon, account: []const u8, usage: p.PlanUsage) !voi
     try o.limits.told(.{ .agent = .claude, .account = account }, try limits.windowsOfClaude(arena.allocator(), usage), util.nowMs());
 }
 
+/// usage.get read the limits of Codex's account `account`.
+pub fn codexUsageRead(d: *Daemon, account: []const u8, read_limits: p.CodexLimits) !void {
+    const o = state.of(d) orelse return;
+    var arena: std.heap.ArenaAllocator = .init(o.gpa);
+    defer arena.deinit();
+    try o.limits.told(.{ .agent = .codex, .account = account }, try limits.windowsOfCodex(arena.allocator(), read_limits), util.nowMs());
+}
+
 /// The id of the account that `agent` runs with unless another is asked for.
 pub fn defaultAccount(d: *Daemon, a: Allocator, agent: Agent) Allocator.Error![]const u8 {
     if (accounts_area.of(d)) |x| return x.defaultId(a, agent);
@@ -295,8 +304,12 @@ fn readPlan(d: *Daemon, agent: Agent, account: []const u8, r: *Reading) Io.Cance
 
 /// usage_of, and what it read taken in.
 fn readUsage(d: *Daemon, a: Allocator, agent: Agent, account: []const u8, why: *Why) !void {
-    // The plans of Codex and Antigravity are their areas'; none of their models is offered until those are ported.
-    if (agent != .claude) @panic("unported: usage limits of another agent");
+    if (agent == .codex) {
+        const read_limits = try codex_daemon.usageLimits(d, a, account, why);
+        return codexUsageRead(d, account, read_limits);
+    }
+    // Antigravity's plan is its area's; none of its models is offered until it is ported.
+    if (agent == .antigravity) @panic("unported: usage limits of Antigravity");
     const c = d.session.central.?;
     const x = accounts_area.of(d);
     const saved = if (x) |y| y.has(.claude, account) else std.mem.eql(u8, account, accounts.HOME);

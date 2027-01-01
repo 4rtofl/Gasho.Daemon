@@ -20,6 +20,7 @@ const p = @import("../proto/protocol.zig");
 const model_catalog = @import("../session/model_catalog.zig");
 const accounts = @import("accounts.zig");
 const accounts_area = @import("accounts_area.zig");
+const codex_daemon = @import("../codex/daemon.zig");
 const profiles = @import("orchestration_profiles.zig");
 const tools = @import("orchestration_tools.zig");
 const limits = @import("orchestration_limits.zig");
@@ -203,12 +204,14 @@ pub fn withUnread(a: Allocator, answer: json.Value, unread: []const json.Value) 
 /// Whether the orchestration tools that the session `id` has answer, or the person has switched them off; none for one
 /// without them.
 pub fn orchestration(d: *Daemon, id: []const u8) ?bool {
-    // The sessions of Codex and of the other agents are their areas'.
-    const l = d.session.launched orelse return null;
-    l.lock();
-    defer l.unlock();
-    const m = l.managed.find(id) orelse return null;
-    return if (m.orchestration) !m.switched.off else null;
+    if (d.session.launched) |l| {
+        l.lock();
+        defer l.unlock();
+        if (l.managed.find(id)) |m| return if (m.orchestration) !m.switched.off else null;
+    }
+    // The other agents' sessions are their areas'.
+    const s = d.codex.sessions orelse return null;
+    return s.orchestration(id);
 }
 
 /// A call of an orchestration tool from `gasho-daemon mcp`: the answer to tools/call, as `{ok: true, result}`.
@@ -285,8 +288,24 @@ fn agentsAvailable(d: *Daemon, a: Allocator) Allocator.Error!Agents {
 /// answers): none of their models is among `offered`.
 pub fn readUnknownModels(d: *Daemon, a: Allocator) ![]const json.Value {
     const available = try agentsAvailable(d, a);
-    if (available.codex) @panic("unported: the models of Codex for the orchestration");
     var unread: std.ArrayList(json.Value) = .empty;
+    if (available.codex) {
+        var why: Why = .{};
+        const failure: ?[]const u8 = read: {
+            codex_daemon.readModels(d, a, &why) catch |e| switch (e) {
+                error.Failed => break :read why.text,
+                else => |other| return other,
+            };
+            break :read if (try codex_daemon.models(d, a) == null) "モデルの一覧を答えませんでした。" else null;
+        };
+        if (failure) |reason| {
+            log("could not read the models of codex {s}", .{reason});
+            var one: json.Value = json.empty_object;
+            try json.put(a, &one, "agent", .{ .string = "codex" });
+            try json.put(a, &one, "reason", .{ .string = reason });
+            try unread.append(a, one);
+        }
+    }
     if (available.claude) {
         if (try readClaudeModels(d, a)) |why| {
             log("could not read the models of claude {s}", .{why});
@@ -359,8 +378,11 @@ pub fn offered(d: *Daemon, a: Allocator) Allocator.Error![]const Offer {
         defer d.mutex.unlock(d.io);
         break :claude d.claude != null and d.can_launch;
     };
-    // The models of Codex, Antigravity and Qwen Code are known by their areas, which are not ported.
-    if (!claude) return out.items;
+    // The models of Antigravity and Qwen Code are known by their areas, which are not ported.
+    if (!claude) {
+        try offerCodex(d, a, available.codex, &out);
+        return out.items;
+    }
     const x = accounts_area.of(d);
     if (available.claude) {
         const catalog: ?[]const p.CatalogModel = if (x) |y| try y.catalog(a, try y.defaultId(a, .claude)) else null;
@@ -401,5 +423,14 @@ pub fn offered(d: *Daemon, a: Allocator) Allocator.Error![]const Offer {
         const api = account.api orelse continue;
         try out.append(a, .{ .agent = .claude, .model = api.model, .name = api.name, .account = account.id });
     };
+    try offerCodex(d, a, available.codex, &out);
     return out.items;
+}
+
+/// The models Codex offers, once known.
+fn offerCodex(d: *Daemon, a: Allocator, available: bool, out: *std.ArrayList(Offer)) Allocator.Error!void {
+    if (!available) return;
+    for (try codex_daemon.models(d, a) orelse return) |m| {
+        try out.append(a, .{ .agent = .codex, .model = m.id, .name = m.name, .efforts = m.efforts });
+    }
 }

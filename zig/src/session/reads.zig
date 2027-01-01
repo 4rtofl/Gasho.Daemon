@@ -4,10 +4,11 @@
 
 //! What the Gasho screen reads of the sessions (daemon/reads.rs): a page of a conversation, the plan's usage limits and
 //! the skills. The folders, the files, Git and GitHub are the repo area's (it asks `folderOf`, `knownFolder` and
-//! `mediaFolder` here); Codex's and Antigravity's usage are theirs.
+//! `mediaFolder` here); Antigravity's usage is theirs.
 
 const std = @import("std");
 const accounts_area = @import("../system/accounts_area.zig");
+const codex_daemon = @import("../codex/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const util = @import("../base/util.zig");
@@ -71,8 +72,20 @@ fn sendUsage(c: *Central, agent: ?protocol.UsageAgent, account: ?[]const u8) !vo
     var why: Why = .{};
     var usage: ?protocol.PlanUsage = null;
     var failed: ?[]const u8 = null;
-    if (agent != null and agent.? != .claude) {
-        // unported: Codex's and Antigravity's usage limits are their areas'.
+    var codex: ?protocol.CodexLimits = null;
+    if (agent != null and agent.? == .codex) {
+        const id = account orelse try codex_daemon.defaultId(c.d, a);
+        codex = codex_daemon.usageLimits(c.d, a, id, &why) catch |e| switch (e) {
+            error.Canceled => return error.Canceled,
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Failed => u: {
+                failed = why.text;
+                break :u null;
+            },
+        };
+        if (codex) |x| @import("../system/orchestration_known.zig").codexUsageRead(c.d, id, x) catch |e| log("a task failed: {t}", .{e});
+    } else if (agent != null and agent.? != .claude) {
+        // unported: Antigravity's usage limits are the agents' area's.
         failed = "この種類のエージェントの使用量は読めません。";
     } else {
         const accounts = accounts_area.of(c.d);
@@ -96,12 +109,13 @@ fn sendUsage(c: *Central, agent: ?protocol.UsageAgent, account: ?[]const u8) !vo
         }
     }
     if (failed) |f| log("could not read the plan's usage limits {s}", .{f});
-    c.d.hub.send(.{ .usage = .{ .agent = agent, .account = account, .usage = usage, .@"error" = failed } });
+    c.d.hub.send(.{ .usage = .{ .agent = agent, .account = account, .usage = usage, .codex = codex, .@"error" = failed } });
 }
 
 /// The folder a session is in, when it is known now (in `a`).
 pub fn knownFolder(c: *Central, a: Allocator, session_id: []const u8) !?[]const u8 {
-    // The folders of the sessions of Codex and the other agents are their areas'.
+    // The folders of the sessions of the other agents are their area's.
+    if (codex_daemon.cwdOf(c.d, a, session_id)) |cwd| return cwd;
     return c.cwdOf(a, session_id);
 }
 

@@ -6,6 +6,7 @@
 //! what the screen tools ask of the daemon.
 
 const std = @import("std");
+const codex_daemon = @import("../codex/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const log = @import("../base/log.zig").log;
@@ -119,10 +120,8 @@ fn reactionThatStarted(ctx: *anyopaque, a: Allocator, id: []const u8) anyerror!?
     return @import("../system/automations_run.zig").reactionThatStarted(w.l.d, a, id);
 }
 
-/// Codex's sessions are not ported: there is no Codex to have the conversation (daemon/codex.rs without one).
 fn resumeCodex(ctx: *anyopaque, a: Allocator, id: []const u8, account: ?[]const u8) anyerror!CommandResult {
-    _ = .{ ctx, a, id, account };
-    return .{ .ok = false, .@"error" = @import("history.zig").NO_RECORD };
+    return codex_daemon.resumeThread(of(ctx).l.d, a, id, account);
 }
 
 const asleep_vtable: asleep.Host.VTable = .{
@@ -147,10 +146,9 @@ fn managedSessionId(ctx: *anyopaque, a: Allocator, id: []const u8) Allocator.Err
     return m.session_id;
 }
 
-/// No session of Codex's or of an ACP agent exists until they are ported.
+/// No session of an ACP agent exists until they are ported.
 fn codexOrAcpHas(ctx: *anyopaque, id: []const u8) bool {
-    _ = .{ ctx, id };
-    return false;
+    return codex_daemon.has(of(ctx).l.d, id);
 }
 
 fn emitSessions(ctx: *anyopaque) void {
