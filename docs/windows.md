@@ -64,6 +64,8 @@ OS に頼むことは、crate の `os/`（gasho-os）にまとめています。
 | ほかのプロセスに「終われ」と伝える | SIGTERM | 名前付きのイベント（gasho-daemon・gasho-terminal-host・gasho-daemon-service）。ほかのプログラムは、その場で終わらせる |
 | `current` などのフォルダーへのリンク | シンボリックリンク | ジャンクション（管理者権限が要らない） |
 | ファイルへのリンク | シンボリックリンク | シンボリックリンク。作れない（開発者モードでない）ときは、ハードリンク |
+| gasho-hub を通さない通り道（[direct-connection.md](direct-connection.md)） | Unix ソケット。つないだ相手の uid も見る | 名前付きパイプ。本人だけが開ける |
+| gasho-daemon が自分を起動し直す | exec | 75 で終わり、gasho-daemon-service が起動し直す |
 | gasho-hub と gasho-plugin-host の通信 | fd 3 の socket | 標準入力と標準出力（[plugin-host.md](plugin-host.md)） |
 | ターミナルのシェル | `$SHELL` | PowerShell（7 があれば 7、無ければ 5.1） |
 
