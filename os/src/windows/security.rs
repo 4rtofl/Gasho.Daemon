@@ -19,8 +19,8 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_OWNER,
-    TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenOwner, TokenUser,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SetFileSecurityW,
+    TOKEN_ELEVATION, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenOwner, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -185,6 +185,22 @@ impl Private {
         } else {
             Err(io::Error::from_raw_os_error(r as i32))
         }
+    }
+}
+
+impl Private {
+    /// As `put_on`, on the folder at `path` alone: what is in it keeps what it has, and what is made in it from now on
+    /// gets what the folder gives.
+    pub fn put_on_alone(&self, path: &Path) -> io::Result<()> {
+        // SAFETY: the path ends with a 0, and the descriptor lives as long as self. Unlike SetNamedSecurityInfoW, it
+        // passes nothing on to what is in the folder.
+        done(unsafe {
+            SetFileSecurityW(
+                wide(path).as_ptr(),
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                self.attributes.lpSecurityDescriptor,
+            )
+        })
     }
 }
 

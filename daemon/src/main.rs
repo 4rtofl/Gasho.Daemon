@@ -558,6 +558,13 @@ fn lock_state(state_dir: &Path) -> Result<(), String> {
 fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
     // Before the runtime, whose threads read the environment.
     if let Some(state_dir) = credentials_path().parent() {
+        // Before anything is made in it: on Windows, a file is as private as the folder it is made in.
+        if cfg!(windows)
+            && state_dir.is_dir()
+            && let Err(e) = hooks::own_folder(state_dir)
+        {
+            log!("cannot close the state folder to other users: {e}");
+        }
         tools::own_bin_on_path(state_dir);
     }
     #[cfg(unix)]

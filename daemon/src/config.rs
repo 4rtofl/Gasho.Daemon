@@ -34,6 +34,21 @@ pub fn credentials_path() -> PathBuf {
     }
 }
 
+/// Lets only this user enter the state folder `dir`. One that GASHO_DAEMON_CONFIG chose may hold other things: on
+/// Windows, where a folder's rights pass to what is in it, those keep theirs, and only the folder and daemon.env, which
+/// may hold secrets, are closed (what gasho-daemon makes there from then on is this user's alone).
+pub fn close_state_dir(dir: &Path) -> std::io::Result<()> {
+    if std::env::var_os("GASHO_DAEMON_CONFIG").is_none() {
+        return gasho_os::fs::make_private_dir(dir);
+    }
+    gasho_os::fs::make_private_dir_alone(dir)?;
+    let settings = dir.join("daemon.env");
+    if cfg!(windows) && settings.is_file() {
+        gasho_os::fs::make_private(&settings)?;
+    }
+    Ok(())
+}
+
 pub fn load_credentials(file: &Path) -> Result<Credentials, String> {
     let raw = fs::read_to_string(file).map_err(|_| {
         format!(

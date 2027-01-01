@@ -81,6 +81,7 @@ fn mode_at(path: &Path) -> Option<u32> {
 pub fn narrow(state_dir: &Path) {
     for w in too_wide(state_dir) {
         let narrowed = match w.want {
+            DIR_MODE if w.path == state_dir => crate::config::close_state_dir(&w.path),
             DIR_MODE => gasho_os::fs::make_private_dir(&w.path),
             _ => gasho_os::fs::make_private(&w.path),
         };

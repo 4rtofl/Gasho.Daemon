@@ -792,7 +792,7 @@ pub async fn start_hook_socket(socket: &Path, secret: Option<String>, on: OnRece
 }
 
 /// Makes sure that only this user can enter `dir`: narrows its mode, and refuses another user's.
-fn own_folder(dir: &Path) -> Result<(), String> {
+pub(crate) fn own_folder(dir: &Path) -> Result<(), String> {
     let of = |e: std::io::Error| format!("{}: {e}", dir.display());
     // Where the folder is reached through a link, the folder it leads to is asked.
     let dir = &gasho_os::fs::real_path(dir).map_err(of)?;
@@ -801,7 +801,7 @@ fn own_folder(dir: &Path) -> Result<(), String> {
     }
     if !gasho_os::fs::is_private(dir).map_err(of)? {
         let mode = gasho_os::fs::mode_of(&std::fs::metadata(dir).map_err(of)?);
-        gasho_os::fs::make_private_dir(dir).map_err(of)?;
+        crate::config::close_state_dir(dir).map_err(of)?;
         log!("{} was {mode:o}; it is 700 now", dir.display());
     }
     Ok(())

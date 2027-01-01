@@ -107,6 +107,11 @@ pub fn make_private_dir(dir: &Path) -> io::Result<()> {
     Private::folder()?.put_on(dir)
 }
 
+/// As `make_private_dir`, for a folder that may hold what is not gasho-daemon's: who may open what is in it already stays.
+pub fn make_private_dir_alone(dir: &Path) -> io::Result<()> {
+    Private::folder()?.put_on_alone(dir)
+}
+
 /// Lets everybody run the file `path`: a file runs by its name here.
 pub fn make_program(path: &Path) -> io::Result<()> {
     std::fs::metadata(path).map(|_| ())

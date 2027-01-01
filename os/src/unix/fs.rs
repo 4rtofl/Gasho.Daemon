@@ -76,6 +76,11 @@ pub fn make_private_dir(dir: &Path) -> io::Result<()> {
     std::fs::set_permissions(dir, Permissions::from_mode(0o700))
 }
 
+/// As `make_private_dir`: here, the folder's mode is its own, and what is in it keeps its modes.
+pub fn make_private_dir_alone(dir: &Path) -> io::Result<()> {
+    make_private_dir(dir)
+}
+
 /// Whether only this user may open `path`: nobody else has any right on it.
 pub fn is_private(path: &Path) -> io::Result<bool> {
     Ok(std::fs::metadata(path)?.mode() & 0o077 == 0)
