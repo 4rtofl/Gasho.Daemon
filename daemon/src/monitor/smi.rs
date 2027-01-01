@@ -20,7 +20,7 @@ use gasho_protocol::MonitorGpu;
 use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 
-use super::{Lane, gpu};
+use super::{Answer, Lane, gpu};
 
 const ARGS: [&str; 3] = [
     "--query-gpu=index,pci.bus_id,name,utilization.gpu,memory.used,memory.total",
@@ -76,7 +76,11 @@ impl Smi {
     pub fn new(mut find: impl FnMut() -> Option<PathBuf> + Send + 'static) -> Smi {
         let (want, wanted) = watch::channel(Want::Nothing);
         let (say, said) = watch::channel(None);
-        tokio::spawn(keep(Lane::new("nvidia-smi", move |()| find()), wanted, say));
+        let finder = Finder {
+            find: Lane::new("nvidia-smi", move |()| find()),
+            looking: None,
+        };
+        tokio::spawn(keep(finder, wanted, say));
         Smi { want, said }
     }
 
@@ -157,7 +161,23 @@ async fn unwanted(want: &mut watch::Receiver<Want>, number: u64) {
     let _ = want.wait_for(|w| *w != Want::For(number)).await;
 }
 
-async fn keep(find: Lane<(), Option<PathBuf>>, mut want: watch::Receiver<Want>, say: watch::Sender<Said>) {
+/// Looks for it, once at a time.
+struct Finder {
+    find: Lane<(), Option<PathBuf>>,
+    /// What is looked for and was not waited for to the end, as it was no longer wanted or took too long. Who wants it
+    /// next waits for that one: the lane would refuse another.
+    looking: Option<Answer<Option<PathBuf>>>,
+}
+
+impl Finder {
+    async fn look(&mut self) -> Option<PathBuf> {
+        let found = self.looking.get_or_insert_with(|| self.find.ask(())).await;
+        self.looking = None;
+        found.flatten()
+    }
+}
+
+async fn keep(mut finder: Finder, mut want: watch::Receiver<Want>, say: watch::Sender<Said>) {
     loop {
         say.send_replace(None);
         let wanted = want.wait_for(|w| *w != Want::Nothing).await.map(|w| *w);
@@ -167,7 +187,7 @@ async fn keep(find: Lane<(), Option<PathBuf>>, mut want: watch::Receiver<Want>, 
             let found = tokio::select! {
                 biased;
                 () = unwanted(&mut want, number) => break,
-                found = tokio::time::timeout(FOUND_WITHIN, find.ask(())) => found.ok().flatten().flatten(),
+                found = tokio::time::timeout(FOUND_WITHIN, finder.look()) => found.ok().flatten(),
             };
             if let Some(program) = found {
                 run(&program, number, &mut want, &say).await;
