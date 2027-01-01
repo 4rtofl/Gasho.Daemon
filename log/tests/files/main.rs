@@ -5,6 +5,7 @@
 // The files a log leaves, as the programs that use this crate see them. The clock, the sizes and the folder are the
 // tests' own; what needs another process runs the test again in one (common::again).
 mod common;
+mod mirror;
 mod panic;
 mod read;
 mod sweep;
