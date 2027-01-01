@@ -9,8 +9,8 @@
 // - Values by their keys: `token: x`, `"password":"x"`, `Cookie: x`, and what follows Bearer and Basic.
 // - Words by their shape: the API keys' beginnings, a JWT, Gasho's registration code and its tokens.
 //
-// Each of them is looked for in the text as it is, and what they find is hidden at once, parts that overlap as one: so none
-// keeps another from finding its own, as a secret that is also the name of a key would.
+// Each of them, and each key, is looked for in the text as it is, and what they find is hidden at once, parts that overlap
+// as one: so none keeps another from finding its own, as a secret that is also the name of a key would.
 //
 // gasho-hub (Go) and Gasho.iOS (Swift) hide the same: testdata/redact.json holds the examples all of them go by, and
 // what is not in it is the same as here only as far as they were written to be. So each is a plain walk over the text,
@@ -68,9 +68,7 @@ impl Redactor {
         let mut all = self.secrets.write().unwrap_or_else(PoisonError::into_inner);
         let all = Arc::make_mut(&mut all);
         all.add(value);
-        for hex in [b"0123456789ABCDEF", b"0123456789abcdef"] {
-            all.add(&percent_encoded(value, hex));
-        }
+        all.add(&percent_encoded(value));
     }
 
     /// `text` without its secrets. Hiding them again changes nothing.
@@ -102,8 +100,8 @@ impl Redactor {
 /// What was told to be secret.
 #[derive(Clone, Default)]
 struct Secrets {
-    /// By their first bytes: a secret has as many at least. So each place of a text is looked at once, however many they
-    /// are.
+    /// By their first bytes, in lower case: a secret has as many at least. At each place of a text, only those that start
+    /// as it does are compared with it.
     by_start: HashMap<[u8; SHORTEST], Vec<String>>,
     /// Which bytes one of them starts with, a bit each.
     first: [u64; 4],
@@ -115,7 +113,7 @@ impl Secrets {
             return;
         };
         self.first[usize::from(start[0] / 64)] |= 1 << (start[0] % 64);
-        let all = self.by_start.entry(*start).or_default();
+        let all = self.by_start.entry(start.map(|b| b.to_ascii_lowercase())).or_default();
         if !all.iter().any(|s| s == value) {
             all.push(value.into());
         }
@@ -123,14 +121,17 @@ impl Secrets {
 
     fn find(&self, text: &str, parts: &mut Vec<Part>) {
         let b = text.as_bytes();
-        for (from, start) in b.windows(SHORTEST).enumerate() {
-            if (self.first[usize::from(start[0] / 64)] >> (start[0] % 64)) & 1 == 0 {
+        for (from, first) in b.iter().enumerate() {
+            if (self.first[usize::from(first / 64)] >> (first % 64)) & 1 == 0 {
                 continue;
             }
-            let Some(all) = self.by_start.get(start) else {
+            let Some(start) = b[from..].first_chunk::<SHORTEST>() else {
+                return;
+            };
+            let Some(all) = self.by_start.get(&start.map(|b| b.to_ascii_lowercase())) else {
                 continue;
             };
-            let found = all.iter().filter(|s| b[from..].starts_with(s.as_bytes()));
+            let found = all.iter().filter(|s| starts_with(&b[from..], s.as_bytes()));
             if let Some(longest) = found.map(String::len).max() {
                 parts.push(Part {
                     from,
@@ -142,14 +143,31 @@ impl Secrets {
     }
 }
 
-/// As a URL has it, with these digits.
-fn percent_encoded(value: &str, hex: &[u8; 16]) -> String {
+/// Whether `text` starts with `secret`, the two digits after a "%" in any case: a URL may have them in either.
+fn starts_with(text: &[u8], secret: &[u8]) -> bool {
+    let mut digits = 0;
+    text.len() >= secret.len()
+        && secret.iter().zip(text).all(|(s, t)| {
+            if digits > 0 {
+                digits -= 1;
+                return s.eq_ignore_ascii_case(t);
+            }
+            if *s == b'%' {
+                digits = 2;
+            }
+            s == t
+        })
+}
+
+/// As a URL has it.
+fn percent_encoded(value: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(value.len());
     for b in value.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
             out.push(b.into());
         } else {
-            let digits = [b >> 4, b & 15].map(|d| char::from(hex[usize::from(d)]));
+            let digits = [b >> 4, b & 15].map(|d| char::from(HEX[usize::from(d)]));
             out.push('%');
             out.extend(digits);
         }
@@ -183,7 +201,8 @@ fn hide_once(text: &str, secrets: &Secrets) -> Option<String> {
     // Before the others are among them.
     let queries: Vec<Part> = parts.iter().filter(|p| p.with == QUERY).copied().collect();
     secrets.find(text, &mut parts);
-    values(text, &queries, &mut parts);
+    schemes(text, &mut parts);
+    keys(text, &queries, &mut parts);
     shapes(text, &mut parts);
     if parts.is_empty() {
         return None;
@@ -355,17 +374,46 @@ fn value_of(b: &[u8], end: usize) -> Option<(usize, bool, u8)> {
     Some((past_blanks(b, at, quoted), quoted, between))
 }
 
+/// Finds where what starts at a place ends. For each place up to there it is the same, and not looked for again: so many
+/// keys within one value take no longer than one.
+struct Ends {
+    is_end: fn(char) -> bool,
+    /// A place, and where what starts there ends.
+    found: Option<(usize, usize)>,
+}
+
+impl Ends {
+    /// Of a value that is not in quotes.
+    fn of_word() -> Ends {
+        Ends::by(|c| c.is_whitespace() || "&,;\"')".contains(c))
+    }
+
+    fn of_line() -> Ends {
+        Ends::by(|c| matches!(c, '\r' | '\n'))
+    }
+
+    fn by(is_end: fn(char) -> bool) -> Ends {
+        Ends { is_end, found: None }
+    }
+
+    fn after(&mut self, text: &str, at: usize) -> usize {
+        if let Some((from, end)) = self.found
+            && (from..=end).contains(&at)
+        {
+            return end;
+        }
+        let rest = &text[at..];
+        let end = at + rest.find(self.is_end).unwrap_or(rest.len());
+        self.found = Some((at, end));
+        end
+    }
+}
+
 /// The end of the word at `at` that a value is, with its scheme (`Bearer x`, `Bearer "x"`). `around`: the quote that what
 /// it is in starts with, which is not one of the value's.
-fn value_end(text: &str, at: usize, around: Option<Quote>) -> usize {
+fn value_end(text: &str, at: usize, around: Option<Quote>, ends: &mut Ends) -> usize {
     let b = text.as_bytes();
-    let of = |at: usize| {
-        let rest = &text[at..];
-        at + rest
-            .find(|c: char| c.is_whitespace() || "&,;\"')".contains(c))
-            .unwrap_or(rest.len())
-    };
-    let end = of(at);
+    let end = ends.after(text, at);
     if !is_scheme(&text[at..end]) {
         return end;
     }
@@ -374,7 +422,7 @@ fn value_end(text: &str, at: usize, around: Option<Quote>) -> usize {
         Some((quote, inner)) => quote
             .closing(b, inner, false)
             .map_or_else(|end| end, |close| close + quote.slashes + 1),
-        None => of(value),
+        None => ends.after(text, value),
     }
 }
 
@@ -387,65 +435,74 @@ fn is_scheme(word: &str) -> bool {
     word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic")
 }
 
-fn values(text: &str, queries: &[Part], parts: &mut Vec<Part>) {
-    let b = text.as_bytes();
-    let mut hide = |from: usize, to: usize| {
-        if to > from {
-            parts.push(Part { from, to, with: HIDDEN });
-        }
-    };
-    let mut queries = queries.iter().peekable();
+/// Where each word of a text starts and ends.
+fn words(b: &[u8]) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut at = 0;
-    while at < b.len() {
-        if !is_word(b[at]) {
-            at += 1;
-            continue;
-        }
-        let from = at;
+    std::iter::from_fn(move || {
+        let from = at + b[at..].iter().position(|b| is_word(*b))?;
         at = word_end(b, from);
-        let word = &text[from..at];
-        if is_scheme(word) {
-            let value = past_blanks(b, at, false);
-            if value == at {
-                continue;
-            }
-            let around = Quote::before(b, from);
-            let (value, end) = match quoted_value(b, at, value, around) {
-                Some((quote, inner)) => (inner, quote.closing(b, inner, false).unwrap_or_else(|end| end)),
-                None => (value, value_end(text, value, around)),
-            };
-            hide(value, end);
-            at = end;
+        Some((from, at))
+    })
+}
+
+/// Hides what follows Bearer and Basic.
+fn schemes(text: &str, parts: &mut Vec<Part>) {
+    let b = text.as_bytes();
+    let mut ends = Ends::of_word();
+    for (from, end) in words(b) {
+        if !is_scheme(&text[from..end]) {
             continue;
         }
+        let value = past_blanks(b, end, false);
+        if value == end {
+            continue;
+        }
+        let around = Quote::before(b, from);
+        let (value, end) = match quoted_value(b, end, value, around) {
+            Some((quote, inner)) => (inner, quote.closing(b, inner, false).unwrap_or_else(|end| end)),
+            None => (value, value_end(text, value, around, &mut ends)),
+        };
+        hide_value(value, end, parts);
+    }
+}
+
+/// Hides the values of the keys, each by itself: what is of one value may be the name of another key, whose value follows.
+fn keys(text: &str, queries: &[Part], parts: &mut Vec<Part>) {
+    let b = text.as_bytes();
+    let (mut ends, mut lines) = (Ends::of_word(), Ends::of_line());
+    let mut queries = queries.iter().peekable();
+    for (from, end) in words(b) {
+        let word = &text[from..end];
         let of_line = LINE_KEYS.iter().any(|k| ends_with(word, k));
         if !of_line && !WORD_KEYS.iter().any(|k| ends_with(word, k)) {
             continue;
         }
-        let Some((value, key_quoted, between)) = value_of(b, at) else {
+        let Some((value, key_quoted, between)) = value_of(b, end) else {
             continue;
         };
         // Within the query of a URL, `cookie=x` has the line go on after it.
         while queries.next_if(|q| q.to <= from).is_some() {}
         let of_line = of_line && queries.peek().is_none_or(|q| from < q.from);
         let around = Quote::before(b, from).filter(|_| !key_quoted);
-        let end = match Quote::at(b, value) {
+        let (value, end) = match Quote::at(b, value) {
             // `Cookie: "a"; b` goes on to the end of the line; `"cookie":"a"` and `cookie="a"` do not.
             Some((quote, inner)) if !of_line || key_quoted || between == b'=' => {
-                let end = quote.closing(b, inner, false).unwrap_or_else(|end| end);
-                hide(inner, end);
-                at = end;
-                continue;
+                (inner, quote.closing(b, inner, false).unwrap_or_else(|end| end))
             }
             _ if of_line => match around {
                 // `'Cookie: a'`: to the quote that closes what the header is in.
-                Some(quote) => quote.closing(b, value, true).unwrap_or_else(|end| end),
-                None => text[value..].find(['\r', '\n']).map_or(b.len(), |n| value + n),
+                Some(quote) => (value, quote.closing(b, value, true).unwrap_or_else(|end| end)),
+                None => (value, lines.after(text, value)),
             },
-            _ => value_end(text, value, around),
+            _ => (value, value_end(text, value, around, &mut ends)),
         };
-        hide(value, end);
-        at = end.max(at);
+        hide_value(value, end, parts);
+    }
+}
+
+fn hide_value(from: usize, to: usize, parts: &mut Vec<Part>) {
+    if to > from {
+        parts.push(Part { from, to, with: HIDDEN });
     }
 }
 

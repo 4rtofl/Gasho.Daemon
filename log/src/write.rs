@@ -450,11 +450,12 @@ impl Inner {
         // Locked until the segment is, at the end: no other process is given its number, and none is compressed meanwhile.
         let gate = open_gate(dir, NEW)?;
         wait(&gate, self.os.try_lock)?;
-        let (all, alone) = list(dir)?;
+        let found = list(dir)?;
         step("listed");
-        if alone {
+        if found.alone {
             narrow(dir);
         }
+        let all = found.segments;
         // No segment is dated before another that is there, whatever the clock says: they are read in this order.
         let day = all.last().map_or(0, |s| s.key.day).max(day_of(now));
         if let Some(open) = self.go_on(&all, day, now)? {
@@ -680,7 +681,7 @@ mod tests {
     }
 
     fn files(dir: &Path) -> Vec<String> {
-        list(dir).unwrap().0.iter().map(|s| s.key.to_string()).collect()
+        list(dir).unwrap().segments.iter().map(|s| s.key.to_string()).collect()
     }
 
     #[test]
@@ -832,7 +833,7 @@ mod tests {
         }
         // The same is tried each time.
         assert_eq!((log.dropped(), files(tmp.path()).len()), (3, 1));
-        assert_eq!(list(tmp.path()).unwrap().0[0].plain, Some(0));
+        assert_eq!(list(tmp.path()).unwrap().segments[0].plain, Some(0));
     }
 
     #[test]

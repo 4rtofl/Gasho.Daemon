@@ -4,6 +4,7 @@
 
 // The names of a log's files, and which are in its folder.
 use std::fs::{self, File, OpenOptions};
+use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -34,9 +35,10 @@ pub(crate) enum Kind {
     Plain,
     /// The lines, compressed: `<key>.jsonl.gz`.
     Gz,
-    /// Being compressed: `<key>.jsonl.gz.tmp`.
-    Tmp,
 }
+
+/// What ends the name of a file that a segment is being compressed to, after a name of its own.
+const TMP: &str = ".tmp";
 
 impl Key {
     /// 20270102-003
@@ -59,9 +61,15 @@ impl Key {
         let end = match kind {
             Kind::Plain => "jsonl",
             Kind::Gz => "jsonl.gz",
-            Kind::Tmp => "jsonl.gz.tmp",
         };
         dir.join(format!("{self}.{end}"))
+    }
+
+    /// Where to compress it to: `<key>.jsonl.gz.0123456789abcdef.tmp`, another each time. So who publishes it publishes
+    /// what it wrote, whoever else is at the same segment.
+    pub fn new_tmp(self, dir: &Path) -> PathBuf {
+        let id = RandomState::new().hash_one(std::process::id());
+        dir.join(format!("{self}.jsonl.gz.{id:016x}{TMP}"))
     }
 }
 
@@ -71,14 +79,20 @@ impl std::fmt::Display for Key {
     }
 }
 
-/// What a name of a file says; None for one that is not the log's.
-fn parse_name(name: &str) -> Option<(Key, Kind)> {
+/// What a name of a file says: the segment, and what of it the file is, which for one that is being compressed is nothing
+/// yet. None for a name that is not the log's.
+fn parse_name(name: &str) -> Option<(Key, Option<Kind>)> {
     let (key, end) = name.split_once('.')?;
     let kind = match end {
-        "jsonl" => Kind::Plain,
-        "jsonl.gz" => Kind::Gz,
-        "jsonl.gz.tmp" => Kind::Tmp,
-        _ => return None,
+        "jsonl" => Some(Kind::Plain),
+        "jsonl.gz" => Some(Kind::Gz),
+        _ => {
+            let id = end.strip_prefix("jsonl.gz.")?.strip_suffix(TMP)?;
+            if id.len() != 16 || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                return None;
+            }
+            None
+        }
     };
     Some((Key::parse(key)?, kind))
 }
@@ -89,15 +103,23 @@ pub(crate) struct Segment {
     pub key: Key,
     pub plain: Option<u64>,
     pub gz: Option<u64>,
-    pub tmp: Option<u64>,
     /// When it was last written to, as far as the system tells; what was compressed keeps the time of its lines.
     pub written_ms: i64,
 }
 
-/// The segments in a folder, the oldest first, and whether there is nothing else in it. One that is compressed meanwhile
-/// may be missing, but not while the gate `NEW` is locked.
-pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Segment>, bool)> {
+/// What is in a log's folder.
+pub(crate) struct Listing {
+    /// The oldest first. One that is compressed meanwhile may be missing, but not while the gate `NEW` is locked.
+    pub segments: Vec<Segment>,
+    /// What segments are being compressed to, or were when a sweep ended on the way, with the sizes.
+    pub tmp: Vec<(PathBuf, u64)>,
+    /// Whether nothing else is in it.
+    pub alone: bool,
+}
+
+pub(crate) fn list(dir: &Path) -> io::Result<Listing> {
     let mut all = std::collections::BTreeMap::new();
+    let mut tmp = Vec::new();
     let mut alone = true;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -111,11 +133,14 @@ pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Segment>, bool)> {
         let Some(meta) = entry.metadata().ok().filter(|m| m.is_file()) else {
             continue;
         };
+        let Some(kind) = kind else {
+            tmp.push((entry.path(), meta.len()));
+            continue;
+        };
         let s = all.entry(key).or_insert(Segment {
             key,
             plain: None,
             gz: None,
-            tmp: None,
             written_ms: i64::MIN,
         });
         // Windows tells the size and the time in a folder's list late while a file is open: of one that is written, it is
@@ -127,17 +152,20 @@ pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Segment>, bool)> {
         match kind {
             Kind::Plain => s.plain = size,
             Kind::Gz => s.gz = size,
-            Kind::Tmp => s.tmp = size,
         }
     }
-    Ok((all.into_values().collect(), alone))
+    Ok(Listing {
+        segments: all.into_values().collect(),
+        tmp,
+        alone,
+    })
 }
 
 /// The segments for who waits for no gate. One may be compressed just while the folder is read, and then be seen by neither
 /// of its names: it is read twice, as that happens to a segment once.
 pub(crate) fn list_for_reader(dir: &Path) -> io::Result<Vec<Segment>> {
-    let (mut all, _) = list(dir)?;
-    for s in list(dir)?.0 {
+    let mut all = list(dir)?.segments;
+    for s in list(dir)?.segments {
         match all.binary_search_by_key(&s.key, |s| s.key) {
             Ok(i) => all[i] = s,
             Err(i) => all.insert(i, s),
@@ -161,6 +189,15 @@ pub(crate) fn open(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// Opens a segment to read it, if it is a file: a link may lead anywhere, and some of what else may have that name would be
+/// waited for.
+pub(crate) fn open_to_read(path: &Path) -> io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    File::open(path)
+}
+
 /// Opens one of the folder's gates, to be locked until it is closed.
 pub(crate) fn open_gate(dir: &Path, name: &str) -> io::Result<File> {
     open(
@@ -179,10 +216,16 @@ mod tests {
         for (name, want, kind) in [
             ("20270102-000.jsonl", key(20_270_102, 0), Kind::Plain),
             ("20270102-999.jsonl.gz", key(20_270_102, 999), Kind::Gz),
-            ("20270102-1000.jsonl.gz.tmp", key(20_270_102, 1000), Kind::Tmp),
+            ("20270102-1000.jsonl", key(20_270_102, 1000), Kind::Plain),
         ] {
-            assert_eq!(parse_name(name), Some((want, kind)));
+            assert_eq!(parse_name(name), Some((want, Some(kind))));
             assert_eq!(want.path(Path::new(""), kind), Path::new(name));
+        }
+        let of = key(20_270_102, 3);
+        let tmp = [(); 2].map(|()| of.new_tmp(Path::new("")).into_os_string().into_string().unwrap());
+        assert_ne!(tmp[0], tmp[1]);
+        for name in tmp {
+            assert_eq!(parse_name(&name), Some((of, None)), "{name}");
         }
         for name in [
             "",
@@ -191,6 +234,10 @@ mod tests {
             "20270102-000",
             "20270102-000.json",
             "20270102-000.jsonl.bak",
+            "20270102-000.jsonl.gz.tmp",
+            "20270102-000.jsonl.gz.0123456789abcde.tmp",
+            "20270102-000.jsonl.gz.0123456789abcdeg.tmp",
+            "20270102-000.jsonl.0123456789abcdef.tmp",
             "20270102-00.jsonl",
             "20270102-0000.jsonl",
             "20270102-+00.jsonl",

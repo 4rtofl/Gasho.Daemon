@@ -19,8 +19,8 @@ use std::str::FromStr;
 use flate2::read::GzDecoder;
 
 use crate::line::{Level, Line};
-use crate::segment::{Key, Kind, State, list_for_reader, state};
-use crate::time::{day_of, parse_iso};
+use crate::segment::{Key, Kind, State, list_for_reader, open_to_read, state};
+use crate::time::parse_iso;
 
 /// How much of a file is read at once.
 const PIECE: u64 = 64 << 10;
@@ -181,18 +181,12 @@ impl Reader {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
-        // A segment has lines of the days after its own too, as of a panic: only what was last written before goes, and of
-        // that not the newest, should its time be wrong.
-        let older = |day: u32, written_ms: i64| {
-            q.since_ms
-                .is_some_and(|t| day < day_of(t) && written_ms.saturating_add(EARLIER_MS) < t)
-        };
-        let mut right_before = true;
+        // Not by its day: a segment has lines of the days after it too, as of a panic.
+        let older = |written_ms: i64| q.since_ms.is_some_and(|t| written_ms.saturating_add(EARLIER_MS) < t);
         let keys: Vec<Key> = all
             .iter()
             .rev()
-            .filter(|s| s.plain.is_some() || s.gz.is_some())
-            .filter(|s| !older(s.key.day, s.written_ms) || std::mem::take(&mut right_before))
+            .filter(|s| !older(s.written_ms))
             .map(|s| s.key)
             .filter(|k| q.before.is_none_or(|b| *k <= b.key))
             .collect();
@@ -254,7 +248,7 @@ impl Reader {
     /// The lines of a segment as they were written, where to go on in them from, and whether they are all.
     fn open(&mut self, key: Key, before: Option<u64>) -> io::Result<(Back<'_>, u64, bool)> {
         let upto = |len: u64| before.map_or(len, |b| b.min(len));
-        match File::open(key.path(&self.dir, Kind::Plain)) {
+        match open_to_read(&key.path(&self.dir, Kind::Plain)) {
             Ok(file) => {
                 let len = file.metadata()?.len();
                 // With nothing in it, it was made under a number that had been used, if a compressed one is there.
@@ -272,7 +266,7 @@ impl Reader {
             Err(e) => return Err(e),
         }
         // It is there before the plain one goes.
-        let file = File::open(key.path(&self.dir, Kind::Gz))?;
+        let file = open_to_read(&key.path(&self.dir, Kind::Gz))?;
         let state = state(&file)?;
         let of = match self.unpacked.take() {
             Some(of) if of.key == key && of.state == state => of,
