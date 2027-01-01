@@ -1,0 +1,174 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Relays run in this process over the stand-in for `agy acp` (acp_relay/tests.rs's fake_launch): a thread takes the
+// relays to start, and serves each one over a new process of the stand-in, reached over its real socket.
+namespace gasho.antigravity
+
+/// What hosts the relays; the sessions' `Relays` send to it what to start.
+pub linear struct FkHost {
+    hosting: std.sync.Sink<gasho.acp.relay.Hosting>
+    thread: std.sys.Thread<()>
+    /// The protocol the relays started from now on speak.
+    protocol: u64
+}
+
+priv linear struct FkHosting {
+    ch: std.sync.Channel<gasho.acp.relay.Hosting>
+    launch: std.sync.Sink<PipeRequest>
+    protocol: u64
+}
+
+priv struct FkServed {
+    output: i32
+    input: i32
+    listener: i32
+    cfg: gasho.acp.relay.RelayConfig
+    speaks: gasho.acp.relay.Speaks
+}
+
+priv fn fk_run_served(move s: FkServed) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let FkServed { output, input, listener, cfg, speaks } = move s
+    let _ = gasho.acp.relay.serve(output, input, listener, cfg, speaks, 4242i64)
+    gasho.c.C.fd_close(output)
+    gasho.acp.relay.remove_files(cfg)
+}
+
+priv fn fk_lost_served(move s: FkServed) needs { gasho.c.C } {
+    let FkServed { output, input, listener, cfg: _, speaks: _ } = move s
+    gasho.c.C.fd_close(output)
+    gasho.c.C.fd_close(input)
+    gasho.c.C.fd_close(listener)
+}
+
+priv fn fk_say_pid(move reply: std.sync.Sink<i64>, pid: i64) {
+    match reply.try_send(pid) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+    reply.release()
+}
+
+/// A new process of the stand-in, started as the relay's settings say: (what it says, what it reads).
+priv fn fk_process_of(launch: std.sync.Sink<PipeRequest>, cfg: gasho.acp.relay.RelayConfig) -> (i32, i32) needs { std.mem.Arena } {
+    let ch = std.sync.Channel.unbounded<(i32, i32)>()
+    let reply = ch.sink()
+    let chat = false
+    for a in cfg.args {
+        if a == gasho.sessions.chat.AGY_CHAT_AGENT { chat = true }
+    }
+    match launch.try_send(PipeRequest { cwd: cfg.cwd.clone(), chat: chat, account: .None, instructions: "".clone(), args: cfg.args.clone(), env: cfg.env.clone(), reply: move reply }) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => {
+                    let PipeRequest { cwd: _, chat: _, account: _, instructions: _, args: _, env: _, reply } = move item
+                    reply.release()
+                }
+                .Closed { item } => {
+                    let PipeRequest { cwd: _, chat: _, account: _, instructions: _, args: _, env: _, reply } = move item
+                    reply.release()
+                }
+            }
+        }
+    }
+    let got = try ch.recv()
+    ch.close_drain({ move x => let _ = x })
+    match got {
+        .Ok(x) => x
+        .Err(_) => (-1i32, -1i32)
+    }
+}
+
+priv fn fk_run_host(move h: FkHosting) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C } {
+    provide { std.mem.Arena } {
+        fk_host_loop(move h)
+    }
+}
+
+priv fn fk_host_loop(move h: FkHosting) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let FkHosting { ch, launch, protocol } = move h
+    let threads: Vec<std.sys.Thread<()>> = Vec.new()
+    loop {
+        let next = try ch.recv()
+        let hosting = match move next { .Ok(x) => move x, .Err(_) => break }
+        let (cfg, reply) = hosting.split()
+        let listener = match gasho.acp.relay.listen(cfg.socket) {
+            .Ok(fd) => fd
+            .Err(_) => {
+                fk_say_pid(move reply, -1i64)
+                continue
+            }
+        }
+        let (output, input) = fk_process_of(launch, cfg)
+        if output < 0 {
+            gasho.c.C.fd_close(listener)
+            fk_say_pid(move reply, -1i64)
+            continue
+        }
+        let n = gasho.c.C.counter_get(protocol)
+        let version = if n == gasho.acp.relay.PROTOCOL { "1.0.0".clone() } else { "9.0.0".clone() }
+        let served = FkServed { output: output, input: input, listener: listener, cfg: cfg.clone(), speaks: gasho.acp.relay.Speaks { protocol: n, version: version } }
+        match std.sys.Thread.spawn(move served, std.sys.Thread.Options {}, fk_run_served) {
+            .Ok(t) => threads.push(move t)
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error: _ } = move e
+                fk_lost_served(move arg)
+            }
+        }
+        fk_say_pid(move reply, -1i64)
+    }
+    launch.release()
+    ch.close_drain({ move x => {
+        let (_, reply) = x.split()
+        reply.release()
+    } })
+    // These end once the stand-in does.
+    match threads.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
+}
+
+priv fn fk_start_host(move h: FkHosting) -> std.sys.Thread<()> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C } {
+    match std.sys.Thread.spawn(move h, std.sys.Thread.Options {}, fk_run_host) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            fk_start_host(move arg)
+        }
+    }
+}
+
+pub fn FkHost.start(fk: Fk) -> FkHost needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C } {
+    let ch = std.sync.Channel.unbounded<gasho.acp.relay.Hosting>()
+    let hosting = ch.sink()
+    let protocol = gasho.c.C.counter_new(gasho.acp.relay.PROTOCOL)
+    let thread = fk_start_host(FkHosting { ch: move ch, launch: fk.launch.share(), protocol: protocol })
+    FkHost { hosting: move hosting, thread: move thread, protocol: protocol }
+}
+
+/// Relays in `dir`, hosted here, keeping `keep` bytes while nobody is attached.
+pub fn FkHost.relays(h: FkHost, dir: str, keep: Option<u64>) -> gasho.acp.relay.Relays {
+    let r = gasho.acp.relay.Relays.new(dir, gasho.acp.relay.hosted_launch(h.hosting.share()))
+    if keep is .Some(k) { r.keeping(k) }
+    r
+}
+
+/// The relays started from now on speak `protocol`.
+pub fn FkHost.speak(h: FkHost, protocol: u64) needs { gasho.c.C } {
+    gasho.c.C.counter_set(h.protocol, protocol)
+}
+
+/// No more relays are started. The thread is joined once the stand-in has ended (Fk.stop): every relay ends with it.
+pub fn FkHost.close(move h: FkHost) -> std.sys.Thread<()> {
+    let FkHost { hosting, thread, protocol: _ } = move h
+    hosting.release()
+    move thread
+}

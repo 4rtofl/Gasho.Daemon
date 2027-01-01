@@ -94,6 +94,38 @@ pub struct FkWorld {
     stop: bool = false
     /// The agent's command is gone: it does not start.
     pub missing: bool = false
+    /// The processes are the mock of agy's (mock_agents/agy.blood), which keeps its conversations in this folder, and
+    /// not this stand-in.
+    pub mock: Option<str> = .None
+}
+
+priv struct FkMock {
+    dir: str
+    input: i32
+    output: i32
+}
+
+priv fn fk_run_mock(move m: FkMock) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C } {
+    provide { std.mem.Arena } {
+        let FkMock { dir, input, output } = move m
+        let app = gasho.mock.acp_app_new(gasho.mock.agy_store_in(dir), false)
+        let held = std.bytes.Bytes.new()
+        loop {
+            let open = app.poll(input, mut held, 100u64)
+            for line in app.server.out { let _ = gasho.tn.write_all(output, std.bytes.of_str(line)) }
+            app.server.out = []
+            if !open { break }
+        }
+        app.close()
+        gasho.c.C.fd_close(input)
+        gasho.c.C.fd_close(output)
+    }
+}
+
+priv fn fk_lost_mock(move m: FkMock) needs { gasho.c.C } {
+    let FkMock { dir: _, input, output } = move m
+    gasho.c.C.fd_close(input)
+    gasho.c.C.fd_close(output)
 }
 
 priv fn fk_world() -> FkWorld {
@@ -126,13 +158,31 @@ priv fn fk_poke(wake: i32) needs { gasho.c.C } {
     let _ = gasho.c.C.fd_write(wake, byte)
 }
 
-priv fn fk_bridge(move b: FkBridge) needs { gasho.c.C } {
+priv fn fk_bridge(move b: FkBridge) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C } {
     let FkBridge { world, wake, asked } = move b
+    let mocks: Vec<std.sys.Thread<()>> = Vec.new()
     loop {
         match try asked.recv() {
             .Ok(r) => {
                 let PipeRequest { cwd, chat, account, instructions, args, env, reply } = move r
-                let fds = fk_process(world, wake, FkStart { cwd: move cwd, chat: chat, account: move account, instructions: move instructions, args: move args, env: move env })
+                let mock: Option<str> = .None
+                world.with_mutex { mut w => mock = w.mock.clone() }
+                let fds = match mock {
+                    .Some(dir) => {
+                        let (agent_in, client_out) = fk_ends(gasho.c.C.pipe())
+                        let (client_in, agent_out) = fk_ends(gasho.c.C.pipe())
+                        let job = FkMock { dir: dir.clone(), input: agent_in, output: agent_out }
+                        match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, fk_run_mock) {
+                            .Ok(t) => mocks.push(move t)
+                            .Err(e) => {
+                                let std.sys.Thread.SpawnError { arg, error: _ } = move e
+                                fk_lost_mock(move arg)
+                            }
+                        }
+                        (client_in, client_out)
+                    }
+                    .None => fk_process(world, wake, FkStart { cwd: move cwd, chat: chat, account: move account, instructions: move instructions, args: move args, env: move env })
+                }
                 let _ = reply.try_send(fds)
                 reply.release()
             }
@@ -140,6 +190,10 @@ priv fn fk_bridge(move b: FkBridge) needs { gasho.c.C } {
         }
     }
     asked.close_drain({ move r => fk_drop_request(move r) })
+    match mocks.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
     world.release_mutex()
 }
 
@@ -168,7 +222,7 @@ priv fn fk_process(world: std.sync.Shared<std.sync.Mutex<FkWorld>>, wake: i32, m
     out
 }
 
-pub fn Fk.start() -> Fk needs { std.sys.Threads, gasho.c.C } {
+pub fn Fk.start() -> Fk needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C } {
     let (read, write) = fk_ends(gasho.c.C.pipe())
     gasho.c.C.fd_nonblock(read, 1)
     let world = std.sync.Shared.new_mutex(fk_world())
@@ -191,7 +245,7 @@ priv fn fk_spawn_run(move run: FkRun) -> std.sys.Thread<()> needs { std.sys.Thre
     }
 }
 
-priv fn fk_spawn_bridge(move b: FkBridge) -> std.sys.Thread<()> needs { std.sys.Threads, gasho.c.C } {
+priv fn fk_spawn_bridge(move b: FkBridge) -> std.sys.Thread<()> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C } {
     match std.sys.Thread.spawn(move b, std.sys.Thread.Options {}, fk_bridge) {
         .Ok(t) => move t
         .Err(e) => {

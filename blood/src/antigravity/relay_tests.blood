@@ -1,0 +1,435 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The sessions in relays, with the setting acp-relay (antigravity/tests.rs; 4rtofl/Gasho.Daemon#350).
+namespace gasho.antigravity
+
+/// What the agent wrote in the session, all of it.
+priv fn fk_written(t: FkSetup, id: str) -> str needs { std.mem.Arena } {
+    let out = std.bytes.Bytes.new()
+    for x in t.texts(id) {
+        if x.starts_with("Assistant:") { out.push_str(x[10..x.len()]) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// What the agent wrote in the session, by its entries.
+priv fn fk_replies(t: FkSetup, id: str) -> Vec<str> needs { std.mem.Arena } {
+    let out: Vec<str> = Vec.new()
+    for x in t.texts(id) {
+        if x.starts_with("Assistant:") { out.push(x[10..x.len()].clone()) }
+    }
+    out
+}
+
+/// Whether the agent has received the prompt `text` of the session.
+priv fn fk_received_prompt(t: FkSetup, id: str, text: str) -> bool {
+    match t.fk.conv(id) {
+        .Some(c) => {
+            let found = false
+            for s in c.said { if s.0 == "user" && s.1 == text { found = true } }
+            found
+        }
+        .None => false
+    }
+}
+
+/// Whether the agent has ended its answers to `n` prompts of the session.
+priv fn fk_answered(t: FkSetup, id: str, n: u64) -> bool {
+    match t.fk.conv(id) {
+        .Some(c) => {
+            let k: u64 = 0
+            for s in c.said { if s.0 == "agent" { k += 1 } }
+            k >= n
+        }
+        .None => false
+    }
+}
+
+/// What the agent of the session is writing, not an entry yet.
+priv fn fk_being_written(t: FkSetup, id: str) -> str {
+    let out = ""
+    t.s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            if i.sessions[k].chunk is .Some(c) { out = c.1.clone() }
+        }
+    }
+    out
+}
+
+/// A session in a relay whose turn goes on while gasho-daemon is away, and ends then: what it said meanwhile and the
+/// end of the turn are in the conversation once gasho-daemon is back, and the session did not hibernate.
+priv fn fk_turn_over_restart(flavor: Flavor) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Unix, gasho.c.C, gasho.native.Native, std.mem.Arena } fails { std.sys.IoError } {
+    let s = FkSetup.relayed(flavor)?
+    let id = s.launch()
+    // The agent runs as the relay's child: started by the relay, and gasho-daemon is connected to the relay's socket.
+    assert s.running_relays().len() == 1
+    assert s.fk.starts().len() == 1
+    let r = s.send(id, "区切りて")
+    assert r.ok
+    assert s.until({ x => fk_received_prompt(x, id, "区切りて") })
+    assert s.info(id).status is .Busy
+
+    s.stop()
+    s.fk.let_go()
+    assert s.until({ x => fk_answered(x, id, 1) })
+    s.start_again()
+    // Not started again: the same process of the agent goes on.
+    assert s.fk.started() == 1
+    assert s.idle(id)
+    assert s.info(id).hibernation.is_none()
+    assert fk_written(s, id) == "書きはじめ。書きおわり。応答：区切りて（text）"
+    assert s.until({ x => x.event_names().contains("Stop") })
+    assert s.fk.count("session/resume") == 0
+    assert s.fk.count("initialize") == 1
+    s.close()
+}
+
+// Rust: antigravity::tests::in_a_relay_a_session_of_antigravity_goes_on_with_its_turn_over_a_restart_of_gasho_daemon
+test "in a relay, a session of Antigravity goes on with its turn over a restart of gasho-daemon" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        fk_turn_over_restart(antigravity())?
+    }
+}
+
+// Rust: antigravity::tests::in_a_relay_a_session_of_qwen_code_goes_on_with_its_turn_over_a_restart_of_gasho_daemon
+test "in a relay, a session of Qwen Code goes on with its turn over a restart of gasho-daemon" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        fk_turn_over_restart(qwen())?
+    }
+}
+
+/// A session in a relay, its agent in the middle of writing "書きはじめ。" and gasho-daemon ended then.
+priv fn fk_stopped_writing(mut s: FkSetup) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Unix, gasho.c.C, std.mem.Arena } {
+    let id = s.launch()
+    let _ = s.send(id, "区切りて")
+    assert s.until({ x => fk_being_written(x, id) == "書きはじめ。" })
+    s.stop()
+    id
+}
+
+// Rust: antigravity::tests::in_a_relay_a_reply_being_written_over_restarts_of_gasho_daemon_is_one_entry_told_once
+test "in a relay, a reply being written over restarts of gasho-daemon is one entry, told once" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        let id = fk_stopped_writing(mut s)
+        for more in ["つづき。".clone(), "またつづき。".clone()] {
+            s.fk.say(id, more)
+            s.start_again()
+            assert s.until({ x => fk_being_written(x, id).ends_with(more) })
+            // Told half, the browsers would not take the rest: they add no entry twice.
+            assert fk_replies(s, id).is_empty()
+            s.stop()
+        }
+        s.start_again()
+        s.fk.let_go()
+        assert s.idle(id)
+        let whole = "書きはじめ。つづき。またつづき。書きおわり。応答：区切りて（text）"
+        let replies = fk_replies(s, id)
+        assert replies.len() == 1 && replies[0] == whole
+        s.pump()
+        let told: Vec<str> = Vec.new()
+        for e in s.appended {
+            if e.role is .Assistant { told.push(e.uuid.clone()) }
+        }
+        let entries = s.s.page(id, .None, 100).entries
+        assert told.len() == 1 && !entries.is_empty() && told[0] == entries[entries.len() - 1].uuid
+        s.close()
+    }
+}
+
+priv fn fk_message(message: str, text: str) -> str {
+    "{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"$message\",\"content\":{\"type\":\"text\",\"text\":\"$text\"}}"
+}
+
+// Rust: antigravity::tests::in_a_relay_another_message_said_after_a_restart_is_not_joined_to_the_one_being_written
+test "in a relay, another message said after a restart is not joined to the one being written" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        let id = s.launch()
+        s.fk.tell(id, fk_message("m1", "一つめ。"))
+        assert s.until({ x => !fk_being_written(x, id).is_empty() })
+        s.stop()
+        s.fk.tell(id, fk_message("m2", "二つめ。"))
+        s.start_again()
+        assert s.until({ x => fk_being_written(x, id) == "二つめ。" })
+        let replies = fk_replies(s, id)
+        assert replies.len() == 1 && replies[0] == "一つめ。"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::in_a_relay_what_was_being_written_stays_in_the_conversation_when_the_relay_has_ended
+test "in a relay, what was being written stays in the conversation when the relay has ended" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        let id = fk_stopped_writing(mut s)
+        s.fk.end_latest()
+        assert s.until({ x => x.running_relays().is_empty() })
+        s.start_again()
+        assert s.info(id).hibernation == .Some(.Hibernated)
+        let replies = fk_replies(s, id)
+        assert replies.len() == 1 && replies[0] == "書きはじめ。"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::in_a_relay_what_was_being_written_is_an_entry_to_an_older_gasho_daemon_and_one_it_left_is_read_as_it_is
+test "in a relay, what was being written is an entry to an older gasho-daemon, and one it left is read as it is" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        let id = fk_stopped_writing(mut s)
+        let kept = match try gasho.json.parse(gasho.fsx.read_text(s.file) ?? "".clone()) { .Ok(v) => v.clone(), .Err(_) => gasho.json.Value.Null }
+        let text = gasho.json.write(kept)
+        // A gasho-daemon up to 1.132 knows no `writing`: what was being written is an entry of its own there.
+        assert gasho.daemon.sessions.lt_at(kept, "0.entries.1.role") == "\"assistant\""
+        assert gasho.daemon.sessions.lt_at(kept, "0.entries.1.blocks") == "[{\"type\":\"text\",\"text\":\"書きはじめ。\"}]"
+        let without = text.replace(",\"writing\":true", "")
+        assert without != text
+        gasho.daemon.sessions.lt_write(s.file, without)
+        s.start_again()
+        s.fk.let_go()
+        assert s.idle(id)
+        let replies = fk_replies(s, id)
+        assert replies.len() == 2 && replies[0] == "書きはじめ。" && replies[1] == "書きおわり。応答：区切りて（text）"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::in_a_relay_a_permission_asked_while_gasho_daemon_was_away_is_shown_after_it_is_back_and_its_answer_reaches_agy
+test "in a relay, a permission asked while gasho-daemon was away is shown after it is back, and its answer reaches agy" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        let id = s.launch()
+        let _ = s.send(id, "区切り権限")
+        assert s.until({ x => fk_received_prompt(x, id, "区切り権限") })
+        s.stop()
+        s.fk.let_go()
+        assert s.until({ x => x.fk.asked() == 1 })
+        s.start_again()
+
+        let permission = s.waiting(id)
+        assert s.info(id).status is .Waiting
+        assert s.s.answer(id, permission, .Allow, .None).is_none()
+        assert s.idle(id)
+        assert fk_written(s, id).ends_with("許可を受けました")
+        assert (match s.fk.conv(id) { .Some(c) => !c.said.is_empty() && c.said[c.said.len() - 1].1 == "許可を受けました", .None => false })
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::in_a_relay_gasho_daemon_back_does_not_initialize_again_and_what_it_asks_then_is_answered
+test "in a relay, gasho-daemon back does not initialize again, and what it asks then is answered" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        let id = s.launch()
+        s.stop()
+        s.start_again()
+        assert s.info(id).hibernation.is_none()
+        assert s.fk.count("initialize") == 1
+        // The model and the level it ran on are known still: switched, and answered.
+        let r = s.s.input(id, AgyInput.of_text("こんにちは"), fk_effort("low"))
+        assert r.ok
+        assert s.idle(id)
+        assert s.info(id).agent_effort == .Some("low".clone())
+        assert (match s.fk.conv(id) { .Some(c) => c.level == "low", .None => false })
+        assert fk_written(s, id).contains("応答：こんにちは")
+        assert s.fk.count("initialize") == 1
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::in_a_relay_past_what_it_keeps_the_conversation_says_something_is_missing_and_the_turn_still_ends
+test "in a relay, past what it keeps the conversation says something is missing, and the turn still ends" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        s.keep = .Some(300)
+        s.remake()
+        let id = s.launch()
+        let _ = s.send(id, "区切り")
+        assert s.until({ x => fk_received_prompt(x, id, "区切り") })
+        s.stop()
+        for i in 0..50u64 {
+            let n = if i < 10 { "0$i" } else { "$i" }
+            s.fk.say(id, "出力$n。")
+        }
+        s.fk.let_go()
+        assert s.until({ x => fk_answered(x, id, 1) })
+        s.start_again()
+        assert s.idle(id)
+        assert s.until({ x => x.event_names().contains("Stop") })
+        assert s.texts(id).contains("System:$RELAY_GAP")
+        assert !fk_written(s, id).contains("出力49。")
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::in_a_relay_removing_the_session_ends_its_relay_and_agy_and_an_agy_that_ends_ends_its_relay
+test "in a relay, removing the session ends its relay and agy, and an agy that ends ends its relay" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        let id = s.launch()
+        assert s.s.remove(id).ok
+        assert s.until({ x => x.fk.running() == 0 && x.running_relays().is_empty() })
+
+        let id = s.launch()
+        assert s.running_relays().len() == 1
+        s.fk.end_latest()
+        assert s.until({ x => x.info(id).hibernation == .Some(.Hibernated) })
+        assert s.until({ x => x.running_relays().is_empty() })
+        // The next input starts agy again, in a relay of its own.
+        let _ = s.send(id, "また")
+        assert s.until({ x => fk_written(x, id).contains("応答：また") })
+        assert s.running_relays().len() == 1
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::with_acp_relay_off_agy_runs_as_gasho_daemons_child_and_a_restart_hibernates_it_until_the_next_input
+test "with acp-relay off, agy runs as gasho-daemon's child, and a restart hibernates it until the next input" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        assert s.running_relays().is_empty()
+        let _ = s.send(id, "こんにちは")
+        assert s.idle(id)
+        s.stop()
+        s.start_again()
+        assert s.info(id).hibernation == .Some(.Hibernated)
+        let _ = s.send(id, "続き")
+        assert s.idle(id)
+        assert s.until({ x => fk_written(x, id).contains("応答：続き") })
+        assert s.fk.count("session/resume") == 1
+        assert s.running_relays().is_empty()
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::gasho_daemon_attaches_again_to_a_relay_an_older_version_started_and_stops_one_whose_protocol_it_does_not_speak
+test "gasho-daemon attaches again to a relay an older version started, and stops one whose protocol it does not speak" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        // The relay hosted here says "1.0.0" with this gasho-daemon's protocol, "9.0.0" with another.
+        let older = s.launch()
+        s.speak(gasho.acp.relay.PROTOCOL + 98)
+        let other = s.launch()
+        s.stop()
+        s.start_again()
+        // The older one goes on; the other is stopped, and its session hibernates, to go on at its next input.
+        assert s.info(older).hibernation.is_none()
+        assert s.info(other).hibernation == .Some(.Hibernated)
+        assert s.until({ x => x.running_relays().len() == 1 })
+        s.speak(gasho.acp.relay.PROTOCOL)
+        let _ = s.send(other, "続き")
+        assert s.idle(other)
+        assert s.until({ x => fk_written(x, other).contains("応答：続き") })
+        // Gasho has nothing of its conversation (it said nothing yet): it is loaded.
+        assert s.fk.count("session/load") == 1
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::gasho_daemon_stops_the_relays_no_session_of_its_own_runs_in_when_it_starts
+test "gasho-daemon stops the relays no session of its own runs in when it starts" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        let id = s.launch()
+        let relays = s.relay[0].relays(fk_relay_dir(s.file), .None)
+        let heard = std.sync.Channel.unbounded<gasho.acp.rpc.Incoming>()
+        let command = gasho.acp.relay.AgentCommand { bin: "agy".clone(), args: ["acp".clone()], cwd: s.cwd.clone(), env: Vec.new() }
+        let orphan = ""
+        match relays.start("Antigravity", command, heard.sink()) {
+            .Ok(started) => {
+                let (name, conn) = started.split()
+                orphan = name.clone()
+                let (rpc, thread) = conn.split()
+                rpc.detach()
+                rpc.release()
+                std.sys.Thread.join(move thread)
+            }
+            .Err(e) => assert e == "started"
+        }
+        relays.release()
+        heard.close_drain({ move x => let _ = x })
+        assert s.running_relays().len() == 2
+        s.stop()
+        s.start_again()
+        assert s.until({ x => x.running_relays().len() == 1 })
+        assert !s.running_relays().contains(orphan)
+        assert s.info(id).hibernation.is_none()
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::what_a_turn_cut_with_gasho_daemon_was_writing_is_told_before_it_is_told_cut
+test "what a turn cut with gasho-daemon was writing is told before it is told cut" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        let id = fk_stopped_writing(mut s)
+        s.fk.end_latest()
+        assert s.until({ x => x.running_relays().is_empty() })
+        s.appended = Vec.new()
+        for _ in 0..2u64 {
+            s.start_again()
+            s.pump()
+            let told: Vec<str> = Vec.new()
+            for e in s.appended { told.push(e.uuid.clone()) }
+            let entries = s.s.page(id, .None, 100).entries
+            assert entries.len() >= 2 && told.len() == 2
+            if entries.len() >= 2 && told.len() == 2 {
+                assert told[0] == entries[entries.len() - 2].uuid && told[1] == entries[entries.len() - 1].uuid
+            }
+            s.stop()
+        }
+        s.start_again()
+        let texts = s.texts(id)
+        assert texts.len() >= 2
+        if texts.len() >= 2 {
+            assert texts[texts.len() - 2] == "Assistant:書きはじめ。"
+            assert texts[texts.len() - 1] == "System:${antigravity().turn_cut()}"
+        }
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::in_a_relay_a_turn_is_told_as_cut_only_when_the_relay_ended_with_agy_while_gasho_daemon_was_away
+test "in a relay, a turn is told as cut only when the relay ended with agy while gasho-daemon was away" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.relayed(antigravity())?
+        let id = s.launch()
+        // One that ended meanwhile, and one that goes on.
+        let _ = s.send(id, "区切りて一")
+        assert s.until({ x => fk_received_prompt(x, id, "区切りて一") })
+        s.stop()
+        s.fk.let_go()
+        assert s.until({ x => fk_answered(x, id, 1) })
+        s.start_again()
+        assert s.idle(id)
+        let _ = s.send(id, "区切りて二")
+        assert s.until({ x => fk_received_prompt(x, id, "区切りて二") })
+        s.stop()
+        s.start_again()
+        assert s.info(id).status is .Busy
+        s.fk.let_go()
+        assert s.idle(id)
+        s.stop()
+        s.start_again()
+        s.pump()
+        assert fk_cuts(s, id) == "0 0"
+
+        let _ = s.send(id, "区切りて三")
+        assert s.until({ x => fk_received_prompt(x, id, "区切りて三") })
+        s.stop()
+        s.fk.end_latest()
+        assert s.until({ x => x.running_relays().is_empty() })
+        s.start_again()
+        s.pump()
+        assert fk_cuts(s, id) == "1 1"
+        s.stop()
+        s.start_again()
+        s.pump()
+        assert fk_cuts(s, id) == "1 1"
+        s.close()
+    }
+}

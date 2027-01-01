@@ -20,6 +20,10 @@ pub linear struct FkSetup {
     pub file: str
     pub cwd: str
     pub flavor: Flavor
+    /// What hosts the relays, with the setting acp-relay on (none: agents are gasho-daemon's children).
+    relay: Vec<FkHost>
+    /// How much the relays started from now on keep while nobody is attached (None: as usual).
+    pub keep: Option<u64>
 }
 
 priv fn fk_host(file: str, home: str) -> Host {
@@ -35,66 +39,160 @@ priv fn fk_host(file: str, home: str) -> Host {
     }
 }
 
-priv fn fk_sessions(flavor: Flavor, file: str, fk: Fk) -> (Sessions, std.sync.Channel<Happened>) needs { gasho.c.C } {
+/// The folder of the relays of the sessions kept in `file`.
+pub fn fk_relay_dir(file: str) -> str { "${gasho.util.parent(file)}/acp-relays/antigravity" }
+
+priv fn fk_sessions(flavor: Flavor, file: str, fk: Fk, relayed: Vec<FkHost>, keep: Option<u64>) -> (Sessions, std.sync.Channel<Happened>) needs { gasho.c.C } {
     let ch = std.sync.Channel.unbounded<Happened>()
     let sink = ch.sink()
     let relays: Vec<gasho.acp.relay.Relays> = Vec.new()
-    let s = Sessions.new(flavor, fk_host(file, ""), fk.launcher(), move sink, move relays)
+    let host = fk_host(file, "")
+    if !relayed.is_empty() {
+        relays.push(relayed[0].relays(fk_relay_dir(file), keep))
+        host.settings_dir = .Some(gasho.util.parent(file))
+    }
+    let s = Sessions.new(flavor, move host, fk.launcher(), move sink, move relays)
     (move s, move ch)
 }
 
+/// Sessions over `fk` without relays.
+pub fn fk_plain_sessions(flavor: Flavor, file: str, fk: Fk) -> (Sessions, std.sync.Channel<Happened>) needs { gasho.c.C } {
+    let none: Vec<FkHost> = Vec.new()
+    let made = fk_sessions(flavor, file, fk, none, .None)
+    fk_drop_hosts(move none)
+    move made
+}
+
+priv fn fk_drop_hosts(move hosts: Vec<FkHost>) {
+    match hosts.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move h => std.sys.Thread.join(h.close()) })
+    }
+}
+
 /// The sessions of `flavor`, over a stand-in of their own.
-pub fn FkSetup.of(flavor: Flavor) -> FkSetup needs { std.sys.Fs, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+pub fn FkSetup.of(flavor: Flavor) -> FkSetup needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
     let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
     let cwd = "${dir.path()}/work"
     let _ = try gasho.fsx.make_dirs(cwd, 0o777u32)
     let file = "${dir.path()}/antigravity-sessions.json"
     let fk = Fk.start()
-    let (s, heard) = fk_sessions(flavor, file, fk)
-    FkSetup { dir: move dir, fk: move fk, s: move s, heard: move heard, events: Vec.new(), appended: Vec.new(), turns: Vec.new(), ended: Vec.new(), commands: Vec.new(), logged_out: 0, file: file, cwd: cwd, flavor: flavor.clone() }
+    let relay: Vec<FkHost> = Vec.new()
+    let (s, heard) = fk_sessions(flavor, file, fk, relay, .None)
+    FkSetup { dir: move dir, fk: move fk, s: move s, heard: move heard, events: Vec.new(), appended: Vec.new(), turns: Vec.new(), ended: Vec.new(), commands: Vec.new(), logged_out: 0, file: file, cwd: cwd, flavor: flavor.clone(), relay: move relay, keep: .None }
 }
 
-pub fn FkSetup.agy() -> FkSetup needs { std.sys.Fs, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+/// The same, with the setting acp-relay on: the sessions' agents run in relays, hosted in this process.
+pub fn FkSetup.relayed(flavor: Flavor) -> FkSetup needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let t = FkSetup.of(flavor)?
+    t.relay.push(FkHost.start(t.fk))
+    t.remake()
+    t
+}
+
+/// The sessions made anew (with what `keep` says); nothing is loaded.
+pub fn FkSetup.remake(mut t: FkSetup) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    t.pump()
+    let (s, heard) = fk_sessions(t.flavor, t.file, t.fk, t.relay, t.keep)
+    let old = std.mem.replace(mut t.s, move s)
+    old.shutdown()
+    let was = std.mem.replace(mut t.heard, move heard)
+    was.close_drain({ move h => let _ = h })
+}
+
+/// gasho-daemon ends (as it does to be updated or stopped by the service): what runs in relays goes on.
+pub fn FkSetup.stop(mut t: FkSetup) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    t.pump()
+    // Nothing of the gasho-daemon that ended is left: sessions of another file take its place, never used.
+    let (s, heard) = fk_plain_sessions(t.flavor, "${t.file}.stopped", t.fk)
+    let old = std.mem.replace(mut t.s, move s)
+    old.shutdown()
+    let was = std.mem.replace(mut t.heard, move heard)
+    t.pump_of(was)
+}
+
+/// Takes what the gasho-daemon that ended told, then closes it.
+priv fn FkSetup.pump_of(mut t: FkSetup, move was: std.sync.Channel<Happened>) {
+    loop {
+        match was.try_recv() {
+            .Ok(h) => t.hear(move h)
+            .Err(_) => break
+        }
+    }
+    was.close_drain({ move h => let _ = h })
+}
+
+/// The relays that run.
+pub fn FkSetup.running_relays(t: FkSetup) -> Vec<str> needs { std.sys.Fs, std.sys.Threads, gasho.c.C } {
+    if t.relay.is_empty() { return Vec.new() }
+    let r = t.relay[0].relays(fk_relay_dir(t.file), .None)
+    let names = r.names()
+    r.release()
+    names
+}
+
+/// The relays started from now on speak `protocol`.
+pub fn FkSetup.speak(t: FkSetup, protocol: u64) needs { gasho.c.C } {
+    if !t.relay.is_empty() { t.relay[0].speak(protocol) }
+}
+
+pub fn FkSetup.agy() -> FkSetup needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
     FkSetup.of(antigravity())?
 }
 
-pub fn FkSetup.qwen() -> FkSetup needs { std.sys.Fs, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+pub fn FkSetup.qwen() -> FkSetup needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
     FkSetup.of(qwen())?
+}
+
+priv fn FkSetup.hear(mut t: FkSetup, move h: Happened) {
+    match move h {
+        .Event(e) => t.events.push(move e)
+        .Append { id: _, entries } => {
+            for e in entries { t.appended.push(e.clone()) }
+        }
+        .Turn { id: _, turn } => t.turns.push(move turn)
+        .TurnEnded { id: _, reply } => t.ended.push(move reply)
+        .Command { id, command } => t.commands.push("$id:$command")
+        .LoggedOut(_) => { t.logged_out += 1 }
+        _ => {}
+    }
 }
 
 /// Takes what was told since the last time.
 pub fn FkSetup.pump(mut t: FkSetup) {
     loop {
         let h = match t.heard.try_recv() { .Ok(h) => h, .Err(_) => break }
-        match move h {
-            .Event(e) => t.events.push(move e)
-            .Append { id: _, entries } => {
-                for e in entries { t.appended.push(e.clone()) }
-            }
-            .Turn { id: _, turn } => t.turns.push(move turn)
-            .TurnEnded { id: _, reply } => t.ended.push(move reply)
-            .Command { id, command } => t.commands.push("$id:$command")
-            .LoggedOut(_) => { t.logged_out += 1 }
-            _ => {}
-        }
+        t.hear(move h)
     }
 }
 
 /// gasho-daemon ends and starts again with what it kept.
 pub fn FkSetup.start_again(mut t: FkSetup) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
-    t.pump()
-    let (s, heard) = fk_sessions(t.flavor, t.file, t.fk)
-    let old = std.mem.replace(mut t.s, move s)
-    old.shutdown()
-    let was = std.mem.replace(mut t.heard, move heard)
-    was.close_drain({ move h => let _ = h })
+    t.remake()
     t.s.load()
 }
 
 pub fn FkSetup.close(move t: FkSetup) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
-    let FkSetup { dir, fk, s, heard, events: _, appended: _, turns: _, ended: _, commands: _, logged_out: _, file: _, cwd: _, flavor: _ } = move t
+    let FkSetup { dir, fk, s, heard, events: _, appended: _, turns: _, ended: _, commands: _, logged_out: _, file: _, cwd: _, flavor: _, relay, keep: _ } = move t
+    // The relays end with their sessions' agents.
     s.shutdown()
+    let hosts: Vec<std.sys.Thread<()>> = Vec.new()
+    let taken = move relay
+    while !taken.is_empty() {
+        match try taken.swap_remove(0) {
+            .Ok(h) => hosts.push(h.close())
+            .Err(_) => break
+        }
+    }
+    match taken.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move h => std.sys.Thread.join(h.close()) })
+    }
     fk.stop()
+    match hosts.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move h => std.sys.Thread.join(move h) })
+    }
     heard.close_drain({ move h => let _ = h })
     let _ = try dir.close()
 }

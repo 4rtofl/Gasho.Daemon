@@ -1,0 +1,356 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Orchestration switched by an input, and an input that outlives the session it was sent to (antigravity/tests.rs).
+namespace gasho.antigravity
+
+priv linear struct FkSwitchSend {
+    s: Sessions
+    id: str
+    text: str
+    on: bool
+    out: std.sync.Sink<gasho.proto.CommandResult>
+}
+
+priv fn fk_run_switch_send(move job: FkSwitchSend) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let FkSwitchSend { s, id, text, on, out } = move job
+    provide { std.mem.Arena } {
+        let _ = out.try_send(s.input(id, fk_said(text), fk_orchestration(on)))
+    }
+    out.release()
+    s.release()
+}
+
+priv fn fk_spawn_switch_send(move job: FkSwitchSend) -> std.sys.Thread<()> needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, fk_run_switch_send) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            fk_spawn_switch_send(move arg)
+        }
+    }
+}
+
+priv fn fk_orchestration(on: bool) -> AgySwitch {
+    AgySwitch { model: .None, agent_effort: .None, effort: .None, plan: .None, orchestration: .Some(on) }
+}
+
+/// Which of `methods` the agent received, in the order it did.
+priv fn fk_order(t: FkSetup, methods: Vec<str>) -> str {
+    let out: Vec<str> = Vec.new()
+    t.fk.world.with_mutex { mut w =>
+        for m in w.received {
+            if m.str_at("method") is .Some(x) {
+                if methods.contains(x) { out.push(x.clone()) }
+            }
+        }
+    }
+    std.text.join(out, ",")
+}
+
+priv fn fk_went(r: gasho.proto.CommandResult) -> bool {
+    r.ok && r.unapplied.is_none() && r.warning.is_none()
+}
+
+/// An input went without the switch of orchestration, and why is told with `why` in it.
+priv fn fk_went_without(r: gasho.proto.CommandResult, why: str) -> bool {
+    let only = match r.unapplied {
+        .Some(u) => u.len() == 1 && (u[0] is .Orchestration)
+        .None => false
+    }
+    r.ok && only && (r.warning ?? "".clone()).contains(why)
+}
+
+/// Sends `text` with `switch`, all of which is switched, and waits until its turn has ended.
+priv fn fk_sent_switched(mut t: FkSetup, id: str, text: str, switch: AgySwitch) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let n = t.fk.count("session/prompt")
+    assert fk_went(t.s.input(id, fk_said(text), switch))
+    assert t.until({ x => x.fk.count("session/prompt") == n + 1 })
+    assert t.idle(id)
+}
+
+/// The texts of the last prompt the agent was sent.
+priv fn fk_last_prompt(t: FkSetup) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let all = t.fk.received("session/prompt")
+    if all.is_empty() { return out }
+    let last = all[all.len() - 1u64].clone()
+    if last.get("params") is .Some(p) {
+        if p.get("prompt") is .Some(.Arr(blocks)) {
+            for b in blocks { out.push(b.str_at("text") ?? "".clone()) }
+        }
+    }
+    out
+}
+
+/// Keys for the tools gasho-daemon answers, and where to answer them.
+priv fn fk_keys(t: FkSetup) {
+    t.s.host.with_mutex { mut h =>
+        h.screen_keys = true
+        h.control_socket = .Some("/state/control.sock".clone())
+    }
+}
+
+/// What a session/load or session/resume gave the conversation: the words of its tools and the rule.
+priv fn fk_opened_with(m: gasho.json.Value) -> (str, str) {
+    (gasho.daemon.sessions.lt_at(m, "params.mcpServers.0.args.2"), gasho.daemon.sessions.lt_at(m, "params._meta.antigravity.systemPrompt.append"))
+}
+
+priv fn fk_text_json(s: str) -> str { gasho.json.write(gasho.json.Value.Str(s.clone())) }
+
+priv fn fk_opens(t: FkSetup, method: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for m in t.fk.received(method.clone()) { out.push(fk_opened_with(m).0.clone()) }
+    out
+}
+
+// Rust: antigravity::tests::a_session_started_without_the_orchestration_tools_is_opened_again_with_them_before_the_message_that_asks
+test "a session started without the orchestration tools is opened again with them before the message that asks" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        // One nothing was said in is loaded, not resumed.
+        for (open, used) in [("session/resume".clone(), true), ("session/load".clone(), false)] {
+            let s = FkSetup.agy()?
+            fk_keys(s)
+            let id = s.launch()
+            if used { fk_sent_switched(mut s, id, "一つめ", AgySwitch.none()) }
+            assert s.s.orchestration(id).is_none()
+            assert s.info(id).orchestration.is_none()
+            fk_sent_switched(mut s, id, "任せて", fk_orchestration(true))
+            assert fk_order(s, ["session/new".clone(), open.clone(), "session/prompt".clone()]).ends_with("${open},session/prompt")
+            let first = s.fk.received(open)
+            assert !first.is_empty()
+            let (words, rule) = fk_opened_with(first[0])
+            assert words == "\"orchestration\"" && rule == fk_text_json(gasho.mcp.ORCHESTRATION_RULE_TEXT)
+            assert s.s.orchestration(id) == .Some(true)
+            assert s.info(id).orchestration == .Some(true)
+            assert (match s.fk.conv(id) { .Some(c) => c.mode == "auto", .None => false })
+            assert s.until({ x => x.fk.running() == 1 })
+            let last = fk_last_prompt(s)
+            assert last.len() == 1u64 && last[0] == "任せて"
+
+            // agy does not keep a rule it was given so: it is given again with the tools.
+            s.s.hibernate_idle(0)
+            assert s.until({ x => x.fk.running() == 0 })
+            s.start_again()
+            fk_keys(s)
+            assert s.s.orchestration(id) == .Some(true)
+            s.s.wake(id)
+            assert s.until({ x => x.info(id).hibernation.is_none() })
+            let resumed = s.fk.received("session/resume")
+            assert !resumed.is_empty()
+            let (words, rule) = fk_opened_with(resumed[resumed.len() - 1u64])
+            assert words == "\"orchestration\"" && rule == fk_text_json(gasho.mcp.ORCHESTRATION_RULE_TEXT)
+            assert s.info(id).orchestration == .Some(true)
+            s.close()
+        }
+    }
+}
+
+priv fn fk_off(t: FkSetup, id: str) -> bool {
+    t.s.orchestration(id) == .Some(false) && t.info(id).orchestration.is_none()
+}
+
+// Rust: antigravity::tests::orchestration_switched_off_stays_so_over_a_restart_and_on_again_is_told_with_the_message
+test "orchestration switched off stays so over a restart, and on again is told with the message" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        fk_keys(s)
+        let id = match s.s.start(StartRequest { cwd: s.cwd.clone(), options: gasho.managed.StartOptions { orchestration: true } }) {
+            .Ok(x) => x.id.clone()
+            .Err(e) => e.clone()
+        }
+        assert s.info(id).orchestration == .Some(true)
+        // It has had them, and the rule, since its start.
+        fk_sent_switched(mut s, id, "一つめ", fk_orchestration(true))
+        let last = fk_last_prompt(s)
+        assert last.len() == 1u64 && last[0] == "一つめ"
+        fk_sent_switched(mut s, id, "二つめ", fk_orchestration(false))
+        assert s.fk.started() == 1
+        assert fk_off(s, id)
+
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        s.start_again()
+        fk_keys(s)
+        assert fk_off(s, id)
+        s.s.wake(id)
+        assert s.until({ x => x.info(id).hibernation.is_none() })
+        assert fk_off(s, id)
+
+        fk_sent_switched(mut s, id, "また任せて", fk_orchestration(true))
+        assert s.s.orchestration(id) == .Some(true)
+        let told = fk_last_prompt(s)
+        assert told.len() == 2u64
+        if told.len() == 2u64 {
+            assert told[0] == "また任せて"
+            assert !told[1].contains(gasho.mcp.ORCHESTRATION_RULE_TEXT)
+        }
+        fk_sent_switched(mut s, id, "続けて", AgySwitch.none())
+        let last = fk_last_prompt(s)
+        assert last.len() == 1u64 && last[0] == "続けて"
+        let by_person: Vec<str> = Vec.new()
+        for x in s.texts(id) {
+            if x.starts_with("User:") { by_person.push(x[5..x.len()].clone()) }
+        }
+        assert std.text.join(by_person, ",") == "一つめ,二つめ,また任せて,続けて"
+
+        // Nothing is opened again to switch it off: also while agy works.
+        let _ = s.send(id, "長く書いて")
+        assert s.until({ x => x.info(id).status is .Busy })
+        assert fk_went(s.s.input(id, fk_said("足して"), fk_orchestration(false)))
+        assert fk_off(s, id)
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::inputs_sent_while_the_session_wakes_open_it_once_with_the_orchestration_tools_and_the_last_switch_stays
+test "inputs sent while the session wakes open it once with the orchestration tools, and the last switch stays" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        for last in [true, false] {
+            let s = FkSetup.agy()?
+            fk_keys(s)
+            let id = s.hibernated()
+            s.fk.hold("session/resume")
+            s.s.wake(id)
+            assert s.until({ x => x.fk.count("session/resume") == 1 })
+            let ch = std.sync.Channel.unbounded<gasho.proto.CommandResult>()
+            let first = fk_spawn_switch_send(FkSwitchSend { s: s.s.share(), id: id.clone(), text: "任せて".clone(), on: true, out: ch.sink() })
+            assert s.until({ x => x.s.waiting_inputs() == 1 })
+            let second_ch = std.sync.Channel.unbounded<gasho.proto.CommandResult>()
+            let second = fk_spawn_switch_send(FkSwitchSend { s: s.s.share(), id: id.clone(), text: "続けて".clone(), on: last, out: second_ch.sink() })
+            assert s.until({ x => x.s.waiting_inputs() == 2 })
+            s.fk.release_held("session/resume")
+            std.sys.Thread.join(move first)
+            std.sys.Thread.join(move second)
+            assert (match try ch.recv() { .Ok(r) => fk_went(r), .Err(_) => false })
+            assert (match try second_ch.recv() { .Ok(r) => fk_went(r), .Err(_) => false })
+            ch.close_drain({ move x => let _ = x })
+            second_ch.close_drain({ move x => let _ = x })
+            assert s.until({ x => x.fk.count("session/prompt") == 3 })
+            assert s.idle(id)
+
+            // As it was, which was under way, then with them.
+            let opened = fk_opens(s, "session/resume")
+            assert std.text.join(opened, ",") == "null,\"orchestration\""
+            assert s.s.orchestration(id) == .Some(last)
+            assert s.info(id).orchestration == (if last { Option<bool>.Some(true) } else { Option<bool>.None })
+            s.close()
+        }
+    }
+}
+
+// Rust: antigravity::tests::a_session_that_cannot_be_opened_with_the_orchestration_tools_goes_on_without_them
+test "a session that cannot be opened with the orchestration tools goes on without them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        fk_keys(s)
+        let id = s.launch()
+        // agy would have to be ended.
+        let _ = s.send(id, "長く書いて")
+        assert s.until({ x => x.info(id).status is .Busy })
+        let r = s.s.input(id, fk_said("足して"), fk_orchestration(true))
+        assert fk_went_without(r, "作業中")
+        assert s.idle(id)
+        assert s.fk.count("session/prompt") == 2 && s.fk.started() == 1
+
+        s.fk.set({ mut w => w.refuse_open = 1 })
+        let r = s.s.input(id, fk_said("任せて"), fk_orchestration(true))
+        assert fk_went_without(r, "cannot start the MCP server")
+        assert s.until({ x => x.fk.count("session/prompt") == 3 })
+        assert s.idle(id)
+        assert s.s.orchestration(id).is_none() && s.info(id).orchestration.is_none()
+        assert (match s.fk.conv(id) { .Some(c) => c.mode == "auto", .None => false })
+
+        // Not even without them: the message waits, and the session says why.
+        s.fk.set({ mut w => w.refuse_open = 3 })
+        let r = s.s.input(id, fk_said("もう一度"), fk_orchestration(true))
+        assert fk_went_without(r, "cannot start the MCP server")
+        assert r.queued == .Some(true)
+        assert s.until({ x =>
+            let left: u64 = 1
+            x.fk.world.with_mutex { mut w => left = w.refuse_open }
+            left == 0
+        })
+        assert s.until({ x => x.info(id).resume_error.is_some() })
+        assert s.fk.count("session/prompt") == 3
+        s.s.wake(id)
+        assert s.until({ x => x.fk.count("session/prompt") == 4 })
+        let last = fk_last_prompt(s)
+        assert last.len() == 1u64 && last[0] == "もう一度"
+        assert s.s.orchestration(id).is_none()
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_session_removed_and_opened_again_while_an_input_switches_its_level_still_sends_what_it_is_given
+test "a session removed and opened again while an input switches its level still sends what it is given" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        s.fk.hold("session/set_config_option")
+        let ch = std.sync.Channel.unbounded<gasho.proto.CommandResult>()
+        let sink = ch.sink()
+        let s2 = s.s.share()
+        let first = fk_spawn_low(FkLow { s: move s2, id: id.clone(), out: move sink })
+        assert s.until({ x => fk_levels_set(x) == 1 })
+        // Removed, and opened again under the same id (a past conversation), meanwhile.
+        let kind = s.s.flavor_of().kind
+        s.s.inner.with_mutex { mut i =>
+            if i.index_of(id) is .Some(k) {
+                let saved = i.sessions[k].saved.clone()
+                let _ = try i.sessions.remove(k)
+                i.serial += 1
+                let serial = i.serial
+                saved.queue = Vec.new()
+                i.insert(Session.new(serial, saved, kind))
+            }
+        }
+        s.fk.release_held("session/set_config_option")
+        std.sys.Thread.join(move first)
+        assert (try ch.recv()) is .Ok(_)
+        ch.close_drain({ move x => let _ = x })
+        let _ = s.send(id, "入れ直した後")
+        assert s.until({ x =>
+            let found = false
+            for p in x.fk.received("session/prompt") {
+                if gasho.daemon.sessions.lt_at(p, "params.prompt.0.text") == "\"入れ直した後\"" { found = true }
+            }
+            found
+        })
+        s.close()
+    }
+}
+
+priv fn fk_levels_set(t: FkSetup) -> u64 {
+    let n: u64 = 0
+    for m in t.fk.received("session/set_config_option") {
+        if gasho.daemon.sessions.lt_at(m, "params.configId") == "\"thought_level\"" { n += 1 }
+    }
+    n
+}
+
+priv linear struct FkLow {
+    s: Sessions
+    id: str
+    out: std.sync.Sink<gasho.proto.CommandResult>
+}
+
+priv fn fk_run_low(move job: FkLow) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let FkLow { s, id, out } = move job
+    provide { std.mem.Arena } {
+        let _ = out.try_send(s.input(id, fk_said("下げて"), fk_effort("low")))
+    }
+    out.release()
+    s.release()
+}
+
+priv fn fk_spawn_low(move job: FkLow) -> std.sys.Thread<()> needs { std.sys.Threads, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, fk_run_low) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            fk_spawn_low(move arg)
+        }
+    }
+}

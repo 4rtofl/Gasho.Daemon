@@ -142,7 +142,7 @@ test "a turn cut as gasho-daemon was killed is told as it starts again" {
         })
         let kept = gasho.fsx.read_text(s.file) ?? "".clone()
         s.pump()
-        let (next, heard) = fk_sessions(s.flavor, s.file, s.fk)
+        let (next, heard) = fk_plain_sessions(s.flavor, s.file, s.fk)
         let old = std.mem.replace(mut s.s, move next)
         old.shutdown()
         let was = std.mem.replace(mut s.heard, move heard)
