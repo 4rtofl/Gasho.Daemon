@@ -4,6 +4,7 @@
 
 // The files of this area with tests.
 test {
+    _ = @import("capabilities_test.zig");
     _ = @import("automations_test.zig");
     _ = @import("automations_cli_test.zig");
     _ = @import("automations_run_test.zig");

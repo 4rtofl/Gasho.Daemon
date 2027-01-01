@@ -86,7 +86,11 @@ fn openTask(d: *Daemon, o: shells_mod.Opening, in: *hub.Incoming) Io.Cancelable!
     const cwd = cwd: {
         const c = d.session.central orelse break :cwd null;
         const info = c.trackedSession(arena.allocator(), m.session_id) catch |e| switch (e) {
-            error.Canceled => return error.Canceled,
+            // openBegun frees the id; it is not reached.
+            error.Canceled => {
+                d.session.shells.?.gpa.free(o.terminal);
+                return error.Canceled;
+            },
             else => break :cwd null,
         };
         break :cwd if (info) |i| i.cwd else null;
