@@ -468,7 +468,9 @@ pub const SESSION_USAGE: &str = "  session launch --cwd DIR [--name NAME] [--age
                                                    name, cwd, terminal, forkOf} as JSON
   session send <NAME|ID> (--text TEXT | --file FILE | -) [--at TIME]
                                                    type a message into a session Gasho started (while it works, a
-                                                   command such as /compact or !ls waits until it has ended).
+                                                   command such as /compact waits until it has ended). One that starts
+                                                   with ! goes to the agent as a message, not to the shell; so does
+                                                   the prompt of session launch and session fork.
                                                    --at keeps it and types it at TIME instead (2026-12-18T09:00+09:00;
                                                    without the offset, in this machine's time zone), also with no
                                                    screen open.

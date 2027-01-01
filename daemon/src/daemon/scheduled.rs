@@ -5,8 +5,9 @@
 // The messages sent to a session at a time (ScheduledMessage, schedule.create, schedule.edit, schedule.cancel,
 // `gasho-daemon session send --at`; 4rtofl/Gasho.Epic#849). gasho-daemon keeps
 // them in scheduled-messages.json beside managed.json, so that they are sent with no screen open and are still there
-// after a restart. At its time, a message is typed into its session as `gasho-daemon session send` types one: no
-// agent is asked anything to keep or send it.
+// after a restart. At its time, a message is typed into its session as `gasho-daemon session send` types one (but one
+// made from a screen that starts with "!" runs in Claude Code's shell, as it would from there): no agent is asked
+// anything to keep or send it.
 //
 // One whose time passed while gasho-daemon was stopped is not sent: it is "failed" when gasho-daemon starts. One whose
 // session is not there at its time, or that cannot be typed, is "failed" too. Those failed stay until cancelled, at most
@@ -29,6 +30,11 @@ use crate::util::{iso_time, js_len, now_ms};
 /// ones the person has yet to see, and refusing new messages for old failures would stop the feature until someone
 /// cleans the list.
 const MAX_FAILED: usize = 50;
+
+/// What the id of a message that the control socket was given begins with. It is kept in the id, not in a field of its
+/// own: a gasho-daemon from before this, when the person goes back to it, reads none of the messages in a file with a
+/// field it does not know.
+const FROM_CONTROL: &str = "control-";
 
 /// The longest the loop that sends them sleeps before it reads the clock again. Its sleep is measured on a clock that
 /// stops while the machine sleeps, so a message due meanwhile is sent within this once the machine wakes.
@@ -235,8 +241,8 @@ impl Daemon {
         (self.codex.has(id) || self.acp_has(id)).then(|| id.to_string())
     }
 
-    /// schedule.create.
-    pub(crate) fn schedule_create(&self, session_id: &str, text: &str, send_at: i64) -> CommandResult {
+    /// schedule.create, `from` a screen (InputFrom::Scheduled) or the control socket.
+    pub(crate) fn schedule_create(&self, session_id: &str, text: &str, send_at: i64, from: InputFrom) -> CommandResult {
         let now = now_ms();
         if send_at <= now {
             return error(PAST);
@@ -250,7 +256,10 @@ impl Daemon {
         let Some(session_id) = self.typable(session_id) else {
             return error("このセッションには予約できません。予約できるのは、Gasho から入力できるセッションだけです。");
         };
-        let id = random_uuid();
+        let mut id = random_uuid();
+        if from == InputFrom::Control {
+            id.insert_str(0, FROM_CONTROL);
+        }
         self.scheduled().add(ScheduledMessage {
             id: id.clone(),
             session_id,
@@ -348,6 +357,11 @@ impl Daemon {
             self.emit_scheduled();
             return;
         };
+        let from = if m.id.starts_with(FROM_CONTROL) {
+            InputFrom::Control
+        } else {
+            InputFrom::Scheduled
+        };
         let r = self
             .input_from(
                 &format!("scheduled-{}", m.id),
@@ -355,7 +369,7 @@ impl Daemon {
                 &m.text,
                 Switches::default(),
                 Vec::new(),
-                InputFrom::Control,
+                from,
             )
             .await;
         if r.ok {
@@ -660,7 +674,10 @@ mod tests {
     async fn a_message_whose_session_is_not_there_at_its_time_fails_with_why_and_is_kept_after_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let (d, mut sent) = with_session(dir.path());
-        assert!(d.schedule_create("s1", "続けて", now_ms() + 100).ok);
+        assert!(
+            d.schedule_create("s1", "続けて", now_ms() + 100, InputFrom::Scheduled)
+                .ok
+        );
         d.managed().remove("s1");
         d.start_scheduled();
         let failed = loop {

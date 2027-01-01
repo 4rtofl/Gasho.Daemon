@@ -4995,7 +4995,7 @@ fn a_scheduled_message_is_typed_into_its_session_at_its_time_as_session_send_typ
         let f = fixture();
         let (c, d) = with_panels(&f, &[]);
         d.start_scheduled();
-        let r = d.schedule_create(SID, "続けて", crate::util::now_ms() + 300);
+        let r = d.schedule_create(SID, "続けて", crate::util::now_ms() + 300, InputFrom::Scheduled);
         assert!(r.ok, "{:?}", r.error);
         // Kept, it types nothing and starts nothing: no agent is asked anything until its time.
         sleep(Duration::from_millis(100)).await;
@@ -5016,8 +5016,14 @@ fn a_scheduled_message_whose_time_was_changed_is_typed_then_and_a_cancelled_one_
         let (c, d) = with_panels(&f, &[]);
         d.start_scheduled();
         let now = crate::util::now_ms();
-        let moved = d.schedule_create(SID, "あとで", now + 200).scheduled_id.unwrap();
-        let cancelled = d.schedule_create(SID, "取り消し", now + 200).scheduled_id.unwrap();
+        let moved = d
+            .schedule_create(SID, "あとで", now + 200, InputFrom::Scheduled)
+            .scheduled_id
+            .unwrap();
+        let cancelled = d
+            .schedule_create(SID, "取り消し", now + 200, InputFrom::Scheduled)
+            .scheduled_id
+            .unwrap();
         assert!(d.schedule_edit(&moved, now + 600).ok);
         assert!(d.schedule_cancel(&cancelled).ok);
         sleep(Duration::from_millis(400)).await;
