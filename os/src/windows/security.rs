@@ -19,8 +19,8 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation, OWNER_SECURITY_INFORMATION,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY,
-    TOKEN_USER, TokenElevation, TokenUser,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_OWNER,
+    TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenOwner, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -77,10 +77,20 @@ pub fn user() -> io::Result<&'static str> {
         return Ok(u);
     }
     let buf = token(TokenUser)?;
-    let mut text = null_mut();
     // SAFETY: GetTokenInformation wrote a TOKEN_USER, whose SID is in the buffer too.
-    done(unsafe { ConvertSidToStringSidW((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text) })?;
-    Ok(USER.get_or_init(|| take_text(text)))
+    let sid = unsafe { sid_text((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid) }?;
+    Ok(USER.get_or_init(|| sid))
+}
+
+/// A SID as text ("S-1-5-…").
+///
+/// # Safety
+/// `sid` is one the system wrote, and lives through the call.
+unsafe fn sid_text(sid: PSID) -> io::Result<String> {
+    let mut text = null_mut();
+    // SAFETY: as the caller says.
+    done(unsafe { ConvertSidToStringSidW(sid, &mut text) })?;
+    Ok(take_text(text))
 }
 
 /// Whether this process has an administrator's rights (it was started "as administrator").
@@ -229,12 +239,33 @@ pub fn is_private(path: &Path) -> io::Result<bool> {
     Ok(lets_only(&sddl_of(path, DACL_SECURITY_INFORMATION)?, user()?))
 }
 
-/// Whether `path` is this user's own, or, as Windows makes it for an administrator, the administrators'.
+/// Whether `path` is this user's own: theirs, or of whom Windows makes what they make the property of (the
+/// administrators, for one of them).
 pub fn is_own(path: &Path) -> io::Result<bool> {
-    let owner = sddl_of(path, OWNER_SECURITY_INFORMATION)?;
-    let owner = owner.strip_prefix("O:").unwrap_or(&owner);
-    let user = user()?;
-    Ok(owner == user || (owner == "LA" && user.ends_with("-500")) || (is_elevated() && owner == "BA"))
+    let (mut owner, mut sd): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
+    // SAFETY: the path ends with a 0, and the owner is in the descriptor, which is written.
+    let r = unsafe {
+        GetNamedSecurityInfoW(
+            wide(path).as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut sd,
+        )
+    };
+    if r != 0 {
+        return Err(io::Error::from_raw_os_error(r as i32));
+    }
+    let _free = Local(sd);
+    // SAFETY: in the descriptor, which lives to the end.
+    let owner = unsafe { sid_text(owner) }?;
+    let buf = token(TokenOwner)?;
+    // SAFETY: GetTokenInformation wrote a TOKEN_OWNER, whose SID is in the buffer too.
+    let makes = unsafe { sid_text((*buf.as_ptr().cast::<TOKEN_OWNER>()).Owner) }?;
+    Ok(owner == user()? || owner == makes)
 }
 
 #[cfg(test)]
