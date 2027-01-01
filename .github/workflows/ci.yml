@@ -355,6 +355,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.light != 'true' }}
     runs-on: windows-latest
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -387,9 +388,23 @@ jobs:
       - if: ${{ !cancelled() }}
         name: the tests' components
         run: sh scripts/probes.sh >>"$GITHUB_ENV"
+      # cargo-nextest runs each test in a process of its own, with a time limit (.config/nextest.toml), and says at once
+      # how each ended: one that hangs is ended and named, and does not keep what the others said from the log.
+      - if: ${{ !cancelled() }}
+        name: cargo-nextest
+        env:
+          VERSION: 0.9.155
+          SHA256: b587e0589dc53fab9054eda963897cebc7f8a185732213a61c6e3cc0bd694328
+        run: |
+          file="cargo-nextest-$VERSION-x86_64-pc-windows-msvc.tar.gz"
+          curl -fsSL --retry 3 -o "$file" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/$file"
+          echo "$SHA256  $file" | sha256sum -c -
+          tar -xzf "$file" -C ~/.cargo/bin
+          rm "$file"
       - if: ${{ !cancelled() }}
         name: test
-        run: cargo test --workspace --locked --no-fail-fast -- --test-threads=8
+        timeout-minutes: 25
+        run: cargo nextest run --workspace --locked --no-fail-fast
 
   # The release's files for Windows, built as darwin-arm64's are in the job darwin (the profile ci), with the next version
   # the update updates to; then what a working server does with them (scripts/check-windows.ps1): install.ps1, what starts
@@ -400,6 +415,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.light != 'true' && github.event_name == 'pull_request' }}
     runs-on: windows-latest
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -438,6 +454,7 @@ jobs:
           cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
           native\windows-x64\gasho-plugin-host.exe check plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm
       - name: install, update and uninstall, as a user without rights
+        timeout-minutes: 15
         run: ./scripts/check-windows-as.ps1
 
   # The files of a release, as the release builds them: gasho-daemon and gasho-terminal-host for each machine, built on
