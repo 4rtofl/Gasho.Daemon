@@ -1181,6 +1181,70 @@ export interface SessionCvp {
   source: CvpSource;
 }
 
+/**
+ * What gasho-daemon installs and logs in on its working server (canSetUpTools, 4rtofl/Gasho.Epic#2163): the agents, Git
+ * and the GitHub CLI.
+ */
+export type SetupToolId = "claude" | "codex" | "antigravity" | "qwen" | "git" | "gh";
+
+/**
+ * How far an installation is. waiting: another one is under way (they go one at a time, since several write the same
+ * shell's settings). downloading: its installer, or the program itself, is being fetched. installing: the installer
+ * runs. checking: the program installed is asked its version. failed: it ended without it (SetupInstall.error); it can be
+ * asked for again.
+ */
+export type SetupInstallState = "waiting" | "downloading" | "installing" | "checking" | "failed";
+
+/** An installation asked for with setup.install, until the tool is installed. */
+export interface SetupInstall {
+  state: SetupInstallState;
+  /** When it was asked for (ms since the epoch, the working server's clock). */
+  startedAt: Int;
+  /** Why it failed, for the person: only when `state` is "failed". */
+  error?: string;
+}
+
+/** Who Git says made a commit, in the working server's global configuration (`git config --global`). */
+export interface GitIdentity {
+  name?: string;
+  email?: string;
+}
+
+/**
+ * A tool on a working server, as setup.get answers and setup.tool tells it. Nothing of it is kept by the Gasho server:
+ * a screen asks for it (setup.get) when it opens and when the working server connects again.
+ */
+export interface SetupTool {
+  id: SetupToolId;
+  /** gasho-daemon finds it. An installed one is never installed again. */
+  installed: boolean;
+  /** Its version, when it told it. */
+  version?: string;
+  /**
+   * Whether it is logged in. Of an agent: with its default account, which new sessions use (MachineInfo.accounts has
+   * them all; one added with account.login.start is made the default with account.default.set). Of Qwen Code: whether a
+   * way to sign in is chosen in its settings. Of the GitHub CLI: to github.com. Absent while it is not installed, and
+   * for Git.
+   */
+  login?: AgentStatus;
+  /**
+   * It can be logged in from Gasho: an agent with account.login.start, the GitHub CLI with setup.github.login. Absent
+   * for Git and for Qwen Code, which is signed in only from its own screen (`/auth`) or its settings.
+   */
+  canLogin?: boolean;
+  /**
+   * It is not installed, and gasho-daemon cannot do it alone: the command the person runs on the working server as its
+   * administrator, which installs it (Git) or a program its installer needs. Then ask again.
+   */
+  manualCommand?: string;
+  /** The installation under way, or the last one while it failed. */
+  install?: SetupInstall;
+  /** The GitHub CLI: the login under way, or the one that failed (AccountLogin.error) until it is given up. */
+  githubLogin?: AccountLogin;
+  /** Git: what its global configuration has. */
+  identity?: GitIdentity;
+}
+
 /** A working server: a machine that runs Claude Code and gasho-daemon. */
 export interface MachineInfo {
   /** Id issued when the machine was registered. */
@@ -1241,6 +1305,11 @@ export interface MachineInfo {
    * (worktree.removed). Absent from an older one.
    */
   canCheckWorktrees?: boolean;
+  /**
+   * Whether gasho-daemon answers setup.get, setup.install, setup.git, setup.github.login and setup.github.login.cancel,
+   * and sends setup.tool (4rtofl/Gasho.Epic#2163). Absent from an older one.
+   */
+  canSetUpTools?: boolean;
   /** Whether gasho-daemon lists the skills and custom commands a session's Claude Code reads (session.skills). */
   canListSkills?: boolean;
   /** Whether gasho-daemon reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get). */
@@ -4213,6 +4282,8 @@ export type DaemonToHub =
       canRemoveWorktree?: boolean;
       /** Answers worktree.check, and sends worktree.removed. */
       canCheckWorktrees?: boolean;
+      /** Answers setup.get, setup.install, setup.git and setup.github.login(.cancel), and sends setup.tool. */
+      canSetUpTools?: boolean;
       /** Answers session.skills. */
       canListSkills?: boolean;
       /** Answers usage.get. */
@@ -4311,6 +4382,12 @@ export type DaemonToHub =
    * alone says that a worktree is gone (4rtofl/Gasho.Epic#1082).
    */
   | { type: "worktree.removed" }
+  /**
+   * A tool as it is now: sent at each step of an installation or a login of the GitHub CLI that a screen asked for
+   * (setup.install, setup.github.login), and once Git's identity was set. The Gasho server passes it on to every screen
+   * and keeps nothing of it.
+   */
+  | { type: "setup.tool"; tool: SetupTool }
   /**
    * The automations (MachineInfo.automations): sent once connected, and whenever they change.
    */
@@ -4676,6 +4753,8 @@ export type HubToClient =
   | { type: "automationRun"; machine: string; run: AutomationRun }
   /** The working server `machine` removed a worktree (DaemonToHub's worktree.removed), to every screen. */
   | { type: "worktree.removed"; machine: string }
+  /** A tool of the working server `machine` as it is now (DaemonToHub's setup.tool), to every screen. */
+  | { type: "setup.tool"; machine: string; tool: SetupTool }
   | { type: "machine.removed"; id: string }
   | ({ type: "transcript.page"; machine: string; sessionId: string } & TranscriptPage)
   | { type: "transcript.append"; machine: string; sessionId: string; entries: TranscriptEntry[] }
@@ -5216,6 +5295,32 @@ export type SessionCommand =
    */
   | { type: "worktree.check"; paths: string[] }
   /**
+   * The tools of the working server as they are now (the result's `setupTools`, every SetupToolId). It only looks.
+   * Answered within 35 seconds. This one and the setup.* below go only to a gasho-daemon that says canSetUpTools.
+   */
+  | { type: "setup.get" }
+  /**
+   * Installs a tool the official way of its maker, for the working server's user. `termsAccepted`: the person agreed to
+   * the terms of that product on the screen; without true, nothing is installed and the result says why. Answered once
+   * it has begun (`ok`; its steps follow with setup.tool), or, without beginning: `ok` when it is installed already, and
+   * not when the person is to run a command first (SetupTool.manualCommand). The result has the tool (`setupTools`).
+   * Several can be asked for: one that fails stops none of the others, and can be asked for again.
+   */
+  | { type: "setup.install"; tool: SetupToolId; termsAccepted?: boolean }
+  /**
+   * Sets Git's user.name (1 to 200 characters) and user.email (up to 320, with an "@") in the global configuration. The
+   * result has Git (`setupTools`). Neither is written in a log.
+   */
+  | { type: "setup.git"; name: string; email: string }
+  /**
+   * Logs the GitHub CLI in to github.com with a device code: the result's `login` has the code (`userCode`) to type on
+   * the page `url`. The login ends by itself, told with setup.tool (SetupTool.login, or `githubLogin` with its error).
+   * One at a time: another one that starts gives the one under way up.
+   */
+  | { type: "setup.github.login" }
+  /** Gives a login of the GitHub CLI up. */
+  | { type: "setup.github.login.cancel"; loginId: string }
+  /**
    * Starts logging in a new account of `agent` with the agent's own CLI (canManageAccounts): answered once the CLI has
    * given the URL to open (`login`), within 10 seconds. The account is saved, and listed, once the login is over (with
    * capabilities). One login per agent at a time: another one that starts gives the one under way up. At most 20
@@ -5360,6 +5465,8 @@ export interface CommandResult {
   changes?: WorktreeChanges;
   /** worktree.check: the paths asked about whose folder is not there, each as it was asked. */
   gone?: string[];
+  /** setup.get: every tool. setup.install, setup.git: the one it was about, also when it was refused for what it is. */
+  setupTools?: SetupTool[];
   /** session.skills: what can be typed after "/", by name. */
   skills?: SkillInfo[];
   /** repo.cloneable: the repositories, the latest pushed first. */
@@ -5370,7 +5477,7 @@ export interface CommandResult {
   githubError?: GitHubRefsError;
   /** github.refs.resolve: the repository resolved for each bare `#number` asked (`repo` null when not an issue/PR or unknown). */
   resolvedGitHubRefs?: ResolvedGitHubRef[];
-  /** account.login.start: the login, with the URL to open. */
+  /** account.login.start, setup.github.login: the login, with the URL to open. */
   login?: AccountLogin;
   /** account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again. */
   stoppedTurns?: Int;

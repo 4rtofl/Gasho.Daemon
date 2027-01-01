@@ -80,6 +80,7 @@ fn the_messages_gasho_hub_sends_are_read_and_written_as_they_came() {
         "event": {"kind": "review", "at": 900, "repo": "4rtofl/app", "number": 17}, "sessionId": "s1"});
     let mut machine = snapshot()["machines"][0].clone();
     machine["canCheckWorktrees"] = json!(true);
+    machine["canSetUpTools"] = json!(true);
     for m in [
         json!({"type": "automationRun", "machine": "m", "run": run}),
         json!({"type": "beta", "beta": {"channel": "beta", "features": [], "concluded": []}}),
@@ -92,6 +93,13 @@ fn the_messages_gasho_hub_sends_are_read_and_written_as_they_came() {
         json!({"type": "command.result", "requestId": "r", "machine": "m", "result": {"ok": true, "gone": ["/w/"]}}),
         json!({"type": "command.result", "requestId": "r", "machine": "m", "result": {"ok": true, "gone": []}}),
         json!({"type": "worktree.removed", "machine": "m"}),
+        json!({"type": "setup.tool", "machine": "m", "tool": {"id": "claude", "installed": false, "canLogin": true,
+            "install": {"state": "failed", "startedAt": 1000, "error": "e"}}}),
+        json!({"type": "setup.tool", "machine": "m", "tool": {"id": "gh", "installed": true, "version": "2.108.0",
+            "login": "loginRequired", "canLogin": true, "githubLogin": {"loginId": "l", "userCode": "ABCD-1234",
+            "url": "https://github.com/login/device", "needsCode": false, "startedAt": 1000}}}),
+        json!({"type": "command.result", "requestId": "r", "machine": "m", "result": {"ok": false, "error": "e",
+            "setupTools": [{"id": "git", "installed": false, "manualCommand": "sudo dnf install -y git"}]}}),
         json!({"type": "terminal.output", "terminal": "t", "data": "x", "reset": true}),
         json!({"type": "plugin.response", "requestId": "r", "result": null}),
         json!({"type": "browser.closed", "view": "v", "error": "e"}),
@@ -114,6 +122,11 @@ fn the_messages_a_screen_sends_are_read_and_written_as_they_came() {
         json!({"type": "worktree.place", "requestId": "r", "machine": "m", "path": "/w", "heading": null}),
         json!({"type": "worktree.remove", "requestId": "r", "machine": "m", "path": "/w", "force": true}),
         json!({"type": "worktree.check", "requestId": "r", "machine": "m", "paths": ["/w/", "/v"]}),
+        json!({"type": "setup.get", "requestId": "r", "machine": "m"}),
+        json!({"type": "setup.install", "requestId": "r", "machine": "m", "tool": "qwen", "termsAccepted": true}),
+        json!({"type": "setup.git", "requestId": "r", "machine": "m", "name": "n", "email": "a@example.invalid"}),
+        json!({"type": "setup.github.login", "requestId": "r", "machine": "m"}),
+        json!({"type": "setup.github.login.cancel", "requestId": "r", "machine": "m", "loginId": "l"}),
         json!({"type": "session.input", "requestId": "r", "machine": "m", "sessionId": "s1", "text": "続けて"}),
         json!({"type": "ping"}),
     ] {
