@@ -1040,7 +1040,7 @@ priv fn add_records(file: str, records: Vec<str>) needs { std.sys.Fs, gasho.c.C 
 }
 
 /// The session's transcript, empty, followed once it has been read.
-priv fn followed_file(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, dir: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn followed_file(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, dir: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     try { gasho.fsx.make_dirs("$dir/claude/projects/p", 0o700u32)? } catch { _ => {} }
     let file = "$dir/claude/projects/p/$SID.jsonl"
     write_file(file, "")
@@ -1053,7 +1053,7 @@ priv fn followed_file(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
     file
 }
 
-priv fn spin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn spin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     gasho.rt.after(mut l, "test.until", "", ms, 0u64)
     loop {
         match gasho.rt.next(mut l) {
@@ -1071,7 +1071,7 @@ priv fn spin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     }
 }
 
-priv fn poll(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn poll(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     read_tails_now(mut d, mut l)
     spin(mut d, mut l, 50u64)
 }
@@ -1086,7 +1086,7 @@ priv fn without_name(mut d: gasho.daemon.Daemon) {
 }
 
 test "a session started without a name is named after its first message in gasho at once, and the rename waits" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Busy)
@@ -1118,7 +1118,7 @@ test "a session started without a name is named after its first message in gasho
 }
 
 test "the name from the first message gives way to a name given in the terminal" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Idle)
@@ -1138,7 +1138,7 @@ test "the name from the first message gives way to a name given in the terminal"
 }
 
 test "after a restart a rename lost with the queue is sent again and a recorded name ends it" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Idle)
@@ -1169,7 +1169,7 @@ priv fn queued_command(uuid: str, prompt: str) -> Vec<str> {
 }
 
 test "a text with files taken late while claude works is found in the transcript" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Busy)
@@ -2152,7 +2152,7 @@ test "every reason an answer is refused for is two sentences at most and does no
 }
 
 test "fast mode follows the latest of the transcript and the status line" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-busy-")?
         defer dir.close() catch { _ => {} }
         let d = busy_daemon(dir.path(), .Idle)

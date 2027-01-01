@@ -41,7 +41,7 @@ priv fn held_daemon(dir: str) -> Daemon needs { std.sys.Fs, std.sys.Clock, gasho
 }
 
 /// The main loop for `ms`: the hook socket is served and the answers are sent.
-priv fn serve_for(mut h: HookListeners, mut none: Vec<gasho.listen.Listener>, mut d: Daemon, mut l: gasho.rt.Loop<Event>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn serve_for(mut h: HookListeners, mut none: Vec<gasho.listen.Listener>, mut d: Daemon, mut l: gasho.rt.Loop<Event>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     flush_replies(mut h, mut none, mut l, mut d)
     gasho.rt.after(mut l, "test.until", "", ms, 0u64)
     loop {
@@ -98,7 +98,7 @@ priv fn hook_body(name: str) -> str {
 }
 
 test "the hook server holds a hook until it is answered and answers others at once" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-hook-")?
         defer dir.close() catch { _ => {} }
         let d = held_daemon(dir.path())
@@ -160,7 +160,7 @@ priv fn value_of(text: str) -> gasho.json.Value {
 }
 
 test "the hook server answers a pre tool use only when claude code may go on with the tool call" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-hook-")?
         defer dir.close() catch { _ => {} }
         let d = held_daemon(dir.path())

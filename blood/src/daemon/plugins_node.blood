@@ -88,7 +88,9 @@ priv fn find_node() -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena 
 
 /// A connected pair of stream sockets: (ours, the child's), made with a socket file that is gone at once.
 priv fn socket_pair(serial: u64) -> Result<(i32, i32), str> needs { std.sys.Fs, std.sys.Process, gasho.c.C, std.mem.Arena } {
-    let base = gasho.c.env_non_empty("TMPDIR") ?? "/tmp".clone()
+    // A socket's path holds about 100 bytes: under a long TMPDIR there would be none.
+    let tmp = gasho.c.env_non_empty("TMPDIR") ?? "/tmp".clone()
+    let base = if tmp.len() > 60 { "/tmp".clone() } else { tmp.clone() }
     let dir = "$base/gasho-plugin-${std.sys.Process.pid()}-$serial"
     let made = try { gasho.wasm.make_private_dir(dir)? }
     match made {
@@ -253,7 +255,7 @@ priv fn call_over(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
 // ---- reading --------------------------------------------------------------------------------------------------------
 
 /// Reads what is there of one descriptor. True at its end.
-priv fn read_pipe(fd: i32, mut rx: std.bytes.Bytes) -> bool needs { gasho.c.C } {
+fn read_pipe(fd: i32, mut rx: std.bytes.Bytes) -> bool needs { gasho.c.C } {
     let chunk: Vec<u8> = []
     for _ in 0..65536 { chunk.push(0u8) }
     let rounds: u64 = 0
@@ -294,7 +296,9 @@ priv fn log_lines(plugin: str, lines: Vec<str>) needs { std.sys.Stdio, std.sys.C
 }
 
 /// A descriptor of a part can be read. True when `token` was one of theirs.
-pub fn on_fd(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, token: u64) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn on_fd(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, token: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    // The components' engine has something: after_event reads it.
+    if token == d.plugins.engine_token && token != 0u64 { return true }
     for i in 0..d.plugins.procs.len() {
         let serial = d.plugins.procs[i].serial
         if d.plugins.procs[i].socket.token == token {
@@ -447,7 +451,7 @@ priv fn gh(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>,
     }
 }
 
-fn gh_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, key: str, serial: u64, write: bool, move code: Option<str>, number: Option<i64>, killed: Option<bool>, move message: Option<str>, stdout: str, stderr: str) needs { std.sys.Poll, std.sys.Clock, gasho.c.C } {
+fn gh_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, key: str, serial: u64, write: bool, move code: Option<str>, number: Option<i64>, killed: Option<bool>, move message: Option<str>, stdout: str, stderr: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let ok = message.is_none()
     if !write {
         let answer: Result<gasho.github.ExecOutput, gasho.github.ExecError> = match message {
@@ -464,6 +468,19 @@ fn gh_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>,
         }
         let w = match try d.plugins.gh_waits.remove(i) { .Ok(w) => move w, .Err(_) => { return } }
         if w.write_repo is .Some(repo) { gasho.github.written(mut d.plugins.gh, repo) }
+        if w.proc == 0u64 {
+            let answer: Result<gasho.github.ExecOutput, gasho.github.ExecError> = match message {
+                .None => .Ok(gasho.github.ExecOutput { stdout: stdout.clone(), stderr: stderr.clone() })
+                .Some(m) => {
+                    let exit: Option<gasho.github.ExecCode> = .None
+                    if code is .Some(c) { exit = Option.Some(gasho.github.ExecCode.Name(c.clone())) }
+                    if number is .Some(n) { exit = Option.Some(gasho.github.ExecCode.Number(n)) }
+                    .Err(gasho.github.ExecError { message: m.clone(), code: move exit, killed: killed, stdout: stdout.clone(), stderr: stderr.clone() })
+                }
+            }
+            component_gh(mut d, mut l, w.id, move answer)
+            continue
+        }
         let told: Option<gasho.proto.ToHostCode> = match code {
             .Some(s) => .Some(.V1(s.clone()))
             .None => match number { .Some(n) => .Some(.V0(n)), .None => .None }
@@ -565,8 +582,18 @@ fn on_process_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
 }
 
 /// Before gasho-daemon ends: every part is told to stop and waited for, then killed.
-pub fn stop_all(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+pub fn stop_all(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     d.plugins.closed = true
+    d.plugins.wasm.stop_all()
+    let end = std.sys.Clock.now() + STOP_MS * 1000000 * 3u64
+    while d.plugins.wasm.stopping() && std.sys.Clock.now() < end {
+        d.plugins.wasm.events()
+        d.plugins.wasm.fire()
+        say(mut d)
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    d.plugins.wasm.events()
+    say(mut d)
     let serials: Vec<u64> = []
     for p in d.plugins.procs { serials.push(p.serial) }
     for n in serials { send_to(mut d, mut l, n, .Stop) }

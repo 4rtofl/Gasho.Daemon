@@ -261,7 +261,7 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
             for f in q.features {
                 if gasho.proto.HubFeature.write(f).as_str() is .Some(s) { features.push(s.clone()) }
             }
-            if features.contains("plugin.hub".clone()) { note_unported(mut d, "relays_hub_calls of the plugins' components") }
+            d.plugins.wasm.relays_hub_calls = features.contains("plugin.hub".clone())
             d.sessions.sent.features(features)
             .None
         }
@@ -381,7 +381,7 @@ pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 
 /// A hook of Claude Code. To hold its answer (a question, a permission request) give false: the answer then goes with
 /// `d.answer_hook(id, body)`.
-pub fn on_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, p: gasho.json.Value) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn on_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, p: gasho.json.Value) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     // Held first, then passed on, as hooks.ts does.
     let answer_now = !hold_hook(mut d, id, p)
     if !is_from_plugin(d, p) { hook(mut d, mut l, p) }
@@ -391,7 +391,7 @@ pub fn on_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
 }
 
 /// The part of on_hook after holding (daemon.rs on_hook).
-pub fn hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, p: gasho.json.Value) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, p: gasho.json.Value) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     hook_seen(mut d, p)
     note_transcript_path(mut d, p)
     note_permission_mode(mut d, p)

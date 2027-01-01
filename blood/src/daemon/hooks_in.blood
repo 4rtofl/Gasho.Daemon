@@ -55,13 +55,13 @@ pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.confi
     .Ok(HookListeners { listeners: listeners, ways: ways, rejected_at: 0u64 })
 }
 
-pub fn on_hook_socket(mut h: HookListeners, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, token: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn on_hook_socket(mut h: HookListeners, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, token: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     for i in 0..h.listeners.len() {
         serve_hooks(mut h.listeners[i], mut l, mut d, h.ways[i], mut h.rejected_at, token)
     }
 }
 
-priv fn serve_hooks(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, via: gasho.hooks.Via, mut rejected_at: u64, token: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn serve_hooks(mut s: gasho.listen.Listener, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, via: gasho.hooks.Via, mut rejected_at: u64, token: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let news = match s.ready(mut l, token) { .Some(n) => n, .None => { return } }
     if s.is_held(news.id) {
         if news.ended {

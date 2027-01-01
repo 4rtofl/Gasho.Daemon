@@ -1,0 +1,366 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// wasm_plugins/tests.rs: the rules of process and gh, the limits, and the views.
+
+namespace gasho.daemon.components
+
+// Rust: gh_reads_a_text_the_part_wrote_to_its_data_dir
+test "gh reads a text the part wrote to its data-dir" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            fake_gh(r.dir, "#!/bin/sh\nran='${r.dir}/gh-ran'\necho \"$$1 $$2 $$3\" >>\"$$ran\"\nfor a; do case $$a in --body-file=*) cat \"$${a#*=}\" >>\"$$ran\";; esac; done\n")
+            r.start()
+            let file = "${r.dir}/data/probe/body.md"
+            assert text_of(r.call("write", "{\"path\":\"$file\",\"text\":\"本文\"}"), "text") == "本文"
+            let said = r.write_call("gh-write", "{\"args\":[\"pr\",\"comment\",\"12\",\"--repo\",\"o/r\",\"--body-file=$file\"],\"repo\":\"o/r\"}")
+            assert at(said, "error") == "" || at(said, "error") == "null"
+            assert (gasho.fsx.read_text("${r.dir}/gh-ran") ?? "".clone()) == "pr comment 12\n本文"
+        }
+    }
+}
+
+// Rust: process_keeps_no_more_than_64_mb_of_a_stream
+test "process keeps no more than 64 MB of a stream" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry("probe", r.sha, ["process"], ["head"])])
+            r.running("probe")
+            for (max, len, over) in [(1000u64, 1000u64, 0u64), (1000u64, 1001u64, 1000u64), (104857600u64, 67108864u64, 0u64), (104857600u64, 67108865u64, 67108864u64), (4294967295u64, 67108865u64, 67108864u64)] {
+                // Under AddressSanitizer 64 MB take longer than a call is given by itself.
+                let id = r.send("probe", "run", "{\"command\":\"head\",\"args\":[\"-c\",\"$len\",\"/dev/zero\"],\"maxOutput\":$max,\"lengths\":true}", 120000i64, false)
+                let said = ok_of(r.answer_of("probe", "run", id))
+                if over == 0 {
+                    assert at(said, "stdout") == "$len" && at(said, "stderr") == "0"
+                } else {
+                    assert text_of(said, "error") == "head の出力が $over バイトを超えました。" && at(said, "killed") == "true"
+                }
+            }
+        }
+    }
+}
+
+// Rust: process_gives_only_the_variables_of_the_list
+test "process gives only the variables of the list" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry("probe", r.sha, ["process"], ["sh"])])
+            r.running("probe")
+            let made = "${r.dir}/made"
+            for name in ["PATH", "GIT_SSH_COMMAND", "PROBE"] {
+                for method in ["run", "spawn"] {
+                    let said = r.call(method, "{\"command\":\"sh\",\"args\":[\"-c\",\"touch '$made'\"],\"env\":{\"LANG\":\"C\",\"$name\":\"/tmp\"}}")
+                    assert text_of(said, "error").ends_with(name) && at(said, "forPerson") == "true"
+                }
+            }
+            assert !gasho.fsx.lexists(made)
+            for method in ["run", "spawn"] {
+                let said = r.call(method, "{\"command\":\"sh\",\"args\":[\"-c\",\"echo $$NO_COLOR $$LC_ALL\"],\"env\":{\"NO_COLOR\":\"1\",\"LC_ALL\":\"C\"}}")
+                assert text_of(said, "stdout") == "1 C\n"
+            }
+        }
+    }
+}
+
+// Rust: process_runs_the_program_on_path_and_not_one_of_the_data_dir
+test "process runs the program on PATH and not one of the data-dir" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry("probe", r.sha, ["process"], ["echo", "gasho-no-such-command", "sh"])])
+            r.running("probe")
+            for name in ["echo", "gasho-no-such-command"] {
+                gasho.testhost.write_program("${r.dir}/data/probe/$name", "#!/bin/sh\nprintf 'of the data-dir'\n")
+            }
+            assert r.run("echo", "[\"hi\"]") == "hi\n"
+            // The programs it runs in turn look in the same folders: PATH's absolute ones.
+            let parts: Vec<str> = Vec.new()
+            for p in (std.sys.Env.var("PATH") ?? "".clone()).split(":") {
+                if p.starts_with("/") { parts.push(p.clone()) }
+            }
+            let path = "".clone()
+            for i in 0..parts.len() { path = if i == 0 { parts[i].clone() } else { "$path:${parts[i]}" } }
+            assert r.run("sh", "[\"-c\",\"echo \\\"$$PATH\\\"\"]") == "$path\n"
+            for method in ["run", "spawn"] {
+                let said = r.call(method, "{\"command\":\"gasho-no-such-command\",\"args\":[]}")
+                assert at(said, "notFound") == "true"
+            }
+        }
+    }
+}
+
+// Rust: process_runs_in_the_folder_a_path_leads_to_when_it_is_allowed
+test "process runs in the folder a path leads to when it is allowed" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry("probe", r.sha, ["process"], ["pwd"])])
+            r.running("probe")
+            let top = gasho.fsx.canonical(r.dir)?
+            let data = "$top/data/probe"
+            for d in ["data/probe/work", "folder/inner", "outside"] {
+                gasho.fsx.make_dirs("$top/$d", 448u32)?
+            }
+            for (to, link) in [("$top/outside", "$data/link"), ("$data/work", "$data/to-work")] {
+                let ln = std.sys.command("ln")
+                std.sys.arg(mut ln, "-s")
+                std.sys.arg(mut ln, to)
+                std.sys.arg(mut ln, link)
+                std.sys.Process.run(ln)?
+            }
+            let given = "${r.dir}/data/probe"
+            let work = "$data/work"
+            let tmp_dir = gasho.fsx.canonical("/tmp")?
+            for (cwd, runs_in) in [("$given/work", work.clone()), ("$given/work/../work", work.clone()), ("$given/to-work", work.clone()), ("${r.dir}/folder/inner", "$top/folder/inner"), ("/tmp".clone(), tmp_dir.clone())] {
+                for method in ["run", "spawn"] {
+                    let said = r.call(method, "{\"command\":\"pwd\",\"args\":[\"-P\"],\"cwd\":\"$cwd\"}")
+                    assert text_of(said, "stdout") == "$runs_in\n"
+                }
+            }
+            for cwd in ["$given/../../outside", "$given/link", "$given/link/.", "$given/none", "$given/..", "work".clone()] {
+                for method in ["run", "spawn"] {
+                    let said = r.call(method, "{\"command\":\"pwd\",\"args\":[],\"cwd\":\"$cwd\"}")
+                    assert text_of(said, "error") == BAD_CWD
+                }
+            }
+        }
+    }
+}
+
+// Rust: code_that_never_ends_is_stopped_with_an_error_and_the_daemon_goes_on
+test "code that never ends is stopped with an error and the daemon goes on" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.probe(), r.entry("other", r.sha, [], [])])
+            r.running("probe")
+            r.running("other")
+            assert error_of(r.render("probe", "v1", view("spin"))) == gasho.wasm.TIMED_OUT
+            assert text_of(ok_of(r.call_of("other", "echo", "{}", false)), "caller") == "app"
+            r.running("probe")
+            let id = r.send("probe", "spin", "null", 2000i64, false)
+            assert error_of(r.answer_of("probe", "spin", id)) == gasho.wasm.TIMED_OUT
+            // Stopped by the epoch once its call's time (at least 5 s) has passed, then started again.
+            assert r.until_state("probe", "failed") == gasho.wasm.TIMED_OUT
+            r.running("probe")
+            assert text_of(r.call("echo", "{}"), "caller") == "app"
+        }
+    }
+}
+
+// Rust: memory_past_512_mb_fails_only_that_plugin
+test "memory past 512 MB fails only that plugin" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.probe(), r.entry("other", r.sha, [], [])])
+            r.running("probe")
+            r.running("other")
+            assert error_of(r.call_of("probe", "alloc", "{\"mb\":600}", false)) == gasho.wasm.MEMORY_EXCEEDED
+            assert r.until_state("probe", "failed") == gasho.wasm.MEMORY_EXCEEDED
+            let (state, _) = r.state("other")
+            assert state == "running"
+            assert at(ok_of(r.call_of("other", "alloc", "{\"mb\":64}", false)), "len") == "67108864"
+        }
+    }
+}
+
+// Rust: a_bad_tree_is_an_error_and_a_good_one_is_sent
+test "a bad tree is an error and a good one is sent" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE_2_1") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.start()
+            for (id, said) in [("ahead", "前でない"), ("twice", "2 か所"), ("many", "多すぎ")] {
+                assert error_of(r.render("probe", id, view(id))).contains(said)
+            }
+            let tree = r.draw("v1")
+            assert at(tree, "nodes/0/part/tag") == "\"text\"" && at(tree, "nodes/0/part/val/text") == "\"instance v1\""
+            assert at(tree, "nodes/0/part/val/style") == "\"normal\"" && at(tree, "nodes/0/part/val/tone") == "\"neutral\"" && at(tree, "nodes/0/part/val/selectable") == "false"
+            let screen = ok_of(r.event("v1", "toast"))
+            assert at(screen, "0/type") == "\"toast\"" && at(screen, "0/message") == "\"probe: k\"" && at(screen, "1") == ""
+            assert at(r.draw("v1"), "nodes/2/part/val/text") == "\"clicks 1\""
+            r.close("v1")
+            assert error_of(r.event("v1", "toast")) == NO_VIEW
+        }
+    }
+}
+
+// Rust: a_view_closed_while_its_handler_waits_is_dropped_once_the_handler_ends
+test "a view closed while its handler waits is dropped once the handler ends" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        for name in ["GASHO_WASM_PROBE_2_1", "GASHO_WASM_PROBE"] {
+            if component_of(name) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = rig(tmp.path(), bytes)
+                defer r.close_all()
+                r.start()
+                let _ = r.draw("v1")
+                let _ = r.draw("v2")
+                let waiting = r.send_event("v1", action("wait"))
+                r.answers("waiting", "1")
+                r.close("v1")
+                // For the screen it is closed at once.
+                assert error_of(r.event("v1", "toast")) == NO_VIEW
+                assert at(ok_of(r.event("v2", "toast")), "0/message") == "\"probe: k\""
+                r.answers("dropped", "[]")
+                let (state, error) = r.state("probe")
+                assert state == "running" && error == ""
+                let _ = r.call("go", "{}")
+                assert at(ok_of(r.screen_of(waiting)), "0/message") == "\"waited: v1\""
+                r.answers("dropped", "[\"v1\"]")
+                // With no call under way, it is dropped at once.
+                r.close("v2")
+                r.answers("dropped", "[\"v1\",\"v2\"]")
+            }
+        }
+    }
+}
+
+// Rust: a_view_closed_while_it_is_first_drawn_is_dropped
+test "a view closed while it is first drawn is dropped" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        for name in ["GASHO_WASM_PROBE_2_1", "GASHO_WASM_PROBE"] {
+            if component_of(name) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+                defer tmp.close() catch { _ => {} }
+                let r = rig(tmp.path(), bytes)
+                defer r.close_all()
+                r.start()
+                // It has asked the part; the close comes right behind.
+                let drawing = r.send_render("probe", "v1", view("ok"))
+                r.close("v1")
+                let made = match r.tree_of(drawing) {
+                    .Ok(_) => "[\"v1\"]".clone()
+                    .Err(e) => {
+                        assert e == gasho.wasm.CLOSED
+                        "[]".clone()
+                    }
+                }
+                assert error_of(r.event("v1", "toast")) == NO_VIEW
+                r.answers("dropped", made)
+            }
+        }
+    }
+}
+
+// Rust: the_same_component_is_got_and_compiled_once
+test "the same component is got and compiled once" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.update([r.entry("cached", r.sha, [], [])])
+            r.running("cached")
+            let off = r.entry("cached", r.sha, [], [])
+            off.run = false
+            r.update([move off])
+            let _ = r.until_state("cached", "off")
+            r.sleep(100)
+            r.logs.clear()
+            r.update([r.entry("cached", r.sha, [], [])])
+            r.running("cached")
+            assert r.fetched == 1
+            for l in r.logs { assert !l.contains("plugin cached: compiled its component") }
+        }
+    }
+}
+
+// Rust: ui_host_refresh_and_invalidate_are_sent_to_the_gasho_server
+test "ui-host.refresh and invalidate are sent to the Gasho server" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.start()
+            let _ = r.draw("v9")
+            let _ = r.call("refresh", "{}")
+            let _ = r.call("invalidate", "{\"instance\":\"v9\"}")
+            let seen = r.redraws()
+            assert seen.contains("{\"type\":\"plugin.view.refresh\",\"plugin\":\"probe\"}".clone()) || seen.contains("{\"plugin\":\"probe\",\"type\":\"plugin.view.refresh\"}".clone())
+            let told = false
+            for m in seen {
+                if m.contains("plugin.view.invalidate") && m.contains("\"instance\":\"v9\"") { told = true }
+            }
+            assert told
+        }
+    }
+}
+
+priv fn told(seen: Vec<str>, instance: str) -> u64 {
+    let n: u64 = 0
+    for m in seen {
+        if m.contains("\"instance\":\"$instance\"") { n += 1 }
+    }
+    n
+}
+
+// Rust: views_invalidated_again_and_again_are_told_of_once_each_at_a_time
+test "views invalidated again and again are told of once each at a time" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_WASM_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gwc")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path(), bytes)
+            defer r.close_all()
+            r.start()
+            let _ = r.draw("v1")
+            let _ = r.draw("v2")
+            let started = std.sys.Clock.now()
+            let _ = r.call("redraw", "{\"instances\":[\"v1\",\"v2\",\"not-one\"],\"times\":200}")
+            // As many times as the views were gathered (30 ms): once, unless this machine is slow.
+            let most = 1 + (std.sys.Clock.now() - started) / 30000000u64
+            let seen = r.redraws()
+            for v in ["v1", "v2"] { assert told(seen, v) >= 1 && told(seen, v) <= most }
+            assert told(seen, "not-one") == 0
+            let refreshed: u64 = 0
+            for m in seen {
+                if m.contains("plugin.view.refresh") { refreshed += 1 }
+            }
+            assert refreshed >= 1 && refreshed <= most
+
+            let _ = r.call("invalidate", "{\"instance\":\"v2\"}")
+            let again = r.redraws()
+            assert again.len() == 1 && again[0].contains("plugin.view.invalidate") && told(again, "v2") == 1
+
+            // A view that was closed is the part's no more.
+            r.close("v1")
+            r.answers("dropped", "[\"v1\"]")
+            let _ = r.call("invalidate", "{\"instance\":\"v1\"}")
+            assert r.redraws().len() == 0
+        }
+    }
+}

@@ -1,0 +1,204 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `gasho-daemon wasm-check <component.wasm> [count]` (wasm_plugins.rs check_main): starts the component `count` times
+// as gasho-daemon does, calls it and draws a view, and prints what came of it as one line of JSON.
+
+namespace gasho.daemon.components
+
+const CHECK_START_MS: u64 = 120000u64
+const CHECK_CALL_MS: i64 = 30000i64
+
+priv fn temp_root() -> str needs { std.sys.Env } {
+    let t = std.sys.Env.var("TMPDIR") ?? "".clone()
+    if t.is_empty() { "/tmp".clone() } else { t }
+}
+
+/// What the parts ask: nothing of gasho-daemon is there to answer.
+priv fn check_wants(mut h: Host, bytes: Vec<u8>) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let wants = std.mem.replace(mut h.wants, Vec.new())
+    for w in wants {
+        match w.clone() {
+            .Fetch { plugin, serial, sha256 } => h.fetched(plugin, serial, sha256, Result<Vec<u8>, str>.Ok(bytes.clone()))
+            .Github { req, write: _, ask } => {
+                let limits = gasho.github.limits_of(ask)
+                h.github_done(req, gasho.github.exec("gh", ask.args, limits.timeout_ms, limits.max_buffer))
+            }
+            .Attachment { req, url: _ } => h.attached(req, gasho.plugins.AttAnswer.Failed("wasm-check".clone()))
+            .Command { req, command: _ } => h.commanded(req, check_refused(), .None)
+            .Launch { req, plugin: _, options: _ } => h.commanded(req, check_refused(), .None)
+            .RemoveUnused { req, path: _, branch: _, force: _, pushed: _, unused_for_ms: _ } => h.commanded(req, check_refused(), .None)
+            .CanAsk { req, session: _ } => h.can_ask(req, Result<(), str>.Err("wasm-check".clone()))
+            .AskCopy { req, session: _, prompt: _, model: _, effort: _, timeout_ms: _ } => h.can_ask(req, Result<(), str>.Err("wasm-check".clone()))
+            .Messages { req, session: _, max: _ } => h.messages(req, Result<Vec<gasho.daemon.sessions.Said>, str>.Err("wasm-check".clone()))
+        }
+    }
+}
+
+priv fn check_refused() -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("ok", gasho.json.Value.Bool(false))
+    o.set_str("error", "wasm-check")
+    o
+}
+
+/// The host's lines go to the log, as the daemon's do. The last one is kept for a failed call.
+priv fn check_logs(mut h: Host) needs { std.sys.Clock, std.sys.Stdio } {
+    let logs = std.mem.replace(mut h.logs, Vec.new())
+    let told = "plugin check-0: echo failed: "
+    for line in logs {
+        if !line.starts_with(told) { gasho.util.log(line) } else { h.logs.push(line.clone()) }
+    }
+}
+
+/// One turn of the host: its events and timers, and what the parts ask.
+priv fn check_turn(mut h: Host, bytes: Vec<u8>) needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    h.events()
+    h.fire()
+    check_wants(mut h, bytes)
+    check_logs(mut h)
+    std.sys.Clock.sleep(std.time.millis(5))
+}
+
+/// The value of the answer with `field` that the host sent for the request `id`.
+priv fn check_answer(h: Host, id: str, field: str) -> Option<Result<gasho.json.Value, str>> {
+    for m in h.out {
+        let v = gasho.proto.DaemonToHub.write(m.clone())
+        let mine = match v.get("requestId") {
+            .Some(x) => match x.as_str() {
+                .Some(s) => s == id
+                .None => false
+            }
+            .None => false
+        }
+        if !mine { continue }
+        if v.get("error") is .Some(e) {
+            if e.as_str() is .Some(s) { return .Some(Result<gasho.json.Value, str>.Err(s.clone())) }
+        }
+        let value = match v.get(field) {
+            .Some(x) => x.clone()
+            .None => gasho.json.Value.Null
+        }
+        return .Some(Result<gasho.json.Value, str>.Ok(move value))
+    }
+    .None
+}
+
+priv fn check_run(mut h: Host, bytes: Vec<u8>, count: u64) -> Result<(gasho.json.Value, gasho.json.Value, u64), str> needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let sha = gasho.wasm.sha256_hex(bytes)
+    let entries: Vec<gasho.proto.DaemonPluginEntry> = Vec.new()
+    for n in 0..count {
+        let component = gasho.proto.PluginComponent { part: gasho.proto.PluginPartKind.Daemon, sha256: sha.clone(), size: 0i64 }
+        let wasm = gasho.proto.DaemonPluginWasm { api: gasho.wasm.API.clone(), components: [move component] }
+        entries.push(gasho.proto.DaemonPluginEntry { hash: "0000000000000000".clone(), id: "check-$n", run: true, settings: Map.new(), wasm: Option.Some(move wasm) })
+    }
+    let started = std.sys.Clock.now()
+    h.update(move entries)
+    loop {
+        let states = h.status()
+        let running: u64 = 0
+        for s in states {
+            if s.state is .Failed {
+                return .Err(match s.error { .Some(e) => e.clone(), .None => "".clone() })
+            }
+            if s.state is .Running { running += 1 }
+        }
+        if running == states.len() { break }
+        if std.sys.Clock.now() - started > CHECK_START_MS * 1000000u64 { return .Err("component が動き出しませんでした。".clone()) }
+        check_turn(mut h, bytes)
+    }
+    let ran = (std.sys.Clock.now() - started) / 1000000u64
+
+    let params = gasho.json.object_new()
+    params.set("check", gasho.json.Value.Bool(true))
+    h.request("check", "check-0", Option<gasho.wasm.Session>.None, "echo", Option.Some(move params), CHECK_CALL_MS, false, "app")
+    let echo = loop {
+        if check_answer(h, "check", "result") is .Some(a) {
+            match a.clone() {
+                .Ok(v) => { break v.clone() }
+                .Err(e) => {
+                    // The Gasho server is told less than this command says.
+                    let told = "plugin check-0: echo failed: "
+                    for line in h.logs {
+                        if line.starts_with(told) { return .Err(line[told.len()..line.len()].clone()) }
+                    }
+                    return .Err(e.clone())
+                }
+            }
+        }
+        check_turn(mut h, bytes)
+    }
+    let app = gasho.wasm.AppInfo { kind: "check".clone(), revision: 2u64, narrow: false, settings: "{}".clone(), utc_offset: 0i64, hidden: false, kept: Vec.new() }
+    let view = gasho.wasm.ViewContext { slot: "session-panel".clone(), id: "ok".clone(), params: Vec.new(), session: Option.None, worktree: Option.None, selected_text: Option.None, reply_text: Option.None, text_before: Option.None, text_after: Option.None, file_path: Option.None, attachment: Option.None, drafts: Vec.new(), app: move app }
+    h.render("check", "check-0", "check", move view)
+    // The request id is the call's again: its answer is the one after what was sent so far.
+    let from = h.out.len() - 1
+    let tree = loop {
+        let found: Option<Result<gasho.json.Value, str>> = .None
+        for i in from + 1..h.out.len() {
+            if h.out[i].clone() is .PluginViewTree(t) {
+                found = match t.error {
+                    .Some(e) => Option.Some(Result<gasho.json.Value, str>.Err(e.clone()))
+                    .None => {
+                        let v = gasho.proto.DaemonToHub.write(h.out[i].clone())
+                        Option.Some(Result<gasho.json.Value, str>.Ok(match v.get("tree") { .Some(x) => x.clone(), .None => gasho.json.Value.Null }))
+                    }
+                }
+            }
+        }
+        if found is .Some(a) {
+            match a.clone() {
+                .Ok(v) => { break v.clone() }
+                .Err(e) => { return .Err(e.clone()) }
+            }
+        }
+        check_turn(mut h, bytes)
+    }
+    h.stop_all()
+    let end = std.sys.Clock.now() + 10000000000u64
+    while h.stopping() && std.sys.Clock.now() < end { check_turn(mut h, bytes) }
+    .Ok((move echo, move tree, ran))
+}
+
+/// The line `wasm-check` prints; an error is what it says.
+pub fn check_main(args: Vec<str>) -> Result<str, str> needs { gasho.wasm.Shim, gasho.wasm.Sys, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Process, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    if args.len() == 0 { return .Err("gasho-daemon wasm-check <component.wasm> [count]".clone()) }
+    let file = args[0].clone()
+    let count: u64 = 1
+    if args.len() > 1 {
+        let n: Option<u64> = try args[1].parse_u64()
+        match n {
+            .Some(n) => { count = if n == 0 { 1u64 } else { n } }
+            .None => { return .Err("count は数です。".clone()) }
+        }
+    }
+    let bytes = match try std.sys.Fs.read(file) {
+        .Ok(b) => move b
+        .Err(e) => {
+            let said = if e.kind == .NotFound { "No such file or directory (os error 2)".clone() } else if e.kind == .Denied { "Permission denied (os error 13)".clone() } else { "$e" }
+            return .Err("$file: $said")
+        }
+    }
+    let dir = gasho.util.join(temp_root(), "gasho-wasm-check-${gasho.c.C.getpid()}")
+    let before = gasho.wasm.Sys.max_rss()
+    let h = Host.new(Config { cache_dir: "$dir/cache", data_dir: "$dir/data", machine_id: "wasm-check".clone(), machine_name: "wasm-check".clone() })
+    let r = check_run(mut h, bytes.clone(), count)
+    let after = gasho.wasm.Sys.max_rss()
+    let _ = try std.sys.Fs.remove_tree(dir)
+    check_logs(mut h)
+    match r {
+        .Ok(said) => {
+            let (echo, tree, ran) = said.clone()
+            let o = gasho.json.object_new()
+            o.set("echo", move echo)
+            o.set("tree", move tree)
+            o.set("startedInMs", gasho.json.Value.UInt(ran))
+            o.set("parts", gasho.json.Value.UInt(count))
+            o.set("maxRssBefore", gasho.json.Value.UInt(before))
+            o.set("maxRssAfter", gasho.json.Value.UInt(after))
+            .Ok(gasho.json.write(o))
+        }
+        .Err(e) => .Err(e.clone())
+    }
+}

@@ -55,7 +55,7 @@ pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon needs { std.sys.Fs, ga
         codex: gasho.daemon.codex.new()
         antigravity: gasho.daemon.antigravity.new()
         files: move files
-        plugins: gasho.daemon.plugins.new()
+        plugins: gasho.daemon.plugins.new(cfg)
         screen: gasho.daemon.screen.new()
         accounts: gasho.daemon.accounts.new()
         shells: gasho.daemon.shells.new()
@@ -85,7 +85,7 @@ struct Running {
 }
 
 /// Runs the daemon until it is told to stop. Gives the exit code.
-pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, gasho.wasm.Shim, std.os.Libc, gasho.wasm.Sys, std.sys.Env } {
     raise_open_files()
     gasho.util.log("machine ${cfg.machine_id}, Gasho server ${cfg.hub_url}")
     let server = match try gasho.config.server_url(cfg.hub_url) { .Ok(s) => s, .Err(_) => "".clone() }
@@ -150,6 +150,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
             }
         }
         gasho.daemon.plugins.tell_folders(mut state.daemon, mut l)
+        gasho.daemon.plugins.after_event(mut state.daemon, mut l)
         gasho.daemon.flush_replies(mut hooks, mut control, mut l, mut state.daemon)
         link.flush(mut state.daemon.hub)
     }
@@ -166,7 +167,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
 }
 
 /// True when the daemon is to end: the Gasho server rejected this machine.
-priv fn on_hub_event(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, e: gasho.hub.Event) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn on_hub_event(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, e: gasho.hub.Event) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     d.hub.on_event(e, std.sys.Clock.now())
     match e {
         .Ready => on_ready(mut d, mut l),

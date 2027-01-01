@@ -8,7 +8,7 @@
 namespace gasho.daemon.plugins
 
 /// `plugin.request` of `method` with more fields; gives the plugin.response.
-priv fn ask_with(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, method: str, more: str) -> str needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+priv fn ask_with(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, method: str, more: str) -> str needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.native.Native, std.sys.Unix, std.sys.Env, gasho.wasm.Shim, std.sys.Dns } {
     take_sent(mut p)
     let from = p.sent.len()
     let time = if more.contains("timeoutMs") { "".clone() } else { ",\"timeoutMs\":10000".clone() }
@@ -16,7 +16,7 @@ priv fn ask_with(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, method:
     next(mut p, mut l, from, "plugin.response", ["\"w$from\""])
 }
 
-priv fn wait_for_file(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+priv fn wait_for_file(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.native.Native, std.sys.Unix, std.sys.Env, gasho.wasm.Shim, std.sys.Dns } {
     for _ in 0..500 {
         if gasho.fsx.lexists(path) { return true }
         turn(mut p, mut l, 20u64)
@@ -26,7 +26,7 @@ priv fn wait_for_file(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, pa
 
 // Rust: a_daemon_js_of_sdk_1_32_answers_over_fd_3 (what "runs, reloads…" does not ask), an_aborted_call_stops_its_command
 test "a daemon.js of SDK 1.32 answers over fd 3" {
-    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native } {
         if have_node() {
             let temp = std.test.TempDir.new_in("/tmp", "gasho-plugins-")?
             defer temp.close() catch { _ => {} }
@@ -71,7 +71,7 @@ test "a daemon.js of SDK 1.32 answers over fd 3" {
 
 // Rust: the_end_of_the_process_is_told
 test "the end of the process is told, and the calls under way are answered" {
-    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.native.Native, gasho.wasm.Shim } {
         if have_node() {
             let temp = std.test.TempDir.new_in("/tmp", "gasho-plugins-")?
             defer temp.close() catch { _ => {} }
@@ -94,7 +94,7 @@ test "the end of the process is told, and the calls under way are answered" {
 // Rust: a_version_taken_back_while_it_started_starts_when_it_is_asked_for_again,
 // a_long_error_of_daemon_js_leaves_plugin_status_with_every_plugin
 test "a version taken back while it started, and a long error of a daemon.js" {
-    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.native.Native, gasho.wasm.Shim } {
         if have_node() {
             let temp = std.test.TempDir.new_in("/tmp", "gasho-plugins-")?
             defer temp.close() catch { _ => {} }

@@ -32,7 +32,6 @@ const NOT_RUNNING: str = "このプラグインは、この working server で�
 const NO_CODE: str = "Gasho サーバーから daemon.js を受け取れませんでした。"
 const BAD_PLUGIN: str = "プラグインの指定が正しくありません。"
 const TOO_MANY_CRASHES: str = "10分間に5回止まったので、起動し直すのをやめました。"
-const COMPONENT_UNPORTED: str = "unported: the components of plugins (wasm_plugins.rs)"
 
 pub struct Failed {
     pub hash: str
@@ -65,6 +64,8 @@ pub struct Waiting {
 
 /// The plugins asked about one stopped session.
 pub struct Stop {
+    /// The components are still to answer, in the last place of `answers`.
+    pub components: bool = false
     pub serial: u64
     pub session: str
     pub left: u64
@@ -110,10 +111,25 @@ pub struct State {
     pub reaping: bool
     /// The folders changed: the parts are told after what is being handled.
     pub folders_dirty: bool
+    // ---- the components (plugins_wasm.blood) ----
+    pub wasm: gasho.daemon.components.Host
+    /// The sessions just sent, which the components have not seen yet.
+    pub sessions_seen: Option<Vec<gasho.proto.SessionInfo>>
+    pub attach: gasho.plugins.Attachments
+    /// (URL, the component's request)
+    pub attach_waits: Vec<(str, u64)>
+    /// (the id of gh's ask, below 0; URL; when the read must have ended)
+    pub attach_tokens: Vec<(i64, str, u64)>
+    /// (the request id of a command a component asked for, the component's request)
+    pub commands: Vec<(str, u64)>
+    pub next_command: u64
+    pub driving: bool
+    /// The shim's event fd on the loop; 0 before it is watched.
+    pub engine_token: u64
 }
 
-pub fn new() -> State {
-    State { slots: Vec.new(), procs: Vec.new(), waiting: Vec.new(), stops: Vec.new(), topics: Vec.new(), fetches: Vec.new(), gh: gasho.github.proxy(), gh_waits: Vec.new(), last_status: "".clone(), closed: false, serial: 0u64, reaping: false, folders_dirty: false }
+pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    State { wasm: component_host(cfg), sessions_seen: .None, attach: gasho.plugins.att_new(), attach_waits: Vec.new(), attach_tokens: Vec.new(), commands: Vec.new(), next_command: 0u64, driving: false, engine_token: 0u64, slots: Vec.new(), procs: Vec.new(), waiting: Vec.new(), stops: Vec.new(), topics: Vec.new(), fetches: Vec.new(), gh: gasho.github.proxy(), gh_waits: Vec.new(), last_status: "".clone(), closed: false, serial: 0u64, reaping: false, folders_dirty: false }
 }
 
 fn next_serial(mut d: gasho.daemon.Daemon) -> u64 {
@@ -163,7 +179,7 @@ priv fn cut_error(text: str) -> str {
 // ---- the messages of the Gasho server -------------------------------------------------------------------------------
 
 /// The messages of the Gasho server that this part answers; the others are given back.
-pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.native.Native, std.sys.Env, std.sys.Unix, gasho.wasm.Shim, std.sys.Net, std.sys.Dns } {
     match m {
         .Plugins(q) => {
             update(mut d, mut l, q.plugins.clone())
@@ -177,30 +193,23 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
             request(mut d, mut l, q)
             .None
         }
-        // unported: the views, assets, shared values and hub calls of the plugins' components (wasm_plugins.rs).
-        .PluginViewRender(_) | .PluginViewContributions(_) | .PluginViewEvent(_) | .PluginViewClose(_) | .PluginAssetGet(_) | .PluginSharedResult(_) | .PluginHubResult(_) => {
-            gasho.daemon.unported(mut d, m)
-            .None
-        }
-        // The components' `host.machine`: nothing here keeps the name yet.
-        .MachineName(_) => .None
+        .PluginViewRender(_) | .PluginViewContributions(_) | .PluginViewEvent(_) | .PluginViewClose(_) | .PluginAssetGet(_) | .PluginSharedResult(_) | .PluginHubResult(_) | .MachineName(_) => on_view_message(mut d, mut l, move m)
         _ => .Some(move m)
     }
 }
 
-/// An entry whose component runs instead of its daemon.js.
-priv fn is_component(e: gasho.proto.DaemonPluginEntry) -> bool {
-    match e.wasm {
-        .Some(w) => gasho.wasm.serves(w.api)
-        .None => false
-    }
-}
-
-priv fn update(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move entries: Vec<gasho.proto.DaemonPluginEntry>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+priv fn update(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move entries: Vec<gasho.proto.DaemonPluginEntry>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let enabled = d.cfg.run_plugins
     let seen: Vec<str> = []
     let ensure_ids: Vec<str> = []
+    let components: Vec<gasho.proto.DaemonPluginEntry> = []
+    let parts: Vec<gasho.proto.DaemonPluginEntry> = []
     for e in move entries {
+        if enabled && gasho.daemon.components.runs_component(e) { components.push(e.clone()) } else { parts.push(e.clone()) }
+    }
+    look_now(mut d)
+    d.plugins.wasm.update(move components)
+    for e in move parts {
         let id = e.id.clone()
         seen.push(id.clone())
         let at = match slot_of(d.plugins, id) {
@@ -309,7 +318,6 @@ priv fn ensure(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
     let at = match slot_of(d.plugins, id) { .Some(a) => a, .None => { return } }
     let hash = d.plugins.slots[at].entry.hash.clone()
     if !d.plugins.slots[at].entry.run || !d.cfg.run_plugins || d.plugins.closed { return }
-    if is_component(d.plugins.slots[at].entry) { return }
     let running = d.plugins.slots[at].running_proc
     if alive(d.plugins, running) && hash_of(d.plugins, running ?? 0u64) == hash { return }
     if d.plugins.slots[at].starting is .Some(n) && hash_of(d.plugins, n) == hash { return }
@@ -587,7 +595,7 @@ priv fn session_wire(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.
     .None
 }
 
-priv fn request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, q: gasho.proto.HubToDaemonPluginRequest) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+priv fn request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, q: gasho.proto.HubToDaemonPluginRequest) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     if !d.cfg.run_plugins {
         respond(mut d, q.request_id, .None, .Some(NOT_HERE.clone()))
         return
@@ -597,13 +605,26 @@ priv fn request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         .Some(a) => d.plugins.slots[a].entry.run
         .None => false
     }
-    if !runs {
-        respond(mut d, q.request_id, .None, .Some(NOT_RUNNING.clone()))
+    if !runs && d.plugins.wasm.has(q.plugin) {
+        let session: Option<gasho.wasm.Session> = match q.session_id {
+            .Some(id) => {
+                match session_wire(mut d, id) {
+                    .Some(w) => .Some(session_of(d.cfg.machine_id, gasho.proto.SessionWire.write(w)))
+                    .None => {
+                        respond(mut d, q.request_id, .None, .Some(NO_SESSION.clone()))
+                        return
+                    }
+                }
+            }
+            .None => Option.None
+        }
+        look_now(mut d)
+        let write = q.write == .Some(true)
+        d.plugins.wasm.request(q.request_id, q.plugin, move session, q.method, q.params.clone(), q.timeout_ms, write, "app")
         return
     }
-    if at is .Some(a) && is_component(d.plugins.slots[a].entry) {
-        log("plugin ${q.plugin}: ${q.method} failed: $COMPONENT_UNPORTED")
-        respond(mut d, q.request_id, .None, .Some(FAILED.clone()))
+    if !runs {
+        respond(mut d, q.request_id, .None, .Some(NOT_RUNNING.clone()))
         return
     }
     let session: Option<gasho.proto.SessionWire> = match q.session_id {
@@ -713,13 +734,14 @@ priv fn hearing(d: gasho.daemon.Daemon) -> Vec<u64> {
 
 /// Whether any daemon part may have something to say of a Stop.
 pub fn hears_session_stop(d: gasho.daemon.Daemon) -> bool {
-    !hearing(d).is_empty()
+    !hearing(d).is_empty() || (d.cfg.run_plugins && d.plugins.wasm.hears_session_stop())
 }
 
 /// Asks the plugins about the Stop of `session`, which the relay holds. Their answer goes to the relay.
-pub fn session_stop(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session: str) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+pub fn session_stop(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session: str) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let asked = hearing(d)
-    let wire: Option<gasho.proto.SessionWire> = if asked.is_empty() { .None } else { session_wire(mut d, session) }
+    let components = d.cfg.run_plugins && d.plugins.wasm.hears_session_stop()
+    let wire: Option<gasho.proto.SessionWire> = if asked.is_empty() && !components { .None } else { session_wire(mut d, session) }
     let managed = match wire {
         .Some(w) => w.managed
         .None => false
@@ -731,7 +753,14 @@ pub fn session_stop(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
     let stop = next_serial(mut d)
     let answers: Vec<Option<gasho.proto.PluginStopNotification>> = []
     for _ in 0..asked.len() { answers.push(.None) }
-    d.plugins.stops.push(Stop { serial: stop, session: session.clone(), left: asked.len(), answers: move answers })
+    let left = asked.len() + if components { 1u64 } else { 0u64 }
+    if components { answers.push(.None) }
+    d.plugins.stops.push(Stop { components: components, serial: stop, session: session.clone(), left: left, answers: move answers })
+    if components && wire is .Some(w) {
+        look_now(mut d)
+        let seen = session_of(d.cfg.machine_id, gasho.proto.SessionWire.write(w))
+        d.plugins.wasm.session_stop(move seen)
+    }
     for index in 0..asked.len() {
         let a = asked[index]
         let serial = d.plugins.slots[a].running_proc ?? 0u64
@@ -742,7 +771,7 @@ pub fn session_stop(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
 }
 
 /// Passes the held Stop on, and asks about the next one when there is one.
-priv fn release(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session: str, move said: Option<gasho.proto.PluginStopNotification>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+priv fn release(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session: str, move said: Option<gasho.proto.PluginStopNotification>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let asks = hears_session_stop(d)
     if d.relay.answered(mut d.hub, session, move said, asks) {
         session_stop(mut d, mut l, session)
@@ -759,7 +788,19 @@ priv fn stop_answered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
     }
 }
 
-priv fn stops_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, stop: u64) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+/// The components' answer about a stopped session.
+priv fn component_stop(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session: str, move said: Option<gasho.proto.PluginStopNotification>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    for i in 0..d.plugins.stops.len() {
+        if d.plugins.stops[i].session != session || !d.plugins.stops[i].components { continue }
+        d.plugins.stops[i].components = false
+        let serial = d.plugins.stops[i].serial
+        let index = d.plugins.stops[i].answers.len() - 1
+        stop_answered(mut d, mut l, serial, index, move said)
+        return
+    }
+}
+
+priv fn stops_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, stop: u64) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     for i in 0..d.plugins.stops.len() {
         if d.plugins.stops[i].serial != stop { continue }
         let s = match try d.plugins.stops.remove(i) { .Ok(s) => move s, .Err(_) => { return } }
@@ -886,10 +927,7 @@ pub fn status(mut d: gasho.daemon.Daemon, force: bool) {
         let hash: Option<str> = .None
         if enabled && d.plugins.slots[i].entry.run {
             let running = d.plugins.slots[i].running_proc
-            if is_component(d.plugins.slots[i].entry) {
-                state = .Failed
-                error = .Some(COMPONENT_UNPORTED.clone())
-            } else if d.plugins.slots[i].failed.is_some() {
+            if d.plugins.slots[i].failed.is_some() {
                 state = .Failed
                 match d.plugins.slots[i].failed {
                     .Some(f) => error = .Some(f.error.clone())
@@ -905,7 +943,10 @@ pub fn status(mut d: gasho.daemon.Daemon, force: bool) {
         }
         plugins.push(gasho.proto.DaemonPluginStatus { error: move error, hash: move hash, id: id, state: move state })
     }
+    for s in d.plugins.wasm.status() { plugins.push(s.clone()) }
+    // The plugin API 2 that runs here: the Gasho server sends the views' messages only when it is said.
     let wasm_api: Option<str> = .None
+    if enabled { wasm_api = Option.Some(gasho.wasm.API.clone()) }
     let m = gasho.proto.DaemonToHub.PluginStatus(gasho.proto.DaemonToHubPluginStatus { api: PLUGIN_API.clone(), plugins: move plugins, wasm_api: move wasm_api })
     let written = gasho.json.write(gasho.proto.DaemonToHub.write(m))
     if !force && written == d.plugins.last_status { return }
@@ -914,9 +955,11 @@ pub fn status(mut d: gasho.daemon.Daemon, force: bool) {
 }
 
 /// The folders of the sessions changed: the parts are told.
-pub fn tell_folders(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, gasho.c.C } {
+pub fn tell_folders(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, gasho.c.C, gasho.wasm.Shim, std.mem.Arena } {
     if !d.plugins.folders_dirty { return }
     d.plugins.folders_dirty = false
+    d.plugins.wasm.world.folders = d.sessions.folders.clone()
+    d.plugins.wasm.folders_changed()
     let serials: Vec<u64> = []
     for s in d.plugins.slots {
         if s.running_proc is .Some(n) { serials.push(n) }
@@ -933,16 +976,30 @@ pub fn tell_folders(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
 pub enum Event {
     /// The gh of a `ctx.github` call ended.
     Gh { key: str, serial: u64, write: bool, code: Option<str>, number: Option<i64>, killed: Option<bool>, message: Option<str>, stdout: str, stderr: str }
+    /// A component was received, or why not.
+    Fetched { plugin: str, serial: u64, sha256: str, result: Result<Vec<u8>, str> }
+    /// A component's attachment was read.
+    Attached { url: str, answer: gasho.plugins.AttAnswer }
+    /// Only those signed in see the attachment: gh is asked for its token.
+    AttachNeedsToken { url: str, until: u64 }
 }
 
-pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Poll, std.sys.Clock, gasho.c.C } {
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move e {
         .Gh { key, serial, write, code, number, killed, message, stdout, stderr } => gh_done(mut d, mut l, key, serial, write, move code, number, killed, move message, stdout, stderr)
+        .Fetched { plugin, serial, sha256, result } => d.plugins.wasm.fetched(plugin, serial, sha256, move result)
+        .Attached { url, answer } => attached(mut d, url, answer)
+        .AttachNeedsToken { url, until } => {
+            let n = next_serial(mut d)
+            let id: i64 = -(n.to_i64())
+            d.plugins.attach_tokens.push((id, url.clone(), until))
+            ask_gh(mut d, mut l, id, false, gasho.plugins.att_token_ask())
+        }
     }
 }
 
 /// A timer of this part: one whose name starts with "plugins." (gasho.rt.after).
-pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     if name == "plugins.code" {
         let parts: Vec<str> = []
         for p in arg.split(" ") { parts.push(p.clone()) }
@@ -957,6 +1014,13 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
             let w = match try d.plugins.waiting.remove(i) { .Ok(w) => move w, .Err(_) => { return } }
             respond(mut d, w.request_id, .None, .Some(NO_ANSWER.clone()))
             return
+        }
+    } else if name == "plugins.wasm" {
+        // The components' timer: what is due is done after the event (after_event).
+    } else if name == "plugins.views" {
+        if d.hub.connected_for(std.sys.Clock.now()) is .Some(t) && t >= VIEW_WAIT_MS * 1000000u64 {
+            let connection: Option<u64> = try arg.parse_u64()
+            if connection is .Some(n) { d.plugins.wasm.views_left(n) }
         }
     } else if name == "plugins.event" {
         event_due(mut d, arg)
@@ -975,7 +1039,12 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 /// The connection to the Gasho server was made: it is told that this gasho-daemon runs plugins, and the code still
 /// awaited is asked for again (an answer on its way is lost with the old connection).
 pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Clock } {
+    d.plugins.wasm.relays_hub_calls = false
     status(mut d, true)
+    if d.cfg.run_plugins {
+        let n = d.plugins.wasm.connected()
+        gasho.rt.after(mut l, "plugins.views", "$n", VIEW_WAIT_MS, 0u64)
+    }
     for i in 0..d.plugins.fetches.len() {
         let plugin = d.plugins.fetches[i].plugin.clone()
         let hash = d.plugins.fetches[i].hash.clone()

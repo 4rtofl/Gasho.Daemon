@@ -463,6 +463,7 @@ pub fn emit_sessions(mut d: gasho.daemon.Daemon) needs { std.sys.Clock } {
         while k < ordered.len() && (ordered[k].last_activity_at ?? 0i64) >= at { k += 1 }
         let _ = try ordered.insert(k, move s)
     }
+    gasho.daemon.plugins.sessions_sent(mut d, ordered)
     if !d.hub.connected() { return }
     let m = d.sessions.sent.next(move ordered, std.sys.Clock.now())
     if move m is .Some(msg) { d.hub.send(move msg) }
