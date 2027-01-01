@@ -52,5 +52,13 @@
   {"name": "a secret that was told is the scheme of a token", "secrets": ["Bearer"], "in": "sent Bearer abc.def to the hub", "out": "sent … … to the hub"},
   {"name": "a secret that was told is the scheme of a URL", "secrets": ["https:"], "in": "GET https://user:pw@example.com/a?b=c", "out": "GET …//…@example.com/a?…"},
   {"name": "a secret that was told goes on past a value", "secrets": ["value and more"], "in": "password=private-value and more was refused", "out": "password=… was refused"},
-  {"name": "two secrets that were told share a part", "secrets": ["first-second", "second-third"], "in": "sent first-second-third to the hub", "out": "sent … to the hub"}
+  {"name": "two secrets that were told share a part", "secrets": ["first-second", "second-third"], "in": "sent first-second-third to the hub", "out": "sent … to the hub"},
+  {"name": "URLs that brackets and quotes close around", "secrets": [], "in": "see (https://a/b?c=d) 'https://u:p@h/x#y' and [ws://h]", "out": "see (https://a/b?… 'https://…@h/x?… and [ws://h]"},
+  {"name": "the user of a URL with the address of IPv6", "secrets": [], "in": "at https://u:p@[::1]:7742/a?b", "out": "at https://…@[::1]:7742/a?…"},
+  {"name": "URLs with nothing but brackets between them", "secrets": [], "in": "[https://a/x](https://user:private-value@b/y)", "out": "[https://a/x](https://…@b/y)"},
+  {"name": "a URL within the query of another", "secrets": [], "in": "https://a/x?next=https://u:p@b/", "out": "https://a/x?…"},
+  {"name": "URLs right after a letter and a comma", "secrets": [], "in": "seeHTTPS://u:p@a,wss://v:q@b:1/c", "out": "seeHTTPS://…@a,wss://…@b:1/c"},
+  {"name": "a slash within the password of a URL", "secrets": [], "in": "https://u:pa/ss@host/x", "out": "https://…@host/x"},
+  {"name": "a question mark within the password of a URL", "secrets": [], "in": "https://u:pa?ss@host/x", "out": "https://…?…"},
+  {"name": "an at sign within the path of a URL", "secrets": [], "in": "https://host:7742/@scope/name and https://host/@scope/name", "out": "https://host:7742/@scope/name and https://host/@scope/name"}
 ]

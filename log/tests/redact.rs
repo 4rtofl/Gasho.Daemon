@@ -94,6 +94,67 @@ fn a_url_within_another_hides_its_user_too() {
     );
 }
 
+// Wherever a secret is in the user, the query or the fragment of a URL, and whatever is around the URL.
+#[test]
+fn a_secret_of_a_url_is_hidden_wherever_it_is() {
+    const MARK: &str = "MARKprivate";
+    let around = [
+        "",
+        " ",
+        "(",
+        ")",
+        "[",
+        "](",
+        "'",
+        ",",
+        "x",
+        "…",
+        "/",
+        "@",
+        "/p@q",
+        ":1/",
+        "?q",
+        "#f",
+        "あ",
+        "](https://a/x)",
+        ",ws://u:p@b/",
+        "https://a?b=",
+        "http://a:1",
+    ];
+    let before = ["u:", "u:x", "u:x/", "u:/", "u:(", "u:[x]", "u:'", "u:%40", "u:あ"];
+    let after = ["", ":", "/", "x/y", "@", "(", "]", "'", "?x", "あ"];
+    let mut urls: Vec<String> = Vec::new();
+    for b in before {
+        // What is between a "/" and a "?" is not told from a path.
+        let after = after.iter().filter(|a| !(b.contains('/') && a.contains('?')));
+        urls.extend(after.map(|a| format!("http://{b}{MARK}{a}@host")));
+    }
+    urls.extend(["", ":", "(", "'"].map(|a| format!("https://{MARK}{a}@host")));
+    for b in ["?", "#", "?a=b&c=", "/x?next=https://", "/x?a@b/", "#("] {
+        urls.extend(["", "/", "@x", "?", ")"].map(|a| format!("wss://host{b}{MARK}{a}")));
+    }
+    let r = Redactor::new();
+    let mut wrong = Vec::new();
+    for url in &urls {
+        for before in around {
+            for after in around {
+                let text = [before, url, after].concat();
+                let once = r.redact(&text);
+                let twice = r.redact(&once);
+                if once.contains(MARK) || twice != once {
+                    wrong.push(format!("{text}: {once}, then {twice}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of them:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(20)].join("\n")
+    );
+}
+
 // What hides a part must not open another to what hides the rest, whichever is found first: each part next to each.
 #[test]
 fn what_is_hidden_twice_is_the_same_whatever_is_side_by_side() {
