@@ -11,7 +11,7 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    FILE_GENERIC_READ, FILE_WRITE_ATTRIBUTES, GetFileInformationByHandle, GetFinalPathNameByHandleW,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
@@ -301,6 +301,26 @@ pub fn mark_of(path: &Path) -> Option<String> {
     use std::os::windows::fs::MetadataExt;
     let made = std::fs::symlink_metadata(path).ok()?.creation_time();
     Some(format!("{}-{made}", id_at(path).ok()?.1))
+}
+
+/// Opens a file to read, and to change its times.
+pub fn open_to_date(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .access_mode(FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES)
+        .open(path)
+}
+
+/// Gives a file that was just written its time, and waits until it is on the disk (Windows asks for the right to write
+/// for that; of a file that is for reading only, it is left to Windows).
+pub fn settle(path: &Path, modified: Option<std::time::SystemTime>) -> io::Result<()> {
+    if let Some(at) = modified {
+        let _ = open_to_date(path)?.set_modified(at);
+    }
+    match OpenOptions::new().write(true).open(path) {
+        Ok(f) => f.sync_all(),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// A folder for what needs a short path (a socket).

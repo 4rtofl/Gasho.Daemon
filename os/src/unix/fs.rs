@@ -191,6 +191,20 @@ pub fn mark_of(path: &Path) -> Option<String> {
     Some(format!("{}-{}.{:09}", m.ino(), m.mtime(), m.mtime_nsec()))
 }
 
+/// Opens a file to read, and to change its times.
+pub fn open_to_date(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
+/// Gives a file that was just written its time, and waits until it is on the disk.
+pub fn settle(path: &Path, modified: Option<std::time::SystemTime>) -> io::Result<()> {
+    let f = File::open(path)?;
+    if let Some(at) = modified {
+        let _ = f.set_modified(at);
+    }
+    f.sync_all()
+}
+
 /// A folder for what needs a short path (a socket).
 pub fn short_temp() -> PathBuf {
     "/tmp".into()

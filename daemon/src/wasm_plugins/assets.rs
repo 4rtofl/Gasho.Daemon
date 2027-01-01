@@ -90,7 +90,7 @@ impl Assets {
         }
         let dir = self.dir.join(plugin);
         let path = dir.join(name);
-        if let Ok(f) = File::open(&path)
+        if let Ok(f) = gasho_os::fs::open_to_date(&path)
             && f.metadata().is_ok_and(|m| m.len() == bytes.len() as u64)
         {
             return used(&f);
@@ -103,7 +103,7 @@ impl Assets {
         {
             return log!("plugin {plugin}: an image it shows could not be kept: {e:#}");
         }
-        if let Ok(f) = File::open(&path) {
+        if let Ok(f) = gasho_os::fs::open_to_date(&path) {
             used(&f);
         }
         self.prune(&dir, name);
@@ -145,7 +145,7 @@ impl Assets {
         let path = self.dir.join(plugin).join(name);
         let of = path.clone();
         let mime = tokio::task::spawn_blocking(move || {
-            let mut f = File::open(&of).ok()?;
+            let mut f = gasho_os::fs::open_to_date(&of).ok()?;
             let mut start = Vec::new();
             f.by_ref().take(16).read_to_end(&mut start).ok()?;
             used(&f);

@@ -208,11 +208,7 @@ fn copy_new(from: &Path, to: &Path, m: &std::fs::Metadata) -> std::io::Result<()
     let tmp = to.with_file_name(format!(".gasho-{}.tmp", random_uuid()));
     let done = (|| {
         std::fs::copy(from, &tmp)?;
-        let f = std::fs::File::open(&tmp)?;
-        if let Ok(at) = m.modified() {
-            let _ = f.set_modified(at);
-        }
-        f.sync_all()?;
+        gasho_os::fs::settle(&tmp, m.modified().ok())?;
         match std::fs::hard_link(&tmp, to) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
             Ok(()) => Ok(()),
