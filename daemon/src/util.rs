@@ -452,6 +452,59 @@ async fn wait_or_kill(child: &mut tokio::process::Child, pid: Option<u32>, group
 mod tests {
     use super::*;
 
+    // 4rtofl/Gasho.Daemon#637: what was said in a conversation is not told from what may be kept by its form.
+    #[test]
+    fn what_is_put_aside_is_shown_and_is_not_kept() {
+        let name = aside("Merger with Contoso");
+        crate::log!("removed session {name} (s-aside-1); closed its terminal {}", "t1");
+        let shown = LOGGED.lock().unwrap().clone();
+        assert!(shown.contains(&"removed session Merger with Contoso (s-aside-1); closed its terminal t1".to_string()));
+        let kept = |of: &str| {
+            let all = KEPT.lock().unwrap();
+            all.iter().find(|(_, _, l)| l.contains(of)).cloned()
+        };
+        let (level, from, text) = kept("s-aside-1").unwrap();
+        assert_eq!(text, "removed session … (s-aside-1); closed its terminal t1");
+        assert_eq!((level, from.as_str()), (Level::Info, "util::tests"));
+
+        // Whole lines, and a part that holds the marks itself: nothing of it gets out.
+        crate::log_local!("a plugin says s-aside-2");
+        assert!(LOGGED.lock().unwrap().iter().any(|l| l == "a plugin says s-aside-2"));
+        assert!(kept("s-aside-2").is_none());
+        let marked = aside(format!("a{}b{}c", aside("x"), aside("y")));
+        crate::log!("s-aside-3 {marked} d");
+        assert_eq!(kept("s-aside-3").unwrap().2, "s-aside-3 … d");
+        assert_eq!(shown_and_kept(&marked), ("axbyc".to_string(), "…".to_string()));
+        assert_eq!(
+            shown_and_kept("nothing aside"),
+            ("nothing aside".into(), "nothing aside".into())
+        );
+    }
+
+    #[test]
+    fn a_line_that_tells_of_a_failure_is_a_warning_whatever_a_name_in_it_says() {
+        for (line, level) in [
+            ("could not save /a/b No space left on device", Level::Warn),
+            ("cannot read /a/b; starting without it", Level::Warn),
+            ("plugin x: run failed: no", Level::Warn),
+            ("the Gasho server rejected this machine (no)", Level::Warn),
+            ("hub: disconnected (1006 )", Level::Warn),
+            ("hub: connected to wss://a/ws/daemon", Level::Info),
+            ("hibernated … (s1)", Level::Info),
+            ("session.launch in /home/me/a from the control socket", Level::Info),
+        ] {
+            assert_eq!(level_of(line), level, "{line}");
+        }
+        crate::log!("hibernated {} (s-level-1)", aside("why it failed"));
+        crate::log_warn!("all is well (s-level-2)");
+        crate::log_error!("all is well (s-level-3)");
+        let kept = KEPT.lock().unwrap();
+        let of = |id: &str| kept.iter().find(|(_, _, l)| l.contains(id)).unwrap().0;
+        assert_eq!(of("s-level-1"), Level::Info);
+        assert_eq!(of("s-level-2"), Level::Warn);
+        assert_eq!(of("s-level-3"), Level::Error);
+    }
+
     // 4rtofl/Gasho.Epic#1590: what this process has open to write, a child that another thread starts has open too, until
     // its exec; and Linux runs no program that is open to write (ETXTBSY, "Text file busy").
     #[cfg(target_os = "linux")]

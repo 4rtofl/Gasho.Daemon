@@ -949,6 +949,83 @@ mod tests {
         assert_eq!(moved.lock().unwrap().len(), 1);
     }
 
+    /// What was logged of `what` so far.
+    fn logged(what: &str) -> Vec<String> {
+        let all = crate::util::LOGGED.lock().unwrap();
+        all.iter().filter(|l| l.contains(what)).cloned().collect()
+    }
+
+    // 4rtofl/Gasho.Daemon#637, 8
+    #[tokio::test]
+    async fn why_it_cannot_connect_is_logged_once_while_it_is_the_same() {
+        // A server that is no Gasho server, and a port that nothing listens on.
+        let (web, paths) = fake_web(None).await;
+        let closed = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            format!("http://{}", l.local_addr().unwrap())
+        };
+        let (_web, _rx, _) = start(&web);
+        let (_closed, _rx2, _) = start(&closed);
+        let ws = |url: &str| crate::config::daemon_url(url).unwrap();
+        let asked = || paths.lock().unwrap().iter().filter(|p| *p == "/ws/daemon").count();
+        until("three attempts", || asked() >= 3).await;
+        for (url, why) in [(&web, "404"), (&closed, "refused")] {
+            let told = logged(&format!("hub: cannot connect to {}: ", ws(url)));
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].to_lowercase().contains(why), "{told:?}");
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#637, 8
+    #[tokio::test]
+    async fn a_connection_closed_before_the_welcome_or_cut_after_it_says_why() {
+        let (hub_url, hellos, _) = fake_hub(vec![Answer::Close(1013)]).await;
+        let (_hub, _rx, _) = start(&hub_url);
+        until("a second hello", || hellos.lock().unwrap().len() >= 2).await;
+        let told = logged(&format!(
+            "hub: cannot connect to {}: ",
+            crate::config::daemon_url(&hub_url).unwrap()
+        ));
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("1013"), "{told:?}");
+
+        // Cut without a closing frame, as when the Gasho server dies.
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_hub, mut rx, _) = start(&format!("http://{}", l.local_addr().unwrap()));
+        let (s, _) = l.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(s).await.unwrap();
+        assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+        ws.send(Message::text(r#"{"type":"welcome"}"#)).await.unwrap();
+        assert!(matches!(next_event(&mut rx).await, HubEvent::Ready));
+        drop(ws);
+        until("why it was cut", || {
+            logged("hub: disconnected (1006 ")
+                .iter()
+                .any(|l| l.len() > "hub: disconnected (1006 )".len())
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_reason_that_stays_is_told_again_at_every_tenth_time_and_at_once_when_it_changes() {
+        let mut f = Failures::default();
+        let told: Vec<_> = (0..21).filter_map(|_| f.told("ws://a", "refused")).collect();
+        assert_eq!(
+            told,
+            [
+                "hub: cannot connect to ws://a: refused",
+                "hub: cannot connect to ws://a: refused (10 times)",
+                "hub: cannot connect to ws://a: refused (20 times)",
+            ]
+        );
+        assert!(f.told("ws://a", "404").is_some());
+        assert!(f.told("ws://b", "404").is_some());
+        assert!(f.told("ws://a", "404").is_none());
+        // Once connected, the same reason is news again.
+        f.connected();
+        assert!(f.told("ws://a", "404").is_some());
+    }
+
     #[tokio::test]
     async fn without_an_answer_at_well_known_it_keeps_connecting_to_the_same_url() {
         let (web, paths) = fake_web(None).await;

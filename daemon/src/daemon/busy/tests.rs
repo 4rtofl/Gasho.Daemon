@@ -1501,6 +1501,16 @@ fn a_session_started_without_a_name_is_named_after_its_first_message_in_gasho_at
         d.poll_tails().await;
         settled(&d).await;
         assert_eq!(name_of(&d), "セッション名の自動設定");
+        // A name made from a conversation is on stdout as before, and not in the files of the log
+        // (4rtofl/Gasho.Daemon#637), which have the session's id.
+        let of_name = |l: &str| l.starts_with(SID) && l.contains(" is named ");
+        let shown = crate::util::LOGGED.lock().unwrap().clone();
+        assert!(shown.iter().any(|l| of_name(l) && l.contains("セッション名の自動設定")));
+        let kept = crate::util::KEPT.lock().unwrap().clone();
+        assert!(kept.iter().any(|(_, _, l)| of_name(l)));
+        assert!(!kept.iter().any(|(_, _, l)| l.contains("セッション名の自動設定")));
+        let label = d.session_label(SID);
+        assert_eq!(crate::util::shown(&label), format!("セッション名の自動設定 ({SID})"));
         // Busy with the first message: the /rename waits, and is no input of anyone's waiting.
         assert!(submitted(&c).is_empty());
         let sessions = d.launched_view(d.state.lock().unwrap().tracked.values().cloned().collect());

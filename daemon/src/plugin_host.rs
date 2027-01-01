@@ -842,6 +842,22 @@ mod tests {
         assert_eq!(p.ready().await, Err(OLD_SDK.to_string()));
     }
 
+    // 4rtofl/Gasho.Daemon#637: what a plugin says may be of a conversation.
+    #[tokio::test]
+    async fn what_a_plugin_prints_is_on_stdout_and_not_in_the_files_of_the_log() {
+        log_lines(Some(&b"the person asked about Contoso\n"[..]), "plugin talker: ".into());
+        let has = |l: &String| l == "plugin talker: the person asked about Contoso";
+        for _ in 0..200 {
+            if crate::util::LOGGED.lock().unwrap().iter().any(has) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(crate::util::LOGGED.lock().unwrap().iter().any(has));
+        let kept = crate::util::KEPT.lock().unwrap();
+        assert!(!kept.iter().any(|(_, _, l)| l.contains("Contoso")));
+    }
+
     #[tokio::test]
     async fn a_start_that_fails_tells_why() {
         if !have_node() {
