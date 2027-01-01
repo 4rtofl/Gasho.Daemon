@@ -190,6 +190,10 @@ priv enum Until {
     AccountOf(str, str)
     StatusOf(str, gasho.proto.SessionStatus)
     ResumeErrorOf(str)
+    AccessIs(gasho.managed.Access)
+    ModelsRead
+    FastIs(Option<bool>)
+    PlanIs(Option<bool>)
 }
 
 priv fn Setup.holds(mut t: Setup, u: Until) -> bool needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
@@ -247,6 +251,10 @@ priv fn Setup.holds(mut t: Setup, u: Until) -> bool needs { std.sys.Fs, std.sys.
         .AccountOf(id, account) => info_by(t.s, id).account == .Some(account.clone())
         .StatusOf(id, st) => info_by(t.s, id).status == st
         .ResumeErrorOf(id) => info_by(t.s, id).resume_error.is_some()
+        .AccessIs(a) => access_word(t.s.access(THREAD)) == access_word(a)
+        .ModelsRead => t.s.models().is_some()
+        .FastIs(f) => t.info().fast == f
+        .PlanIs(f) => t.info().plan == f
         .Interrupted => {
             t.drain()
             let found = false
@@ -1808,6 +1816,9 @@ priv fn Setup.finish_turn(mut t: Setup, turn: str) needs { std.sys.Fs, std.sys.T
     t.fake.notify("turn/completed", "{\"turn\":{\"id\":\"$turn\",\"status\":\"completed\",\"items\":[]}}")
     t.idle()
     t.until(.Status(gasho.proto.SessionStatus.Idle))
+    // What reads the idle status sends the next input waiting after it: one given before that is over may be taken by it,
+    // and then shows as waiting.
+    wait_ms(50)
 }
 
 // Rust: a_session_started_without_a_name_is_named_after_its_first_message_in_gasho_and_in_codex
@@ -3294,6 +3305,817 @@ test "while replies are to be simple Codex is told so before each message and th
         assert t.input(simply("四つめ", .Some(true))).ok
         assert t.count("turn/start") == 4
         assert t.info().simplify.is_none()
+        t.close()
+    }
+}
+
+priv fn went(r: gasho.proto.CommandResult) {
+    assert r.ok && r.unapplied.is_none() && r.warning.is_none()
+}
+
+/// An input went without the switch `field`, and why is told with `why` in it.
+priv fn went_without(r: gasho.proto.CommandResult, field: gasho.proto.SwitchField, why: str) {
+    assert r.ok
+    assert match r.unapplied { .Some(u) => u.len() == 1 && u[0] == field, .None => false }
+    assert match r.warning { .Some(x) => x.contains(why), .None => false }
+}
+
+priv fn Setup.order(mut t: Setup, methods: str) -> str {
+    let all: Vec<str> = methods.split(",")
+    joined(t.fake.order(all))
+}
+
+const SETTINGS: str = "thread/settings/update"
+
+priv fn turns_of_test(t: Setup) -> gasho.managed.StartOptions {
+    gasho.managed.StartOptions { orchestration: true }
+}
+
+/// With a key for the tools that gasho-daemon answers.
+priv fn Setup.keyed(t: Setup) {
+    t.s.host.with_mutex { mut h => h.control_socket = .Some("/state/control.sock".clone()) }
+}
+
+priv fn Setup.launch_with(t: Setup, move options: gasho.managed.StartOptions) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let a = work()
+    a.options = move options
+    match t.try_launch(a) {
+        .Ok(_) => {}
+        .Err(e) => {
+            gasho.util.log(e)
+            assert false
+        }
+    }
+}
+
+priv fn config_of(params: gasho.json.Value, key: str) -> Option<gasho.json.Value> {
+    match params.get("config") {
+        .Some(c) => c.get(key)
+        .None => .None
+    }
+}
+
+/// A conversation had, the thread hibernated and gasho-daemon started again.
+priv fn Setup.asleep_and_again(mut t: Setup) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let keyed = t.s.host.with_mutex { mut h => h.control_socket.clone() }
+    let _ = t.input(said("最初の発言"))
+    t.finish_turn("turn-1")
+    t.s.hibernate_idle(0i64)
+    t.fake.drop_clients()
+    t.start_again()
+    t.s.host.with_mutex { mut h => h.control_socket = keyed.clone() }
+}
+
+// Rust: a_thread_has_the_orchestration_tools_when_its_start_asks_and_again_when_loaded_again_and_in_its_forks
+test "a thread has the orchestration tools when its start asks and again when loaded again and in its forks" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        // Not asked for: as before.
+        let off = setup()
+        off.launch()
+        assert off.fake.called("thread/start")[0].same(started_with("/work", rule()))
+        assert kept_list(off)[0].get("orchestration").is_none()
+        assert off.s.orchestration(THREAD).is_none()
+        off.close()
+
+        let t = setup()
+        t.keyed()
+        t.launch_with(gasho.managed.StartOptions { orchestration: true })
+        t.drain()
+        assert t.keys.len() == 1
+        assert t.keys[0].1 == THREAD
+        let key: str = t.keys[0].0.clone()
+        let start = t.fake.called("thread/start")[0].clone()
+        assert start.str_at("developerInstructions") == .Some(gasho.session_args.codex_instructions(.None, gasho.mcp.Tools { orchestration: true }))
+        let server: gasho.json.Value = match config_of(start, "mcp_servers.gasho") { .Some(v) => v.clone(), .None => gasho.json.Value.Null }
+        let want = "{\"command\":\"/opt/gasho/current/gasho-daemon\",\"args\":[\"mcp\",\"--tools\",\"orchestration\"],\"env\":{\"GASHO_SCREEN_KEY\":\"$key\",\"GASHO_SCREEN_SOCKET\":\"/state/control.sock\"},\"default_tools_approval_mode\":\"approve\",\"tool_timeout_sec\":${gasho.mcp.TOOL_TIMEOUT_SECS}}"
+        assert server.same(gasho.codex.fake.parsed(want))
+        assert kept_list(t)[0].bool_at("orchestration") == .Some(true)
+        assert t.s.orchestration(THREAD) == .Some(true)
+        t.asleep_and_again()
+        assert t.s.orchestration(THREAD) == .Some(true)
+        let _ = t.input(said("続き"))
+        t.until(.Called("thread/resume".clone(), 1))
+        assert config_of(t.fake.called("thread/resume")[0], "mcp_servers.gasho").is_some()
+        t.forked()
+        assert config_of(t.fake.called("thread/fork")[0], "mcp_servers.gasho").is_some()
+        assert t.s.orchestration("fork-1") == .Some(true)
+        t.close()
+    }
+}
+
+priv fn kept_to_subtask(params: gasho.json.Value) {
+    assert params.str_at("sandbox") == .Some("workspace-write".clone())
+    assert params.str_at("approvalPolicy") == .Some("on-request".clone())
+    assert params.str_at("approvalsReviewer") == .Some("user".clone())
+    assert match config_of(params, "mcp_servers.github.enabled") { .Some(v) => v.same(gasho.json.Value.Bool(false)), .None => false }
+    assert match config_of(params, "sandbox_workspace_write.network_access") { .Some(v) => v.same(gasho.json.Value.Bool(false)), .None => false }
+    // 4rtofl/Gasho.Daemon#551
+    assert match config_of(params, "projects") { .Some(v) => match v.get("/work") { .Some(p) => p.str_at("trust_level") == .Some("untrusted".clone()), .None => false }, .None => false }
+}
+
+priv fn subtask_of_test(access: gasho.managed.Access, isolation: gasho.managed.Isolation, foreign: bool, elsewhere: bool) -> gasho.managed.Subtask {
+    gasho.managed.Subtask { access: access.clone(), isolation: isolation.clone(), foreign: foreign, elsewhere: elsewhere, base: .None, commander: false }
+}
+
+// Rust: a_subtask_has_its_sandbox_and_approvals_when_it_starts_is_loaded_again_and_is_forked
+test "a subtask has its sandbox and approvals when it starts is loaded again and is forked" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.fake.handle("config/read", .Result("{\"config\":{\"mcp_servers\":{\"github\":{\"command\":\"x\"}}}}".clone()))
+        let sub = subtask_of_test(.Edit, .Worktree, true, true)
+        t.launch_with(gasho.managed.StartOptions { subtask: .Some(sub.clone()) })
+        kept_to_subtask(t.fake.called("thread/start")[0])
+        t.asleep_and_again()
+        let _ = t.input(said("続き"))
+        t.until(.Called("thread/resume".clone(), 1))
+        kept_to_subtask(t.fake.called("thread/resume")[0])
+        match try t.s.fork(THREAD, "写し", .None) {
+            .Ok(id) => { assert id == "fork-1" }
+            .Err(_) => { assert false }
+        }
+        kept_to_subtask(t.fake.called("thread/fork")[0])
+        assert match t.s.subtask("fork-1") {
+            .Some(x) => access_word(x.access) == "edit" && isolation_word(x.isolation) == "worktree" && x.foreign && x.elsewhere && x.base.is_none() && !x.commander
+            .None => false
+        }
+        t.close()
+    }
+}
+
+const THREE_EFFORTS: str = "[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"medium\"},{\"reasoningEffort\":\"high\"}]"
+
+priv fn Setup.subtask_starts(mut t: Setup, subtask: bool, effort: Option<str>, starts_at: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let a = work()
+    a.effort = effort.clone()
+    a.model = .Some("gpt-b".clone())
+    a.defaults = .Some(gasho.proto.AgentDefault { model: .None, effort: .Some("high".clone()) })
+    if subtask { a.options = gasho.managed.StartOptions { subtask: .Some(subtask_of_test(.Auto, .Worktree, false, false)) } }
+    match t.try_launch(a) {
+        .Ok(_) => {}
+        .Err(e) => {
+            gasho.util.log(e)
+            assert false
+        }
+    }
+    let all = t.fake.called("thread/start")
+    let start = all[all.len() - 1].clone()
+    assert start.str_at("model") == .Some("gpt-b".clone())
+    assert match config_of(start, "model_reasoning_effort") { .Some(v) => v.same(gasho.json.text(starts_at)), .None => false }
+}
+
+// Rust: a_subtask_without_an_effort_level_starts_at_its_models_own_and_not_at_the_persons
+test "a subtask without an effort level starts at its models own and not at the persons" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.fake.handle("config/read", .Result("{\"config\":{\"model\":\"gpt-a\",\"model_reasoning_effort\":\"high\"}}".clone()))
+        t.fake.handle("model/list", .Result("{\"data\":[{\"id\":\"gpt-a\",\"model\":\"gpt-a\",\"isDefault\":true,\"supportedReasoningEfforts\":$THREE_EFFORTS,\"defaultReasoningEffort\":\"medium\"},{\"id\":\"gpt-b\",\"model\":\"gpt-b\",\"supportedReasoningEfforts\":$THREE_EFFORTS,\"defaultReasoningEffort\":\"low\"}]}"))
+        t.subtask_starts(true, .None, "low")
+        t.subtask_starts(true, .Some("medium".clone()), "medium")
+        t.subtask_starts(false, .None, "high")
+        t.close()
+    }
+}
+
+// Rust: a_subtask_is_not_started_without_knowing_the_mcp_servers_it_goes_without
+test "a subtask is not started without knowing the mcp servers it goes without" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.fake.handle("config/read", .Error("no config".clone()))
+        let a = work()
+        a.options = gasho.managed.StartOptions { subtask: .Some(subtask_of_test(.Read, .Read, true, false)) }
+        match t.try_launch(a) {
+            .Ok(_) => { assert false }
+            .Err(e) => { assert e.contains("no config") }
+        }
+        assert t.count("thread/start") == 0
+        t.close()
+    }
+}
+
+// Rust: how_far_a_thread_goes_is_what_codex_says_of_its_sandbox_now
+test "how far a thread goes is what Codex says of its sandbox now" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.fake.handle("thread/start", .Result("{\"thread\":{\"id\":\"thread-1\",\"status\":{\"type\":\"idle\"}},\"model\":\"gpt-test\",\"sandbox\":{\"type\":\"workspaceWrite\"},\"approvalPolicy\":\"on-request\"}".clone()))
+        assert access_word(t.s.access(THREAD)) == "read"
+        t.launch()
+        assert access_word(t.s.access(THREAD)) == "edit"
+        t.fake.notify("thread/settings/updated", "{\"threadSettings\":{\"sandboxPolicy\":{\"type\":\"dangerFullAccess\"},\"approvalPolicy\":\"never\"}}")
+        t.until(.AccessIs(gasho.managed.Access.Auto))
+        t.fake.notify("thread/settings/updated", "{\"threadSettings\":{\"sandboxPolicy\":{\"type\":\"readOnly\"},\"approvalPolicy\":\"never\"}}")
+        t.until(.AccessIs(gasho.managed.Access.Read))
+        t.close()
+    }
+}
+
+// ---- what an input switches: Fast, Plan, a goal and the orchestration tools (4rtofl/Gasho.Daemon#585) ----
+
+const STARTED_ON_A: str = "{\"thread\":{\"id\":\"thread-1\",\"cwd\":\"/work\",\"status\":{\"type\":\"idle\"},\"name\":null},\"model\":\"gpt-a\",\"reasoningEffort\":\"high\"}"
+
+/// A thread on "gpt-a", with the models read: only "gpt-a" has Fast.
+priv fn on_a_fast_model() -> Setup needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.native.Native, gasho.c.C } {
+    let t = setup()
+    t.fake.handle("model/list", .Result("{\"data\":[{\"id\":\"gpt-a\",\"model\":\"gpt-a\",\"displayName\":\"GPT-A\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"high\"}],\"serviceTiers\":[{\"id\":\"priority\",\"name\":\"Fast\",\"description\":\"1.5x speed\"}]},{\"id\":\"gpt-b\",\"model\":\"gpt-b\",\"displayName\":\"GPT-B\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"high\"}],\"serviceTiers\":[]}],\"nextCursor\":null}".clone()))
+    t.fake.handle("thread/start", .Result(STARTED_ON_A.clone()))
+    t.launch()
+    t.until(.ModelsRead)
+    move t
+}
+
+priv fn fast_of(text: str, on: bool) -> CodexInput {
+    CodexInput { text: text.clone(), fast: .Some(on) }
+}
+
+priv fn plan_of(text: str, on: bool) -> CodexInput {
+    CodexInput { text: text.clone(), plan: .Some(on) }
+}
+
+priv fn goal_of(text: str) -> CodexInput {
+    CodexInput { text: text.clone(), goal: true }
+}
+
+priv fn orchestrate(text: str, on: bool) -> CodexInput {
+    CodexInput { text: text.clone(), orchestration: .Some(on) }
+}
+
+// Rust: an_input_switches_the_thread_to_fast_and_back_and_it_shows
+test "an input switches the thread to fast and back and it shows" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = on_a_fast_model()
+        match t.s.models() {
+            .Some(m) => {
+                assert m.len() == 2
+                assert m[0].fast == .Some(true) && m[1].fast.is_none()
+            }
+            .None => { assert false }
+        }
+        assert t.info().fast.is_none()
+        went(t.input(fast_of("一つめ", true)))
+        assert t.count(SETTINGS) == 1
+        assert t.fake.called(SETTINGS)[0].same(gasho.codex.fake.parsed("{\"threadId\":\"thread-1\",\"serviceTier\":\"priority\"}"))
+        assert t.order("thread/settings/update,turn/start") == "thread/settings/update,turn/start"
+        assert t.called("turn/start")[0].contains("一つめ")
+        assert t.info().fast == .Some(true)
+        assert kept_list(t)[0].bool_at("fast") == .Some(true)
+        t.finish_turn("turn-1")
+        // It stays until it is switched back.
+        went(t.input(said("二つめ")))
+        assert t.count(SETTINGS) == 1 && t.info().fast == .Some(true)
+        t.finish_turn("turn-2")
+        went(t.input(fast_of("三つめ", false)))
+        assert t.fake.called(SETTINGS)[1].same(gasho.codex.fake.parsed("{\"threadId\":\"thread-1\",\"serviceTier\":null}"))
+        assert t.info().fast.is_none() && kept_list(t)[0].get("fast").is_none()
+        // What Codex says of it, switched elsewhere, shows too.
+        t.fake.notify("thread/settings/updated", "{\"threadSettings\":{\"serviceTier\":\"priority\"}}")
+        t.until(.FastIs(.Some(true)))
+        t.fake.notify("thread/settings/updated", "{\"threadSettings\":{\"serviceTier\":\"default\"}}")
+        t.until(.FastIs(.None))
+        t.close()
+    }
+}
+
+// Rust: fast_asked_for_on_a_model_without_it_is_left_and_the_text_goes
+test "fast asked for on a model without it is left and the text goes" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = on_a_fast_model()
+        let r = t.input(CodexInput { text: "一つめ".clone(), fast: .Some(true), model: .Some("gpt-b".clone()) })
+        went_without(r, .Fast, "GPT-B")
+        t.finish_turn("turn-1")
+        // The thread runs on it now.
+        went_without(t.input(fast_of("二つめ", true)), .Fast, "GPT-B")
+        assert t.count(SETTINGS) == 0
+        assert t.count("turn/start") == 2
+        assert t.info().fast.is_none()
+        t.close()
+    }
+}
+
+priv fn mode_params(mode: str, model: str) -> gasho.json.Value {
+    gasho.codex.fake.parsed("{\"threadId\":\"thread-1\",\"collaborationMode\":{\"mode\":\"$mode\",\"settings\":{\"model\":\"$model\",\"reasoning_effort\":\"high\",\"developer_instructions\":null}}}")
+}
+
+// Rust: an_input_switches_the_thread_to_plan_and_back_and_what_codex_leaves_by_itself_shows
+test "an input switches the thread to plan and back and what Codex leaves by itself shows" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = on_a_fast_model()
+        went(t.input(plan_of("計画して", true)))
+        assert t.count(SETTINGS) == 1
+        assert t.fake.called(SETTINGS)[0].same(mode_params("plan", "gpt-a"))
+        assert t.order("thread/settings/update,turn/start") == "thread/settings/update,turn/start"
+        assert t.info().plan == .Some(true)
+        assert kept_list(t)[0].bool_at("plan") == .Some(true)
+        t.finish_turn("turn-1")
+        went(t.input(said("続けて")))
+        assert t.count(SETTINGS) == 1 && t.info().plan == .Some(true)
+        t.finish_turn("turn-2")
+        went(t.input(CodexInput { text: "進めて".clone(), plan: .Some(false), model: .Some("gpt-b".clone()) }))
+        assert t.fake.called(SETTINGS)[1].same(mode_params("default", "gpt-b"))
+        assert t.info().plan.is_none() && kept_list(t)[0].get("plan").is_none()
+        // Codex goes into it, and leaves it, by itself.
+        t.fake.notify("thread/settings/updated", "{\"threadSettings\":{\"collaborationMode\":{\"mode\":\"plan\"}}}")
+        t.until(.PlanIs(.Some(true)))
+        t.fake.notify("thread/settings/updated", "{\"threadSettings\":{\"collaborationMode\":{\"mode\":\"default\"}}}")
+        t.until(.PlanIs(.None))
+        t.close()
+    }
+}
+
+// Rust: what_codex_does_not_switch_is_left_with_why_and_the_text_goes
+test "what Codex does not switch is left with why and the text goes" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = on_a_fast_model()
+        // Fast is taken; the collaboration mode (the second call) is not.
+        let replies: Vec<gasho.codex.fake.Reply> = [.Result("{}".clone()), .Error("requires experimentalApi".clone())]
+        t.fake.handle_each(SETTINGS, move replies)
+        let r = t.input(CodexInput { text: "計画して".clone(), plan: .Some(true), fast: .Some(true) })
+        went_without(r, .Plan, "requires experimentalApi")
+        assert t.info().fast == .Some(true) && t.info().plan.is_none()
+        assert t.called("turn/start")[0].contains("計画して")
+        assert kept_list(t)[0].get("inputs").is_none()
+        t.close()
+    }
+}
+
+// Rust: fast_and_plan_show_again_after_gasho_daemon_and_the_thread_come_back
+test "fast and plan show again after gasho daemon and the thread come back" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = on_a_fast_model()
+        went(t.input(CodexInput { text: "計画して".clone(), plan: .Some(true), fast: .Some(true) }))
+        t.finish_turn("turn-1")
+        t.s.hibernate_idle(0i64)
+        t.fake.drop_clients()
+        t.start_again()
+        assert t.info().fast == .Some(true) && t.info().plan == .Some(true)
+        // What Codex says of the thread once it is loaded again goes before what was kept.
+        t.fake.handle("thread/resume", .Result("{\"thread\":{\"id\":\"thread-1\",\"cwd\":\"/work\",\"status\":{\"type\":\"idle\"}},\"model\":\"gpt-a\",\"serviceTier\":\"priority\",\"collaborationMode\":{\"mode\":\"default\"}}".clone()))
+        t.s.wake(THREAD)
+        t.until(.Awake)
+        assert t.info().fast == .Some(true) && t.info().plan.is_none()
+        t.close()
+    }
+}
+
+// Rust: a_text_sent_as_a_goal_becomes_the_threads_goal_and_the_next_one_is_a_message
+test "a text sent as a goal becomes the threads goal and the next one is a message" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        went(t.input(goal_of("試験が通るまで直す")))
+        assert t.called("turn/start")[0].contains("試験が通るまで直す")
+        assert t.count("thread/goal/set") == 1
+        assert t.fake.called("thread/goal/set")[0].same(gasho.codex.fake.parsed("{\"threadId\":\"thread-1\",\"objective\":\"試験が通るまで直す\",\"status\":\"active\"}"))
+        assert t.order("turn/start,thread/goal/set") == "turn/start,thread/goal/set"
+        t.finish_turn("turn-1")
+        went(t.input(said("ありがとう")))
+        assert t.count("turn/start") == 2
+        assert t.count("thread/goal/set") == 1
+        t.close()
+    }
+}
+
+// Rust: a_goal_is_set_when_its_turn_ended_first_and_one_codex_refuses_leaves_the_message_sent_once
+test "a goal is set when its turn ended first and one Codex refuses leaves the message sent once" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        // The turn ends before turn/start is answered.
+        let all: Vec<(str, str)> = [say("turn/completed", turn_json("turn-{n}", "completed")), say("thread/status/changed", IDLE)]
+        t.fake.handle("turn/start", says(all, 0, turn_json("turn-{n}", "completed")))
+        went(t.input(goal_of("一つめ")))
+        assert t.count("thread/goal/set") == 1
+        t.fake.handle("thread/goal/set", .Error("goals are disabled".clone()))
+        let r = t.input(goal_of("二つめ"))
+        went_without(r, .Goal, "goals are disabled")
+        assert r.queued == .Some(false)
+        assert t.count("turn/start") == 2
+        assert kept_list(t)[0].get("inputs").is_none()
+        t.close()
+    }
+}
+
+/// What the thread was told as the developer's.
+priv fn Setup.rules_told(mut t: Setup) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for c in t.fake.called("thread/inject_items") {
+        let first = gasho.codex.map.list_at(c, "items")[0].clone()
+        let text: str = match gasho.codex.map.list_at(first, "content")[0].str_at("text") { .Some(x) => x.clone(), .None => "".clone() }
+        out.push(text.clone())
+    }
+    move out
+}
+
+/// The words of the tools the thread was loaded with, each time it was loaded again ("-" for none).
+priv fn Setup.loaded_with(mut t: Setup) -> str {
+    let out: Vec<str> = Vec.new()
+    for c in t.fake.called("thread/resume") {
+        let word: str = match config_of(c, "mcp_servers.gasho") {
+            .Some(v) => gasho.codex.map.list_at(v, "args")[2].as_str() ?? "-".clone()
+            .None => "-".clone()
+        }
+        out.push(word.clone())
+    }
+    joined(out.clone())
+}
+
+const SWITCHING: str = "thread/start,thread/unsubscribe,thread/resume,thread/inject_items,turn/start"
+
+priv fn after(all: str, n: u64) -> str {
+    let parts: Vec<str> = all.split(",")
+    let out: Vec<str> = Vec.new()
+    for i in n..parts.len() { out.push(parts[i].clone()) }
+    joined(out.clone())
+}
+
+// Rust: a_thread_started_without_the_orchestration_tools_has_them_and_the_rule_before_the_message_that_asks
+test "a thread started without the orchestration tools has them and the rule before the message that asks" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.keyed()
+        t.launch()
+        went(t.input(said("一つめ")))
+        t.finish_turn("turn-1")
+        assert t.s.orchestration(THREAD).is_none() && t.info().orchestration.is_none()
+        went(t.input(orchestrate("任せて", true)))
+        // The same thread, loaded again with them: Codex takes a thread's MCP servers only then.
+        assert after(t.order(SWITCHING), 2) == "thread/unsubscribe,thread/resume,thread/inject_items,turn/start"
+        assert t.fake.called("thread/resume")[0].str_at("threadId") == .Some("thread-1".clone())
+        assert t.loaded_with() == "orchestration"
+        let told = t.rules_told()
+        assert told.len() == 1 && told[0].ends_with(gasho.mcp.ORCHESTRATION_RULE_TEXT)
+        assert t.called("turn/start")[1].contains("任せて")
+        assert t.s.orchestration(THREAD) == .Some(true) && t.info().orchestration == .Some(true)
+        t.finish_turn("turn-2")
+        // Told once.
+        went(t.input(orchestrate("続けて", true)))
+        assert t.rules_told().len() == 1 && t.count("thread/resume") == 1
+        t.close()
+    }
+}
+
+// Rust: a_thread_nothing_was_said_in_is_told_the_rule_first_for_codex_to_have_one_to_load_again
+test "a thread nothing was said in is told the rule first for Codex to have one to load again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.keyed()
+        t.launch()
+        went(t.input(orchestrate("任せて", true)))
+        assert t.order(SWITCHING) == "thread/start,thread/inject_items,thread/unsubscribe,thread/resume,turn/start"
+        assert t.rules_told().len() == 1
+        assert t.s.orchestration(THREAD) == .Some(true)
+        t.close()
+    }
+}
+
+// Rust: orchestration_switched_off_and_on_again_stays_so_over_hibernation_a_restart_and_a_fork
+test "orchestration switched off and on again stays so over hibernation a restart and a fork" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.keyed()
+        t.launch_with(gasho.managed.StartOptions { orchestration: true })
+        assert t.info().orchestration == .Some(true)
+        // It has them, and the rule, since its start: nothing to do.
+        went(t.input(orchestrate("一つめ", true)))
+        t.finish_turn("turn-1")
+        went(t.input(orchestrate("二つめ", false)))
+        t.finish_turn("turn-2")
+        assert t.s.orchestration(THREAD) == .Some(false) && t.info().orchestration.is_none()
+        assert t.rules_told().is_empty() && t.count("thread/resume") == 0
+        let keyed = t.s.host.with_mutex { mut h => h.control_socket.clone() }
+        t.s.hibernate_idle(0i64)
+        t.fake.drop_clients()
+        t.start_again()
+        t.s.host.with_mutex { mut h => h.control_socket = keyed.clone() }
+        assert t.s.orchestration(THREAD) == .Some(false) && t.info().orchestration.is_none()
+        went(t.input(said("続き")))
+        t.until(.Called("turn/start".clone(), 3))
+        assert t.s.orchestration(THREAD) == .Some(false)
+        // It still has the tools, which refuse: only a call tells the model so.
+        assert t.loaded_with() == "orchestration"
+        t.forked()
+        assert t.s.orchestration("fork-1") == .Some(false)
+        t.finish_turn("turn-3")
+        t.until(.StatusOf("thread-1".clone(), gasho.proto.SessionStatus.Idle))
+        went(t.input(orchestrate("また任せて", true)))
+        assert t.s.orchestration(THREAD) == .Some(true)
+        // It has the rule already: only that they answer again is told.
+        let told = t.rules_told()
+        assert told.len() == 1 && !told[0].contains(gasho.mcp.ORCHESTRATION_RULE_TEXT)
+        assert t.count("thread/resume") == 1
+        t.close()
+    }
+}
+
+// Rust: a_hibernated_thread_is_loaded_again_with_the_orchestration_tools_an_input_asks_for
+test "a hibernated thread is loaded again with the orchestration tools an input asks for" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.keyed()
+        t.launch()
+        went(t.input(said("一つめ")))
+        t.finish_turn("turn-1")
+        t.s.hibernate_idle(0i64)
+        let r = t.input(orchestrate("任せて", true))
+        assert r.ok && r.queued == .Some(true)
+        t.until(.Called("turn/start".clone(), 2))
+        // First as it was, as any input wakes it.
+        assert t.loaded_with() == "-,orchestration"
+        assert t.rules_told().len() == 1
+        assert after(t.order(SWITCHING), 4) == "thread/unsubscribe,thread/resume,thread/inject_items,turn/start"
+        assert t.s.orchestration(THREAD) == .Some(true)
+        t.close()
+    }
+}
+
+// Rust: a_thread_that_cannot_be_loaded_again_with_the_orchestration_tools_goes_on_without_them
+test "a thread that cannot be loaded again with the orchestration tools goes on without them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.keyed()
+        t.launch()
+        went(t.input(said("一つめ")))
+        t.finish_turn("turn-1")
+        let replies: Vec<gasho.codex.fake.Reply> = [
+            .Error("cannot start the server".clone()),
+            .Result("{\"thread\":{\"id\":\"thread-1\",\"cwd\":\"/work\",\"status\":{\"type\":\"idle\"}},\"model\":\"gpt-test\"}".clone()),
+        ]
+        t.fake.handle_each("thread/resume", move replies)
+        went_without(t.input(orchestrate("任せて", true)), .Orchestration, "cannot start the server")
+        assert t.called("turn/start")[1].contains("任せて")
+        assert t.s.orchestration(THREAD).is_none() && t.info().orchestration.is_none() && t.rules_told().is_empty()
+        t.finish_turn("turn-2")
+        // Not even without them: the message waits, and the session says why.
+        t.fake.handle("thread/resume", .Error("no rollout found".clone()))
+        let r = t.input(orchestrate("もう一度", true))
+        went_without(r, .Orchestration, "no rollout found")
+        assert r.queued == .Some(true)
+        let s = t.info()
+        assert s.hibernation == .Some(gasho.proto.SessionInfoHibernation.Hibernated)
+        assert match s.resume_error { .Some(e) => e.contains("no rollout found"), .None => false }
+        assert match kept_list(t)[0].get("inputs") { .Some(x) => gasho.json.write(x).contains("もう一度"), .None => false }
+        assert t.count("turn/start") == 2
+        t.close()
+    }
+}
+
+const RUNNING_DEV: str = "{\"turnId\":\"turn-1\",\"item\":{\"type\":\"commandExecution\",\"id\":\"c1\",\"command\":\"npm run dev\",\"status\":\"inProgress\"}}"
+
+// Rust: a_thread_with_work_in_the_background_is_not_loaded_again_for_the_orchestration_tools
+test "a thread with work in the background is not loaded again for the orchestration tools" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.keyed()
+        t.launch()
+        went(t.input(said("一つめ")))
+        t.fake.notify("item/started", RUNNING_DEV)
+        t.finish_turn("turn-1")
+        t.until(.Background(1))
+        went_without(t.input(orchestrate("任せて", true)), .Orchestration, "バックグラウンド")
+        assert t.count("thread/unsubscribe") == 0
+        assert t.count("turn/start") == 2
+        t.close()
+    }
+}
+
+priv fn waited_and_switched(off: bool) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let t = setup()
+    t.keyed()
+    t.launch()
+    went(t.input(said("一つめ")))
+    let first = t.input(orchestrate("任せて", true))
+    assert first.ok && first.queued == .Some(true) && first.unapplied.is_none()
+    let second = t.input(orchestrate("続けて", true))
+    assert second.ok && second.queued == .Some(true) && second.unapplied.is_none()
+    t.idle()
+    t.until(.Pending(1i64))
+    if off { went(t.input(orchestrate("やめて", false))) }
+    t.idle()
+    t.until(.Called("turn/start".clone(), 3))
+    let turns = t.called("turn/start")
+    assert turns[1].contains("任せて") && turns[2].contains("続けて")
+    assert t.count("thread/unsubscribe") == 1
+    assert t.count("thread/resume") == 1 && t.rules_told().len() == 1
+    assert t.s.orchestration(THREAD) == .Some(!off)
+    t.close()
+}
+
+// Rust: inputs_that_waited_are_given_the_orchestration_tools_once_and_do_not_undo_switching_them_off
+test "inputs that waited are given the orchestration tools once and do not undo switching them off" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        waited_and_switched(false)
+        waited_and_switched(true)
+    }
+}
+
+// Rust: an_input_that_waited_is_not_said_to_go_without_the_orchestration_tools_the_thread_has
+test "an input that waited is not said to go without the orchestration tools the thread has" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.keyed()
+        t.launch()
+        went(t.input(orchestrate("任せて", true)))
+        t.fake.notify("item/started", RUNNING_DEV)
+        t.finish_turn("turn-1")
+        t.until(.Background(1))
+        let serial: u64 = t.s.inner.with_mutex { mut i =>
+            let n: u64 = 0
+            if i.index_of(THREAD) is .Some(k) {
+                i.threads[k].queue.push(orchestrate("続けて", true))
+                n = i.threads[k].serial
+            }
+            n
+        }
+        let sent = t.s.flush(THREAD, serial)
+        assert sent.refused.is_none() && sent.left.is_empty()
+        assert t.called("turn/start")[1].contains("続けて")
+        assert t.count("thread/unsubscribe") == 1
+        assert t.s.orchestration(THREAD) == .Some(true)
+        t.close()
+    }
+}
+
+// Rust: an_input_whose_turn_start_the_connection_ended_before_answering_is_not_sent_again_if_codex_took_it
+test "an input whose turn start the connection ended before answering is not sent again if Codex took it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        let started = gasho.time.now_ms() + 1000
+        let turns = "{\"data\":[{\"id\":\"turn-1\",\"status\":\"completed\",\"items\":[{\"type\":\"userMessage\",\"id\":\"u1\",\"startedAtMs\":$started,\"content\":[{\"type\":\"text\",\"text\":\"一度だけ\"}]}]}],\"nextCursor\":null}"
+        let resumed_idle = "{\"thread\":{\"id\":\"thread-1\",\"cwd\":\"/work\",\"status\":{\"type\":\"idle\"},\"name\":null,\"createdAt\":100,\"updatedAt\":200},\"model\":\"gpt-test\"}"
+        // Said idle before thread/resume is answered: nothing is sent before what Codex took is known.
+        let handlers: Vec<(str, str)> = [("thread/turns/list".clone(), turns.clone()), ("thread/resume".clone(), "~$resumed_idle")]
+        let notify: Vec<(str, str)> = [say("thread/status/changed", IDLE)]
+        t.fake.handle("turn/start", .Install { handlers: move handlers, notify: move notify, drop: true, result: turn_json("turn-1", "inProgress") })
+        let _ = t.input(said("一度だけ"))
+        t.until(.Called("thread/resume".clone(), 1))
+        t.until(.NothingWaits)
+        wait_ms(200)
+        assert t.count("turn/start") == 1
+        t.close()
+    }
+}
+
+priv fn isolation_word(i: gasho.managed.Isolation) -> str {
+    match i {
+        .Read => "read".clone()
+        .Worktree => "worktree".clone()
+    }
+}
+
+// ---- models and effort levels ----
+
+priv fn Setup.launch_err(t: Setup, move a: Launch) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    match t.try_launch(a) {
+        .Ok(_) => "".clone()
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn at_effort(level: str) -> Launch {
+    let a = work()
+    a.effort = .Some(level.clone())
+    a
+}
+
+priv fn configured(model: str) -> gasho.codex.fake.Reply {
+    .Result("{\"config\":{\"model\":$model}}")
+}
+
+const PAGE_OF_A: str = "{\"data\":[{\"id\":\"a\",\"model\":\"a\",\"isDefault\":true,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\",\"description\":\"\"},{\"reasoningEffort\":\"medium\",\"description\":\"\"}]}],\"nextCursor\":\"2\"}"
+const PAGE_OF_B: str = "{\"data\":[{\"id\":\"b\",\"model\":\"b\",\"isDefault\":false,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\",\"description\":\"\"},{\"reasoningEffort\":\"ultra\",\"description\":\"\"}]},{\"id\":\"h\",\"model\":\"h\",\"hidden\":true,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"xhigh\",\"description\":\"\"}]}],\"nextCursor\":null}"
+
+// Rust: an_effort_level_the_model_codex_would_use_does_not_offer_starts_no_thread
+test "an effort level the model Codex would use does not offer starts no thread" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        // Two pages of models: Codex's default one, and another that offers more.
+        t.fake.handle("model/list", .Paged { first: PAGE_OF_A.clone(), rest: PAGE_OF_B.clone() })
+        // No model in the configuration: Codex's default one.
+        t.fake.handle("config/read", configured("null"))
+        assert t.launch_err(at_effort("ultra")) == "Codex（a）は Effort「ultra」を受け付けません。受け付けるのは low・medium です。"
+        assert t.called("config/read")[0] == w("{\"cwd\":\"/work\"}")
+        // Read as the models Gasho lists are read: without the hidden ones.
+        let lists = t.called("model/list")
+        // The reading at the connection may go on between the two pages.
+        assert lists[0] == w("{\"cursor\":null}") && lists.contains(w("{\"cursor\":\"2\"}"))
+        t.fake.handle("config/read", configured("\"b\""))
+        assert t.launch_err(at_effort("ultra")) == ""
+        // A model model/list does not have: a level that some listed model offers.
+        t.fake.handle("config/read", configured("\"private\""))
+        assert t.launch_err(at_effort("xhigh")) == "Codex（private）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。"
+        // A hidden model is as one model/list does not have.
+        t.fake.handle("config/read", configured("\"h\""))
+        assert t.launch_err(at_effort("xhigh")) == "Codex（h）は Effort「xhigh」を受け付けません。受け付けるのは low・medium・ultra です。"
+        assert t.launch_err(at_effort("medium")) == ""
+        // config/read once a launch.
+        assert t.count("config/read") == 5
+        let starts = t.fake.called("thread/start")
+        assert starts.len() == 2
+        assert starts[0].same(gasho.codex.fake.parsed("{\"cwd\":\"/work\",\"config\":{\"model_reasoning_effort\":\"ultra\"},\"developerInstructions\":${jstr(rule())}}"))
+        assert starts[1].same(gasho.codex.fake.parsed("{\"cwd\":\"/work\",\"config\":{\"model_reasoning_effort\":\"medium\"},\"developerInstructions\":${jstr(rule())}}"))
+        t.close()
+    }
+}
+
+// Rust: an_effort_level_starts_no_thread_when_codex_cannot_tell_its_config_or_models
+test "an effort level starts no thread when Codex cannot tell its config or models" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.fake.handle("config/read", .Error("method not found".clone()))
+        assert t.launch_err(at_effort("low")) != ""
+        t.fake.handle("config/read", configured("null"))
+        t.fake.handle("model/list", .Error("method not found".clone()))
+        assert t.launch_err(at_effort("low")) != ""
+        // Pages without end: read up to MODEL_PAGES, as the models Gasho lists are.
+        t.fake.handle("model/list", .Result("{\"data\":[{\"id\":\"a\",\"model\":\"a\",\"isDefault\":true,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\",\"description\":\"\"}]}],\"nextCursor\":\"more\"}".clone()))
+        // Besides the models read when Codex is connected.
+        wait_ms(200)
+        let before = t.count("model/list")
+        assert t.launch_err(at_effort("low")) == ""
+        assert t.count("model/list") == before + MODEL_PAGES
+        assert t.count("thread/start") == 1
+        assert t.fake.called("thread/start")[0].same(gasho.codex.fake.parsed("{\"cwd\":\"/work\",\"config\":{\"model_reasoning_effort\":\"low\"},\"developerInstructions\":${jstr(rule())}}"))
+        t.close()
+    }
+}
+
+const TWO_A: str = "{\"data\":[{\"id\":\"gpt-a\",\"model\":\"gpt-a\",\"displayName\":\"GPT-A\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"high\"}]}],\"nextCursor\":\"2\"}"
+const TWO_B: str = "{\"data\":[{\"id\":\"gpt-b\",\"model\":\"gpt-b\",\"displayName\":\"GPT-B\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"ultra\"}],\"defaultReasoningEffort\":\"ultra\"}],\"nextCursor\":null}"
+
+priv fn switching_to(text: str, model: Option<str>, effort: Option<str>) -> CodexInput {
+    CodexInput { text: text.clone(), model: model.clone(), effort: effort.clone() }
+}
+
+priv fn refused_with(r: gasho.proto.CommandResult, why: str) {
+    assert match r.error { .Some(e) => e == why, .None => false }
+}
+
+priv fn turn_said(params: gasho.json.Value, key: str) -> str {
+    match params.str_at(key) { .Some(x) => x.clone(), .None => "-".clone() }
+}
+
+// Rust: an_input_switches_the_thread_to_a_model_and_effort_level_codex_lists_for_its_turn_and_the_next_ones
+test "an input switches the thread to a model and effort level Codex lists for its turn and the next ones" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.fake.handle("model/list", .Paged { first: TWO_A.clone(), rest: TWO_B.clone() })
+        t.fake.handle("thread/start", .Result(STARTED_ON_A.clone()))
+        t.launch()
+        t.until(.ModelsRead)
+        assert turn_said(gasho.proto.SessionInfo.write(t.info()), "model") == "gpt-a"
+        assert turn_said(gasho.proto.SessionInfo.write(t.info()), "agentEffort") == "high"
+        // Not in the list, or not the model's: refused, and nothing is sent.
+        refused_with(t.input(switching_to("x", .Some("gpt-z".clone()), .None)), "このモデルは、この working server の Codex にありません。")
+        refused_with(t.input(switching_to("x", .None, .Some("ultra".clone()))), "この Effort は、このモデルでは選べません。")
+        assert t.count("turn/start") == 0
+        let r = t.input(switching_to("切り替えて", .Some("gpt-b".clone()), .Some("ultra".clone())))
+        assert r.ok && r.queued == .Some(false)
+        let first = t.fake.called("turn/start")[0].clone()
+        assert turn_said(first, "model") == "gpt-b" && turn_said(first, "effort") == "ultra"
+        assert turn_said(gasho.proto.SessionInfo.write(t.info()), "model") == "gpt-b"
+        assert turn_said(gasho.proto.SessionInfo.write(t.info()), "agentEffort") == "ultra"
+        // While it works: the effort level is checked against the model of the input waiting before it.
+        assert t.input(switching_to("戻して", .Some("gpt-a".clone()), .None)).queued == .Some(true)
+        assert t.input(switching_to("低く", .None, .Some("low".clone()))).queued == .Some(true)
+        t.idle()
+        t.until(.Called("turn/start".clone(), 2))
+        let second = t.fake.called("turn/start")[1].clone()
+        assert turn_said(second, "model") == "gpt-a" && second.get("effort").is_none()
+        t.close()
+    }
+}
+
+// Rust: a_codex_that_lists_no_models_switches_none
+test "a Codex that lists no models switches none" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.fake.handle("model/list", .Error("method not found".clone()))
+        t.launch()
+        t.until(.Called("model/list".clone(), 1))
+        wait_ms(50)
+        assert t.s.models().is_none()
+        refused_with(t.input(switching_to("x", .Some("gpt-a".clone()), .None)), "Codex のモデルの一覧を読めていないため、モデルと Effort を切り替えられません。")
+        assert t.input(said("x")).ok
+        assert t.fake.called("turn/start")[0].get("model").is_none()
+        t.close()
+    }
+}
+
+// Rust: an_input_with_images_typed_while_the_session_works_waits_and_goes_with_its_images
+test "an input with images typed while the session works waits and goes with its images" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        let _ = t.input(said("作業して"))
+        let paths: Vec<str> = ["/a/1-x.png".clone()]
+        assert t.input(CodexInput { text: "@/a/1-x.png\n@/a/2-notes.txt".clone(), images: move paths }).queued == .Some(true)
+        let alone: Vec<str> = ["/a/3-y.jpg".clone()]
+        assert t.input(CodexInput { text: "".clone(), images: move alone }).queued == .Some(true)
+        t.idle()
+        t.until(.Called("turn/start".clone(), 2))
+        assert gasho.codex.map.get_or_null(t.fake.called("turn/start")[1], "input").same(gasho.codex.fake.parsed("[{\"type\":\"text\",\"text\":\"@/a/1-x.png\\n@/a/2-notes.txt\",\"text_elements\":[]},{\"type\":\"localImage\",\"path\":\"/a/1-x.png\"}]"))
+        t.idle()
+        t.until(.Called("turn/start".clone(), 3))
+        assert gasho.codex.map.get_or_null(t.fake.called("turn/start")[2], "input").same(gasho.codex.fake.parsed("[{\"type\":\"localImage\",\"path\":\"/a/3-y.jpg\"}]"))
         t.close()
     }
 }
