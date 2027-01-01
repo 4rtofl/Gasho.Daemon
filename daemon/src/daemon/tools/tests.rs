@@ -272,16 +272,22 @@ async fn each_tool_asked_for_is_installed_and_its_version_told() {
         assert!(t.get("install").is_none(), "{t}");
     }
     assert_eq!(s.runs(), ["claude", "codex", "agy", "qwen"]);
-    // What a screen shows of the agents follows, without waiting for the next look at them.
-    let told = s
-        .next("capabilities with the agents", |v| {
-            v["type"] == "capabilities"
-                && ["claude", "codex", "antigravity", "qwen"]
-                    .iter()
-                    .all(|a| v["agents"][a]["version"].is_string())
-        })
-        .await;
-    assert_eq!(told["canSetUpTools"], json!(true));
+    // What a screen shows of the agents follows, without waiting for the next look at them. (Told again here: what was
+    // told while the others were waited for is gone.)
+    let mut agents = false;
+    for _ in 0..600 {
+        s.d.emit_capabilities();
+        let told = s.next("the capabilities", |v| v["type"] == "capabilities").await;
+        assert_eq!(told["canSetUpTools"], json!(true));
+        agents = ["claude", "codex", "antigravity", "qwen"]
+            .iter()
+            .all(|a| told["agents"][a]["version"].is_string());
+        if agents {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(agents, "the agents are not told");
     let gh = std::fs::metadata(s.home.join(".local/bin/gh")).unwrap();
     assert_eq!(gh.permissions().mode() & 0o777, 0o755);
     // Nothing of the downloads is left.
@@ -447,7 +453,20 @@ async fn an_installation_that_fails_leaves_the_others_and_can_be_asked_for_again
             terms_accepted: Some(true),
         });
     }
-    let failed = s.settled("claude").await;
+    // Which one goes first is the one whose look at the machine ended first.
+    let (mut failed, mut done) = (Value::Null, Value::Null);
+    while failed.is_null() || done.is_null() {
+        let v = s
+            .next("how both went", |v| {
+                v["type"] == "setup.tool"
+                    && (v["tool"]["install"].is_null() || v["tool"]["install"]["state"] == "failed")
+            })
+            .await;
+        match v["tool"]["id"].as_str() {
+            Some("claude") => failed = v["tool"].clone(),
+            _ => done = v["tool"].clone(),
+        }
+    }
     assert_eq!(
         (&failed["installed"], &failed["install"]["state"]),
         (&json!(false), &json!("failed")),
@@ -457,7 +476,6 @@ async fn an_installation_that_fails_leaves_the_others_and_can_be_asked_for_again
         failed["install"]["error"].as_str().unwrap().contains("no space left"),
         "{failed}"
     );
-    let done = s.settled("codex").await;
     assert_eq!(
         (&done["installed"], &done["version"]),
         (&json!(true), &json!("0.180.0")),
