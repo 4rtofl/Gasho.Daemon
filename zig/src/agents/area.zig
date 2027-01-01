@@ -48,6 +48,7 @@ pub fn init(d: *Daemon) !void {
 /// then.
 pub fn start(d: *Daemon) !void {
     if (d.agents.antigravity == null) return;
+    daemon.takeScreenKeys(d);
     try daemon.load(d);
     // The attachments of the sessions kept (Codex's are loaded before) are told apart from old ones only once they are
     // loaded.

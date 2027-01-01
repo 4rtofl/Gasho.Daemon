@@ -457,6 +457,14 @@ pub fn view(d: *Daemon, a: Allocator, out: *std.ArrayList(protocol.SessionInfo))
     }
 }
 
+/// Gives the sessions the keys of the screen tools, which are made once every area has been (`start`).
+pub fn takeScreenKeys(d: *Daemon) void {
+    const l = d.session.launched orelse return;
+    for ([_]?*AgySessions{ d.agents.antigravity, d.agents.codex_acp }) |s| if (s) |x| {
+        x.o.screen_keys = l.screen_keys;
+    };
+}
+
 /// Loads the sessions kept from before.
 pub fn load(d: *Daemon) !void {
     for (all(d)) |s| if (s) |x| try x.load();

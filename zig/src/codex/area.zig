@@ -46,6 +46,8 @@ pub fn init(d: *Daemon) !void {
 /// Loads the sessions of Codex kept from before, and reads their folders again now and then.
 pub fn start(d: *Daemon) !void {
     const s = d.codex.sessions orelse return;
+    // The keys of the screen tools are made once every area has been (`init`), by the session area's start.
+    if (d.session.launched) |l| s.o.screen_keys = l.screen_keys;
     try s.load();
     try task.every(d.io, &d.tasks, daemon.DETAILS, details, .{s});
 }

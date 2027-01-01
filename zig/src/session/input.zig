@@ -992,7 +992,13 @@ pub fn input(
 /// Why the session cannot be given the orchestration tools (orchestration_refused). Automations' reactions are not
 /// ported, so none is one's.
 pub fn orchestrationRefused(l: *Launched, a: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
-    const m = try l.found(a, id) orelse return null;
+    const acp = agents.of(l.d, id);
+    if (acp) |x| if (x.flavor().kind == .qwen) return "Qwen Code のセッションでは、オーケストレーションを使えません。";
+    const m = try l.found(a, id) orelse {
+        // Codex's and the sessions over ACP: a chat of theirs. (Their subtasks are the orchestration's, not ported.)
+        const chat_ = if (codex_daemon.has(l.d, id)) l.d.codex.sessions.?.isChat(id) else acp != null and agents.isChat(l.d, a, id);
+        return if (chat_) CHAT_NO_ORCHESTRATION else null;
+    };
     if (m.isChat()) return CHAT_NO_ORCHESTRATION;
     // One that went on with the work of another (commander) gives subtasks itself.
     if (m.subtask) |sub| if (!sub.commander) return SUBTASK_NO_ORCHESTRATION;
