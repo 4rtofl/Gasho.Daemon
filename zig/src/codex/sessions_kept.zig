@@ -214,7 +214,7 @@ pub fn inputsFromJson(a: Allocator, v: Value) []const state.Input {
     return out;
 }
 
-fn switchedToJson(a: Allocator, s: orchestration.Switched) Value {
+pub fn switchedToJson(a: Allocator, s: orchestration.Switched) Value {
     var o = json.empty_object;
     if (s.off) put(a, &o, "off", .{ .bool = true });
     if (s.tell) |t| put(a, &o, "tell", str(@tagName(t)));
@@ -230,7 +230,7 @@ pub fn switchedFromJson(v: Value) orchestration.Switched {
     return s;
 }
 
-fn subtaskToJson(a: Allocator, s: orchestration.Subtask) Value {
+pub fn subtaskToJson(a: Allocator, s: orchestration.Subtask) Value {
     var o = json.empty_object;
     put(a, &o, "access", str(@tagName(s.access)));
     put(a, &o, "isolation", str(@tagName(s.isolation)));
