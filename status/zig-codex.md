@@ -30,10 +30,15 @@ SPDX-License-Identifier: MPL-2.0
 `codex`（6 場面）と `codex-sessions`（18 場面）を流した。そのままでは 24 場面とも不合格で、違いは次のものだけ。
 
 - `claude auth status` の確認、`capabilities` の未移植の分（`agents.codex` は 30 件とも同じ）、`plugin.status`、`automations`
-- `codex-sessions` の 18 場面は、偽の app-server が受けた要求の順が違う（`account/rateLimits/read`・`model/list`・`config/read`）。要求の中身と数は同じ。別々の仕事が送るもの
+- `codex-sessions/348` だけ、つなぎ直しの直後に `model/list` と `turn/start`（たまっていた入力）の順が逆。要求の中身と数は同じ。Rust 版は tokio が後に作った仕事を先に走らせる順で、Zig は 2 つの仕事が競う。ほかの 17 場面は app-server への要求の順まで一致する
+- 接続直後の裏の読み込み（使用量・モデル）は、呼び出し側の要求のあとに送る（`Rpc.awaitSent`、最長 20 ms 待つ）
 
-`codex` の 6 場面は、上を除くと記録と一致する。
+上を除くと、`codex` の 6 場面と `codex-sessions` の 17 場面は記録と一致する。
+
+## codex-acp を on にするときの注意
+
+codex-acp が見つかる機械でこの設定を on にすると、起動時のモデル読みが panic して gasho-daemon が落ちる。agents の AgySessions が移るまで on にしない。
 
 ## 確かめた結果
 
-`zig build`・`zig build test`・`zig build --release=safe`・`zig build check -Dtarget=aarch64-macos` が通った。
+`zig build`・`zig build test`・`zig build --release=safe`・`zig build check -Dtarget=aarch64-macos` が通った（`zig build test` は 1565 件中 1446 件が通り、119 件は skip、失敗 0）。macOS はコンパイルまで。本物の Codex は動かしていない。
