@@ -1,0 +1,563 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A stand-in for Codex's app-server on a Unix socket (codex_rpc/tests.rs), which the tests of the sessions use too. It
+// runs on a thread of its own: the test tells it what to say over a channel, and it tells the test each request, and
+// each answer, it got.
+namespace gasho.codex.fake
+
+pub const THREAD: str = "thread-1"
+
+/// How a method the test chose to answer itself is answered.
+pub enum Reply {
+    Result(str)
+    Error(str)
+    /// Ends every connection at once, and answers nothing.
+    DropClients
+    /// Never answers.
+    Silent
+    /// Notifications about the thread (method, params), then the result. "{n}" stands for the turns started so far.
+    Said { says: Vec<(str, str)>, hold_ms: u64, result: str }
+    /// `first` for a request without a cursor, `rest` for one with it.
+    Paged { first: str, rest: str }
+    /// By the thread asked about: a result, or (starting with "!") an error; `rest` for the others.
+    ByThread { cases: Vec<(str, str)>, rest: str }
+    /// Sets other answers (method, result), ends every connection when `drop`, else answers `result`.
+    Install { handlers: Vec<(str, str)>, notify: Vec<(str, str)>, drop: bool, result: str }
+}
+
+priv enum Cmd {
+    Say { method: str, id: Option<str>, params: str, named: bool }
+    Status(str)
+    Handle { method: str, replies: Vec<Reply> }
+    DropClients
+    Stop
+}
+
+/// What the fake saw.
+pub enum Seen {
+    Call { method: str, params: str }
+    Answer(str)
+    Clients(u64)
+}
+
+priv struct Client {
+    fd: i32
+    upgraded: bool
+    got: std.bytes.Bytes
+    /// It asked to close (tungstenite answers a close by itself).
+    closing: bool
+}
+
+priv linear struct Server {
+    listener: i32
+    wake: i32
+    cmd: std.sync.Channel<Cmd>
+    seen: std.sync.Sink<Seen>
+}
+
+pub linear struct Fake {
+    pub socket: str
+    cmd: std.sync.Sink<Cmd>
+    wake: i32
+    seen: std.sync.Channel<Seen>
+    calls: Vec<(str, str)>
+    answers: Vec<str>
+    clients: u64
+    thread: Option<std.sys.Thread<()>>
+}
+
+pub fn Fake.start(socket: str) -> Fake needs { std.sys.Threads, gasho.c.C } {
+    let listener = gasho.c.C.unix_listen(std.bytes.of_str(socket))
+    assert listener >= 0
+    let pipe = gasho.c.C.pipe()
+    let read_end = (pipe & 0xffffffff).to_i32()
+    let write_end = (pipe >> 32).to_i32()
+    gasho.c.C.fd_nonblock(read_end, 1)
+    let cmd = std.sync.Channel.unbounded<Cmd>()
+    let sink = cmd.sink()
+    let seen = std.sync.Channel.unbounded<Seen>()
+    let seen_sink = seen.sink()
+    let server = Server { listener: listener.to_i32(), wake: read_end, cmd: cmd, seen: seen_sink }
+    let thread: Option<std.sys.Thread<()>> = match std.sys.Thread.spawn(move server, std.sys.Thread.Options {}, serve) {
+        .Ok(t) => .Some(move t)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            drop_server(move arg)
+            assert false
+            .None
+        }
+    }
+    Fake { socket: socket.clone(), cmd: sink, wake: write_end, seen: seen, calls: Vec.new(), answers: Vec.new(), clients: 0, thread: move thread }
+}
+
+priv fn drop_server(move s: Server) needs { gasho.c.C } {
+    let Server { listener, wake, cmd, seen } = move s
+    gasho.c.C.fd_close(listener)
+    gasho.c.C.fd_close(wake)
+    cmd.close_drain({ move c => let _ = c })
+    seen.release()
+}
+
+priv fn Fake.tell(f: Fake, move c: Cmd) needs { gasho.c.C } {
+    match f.cmd.try_send(move c) {
+        .Ok(_) => {
+            let byte: Vec<u8> = [1]
+            let _ = gasho.c.C.write_fd(f.wake, byte)
+        }
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+}
+
+pub fn Fake.stop(move f: Fake) needs { gasho.c.C } {
+    f.tell(Cmd.Stop)
+    let Fake { socket: _, cmd, wake, seen, calls: _, answers: _, clients: _, thread } = move f
+    match move thread { .Some(t) => std.sys.Thread.join(move t), .None => {} }
+    cmd.release()
+    gasho.c.C.fd_close(wake)
+    seen.close_drain({ move s => let _ = s })
+}
+
+/// Takes what the fake has seen since the last time.
+pub fn Fake.sync(mut f: Fake) {
+    loop {
+        match f.seen.try_recv() {
+            .Ok(s) => match s {
+                .Call { method, params } => f.calls.push((method.clone(), params.clone()))
+                .Answer(a) => f.answers.push(a.clone())
+                .Clients(n) => { f.clients = n }
+            }
+            .Err(_) => break
+        }
+    }
+}
+
+/// The params of each call of `method`, in order.
+pub fn Fake.called(mut f: Fake, method: str) -> Vec<gasho.json.Value> {
+    f.sync()
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for c in f.calls {
+        if c.0 == method { out.push(parsed(c.1)) }
+    }
+    out
+}
+
+/// Which of `methods` were called, in the order they were.
+pub fn Fake.order(mut f: Fake, methods: Vec<str>) -> Vec<str> {
+    f.sync()
+    let out: Vec<str> = Vec.new()
+    for c in f.calls {
+        for m in methods {
+            if c.0 == m { out.push(c.0.clone()) }
+        }
+    }
+    out
+}
+
+pub fn Fake.answers(mut f: Fake) -> Vec<gasho.json.Value> {
+    f.sync()
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for a in f.answers { out.push(parsed(a)) }
+    out
+}
+
+pub fn Fake.clients(mut f: Fake) -> u64 {
+    f.sync()
+    f.clients
+}
+
+pub fn Fake.handle(f: Fake, method: str, move reply: Reply) needs { gasho.c.C } {
+    let replies: Vec<Reply> = Vec.new()
+    replies.push(move reply)
+    f.tell(Cmd.Handle { method: method.clone(), replies: move replies })
+}
+
+/// Each call is answered with the next of `replies`; the last one answers the rest.
+pub fn Fake.handle_each(f: Fake, method: str, move replies: Vec<Reply>) needs { gasho.c.C } {
+    f.tell(Cmd.Handle { method: method.clone(), replies: move replies })
+}
+
+pub fn Fake.set_status(f: Fake, status: str) needs { gasho.c.C } {
+    f.tell(Cmd.Status(status.clone()))
+}
+
+/// A notification about the thread (another thread's when `params` says so).
+pub fn Fake.notify(f: Fake, method: str, params: str) needs { gasho.c.C } {
+    f.tell(Cmd.Say { method: method.clone(), id: .None, params: params.clone(), named: true })
+}
+
+/// A notification about the account, which names no thread.
+pub fn Fake.notify_account(f: Fake, method: str, params: str) needs { gasho.c.C } {
+    f.tell(Cmd.Say { method: method.clone(), id: .None, params: params.clone(), named: false })
+}
+
+/// `id`: JSON.
+pub fn Fake.ask(f: Fake, id: str, method: str, params: str) needs { gasho.c.C } {
+    f.tell(Cmd.Say { method: method.clone(), id: .Some(id.clone()), params: params.clone(), named: true })
+}
+
+/// Ends every connection at once, without a closing handshake (`terminate` of ws).
+pub fn Fake.drop_clients(f: Fake) needs { gasho.c.C } {
+    f.tell(Cmd.DropClients)
+}
+
+pub fn parsed(s: str) -> gasho.json.Value {
+    match try gasho.json.parse(s) { .Ok(v) => v, .Err(_) => gasho.json.Value.Null }
+}
+
+/// Waits until `ok`, failing after `ms`.
+pub fn until(mut f: Fake, ms: u64, ok: fn(mut Fake) -> bool) needs { std.sys.Clock, gasho.c.C } {
+    let end = gasho.testhost.now_ms() + ms
+    while !ok(mut f) {
+        if gasho.testhost.now_ms() >= end {
+            assert false
+            return
+        }
+        gasho.testhost.sleep_ms(5)
+    }
+}
+
+priv fn report(seen: std.sync.Sink<Seen>, move s: Seen) {
+    match seen.try_send(move s) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+}
+
+priv struct Said {
+    status: str
+    handlers: Vec<(str, Vec<Reply>)>
+    /// How many calls of each counted method there were (for the ids a new thread or turn gets).
+    forks: u64
+    turns: u64
+}
+
+priv fn serve(move s: Server) needs { gasho.c.C } {
+    let Server { listener, wake, cmd, seen } = move s
+    let clients: Vec<Client> = Vec.new()
+    let said = Said { status: "{\"type\":\"idle\"}", handlers: Vec.new(), forks: 0, turns: 0 }
+    let running = true
+    while running {
+        let fds: Vec<i32> = Vec.new()
+        let events: Vec<i32> = Vec.new()
+        fds.push(wake)
+        events.push(1)
+        fds.push(listener)
+        events.push(1)
+        for c in clients {
+            fds.push(c.fd)
+            events.push(1)
+        }
+        let _ = gasho.c.C.poll(fds, mut events, 100)
+        // Commands first: one given before a request was sent is there by the time the request is read.
+        let buf = Vec.filled<u8>(256, 0)
+        while gasho.c.C.fd_read(wake, mut buf) >= 256 {}
+        loop {
+            let c = match cmd.try_recv() { .Ok(c) => c, .Err(_) => break }
+            match move c {
+                .Say { method, id, params, named } => {
+                    let message = said_of(method, id, params, named)
+                    for cl in clients { if cl.upgraded { send_text(cl.fd, message) } }
+                }
+                .Status(x) => { said.status = x.clone() }
+                .Handle { method, replies } => {
+                    let kept: Vec<(str, Vec<Reply>)> = Vec.new()
+                    for h in said.handlers { if h.0 != method { kept.push((h.0.clone(), h.1.clone())) } }
+                    kept.push((method.clone(), replies.clone()))
+                    said.handlers = move kept
+                }
+                .DropClients => { drop_all(mut clients, seen) }
+                .Stop => { running = false }
+            }
+        }
+        if events[1] != 0 {
+            let fd = gasho.c.C.unix_accept(listener)
+            if fd >= 0 { clients.push(Client { fd: fd.to_i32(), upgraded: false, got: std.bytes.Bytes.new(), closing: false }) }
+        }
+        let gone: Vec<i32> = Vec.new()
+        let drop_requested = false
+        for i in 0..clients.len() {
+            if i + 2 >= events.len() || events[i + 2] == 0 { continue }
+            let chunk = Vec.filled<u8>(65536, 0)
+            let n = gasho.c.C.fd_read(clients[i].fd, mut chunk)
+            if n == 0 || (n < 0 && n != -11) {
+                gone.push(clients[i].fd)
+                continue
+            }
+            if n < 0 { continue }
+            clients[i].got.push_bytes(chunk[0..n.to_u64()])
+            if !clients[i].upgraded {
+                if handshake(mut clients[i]) { report(seen, Seen.Clients(count_upgraded(clients))) }
+            }
+            if clients[i].upgraded {
+                loop {
+                    match next_frame(mut clients[i]) {
+                        .Some(text) => {
+                            if on_message(mut said, clients[i].fd, text, seen) { drop_requested = true }
+                        }
+                        .None => break
+                    }
+                }
+                if clients[i].closing {
+                    let bye: Vec<u8> = [0x88, 0x00]
+                    write_all(clients[i].fd, bye)
+                    gone.push(clients[i].fd)
+                }
+            }
+        }
+        if drop_requested { drop_all(mut clients, seen) }
+        if !gone.is_empty() {
+            let kept: Vec<Client> = Vec.new()
+            while clients.try_pop() is .Some(c) {
+                if gone.contains(c.fd) { gasho.c.C.fd_close(c.fd) } else { kept.push(move c) }
+            }
+            while kept.try_pop() is .Some(c) { clients.push(move c) }
+            report(seen, Seen.Clients(count_upgraded(clients)))
+        }
+    }
+    drop_all(mut clients, seen)
+    gasho.c.C.fd_close(listener)
+    gasho.c.C.fd_close(wake)
+    cmd.close_drain({ move c => let _ = c })
+    seen.release()
+}
+
+priv fn count_upgraded(clients: Vec<Client>) -> u64 {
+    let n: u64 = 0
+    for c in clients { if c.upgraded { n += 1 } }
+    n
+}
+
+priv fn drop_all(mut clients: Vec<Client>, seen: std.sync.Sink<Seen>) needs { gasho.c.C } {
+    while clients.try_pop() is .Some(c) { gasho.c.C.fd_close(c.fd) }
+    report(seen, Seen.Clients(0))
+}
+
+priv fn write_all(fd: i32, bytes: [u8]) needs { gasho.c.C } {
+    let at: u64 = 0
+    let tries: u64 = 0
+    while at < bytes.len() && tries < 1000 {
+        let n = gasho.c.C.fd_write(fd, bytes[at..bytes.len()])
+        if n < 0 {
+            if n != -11 { return }
+            tries += 1
+            gasho.testhost.sleep_ms(1)
+            continue
+        }
+        at += n.to_u64()
+    }
+}
+
+/// A frame from the server: unmasked.
+priv fn send_text(fd: i32, text: str) needs { gasho.c.C } {
+    let payload = std.bytes.of_str(text)
+    let n = payload.len()
+    let out = std.bytes.Bytes.with_capacity(n + 10)
+    out.push_byte(0x81u8)
+    if n < 126 {
+        out.push_byte(n.to_u8())
+    } else if n <= 65535 {
+        out.push_byte(126u8)
+        out.push_byte((n / 256).to_u8())
+        out.push_byte((n % 256).to_u8())
+    } else {
+        out.push_byte(127u8)
+        for k in 0..8 { out.push_byte(((n >> (8 * (7 - k)).to_u32()) & 0xff).to_u8()) }
+    }
+    out.push_bytes(payload)
+    write_all(fd, out.view_of())
+}
+
+/// Answers the HTTP upgrade once its headers are there.
+priv fn handshake(mut c: Client) -> bool needs { gasho.c.C } {
+    let end = match gasho.http.find_head_end(c.got.view_of()) { .Some(i) => i, .None => { return false } }
+    let head = std.text.from_utf8_lossy(c.got.view_of()[0..end])
+    let key = ""
+    let lines: Vec<str> = head.split("\r\n")
+    for l in lines {
+        if l.starts_with("Sec-WebSocket-Key: ") { key = l[19..l.len()].clone() }
+    }
+    let joined = "${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    let accept = std.enc.base64_str(std.crypto.sha1(std.bytes.of_str(joined)), .Standard)
+    let answer = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+    write_all(c.fd, std.bytes.of_str(answer))
+    let rest = std.slice.to_vec(c.got.view_of()[(end + 4)..c.got.len()])
+    c.got.clear()
+    c.got.push_bytes(rest)
+    c.upgraded = true
+    true
+}
+
+/// The text of the next whole (masked, unfragmented) frame; other frames are passed over.
+priv fn next_frame(mut c: Client) -> Option<str> {
+    loop {
+        let b = c.got.view_of()
+        if b.len() < 2 { return .None }
+        let opcode = b[0] & 0x0fu8
+        let len: u64 = (b[1] & 0x7fu8).to_u64()
+        let at: u64 = 2
+        if len == 126 {
+            if b.len() < 4 { return .None }
+            len = b[2].to_u64() * 256 + b[3].to_u64()
+            at = 4
+        } else if len == 127 {
+            if b.len() < 10 { return .None }
+            len = 0
+            for k in 0..8 { len = len * 256 + b[2 + k].to_u64() }
+            at = 10
+        }
+        let mask_at = at
+        at += 4
+        if b.len() < at + len { return .None }
+        let payload = std.slice.to_vec(b[at..(at + len)])
+        for i in 0..payload.len() { payload[i] = payload[i] ^ b[mask_at + i % 4] }
+        let rest = std.slice.to_vec(b[(at + len)..b.len()])
+        c.got.clear()
+        c.got.push_bytes(rest)
+        if opcode == 8u8 { c.closing = true }
+        if opcode == 1u8 { return .Some(std.text.from_utf8_lossy(payload)) }
+    }
+}
+
+priv fn said_of(method: str, id: Option<str>, params: str, named: bool) -> str {
+    let p = gasho.json.object_new()
+    if named { p.set_str("threadId", THREAD) }
+    match parsed(params) {
+        .Obj(m) => {
+            for k in gasho.js.keys(m) {
+                if m.get_cloned_str(k) is .Some(v) { p.set(k, v.clone()) }
+            }
+        }
+        _ => {}
+    }
+    let o = gasho.json.object_new()
+    if id is .Some(i) { o.set("id", parsed(i)) }
+    o.set_str("method", method)
+    o.set("params", move p)
+    gasho.json.write(o)
+}
+
+/// Keeps a request or an answer, and answers a request. True to end every connection.
+priv fn on_message(mut said: Said, fd: i32, text: str, seen: std.sync.Sink<Seen>) -> bool needs { gasho.c.C } {
+    let m = parsed(text)
+    let method = match m.str_at("method") {
+        .Some(x) => x.clone()
+        .None => {
+            report(seen, Seen.Answer(text.clone()))
+            return false
+        }
+    }
+    let params = match m.get("params") { .Some(p) => p.clone(), .None => gasho.json.object_new() }
+    report(seen, Seen.Call { method: method.clone(), params: gasho.json.write(params) })
+    if method == "thread/fork" { said.forks += 1 }
+    if method == "turn/start" { said.turns += 1 }
+    let id = match m.get("id") { .Some(i) => i.clone(), .None => { return false } }
+    let chosen: Option<Reply> = .None
+    for k in 0..said.handlers.len() {
+        if said.handlers[k].0 == method {
+            if said.handlers[k].1.len() > 1 {
+                chosen = match try said.handlers[k].1.remove(0) { .Ok(r) => .Some(move r), .Err(_) => .None }
+            } else if said.handlers[k].1.len() == 1 {
+                chosen = .Some(said.handlers[k].1[0].clone())
+            }
+        }
+    }
+    let reply = gasho.json.object_new()
+    reply.set("id", move id)
+    match chosen {
+        .Some(c) => match c {
+            .Result(r) => reply.set("result", parsed(r))
+            .Error(e) => {
+                let err = gasho.json.object_new()
+                err.set("code", gasho.json.num(-32600))
+                err.set_str("message", e)
+                reply.set("error", move err)
+            }
+            .DropClients => { return true }
+            .Silent => { return false }
+            .Said { says, hold_ms, result } => {
+                let n = "${said.turns}"
+                for x in says { send_text(fd, said_of(x.0, .None, x.1.replace("{n}", n), true)) }
+                if hold_ms > 0 { gasho.testhost.sleep_ms(hold_ms) }
+                reply.set("result", parsed(result.replace("{n}", n)))
+            }
+            .ByThread { cases, rest } => {
+                let id: str = match params.str_at("threadId") { .Some(x) => x.clone(), .None => "".clone() }
+                let chosen = rest.clone()
+                for c in cases { if c.0 == id { chosen = c.1.clone() } }
+                if chosen.starts_with("!") {
+                    let err = gasho.json.object_new()
+                    err.set("code", gasho.json.num(-32600))
+                    err.set_str("message", chosen[1..chosen.len()])
+                    reply.set("error", move err)
+                } else {
+                    reply.set("result", parsed(chosen))
+                }
+            }
+            .Install { handlers, notify, drop, result } => {
+                for h in handlers {
+                    let kept: Vec<(str, Vec<Reply>)> = Vec.new()
+                    for old in said.handlers { if old.0 != h.0 { kept.push((old.0.clone(), old.1.clone())) } }
+                    let replies: Vec<Reply> = Vec.new()
+                    if h.1.starts_with("~") {
+                        replies.push(Reply.Said { says: notify.clone(), hold_ms: 0, result: h.1[1..h.1.len()].clone() })
+                    } else {
+                        replies.push(Reply.Result(h.1.clone()))
+                    }
+                    kept.push((h.0.clone(), move replies))
+                    said.handlers = move kept
+                }
+                if drop { return true }
+                reply.set("result", parsed(result))
+            }
+            .Paged { first, rest } => {
+                let none = match params.get("cursor") { .Some(v) => v.same(gasho.json.Value.Null), .None => true }
+                reply.set("result", parsed(if none { first } else { rest }))
+            }
+        }
+        .None => reply.set("result", answer_for(said, method, params))
+    }
+    send_text(fd, gasho.json.write(reply))
+    false
+}
+
+priv fn answer_for(said: Said, method: str, params: gasho.json.Value) -> gasho.json.Value {
+    let thread = gasho.json.object_new()
+    thread.set("id", match params.get("threadId") { .Some(v) => v.clone(), .None => gasho.json.text(THREAD) })
+    thread.set("cwd", match params.get("cwd") { .Some(v) => v.clone(), .None => gasho.json.text("/work") })
+    thread.set("status", parsed(said.status))
+    thread.set("name", gasho.json.Value.Null)
+    thread.set("createdAt", gasho.json.num(100))
+    thread.set("updatedAt", gasho.json.num(200))
+    let out = gasho.json.object_new()
+    if method == "thread/start" || method == "thread/resume" {
+        out.set("thread", move thread)
+        out.set_str("model", "gpt-test")
+    } else if method == "thread/fork" {
+        // As Codex 0.162.0 answers: a new thread, with no name, that names the one it copies.
+        thread.set_str("id", "fork-${said.forks}")
+        thread.set("forkedFromId", match params.get("threadId") { .Some(v) => v.clone(), .None => gasho.json.Value.Null })
+        out.set("thread", move thread)
+        out.set_str("model", "gpt-test")
+    } else if method == "thread/list" || method == "thread/turns/list" || method == "thread/items/list" {
+        out.set("data", gasho.json.Value.Arr(Vec.new()))
+        out.set("nextCursor", gasho.json.Value.Null)
+    } else if method == "turn/start" {
+        let turn = gasho.json.object_new()
+        turn.set_str("id", "turn-${said.turns}")
+        turn.set_str("status", "inProgress")
+        out.set("turn", move turn)
+    }
+    out
+}

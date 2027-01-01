@@ -37,6 +37,18 @@ priv fn accept_of(key: str) -> str {
 pub fn open(url: str, deadline: u64) -> Socket needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
     let u = gasho.http.parse_url(url)?
     let conn = gasho.net.connect(u.host, u.port, u.tls, deadline)?
+    upgrade(move conn, u.authority, u.target, deadline)?
+}
+
+/// The WebSocket `ws://localhost/` on the Unix socket at `path` (Codex's app-server).
+pub fn open_unix(path: str, timeout_ms: u64, deadline: u64) -> Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+    let raw = gasho.c.C.unix_connect(std.bytes.of_str(path), timeout_ms)
+    if raw < 0 { fail gasho.net.Bad { message: "os error ${-raw}" } }
+    let conn = gasho.net.open_over(std.os.from_raw(raw.to_i32()), .None, deadline)?
+    upgrade(move conn, "localhost", "/", deadline)?
+}
+
+priv fn upgrade(move conn: gasho.net.Conn, authority: str, target: str, deadline: u64) -> Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
     let random = try { std.sys.Random.bytes(16u64)? } catch {
         std.os.Errno { .. } => {
             conn.close()
@@ -44,7 +56,7 @@ pub fn open(url: str, deadline: u64) -> Socket needs { std.sys.Net, std.sys.Dns,
         }
     }
     let key = std.enc.base64_str(random, .Standard)
-    let ask = "GET ${u.target} HTTP/1.1\r\nHost: ${u.authority}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n"
+    let ask = "GET $target HTTP/1.1\r\nHost: $authority\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: $key\r\n\r\n"
     let rx = std.bytes.Bytes.new()
     match try handshake(mut conn, ask, accept_of(key), mut rx, deadline) {
         .Ok(_) => {}
@@ -122,6 +134,14 @@ priv fn Socket.write_frame(mut s: Socket, opcode: u8, payload: [u8]) needs { std
 
 pub fn Socket.send_text(mut s: Socket, text: str) needs { std.sys.Net, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
     s.write_frame(1u8, std.bytes.of_str(text))?
+}
+
+/// Says that this end closes; the server's close frame then ends it.
+pub fn Socket.send_close(mut s: Socket) needs { std.sys.Net, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
+    if s.closed { return }
+    s.closed = true
+    let nothing: Vec<u8> = []
+    s.write_frame(8u8, nothing)?
 }
 
 /// Takes the next frame that is complete in the buffer, answering pings.

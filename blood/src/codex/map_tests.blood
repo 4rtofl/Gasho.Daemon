@@ -1,0 +1,657 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of codex_map/tests.rs.
+namespace gasho.codex.map
+
+priv fn j(s: str) -> gasho.json.Value {
+    match try gasho.json.parse(s) { .Ok(v) => v, .Err(_) => gasho.json.Value.Null }
+}
+
+priv fn s(v: gasho.json.Value) -> str { gasho.json.write(v) }
+
+priv fn same(a: gasho.json.Value, b: gasho.json.Value) -> bool { gasho.json.Value.same(a, b) }
+
+priv fn of(text: str) -> gasho.proto.SessionStatus { session_status_of(.Some(j(text))) }
+
+priv fn command(extra: str) -> gasho.json.Value {
+    let c = j("{\"type\":\"commandExecution\",\"id\":\"exec-1\",\"command\":\"touch a.txt\",\"status\":\"completed\",\"aggregatedOutput\":\"done\",\"exitCode\":0,\"startedAtMs\":1000,\"completedAtMs\":2000}")
+    match j(extra) {
+        .Obj(m) => {
+            for k in gasho.js.keys(m) {
+                if m.get_cloned_str(k) is .Some(v) { c.set(k, v.clone()) }
+            }
+        }
+        _ => {}
+    }
+    c
+}
+
+priv fn uuids(e: Vec<gasho.proto.TranscriptEntry>) -> str {
+    let out: Vec<str> = Vec.new()
+    for x in e { out.push(x.uuid.clone()) }
+    std.text.join(out, " ")
+}
+
+priv fn written(e: gasho.proto.TranscriptEntry) -> gasho.json.Value { e.write() }
+
+priv fn all_written(e: Vec<gasho.proto.TranscriptEntry>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for x in e { out.push(written(x)) }
+    gasho.json.Value.Arr(move out)
+}
+
+priv fn blocks(item: gasho.json.Value, started: bool) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for e in entries_of_item(item, started) {
+        let w = written(e)
+        let list = list_at(w, "blocks")
+        out.push(list[0].clone())
+    }
+    out
+}
+
+priv fn first_block(e: gasho.proto.TranscriptEntry) -> gasho.json.Value {
+    let w = written(e)
+    let list = list_at(w, "blocks")
+    list[0].clone()
+}
+
+priv fn field(v: gasho.json.Value, key: str) -> str { text_of_key(v, key) }
+
+// Rust: a_threads_status_an_answer_waited_for_is_waiting_and_work_without_one_is_busy
+test "a thread status waited for is waiting and work without one is busy" {
+    assert of("{\"type\":\"idle\"}") is .Idle
+    assert of("{\"type\":\"active\",\"activeFlags\":[]}") is .Busy
+    assert of("{\"type\":\"active\",\"activeFlags\":[\"waitingOnApproval\"]}") is .Waiting
+    assert of("{\"type\":\"active\",\"activeFlags\":[\"waitingOnUserInput\"]}") is .Waiting
+    assert of("{\"type\":\"systemError\"}") is .Idle
+    assert of("{\"type\":\"notLoaded\"}") is .Unknown
+    assert session_status_of(.None) is .Unknown
+}
+
+// Rust: what_the_person_and_the_agent_say_are_the_conversations_text_reasoning_is_not_shown
+test "what the person and the agent say are the conversation text" {
+    let user = j("{\"type\":\"userMessage\",\"id\":\"u1\",\"content\":[{\"type\":\"text\",\"text\":\"こんにちは\"},{\"type\":\"localImage\",\"path\":\"/x.png\"}],\"startedAtMs\":1000}")
+    assert same(all_written(entries_of_item(user, false)), j("[{\"uuid\":\"u1\",\"ts\":\"1970-01-01T00:00:01.000Z\",\"role\":\"user\",\"blocks\":[{\"type\":\"text\",\"text\":\"こんにちは\"},{\"type\":\"image\"}]}]"))
+    assert entries_of_item(user, true).is_empty()
+    let from_gasho = j("{\"type\":\"userMessage\",\"id\":\"u2\",\"content\":[{\"type\":\"text\",\"text\":\"見て\\n\\n@/att/1-x.png\"},{\"type\":\"localImage\",\"path\":\"/att/1-x.png\"}]}")
+    assert same(get_or_null(written(entries_of_item(from_gasho, false)[0]), "blocks"), j("[{\"type\":\"text\",\"text\":\"見て\\n\\n@/att/1-x.png\"}]"))
+    let image_alone = j("{\"type\":\"userMessage\",\"id\":\"u3\",\"content\":[{\"type\":\"localImage\",\"path\":\"/tmp/p.png\"}]}")
+    assert same(get_or_null(written(entries_of_item(image_alone, false)[0]), "blocks"), j("[{\"type\":\"image\"}]"))
+    let said = entries_of_item(j("{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"はい\"}"), false)
+    assert same(all_written(said), j("[{\"uuid\":\"m1\",\"role\":\"assistant\",\"blocks\":[{\"type\":\"text\",\"text\":\"はい\"}]}]"))
+    assert entries_of_item(j("{\"type\":\"agentMessage\",\"id\":\"m2\",\"text\":\"\"}"), false).is_empty()
+    let plan = j("{\"type\":\"plan\",\"id\":\"p1\",\"text\":\"1. 入口を直す\"}")
+    assert same(all_written(entries_of_item(plan, false)), j("[{\"uuid\":\"p1\",\"role\":\"assistant\",\"blocks\":[{\"type\":\"text\",\"text\":\"1. 入口を直す\"}]}]"))
+    assert entries_of_item(j("{\"type\":\"plan\",\"id\":\"p1\",\"text\":\"\"}"), true).is_empty()
+    assert entries_of_item(j("{\"type\":\"reasoning\",\"id\":\"r1\",\"summary\":[\"…\"]}"), false).is_empty()
+}
+
+// Rust: a_command_shows_as_a_call_when_it_starts_and_with_its_result_when_it_ends
+test "a command shows as a call when it starts and with its result when it ends" {
+    let started = entries_of_item(command("{\"status\":\"inProgress\"}"), true)
+    assert started.len() == 1
+    assert same(get_or_null(written(started[0]), "blocks"), j("[{\"type\":\"tool_use\",\"id\":\"exec-1\",\"name\":\"Bash\",\"input\":\"{\\\"command\\\":\\\"touch a.txt\\\"}\",\"summary\":\"touch a.txt\"}]"))
+    let done = entries_of_item(command("{}"), false)
+    assert done[0].uuid == started[0].uuid
+    assert done[1].role is .User
+    assert done[1].ts == .Some("1970-01-01T00:00:02.000Z".clone())
+    assert same(get_or_null(written(done[1]), "blocks"), j("[{\"type\":\"tool_result\",\"toolUseId\":\"exec-1\",\"content\":\"done\",\"isError\":false}]"))
+}
+
+priv fn command_line(line: str) -> gasho.json.Value {
+    let c = command("{}")
+    c.set_str("command", line)
+    c
+}
+
+priv fn shown(line: str) -> (str, str) {
+    match tool_of(command_line(line)) {
+        .Some(call) => (field(call.input, "command"), call.hook_summary())
+        .None => ("".clone(), "".clone())
+    }
+}
+
+// Rust: a_command_shows_as_the_agent_wrote_it_without_the_shell_codex_runs_it_in
+test "a command shows as the agent wrote it without the shell codex runs it in" {
+    let (a, b) = shown("/bin/zsh -lc 'ls -la'")
+    assert a == "ls -la"
+    assert b == "ls -la"
+    let (c, _) = shown("/bin/zsh -lc \"pwd && sed -n '1,200p' hello.txt\"")
+    assert c == "pwd && sed -n '1,200p' hello.txt"
+    let (d, _) = shown("/bin/bash -c \"echo \\\"\\$$HOME\\\" \\\\\\` \"")
+    assert d == "echo \"$$HOME\" \\` "
+    let odd: Vec<str> = ["/bin/zsh -lc 'it'\\''s'", "/bin/zsh -lc \"a $$b\"", "rg -n foo src", "/bin/zsh -lc ls"]
+    for line in odd {
+        let (e, _) = shown(line)
+        assert e == line
+    }
+    let long = "/bin/zsh -lc 'echo ${"x".repeat(400)}'"
+    let (_, summary) = shown(long)
+    assert summary.starts_with("echo ${"x".repeat(195)}… (+")
+}
+
+priv fn is_error(item: gasho.json.Value) -> bool {
+    let e = entries_of_item(item, false)
+    match e[1].blocks[0] {
+        .ToolResult(r) => r.is_error
+        _ => false
+    }
+}
+
+// Rust: a_command_that_failed_or_was_declined_is_an_error
+test "a command that failed or was declined is an error" {
+    assert is_error(command("{\"exitCode\":1}"))
+    assert is_error(command("{\"status\":\"declined\",\"exitCode\":null,\"aggregatedOutput\":null}"))
+    assert is_error(command("{\"status\":\"failed\",\"exitCode\":null}"))
+    assert !is_error(command("{\"exitCode\":null}"))
+}
+
+// Rust: a_file_change_is_an_apply_patch_call_with_the_files_it_changes
+test "a file change is an apply_patch call with the files it changes" {
+    let item = j("{\"type\":\"fileChange\",\"id\":\"p1\",\"status\":\"completed\",\"changes\":[{\"path\":\"a.txt\",\"kind\":{\"type\":\"update\"},\"diff\":\"+1\"}]}")
+    let e = entries_of_item(item, false)
+    match e[0].blocks[0] {
+        .ToolUse(t) => {
+            assert t.name == "apply_patch"
+            assert t.input == "{\"changes\":[{\"path\":\"a.txt\",\"kind\":\"update\",\"diff\":\"+1\"}]}"
+        }
+        _ => { assert false }
+    }
+    let two = j("{\"type\":\"fileChange\",\"id\":\"p2\",\"status\":\"inProgress\",\"changes\":[{\"path\":\"/w/a.txt\",\"kind\":{\"type\":\"update\"},\"diff\":\"+1\"},{\"path\":\"/w/b.txt\",\"kind\":{\"type\":\"add\"},\"diff\":\"b\"}]}")
+    assert field(blocks(two, true)[0], "summary") == "/w/a.txt, /w/b.txt"
+    assert same(get_or_null(written(e[1]), "blocks"), j("[{\"type\":\"tool_result\",\"toolUseId\":\"p1\",\"content\":\"a.txt\",\"isError\":false}]"))
+}
+
+priv fn delegation(tool: str, answer: str) -> (str, str) {
+    let call = j("{\"type\":\"mcpToolCall\",\"id\":\"c1\",\"server\":\"gasho\",\"status\":\"completed\",\"error\":null}")
+    call.set_str("tool", tool)
+    let task = gasho.json.object_new()
+    task.set_str("prompt", "調".repeat(5000))
+    let args = gasho.json.object_new()
+    args.set("tasks", gasho.json.Value.Arr([move task]))
+    call.set("arguments", move args)
+    let text = gasho.json.object_new()
+    text.set_str("type", "text")
+    text.set_str("text", answer)
+    let result = gasho.json.object_new()
+    result.set("content", gasho.json.Value.Arr([move text]))
+    call.set("result", move result)
+    let b = blocks(call, false)
+    (field(b[0], "input"), field(b[1], "content"))
+}
+
+// Rust: the_answers_of_orchestration_delegate_and_collect_are_shown_whole_and_what_they_are_given_and_others_are_cut
+test "the answers of orchestration delegate and collect are shown whole and others are cut" {
+    // Stands in for the long answers of orchestration's tests: longer than a tool call's cut, shorter than theirs.
+    let answer = "task ".repeat(3000)
+    let replies = "reply ".repeat(3000)
+    let (input, content) = delegation("orchestration_delegate", answer)
+    assert content == answer
+    assert input.ends_with(" chars)")
+    assert gasho.js.utf16_len(input) < 2100
+    let (_, collected) = delegation("orchestration_collect", replies)
+    assert collected == replies
+    let (_, cut) = delegation("orchestration_roster", answer)
+    assert cut == gasho.util.clip(answer, 2000)
+    let tools: Vec<str> = ["orchestration_delegate", "orchestration_collect"]
+    for tool in tools {
+        let (_, endless) = delegation(tool, "あ".repeat(100000))
+        assert gasho.js.utf16_len(endless) < 50000
+    }
+}
+
+// Rust: an_mcp_tool_is_named_as_claude_code_names_one_with_its_arguments_and_the_text_it_gave
+test "an mcp tool is named as claude code names one" {
+    let call = j("{\"type\":\"mcpToolCall\",\"id\":\"c1\",\"server\":\"github\",\"tool\":\"get_issue\",\"status\":\"inProgress\",\"arguments\":{\"owner\":\"4rtofl\",\"number\":60},\"result\":null,\"error\":null}")
+    let b = blocks(call, true)
+    assert b.len() == 1
+    assert same(b[0], j("{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"mcp__github__get_issue\",\"input\":\"{\\\"owner\\\":\\\"4rtofl\\\",\\\"number\\\":60}\",\"summary\":\"{\\\"owner\\\":\\\"4rtofl\\\",\\\"number\\\":60}\"}"))
+    let done = call.clone()
+    done.set_str("status", "completed")
+    done.set("result", j("{\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"b\"}]}"))
+    assert same(blocks(done, false)[1], j("{\"type\":\"tool_result\",\"toolUseId\":\"c1\",\"content\":\"a\\nb\",\"isError\":false}"))
+    done.set("result", j("{\"content\":[],\"structuredContent\":{\"n\":1}}"))
+    assert field(blocks(done, false)[1], "content") == "{\"n\":1}"
+    done.set_str("status", "failed")
+    done.set("result", gasho.json.Value.Null)
+    done.set("error", j("{\"message\":\"not found\"}"))
+    assert same(blocks(done, false)[1], j("{\"type\":\"tool_result\",\"toolUseId\":\"c1\",\"content\":\"not found\",\"isError\":true}"))
+}
+
+// Rust: starting_a_subagent_is_an_agent_call_and_the_other_calls_about_subagents_say_what_they_did
+test "starting a subagent is an agent call and other calls say what they did" {
+    let spawn = j("{\"type\":\"collabAgentToolCall\",\"id\":\"s1\",\"tool\":\"spawnAgent\",\"status\":\"inProgress\",\"senderThreadId\":\"t\",\"receiverThreadIds\":[],\"prompt\":\"Read hello.txt and report its content.\",\"model\":\"\",\"reasoningEffort\":\"medium\",\"agentsStates\":{}}")
+    let started = blocks(spawn, true)
+    assert started.len() == 1
+    assert same(started[0], j("{\"type\":\"tool_use\",\"id\":\"s1\",\"name\":\"Agent\",\"input\":\"{\\\"prompt\\\":\\\"Read hello.txt and report its content.\\\"}\",\"summary\":\"Read hello.txt and report its content.\"}"))
+    let spawned = spawn.clone()
+    spawned.set_str("status", "completed")
+    spawned.set("receiverThreadIds", j("[\"a1\"]"))
+    spawned.set_str("model", "gpt-5.6-luna")
+    spawned.set("agentsStates", j("{\"a1\":{\"status\":\"pendingInit\",\"message\":null}}"))
+    let done = blocks(spawned, false)
+    assert same(done[0], started[0])
+    assert same(done[1], j("{\"type\":\"tool_result\",\"toolUseId\":\"s1\",\"content\":\"a1: pendingInit\",\"isError\":false}"))
+    assert std.text.join(agents_of(spawned), " ") == "a1"
+    let wait = j("{\"type\":\"collabAgentToolCall\",\"id\":\"w1\",\"tool\":\"wait\",\"status\":\"completed\",\"senderThreadId\":\"t\",\"receiverThreadIds\":[\"a1\",\"a2\"],\"prompt\":null,\"agentsStates\":{\"a1\":{\"status\":\"completed\",\"message\":\"hi\"},\"a2\":{\"status\":\"errored\",\"message\":null}}}")
+    let w = blocks(wait, false)
+    assert field(w[0], "name") == "wait"
+    assert field(w[0], "input") == "{\"agents\":[\"a1\",\"a2\"]}"
+    assert field(w[0], "summary") == "a1, a2"
+    assert field(w[1], "content") == "a1: completed\nhi\n\na2: errored"
+}
+
+// Rust: a_web_search_shows_once_it_is_done_and_looking_at_an_image_is_a_read
+test "a web search shows once done and looking at an image is a read" {
+    let search = j("{\"type\":\"webSearch\",\"id\":\"w1\",\"query\":\"\",\"action\":null,\"results\":null}")
+    assert blocks(search, true).is_empty()
+    let done = j("{\"type\":\"webSearch\",\"id\":\"w1\",\"query\":\"gasho\",\"action\":{\"type\":\"search\",\"query\":\"gasho\",\"queries\":[\"gasho\",\"gasho daemon\"]},\"results\":null}")
+    let b = blocks(done, false)
+    assert b.len() == 2
+    assert same(b[0], j("{\"type\":\"tool_use\",\"id\":\"w1\",\"name\":\"WebSearch\",\"input\":\"{\\\"query\\\":\\\"gasho\\\",\\\"queries\\\":[\\\"gasho\\\",\\\"gasho daemon\\\"]}\",\"summary\":\"gasho\"}"))
+    assert same(b[1], j("{\"type\":\"tool_result\",\"toolUseId\":\"w1\",\"content\":\"\",\"isError\":false}"))
+    let page = j("{\"type\":\"webSearch\",\"id\":\"w2\",\"query\":\"\",\"action\":{\"type\":\"open_page\",\"url\":\"https://example.com\"}}")
+    assert field(blocks(page, false)[0], "summary") == "https://example.com"
+    let image = j("{\"type\":\"imageView\",\"id\":\"v1\",\"path\":\"/w/shot.png\"}")
+    let i = blocks(image, true)
+    assert i.len() == 1
+    assert same(i[0], j("{\"type\":\"tool_use\",\"id\":\"v1\",\"name\":\"Read\",\"input\":\"{\\\"file_path\\\":\\\"/w/shot.png\\\"}\",\"summary\":\"/w/shot.png\"}"))
+}
+
+priv fn shell(extra: str) -> gasho.json.Value {
+    let c = command("{\"source\":\"userShell\",\"command\":\"/bin/zsh -lc \\\"echo \\\\\\\"it's\\\\\\\" | tr a-z A-Z\\\"\",\"commandActions\":[{\"type\":\"unknown\",\"command\":\"echo \\\"it's\\\" | tr a-z A-Z\"}],\"aggregatedOutput\":\"IT'S\\n\"}")
+    match j(extra) {
+        .Obj(m) => {
+            for k in gasho.js.keys(m) {
+                if m.get_cloned_str(k) is .Some(v) { c.set(k, v.clone()) }
+            }
+        }
+        _ => {}
+    }
+    c
+}
+
+priv fn text_of_entry(e: gasho.proto.TranscriptEntry) -> str { field(first_block(e), "text") }
+
+// Rust: a_command_run_with_an_exclamation_mark_is_recorded_once_ended_as_claude_codes_shell_mode_records_one
+test "a command run with an exclamation mark is recorded once ended" {
+    let e = entries_of_item(shell("{}"), false)
+    assert uuids(e) == "exec-1:use exec-1:result"
+    for x in e { assert x.role is .User }
+    assert text_of_entry(e[0]) == "<bash-input>echo \"it's\" | tr a-z A-Z</bash-input>"
+    assert text_of_entry(e[1]) == "<bash-stdout>IT'S\n</bash-stdout><bash-stderr></bash-stderr>"
+    assert e[1].ts == .Some("1970-01-01T00:00:02.000Z".clone())
+    let failed = entries_of_item(shell("{\"status\":\"failed\",\"exitCode\":3}"), false)
+    assert text_of_entry(failed[1]) == "<bash-stdout></bash-stdout><bash-stderr>IT'S\n</bash-stderr>"
+    assert entries_of_item(shell("{}"), true).is_empty()
+    assert entries_of_item(shell("{\"status\":\"inProgress\"}"), false).is_empty()
+    let wrapped = entries_of_item(shell("{\"commandActions\":[]}"), false)
+    assert text_of_entry(wrapped[0]) == "<bash-input>/bin/zsh -lc \"echo \\\"it's\\\" | tr a-z A-Z\"</bash-input>"
+}
+
+// Rust: a_compaction_is_its_mark_once_it_has_ended
+test "a compaction is its mark once it has ended" {
+    let item = j("{\"type\":\"contextCompaction\",\"id\":\"c1\",\"startedAtMs\":3000}")
+    assert entries_of_item(item, true).is_empty()
+    assert same(all_written(entries_of_item(item, false)), j("[{\"uuid\":\"c1\",\"ts\":\"1970-01-01T00:00:03.000Z\",\"role\":\"system\",\"compaction\":\"mark\",\"blocks\":[{\"type\":\"text\",\"text\":\"Conversation compacted\"}]}]"))
+}
+
+// Rust: slash_offers_compacting_then_the_skills_that_are_on_and_a_message_naming_one_takes_its_file
+test "slash offers compacting then the skills that are on" {
+    let listed = j("{\"data\":[{\"cwd\":\"/work\",\"errors\":[],\"skills\":[ {\"name\":\"review-agent\",\"description\":\"Review code.\\nRead-only.\",\"path\":\"/s/review/SKILL.md\",\"enabled\":true,\"scope\":\"system\"}, {\"name\":\"browser:control\",\"description\":\"long\",\"shortDescription\":\"legacy\",\"interface\":{\"shortDescription\":\"Browser\"},\"path\":\"/s/browser/SKILL.md\",\"enabled\":true,\"scope\":\"user\"}, {\"name\":\"imagegen\",\"description\":\"Images\",\"shortDescription\":\"\",\"path\":\"/s/imagegen/SKILL.md\",\"enabled\":true,\"scope\":\"system\"}, {\"name\":\"off\",\"description\":\"Off\",\"path\":\"/s/off/SKILL.md\",\"enabled\":false,\"scope\":\"user\"}, {\"name\":\"compact\",\"description\":\"A skill of the same name\",\"path\":\"/s/compact/SKILL.md\",\"enabled\":true,\"scope\":\"repo\"}]}]}")
+    let offered: Vec<str> = Vec.new()
+    for sk in skills_of(listed) {
+        let d = sk.description ?? "-".clone()
+        offered.push("${sk.name}=$d")
+    }
+    assert std.text.join(offered, "|") == "compact=これまでの会話を要約して、コンテキストを空けます|browser:control=Browser|imagegen=Images|review-agent=Review code. Read-only."
+    assert skills_of(j("{}")).len() == 1
+    assert slash_name("/review-agent 直前の commit") == .Some("review-agent".clone())
+    assert slash_name("/").is_none()
+    assert slash_name("review-agent").is_none()
+    assert skill_path(listed, "review-agent") == .Some("/s/review/SKILL.md".clone())
+    assert skill_path(listed, "off").is_none()
+    match input_kind("!ls -la ") {
+        .Shell(c) => { assert c == "ls -la" }
+        _ => { assert false }
+    }
+    assert input_kind("/compact ") is .Compact
+    assert input_kind("/compact では何をするか") is .Message
+}
+
+// Rust: any_other_item_is_a_call_named_after_its_kind
+test "any other item is a call named after its kind" {
+    let e = entries_of_item(j("{\"type\":\"newKind\",\"id\":\"n1\",\"text\":\"1. 読む\",\"startedAtMs\":5}"), false)
+    assert e[0].uuid == "n1"
+    match e[0].blocks[0] {
+        .ToolUse(t) => {
+            assert t.name == "newKind"
+            assert t.input == "{\"text\":\"1. 読む\"}"
+        }
+        _ => { assert false }
+    }
+    assert entries_of_item(j("{\"type\":\"newKind\",\"id\":\"n1\"}"), true).is_empty()
+    assert tool_of(j("{\"type\":\"newKind\",\"id\":\"n1\"}")).is_none()
+}
+
+// Rust: an_interrupted_turn_leaves_its_mark_a_failed_one_its_error_and_a_completed_one_nothing
+test "an interrupted turn leaves its mark and a failed one its error" {
+    let marks = entries_of_turn_end(j("{\"id\":\"t1\",\"status\":\"interrupted\",\"completedAt\":3}"))
+    assert marks[0].interrupted == .Some(true)
+    assert marks[0].uuid == "t1:interrupted"
+    assert marks[0].ts == .Some("1970-01-01T00:00:03.000Z".clone())
+    let failed = entries_of_turn_end(j("{\"id\":\"t2\",\"status\":\"failed\",\"error\":{\"message\":\"usage limit\"}}"))
+    assert same(get_or_null(written(failed[0]), "blocks"), j("[{\"type\":\"text\",\"text\":\"usage limit\"}]"))
+    assert failed[0].role is .System
+    assert entries_of_turn_end(j("{\"id\":\"t3\",\"status\":\"completed\"}")).is_empty()
+}
+
+// Rust: a_conversation_is_read_turn_by_turn_in_order
+test "a conversation is read turn by turn in order" {
+    let turns: Vec<gasho.json.Value> = [j("{\"id\":\"t1\",\"status\":\"completed\"}"), j("{\"id\":\"t2\",\"status\":\"interrupted\"}")]
+    let items: Vec<TurnItem> = [
+        TurnItem { turn: "t1".clone(), item: j("{\"type\":\"userMessage\",\"id\":\"u1\",\"content\":[{\"type\":\"text\",\"text\":\"1\"}]}") },
+        TurnItem { turn: "t1".clone(), item: j("{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"2\"}") },
+        TurnItem { turn: "t2".clone(), item: j("{\"type\":\"userMessage\",\"id\":\"u2\",\"content\":[{\"type\":\"text\",\"text\":\"3\"}]}") },
+        TurnItem { turn: "t2".clone(), item: j("{\"type\":\"reasoning\",\"id\":\"r1\"}") },
+    ]
+    let entries = transcript_of(turns, items)
+    assert uuids(entries) == "u1 m1 u2 t2:interrupted"
+}
+
+// Rust: the_last_thing_the_agent_said_is_the_turns_summary
+test "the last thing the agent said is the turn summary" {
+    let items = j("[{\"type\":\"agentMessage\",\"id\":\"1\",\"text\":\"a\"},{\"type\":\"reasoning\",\"id\":\"2\"},{\"type\":\"agentMessage\",\"id\":\"3\",\"text\":\"b\"}]")
+    assert last_agent_text(.Some(items)) == .Some("b".clone())
+    assert last_agent_text(.Some(j("[]"))).is_none()
+    assert last_agent_text(.None).is_none()
+}
+
+priv fn merged(move base_value: gasho.json.Value, extra: str) -> gasho.json.Value {
+    let base = base_value
+    match j(extra) {
+        .Obj(m) => {
+            for k in gasho.js.keys(m) {
+                if m.get_cloned_str(k) is .Some(v) { base.set(k, v.clone()) }
+            }
+        }
+        _ => {}
+    }
+    base
+}
+
+/// Where no request was made: the assertions on it fail.
+priv fn no_request() -> CodexRequest {
+    CodexRequest {
+        id: gasho.json.Value.Null,
+        method: "none".clone(),
+        params: gasho.json.Value.Null,
+        info: gasho.proto.PermissionRequestInfo { at: 0, id: "none".clone(), input: "".clone(), tool_name: "none".clone() },
+        always_reply: .None,
+    }
+}
+
+priv fn command_approval(extra: str) -> CodexRequest {
+    let p = merged(j("{\"threadId\":\"t\",\"command\":\"touch a.txt\",\"cwd\":\"/w\"}"), extra)
+    match request_of(j("7"), "item/commandExecution/requestApproval", p, .None, 100) {
+        .Some(r) => r
+        .None => no_request()
+    }
+}
+
+const OFFERED_WITH_RULE: str = "[\"accept\",{\"acceptWithExecpolicyAmendment\":{\"execpolicy_amendment\":[\"touch\",\"a.txt\"]}},\"cancel\"]"
+const RULE_NAME: str = "ずっと・すべての Codex で、「touch a.txt」で始まるコマンド"
+
+priv fn replied(r: CodexRequest, decision: gasho.proto.PermissionDecision, answers: Option<Vec<gasho.proto.QuestionAnswer>>) -> str {
+    match try reply_of(r, decision, answers) {
+        .Ok(v) => s(v)
+        .Err(_) => "error".clone()
+    }
+}
+
+priv fn allow_of(r: CodexRequest) -> str { replied(r, .Allow, .None) }
+priv fn deny_of(r: CodexRequest) -> str { replied(r, .Deny, .None) }
+priv fn always_for(r: CodexRequest) -> str { replied(r, .Always, .None) }
+
+const AMENDMENT_REPLY: str = "{\"decision\":{\"acceptWithExecpolicyAmendment\":{\"execpolicy_amendment\":[\"touch\",\"a.txt\"]}}}"
+
+// Rust: a_commands_approval_allow_deny_and_always_with_the_rule_codex_offers
+test "a command approval allow deny and always with the rule codex offers" {
+    let r = command_approval("{\"proposedExecpolicyAmendment\":[\"touch\",\"a.txt\"],\"availableDecisions\":$OFFERED_WITH_RULE}")
+    assert r.info.id == "codex-7"
+    assert r.info.tool_name == "Bash"
+    assert r.info.summary == .Some("touch a.txt".clone())
+    assert r.info.always == .Some(RULE_NAME.clone())
+    assert r.info.input == "{\n  \"command\": \"touch a.txt\",\n  \"cwd\": \"/w\"\n}"
+    assert allow_of(r) == "{\"decision\":\"accept\"}"
+    assert deny_of(r) == "{\"decision\":\"decline\"}"
+    assert always_for(r) == AMENDMENT_REPLY
+}
+
+// Rust: a_codex_that_lists_no_decisions_offers_the_rule_it_proposes
+test "a codex that lists no decisions offers the rule it proposes" {
+    let r = command_approval("{\"proposedExecpolicyAmendment\":[\"touch\",\"a.txt\"]}")
+    assert r.info.always == .Some(RULE_NAME.clone())
+    assert always_for(r) == AMENDMENT_REPLY
+}
+
+const NETWORK_RULE: str = "{\"applyNetworkPolicyAmendment\":{\"network_policy_amendment\":{\"host\":\"example.com\",\"action\":\"allow\"}}}"
+
+// Rust: without_a_rule_offered_always_allows_the_command_or_the_host_for_the_session
+test "without a rule offered always allows the command or the host for the session" {
+    let r = command_approval("{\"availableDecisions\":[\"accept\",\"acceptForSession\",\"cancel\"]}")
+    assert r.info.always == .Some("このセッションの間、同じコマンド".clone())
+    assert always_for(r) == "{\"decision\":\"acceptForSession\"}"
+    let network = command_approval("{\"networkApprovalContext\":{\"host\":\"example.com\",\"protocol\":\"https\"},\"availableDecisions\":[\"accept\",\"acceptForSession\",$NETWORK_RULE,\"cancel\"]}")
+    assert network.info.always == .Some("このセッションの間、example.com への接続".clone())
+    assert always_for(network) == "{\"decision\":\"acceptForSession\"}"
+    let host_rule_only = command_approval("{\"networkApprovalContext\":{\"host\":\"example.com\",\"protocol\":\"https\"},\"availableDecisions\":[\"accept\",$NETWORK_RULE,\"cancel\"]}")
+    assert host_rule_only.info.always.is_none()
+    assert always_for(host_rule_only) == "error"
+    let both = command_approval("{\"availableDecisions\":[\"accept\",\"acceptForSession\",{\"acceptWithExecpolicyAmendment\":{\"execpolicy_amendment\":[\"touch\",\"a.txt\"]}},\"cancel\"]}")
+    assert both.info.always == .Some(RULE_NAME.clone())
+}
+
+// Rust: always_that_codex_does_not_offer_is_not_shown_and_cannot_be_answered
+test "always that codex does not offer is not shown and cannot be answered" {
+    let r = command_approval("{\"proposedExecpolicyAmendment\":[\"touch\",\"a.txt\"],\"availableDecisions\":[\"accept\",\"cancel\"]}")
+    assert r.info.always.is_none()
+    assert always_for(r) == "error"
+    let bare = command_approval("{}")
+    assert bare.info.always.is_none()
+    assert always_for(bare) == "error"
+}
+
+priv fn change_approval(changes: str, extra: str) -> CodexRequest {
+    let item = j("{\"type\":\"fileChange\",\"id\":\"p1\",\"status\":\"inProgress\"}")
+    item.set("changes", j(changes))
+    let p = merged(j("{\"threadId\":\"t\",\"itemId\":\"p1\",\"reason\":\"write\",\"grantRoot\":null}"), extra)
+    match request_of(j("\"f\""), "item/fileChange/requestApproval", p, .Some(move item), 100) {
+        .Some(r) => r
+        .None => no_request()
+    }
+}
+
+// Rust: a_file_changes_approval_says_what_the_change_is_from_the_item_as_it_started
+test "a file change approval says what the change is" {
+    let r = change_approval("[{\"path\":\"a.txt\",\"kind\":{\"type\":\"add\"},\"diff\":\"+x\"}]", "{\"availableDecisions\":[\"accept\",\"acceptForSession\",\"decline\",\"cancel\"]}")
+    assert r.info.tool_name == "apply_patch"
+    assert r.info.summary == .Some("a.txt".clone())
+    assert r.info.input.contains("\"reason\": \"write\"")
+    assert r.info.always == .Some("このセッションの間、a.txt".clone())
+    assert allow_of(r) == "{\"decision\":\"accept\"}"
+    assert deny_of(r) == "{\"decision\":\"decline\"}"
+    assert always_for(r) == "{\"decision\":\"acceptForSession\"}"
+}
+
+// Rust: a_file_change_is_allowed_from_now_on_only_when_codex_offers_it
+test "a file change is allowed from now on only when codex offers it" {
+    let unlisted = change_approval("[{\"path\":\"a.txt\"}]", "{}")
+    let not_offered = change_approval("[{\"path\":\"a.txt\"}]", "{\"availableDecisions\":[\"accept\",\"decline\",\"cancel\"]}")
+    let both: Vec<CodexRequest> = [move unlisted, move not_offered]
+    for r in both {
+        assert r.info.always.is_none()
+        assert always_for(r) == "error"
+        assert allow_of(r) == "{\"decision\":\"accept\"}"
+    }
+}
+
+const OFFERED: str = "{\"availableDecisions\":[\"accept\",\"acceptForSession\",\"cancel\"]}"
+
+// Rust: a_file_change_that_moves_a_file_shows_where_it_moves_it_to
+test "a file change that moves a file shows where" {
+    let r = change_approval("[{\"path\":\"a.txt\",\"kind\":{\"type\":\"update\",\"move_path\":\"b.txt\"},\"diff\":\"\"}]", OFFERED)
+    assert r.info.summary == .Some("a.txt → b.txt".clone())
+    assert r.info.input.contains("\"move_path\": \"b.txt\"")
+    assert r.info.always == .Some("このセッションの間、a.txt → b.txt".clone())
+    let kept = change_approval("[{\"path\":\"a.txt\",\"kind\":{\"type\":\"update\",\"move_path\":null},\"diff\":\"\"}]", "{}")
+    assert kept.info.summary == .Some("a.txt".clone())
+    assert !kept.info.input.contains("move_path")
+}
+
+// Rust: a_file_change_whose_files_are_not_all_known_or_that_grants_a_root_is_allowed_once_only
+test "a file change whose files are not all known is allowed once only" {
+    let p = merged(j("{\"threadId\":\"t\",\"itemId\":\"p1\"}"), OFFERED)
+    let unknown = match request_of(j("\"f\""), "item/fileChange/requestApproval", p, .None, 100) {
+        .Some(r) => r
+        .None => no_request()
+    }
+    let pathless = change_approval("[{\"path\":\"a.txt\"},{\"kind\":{\"type\":\"add\"}}]", OFFERED)
+    let root = change_approval("[{\"path\":\"a.txt\"}]", "{\"grantRoot\":\"/w\",\"availableDecisions\":[\"accept\",\"acceptForSession\",\"cancel\"]}")
+    let all: Vec<CodexRequest> = [move unknown, move pathless, move root]
+    for r in all {
+        assert r.info.always.is_none()
+        assert always_for(r) == "error"
+        assert allow_of(r) == "{\"decision\":\"accept\"}"
+    }
+}
+
+priv fn permissions_of(p: gasho.json.Value) -> CodexRequest {
+    match request_of(j("1"), "item/permissions/requestApproval", p, .None, 100) {
+        .Some(r) => r
+        .None => no_request()
+    }
+}
+
+// Rust: a_request_for_more_permissions_grants_what_it_asks_for_this_turn_the_session_or_nothing
+test "a request for more permissions grants what it asks for" {
+    let r = permissions_of(j("{\"threadId\":\"t\",\"cwd\":\"/w\",\"reason\":\"needs network\",\"permissions\":{\"network\":{\"enabled\":true},\"fileSystem\":null}}"))
+    assert r.info.summary == .Some("needs network".clone())
+    assert r.info.always == .Some("このセッションの間、要求された権限".clone())
+    assert allow_of(r) == "{\"permissions\":{\"network\":{\"enabled\":true}},\"scope\":\"turn\"}"
+    assert always_for(r) == "{\"permissions\":{\"network\":{\"enabled\":true}},\"scope\":\"session\"}"
+    assert deny_of(r) == "{\"permissions\":{},\"scope\":\"turn\"}"
+}
+
+// Rust: more_permissions_than_the_card_shows_are_granted_for_this_turn_only
+test "more permissions than the card shows are granted for this turn only" {
+    let paths: Vec<gasho.json.Value> = Vec.new()
+    for i in 0..100 { paths.push(gasho.json.text("/w/dir-$i")) }
+    let list = gasho.json.Value.Arr(move paths)
+    let fs = gasho.json.object_new()
+    fs.set("read", gasho.json.Value.Null)
+    fs.set("write", list.clone())
+    let permissions = gasho.json.object_new()
+    permissions.set("network", gasho.json.Value.Null)
+    permissions.set("fileSystem", fs.clone())
+    let p = j("{\"threadId\":\"t\",\"cwd\":\"/w\"}")
+    p.set("permissions", move permissions)
+    let r = permissions_of(p)
+    assert r.info.input.contains("… (+")
+    assert r.info.always.is_none()
+    assert always_for(r) == "error"
+    let want = gasho.json.object_new()
+    let granted_fs = gasho.json.object_new()
+    granted_fs.set("fileSystem", move fs)
+    want.set("permissions", move granted_fs)
+    want.set_str("scope", "turn")
+    assert allow_of(r) == s(want)
+}
+
+// Rust: a_question_of_codex_is_a_question_card_and_its_answers_go_back_by_the_questions_id
+test "a question of codex is a question card" {
+    let p = j("{\"threadId\":\"t\",\"questions\":[ {\"id\":\"q1\",\"header\":\"進め方\",\"question\":\"どちらにしますか？\",\"isOther\":true,\"isSecret\":false, \"options\":[{\"label\":\"A\",\"description\":\"先に\"},{\"label\":\"B\",\"description\":\"\"}]}, {\"id\":\"q2\",\"header\":\"\",\"question\":\"名前は？\",\"isOther\":true,\"isSecret\":false,\"options\":null}]}")
+    let r = match request_of(j("2"), "item/tool/requestUserInput", p, .None, 100) {
+        .Some(r) => r
+        .None => no_request()
+    }
+    assert r.info.tool_name == "AskUserQuestion"
+    let shown_questions: Vec<gasho.json.Value> = Vec.new()
+    if r.info.questions is .Some(qs) {
+        for q in qs { shown_questions.push(q.write()) }
+    }
+    assert same(gasho.json.Value.Arr(move shown_questions), j("[{\"question\":\"どちらにしますか？\",\"header\":\"進め方\",\"options\":[{\"label\":\"A\",\"description\":\"先に\"},{\"label\":\"B\"}]},{\"question\":\"名前は？\",\"options\":[]}]"))
+    assert r.info.input.starts_with("{\n  \"questions\": [\n    {\n      \"question\": \"どちらにしますか？\",\n      \"header\": \"進め方\",\n      \"options\": [")
+    assert r.info.summary == .Some("どちらにしますか？".clone())
+    let picked: Vec<i64> = [1]
+    let none: Vec<i64> = Vec.new()
+    let answers: Vec<gasho.proto.QuestionAnswer> = [
+        gasho.proto.QuestionAnswer { picked: move picked },
+        gasho.proto.QuestionAnswer { picked: move none, text: .Some(" がしょう ".clone()) },
+    ]
+    assert replied(r, .Allow, .Some(move answers)) == "{\"answers\":{\"q1\":{\"answers\":[\"B\"]},\"q2\":{\"answers\":[\"がしょう\"]}}}"
+    assert deny_of(r) == "{\"answers\":{}}"
+}
+
+// Rust: a_request_that_gashos_cards_cannot_show_is_not_taken
+test "a request that the cards cannot show is not taken" {
+    assert request_of(j("3"), "mcpServer/elicitation/request", j("{\"threadId\":\"t\"}"), .None, 100).is_none()
+}
+
+// Rust: json_is_written_with_two_spaces_as_javascript_does
+test "json is written with two spaces as javascript does" {
+    assert gasho.js.stringify_pretty(j("{}")) == "{}"
+    assert gasho.js.stringify_pretty(j("[]")) == "[]"
+    assert gasho.js.stringify_pretty(j("{\"a\":[1,2.5,{\"b\":null}],\"c\":{}}")) == "{\n  \"a\": [\n    1,\n    2.5,\n    {\n      \"b\": null\n    }\n  ],\n  \"c\": {}\n}"
+}
+
+// Rust: a_decision_this_version_does_not_know_is_answered_as_typescript_does
+test "a decision this version does not know is answered as typescript does" {
+    let cmd = command_approval("{\"proposedExecpolicyAmendment\":[\"ls\"]}")
+    assert replied(cmd, .Unrecognized, .None) == always_for(cmd)
+    let bare = command_approval("{}")
+    assert replied(bare, .Unrecognized, .None) == "error"
+    let item = j("{\"type\":\"fileChange\",\"id\":\"p1\",\"changes\":[]}")
+    let change = match request_of(j("1"), "item/fileChange/requestApproval", j("{\"threadId\":\"t\",\"itemId\":\"p1\"}"), .Some(move item), 100) {
+        .Some(r) => r
+        .None => no_request()
+    }
+    assert replied(change, .Unrecognized, .None) == "{\"decision\":\"decline\"}"
+    let more = permissions_of(j("{\"threadId\":\"t\",\"permissions\":{\"network\":{\"enabled\":true}}}"))
+    assert replied(more, .Unrecognized, .None) == allow_of(more)
+}
+
+priv fn agent_models_json(m: Vec<CodexModel>) -> str {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for x in m { out.push(x.agent_model().write()) }
+    s(gasho.json.Value.Arr(move out))
+}
+
+// Rust: the_models_are_those_codexs_picker_lists_with_what_turn_start_takes_and_their_effort_levels
+test "the models are those the codex picker lists" {
+    let page = j("{\"data\":[ {\"id\":\"preset\",\"model\":\"gpt-a\",\"displayName\":\"GPT-A\",\"hidden\":false, \"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\",\"description\":\"Fast\"},{\"reasoningEffort\":\"high\"}], \"defaultReasoningEffort\":\"low\"}, {\"id\":\"gpt-hidden\",\"model\":\"gpt-hidden\",\"displayName\":\"Hidden\",\"hidden\":true}, {\"id\":\"gpt-b\",\"displayName\":\"\"}, {\"displayName\":\"No id\"}]}")
+    assert same(j(agent_models_json(models_of(page))), j("[{\"id\":\"gpt-a\",\"name\":\"GPT-A\",\"efforts\":[\"low\",\"high\"],\"defaultEffort\":\"low\"},{\"id\":\"gpt-b\",\"name\":\"gpt-b\",\"efforts\":[]}]"))
+    assert models_of(j("{}")).is_empty()
+}
+
+priv fn described(m: CodexModel) -> str {
+    "${m.id}|${m.name}|${std.text.join(m.efforts.clone(), ",")}|${m.default_effort ?? "-".clone()}|${m.is_default}|${m.fast}"
+}
+
+// Rust: the_models_codex_offers_leave_out_the_hidden_ones_and_tell_its_default
+test "the models codex offers leave out the hidden ones and tell its default" {
+    let page = j("{\"data\":[ {\"id\":\"gpt-a\",\"model\":\"gpt-a\",\"displayName\":\"GPT A\",\"isDefault\":true, \"defaultReasoningEffort\":\"medium\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\",\"description\":\"\"},{\"reasoningEffort\":\"medium\",\"description\":\"\"}]}, {\"id\":\"gpt-old\",\"model\":\"gpt-old\",\"hidden\":true,\"supportedReasoningEfforts\":[]}, {\"id\":\"gpt-b\",\"supportedReasoningEfforts\":[]}, {\"displayName\":\"名前だけ\"}]}")
+    let m = models_of(page)
+    assert m.len() == 2
+    assert described(m[0]) == "gpt-a|GPT A|low,medium|medium|true|false"
+    assert described(m[1]) == "gpt-b|gpt-b||-|false|false"
+}
+
+// Rust: a_message_naming_a_skill_takes_its_images_and_the_skill
+test "a message naming a skill takes its images and the skill" {
+    let images: Vec<str> = ["/a/1-x.png".clone()]
+    assert same(skill_input("/review 見て", images, "review", "/s/review/SKILL.md"), j("[{\"type\":\"text\",\"text\":\"/review 見て\",\"text_elements\":[]},{\"type\":\"localImage\",\"path\":\"/a/1-x.png\"},{\"type\":\"skill\",\"name\":\"review\",\"path\":\"/s/review/SKILL.md\"}]"))
+}

@@ -412,7 +412,12 @@ priv fn base64_error(clean: str) -> str {
 
 /// Saves files sent with an input into the session's attachment folder; returns their paths.
 pub fn save_attachments(c: Ctx, session_id: str, files: Vec<gasho.proto.InputFile>) -> Result<Vec<str>, str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let dir = gasho.util.join(c.attachments_dir, session_id)
+    save_attachments_in(c.attachments_dir, session_id, files)
+}
+
+/// The same, under the folder `root` of the attachments.
+pub fn save_attachments_in(root: str, session_id: str, files: Vec<gasho.proto.InputFile>) -> Result<Vec<str>, str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let dir = gasho.util.join(root, session_id)
     match try { gasho.fsx.make_dirs(dir, 0o700u32)? } {
         .Ok(_) => {}
         .Err(e) => { return .Err("could not write ${e.path}") }

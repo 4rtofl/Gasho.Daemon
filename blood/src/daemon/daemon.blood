@@ -138,6 +138,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
     gasho.daemon.updates.begin_trial(mut state.daemon, mut l)
     gasho.daemon.accounts.start(mut state.daemon)
     gasho.daemon.sessions.start(mut state.daemon, mut l)
+    let codex = provide { std.mem.Arena } { gasho.daemon.codex.open(mut state.daemon, mut l) }
     gasho.daemon.updates.trial_started(mut state.daemon, mut l)
     let code: u8 = 0
     let updated = false
@@ -151,7 +152,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
                     }
                 }
                 .Sessions(e) => gasho.daemon.sessions.on_event(mut state.daemon, mut l, move e),
-                .Codex(e) => gasho.daemon.codex.on_event(mut state.daemon, mut l, e.clone()),
+                .Codex(e) => gasho.daemon.codex.on_event(mut state.daemon, mut l, move e),
                 .Antigravity(e) => gasho.daemon.antigravity.on_event(mut state.daemon, mut l, e.clone()),
                 .Files(e) => gasho.daemon.files.on_event(mut state.daemon, mut l, e.clone()),
                 .Plugins(e) => gasho.daemon.plugins.on_event(mut state.daemon, mut l, e.clone()),
@@ -175,6 +176,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
                 gasho.daemon.screen.on_browser_fd(mut state.daemon, token)
             }
         }
+        gasho.daemon.codex.flush(mut state.daemon, mut l, codex)
         gasho.daemon.plugins.tell_folders(mut state.daemon, mut l)
         gasho.daemon.plugins.after_event(mut state.daemon, mut l)
         gasho.daemon.screen.flush(mut state.daemon, mut l)
@@ -190,6 +192,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
     // The plugins' daemon parts run their `stop` before this process ends.
     gasho.daemon.plugins.stop_all(mut state.daemon, mut l)
     gasho.daemon.screen.stop_browsers(mut state.daemon)
+    gasho.daemon.codex.close(move codex)
     link.flush(mut state.daemon.hub)
     // An update switched `current`: to a version without `hooks relay` (back to one before it), the hooks must be HTTP
     // ones again.

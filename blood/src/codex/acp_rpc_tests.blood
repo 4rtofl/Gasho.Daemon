@@ -1,0 +1,250 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The connection's tests of acp_rpc/tests.rs.
+namespace gasho.acp.rpc
+
+priv fn parsed(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => gasho.json.Value.Null
+    }
+}
+
+/// What was heard, one line each ("notification <method> <text>", "request <id> <method>", "closed").
+priv fn heard_line(i: Incoming) -> str {
+    match i {
+        .Notification { method, params } => {
+            let text = match params.get("update") {
+                .Some(u) => match u.get("content") { .Some(c) => c.str_at("text") ?? "".clone(), .None => "".clone() }
+                .None => "".clone()
+            }
+            "notification $method $text"
+        }
+        .Request { id, method, .. } => "request ${gasho.json.write(id)} $method"
+        .Closed => "closed".clone()
+    }
+}
+
+/// Takes what has come into `got`.
+priv fn hear_now(ch: std.sync.Channel<Incoming>, mut got: Vec<str>) {
+    loop {
+        match ch.try_recv() {
+            .Ok(i) => got.push(heard_line(i))
+            .Err(_) => break
+        }
+    }
+}
+
+/// Waits (5 s at most) until a line of what was heard contains `part`, or (`n` > 0) `n` of them came.
+priv fn hear_until(ch: std.sync.Channel<Incoming>, mut got: Vec<str>, part: str, n: u64) needs { std.sys.Clock, gasho.c.C } {
+    let end = gasho.testhost.now_ms() + 5000
+    while gasho.testhost.now_ms() < end {
+        hear_now(ch, mut got)
+        if n > 0 && got.len() >= n { return }
+        if n == 0 {
+            for g in got {
+                if g.contains(part) { return }
+            }
+        }
+        gasho.testhost.sleep_ms(5)
+    }
+}
+
+priv fn has(got: Vec<str>, part: str) -> bool {
+    for g in got {
+        if g.contains(part) { return true }
+    }
+    false
+}
+
+priv fn join_conn(move c: Conn) needs { gasho.c.C } {
+    let (rpc, thread) = c.split()
+    rpc.close()
+    rpc.release()
+    std.sys.Thread.join(move thread)
+}
+
+priv fn outcome(move w: Waiting) -> str {
+    match try w.wait() {
+        .Ok(v) => gasho.json.write(v)
+        .Err(e) => "error ${kind_of(e.kind)} ${e.code ?? 0} ${e.message}"
+    }
+}
+
+priv fn kind_of(k: gasho.codex.rpc.RpcKind) -> str {
+    match k { .Closed => "Closed".clone(), .Failed => "Failed".clone(), .Other => "Other".clone() }
+}
+
+priv fn call(r: Rpc, method: str, params: str, timeout: u64) -> str needs { gasho.c.C } {
+    match try r.request(method, parsed(params), timeout) {
+        .Ok(v) => gasho.json.write(v)
+        .Err(e) => "error ${kind_of(e.kind)} ${e.code ?? 0} ${e.message}"
+    }
+}
+
+priv fn asked_for(r: Rpc, method: str, params: str) -> Option<Waiting> needs { gasho.c.C } {
+    match try r.begin(method, parsed(params)) {
+        .Ok(w) => .Some(move w)
+        .Err(_) => .None
+    }
+}
+
+// Rust: a_request_is_answered_by_its_number_and_the_agents_own_requests_keep_their_string_ids
+test "a request is answered by its number and the agents own requests keep their string ids" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C } {
+        let agy = gasho.acp.fake.start_agy()
+        let ch = std.sync.Channel.unbounded<Incoming>()
+        let fds = agy.process()
+        match try over("Antigravity", fds.output, fds.input, ch.sink()) {
+            .Ok(conn) => {
+                let init = call(conn.rpc, "initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{}}", 0)
+                assert parsed(init).i64_at("protocolVersion") == .Some(1i64)
+                let made = parsed(call(conn.rpc, "session/new", "{\"cwd\":\"/w\",\"mcpServers\":[]}", 0))
+                let sid = made.str_at("sessionId") ?? "".clone()
+                let got: Vec<str> = []
+                hear_until(ch, mut got, "", 2)
+                assert got.len() >= 2
+                assert got[0].starts_with("notification session/update")
+                // A permission: the request's id is a string, answered as it came.
+                match asked_for(conn.rpc, "session/prompt", "{\"sessionId\":\"$sid\",\"prompt\":[{\"type\":\"text\",\"text\":\"権限\"}]}") {
+                    .Some(w) => {
+                        hear_until(ch, mut got, "session/request_permission", 0)
+                        assert has(got, "request \"1\" session/request_permission")
+                        conn.rpc.respond(gasho.json.text("1"), parsed("{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow\"}}"))
+                        let done = parsed(outcome(move w))
+                        assert done.str_at("stopReason") == .Some("end_turn".clone())
+                        match done.get("usage") {
+                            .Some(u) => { assert u.i64_at("totalTokens") == .Some(19461i64) }
+                            .None => { assert false }
+                        }
+                    }
+                    .None => { assert false }
+                }
+                join_conn(move conn)
+            }
+            .Err(_) => { assert false }
+        }
+        ch.close_drain({ move i => let _ = i })
+        agy.stop()
+    }
+}
+
+// Rust: a_prompt_sent_right_after_another_is_answered_too
+test "a prompt sent right after another is answered too" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C } {
+        let agy = gasho.acp.fake.start_agy()
+        let ch = std.sync.Channel.unbounded<Incoming>()
+        let fds = agy.process()
+        match try over("Antigravity", fds.output, fds.input, ch.sink()) {
+            .Ok(conn) => {
+                let made = parsed(call(conn.rpc, "session/new", "{\"cwd\":\"/w\",\"mcpServers\":[]}", 0))
+                let sid = made.str_at("sessionId") ?? "".clone()
+                let got: Vec<str> = []
+                let prompt = "{\"sessionId\":\"$sid\",\"prompt\":[{\"type\":\"text\",\"text\":"
+                let a = asked_for(conn.rpc, "session/prompt", "$prompt\"起きて\"}]}")
+                let b = asked_for(conn.rpc, "session/prompt", "$prompt\"続けて\"}]}")
+                match move a {
+                    .Some(w) => { assert parsed(outcome(move w)).str_at("stopReason") == .Some("end_turn".clone()) }
+                    .None => { assert false }
+                }
+                match move b {
+                    .Some(w) => { assert parsed(outcome(move w)).str_at("stopReason") == .Some("end_turn".clone()) }
+                    .None => { assert false }
+                }
+                hear_now(ch, mut got)
+                assert has(got, "応答：起きて")
+                assert has(got, "続けて")
+                // A later turn that goes on until a prompt comes still waits for one of its own.
+                let long = asked_for(conn.rpc, "session/prompt", "$prompt\"長く\"}]}")
+                let fresh: Vec<str> = []
+                hear_until(ch, mut fresh, "書きはじめ。", 0)
+                assert has(fresh, "書きはじめ。")
+                let joined = asked_for(conn.rpc, "session/prompt", "$prompt\"足して\"}]}")
+                match move long {
+                    .Some(w) => { assert !outcome(move w).starts_with("error") }
+                    .None => { assert false }
+                }
+                match move joined {
+                    .Some(w) => { assert !outcome(move w).starts_with("error") }
+                    .None => { assert false }
+                }
+                hear_now(ch, mut fresh)
+                assert has(fresh, "足された発言：足して")
+                join_conn(move conn)
+            }
+            .Err(_) => { assert false }
+        }
+        ch.close_drain({ move i => let _ = i })
+        agy.stop()
+    }
+}
+
+// Rust: an_error_is_told_with_its_code_and_a_closed_connection_ends_what_waits
+test "an error is told with its code and a closed connection ends what waits" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C } {
+        let agy = gasho.acp.fake.start_agy()
+        agy.log_out()
+        let ch = std.sync.Channel.unbounded<Incoming>()
+        let fds = agy.process()
+        match try over("Antigravity", fds.output, fds.input, ch.sink()) {
+            .Ok(conn) => {
+                assert call(conn.rpc, "session/new", "{\"cwd\":\"/w\",\"mcpServers\":[]}", 0) == "error Failed -32000 Authentication required"
+                assert call(conn.rpc, "session/delete", "{\"sessionId\":\"x\"}", 0).starts_with("error Failed -32601 ")
+                conn.rpc.close()
+                assert !conn.rpc.open()
+                assert call(conn.rpc, "initialize", "{}", 0).starts_with("error Closed ")
+                // Its input closed, the stand-in ends, and so does the connection.
+                let end = gasho.testhost.now_ms() + 5000
+                while agy.running() != 0 && gasho.testhost.now_ms() < end { gasho.testhost.sleep_ms(5) }
+                assert agy.running() == 0
+                let got: Vec<str> = []
+                hear_until(ch, mut got, "closed", 0)
+                assert has(got, "closed")
+                join_conn(move conn)
+            }
+            .Err(_) => { assert false }
+        }
+        ch.close_drain({ move i => let _ = i })
+        agy.stop()
+    }
+}
+
+// Rust: a_process_is_spawned_with_its_input_and_output_and_ends_once_its_input_is_closed
+test "a process is spawned with its input and output and ends once its input is closed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-acp-")?
+        // Answers the first request with its id, then reads until its input closes; writes a line that is not JSON-RPC
+        // first, which is left out.
+        let script = "${dir.path()}/agy"
+        gasho.testhost.write_program(script, "#!/bin/sh\n[ \"$$1\" = acp ] || exit 2\necho 'not json'\nread line\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"cwd\":\"%s\"}}\\n' \"$$(pwd)\"\ncat > /dev/null\necho ended > \"$$PWD/ended\"\n")
+        let cwd = match try { std.sys.Fs.resolve(dir.path())? } { .Ok(p) => p, .Err(_) => dir.path().clone() }
+        let env: Vec<str> = ["PATH=${gasho.c.env("PATH") ?? "".clone()}"]
+        let ch = std.sync.Channel.unbounded<Incoming>()
+        match try spawn("Antigravity", script, ["acp"], cwd, env, ch.sink()) {
+            .Ok(conn) => {
+                let init = parsed(call(conn.rpc, "initialize", "{}", 5000))
+                assert init.str_at("cwd") == .Some(cwd.clone())
+                conn.rpc.close()
+                let got: Vec<str> = []
+                hear_until(ch, mut got, "closed", 0)
+                assert has(got, "closed")
+                let end = gasho.testhost.now_ms() + 5000
+                while !gasho.fsx.exists("$cwd/ended") && gasho.testhost.now_ms() < end { gasho.testhost.sleep_ms(5) }
+                assert gasho.fsx.exists("$cwd/ended")
+                join_conn(move conn)
+            }
+            .Err(_) => { assert false }
+        }
+        match try spawn("Antigravity", "/nonexistent/agy", ["acp"], "/", env, ch.sink()) {
+            .Ok(conn) => {
+                join_conn(move conn)
+                assert false
+            }
+            .Err(e) => { assert e.message == "/nonexistent/agy が見つかりません。" }
+        }
+        ch.close_drain({ move i => let _ = i })
+        dir.close()?
+    }
+}

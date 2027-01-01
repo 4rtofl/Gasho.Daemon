@@ -1,0 +1,555 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the app-server says (codex_sessions.rs): its notifications and requests, and what is told of them.
+namespace gasho.codex.sessions
+
+/// What the hooks of a tool's start or end say: the hook, its summary, the tool.
+pub struct Told {
+    pub event: str
+    pub summary: Option<str>
+    pub tool: Option<str>
+}
+
+/// What a turn's end or an item gave: entries for the browsers, and events for the Gasho server.
+pub struct Said {
+    pub appended: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    pub events: Vec<Told> = Vec.new()
+    /// The commands the agent began to run.
+    pub commands: Vec<str> = Vec.new()
+    /// The turn ended as completed: what the agent said last, to title it.
+    pub ended: Option<str> = .None
+}
+
+/// A tool of the agent's: a command typed after "!" is none.
+priv fn agent_tool(item: gasho.json.Value) -> Option<gasho.codex.map.ToolCall> {
+    if item.str_at("source") == .Some("userShell".clone()) { return .None }
+    gasho.codex.map.tool_of(item)
+}
+
+/// The command an agent's commandExecution runs, as the agent wrote it (without the shell Codex wraps it in).
+pub fn command_of(item: gasho.json.Value) -> Option<str> {
+    if item.str_at("type") != .Some("commandExecution".clone()) || item.str_at("source") == .Some("userShell".clone()) { return .None }
+    let command = match item.str_at("command") { .Some(c) => c.clone(), .None => { return .None } }
+    match gasho.codex.map.unwrapped(command) {
+        .Some(u) => .Some(u.clone())
+        .None => .Some(command.clone())
+    }
+}
+
+/// A tool's start, told as Claude Code's PreToolUse; the tool is kept for its end.
+priv fn tool_started(mut calls: Vec<Called>, item: gasho.json.Value) -> Option<Told> needs { std.sys.Clock } {
+    let call = match agent_tool(item) { .Some(c) => c.clone(), .None => { return .None } }
+    let summary = call.hook_summary()
+    let command: Option<str> = match call.input {
+        .Obj(_) => if item.str_at("type") == .Some("commandExecution".clone()) { gasho.sessions.transcript.first_command(call.input) } else { .None }
+        _ => .None
+    }
+    let item_id = gasho.codex.map.text_of(item.get("id"))
+    drop_called(mut calls, item_id)
+    calls.push(Called { item: item_id.clone(), tool: call.name.clone(), summary: summary.clone(), command: command, at: gasho.time.now_ms() })
+    .Some(Told { event: "PreToolUse", summary: .Some(summary.clone()), tool: .Some(call.name.clone()) })
+}
+
+priv fn drop_called(mut calls: Vec<Called>, item: str) -> Option<Called> {
+    for k in 0..calls.len() {
+        if calls[k].item == item {
+            return match try calls.remove(k) { .Ok(c) => .Some(move c), .Err(_) => .None }
+        }
+    }
+    .None
+}
+
+/// A tool's end, told as its start was: PostToolUse, or PostToolUseFailure when it failed. One whose start was not
+/// seen is told while the turn goes on; once the turn has ended (a command that ran on in the background), no more.
+priv fn tool_ended(mut calls: Vec<Called>, item: gasho.json.Value, in_turn: bool) -> Option<Told> {
+    let call = match agent_tool(item) { .Some(c) => c.clone(), .None => { return .None } }
+    let tool = call.name.clone()
+    let summary = call.hook_summary()
+    match drop_called(mut calls, gasho.codex.map.text_of(item.get("id"))) {
+        .Some(c) => {
+            tool = c.tool.clone()
+            summary = c.summary.clone()
+        }
+        .None => { if !in_turn { return .None } }
+    }
+    let event = if gasho.codex.map.tool_failed(item) { "PostToolUseFailure" } else { "PostToolUse" }
+    .Some(Told { event: event.clone(), summary: .Some(move summary), tool: .Some(move tool) })
+}
+
+/// The subagents a call started, each listed as work in the background of the thread that started it.
+priv fn spawned(item: gasho.json.Value, parent: str) -> Vec<Agent> needs { std.sys.Clock } {
+    let out: Vec<Agent> = Vec.new()
+    if item.str_at("type") != .Some("collabAgentToolCall".clone()) || item.str_at("tool") != .Some("spawnAgent".clone()) { return move out }
+    let title = gasho.sessions.transcript.first_line(item.str_at("prompt"), gasho.sessions.transcript.MAX_TASK_TITLE) ?? "Agent".clone()
+    for id in gasho.codex.map.agents_of(item) {
+        out.push(Agent { id: id.clone(), parent: parent.clone(), title: title.clone(), at: gasho.time.now_ms(), turn: .None, calls: Vec.new() })
+    }
+    move out
+}
+
+/// The text a finished item passed through Gasho's g2_check (`arguments` holds it whole).
+priv fn checked_card(item: gasho.json.Value) -> Option<str> {
+    let ours = item.str_at("type") == .Some("mcpToolCall".clone()) && item.str_at("server") == .Some(gasho.mcp.SERVER_NAME.clone()) && item.str_at("tool") == .Some(gasho.g2.CHECK.clone())
+    if !ours || item.str_at("status") == .Some("inProgress".clone()) || gasho.codex.map.tool_failed(item) { return .None }
+    match item.get("arguments") {
+        .Some(a) => a.str_at("source")
+        .None => .None
+    }
+}
+
+/// The G2RUSL texts that `items` of a thread passed through g2_check.
+pub fn cards_in(items: Vec<gasho.codex.map.TurnItem>) -> gasho.g2.Cards {
+    let cards = gasho.g2.Cards.new()
+    for i in items {
+        if checked_card(i.item) is .Some(source) { cards.add(source.clone()) }
+    }
+    cards
+}
+
+pub fn put_background(mut list: Vec<gasho.proto.BackgroundTask>, move task: gasho.proto.BackgroundTask) {
+    for k in 0..list.len() {
+        if list[k].id == task.id {
+            list[k] = move task
+            return
+        }
+    }
+    list.push(move task)
+}
+
+pub fn drop_background(mut list: Vec<gasho.proto.BackgroundTask>, id: str) -> bool {
+    for k in 0..list.len() {
+        if list[k].id == id {
+            let _ = try list.remove(k)
+            return true
+        }
+    }
+    false
+}
+
+/// What a turn's end adds: the mark of an interrupted turn or the error of a failed one, and its Stop.
+priv fn on_turn_end(mut t: CThread, turn: gasho.json.Value) -> Said needs { std.sys.Clock } {
+    let id = turn.str_at("id")
+    if t.turn_id.is_some() && t.turn_id == id { t.turn_id = .None }
+    t.last_turn_ended = move id
+    t.items.clear()
+    t.notified = Set.new()
+    for c in t.calls {
+        match c.command {
+            .Some(command) => {
+                let title = gasho.sessions.transcript.first_line(.Some(command.clone()), gasho.sessions.transcript.MAX_TASK_TITLE) ?? "".clone()
+                put_background(mut t.background, gasho.proto.BackgroundTask { command: .Some(command.clone()), id: c.item.clone(), kind: .Shell, started_at: .Some(c.at), title: move title })
+            }
+            .None => {}
+        }
+    }
+    t.calls.clear()
+    t.info.last_activity_at = .Some(gasho.time.now_ms())
+    t.spent = codex_spent(turn)
+    let appended = t.add_entries(gasho.codex.map.entries_of_turn_end(turn))
+    let said = Said { appended: move appended }
+    let status = turn.str_at("status")
+    if status == .Some("completed".clone()) {
+        let last: Option<str> = match t.said {
+            .Some(s) => .Some(s.clone())
+            .None => gasho.codex.map.last_agent_text(turn.get("items"))
+        }
+        said.events.push(Told { event: "Stop", summary: gasho.codex.map.event_summary(last.clone()), tool: .None })
+        if last is .Some(l) {
+            if !gasho.js.trim(l).is_empty() { said.ended = .Some(l.clone()) }
+        }
+    } else if status == .Some("failed".clone()) {
+        said.events.push(Told { event: "StopFailure", summary: gasho.codex.map.event_summary(gasho.codex.map.error_message(turn)), tool: .None })
+    }
+    move said
+}
+
+priv fn hook_event(id: str, cwd: str, event: str, move summary: Option<str>, move tool: Option<str>) -> gasho.proto.HookEvent needs { std.sys.Clock } {
+    let kind: Option<str> = if event == "Notification" { .Some("permission_prompt".clone()) } else { .None }
+    gasho.proto.HookEvent { at: gasho.time.now_ms(), cwd: .Some(cwd.clone()), event: event.clone(), notification_type: kind, session_id: id.clone(), summary: move summary, tool_name: move tool }
+}
+
+pub fn Sessions.emit(s: Sessions, id: str, cwd: str, event: str, move summary: Option<str>, move tool: Option<str>) needs { std.sys.Clock } {
+    s.say(Happened.Event { event: hook_event(id, cwd, event, move summary, move tool) })
+}
+
+pub fn Sessions.event(s: Sessions, id: str, serial: u64, event: str, move summary: Option<str>, move tool: Option<str>) needs { std.sys.Clock } {
+    let cwd: Option<str> = .None
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) { cwd = .Some(i.threads[k].info.cwd.clone()) }
+    }
+    if cwd is .Some(c) { s.emit(id, c, event, move summary, move tool) }
+}
+
+/// Sends what a thread said: its new entries, then its events.
+pub fn Sessions.tell(s: Sessions, id: str, serial: u64, move said: Said) needs { std.sys.Clock } {
+    let Said { appended, events, commands, ended } = move said
+    s.appended(id, serial, move appended)
+    for e in events { s.event(id, serial, e.event, e.summary.clone(), e.tool.clone()) }
+    for c in commands { s.say(Happened.Command { id: id.clone(), command: c.clone() }) }
+    if move ended is .Some(reply) { s.say(Happened.TurnEnded { id: id.clone(), reply: move reply }) }
+}
+
+/// Tells the browsers of the entries appended to a thread's conversation, and of the turns they began (after them).
+/// The turns are known only once the conversation has been read.
+pub fn Sessions.appended(s: Sessions, id: str, serial: u64, move entries: Vec<gasho.proto.TranscriptEntry>) {
+    if entries.is_empty() { return }
+    // Sent while the state is locked, so that they go in the order they came here.
+    s.inner.with_mutex { mut i =>
+        let sent = entries.clone()
+        let began: Vec<gasho.proto.TranscriptTurn> = Vec.new()
+        if i.find(id, serial) is .Some(k) {
+            let words = std.mem.replace(mut i.words, gasho.g2.Words.new())
+            i.threads[k].cards.attach(mut words, mut sent)
+            i.words = move words
+            let anyone = false
+            for e in sent { if e.role != gasho.proto.TranscriptEntryRole.Assistant { anyone = true } }
+            if anyone {
+                if i.threads[k].transcript is .Some(known) {
+                    began = gasho.sessions.turns.begun_by(gasho.sessions.turns.turns_of(known.entries), sent)
+                }
+            }
+        }
+        s.say(Happened.Append { id: id.clone(), entries: move sent })
+        for t in began { s.say(Happened.Turn { id: id.clone(), turn: t.clone() }) }
+    }
+}
+
+/// What a subagent says: its tools are told as those of the thread that started it; while it works, it is listed
+/// among that thread's work in the background.
+priv fn Sessions.on_agent(s: Sessions, id: str, method: str, params: gasho.json.Value) needs { std.sys.Clock } {
+    let parent = ""
+    let serial: u64 = 0
+    let events: Vec<Told> = Vec.new()
+    let known = false
+    s.inner.with_mutex { mut i =>
+        let at: Option<u64> = .None
+        for k in 0..i.agents.len() { if i.agents[k].id == id { at = .Some(k) } }
+        if at is .Some(a) {
+            let owner = i.agents[a].parent.clone()
+            if i.index_of(owner) is .Some(t) {
+                let item = gasho.codex.map.get_or_null(params, "item")
+                known = true
+                if method == "turn/started" {
+                    let turn: Option<str> = match gasho.codex.map.at2(params, "turn", "id") {
+                        .Some(v) => v.as_str()
+                        .None => .None
+                    }
+                    i.agents[a].turn = move turn
+                    let listed = false
+                    for b in i.threads[t].background { if b.id == id { listed = true } }
+                    if !listed { i.threads[t].background.push(i.agents[a].task(id)) }
+                } else if method == "turn/completed" {
+                    i.agents[a].turn = .None
+                    // The thread that started it may still be working: its tools end with its turn.
+                    let status: Option<str> = match params.get("turn") { .Some(v) => v.str_at("status"), .None => .None }
+                    let ended = if status == .Some("completed".clone()) { "PostToolUse" } else { "PostToolUseFailure" }
+                    for c in i.agents[a].calls { events.push(Told { event: ended.clone(), summary: .Some(c.summary.clone()), tool: .Some(c.tool.clone()) }) }
+                    i.agents[a].calls.clear()
+                    let _ = drop_background(mut i.threads[t].background, id)
+                } else if method == "item/started" {
+                    if tool_started(mut i.agents[a].calls, item) is .Some(e) { events.push(e.clone()) }
+                } else if method == "item/completed" {
+                    let working = i.agents[a].turn.is_some()
+                    if tool_ended(mut i.agents[a].calls, item, working) is .Some(e) { events.push(e.clone()) }
+                } else {
+                    known = false
+                }
+                parent = owner.clone()
+                serial = i.threads[t].serial
+            }
+        }
+    }
+    if !known { return }
+    for e in events { s.event(parent, serial, e.event, e.summary.clone(), e.tool.clone()) }
+    s.changed()
+}
+
+pub fn Sessions.on_request(s: Sessions, rpc: gasho.codex.rpc.Rpc, id: gasho.json.Value, method: str, params: gasho.json.Value) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let thread_id = match params.str_at("threadId") { .Some(t) => t.clone(), .None => { return } }
+    let mine = false
+    let answerable = false
+    let notify: Option<(u64, str, Option<str>)> = .None
+    s.inner.with_mutex { mut i =>
+        // Another client's thread is that client's to answer.
+        if i.index_of(thread_id) is .Some(k) {
+            mine = true
+            let item: Option<gasho.json.Value> = .None
+            if params.str_at("itemId") is .Some(wanted) {
+                for x in i.threads[k].items { if x.id == wanted { item = .Some(x.item.clone()) } }
+            }
+            match gasho.codex.map.request_of(id, method, params, item, gasho.time.now_ms()) {
+                .Some(request) => {
+                    answerable = true
+                    let key = request.info.id.clone()
+                    if i.threads[k].notified.insert(key.clone()) {
+                        notify = .Some((i.threads[k].serial, request.info.tool_name.clone(), request.info.summary.clone()))
+                    }
+                    let put = false
+                    for j in 0..i.threads[k].pending.len() {
+                        if i.threads[k].pending[j].key == key {
+                            i.threads[k].pending[j].request = request.clone()
+                            put = true
+                        }
+                    }
+                    if !put { i.threads[k].pending.push(Pending { key: key.clone(), request: request.clone() }) }
+                }
+                .None => {}
+            }
+        }
+    }
+    if !mine { return }
+    if !answerable {
+        gasho.util.log("Codex asked $method, which Gasho cannot answer")
+        rpc.respond_error(id, NOT_SUPPORTED, "Gasho cannot answer $method")
+        return
+    }
+    if notify is .Some(n) {
+        s.event(thread_id, n.0, "Notification", n.2.clone(), .Some(n.1.clone()))
+    }
+    s.changed()
+}
+
+pub fn Sessions.on_notification(s: Sessions, rpc: gasho.codex.rpc.Rpc, method: str, params: gasho.json.Value) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let id = match params.str_at("threadId") { .Some(t) => t.clone(), .None => { return } }
+    let is_agent = s.inner.with_mutex { mut i =>
+        let found = false
+        for a in i.agents { if a.id == id { found = true } }
+        found
+    }
+    if is_agent {
+        s.on_agent(id, method, params)
+        return
+    }
+    let said = Said {}
+    let flush = false
+    let save = false
+    let resume = false
+    let days: Option<Vec<(str, i64)>> = .None
+    let serial: u64 = 0
+    let handled = false
+    let current = s.rpc_is(rpc)
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            handled = true
+            serial = i.threads[k].serial
+            if method == "thread/status/changed" {
+                let active = i.threads[k].active()
+                i.threads[k].info.status = gasho.codex.map.session_status_of(params.get("status"))
+                flush = true
+                save = i.threads[k].active() != active
+            } else if method == "thread/name/updated" {
+                let name = params.str_at("threadName")
+                if name is .Some(n) { if !n.is_empty() { i.threads[k].auto_name = false } }
+                i.threads[k].set_name(name)
+                save = true
+            } else if method == "thread/settings/updated" {
+                let settings = gasho.codex.map.get_or_null(params, "threadSettings")
+                i.threads[k].access = access_of_codex(settings)
+                let fast = i.threads[k].info.fast.clone()
+                let plan = i.threads[k].info.plan.clone()
+                i.threads[k].note_switches(settings)
+                save = i.threads[k].info.fast != fast || i.threads[k].info.plan != plan
+            } else if method == "thread/tokenUsage/updated" {
+                let usage = gasho.codex.map.get_or_null(params, "tokenUsage")
+                let now = gasho.time.now_ms()
+                if gasho.codex.tokens.context_of(i.threads[k].info.context.clone(), usage, now) is .Some(c) { i.threads[k].info.context = .Some(c.clone()) }
+                let seen = gasho.codex.tokens.usage_of_breakdown(gasho.codex.map.get_or_null(usage, "total"))
+                let counted = std.mem.replace(mut i.threads[k].usage, Option<gasho.codex.tokens.ThreadUsage>.None)
+                let next = match move counted {
+                    .Some(u) => move u
+                    .None => gasho.codex.tokens.ThreadUsage.awaiting(Vec.new())
+                }
+                if next.report(seen, now) {
+                    days = .Some(next.days())
+                    save = true
+                }
+                i.threads[k].usage = .Some(move next)
+            } else if method == "thread/closed" {
+                // Unloaded because Gasho left it to hibernate it: an input loads it again. Or give_orchestration does.
+                if i.threads[k].hibernated.is_some() || i.threads[k].leaving || !current {
+                    handled = false
+                } else {
+                    resume = true
+                }
+            } else if method == "turn/started" {
+                i.threads[k].told = Set.new()
+                i.threads[k].turns_started += 1
+                i.threads[k].spent = false
+                i.threads[k].turn_id = match gasho.codex.map.at2(params, "turn", "id") { .Some(v) => v.as_str(), .None => .None }
+                i.threads[k].said = .None
+                i.threads[k].info.last_activity_at = .Some(gasho.time.now_ms())
+                let summary = gasho.codex.map.event_summary(i.threads[k].sent_text.clone())
+                i.threads[k].sent_text = .None
+                said.events.push(Told { event: "UserPromptSubmit", summary: move summary, tool: .None })
+            } else if method == "turn/completed" {
+                said = on_turn_end(mut i.threads[k], gasho.codex.map.get_or_null(params, "turn"))
+            } else if method == "item/started" {
+                let item = gasho.codex.map.get_or_null(params, "item")
+                let kind = item.str_at("type")
+                if kind == .Some("commandExecution".clone()) || kind == .Some("fileChange".clone()) {
+                    let item_id = gasho.codex.map.text_of(item.get("id"))
+                    put_item(mut i.threads[k].items, item_id, item.clone())
+                }
+                said.appended = i.threads[k].add_entries(gasho.codex.map.entries_of_item(item, true))
+                if tool_started(mut i.threads[k].calls, item) is .Some(e) { said.events.push(e.clone()) }
+                if command_of(item) is .Some(c) { said.commands.push(c.clone()) }
+            } else if method == "item/completed" {
+                let item = gasho.codex.map.get_or_null(params, "item")
+                let item_id = gasho.codex.map.text_of(item.get("id"))
+                drop_item(mut i.threads[k].items, item_id)
+                let _ = drop_background(mut i.threads[k].background, item_id)
+                let agents = spawned(item, id)
+                for a in agents {
+                    put_background(mut i.threads[k].background, a.task(a.id))
+                    put_agent(mut i.agents, a.clone())
+                }
+                let kind = item.str_at("type")
+                if kind == .Some("agentMessage".clone()) || kind == .Some("plan".clone()) {
+                    if item.str_at("text") is .Some(t) { if !t.is_empty() { i.threads[k].said = .Some(t.clone()) } }
+                }
+                i.threads[k].info.last_activity_at = .Some(gasho.time.now_ms())
+                if checked_card(item) is .Some(source) { i.threads[k].cards.add(source.clone()) }
+                said.appended = i.threads[k].add_entries(gasho.codex.map.entries_of_item(item, false))
+                let working = i.threads[k].turn_id.is_some()
+                if tool_ended(mut i.threads[k].calls, item, working) is .Some(e) { said.events.push(e.clone()) }
+            } else if method == "serverRequest/resolved" {
+                // Answered here, in a terminal, or by another client.
+                let key = "codex-${gasho.codex.map.text_of(params.get("requestId"))}"
+                let found = false
+                for j in 0..i.threads[k].pending.len() {
+                    if !found && i.threads[k].pending[j].key == key {
+                        let _ = try i.threads[k].pending.remove(j)
+                        found = true
+                        break
+                    }
+                }
+                if !found { handled = false }
+            } else {
+                handled = false
+            }
+        }
+    }
+    if !handled { return }
+    if resume {
+        s.spawn_work(Work.Resume { rpc: rpc.share(), id: id.clone(), serial: serial })
+        return
+    }
+    s.tell(id, serial, move said)
+    if move days is .Some(d) { s.say(Happened.Tokens { id: id.clone(), days: move d }) }
+    if flush { s.flush_in_background(id, serial) }
+    if save { s.spawn_work(Work.Save) }
+    s.changed()
+}
+
+priv fn put_item(mut list: Vec<Item>, id: str, move item: gasho.json.Value) {
+    drop_item(mut list, id)
+    list.push(Item { id: id.clone(), item: move item })
+}
+
+priv fn drop_item(mut list: Vec<Item>, id: str) {
+    for k in 0..list.len() {
+        if list[k].id == id {
+            let _ = try list.remove(k)
+            return
+        }
+    }
+}
+
+priv fn put_agent(mut list: Vec<Agent>, move agent: Agent) {
+    for k in 0..list.len() {
+        if list[k].id == agent.id {
+            list[k] = move agent
+            return
+        }
+    }
+    list.push(move agent)
+}
+
+pub fn Sessions.take_updated_limits(s: Sessions, connection: u64, snapshot: Option<gasho.json.Value>) needs { std.sys.Clock } {
+    let changed = false
+    s.inner.with_mutex { mut i =>
+        for k in 0..i.servers.len() {
+            if i.servers[k].connection == connection {
+                if gasho.codex.limits.limits_of(snapshot.clone(), i.servers[k].limits.clone(), gasho.time.now_ms()) is .Some(limits) {
+                    i.servers[k].limits = .Some(limits.clone())
+                    i.servers[k].limits_updated = true
+                    changed = true
+                }
+            }
+        }
+    }
+    if changed { s.changed() }
+}
+
+priv fn limits_text(l: Option<gasho.proto.CodexLimits>) -> str {
+    match l { .Some(x) => gasho.json.write(gasho.proto.CodexLimits.write(x)), .None => "none".clone() }
+}
+
+/// The answer to account/rateLimits/read on the connection numbered `connection` (none when it failed). It is left out
+/// when it comes from an older connection, and gives only the plan once account/rateLimits/updated told the limits after
+/// it was sent; otherwise the limits are what it tells, none when it tells none.
+pub fn Sessions.take_read_limits(s: Sessions, connection: u64, answer: Option<gasho.json.Value>) needs { std.sys.Clock } {
+    let changed = false
+    s.inner.with_mutex { mut i =>
+        for k in 0..i.servers.len() {
+            if i.servers[k].connection != connection { continue }
+            let read: Option<gasho.proto.CodexLimits> = match answer {
+                .Some(r) => gasho.codex.limits.limits_of(gasho.codex.limits.snapshot_of_read(r), .None, gasho.time.now_ms())
+                .None => .None
+            }
+            let next: Option<gasho.proto.CodexLimits> = match i.servers[k].limits {
+                .Some(updated) => {
+                    if i.servers[k].limits_updated {
+                        let u = updated.clone()
+                        if u.plan.is_none() {
+                            if read is .Some(r) { u.plan = r.plan.clone() }
+                        }
+                        .Some(move u)
+                    } else {
+                        read.clone()
+                    }
+                }
+                .None => read.clone()
+            }
+            if limits_text(i.servers[k].limits) != limits_text(next) {
+                i.servers[k].limits = move next
+                changed = true
+            }
+        }
+    }
+    if changed { s.changed() }
+}
+
+/// Reads the plan's usage limits on the connection. Codex may tell none (a login with an API key) or fail to read
+/// them: the sessions then go on without them.
+pub fn Sessions.read_limits(s: Sessions, rpc: gasho.codex.rpc.Rpc, connection: u64) needs { std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let answer: Option<gasho.json.Value> = .None
+    match try rpc.request("account/rateLimits/read", gasho.json.Value.Null) {
+        .Ok(v) => { answer = .Some(move v) }
+        .Err(e) => gasho.util.log("Codex did not tell the usage limits of its plan ${e.message}")
+    }
+    s.take_read_limits(connection, answer)
+}
+
+/// account/rateLimits/read on the app-server of `account` the sessions are connected to (usage.get); none while there
+/// is no connection to it, which this does not open.
+pub fn Sessions.read_limits_now(s: Sessions, account: str) -> Option<gasho.codex.sessions.LimitsRead> needs { gasho.c.C } {
+    let rpc = match s.rpc_of(account) { .Some(r) => move r, .None => { return .None } }
+    if !rpc.open() {
+        rpc.release()
+        return .None
+    }
+    let out: LimitsRead = match try rpc.request("account/rateLimits/read", gasho.json.Value.Null) {
+        .Ok(v) => LimitsRead.Read(move v)
+        .Err(e) => LimitsRead.Failed(e.message.clone())
+    }
+    rpc.release()
+    .Some(move out)
+}
+
+pub enum LimitsRead {
+    Read(gasho.json.Value)
+    Failed(str)
+}

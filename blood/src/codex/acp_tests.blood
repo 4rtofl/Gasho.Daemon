@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of codex_acp/tests.rs that need no sessions of the agents over ACP.
+namespace gasho.codex.acp
+
+priv fn update_of(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => gasho.json.Value.Null
+    }
+}
+
+/// "<name> <input>" of the block a tool call is shown as.
+priv fn shown(text: str) -> str {
+    match tool_use(update_of(text)) {
+        .Some(.ToolUse(t)) => "${t.name} ${gasho.json.write(update_of(t.input))}"
+        _ => "none".clone()
+    }
+}
+
+// Rust: the_version_is_read_from_what_codex_acp_version_prints
+test "the version is read from what codex-acp --version prints" {
+    assert codex_acp_version_of("@agentclientprotocol/codex-acp 2.16.1\n") == .Some("2.16.1".clone())
+    assert codex_acp_version_of("codex-acp\n").is_none()
+}
+
+// Rust: codexs_tools_are_named_as_a_session_of_codex_names_them
+test "codex's tools are named as a session of Codex names them" {
+    assert shown("{\"toolCallId\":\"1\",\"kind\":\"execute\",\"title\":\"ls -la\",\"rawInput\":{\"command\":\"/bin/zsh -lc 'ls -la'\",\"cwd\":\"/w\"}}") == "Bash {\"command\":\"ls -la\"}"
+    assert shown("{\"toolCallId\":\"2\",\"kind\":\"read\",\"title\":\"Read file 'a.txt'\",\"locations\":[{\"path\":\"a.txt\"}]}") == "Bash {\"command\":\"Read file 'a.txt'\"}"
+    assert shown("{\"toolCallId\":\"3\",\"kind\":\"execute\",\"title\":\"gasho: set_steps\",\"rawInput\":{\"server\":\"gasho\",\"tool\":\"set_steps\",\"arguments\":{\"steps\":[]}}}") == "mcp__gasho__set_steps {\"steps\":[]}"
+    assert shown("{\"toolCallId\":\"4\",\"kind\":\"edit\",\"title\":\"Edit files\",\"locations\":[{\"path\":\"/w/a.rs\"}]}").starts_with("apply_patch ")
+    assert shown("{\"toolCallId\":\"5\",\"kind\":\"search\",\"title\":\"Searching the Web\",\"rawInput\":{\"query\":\"acp\",\"action\":null}}") == "WebSearch {\"query\":\"acp\"}"
+    assert shown("{\"toolCallId\":\"7\",\"kind\":\"search\",\"title\":\"Web search\",\"rawInput\":{\"type\":\"webSearch\",\"id\":\"7\",\"query\":\"\",\"action\":null}}") == "WebSearch {}"
+    assert shown("{\"toolCallId\":\"8\",\"title\":\"Find in page for 'acp' in https://example.com/\",\"rawInput\":{\"type\":\"webSearch\",\"id\":\"8\",\"query\":\"\",\"action\":{\"type\":\"findInPage\",\"url\":\"https://example.com/\",\"pattern\":\"acp\"}}}") == "WebSearch {\"url\":\"https://example.com/\",\"pattern\":\"acp\"}"
+    assert shown("{\"toolCallId\":\"6\",\"name\":\"view_image\",\"kind\":\"read\",\"title\":\"View Image /w/a.png\",\"rawInput\":{\"path\":\"/w/a.png\"}}") == "Read {\"file_path\":\"/w/a.png\"}"
+}
+
+priv fn model(id: str, name: str) -> gasho.proto.AgentModel {
+    gasho.proto.AgentModel { default_effort: .Some("medium".clone()), efforts: ["medium".clone(), "high".clone()], id: id.clone(), name: name.clone() }
+}
+
+// The merging that codex_acps_models_are_read_before_any_session_and_named_as_the_app_servers_list_names_them checks
+// after its sessions read the models.
+test "codex-acp's models are named as the app-server's list names them" {
+    let acp: Vec<gasho.proto.AgentModel> = [model("gpt-5.2-codex", "5.2 Codex"), model("gpt-5.1-mini", "5.1 Mini")]
+    let server: Vec<gasho.proto.AgentModel> = [model("gpt-5.2-codex", "gpt-5.2-codex"), model("gpt-5.1-mini", "GPT-5.1-Mini")]
+    match merge_models(.Some(acp.clone()), .Some(server.clone())) {
+        .Some(m) => {
+            assert m.len() == 2
+            assert m[0].name == "gpt-5.2-codex"
+            assert m[1].name == "GPT-5.1-Mini"
+        }
+        .None => { assert false }
+    }
+    match merge_models(.Some(acp.clone()), .None) {
+        .Some(m) => {
+            assert m[0].name == "gpt-5.2-codex"
+            assert m[1].name == "gpt-5.1-mini"
+        }
+        .None => { assert false }
+    }
+    match merge_models(.None, .Some(server.clone())) {
+        .Some(m) => { assert m[1].name == "GPT-5.1-Mini" }
+        .None => { assert false }
+    }
+}

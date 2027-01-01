@@ -1,0 +1,231 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Codex's app-server, which the sessions of Codex that Gasho starts are threads of (codex.rs). The app-server runs apart
+// from gasho-daemon, started by `codex app-server daemon start`, which says where its socket is. It runs on when
+// gasho-daemon ends, with its turns, and the gasho-daemon that starts next stops it once it is not used.
+
+namespace gasho.codex.server
+
+/// How long `codex app-server daemon start` may take: it may have to start the app-server.
+const SERVER_START_TIMEOUT_MS: u64 = 60000
+/// How long `codex app-server daemon stop` may take.
+const SERVER_STOP_TIMEOUT_MS: u64 = 20000
+
+/// The app-server that `codex app-server daemon start` gave.
+pub struct CodexServer {
+    pub socket: str
+    /// It was started then; it did not run already.
+    pub started: bool
+}
+
+/// What `codex app-server daemon start` prints: a line of JSON with the socket, whether it started the app-server
+/// ("status": "started") or it already ran ("alreadyRunning").
+pub fn codex_server_of(output: str) -> Option<CodexServer> {
+    let lines: Vec<str> = output.split("\n")
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        let v = match try gasho.json.parse(lines[i]) { .Ok(v) => v, .Err(_) => { continue } }
+        if gasho.util.non_empty(v, "socketPath") is .Some(socket) {
+            return .Some(CodexServer { socket: socket.clone(), started: v.str_at("status") == .Some("started".clone()) })
+        }
+    }
+    .None
+}
+
+/// Runs `command` with `env` ("NAME=value") alone.
+priv fn run_command(command: Vec<str>, env: Vec<str>, timeout_ms: u64, what: str) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    if command.is_empty() { fail gasho.codex.rpc.other("no command to $what Codex's app-server") }
+    let args: Vec<str> = Vec.new()
+    for i in 1..command.len() { args.push(command[i].clone()) }
+    let options = gasho.proc.Run { timeout_ms: timeout_ms, env: .Some(env.clone()) }
+    match try gasho.proc.run(command[0], args, options) {
+        .Ok(ran) => ran.stdout.clone()
+        .Err(e) => { fail gasho.codex.rpc.other(e.message) }
+    }
+}
+
+/// Runs `command` (`codex app-server daemon stop`) with `env` alone.
+pub fn stop_codex_server(command: Vec<str>, env: Vec<str>) needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let _ = run_command(command, env, SERVER_STOP_TIMEOUT_MS, "stop")?
+}
+
+/// Runs `command` (`codex app-server daemon start`, as the caller wraps it) with `env` alone, and gives the
+/// app-server's socket.
+pub fn start_codex_server(command: Vec<str>, env: Vec<str>) -> CodexServer needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let stdout = run_command(command, env, SERVER_START_TIMEOUT_MS, "start")?
+    match codex_server_of(stdout) {
+        .Some(s) => s.clone()
+        .None => { fail gasho.codex.rpc.other("codex app-server daemon start did not say where its socket is") }
+    }
+}
+
+pub enum Mark {
+    /// The systemd scope it was started in, by its name without ".scope". Codex's own updater runs in it too, and so
+    /// does the app-server it puts in place of this one.
+    Scope(str)
+    /// Where there are no scopes: its socket's file (mark_of_file), which each app-server makes anew.
+    SocketFile(str)
+}
+
+/// An app-server that gasho-daemon started: where it listens, and what tells it from one started there since.
+pub struct StartedServer {
+    pub socket: str
+    pub mark: Mark
+}
+
+pub struct Kept {
+    pub account: str
+    pub server: StartedServer
+}
+
+/// The app-servers that gasho-daemon started, by account, kept in `file` for the gasho-daemon that starts next.
+pub struct StartedServers {
+    file: str
+    /// Sorted by account.
+    servers: Vec<Kept>
+}
+
+priv fn read_kept(text: str) -> Option<Vec<Kept>> {
+    let v = match try gasho.json.parse(text) { .Ok(v) => v, .Err(_) => { return .None } }
+    let map = match v { .Obj(m) => m, _ => { return .None } }
+    let out: Vec<Kept> = Vec.new()
+    for account in gasho.js.keys(map) {
+        let s = match map.get_cloned_str(account) { .Some(s) => s, .None => { continue } }
+        let socket = match s.str_at("socket") { .Some(x) => x.clone(), .None => { return .None } }
+        let mark = match s.str_at("scope") {
+            .Some(x) => Mark.Scope(x.clone())
+            .None => match s.str_at("socketFile") {
+                .Some(x) => Mark.SocketFile(x.clone())
+                .None => { return .None }
+            }
+        }
+        out.push(Kept { account: account.clone(), server: StartedServer { socket: socket, mark: move mark } })
+    }
+    out.sort_by({ a, b => a.account.cmp(b.account) })
+    .Some(out)
+}
+
+/// Reads `file`; none when there is none yet, or when it cannot be read (logged).
+pub fn StartedServers.load(file: str) -> StartedServers needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let text: Option<str> = try std.sys.Fs.read_text(file)
+    let servers: Vec<Kept> = match text {
+        .Some(t) => match read_kept(t) {
+            .Some(k) => k.clone()
+            .None => {
+                gasho.util.log("cannot read $file; Codex's app-servers are left running")
+                Vec.new()
+            }
+        }
+        .None => {
+            if gasho.fsx.exists(file) { gasho.util.log("cannot read $file; Codex's app-servers are left running") }
+            Vec.new()
+        }
+    }
+    StartedServers { file: file.clone(), servers: move servers }
+}
+
+pub fn StartedServers.accounts(s: StartedServers) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for k in s.servers { out.push(k.account.clone()) }
+    out
+}
+
+/// The app-server of `account` was just started at `socket`, in the systemd scope `scope` if it got one.
+pub fn StartedServers.add(mut s: StartedServers, account: str, socket: str, scope: Option<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let mark = match scope {
+        .Some(x) => Mark.Scope(x.clone())
+        .None => match gasho.c.mark_of_file(socket) {
+            .Some(m) => Mark.SocketFile(m.clone())
+            .None => {
+                gasho.util.log("cannot read $socket; this app-server of Codex will be left running")
+                return
+            }
+        }
+    }
+    s.remove(account)
+    s.servers.push(Kept { account: account.clone(), server: StartedServer { socket: socket.clone(), mark: move mark } })
+    s.servers.sort_by({ a, b => a.account.cmp(b.account) })
+    s.save()
+}
+
+priv fn StartedServers.remove(mut s: StartedServers, account: str) -> Option<StartedServer> {
+    let kept: Vec<Kept> = Vec.new()
+    let found: Option<StartedServer> = .None
+    for k in s.servers {
+        if k.account == account {
+            found = .Some(k.server.clone())
+        } else {
+            kept.push(k.clone())
+        }
+    }
+    s.servers = move kept
+    found
+}
+
+/// The app-server started for `account`, which is not kept any more: it is about to be stopped.
+pub fn StartedServers.take(mut s: StartedServers, account: str) -> Option<StartedServer> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    match s.remove(account) {
+        .Some(server) => {
+            s.save()
+            .Some(move server)
+        }
+        .None => .None
+    }
+}
+
+priv fn StartedServers.save(s: StartedServers) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let o = gasho.json.object_new()
+    for k in s.servers {
+        let v = gasho.json.object_new()
+        v.set_str("socket", k.server.socket)
+        match k.server.mark {
+            .Scope(x) => v.set_str("scope", x)
+            .SocketFile(x) => v.set_str("socketFile", x)
+        }
+        o.set(k.account, move v)
+    }
+    match try gasho.terminals.replace_private(s.file, "${gasho.json.write(o)}\n") {
+        .Ok(_) => {}
+        .Err(e) => gasho.util.log("could not save ${s.file} ${e.message}")
+    }
+}
+
+pub fn StartedServer.scope(s: StartedServer) -> Option<str> {
+    match s.mark {
+        .Scope(x) => .Some(x.clone())
+        .SocketFile(_) => .None
+    }
+}
+
+/// Whether what listens on its socket now is this app-server: not after a restart of the machine, nor when the person
+/// started another in its place.
+pub fn StartedServer.runs(s: StartedServer) -> bool needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    match s.mark {
+        .Scope(scope) => {
+            let fd = gasho.c.C.unix_connect(std.bytes.of_str(gasho.codex.rpc.reachable(s.socket)), 5000)
+            if fd < 0 { return false }
+            let pid = gasho.c.C.peer_pid(fd.to_i32())
+            gasho.c.C.fd_close(fd.to_i32())
+            if pid < 0 { return false }
+            let cgroup: Option<str> = try std.sys.Fs.read_text("/proc/$pid/cgroup")
+            match cgroup {
+                .Some(c) => in_scope(c, scope)
+                .None => false
+            }
+        }
+        .SocketFile(file) => gasho.c.mark_of_file(s.socket) == .Some(file.clone())
+    }
+}
+
+/// Whether a process whose /proc/<pid>/cgroup reads `cgroup` runs in the systemd scope `scope`.
+pub fn in_scope(cgroup: str, scope: str) -> bool {
+    let end = "/$scope.scope"
+    let lines: Vec<str> = cgroup.lines()
+    for l in lines {
+        if l.ends_with(end) { return true }
+    }
+    false
+}

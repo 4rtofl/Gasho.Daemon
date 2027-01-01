@@ -1,0 +1,537 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A connection to Codex's app-server (codex_rpc.rs): JSON-RPC over a WebSocket on its Unix socket. One thread owns the
+// socket: requests go to it over a channel, and their answers come back on a channel of their own. What the app-server
+// says on its own is heard on that thread, in the order it says it, before any answer that follows it; what hears it
+// must not ask for anything (it may answer, and it may hand work to another thread).
+
+namespace gasho.codex.rpc
+
+/// How long a request may take; starting a thread loads its settings and plugins.
+pub const REQUEST_TIMEOUT_MS: u64 = 60000
+/// How long the app-server may take to answer our close.
+const CLOSE_WAIT_MS: u64 = 5000
+const CONNECT_WITHIN_MS: u64 = 60000
+
+const LOST: str = "Codex との接続が切れました。"
+const NOT_CONNECTED: str = "Codex との接続が切れています。"
+
+@derive(Copy, Eq)
+pub enum RpcKind {
+    /// The connection ended before the answer came: nothing says whether the request was carried out.
+    Closed
+    /// What the app-server answered the request with, as an error.
+    Failed
+    /// It could not be asked, or no answer came in time.
+    Other
+}
+
+/// Why a request got no result.
+pub struct RpcError {
+    pub kind: RpcKind
+    pub message: str
+    pub code: Option<i64>
+    pub data: Option<gasho.json.Value>
+}
+
+pub fn closed(message: str) -> RpcError { RpcError { kind: .Closed, message: message.clone(), code: .None, data: .None } }
+
+pub fn other(message: str) -> RpcError { RpcError { kind: .Other, message: message.clone(), code: .None, data: .None } }
+
+/// What the app-server says on its own.
+pub enum Incoming {
+    Notification { method: str, params: gasho.json.Value }
+    /// A request, to answer with `respond` or `respond_error`.
+    Request { id: gasho.json.Value, method: str, params: gasho.json.Value }
+    /// The connection ended.
+    Closed
+}
+
+/// What hears what the app-server says.
+pub linear enum Hear {
+    /// A test's own.
+    Channel(std.sync.Sink<Incoming>)
+    /// The sessions of Codex.
+    Loaded(gasho.codex.sessions.Ears)
+}
+
+priv struct Answer {
+    result: Option<gasho.json.Value>
+    error: Option<RpcError>
+}
+
+priv linear enum Cmd {
+    Request { method: str, params: gasho.json.Value, reply: std.sync.Sink<Answer> }
+    /// A message to send as it is.
+    Send(str)
+    Close
+}
+
+/// A handle of a connection; `share` gives another one, `release` gives one up.
+pub linear struct Rpc {
+    cmd: std.sync.Sink<Cmd>
+    /// The write end of the pipe that wakes the connection's thread.
+    wake: i32
+    /// 0 open, 1 closing, 2 ended (gn_counter).
+    state: u64
+}
+
+/// The connection and its thread, apart.
+pub fn Connected.split(move c: Connected) -> (Rpc, std.sys.Thread<()>) {
+    let Connected { rpc, thread } = move c
+    (move rpc, move thread)
+}
+
+/// What hears a connection of the sessions.
+pub fn Hear.threads(move e: gasho.codex.sessions.Ears) -> Hear {
+    Hear.Loaded(move e)
+}
+
+pub fn Rpc.share(r: Rpc) -> Rpc {
+    Rpc { cmd: r.cmd.share(), wake: r.wake, state: r.state }
+}
+
+pub fn Rpc.release(move r: Rpc) {
+    let Rpc { cmd, wake: _, state: _ } = move r
+    cmd.release()
+}
+
+pub fn Rpc.open(r: Rpc) -> bool needs { gasho.c.C } {
+    gasho.c.C.counter_get(r.state) == 0
+}
+
+/// Whether `a` and `b` are the same connection.
+pub fn Rpc.same(a: Rpc, b: Rpc) -> bool { a.state == b.state }
+
+priv fn release_cmd(move c: Cmd) needs { gasho.c.C } {
+    match move c {
+        .Request { method: _, params: _, reply } => {
+            answer(move reply, Answer { result: .None, error: .Some(closed(LOST)) })
+        }
+        .Send(_) => {}
+        .Close => {}
+    }
+}
+
+priv fn answer(move reply: std.sync.Sink<Answer>, move a: Answer) {
+    match reply.try_send(move a) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+    reply.release()
+}
+
+/// Queues a command and wakes the thread; false once the thread has ended.
+priv fn Rpc.put(r: Rpc, move c: Cmd) -> bool needs { gasho.c.C } {
+    if gasho.c.C.counter_get(r.state) >= 2 {
+        release_cmd(move c)
+        return false
+    }
+    match r.cmd.try_send(move c) {
+        .Ok(_) => {
+            let byte: Vec<u8> = [1]
+            let _ = gasho.c.C.write_fd(r.wake, byte)
+            true
+        }
+        .Err(e) => {
+            match move e {
+                .Full { item } => release_cmd(move item)
+                .Closed { item } => release_cmd(move item)
+            }
+            false
+        }
+    }
+}
+
+/// Asks for `method`; waits for its answer.
+pub fn Rpc.request(r: Rpc, method: str, move params: gasho.json.Value) -> gasho.json.Value needs { gasho.c.C } fails { RpcError } {
+    if !r.open() { fail closed(NOT_CONNECTED) }
+    let ch = std.sync.Channel.unbounded<Answer>()
+    let sink = ch.sink()
+    if !r.put(Cmd.Request { method: method.clone(), params: move params, reply: move sink }) {
+        ch.close_drain({ move a => let _ = a })
+        fail closed(NOT_CONNECTED)
+    }
+    let got = try ch.recv()
+    ch.close_drain({ move a => let _ = a })
+    match got {
+        .Ok(a) => {
+            if a.error is .Some(e) { fail e.clone() }
+            match a.result { .Some(v) => v.clone(), .None => gasho.json.Value.Null }
+        }
+        .Err(_) => { fail closed(LOST) }
+    }
+}
+
+priv fn message_of(id: Option<gasho.json.Value>, key: str, move body: gasho.json.Value) -> str {
+    let o = gasho.json.object_new()
+    if id is .Some(i) { o.set("id", i.clone()) }
+    o.set(key, move body)
+    gasho.json.write(o)
+}
+
+priv fn Rpc.send(r: Rpc, text: str) needs { gasho.c.C } {
+    if !r.open() { return }
+    let _ = r.put(Cmd.Send(text.clone()))
+}
+
+pub fn Rpc.respond(r: Rpc, id: gasho.json.Value, move result: gasho.json.Value) needs { gasho.c.C } {
+    r.send(message_of(.Some(id.clone()), "result", move result))
+}
+
+pub fn Rpc.respond_error(r: Rpc, id: gasho.json.Value, code: i64, message: str) needs { gasho.c.C } {
+    let e = gasho.json.object_new()
+    e.set("code", gasho.json.num(code))
+    e.set_str("message", message)
+    r.send(message_of(.Some(id.clone()), "error", move e))
+}
+
+pub fn Rpc.close(r: Rpc) needs { gasho.c.C } {
+    if gasho.c.C.counter_get(r.state) != 0 { return }
+    gasho.c.C.counter_set(r.state, 1)
+    let _ = r.put(Cmd.Close)
+}
+
+/// The longest path of a Unix socket that can be connected to (sun_path, less its terminating NUL).
+const SOCKET_PATH_MAX: u64 = 107
+
+/// The path to connect to the socket `socket` on. Under a long CODEX_HOME (a Gasho account's), Codex's app-server puts
+/// its socket in /tmp and leaves a link to it where it says its socket is: that path is too long to connect to, so
+/// the link's target is.
+pub fn reachable(socket: str) -> str needs { std.sys.Fs } {
+    if socket.len() <= SOCKET_PATH_MAX { return socket.clone() }
+    match try std.sys.Fs.read_link(socket) {
+        .Ok(target) => if target.starts_with("/") {
+            target.clone()
+        } else {
+            gasho.util.join(gasho.util.parent(socket), target)
+        }
+        .Err(_) => socket.clone()
+    }
+}
+
+struct Pending {
+    id: u64
+    method: str
+    due: u64
+    reply: std.sync.Sink<Answer>
+}
+
+priv linear struct Start {
+    path: str
+    hear: Hear
+    cmd: std.sync.Channel<Cmd>
+    wake: std.os.Fd
+    /// This thread's own handle, to answer with.
+    me: Rpc
+    ready: std.sync.Sink<str>
+}
+
+/// A connection, and the thread that serves it: join it once it has ended.
+pub linear struct Connected {
+    pub rpc: Rpc
+    pub thread: std.sys.Thread<()>
+}
+
+/// Connects to the app-server on `socket` and introduces this client. `hear` is given everything the app-server says on
+/// its own, and `Closed` when the connection ends.
+pub fn connect(socket: str, version: str, move hear: Hear) -> Connected needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { RpcError } {
+    let pipe = gasho.c.C.pipe()
+    if pipe < 0 {
+        release_hear(move hear)
+        fail other("connect $socket: no pipe")
+    }
+    // Both ends are closed by the connection's thread when it ends; handles look at the state before they write.
+    let read_end = (pipe & 0xffffffff).to_i32()
+    let raw = (pipe >> 32).to_i32()
+    gasho.c.C.fd_nonblock(read_end, 1)
+    let rx = std.os.from_raw(read_end)
+    let ch = std.sync.Channel.unbounded<Cmd>()
+    let sink = ch.sink()
+    let state = gasho.c.C.counter_new(0)
+    let handle = Rpc { cmd: sink, wake: raw, state: state }
+    let ready = std.sync.Channel.unbounded<str>()
+    let ready_sink = ready.sink()
+    let start = Start { path: reachable(socket), hear: move hear, cmd: ch, wake: rx, me: handle.share(), ready: move ready_sink }
+    let thread = match std.sys.Thread.spawn(move start, std.sys.Thread.Options {}, run_connection) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            lost_start(move arg)
+            handle.release()
+            ready.close_drain({ move s => let _ = s })
+            fail other("connect $socket: no thread")
+        }
+    }
+    let said = try ready.recv()
+    ready.close_drain({ move s => let _ = s })
+    match said {
+        .Ok(why) => {
+            if !why.is_empty() {
+                handle.release()
+                std.sys.Thread.join(move thread)
+                fail other(why)
+            }
+        }
+        .Err(_) => {
+            handle.release()
+            std.sys.Thread.join(move thread)
+            fail other("connect $socket: the connection ended")
+        }
+    }
+    let info = gasho.json.object_new()
+    info.set_str("name", "gasho_daemon")
+    info.set_str("title", "Gasho")
+    info.set_str("version", version)
+    // For thread/settings/update and turn/start's collaborationMode (Plan). Seen of 0.180.0: all it tells more for it
+    // are notifications that the sessions pass over.
+    let capabilities = gasho.json.object_new()
+    capabilities.set("experimentalApi", gasho.json.Value.Bool(true))
+    let hello = gasho.json.object_new()
+    hello.set("clientInfo", move info)
+    hello.set("capabilities", move capabilities)
+    match try handle.request("initialize", move hello) {
+        .Ok(_) => {}
+        .Err(e) => {
+            handle.close()
+            handle.release()
+            std.sys.Thread.join(move thread)
+            fail e
+        }
+    }
+    let initialized = gasho.json.object_new()
+    initialized.set_str("method", "initialized")
+    handle.send(gasho.json.write(initialized))
+    Connected { rpc: move handle, thread: move thread }
+}
+
+priv fn release_hear(move h: Hear) needs { std.sys.Threads } {
+    match move h {
+        .Channel(sink) => sink.release()
+        .Loaded(ears) => gasho.codex.sessions.Ears.release(move ears)
+    }
+}
+
+priv fn lost_start(move s: Start) needs { std.sys.Net, std.sys.Threads, gasho.c.C } {
+    let Start { path: _, hear, cmd, wake, me, ready } = move s
+    release_hear(move hear)
+    cmd.close_drain({ move c => release_cmd(move c) })
+    std.sys.Net.close_quiet(move wake)
+    me.release()
+    ready.release()
+}
+
+priv fn say(ready: std.sync.Sink<str>, why: str) {
+    match ready.try_send(why.clone()) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+}
+
+priv fn run_connection(move s: Start) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let Start { path, hear, cmd, wake, me, ready } = move s
+    match try gasho.ws.open_unix(path, CONNECT_WITHIN_MS, gasho.net.after_ms(CONNECT_WITHIN_MS)) {
+        .Ok(ws) => {
+            say(ready, "")
+            ready.release()
+            serve(move ws, move hear, cmd, wake, me)
+        }
+        .Err(e) => {
+            say(ready, "connect $path: ${e.message}")
+            ready.release()
+            release_hear(move hear)
+            cmd.close_drain({ move c => release_cmd(move c) })
+            gasho.c.C.counter_set(me.state, 2)
+            gasho.c.C.fd_close(me.wake)
+            std.sys.Net.close_quiet(move wake)
+            me.release()
+        }
+    }
+}
+
+priv fn drain_wake(wake: std.os.Fd) needs { gasho.c.C } {
+    let buf = Vec.filled<u8>(256, 0)
+    while gasho.c.C.fd_read(wake.borrow().raw_fd(), mut buf) >= 256 {}
+}
+
+priv fn serve(move ws: gasho.ws.Socket, move hear: Hear, move cmd: std.sync.Channel<Cmd>, move wake: std.os.Fd, move me: Rpc) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let waiting: Vec<Pending> = Vec.new()
+    let next_id: u64 = 1
+    let closing_by: u64 = 0
+    match try talk(mut ws, hear, cmd, wake, me, mut waiting, mut next_id, mut closing_by) {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+    // The connection ended: nothing that waits gets an answer.
+    gasho.c.C.counter_set(me.state, 2)
+    while waiting.try_pop() is .Some(p) {
+        let Pending { id: _, method: _, due: _, reply } = move p
+        answer(move reply, Answer { result: .None, error: .Some(closed(LOST)) })
+    }
+    drop_pending(move waiting)
+    ws.close()
+    cmd.close_drain({ move c => release_cmd(move c) })
+    tell(hear, me, Incoming.Closed)
+    release_hear(move hear)
+    gasho.c.C.fd_close(me.wake)
+    std.sys.Net.close_quiet(move wake)
+    me.release()
+}
+
+priv fn drop_pending(move v: Vec<Pending>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move p =>
+            let Pending { id: _, method: _, due: _, reply } = move p
+            answer(move reply, Answer { result: .None, error: .Some(closed(LOST)) })
+        })
+    }
+}
+
+priv fn talk(mut ws: gasho.ws.Socket, hear: Hear, cmd: std.sync.Channel<Cmd>, wake: std.os.Fd, me: Rpc, mut waiting: Vec<Pending>, mut next_id: u64, mut closing_by: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+    ws.watch(wake.borrow())?
+    loop {
+        // What is asked of us first, so that an answer given while hearing goes out before more is heard.
+        loop {
+            let c = match cmd.try_recv() { .Ok(c) => c, .Err(_) => break }
+            match move c {
+                .Request { method, params, reply } => {
+                    let id = next_id
+                    next_id += 1
+                    let o = gasho.json.object_new()
+                    o.set("id", gasho.json.num(id.to_i64()))
+                    o.set_str("method", method)
+                    o.set("params", move params)
+                    let text = gasho.json.write(o)
+                    waiting.push(Pending { id: id, method: move method, due: gasho.net.after_ms(REQUEST_TIMEOUT_MS), reply: move reply })
+                    ws.send_text(text)?
+                }
+                .Send(text) => { ws.send_text(text)? }
+                .Close => {
+                    closing_by = gasho.net.after_ms(CLOSE_WAIT_MS)
+                    ws.send_close()?
+                }
+            }
+        }
+        // One message at a time: answers to it go out before more of it is heard.
+        match ws.next()? {
+            .Nothing => {}
+            .Text(text) => {
+                on_message(text, hear, me, mut waiting)
+                continue
+            }
+            .Close { .. } => { return }
+            _ => { continue }
+        }
+        let until = if closing_by != 0 { closing_by } else { gasho.net.after_ms(3600000) }
+        let deadline = until
+        for p in waiting {
+            if p.due < deadline { deadline = p.due }
+        }
+        match ws.wait(deadline)? {
+            .Socket => { if !ws.fill()? { return } }
+            .Wake => { drain_wake(wake) }
+            .Timeout => {
+                if closing_by != 0 && std.sys.Clock.now() >= closing_by { return }
+                time_out(mut waiting)
+            }
+        }
+    }
+}
+
+priv fn time_out(mut waiting: Vec<Pending>) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let i: u64 = 0
+    while i < waiting.len() {
+        if waiting[i].due <= now {
+            let p = match try waiting.remove(i) { .Ok(p) => p, .Err(_) => { break } }
+            let Pending { id: _, method, due: _, reply } = move p
+            answer(move reply, Answer { result: .None, error: .Some(other("Codex が $method に答えませんでした。")) })
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn tell(hear: Hear, me: Rpc, move what: Incoming) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    match hear {
+        .Channel(sink) => {
+            match sink.try_send(move what) {
+                .Ok(_) => {}
+                .Err(e) => {
+                    match move e {
+                        .Full { item } => { let _ = item }
+                        .Closed { item } => { let _ = item }
+                    }
+                }
+            }
+        }
+        .Loaded(ears) => gasho.codex.sessions.Ears.hear(ears, me, move what)
+    }
+}
+
+/// Whether JavaScript takes a value as true.
+priv fn truthy(v: gasho.json.Value) -> bool {
+    match v {
+        .Null => false
+        .Bool(b) => b
+        .Str(s) => !s.is_empty()
+        .Arr(_) => true
+        .Obj(_) => true
+        _ => match v.as_f64() { .Some(x) => x != 0.0 && !x.is_nan(), .None => false }
+    }
+}
+
+priv fn on_message(text: str, hear: Hear, me: Rpc, mut waiting: Vec<Pending>) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let m = match try gasho.json.parse(text) { .Ok(v) => v, .Err(_) => { return } }
+    if !gasho.json.is_object(m) { return }
+    let params = match m.get("params") {
+        .Some(p) => if gasho.json.is_object(p) { p.clone() } else { gasho.json.object_new() }
+        .None => gasho.json.object_new()
+    }
+    if m.str_at("method") is .Some(method) {
+        let what = match m.get("id") {
+            .Some(id) => Incoming.Request { id: id.clone(), method: method.clone(), params: move params }
+            .None => Incoming.Notification { method: method.clone(), params: move params }
+        }
+        tell(hear, me, move what)
+        return
+    }
+    let id = match m.get("id") { .Some(v) => match v.as_u64() { .Some(i) => i, .None => { return } }, .None => { return } }
+    let at: Option<u64> = .None
+    for i in 0..waiting.len() {
+        if waiting[i].id == id { at = .Some(i) }
+    }
+    let i = match at { .Some(i) => i, .None => { return } }
+    let p = match try waiting.remove(i) { .Ok(p) => p, .Err(_) => { return } }
+    let Pending { id: _, method: _, due: _, reply } = move p
+    let error: Option<gasho.json.Value> = match m.get("error") {
+        .Some(e) => if truthy(e) { .Some(e.clone()) } else { .None }
+        .None => .None
+    }
+    let a = match error {
+        .Some(e) => Answer {
+            result: .None,
+            error: .Some(RpcError {
+                kind: .Failed,
+                message: e.str_at("message") ?? "Codex がエラーを返しました。".clone(),
+                code: e.i64_at("code"),
+                data: match e.get("data") { .Some(d) => .Some(d.clone()), .None => .None },
+            }),
+        }
+        .None => Answer { result: .Some(match m.get("result") { .Some(v) => v.clone(), .None => gasho.json.Value.Null }), error: .None }
+    }
+    answer(move reply, move a)
+}
