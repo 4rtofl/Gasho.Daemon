@@ -130,13 +130,14 @@ impl Setup {
             screen_keys: self
                 .keyed
                 .then(|| Arc::new(crate::session_args::tests::OneKey::default()) as Arc<dyn ScreenKeys>),
-            start: Arc::new(move |cwd, _chat, account, instructions, handler| {
+            start: Arc::new(move |cwd, _chat, account, instructions, _read_only, handler| {
                 starts
                     .lock()
                     .unwrap()
                     .push((cwd.into(), account.map(String::from), instructions.into()));
                 Ok(acp.connect(handler))
             }),
+            hook_on: Arc::new(|| false),
             describe: Arc::new(|_| Box::pin(async { Some(Folder::default()) })),
             changed: Arc::new(|| {}),
             event: Arc::new(move |e| events.lock().unwrap().push(e)),
@@ -150,7 +151,7 @@ impl Setup {
                 relays: Arc::new(self.relay_set()),
                 on: Arc::new(|| true),
                 // As gasho-daemon starts codex-acp: with the account's CODEX_HOME, and a chat's config in a chat's.
-                command: Arc::new(|cwd: &str, chat: bool, account: Option<&str>, _: &str| {
+                command: Arc::new(|cwd: &str, chat: bool, account: Option<&str>, _: &str, _: bool| {
                     let home = vec![(
                         "CODEX_HOME".to_string(),
                         format!("/state/accounts/codex/{}", account.unwrap_or("home")),
@@ -164,6 +165,7 @@ impl Setup {
                             Vec::new(),
                             &home,
                             chat,
+                            false,
                         ),
                     })
                 }),
@@ -262,7 +264,8 @@ fn blank() -> AgyOptions {
         mcp: None,
         mcp_tools: Arc::new(Tools::default),
         screen_keys: None,
-        start: Arc::new(|_, _, _, _, _| Err("none".into())),
+        start: Arc::new(|_, _, _, _, _, _| Err("none".into())),
+        hook_on: Arc::new(|| false),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
