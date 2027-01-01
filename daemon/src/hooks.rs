@@ -220,7 +220,7 @@ pub fn remove_hooks(settings_file: &Path, port: u16) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    merge_hooks(settings_file, &json!({}), port).map(|_| true)
+    merge_hooks(settings_file, &Value::Object(Default::default()), port).map(|_| true)
 }
 
 /// Puts `ours` (a `hooks` object) in place of the Gasho hooks of a Claude Code settings file for the hook server on

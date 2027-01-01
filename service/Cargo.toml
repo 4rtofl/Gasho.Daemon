@@ -9,6 +9,6 @@ edition = "2024"
 publish = false
 description = "Keeps gasho-daemon running on Windows while its user is signed in, as systemd and launchd do elsewhere"
 
-[dependencies]
+[target."cfg(windows)".dependencies]
 gasho-os = { path = "../os" }
 serde_json = "1"
