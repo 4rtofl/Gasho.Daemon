@@ -12,6 +12,7 @@ const Io = std.Io;
 const p = @import("../proto/protocol.zig");
 const json = @import("../base/json.zig");
 const js = @import("../base/js.zig");
+const screen = @import("screen.zig");
 const tickets_of = @import("ticket.zig");
 const check = @import("check.zig");
 
@@ -313,7 +314,7 @@ pub fn tickets(arena: Allocator, text: []const u8) Allocator.Error![]const []con
     var fence: ?struct { u8, usize } = null;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| {
-        const line = js.trim(raw);
+        const line = screen.trimWhite(raw);
         const mark: ?u8 = if (line.len > 0 and (line[0] == '`' or line[0] == '~')) line[0] else null;
         var long: usize = 0;
         if (mark) |m| {

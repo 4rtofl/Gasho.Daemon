@@ -72,13 +72,16 @@ pub const Page = struct {
         const expression = try std.fmt.allocPrint(a, "gasho.at({d}, {d})", .{ x, y });
         const found = try p.evaluate(a, wait, expression, false, why);
         const object = json.Value.asString(found.get("objectId")) orelse return null;
+        // Rust asks the two at once, each with `wait`: one after the other, the second has what is left of it.
+        const asked = Io.Clock.awake.now(p.cdp.io);
         const described = p.call(a, wait, "Runtime.callFunctionOn", try json.from(a, .{
             .functionDeclaration = "function () { return gasho.describe(this); }",
             .objectId = object,
             .returnByValue = true,
         }), why);
         var tree_why: Why = .{};
-        const tree = p.call(a, wait, "Accessibility.getPartialAXTree", try json.from(a, .{
+        const left: Io.Duration = .fromNanoseconds(@max(0, wait.nanoseconds - asked.durationTo(Io.Clock.awake.now(p.cdp.io)).nanoseconds));
+        const tree = p.call(a, left, "Accessibility.getPartialAXTree", try json.from(a, .{
             .objectId = object,
             .fetchRelatives = false,
         }), &tree_why);

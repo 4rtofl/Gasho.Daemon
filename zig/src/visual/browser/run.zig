@@ -218,17 +218,7 @@ pub const Run = struct {
         r.drain();
         r.mail.deinit(gpa);
         if (r.running) |x| x.drop(gpa, r.io);
-        for (r.tabs.items) |*t| t.deinit();
-        r.tabs.deinit(gpa);
-        for (r.views.keys(), r.views.values()) |k, *v| {
-            gpa.free(k);
-            v.deinit(gpa);
-        }
-        r.views.deinit(gpa);
-        r.clearUnclaimed();
-        r.unclaimed.deinit(gpa);
-        if (r.last_tab) |t| gpa.free(t);
-        r.setStatus(.resting);
+        r.release();
         r.scratch.deinit();
         gpa.free(r.folder);
         gpa.destroy(r);
@@ -293,6 +283,26 @@ pub const Run = struct {
         r.drain();
         if (r.running) |x| x.drop(r.gpa, r.io);
         r.running = null;
+        // `destroy` comes only with the daemon's end: what the browser held (pictures, consoles, views) goes now.
+        r.release();
+    }
+
+    /// Lets go of the tabs, the views and what goes with them.
+    fn release(r: *Run) void {
+        const gpa = r.gpa;
+        for (r.tabs.items) |*t| t.deinit();
+        r.tabs.clearAndFree(gpa);
+        for (r.views.keys(), r.views.values()) |k, *v| {
+            gpa.free(k);
+            v.deinit(gpa);
+        }
+        r.views.clearAndFree(gpa);
+        r.clearUnclaimed();
+        r.unclaimed.clearAndFree(gpa);
+        if (r.last_tab) |t| gpa.free(t);
+        r.last_tab = null;
+        r.setStatus(.resting);
+        _ = r.scratch.reset(.free_all);
     }
 
     /// Lets go of what still waits to be taken.

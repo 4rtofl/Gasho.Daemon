@@ -10,7 +10,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const util = @import("../../base/util.zig");
 const proc = @import("../../base/proc.zig");
 const why_zig = @import("../../base/why.zig");
 const Why = why_zig.Why;
@@ -119,7 +118,8 @@ fn fromProc(a: Allocator, io: Io, why: *Why) Error![]const Found {
         const pid = owners.get(s.inode) orelse continue;
         const comm = try std.fmt.allocPrint(a, "/proc/{d}/comm", .{pid});
         const name = @import("../../base/fs.zig").readFile(a, io, comm) catch "";
-        o.process = .{ .pid = pid, .name = std.mem.trim(u8, try util.utf8Lossy(a, name), spaces) };
+        // A name that was cut in the middle of a character is not read (`read_to_string`).
+        o.process = .{ .pid = pid, .name = if (std.unicode.utf8ValidateSlice(name)) std.mem.trim(u8, name, spaces) else "" };
     }
     return out;
 }

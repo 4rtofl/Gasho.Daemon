@@ -251,7 +251,7 @@ const Into = struct {
 fn download(a: Allocator, io: Io, d: Download, to: []const u8, web: Web, told: Told, why: *Why) Error!void {
     const url = d.url;
     const failed = "{s} を取れませんでした：{s}";
-    const larger = "{s} が決めてある値の大きさ（{d} バイト）より大きいので、やめました。";
+    const larger = "{s} が 決めてある値の大きさ（{d} バイト）より大きいので、やめました。";
     const file = Io.Dir.cwd().createFile(io, to, .{ .exclusive = true }) catch |e| {
         return why.fail(a, "{s}: {s}", .{ to, try why_zig.osError(a, e) });
     };
@@ -293,7 +293,7 @@ fn download(a: Allocator, io: Io, d: Download, to: []const u8, web: Web, told: T
     into.hash.final(&digest);
     const hex = std.fmt.bytesToHex(digest, .lower);
     if (!std.mem.eql(u8, &hex, d.asset.sha256)) {
-        return why.fail(a, "{s} の SHA-256 が決めてある値と合いません（{s}、決めてある値は {s}）。", .{ url, &hex, d.asset.sha256 });
+        return why.fail(a, "{s} の SHA-256 が 決めてある値と合いません（{s}、決めてある値は {s}）。", .{ url, &hex, d.asset.sha256 });
     }
 }
 

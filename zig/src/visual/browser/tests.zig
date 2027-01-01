@@ -1399,9 +1399,9 @@ test "a chromium that does not match its hash is not put in place" {
     smaller.asset.size -= 1;
     var last: Last = .{};
     for ([_]struct { chromium.Download, []const u8 }{
-        .{ other_hash, "の SHA-256 が決めてある値と合いません" },
+        .{ other_hash, "の SHA-256 が 決めてある値と合いません" },
         .{ other_size, "バイトで、決めてある値の" },
-        .{ smaller, "より大きいので、やめました。" },
+        .{ smaller, "が 決めてある値の大きさ" },
     }) |case| {
         var why: Why = .{};
         try testing.expectError(error.Failed, fetch(a, tmp.path, case[0], &last, &why));

@@ -656,6 +656,18 @@ fn called(c: *Cards, a: Allocator, id: []const u8, source: []const u8) !void {
     try c.called(testing.allocator, id, input);
 }
 
+// `str::trim`: U+0085 is a space (a line of a ticket may end with it), U+FEFF is not.
+test "a line of a ticket is trimmed as a text of Rust is" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const tickets = cards_of_mod.tickets;
+    const got = try tickets(a, "\u{85}[g2:abc123]\u{85}");
+    try testing.expectEqual(@as(usize, 1), got.len);
+    try testing.expectEqualStrings("abc123", got[0]);
+    try testing.expectEqual(@as(usize, 0), (try tickets(a, "\u{feff}[g2:abc123]")).len);
+}
+
 test "a reply gets the whole text its session passed and nothing for another ticket" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
