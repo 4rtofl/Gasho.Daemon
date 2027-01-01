@@ -13,8 +13,8 @@
 //! (else one answering another could go on forever), a turn that ended with `gasho-daemon session wait` (awaiting.rs),
 //! and a permission or a plan to approve, which only the person answers.
 //!
-//! The automations themselves are the system area's, not ported yet: what this needs of them is `Automations`, which
-//! is `none` (no automation is enabled) until that area gives one.
+//! The automations themselves are the system area's: what this needs of them is `Automations`, which is `none` (no
+//! automation is enabled) until that area gives one (system/automations_stops.zig).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

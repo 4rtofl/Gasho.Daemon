@@ -21,11 +21,14 @@ const protocol = @import("../proto/protocol.zig");
 const embed = @import("embed");
 const config = @import("config.zig");
 const machine = @import("machine.zig");
+const accounts_area = @import("../system/accounts_area.zig");
+const automations_area = @import("../system/automations_area.zig");
 const hubs = @import("hub.zig");
 const hooks = @import("hooks.zig");
 const control = @import("control.zig");
 const visual = @import("../visual/area.zig");
 const system = @import("../system/area.zig");
+const update_area = @import("../system/update_area.zig");
 const codex = @import("../codex/area.zig");
 const agents = @import("../agents/area.zig");
 const session = @import("../session/area.zig");
@@ -41,7 +44,7 @@ const agents_refresh: Io.Duration = .fromSeconds(5 * 60);
 const memory_refresh: Io.Duration = .fromSeconds(15);
 
 /// What the Gasho server tells that stays until it connects again (launch.rs's defaults, the features it takes, …).
-pub const Pushed = enum { hub_features, orchestration_settings, automation_set };
+pub const Pushed = enum { hub_features, orchestration_settings };
 const pushed_count = @typeInfo(Pushed).@"enum".field_names.len;
 
 pub const Daemon = struct {
@@ -57,6 +60,8 @@ pub const Daemon = struct {
     can_launch: bool = false,
     /// What `claude` and `codex` said, and the arena their texts are in (under `mutex`).
     claude: ?machine.ClaudeInfo = null,
+    /// Which read of Claude Code is the latest.
+    claude_read: std.atomic.Value(u64) = .init(0),
     claude_arena: std.heap.ArenaAllocator,
     codex_info: ?protocol.AgentInfo = null,
     codex_arena: std.heap.ArenaAllocator,
@@ -65,6 +70,8 @@ pub const Daemon = struct {
     models: ?machine.Models = null,
     hook_socket_error: ?[]const u8 = null,
     hook_port_error: ?[]const u8 = null,
+    /// Why startHooks returned false.
+    start_failure: []const u8 = "",
     /// Lives as long as the daemon: what is read once at the start.
     arena: std.heap.ArenaAllocator,
     hook_server: ?*hooks.Server = null,
@@ -162,8 +169,10 @@ pub const Daemon = struct {
         } });
         try task.every(io, &d.tasks, memory_refresh, emitMemory, .{d});
 
-        if (!try d.startHooks()) return 1;
+        // On trial, a start that fails is recorded for the version before (system/update_area.zig).
+        if (!try d.startHooks()) return update_area.failedToStart(d, d.start_failure);
         try d.startControl();
+        try update_area.trialStarted(d);
 
         while (true) {
             const event = d.hub.events.getOne(io) catch return 0;
@@ -174,6 +183,7 @@ pub const Daemon = struct {
                     defer gpa.free(reason);
                     log("the Gasho server rejected this machine ({s}). Its registration was revoked or is unknown;", .{reason});
                     log("register again: gasho-daemon register --server <url> --code <code>", .{});
+                    update_area.rejected(d);
                     return 1;
                 },
                 .quit => |code| return code,
@@ -181,7 +191,7 @@ pub const Daemon = struct {
         }
     }
 
-    fn stop(d: *Daemon) void {
+    pub fn stop(d: *Daemon) void {
         if (d.control_server) |s| s.stop();
         d.control_server = null;
         if (d.hook_server) |s| s.stop();
@@ -211,6 +221,7 @@ pub const Daemon = struct {
         }
         inline for (areas) |area| area.onReady(d);
         d.emitCapabilities();
+        automations_area.afterCapabilities(d);
         d.hub.flushQueued();
         d.emitMemory();
     }
@@ -229,7 +240,6 @@ pub const Daemon = struct {
             },
             .@"launch.defaults", .@"agent.defaults", .@"worktree.name.result" => session.onHubMessage(d, in),
             .@"orchestration.settings" => return d.keep(.orchestration_settings, in),
-            .@"automation.set" => return d.keep(.automation_set, in),
             .@"sessions.get" => session.onHubMessage(d, in),
             .@"screen.result", .senju, .@"screen.grant", .@"screen.revoke" => session.onHubMessage(d, in),
             .@"browser.open",
@@ -261,6 +271,7 @@ pub const Daemon = struct {
             .@"account.logout",
             .@"account.default.set",
             .@"account.api.add",
+            .@"automation.set",
             .@"automation.runs",
             .@"automation.create",
             .@"automation.edit",
@@ -268,12 +279,12 @@ pub const Daemon = struct {
             .@"automation.run",
             .@"automation.chat",
             .@"daemon.update",
+            .@"session.handoff",
             => system.onHubMessage(d, in),
             .@"transcript.get",
             .@"usage.get",
             .@"session.skills",
             .@"session.launch",
-            .@"session.handoff",
             .@"session.input",
             .@"session.cancelInput",
             .@"session.rename",
@@ -384,24 +395,49 @@ pub const Daemon = struct {
         d.refreshAgents() catch {};
     }
 
-    fn refreshClaude(d: *Daemon) !void {
+    pub fn refreshClaude(d: *Daemon) !void {
+        try d.refreshClaudeCli();
+        // The models Claude Code offers each account; told when they, or the accounts taken to be in the Cyber
+        // Verification Program by them, changed: also its sessions, which show it.
+        const x = accounts_area.of(d) orelse return;
+        if (try x.refreshCatalogs(util.nowMs())) {
+            d.emitCapabilities();
+            if (d.session.central) |c| c.emitSessions();
+        }
+    }
+
+    fn refreshClaudeCli(d: *Daemon) !void {
         var arena: std.heap.ArenaAllocator = .init(d.gpa);
         errdefer arena.deinit();
         const a = arena.allocator();
-        const claude_json = try d.cfg.homeClaudeJson(a);
-        const found = try machine.detectClaude(a, d.io, d.cfg.claude_bin, &.{}, claude_json);
-        {
+        const read = d.claude_read.fetchAdd(1, .seq_cst) + 1;
+        const accounts = accounts_area.of(d);
+        var env: []const util.EnvVar = &.{};
+        var claude_json: []const u8 = undefined;
+        if (accounts) |x| {
+            const default = try x.defaultId(a, .claude);
+            env = try x.env(a, .claude, default);
+            claude_json = try x.claudeJson(a, default);
+        } else claude_json = try d.cfg.homeClaudeJson(a);
+        const found = try machine.detectClaude(a, d.io, d.cfg.claude_bin, env, claude_json);
+        const accounts_changed = if (accounts) |x| try x.refresh(.claude) else false;
+        const Took = enum { stale, same, new };
+        const took: Took = took: {
             d.mutex.lockUncancelable(d.io);
             defer d.mutex.unlock(d.io);
+            // A later read was started meanwhile (another default): it tells.
+            if (read != d.claude_read.load(.seq_cst)) break :took .stale;
             if (d.claude) |old| if (old.status == found.status and sameText(old.version, found.version) and
-                sameText(old.subscription_type, found.subscription_type))
-            {
-                arena.deinit();
-                return;
-            };
+                sameText(old.subscription_type, found.subscription_type)) break :took .same;
             d.claude_arena.deinit();
             d.claude_arena = arena;
             d.claude = found;
+            break :took .new;
+        };
+        if (took != .new) {
+            arena.deinit();
+            if (took == .same and accounts_changed) d.emitCapabilities();
+            return;
         }
         log("Claude Code {s}: {t}", .{ found.version orelse "(version unknown)", found.status });
         d.emitCapabilities();
@@ -415,20 +451,30 @@ pub const Daemon = struct {
         errdefer arena.deinit();
         const env = try codex.daemon.accountEnv(d, arena.allocator());
         const found = try machine.detectCodex(arena.allocator(), d.io, d.cfg.codex_bin, env);
-        {
+        var accounts_changed = false;
+        if (accounts_area.of(d)) |x| {
+            if (found != null) accounts_changed = try x.refresh(.codex) else x.forgetStates(.codex);
+        }
+        const Took = enum { stale, same, new };
+        const took: Took = took: {
             d.mutex.lockUncancelable(d.io);
             defer d.mutex.unlock(d.io);
+            // A later read was started meanwhile (another default): it tells.
+            if (read != d.codex_read.load(.seq_cst)) break :took .stale;
             const same = if (d.codex_info) |old|
                 (if (found) |new| old.status == new.status and sameText(old.version, new.version) else false)
             else
                 found == null;
-            if (same or read != d.codex_read.load(.seq_cst)) {
-                arena.deinit();
-                return;
-            }
+            if (same) break :took .same;
             d.codex_arena.deinit();
             d.codex_arena = arena;
             d.codex_info = found;
+            break :took .new;
+        };
+        if (took != .new) {
+            arena.deinit();
+            if (took == .same and accounts_changed) d.emitCapabilities();
+            return;
         }
         if (found) |c| {
             log("Codex {s}: {t}", .{ c.version orelse "(version unknown)", c.status });
@@ -440,14 +486,15 @@ pub const Daemon = struct {
     // ---- hooks ------------------------------------------------------------------------------------------------------
 
     /// Listens on the hook socket and on the port. False: another gasho-daemon runs with this state folder.
-    fn startHooks(d: *Daemon) !bool {
+    /// False: another gasho-daemon runs with this state folder (`start_failure` says on what).
+    pub fn startHooks(d: *Daemon) !bool {
         const a = d.arena.allocator();
         const io = d.io;
         const on: hooks.OnReceived = .{ .ctx = d, .call = onReceived };
         const socket = try hooks.hookSocketOf(a, d.cfg.state_dir, d.cfg.hook_port);
         var why: Why = .{};
         d.hook_server = hooks.startHookSocket(a, d.gpa, io, socket, d.cfg.hook_secret, on, &why) catch |e| switch (e) {
-            error.Taken => return another(socket),
+            error.Taken => return d.another(socket),
             error.OutOfMemory => return error.OutOfMemory,
             else => failed: {
                 log("no hook will arrive: cannot listen on {s}: {s}", .{ socket, why.text });
@@ -461,17 +508,38 @@ pub const Daemon = struct {
             else => failed: {
                 // One from before the hook socket has the port, and this state folder's control socket.
                 const file = try control.controlSocketOf(a, d.cfg.state_dir);
-                if (answers(io, file)) return another(file);
+                if (answers(io, file)) return d.another(file);
                 log("cannot listen on 127.0.0.1:{d}: {s}; the questions and the status lines of the sessions an older gasho-daemon started do not arrive, the other hooks do", .{ d.cfg.hook_port, why.text });
                 d.hook_port_error = why.text;
                 break :failed null;
             },
         };
+        // The relays go to the socket. Not before it is sure that no other gasho-daemon runs with this state folder:
+        // one from before the socket takes only the HTTP hooks.
+        if (d.hook_socket_error == null) try d.replaceHttpHooks();
         return true;
     }
 
-    fn another(file: []const u8) bool {
-        log("cannot start: another gasho-daemon answers on {s}", .{file});
+    /// Makes the HTTP hooks an older "hooks install" wrote into Claude Code's settings the ones that reach the hook
+    /// socket. A version on trial does too: when it goes back to one without `hooks relay`, they are HTTP ones again
+    /// (hooks.fitHooksToCurrent).
+    fn replaceHttpHooks(d: *Daemon) !void {
+        const a = d.arena.allocator();
+        // The gasho-daemon that stays across updates, as "hooks install" writes it (lastingProgram).
+        const program = if (d.system.update.setup) |s|
+            try @import("../system/install.zig").lastingProgramOf(a, s.install, s.layout)
+        else if (d.session.launched) |l|
+            l.mcp_program orelse ""
+        else
+            "";
+        const file = try std.fs.path.join(a, &.{ d.cfg.claude_dir, "settings.json" });
+        hooks.replaceHttpHooks(a, d.io, file, program, d.cfg.hook_port, .{});
+    }
+
+    fn another(d: *Daemon, file: []const u8) bool {
+        d.start_failure = std.fmt.allocPrint(d.arena.allocator(), "another gasho-daemon answers on {s}", .{file}) catch
+            "another gasho-daemon answers";
+        log("cannot start: {s}", .{d.start_failure});
         return false;
     }
 
@@ -507,16 +575,7 @@ pub const Daemon = struct {
     fn onControl(ctx: *anyopaque, arena: Allocator, req: json.Value) error{ OutOfMemory, Canceled }!json.Value {
         const d: *Daemon = @ptrCast(@alignCast(ctx));
         const op = json.Value.asString(req.get("op")) orelse "";
-        if (std.mem.eql(u8, op, "daemon.status")) {
-            return json.from(arena, .{
-                .ok = true,
-                .version = version,
-                .home = null,
-                .launchOptions = @as([]const []const u8, &control.launch_options),
-                .hookSocketError = d.hook_socket_error,
-                .hookPortError = d.hook_port_error,
-            });
-        }
+        if (std.mem.eql(u8, op, "daemon.status")) return update_area.controlStatus(d, arena);
         for ([_]*const fn (*Daemon, Allocator, []const u8, json.Value) ?json.Value{
             visual.onControl, session.onControl, repo.onControl, system.onControl,
         }) |handle| if (handle(d, arena, op, req)) |answer| return answer;
@@ -558,7 +617,9 @@ pub const Daemon = struct {
             error.Canceled => return error.Canceled,
             else => return,
         };
-        if (n == 1) d.quit(0);
+        if (n != 1) return;
+        update_area.stoppedBySignal(d);
+        d.quit(0);
     }
 };
 

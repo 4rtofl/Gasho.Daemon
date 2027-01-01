@@ -36,6 +36,7 @@ const sessions_mod = @import("sessions.zig");
 const server_mod = @import("server.zig");
 const stdio_rpc = @import("stdio_rpc.zig");
 const limits = @import("limits.zig");
+const accounts_area = @import("../system/accounts_area.zig");
 const proc = @import("../base/proc.zig");
 const codex_acp = @import("codex_acp.zig");
 const acp = @import("../agents/codex_acp_sessions.zig");
@@ -80,18 +81,30 @@ pub fn list(d: *Daemon, a: Allocator) []const protocol.SessionInfo {
 
 // ---- what the sessions run with --------------------------------------------------------------------------------
 
-/// The account's environment (accounts.rs's env of the account "home": the saved accounts are not ported).
-pub fn accountEnv(d: *Daemon, a: Allocator) Allocator.Error![]const util.EnvVar {
+/// The default account of Codex now. In `a`.
+pub fn defaultId(d: *Daemon, a: Allocator) Allocator.Error![]const u8 {
+    const x = accounts_area.of(d) orelse return HOME;
+    return x.defaultId(a, .codex);
+}
+
+/// The environment of the account `account` (accounts.rs's env). Without the accounts (some tests), "home"'s.
+fn envOf(d: *Daemon, a: Allocator, account: []const u8) Allocator.Error![]const util.EnvVar {
+    if (accounts_area.of(d)) |x| return x.env(a, .codex, account);
     const home = d.cfg.codex_home orelse return &.{};
     return a.dupe(util.EnvVar, &.{.{ "CODEX_HOME", home }});
 }
 
+/// The default account's environment.
+pub fn accountEnv(d: *Daemon, a: Allocator) Allocator.Error![]const util.EnvVar {
+    return envOf(d, a, try defaultId(d, a));
+}
+
 /// What `codex app-server daemon start` and `stop` run with: gasho-daemon's own environment, cleaned, and the
-/// account's CODEX_HOME.
-fn codexEnv(d: *Daemon, a: Allocator) Allocator.Error![]const util.EnvVar {
+/// account's (`account`: its variables).
+fn codexEnv(a: Allocator, account: []const util.EnvVar) Allocator.Error![]const util.EnvVar {
     var env: std.ArrayList(util.EnvVar) = .empty;
     try env.appendSlice(a, try terminal_env.ownCleanEnv(a));
-    try env.appendSlice(a, try accountEnv(d, a));
+    try env.appendSlice(a, account);
     return env.items;
 }
 
@@ -138,7 +151,13 @@ fn startServer(ctx: *anyopaque, a: Allocator, account: []const u8, why: *Why) er
         else => plain,
     } else plain;
     const in_scope = cmd.len > 0 and std.mem.eql(u8, cmd[0], "systemd-run");
-    const server = try server_mod.startCodexServer(a, d.io, cmd, try codexEnv(d, a), why);
+    // Its folder made ready, as the sessions of the account need it.
+    const vars = if (accounts_area.of(d)) |x| x.prepare(a, .codex, account) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Canceled => return error.Canceled,
+        else => return why.fail(a, "could not prepare the folder of the account: {t}", .{e}),
+    } else try envOf(d, a, account);
+    const server = try server_mod.startCodexServer(a, d.io, cmd, try codexEnv(a, vars), why);
     if (server.started) if (d.codex.started) |*started| {
         try started.add(account, server.socket, if (in_scope) name else null);
     };
@@ -164,7 +183,8 @@ fn stopServer(ctx: *anyopaque, account: []const u8) Io.Cancelable!void {
     }
     var why: Why = .{};
     const cmd: []const []const u8 = &.{ d.cfg.codex_bin, "app-server", "daemon", "stop" };
-    server_mod.stopCodexServer(a, d.io, cmd, codexEnv(d, a) catch return, &why) catch |e| switch (e) {
+    const env = codexEnv(a, envOf(d, a, account) catch return) catch return;
+    server_mod.stopCodexServer(a, d.io, cmd, env, &why) catch |e| switch (e) {
         error.Canceled => return error.Canceled,
         error.OutOfMemory => return,
         error.Failed => log("could not stop Codex's app-server {s}", .{why.text}),
@@ -180,9 +200,8 @@ fn stopServer(ctx: *anyopaque, account: []const u8) Io.Cancelable!void {
     }
 }
 
-fn defaultAccount(_: *anyopaque, _: Allocator) []const u8 {
-    // The saved accounts are not ported: "home" is the only one, and the default.
-    return HOME;
+fn defaultAccount(ctx: *anyopaque, a: Allocator) []const u8 {
+    return defaultId(of(ctx), a) catch HOME;
 }
 
 fn describe(ctx: *anyopaque, a: Allocator, cwd: []const u8) Io.Cancelable!?sessions_mod.Folder {
@@ -300,7 +319,7 @@ pub fn readAcpModels(d: *Daemon) error{ OutOfMemory, Canceled }!void {
     if (acp.models(d, a) != null or !try acpSetting(d, a) or !available(d)) return;
     if (try machine.detectCodexAcp(a, d.io, d.cfg.codex_acp_bin) == null) return;
     var why: Why = .{};
-    acp.readModels(d, a, util.homeDir(), HOME, &why) catch |e| switch (e) {
+    acp.readModels(d, a, util.homeDir(), try defaultId(d, a), &why) catch |e| switch (e) {
         error.Failed => log("could not read codex-acp's models {s}", .{why.text}),
         else => |other| return other,
     };
@@ -312,8 +331,8 @@ const NO_LIMITS = "このアカウントの Codex は、使用量の上限を伝
 const NOT_READ = "Codex の使用量の上限を読めませんでした。";
 
 /// `codex app-server`'s account/rateLimits/read with the account, on an app-server of its own (read_codex_limits).
-fn readOwnLimits(d: *Daemon, a: Allocator, why: *Why) error{ Failed, OutOfMemory, Canceled }!json.Value {
-    const env = try codexEnv(d, a);
+fn readOwnLimits(d: *Daemon, a: Allocator, account: []const u8, why: *Why) error{ Failed, OutOfMemory, Canceled }!json.Value {
+    const env = try codexEnv(a, try envOf(d, a, account));
     const vars = try a.alloc(proc.EnvVar, env.len);
     for (env, vars) |v, *o| o.* = .{ .name = v[0], .value = v[1] };
     return stdio_rpc.ask(a, d.io, d.cfg.codex_bin, vars, "account/rateLimits/read", .null, why);
@@ -322,7 +341,8 @@ fn readOwnLimits(d: *Daemon, a: Allocator, why: *Why) error{ Failed, OutOfMemory
 /// The limits of the account `account` (usage.get, agent codex): read on the app-server of the account when the
 /// sessions have one running, else on one of its own. error.Failed with the text for the person in `why`.
 pub fn usageLimits(d: *Daemon, a: Allocator, account: []const u8, why: *Why) error{ Failed, OutOfMemory, Canceled }!protocol.CodexLimits {
-    if (!std.mem.eql(u8, account, HOME)) return why.fail(a, "このアカウントは保存されていません。", .{});
+    const saved = if (accounts_area.of(d)) |x| x.has(.codex, account) else std.mem.eql(u8, account, HOME);
+    if (!saved) return why.fail(a, "このアカウントは保存されていません。", .{});
     // Over codex-acp (the setting codex-acp): its quota, read on a process of codex-acp.
     if (try acpUsed(d, a)) {
         var failure: Why = .{};
@@ -345,7 +365,7 @@ pub fn usageLimits(d: *Daemon, a: Allocator, account: []const u8, why: *Why) err
                 break :answer null;
             },
         };
-        break :answer readOwnLimits(d, a, &failure) catch |e| switch (e) {
+        break :answer readOwnLimits(d, a, account, &failure) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return error.Canceled,
             error.Failed => null,
@@ -534,7 +554,7 @@ fn launchAcp(
     q: Launch,
 ) error{ OutOfMemory, Canceled }!CommandResult {
     var why: Why = .{};
-    const started = acp.start(d, a, dir, name, q.effort, q.model, q.defaults, parent, q.chat, q.options, q.account orelse HOME, &why) catch |e| switch (e) {
+    const started = acp.start(d, a, dir, name, q.effort, q.model, q.defaults, parent, q.chat, q.options, q.account orelse try defaultId(d, a), &why) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
         error.Failed => {
@@ -654,7 +674,7 @@ fn acpHistory(d: *Daemon, a: Allocator, folder: []const u8, subfolders: bool) er
     var buffer: [2]AcpListing = undefined;
     var select: Io.Select(AcpListing) = .init(d.io, &buffer);
     defer select.cancelDiscard();
-    select.concurrent(.listed, acp.historyAs, .{ d, a, folder, subfolders, HOME }) catch return &.{};
+    select.concurrent(.listed, acp.historyAs, .{ d, a, folder, subfolders, try defaultId(d, a) }) catch return &.{};
     select.concurrent(.late, sleep, .{ d.io, ACP_HISTORY_WAIT }) catch return &.{};
     return switch (try select.await()) {
         .listed => |x| x catch |e| switch (e) {
@@ -728,7 +748,7 @@ pub fn resumeThread(d: *Daemon, a: Allocator, thread_id: []const u8, account: ?[
     // there too, as it is the same thread of Codex.
     if (try acpUsed(d, a)) {
         const chat_folder: acp.ChatFolder = .{ .ctx = &opening, .call = Opening.isChatFolder };
-        const id = acp.reopen(d, a, thread_id, chat_folder, account orelse HOME, &why) catch |e| switch (e) {
+        const id = acp.reopen(d, a, thread_id, chat_folder, account orelse try defaultId(d, a), &why) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return error.Canceled,
             error.Failed => {

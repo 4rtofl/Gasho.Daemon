@@ -51,16 +51,10 @@ pub fn isOnSubtasks(name: []const u8) bool {
 pub const no_session = "このセッションは見つかりません。";
 
 /// The line of the API error that the end of a transcript ends with (orchestration/limits.rs's claude_error).
-pub fn claudeError(arena: std.mem.Allocator, tail: []const u8) !?@import("../base/json.zig").Value {
-    _ = .{ arena, tail };
-    @panic("unported: orchestration::limits::claude_error");
-}
+pub const claudeError = @import("orchestration_limits.zig").claudeError;
 
 /// The steps that the last set_steps call of these entries has (orchestration/handoff.rs's last_steps).
-pub fn lastSteps(arena: std.mem.Allocator, entries: []const @import("../proto/protocol.zig").TranscriptEntry) !?@import("../base/json.zig").Value {
-    _ = .{ arena, entries };
-    @panic("unported: orchestration::handoff::last_steps");
-}
+pub const lastSteps = @import("orchestration_story.zig").lastSteps;
 
 // ---- kept with a session (managed.json) ----
 

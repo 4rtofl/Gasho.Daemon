@@ -7,6 +7,7 @@
 //! `mediaFolder` here); Antigravity's usage is theirs.
 
 const std = @import("std");
+const accounts_area = @import("../system/accounts_area.zig");
 const codex_daemon = @import("../codex/daemon.zig");
 const agents = @import("../agents/daemon.zig");
 const Io = std.Io;
@@ -52,7 +53,10 @@ fn sendSkills(c: *Central, request_id: []const u8, session_id: []const u8) !void
         return c.d.hub.send(.{ .@"command.result" = .{ .request_id = request_id, .result = .{ .ok = false, .@"error" = no_session } } });
     };
     // The claude.ai account of the session's account, while sessions pick theirs; else home's, as before.
-    const claude_json = try c.d.cfg.homeClaudeJson(a);
+    const claude_json = if (accounts_area.of(c.d)) |x|
+        try x.claudeJson(a, try accounts_area.claudeAccountOf(c.d, a, session_id))
+    else
+        try c.d.cfg.homeClaudeJson(a);
     const list = try skills.listSkills(a, c.io, .{
         .claude_dir = c.d.cfg.claude_dir,
         .claude_json = claude_json,
@@ -72,7 +76,8 @@ fn sendUsage(c: *Central, agent: ?protocol.UsageAgent, account: ?[]const u8) !vo
     var codex: ?protocol.CodexLimits = null;
     var antigravity: ?protocol.AntigravityUsage = null;
     if (agent != null and agent.? == .codex) {
-        codex = codex_daemon.usageLimits(c.d, a, account orelse home_account, &why) catch |e| switch (e) {
+        const id = account orelse try codex_daemon.defaultId(c.d, a);
+        codex = codex_daemon.usageLimits(c.d, a, id, &why) catch |e| switch (e) {
             error.Canceled => return error.Canceled,
             error.OutOfMemory => return error.OutOfMemory,
             error.Failed => u: {
@@ -80,25 +85,39 @@ fn sendUsage(c: *Central, agent: ?protocol.UsageAgent, account: ?[]const u8) !vo
                 break :u null;
             },
         };
+        if (codex) |x| @import("../system/orchestration_known.zig").codexUsageRead(c.d, id, x) catch |e| log("a task failed: {t}", .{e});
     } else if (agent != null and agent.? == .antigravity) {
-        // The other accounts are not ported (system area).
-        if (account != null and !std.mem.eql(u8, account.?, home_account)) {
+        const saved = if (accounts_area.of(c.d)) |x|
+            x.has(.antigravity, account orelse try x.defaultId(a, .antigravity))
+        else
+            std.mem.eql(u8, account orelse home_account, home_account);
+        if (!saved) {
             failed = "このアカウントは保存されていません。";
         } else {
             antigravity = try agents.usageLimits(c.d, a);
         }
     } else if (agent != null and agent.? != .claude) {
         failed = "この種類のエージェントの使用量は読めません。";
-    } else if (account != null and !std.mem.eql(u8, account.?, home_account)) {
-        failed = "このアカウントは保存されていません。";
     } else {
-        usage = c.plan_usage.read(a, account orelse home_account, try c.defaultClaudeEnv(a), &why) catch |e| switch (e) {
-            error.Canceled => return error.Canceled,
-            else => u: {
-                failed = if (e == error.Failed) why.text else @errorName(e);
-                break :u null;
-            },
-        };
+        const accounts = accounts_area.of(c.d);
+        const id = account orelse if (accounts) |x| try x.defaultId(a, .claude) else home_account;
+        const saved = if (accounts) |x| x.has(.claude, id) else std.mem.eql(u8, id, home_account);
+        if (!saved) {
+            failed = "このアカウントは保存されていません。";
+        } else if (accounts != null and accounts.?.isApi(id)) {
+            // Its API has no plan of claude.ai to read.
+            failed = "API 接続には、プランの使用量がありません。";
+        } else {
+            const env = if (accounts) |x| try x.env(a, .claude, id) else try c.defaultClaudeEnv(a);
+            usage = c.plan_usage.read(a, id, env, &why) catch |e| switch (e) {
+                error.Canceled => return error.Canceled,
+                else => u: {
+                    failed = if (e == error.Failed) why.text else @errorName(e);
+                    break :u null;
+                },
+            };
+            if (usage) |u| @import("../system/orchestration_known.zig").claudeUsageRead(c.d, id, u) catch |e| log("a task failed: {t}", .{e});
+        }
     }
     if (failed) |f| log("could not read the plan's usage limits {s}", .{f});
     c.d.hub.send(.{ .usage = .{ .agent = agent, .account = account, .usage = usage, .codex = codex, .antigravity = antigravity, .@"error" = failed } });

@@ -11,6 +11,7 @@
 //! sessions' lock (`Central.mutex`) may be taken while a `Conv`'s is held, never the other way round.
 
 const std = @import("std");
+const accounts_area = @import("../system/accounts_area.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
@@ -521,12 +522,29 @@ pub fn forgetConversations(c: *Central) !void {
     defer arena.deinit();
     const a = arena.allocator();
     const tracked = try c.trackedIds(a);
+    // `claude agents` may leave out one that runs on. Without its hooks' mode, only what its transcript noted would tell
+    // how far a subtask of it may go, which may be further.
+    var with_mode: std.ArrayList([]const u8) = .empty;
+    try with_mode.appendSlice(a, tracked);
+    {
+        var noted: std.ArrayList([]const u8) = .empty;
+        {
+            c.reading.mutex.lockUncancelable(io);
+            defer c.reading.mutex.unlock(io);
+            for (c.reading.modes.keys()) |id| try noted.append(a, try a.dupe(u8, id));
+        }
+        if (c.launched) |l| {
+            l.lock();
+            defer l.unlock();
+            for (noted.items) |id| if (l.managed.has(id)) try with_mode.append(a, id);
+        }
+    }
     var gone: std.ArrayList(struct { id: []const u8, conv: *Conv }) = .empty;
     {
         c.reading.mutex.lockUncancelable(io);
         defer c.reading.mutex.unlock(io);
         const r = &c.reading;
-        dropNot(r.gpa, &r.modes, tracked);
+        dropNot(r.gpa, &r.modes, with_mode.items);
         var i: usize = 0;
         while (i < r.conversations.count()) {
             const id = r.conversations.keys()[i];
@@ -804,8 +822,11 @@ fn makeTitleOf(c: *Central, id: []const u8, reply: []const u8, poll: bool) !void
     const turns = try turnsNow(c, a, id) orelse return;
     if (turns.len == 0) return;
     const turn = turns[turns.len - 1];
-    // The account of a session, and the accounts' environments, are the system area's.
-    try makeTitle(c, id, turn, reply, try c.defaultClaudeEnv(a));
+    const env = if (accounts_area.of(c.d)) |x|
+        try x.prepare(a, .claude, try accounts_area.claudeAccountOf(c.d, a, id))
+    else
+        try c.defaultClaudeEnv(a);
+    try makeTitle(c, id, turn, reply, env);
 }
 
 /// Makes the title of a turn that ended with `reply` (with Claude Code's environment `env`), keeps it and tells it.

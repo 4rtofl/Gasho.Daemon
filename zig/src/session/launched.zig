@@ -11,6 +11,8 @@
 //! done with it, and Central.mutex may be taken while it is held, never the other way round.
 
 const std = @import("std");
+const accounts_area = @import("../system/accounts_area.zig");
+const Accounts = @import("../system/accounts.zig").Accounts;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
@@ -196,7 +198,7 @@ pub const Launched = struct {
     chat_folders: chat.ChatFolders,
     scheduled: scheduled.Scheduled,
     starting: starting.Starting,
-    /// What the automations need of the sessions that stopped (the system area's, when it is ported).
+    /// What the automations need of the sessions that stopped (the system area's).
     automations: @import("stopped.zig").Automations = @import("stopped.zig").none,
     /// The model names, and the /model pickers that may still open (models.rs).
     names: models.Names,
@@ -337,11 +339,19 @@ pub const Launched = struct {
         var arena: std.heap.ArenaAllocator = .init(l.gpa);
         defer arena.deinit();
         const a = arena.allocator();
+        var ran: std.ArrayList(Accounts.Ran) = .empty;
         const text = text: {
             l.lock();
             defer l.unlock();
+            // A session's earlier conversations (before /clear) first: one may be a session of its own by now.
+            const all = try l.managed.all(a);
+            for (all) |m| if (m.previous_ids) |ids| for (ids) |id| {
+                try ran.append(a, .{ .session_id = try a.dupe(u8, id), .account = if (m.account) |x| try a.dupe(u8, x) else null });
+            };
+            for (all) |m| try ran.append(a, .{ .session_id = try a.dupe(u8, m.session_id), .account = if (m.account) |x| try a.dupe(u8, x) else null });
             break :text try l.managed.savedText(a);
         };
+        if (accounts_area.of(l.d)) |x| try x.noteConversations(ran.items);
         const file = l.managed.file;
         if (std.fs.path.dirname(file)) |dir| try fs.makeDirs(l.io, dir, 0o700);
         const tmp = try fs.tmpWithPid(a, file);

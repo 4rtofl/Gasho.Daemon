@@ -9,9 +9,10 @@
 //! The screen texts that decide, and the order they are looked at, are the Rust version's.
 //!
 //! Codex's, Antigravity's and Qwen's conversations are none yet, so the branches for them are not there; handoffs
-//! (orchestration) and automations' reactions are not ported, so no session was handed on or started by one.
+//! (orchestration) keep from any input but the screen's.
 
 const std = @import("std");
+const accounts_area = @import("../system/accounts_area.zig");
 const codex_daemon = @import("../codex/daemon.zig");
 const agents = @import("../agents/daemon.zig");
 const Io = std.Io;
@@ -28,6 +29,7 @@ const machine = @import("../core/machine.zig");
 const sc = @import("../visual/screen.zig");
 const mcp = @import("../visual/mcp.zig");
 const orchestration = @import("../system/orchestration.zig");
+const orchestration_reroute = @import("../system/orchestration_reroute.zig");
 const launched = @import("launched.zig");
 const Launched = launched.Launched;
 const CommandResult = launched.CommandResult;
@@ -52,6 +54,8 @@ const Screen = sc.Screen;
 pub const TypeResult = switching.TypeResult;
 
 pub const MAX_INPUT: usize = 20_000;
+/// What an input from elsewhere than the screen is answered once the session's work went on in another.
+pub const HANDED_ON = "このセッションの作業は、利用枠の上限のため、ほかのセッションに引き継いでいます。続きは、引き継いだセッションに送ってください。";
 /// Why an input longer than MAX_INPUT is refused.
 pub const TOO_LONG = "入力が長すぎます。20,000 文字までにしてください。";
 /// When the box did not let go of a text after Enter, how long to wait before looking at it again.
@@ -514,14 +518,15 @@ fn hostModels(ctx: *anyopaque, a: Allocator) Allocator.Error!?machine.Models {
     return try l.names.current(l.io, a) orelse l.d.models;
 }
 
-/// Accounts are not ported: no catalog of one is read.
-fn hostCatalog(_: *anyopaque, _: Allocator, _: []const u8) Allocator.Error!?[]const protocol.CatalogModel {
-    return null;
+fn hostCatalog(ctx: *anyopaque, a: Allocator, id: []const u8) Allocator.Error!?[]const protocol.CatalogModel {
+    return accounts_area.catalogOfSession(of(ctx).d, a, id);
 }
 
-/// Accounts are not ported: every session runs with this machine's login.
-fn hostRunsOnApi(_: *anyopaque, _: []const u8) bool {
-    return false;
+fn hostRunsOnApi(ctx: *anyopaque, id: []const u8) bool {
+    const d = of(ctx).d;
+    var arena: std.heap.ArenaAllocator = .init(d.gpa);
+    defer arena.deinit();
+    return accounts_area.runsOnApi(d, arena.allocator(), id) catch false;
 }
 
 fn hostRememberModels(ctx: *anyopaque, a: Allocator, screen: []const u8) (Allocator.Error || Io.Cancelable)!bool {
@@ -566,10 +571,11 @@ fn hostFastRecord(ctx: *anyopaque, a: Allocator, id: []const u8) (Allocator.Erro
     };
 }
 
-/// The user's settings of the account the session runs with, where Claude Code saves fast mode: the default account's
-/// (accounts are not ported).
-fn hostFastSettings(ctx: *anyopaque, a: Allocator, _: []const u8) Allocator.Error!?[]const u8 {
-    return try std.fs.path.join(a, &.{ of(ctx).d.cfg.claude_dir, "settings.json" });
+/// The user's settings of the account the session runs with, where Claude Code saves fast mode.
+fn hostFastSettings(ctx: *anyopaque, a: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
+    const d = of(ctx).d;
+    if (accounts_area.of(d)) |x| return try x.claudeSettings(a, try accounts_area.claudeAccountOf(d, a, id));
+    return try std.fs.path.join(a, &.{ d.cfg.claude_dir, "settings.json" });
 }
 
 fn hostSetFast(ctx: *anyopaque, id: []const u8, on: bool) void {
@@ -989,19 +995,37 @@ pub fn input(
     return inputFrom(l, a, request_id, session_id, text, switches, files, .screen);
 }
 
-/// Why the session cannot be given the orchestration tools (orchestration_refused). Automations' reactions are not
-/// ported, so none is one's.
+const REACTION_NO_ORCHESTRATION = "Reaction の会話では、オーケストレーションを使えません。";
+
+/// Why the session cannot be given the orchestration tools (orchestration_refused).
 pub fn orchestrationRefused(l: *Launched, a: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
     const acp = agents.of(l.d, id);
     if (acp) |x| if (x.flavor().kind == .qwen) return "Qwen Code のセッションでは、オーケストレーションを使えません。";
     const m = try l.found(a, id) orelse {
-        // Codex's and the sessions over ACP: a chat of theirs. (Their subtasks are the orchestration's, not ported.)
-        const chat_ = if (codex_daemon.has(l.d, id)) l.d.codex.sessions.?.isChat(id) else acp != null and agents.isChat(l.d, a, id);
-        return if (chat_) CHAT_NO_ORCHESTRATION else null;
+        // A session of Codex's, or one over ACP.
+        var chat_ = false;
+        var cwd: ?[]const u8 = null;
+        var sub: ?@import("../system/orchestration.zig").Subtask = null;
+        if (l.d.codex.sessions) |s| if (s.cwdOf(a, id)) |found| {
+            cwd = found;
+            chat_ = s.isChat(id);
+            sub = s.subtask(a, id);
+        };
+        if (cwd == null) if (acp) |x| {
+            cwd = x.cwdOf(a, id);
+            chat_ = agents.isChat(l.d, a, id);
+            sub = x.subtask(a, id);
+        };
+        const folder = cwd orelse return null;
+        if (chat_) return CHAT_NO_ORCHESTRATION;
+        if (sub) |x| if (!x.commander) return SUBTASK_NO_ORCHESTRATION;
+        if (try @import("../system/reactions.zig").reactionOfFolder(l.d, a, folder) != null) return REACTION_NO_ORCHESTRATION;
+        return null;
     };
     if (m.isChat()) return CHAT_NO_ORCHESTRATION;
     // One that went on with the work of another (commander) gives subtasks itself.
     if (m.subtask) |sub| if (!sub.commander) return SUBTASK_NO_ORCHESTRATION;
+    if (try @import("../system/reactions.zig").reactionOfFolder(l.d, a, m.cwd) != null) return REACTION_NO_ORCHESTRATION;
     return null;
 }
 
@@ -1016,7 +1040,8 @@ pub fn inputFrom(
     files: []const protocol.InputFile,
     from: InputFrom,
 ) error{ OutOfMemory, Canceled }!CommandResult {
-    // Handoffs are the orchestration's (not ported), so no session has been handed on.
+    // It would work beside the one that went on with its work, in the same folder: only the person has it do so.
+    if (from != .screen and try orchestration_reroute.handedTo(l.d, a, session_id) != null) return .{ .ok = false, .@"error" = HANDED_ON };
     var switches = switches_in;
     var left: std.ArrayList(launched.Left) = .empty;
     if (switches.goal) if (noGoal(js.trim(text))) |why| {

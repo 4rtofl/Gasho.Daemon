@@ -8,6 +8,8 @@
 //! component (Hub.ask).
 
 const std = @import("std");
+const accounts_area = @import("../../system/accounts_area.zig");
+const accounts = @import("../../system/accounts.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../../base/json.zig");
@@ -440,7 +442,6 @@ const run_vtable: session_run.Host.VTable = .{
     .isTracked = isTracked,
     .claudeAccountOf = claudeAccountOf,
     .defaultAccount = defaultAccount,
-    // Accounts are not ported: every session runs with this machine's login.
     .usable = usable,
     .prepare = prepare,
 };
@@ -456,8 +457,8 @@ fn acpSession(ctx: *anyopaque, arena: Allocator, id: []const u8) Allocator.Error
     return .{ .antigravity = s.flavor().kind == .antigravity, .saved = s.accountOf(arena, id) };
 }
 
-fn agyAccount(_: *anyopaque, _: Allocator, _: ?[]const u8) Allocator.Error![]const u8 {
-    return "home";
+fn agyAccount(ctx: *anyopaque, arena: Allocator, saved: ?[]const u8) Allocator.Error![]const u8 {
+    return accounts_area.agyAccount(of(ctx).d, arena, saved);
 }
 
 fn isTracked(ctx: *anyopaque, id: []const u8) bool {
@@ -465,18 +466,35 @@ fn isTracked(ctx: *anyopaque, id: []const u8) bool {
     return c.isTracked(id);
 }
 
-fn claudeAccountOf(ctx: *anyopaque, _: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
-    return if (isTracked(ctx, id)) "home" else null;
+fn claudeAccountOf(ctx: *anyopaque, arena: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
+    if (!isTracked(ctx, id)) return null;
+    return try accounts_area.claudeAccountOf(of(ctx).d, arena, id);
 }
 
-fn defaultAccount(_: *anyopaque, _: Allocator, _: session_run.Agent) Allocator.Error![]const u8 {
-    return "home";
+fn defaultAccount(ctx: *anyopaque, arena: Allocator, agent: session_run.Agent) Allocator.Error![]const u8 {
+    const x = accounts_area.of(of(ctx).d) orelse return "home";
+    return x.defaultId(arena, accountsAgent(agent));
 }
 
-fn usable(_: *anyopaque, _: Allocator, _: session_run.Agent, _: []const u8, _: *Why) error{ Failed, OutOfMemory }!void {}
+fn accountsAgent(agent: session_run.Agent) accounts.Agent {
+    return switch (agent) {
+        .claude => .claude,
+        .codex => .codex,
+        else => .antigravity,
+    };
+}
 
-fn prepare(_: *anyopaque, _: Allocator, _: session_run.Agent, _: []const u8) Allocator.Error![]const util.EnvVar {
-    return &.{};
+fn usable(ctx: *anyopaque, arena: Allocator, agent: session_run.Agent, account: []const u8, why: *Why) error{ Failed, OutOfMemory }!void {
+    const x = accounts_area.of(of(ctx).d) orelse return;
+    return x.usable(arena, accountsAgent(agent), account, why);
+}
+
+fn prepare(ctx: *anyopaque, arena: Allocator, agent: session_run.Agent, account: []const u8) Allocator.Error![]const util.EnvVar {
+    const x = accounts_area.of(of(ctx).d) orelse return &.{};
+    return x.prepare(arena, accountsAgent(agent), account) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => x.env(arena, accountsAgent(agent), account),
+    };
 }
 
 const ask_vtable: ask_copy.Host.VTable = .{

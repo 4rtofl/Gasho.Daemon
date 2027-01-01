@@ -8,6 +8,7 @@
 //! `Central.mutex` guards what Rust's `State` holds. Nothing is awaited while it is held.
 
 const std = @import("std");
+const accounts_area = @import("../system/accounts_area.zig");
 const builtin = @import("builtin");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -35,6 +36,9 @@ const plan_usage = @import("plan_usage.zig");
 const claude_tmp = @import("claude_tmp.zig");
 const visual = @import("../visual/area.zig");
 const write_side = @import("write_side.zig");
+const orchestration_state = @import("../system/orchestration_state.zig");
+const orchestration_reroute = @import("../system/orchestration_reroute.zig");
+const orchestration_handoff = @import("../system/orchestration_handoff.zig");
 
 const Why = @import("../base/why.zig").Why;
 
@@ -345,12 +349,9 @@ pub const Central = struct {
         return out;
     }
 
-    /// The account's environment of Claude Code: the default account is this machine's own login (the accounts are the
-    /// system area's).
+    /// The environment of Claude Code's default account.
     pub fn defaultClaudeEnv(c: *Central, a: Allocator) Allocator.Error![]const util.EnvVar {
-        _ = c;
-        _ = a;
-        return &.{};
+        return accounts_area.claudeListEnv(c.d, a, null);
     }
 
     // ---- hooks and status lines ---------------------------------------------------------------------------------
@@ -490,6 +491,7 @@ pub const Central = struct {
     }
 
     pub fn turnStarted(c: *Central, session_id: []const u8) void {
+        if (orchestration_state.of(c.d)) |o| o.reroutes.wentOn(session_id);
         const removed = removed: {
             c.lock();
             defer c.unlock();
@@ -560,6 +562,9 @@ pub const Central = struct {
             defer c.unlock();
             for (shown) |*i| i.awaiting = if (c.awaiting.get(i.session_id)) |x| clone(a, x) catch null else null;
         }
+        orchestration_reroute.withRerouted(c.d, a, shown);
+        orchestration_reroute.withSubtasks(c.d, a, shown);
+        orchestration_handoff.withHandoff(c.d, a, shown);
         for (shown) |*i| i.pinned = if (c.pins.has(i.session_id)) true else null;
         write_side.withScreen(c, a, shown);
         visual.withBrowsers(c.d, shown);
@@ -590,6 +595,7 @@ pub const Central = struct {
         }
         if (write_side.followingNewIds(c)) return;
         const shown = c.viewOf(a, list.items);
+        orchestration_reroute.seeSubtasks(c.d, a, shown);
         std.sort.block(protocol.SessionInfo, shown, {}, later);
         @import("../plugins/area.zig").sessionsNow(c.d, a, shown) catch |e| log("a task failed: {t}", .{e});
         c.lock();

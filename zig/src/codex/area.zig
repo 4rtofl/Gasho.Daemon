@@ -19,6 +19,7 @@ const protocol = @import("../proto/protocol.zig");
 const CodexSessions = @import("sessions.zig").CodexSessions;
 const server = @import("server.zig");
 pub const daemon = @import("daemon.zig");
+const accounts_area = @import("../system/accounts_area.zig");
 
 /// This area's state, a field of Daemon. It has its own lock.
 pub const State = struct {
@@ -41,6 +42,33 @@ pub fn init(d: *Daemon) !void {
         .ctx = d,
         .vtable = &daemon.vtable,
     });
+    d.system.accounts.codex = .{
+        .ctx = d,
+        .sessionsWithAccount = sessionsWithAccount,
+        .stopAccount = stopAccount,
+        .moveAccount = moveAccount,
+    };
+}
+
+// What the accounts ask of Codex's sessions (accounts_area.Sessions). codex-acp's sessions are not ported (agents).
+
+fn sessionsWithAccount(ctx: *anyopaque, a: Allocator, account: []const u8) anyerror![]const []const u8 {
+    const d: *Daemon = @ptrCast(@alignCast(ctx));
+    const s = d.codex.sessions orelse return &.{};
+    return s.sessionsWithAccount(a, account);
+}
+
+fn stopAccount(ctx: *anyopaque, account: []const u8) usize {
+    const d: *Daemon = @ptrCast(@alignCast(ctx));
+    const s = d.codex.sessions orelse return 0;
+    return s.stopAccount(account) catch 0;
+}
+
+fn moveAccount(ctx: *anyopaque, from: []const u8, to: []const u8) usize {
+    const d: *Daemon = @ptrCast(@alignCast(ctx));
+    const s = d.codex.sessions orelse return 0;
+    s.moveAccount(from, to) catch {};
+    return 0;
 }
 
 /// Loads the sessions of Codex kept from before, and reads their folders again now and then.

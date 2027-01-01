@@ -26,7 +26,7 @@ pub const leave = "\x1b[0m\x1b[?25h\x1b[?2004l\x1b[?1004l\x1b[?1l\x1b[?1000l\x1b
 const detach_key = 0x1d;
 
 fn terminalsOf(gpa: Allocator, io: Io, arena: Allocator, state_dir: []const u8) !terminal.Terminals {
-    const self = std.process.executablePathAlloc(io, arena) catch "gasho-daemon";
+    const self = try @import("../system/install.zig").thisReleaseProgram(arena, io);
     return terminal.Terminals.init(gpa, io, try terminal.terminalsDir(arena, state_dir), try env_mod.ownCleanEnv(arena), try terminal.nativeHost(arena, self), true);
 }
 

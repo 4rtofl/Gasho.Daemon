@@ -47,7 +47,7 @@ pub fn init(d: *Daemon) !void {
     d.session.central = try state_mod.Central.create(d);
     d.repo.sessions = @import("repo_side.zig").of(d.session.central.?);
     const a = d.arena.allocator();
-    const self = std.process.executablePathAlloc(d.io, a) catch "gasho-daemon";
+    const self = try @import("../system/install.zig").thisReleaseProgram(a, d.io);
     d.session.shells = try shells_mod.Shells.create(
         d.gpa,
         d.io,
@@ -88,7 +88,11 @@ fn openTask(d: *Daemon, o: shells_mod.Opening, in: *hub.Incoming) Io.Cancelable!
         if (@import("../agents/daemon.zig").cwdOf(d, arena.allocator(), m.session_id)) |x| break :cwd x;
         const c = d.session.central orelse break :cwd null;
         const info = c.trackedSession(arena.allocator(), m.session_id) catch |e| switch (e) {
-            error.Canceled => return error.Canceled,
+            // openBegun frees the id; it is not reached.
+            error.Canceled => {
+                d.session.shells.?.gpa.free(o.terminal);
+                return error.Canceled;
+            },
             else => break :cwd null,
         };
         break :cwd if (info) |i| i.cwd else null;
@@ -180,11 +184,10 @@ pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonTo
     c.can_launch_g2rusl = true;
     c.can_launch_agent_model = true;
     c.profiles = try arena.dupe(protocol.SessionProfile, &.{.chat});
-    // Not the orchestration switch: the orchestration is the system area's, which is not ported.
-    c.features = try arena.dupe(protocol.InputFeature, &.{ .model, .effort, .ultracode, .fast, .files, .simplify, .plan, .goal });
+    c.features = try arena.dupe(protocol.InputFeature, &.{ .model, .effort, .ultracode, .fast, .files, .simplify, .plan, .goal, .orchestration });
     if (c.agents) |*agents| if (agents.claude) |*claude| {
         claude.can_launch = true;
-        claude.operations = try arena.dupe(protocol.AgentOperation, &.{ .model, .effort, .ultracode, .fast, .files, .fork, .background, .skills, .shell, .simplify, .plan, .goal });
+        claude.operations = try arena.dupe(protocol.AgentOperation, &.{ .model, .effort, .ultracode, .fast, .files, .fork, .background, .skills, .shell, .simplify, .plan, .goal, .orchestration });
     };
 }
 
@@ -278,7 +281,6 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
             return true;
         },
         .@"session.launch",
-        .@"session.handoff",
         .@"session.input",
         .@"session.cancelInput",
         .@"session.rename",

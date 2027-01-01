@@ -72,12 +72,6 @@ pub fn hibernatedIds(c: *Central, arena: Allocator) []const []const u8 {
     return l.hibernatedIds(arena) catch &.{};
 }
 
-pub fn claudeAccountOf(c: *Central, id: []const u8) ?[]const u8 {
-    // Only the default account is used until accounts are ported.
-    _ = .{ c, id };
-    return null;
-}
-
 pub fn followingNewIds(c: *Central) bool {
     return if (c.launched) |l| l.following_new_ids.load(.seq_cst) else false;
 }
@@ -120,17 +114,17 @@ pub fn forgetStoppedTurn(c: *Central, id: []const u8) void {
     if (c.launched) |l| stopped.forgetStoppedTurn(l, id);
 }
 
-/// The next three are the orchestration's and the automations' (system area), which are not ported: nothing is kept.
+/// The next two are the orchestration's (system area).
 pub fn subtaskStopped(c: *Central, id: []const u8) void {
-    _ = .{ c, id };
+    @import("../system/orchestration_reroute.zig").subtaskStopped(c.d, id);
 }
 
 pub fn commanderEnded(c: *Central, id: []const u8, failed_: bool) void {
-    _ = .{ c, id, failed_ };
+    @import("../system/orchestration_handoff.zig").commanderEnded(c.d, id, failed_);
 }
 
 pub fn automationTurnEnded(c: *Central, id: []const u8, payload: json.Value) void {
-    _ = .{ c, id, payload };
+    @import("../system/automations_run.zig").turnEnded(c.d, id, payload);
 }
 
 pub fn noteEndedTurn(c: *Central, id: []const u8, payload: json.Value) void {

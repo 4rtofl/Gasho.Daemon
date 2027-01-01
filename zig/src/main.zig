@@ -25,8 +25,17 @@ const daemon = @import("core/daemon.zig");
 const hooks = @import("core/hooks.zig");
 const settings = @import("core/settings.zig");
 const attach_mod = @import("session/attach.zig");
+const install_cli = @import("system/install_cli.zig");
 
 const usage_text = @embedFile("core/usage.txt");
+
+/// A panic of a version on trial is recorded first, for the version before to show (system/update_area.zig).
+pub const panic = std.debug.FullPanic(onPanic);
+
+fn onPanic(message: []const u8, first_trace_addr: ?usize) noreturn {
+    @import("system/update_area.zig").onPanic(message);
+    std.debug.defaultPanic(message, first_trace_addr);
+}
 
 /// What every command gets.
 const Command = struct {
@@ -43,13 +52,11 @@ const Command = struct {
         return c.why.fail(c.arena, format, args);
     }
 
-    /// The command to suggest: this program.
-    fn program(c: *Command) ![]const u8 {
-        return std.process.executablePathAlloc(c.io, c.arena) catch |e| return c.fail("could not tell where this gasho-daemon is: {t}", .{e});
-    }
-
     fn usage(c: *Command) error{ Failed, OutOfMemory } {
-        const name = c.program() catch return error.Failed;
+        // How this copy was installed (built from a clone, or by `gasho-daemon install`).
+        const install = @import("system/install.zig");
+        const here = try install.thisInstall(c.arena, c.io, try install.layoutOf(c.arena));
+        const name = install.commandOf(here);
         var text = try std.mem.replaceOwned(u8, c.arena, std.mem.trimEnd(u8, usage_text, "\n"), "{command}", name);
         text = try std.mem.replaceOwned(u8, c.arena, text, "{path}", try config.credentialsPath(c.arena));
         c.why.text = text;
@@ -129,8 +136,14 @@ fn dispatch(c: *Command) anyerror!u8 {
         .{ "hooks", hooksCommand },
         .{ "session", session },
         .{ "worktree", worktree },
+        .{ "account", account },
+        .{ "automation", automation },
         .{ "setting", setting },
         .{ "attach", attachCommand },
+        .{ "install", installCommand },
+        .{ "doctor", doctorCommand },
+        .{ "service", serviceCommand },
+        .{ "update", updateCommand },
         .{ "mcp", mcpCommand },
         .{ "antigravity-hooks", antigravityHooks },
         .{ "acp-relay", acpRelayCommand },
@@ -139,9 +152,6 @@ fn dispatch(c: *Command) anyerror!u8 {
         .{ "--version", version },
     };
     inline for (commands) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1](c);
-    inline for (.{ "install", "doctor", "service", "automation", "account", "update" }) |unported| {
-        if (std.mem.eql(u8, name, unported)) @panic("unported: " ++ unported);
-    }
     return c.usage();
 }
 
@@ -232,17 +242,40 @@ fn hostname(arena: Allocator) ![]const u8 {
     return util.utf8Lossy(arena, try arena.dupe(u8, buf[0..end]));
 }
 
+fn installing(c: *Command) install_cli.Ctx {
+    return .{ .arena = c.arena, .io = c.io, .why = &c.why };
+}
+
+/// The usage with the link in ~/.local/bin as the command, as `install`'s messages give it.
+fn installUsage(c: *Command) ![]const u8 {
+    var text = try std.mem.replaceOwned(u8, c.arena, std.mem.trimEnd(u8, usage_text, "\n"), "{command}", "gasho-daemon");
+    text = try std.mem.replaceOwned(u8, c.arena, text, "{path}", try config.credentialsPath(c.arena));
+    return text;
+}
+
+fn installCommand(c: *Command) !u8 {
+    return install_cli.installRelease(installing(c), c.args[1..], c.env_code, try installUsage(c));
+}
+
+fn doctorCommand(c: *Command) !u8 {
+    return install_cli.doctor(installing(c));
+}
+
+fn serviceCommand(c: *Command) !u8 {
+    const action: []const u8 = if (c.args.len > 1) c.args[1] else "";
+    if (!std.mem.eql(u8, action, "install") and !std.mem.eql(u8, action, "print")) return c.usage();
+    return install_cli.service(installing(c), c.args[1..], "");
+}
+
+fn updateCommand(c: *Command) !u8 {
+    return install_cli.update(installing(c), c.args[1..]);
+}
+
 fn register(c: *Command) !u8 {
     const server = c.option("--server") orelse return c.usage();
     const code = c.option("--code") orelse c.env_code orelse return c.usage();
-    const name = c.option("--name") orelse util.getenv("GASHO_MACHINE") orelse try hostname(c.arena);
-    const creds = try config.register(c.arena, c.io, server, code, name, c.flag("--allow-http"), &c.why);
-    const file = try config.credentialsPath(c.arena);
-    config.saveCredentials(c.arena, c.io, file, creds) catch |e| return c.fail("{s}: {t}", .{ file, e });
-    try c.print("registered \"{s}\" ({s}) with {s}\n", .{ creds.name, creds.machine_id, creds.server });
-    try c.print("saved to {s}\n", .{file});
-    if (try config.httpNotice(c.arena, creds.server)) |notice| try c.print("{s}\n", .{notice});
-    // unported: the service of an installed version is started here (installer.rs).
+    try install_cli.registerWith(installing(c), server, code, c.option("--name"), c.flag("--allow-http"));
+    try install_cli.startInstalledService(installing(c));
     return 0;
 }
 
@@ -254,9 +287,19 @@ fn run(c: *Command) !u8 {
         error.OutOfMemory => return e,
         error.Failed => log("could not raise the limit of open files: {s}", .{why.text}),
     }
+    // A stop by the service manager, kill or Ctrl+C is taken from before the start is counted, so that one right after
+    // it is not taken for a failure.
     const signals = daemon.watchSignals();
-    const creds = try config.loadCredentials(c.arena, c.io, try config.credentialsPath(c.arena), &c.why);
-    var cfg = try config.loadConfig(c.arena, creds, &c.why);
+    const start = try install_cli.beforeRun(installing(c), if (c.args.len > 0) c.args else &.{}) orelse
+        return @import("system/self_update.zig").update_exit_code;
+    const creds = config.loadCredentials(c.arena, c.io, try config.credentialsPath(c.arena), &c.why) catch |e| {
+        start.failed(installing(c), c.why.text);
+        return e;
+    };
+    var cfg = config.loadConfig(c.arena, creds, &c.why) catch |e| {
+        start.failed(installing(c), c.why.text);
+        return e;
+    };
     // The mock agents in place of the real ones, when asked for (mock_agents.rs).
     const mock = @import("agents/mock/mock.zig");
     if (mock.enabled(util.getenv(mock.ENABLE_ENV), c.args)) {
@@ -271,7 +314,10 @@ fn run(c: *Command) !u8 {
     defer ca.deinit(c.gpa);
     const d = try daemon.Daemon.create(c.gpa, c.io, cfg);
     defer d.destroy();
-    return d.run(&ca, signals);
+    d.system.update.setup = start.setup;
+    const code = try d.run(&ca, signals);
+    install_cli.afterRun(installing(c), start, code);
+    return code;
 }
 
 fn hooksCommand(c: *Command) !u8 {
@@ -389,6 +435,41 @@ fn session(c: *Command) !u8 {
         // session.list no longer waits for `claude agents --json`: the name given is seen as soon as Claude Code writes
         // it in its file.
         .poll = .fromMilliseconds(250),
+    }, &c.why);
+    return 0;
+}
+
+fn account(c: *Command) !u8 {
+    var cli: Cli = try .init(c);
+    try @import("system/accounts_cli.zig").accountCommand(c.arena, c.args[1..], &.{
+        .context = &cli,
+        .request = Cli.request,
+        .read_file = Cli.readFile,
+        .read_stdin = Cli.readStdin,
+        .out = Cli.out,
+    }, &c.why);
+    return 0;
+}
+
+fn hereRepo(ctx: *anyopaque, arena: Allocator) control.Error!?[]const u8 {
+    const cli = Cli.of(ctx);
+    const dir = std.process.currentPathAlloc(cli.c.io, arena) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    return @import("system/automations_cli.zig").repoHere(arena, cli.c.io, dir);
+}
+
+fn automation(c: *Command) !u8 {
+    var cli: Cli = try .init(c);
+    try @import("system/automations_cli.zig").automationCommand(c.arena, c.args[1..], &.{
+        .context = &cli,
+        .request = Cli.request,
+        .read_file = Cli.readFile,
+        .read_stdin = Cli.readStdin,
+        .out = Cli.out,
+        .resolve = Cli.resolve,
+        .here_repo = hereRepo,
     }, &c.why);
     return 0;
 }
