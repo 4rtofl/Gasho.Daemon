@@ -1,0 +1,1158 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What Codex's app-server says, in Gasho's terms (codex_map.rs): a thread's status, the items of its conversation, and
+// the approvals it asks for. The app-server's messages are read as JSON, field by field.
+
+namespace gasho.codex.map
+
+const MAX_TEXT: u64 = 40000
+const MAX_TOOL: u64 = 2000
+const MAX_SUMMARY: u64 = 300
+const MAX_HOOK_SUMMARY: u64 = 200
+/// The command that compacts a thread (thread/compact/start), offered with Codex's skills after "/".
+const COMPACT: str = "compact"
+const COMPACT_DESCRIPTION: str = "これまでの会話を要約して、コンテキストを空けます"
+
+/// What thread/settings/update takes, and Codex tells, as the `serviceTier` of a thread with Fast on.
+pub const FAST_TIER: str = "priority"
+/// What the id of the entry with the error that a turn ended with ends in.
+pub const TURN_ERROR: str = ":error"
+
+/// A field that is a string.
+pub fn str_at(v: gasho.json.Value, key: str) -> Option<str> {
+    v.str_at(key)
+}
+
+/// A field that is a non-empty string.
+pub fn text_at(v: gasho.json.Value, key: str) -> Option<str> {
+    gasho.util.non_empty(v, key)
+}
+
+/// A field that is an array, or none.
+pub fn list_at(v: gasho.json.Value, key: str) -> Vec<gasho.json.Value> {
+    match v.get(key) {
+        .Some(x) => match x {
+            .Arr(a) => a.clone()
+            _ => Vec.new()
+        }
+        .None => Vec.new()
+    }
+}
+
+/// A field that is an object.
+pub fn object_at(v: gasho.json.Value, key: str) -> Option<gasho.json.Value> {
+    match v.get(key) {
+        .Some(x) => if gasho.json.is_object(x) { .Some(x.clone()) } else { .None }
+        .None => .None
+    }
+}
+
+/// `value.pointer("/a/b")`.
+pub fn at2(v: gasho.json.Value, a: str, b: str) -> Option<gasho.json.Value> {
+    match v.get(a) {
+        .Some(x) => match x.get(b) { .Some(y) => .Some(y.clone()), .None => .None }
+        .None => .None
+    }
+}
+
+/// A field of the value, or `null`.
+pub fn get_or_null(v: gasho.json.Value, key: str) -> gasho.json.Value {
+    match v.get(key) { .Some(x) => x.clone(), .None => gasho.json.Value.Null }
+}
+
+/// `${v}` of a field that may be missing.
+pub fn text_of(v: Option<gasho.json.Value>) -> str {
+    match v { .Some(x) => gasho.js.string_of(x), .None => "undefined".clone() }
+}
+
+pub fn text_of_key(v: gasho.json.Value, key: str) -> str {
+    match v.get(key) { .Some(x) => gasho.js.string_of(x), .None => "undefined".clone() }
+}
+
+/// idle, busy, or waiting for an answer. After a system error the thread takes the next input, as an idle one does.
+pub fn session_status_of(status: Option<gasho.json.Value>) -> gasho.proto.SessionStatus {
+    let s = match status { .Some(x) => x.clone(), .None => { return .Unknown } }
+    let kind = s.str_at("type") ?? "".clone()
+    if kind == "idle" || kind == "systemError" { return .Idle }
+    if kind == "active" {
+        let waits = false
+        for f in list_at(s, "activeFlags") {
+            let w = f.as_str() ?? "".clone()
+            if w == "waitingOnApproval" || w == "waitingOnUserInput" { waits = true }
+        }
+        return if waits { gasho.proto.SessionStatus.Waiting } else { gasho.proto.SessionStatus.Busy }
+    }
+    .Unknown
+}
+
+/// What turn/start takes as an input: its text (none when it is empty), then the images Codex is to see.
+pub fn user_input(text: str, images: [str]) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    if !text.is_empty() {
+        let t = gasho.json.object_new()
+        t.set_str("type", "text")
+        t.set_str("text", text)
+        t.set("text_elements", gasho.json.Value.Arr(Vec.new()))
+        out.push(move t)
+    }
+    for i in 0..images.len() {
+        let m = gasho.json.object_new()
+        m.set_str("type", "localImage")
+        m.set_str("path", images[i])
+        out.push(move m)
+    }
+    gasho.json.Value.Arr(move out)
+}
+
+/// What an input to a session of Codex asks for.
+pub enum InputKind {
+    Shell(str)
+    Compact
+    Message
+}
+
+pub fn input_kind(text: str) -> InputKind {
+    if text.starts_with("!") {
+        let command = text[1..text.len()].clone()
+        return .Shell(gasho.js.trim(command))
+    }
+    if gasho.js.trim(text) == "/$COMPACT" { return .Compact }
+    .Message
+}
+
+/// The name a message gives after "/" ("/review-agent the last commit" → "review-agent").
+pub fn slash_name(text: str) -> Option<str> {
+    if !text.starts_with("/") { return .None }
+    let rest = text[1..text.len()].clone()
+    let end: u64 = 0
+    while end < rest.len() {
+        let d = std.text.decode_char(rest, end)
+        let u: u32 = d.c
+        if gasho.js.is_space(u) { break }
+        end += d.len
+    }
+    if end == 0 { .None } else { .Some(rest[0..end].clone()) }
+}
+
+/// The skills of skills/list that are on, in its order.
+priv fn listed_skills(listed: gasho.json.Value) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for d in list_at(listed, "data") {
+        for s in list_at(d, "skills") {
+            if s.bool_at("enabled") != .Some(false) { out.push(s.clone()) }
+        }
+    }
+    out
+}
+
+/// The file of the skill of this name that skills/list gives, for turn/start to use it.
+pub fn skill_path(listed: gasho.json.Value, name: str) -> Option<str> {
+    for s in listed_skills(listed) {
+        if s.str_at("name") == .Some(name.clone()) { return s.str_at("path") }
+    }
+    .None
+}
+
+priv fn short_of(v: Option<str>) -> Option<str> {
+    match v {
+        .Some(d) => if gasho.js.trim(d).is_empty() { .None } else { .Some(d.clone()) }
+        .None => .None
+    }
+}
+
+priv fn cmp_utf16_names(a: str, b: str) -> std.Ordering {
+    // By UTF-16 code units, as JavaScript compares: only surrogate pairs sort differently from bytes.
+    let x = utf16_units(a)
+    let y = utf16_units(b)
+    let n = if x.len() < y.len() { x.len() } else { y.len() }
+    for i in 0..n {
+        if x[i] < y[i] { return .Less }
+        if x[i] > y[i] { return .Greater }
+    }
+    if x.len() < y.len() { .Less } else if x.len() > y.len() { .Greater } else { .Equal }
+}
+
+priv fn utf16_units(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    for c in s.chars() {
+        let u: u32 = c
+        if u >= 0x10000 {
+            let v = u - 0x10000
+            out.push(0xd800 + (v >> 10))
+            out.push(0xdc00 + (v & 0x3ff))
+        } else {
+            out.push(u)
+        }
+    }
+    out
+}
+
+/// What "/" offers in a session of Codex: compacting the thread, then the skills of skills/list by name.
+pub fn skills_of(listed: gasho.json.Value) -> Vec<gasho.proto.SkillInfo> {
+    let taken: Set<str> = Set.new()
+    let _ = taken.insert(COMPACT.clone())
+    let skills: Vec<gasho.proto.SkillInfo> = Vec.new()
+    for s in listed_skills(listed) {
+        let name = match text_at(s, "name") { .Some(n) => n, .None => { continue } }
+        if !taken.insert(name.clone()) { continue }
+        let from_interface: Option<str> = match s.get("interface") {
+            .Some(i) => short_of(i.str_at("shortDescription"))
+            .None => .None
+        }
+        let description: Option<str> = match from_interface {
+            .Some(d) => .Some(d.clone())
+            .None => match short_of(s.str_at("shortDescription")) {
+                .Some(d) => .Some(d.clone())
+                .None => short_of(s.str_at("description"))
+            }
+        }
+        skills.push(gasho.proto.SkillInfo { name: name.clone(), description: gasho.sessions.skills.one_line(description) })
+    }
+    skills.sort_by({ a, b => cmp_utf16_names(a.name, b.name) })
+    let out: Vec<gasho.proto.SkillInfo> = [gasho.proto.SkillInfo { name: COMPACT.clone(), description: .Some(COMPACT_DESCRIPTION.clone()) }]
+    for s in skills { out.push(s.clone()) }
+    out
+}
+
+/// What turn/start takes for a message that names a skill after "/": its text as typed, its images, and the skill.
+pub fn skill_input(text: str, images: [str], name: str, path: str) -> gasho.json.Value {
+    let input = user_input(text, images)
+    let out: Vec<gasho.json.Value> = Vec.new()
+    match input {
+        .Arr(a) => { for x in a { out.push(x.clone()) } }
+        _ => {}
+    }
+    let s = gasho.json.object_new()
+    s.set_str("type", "skill")
+    s.set_str("name", name)
+    s.set_str("path", path)
+    out.push(move s)
+    gasho.json.Value.Arr(move out)
+}
+
+/// One of the models Codex offers (model/list).
+pub struct CodexModel {
+    pub id: str
+    pub name: str
+    pub efforts: Vec<str>
+    pub default_effort: Option<str>
+    pub is_default: bool
+    pub fast: bool
+}
+
+pub fn CodexModel.agent_model(m: CodexModel) -> gasho.proto.AgentModel {
+    gasho.proto.AgentModel {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        efforts: m.efforts.clone(),
+        default_effort: m.default_effort.clone(),
+        fast: if m.fast { .Some(true) } else { .None },
+    }
+}
+
+/// The models of a page of model/list; a hidden one is left out.
+pub fn models_of(page: gasho.json.Value) -> Vec<CodexModel> {
+    let out: Vec<CodexModel> = Vec.new()
+    for m in list_at(page, "data") {
+        if m.bool_at("hidden") == .Some(true) { continue }
+        let id = match text_at(m, "model") {
+            .Some(x) => x.clone()
+            .None => match text_at(m, "id") { .Some(x) => x.clone(), .None => { continue } }
+        }
+        let efforts: Vec<str> = Vec.new()
+        for e in list_at(m, "supportedReasoningEfforts") {
+            if text_at(e, "reasoningEffort") is .Some(x) { efforts.push(x.clone()) }
+        }
+        let fast = false
+        for t in list_at(m, "serviceTiers") {
+            if t.str_at("id") == .Some(FAST_TIER.clone()) { fast = true }
+        }
+        let name = match text_at(m, "displayName") { .Some(n) => n.clone(), .None => id.clone() }
+        out.push(CodexModel {
+            id: id.clone(),
+            name: name,
+            efforts: efforts,
+            default_effort: text_at(m, "defaultReasoningEffort"),
+            is_default: m.bool_at("isDefault") == .Some(true),
+            fast: fast,
+        })
+    }
+    out
+}
+
+/// `new Date(ms).toISOString()` of a number; none for anything else.
+pub fn ts_of(ms: Option<gasho.json.Value>) -> Option<str> {
+    let v = match ms { .Some(x) => x.clone(), .None => { return .None } }
+    let f = match v.as_f64() { .Some(f) => f, .None => { return .None } }
+    if !f.is_finite() || f > 8.64e15 || f < -8.64e15 { return .None }
+    .Some(gasho.time.iso(f.to_i64()))
+}
+
+priv fn item_id(item: gasho.json.Value) -> str { text_of_key(item, "id") }
+
+pub fn entry(uuid: str, ts: Option<str>, role: gasho.proto.TranscriptEntryRole, move blocks: Vec<gasho.proto.TranscriptBlock>) -> gasho.proto.TranscriptEntry {
+    gasho.proto.TranscriptEntry { blocks: move blocks, role: role, ts: ts.clone(), uuid: uuid.clone() }
+}
+
+pub fn text_block(text: str) -> gasho.proto.TranscriptBlock {
+    gasho.proto.TranscriptBlock.Text(gasho.proto.TranscriptBlockText { text: text.clone() })
+}
+
+priv fn id_value(item: gasho.json.Value) -> Option<str> {
+    match item.get("id") { .Some(x) => .Some(gasho.js.string_of(x)), .None => .None }
+}
+
+priv fn tool_use(item: gasho.json.Value, name: str, input: gasho.json.Value, summary: Option<str>) -> gasho.proto.TranscriptEntry {
+    let block = gasho.proto.TranscriptBlock.ToolUse(gasho.proto.TranscriptBlockToolUse {
+        id: id_value(item),
+        input: gasho.util.clip(gasho.js.stringify(input), MAX_TOOL),
+        name: name.clone(),
+        summary: summary.clone(),
+    })
+    entry("${item_id(item)}:use", ts_of(item.get("startedAtMs")), .Assistant, [move block])
+}
+
+priv fn ended_ms(item: gasho.json.Value) -> Option<gasho.json.Value> {
+    match item.get("completedAtMs") {
+        .Some(x) => if x.is_null() {
+            match item.get("startedAtMs") { .Some(y) => .Some(y.clone()), .None => .None }
+        } else {
+            .Some(x.clone())
+        }
+        .None => match item.get("startedAtMs") { .Some(y) => .Some(y.clone()), .None => .None }
+    }
+}
+
+priv fn tool_result(item: gasho.json.Value, content: str, is_error: bool) -> gasho.proto.TranscriptEntry {
+    let block = gasho.proto.TranscriptBlock.ToolResult(gasho.proto.TranscriptBlockToolResult { content: content.clone(), is_error: is_error, tool_use_id: id_value(item) })
+    entry("${item_id(item)}:result", ts_of(ended_ms(item)), .User, [move block])
+}
+
+/// `{ ...a, key: v }` for the fields that are there.
+pub fn put(mut o: gasho.json.Value, key: str, v: Option<gasho.json.Value>) {
+    if v is .Some(x) { o.set(key, x.clone()) }
+}
+
+priv fn changes_of(item: gasho.json.Value) -> Vec<gasho.json.Value> {
+    list_at(item, "changes")
+}
+
+/// Where an update moves its file to (`kind.move_path`), when it renames it.
+priv fn move_path_of(change: gasho.json.Value) -> Option<gasho.json.Value> {
+    let kind = match change.get("kind") { .Some(k) => k.clone(), .None => { return .None } }
+    let v = match kind.get("move_path") {
+        .Some(x) => x.clone()
+        .None => match kind.get("movePath") { .Some(x) => x.clone(), .None => { return .None } }
+    }
+    if v.is_null() { .None } else { .Some(move v) }
+}
+
+priv fn file_change_input(item: gasho.json.Value) -> gasho.json.Value {
+    let changes: Vec<gasho.json.Value> = Vec.new()
+    for c in changes_of(item) {
+        let o = gasho.json.object_new()
+        put(mut o, "path", match c.get("path") { .Some(x) => .Some(x.clone()), .None => .None })
+        put(mut o, "kind", at2(c, "kind", "type"))
+        put(mut o, "move_path", move_path_of(c))
+        put(mut o, "diff", match c.get("diff") { .Some(x) => .Some(x.clone()), .None => .None })
+        changes.push(move o)
+    }
+    let o = gasho.json.object_new()
+    o.set("changes", gasho.json.Value.Arr(move changes))
+    o
+}
+
+/// The paths of the files a change changes, as `String(path)`.
+priv fn paths_of(item: gasho.json.Value) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for c in changes_of(item) { out.push(text_of_key(c, "path")) }
+    out
+}
+
+/// The files a change changes as a card names them: `a.txt`, or `a.txt → b.txt` for one it moves.
+priv fn shown_paths_of(item: gasho.json.Value) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for c in changes_of(item) {
+        let path = text_of_key(c, "path")
+        match move_path_of(c) {
+            .Some(to) => out.push("$path → ${gasho.js.string_of(to)}")
+            .None => out.push(path)
+        }
+    }
+    out
+}
+
+priv fn refused(status: Option<str>) -> bool {
+    status == .Some("failed".clone()) || status == .Some("declined".clone())
+}
+
+/// A call of a tool, in the terms of Claude Code's conversation.
+pub struct ToolCall {
+    pub name: str
+    pub input: gasho.json.Value
+    pub summary: str
+    /// Shown as soon as it starts.
+    pub shown_at_start: bool
+}
+
+/// What the hooks of its start and end say it worked on.
+pub fn ToolCall.hook_summary(c: ToolCall) -> str {
+    gasho.util.clip(c.summary, MAX_HOOK_SUMMARY)
+}
+
+/// The command as the agent wrote it. Codex runs it with a shell, quoted as one word; none for a command quoted
+/// otherwise.
+pub fn unwrapped(command: str) -> Option<str> {
+    let cut = match try command.find(" ") { .Ok(i) => i, .Err(_) => { return .None } }
+    let shell = command[0..cut].clone()
+    let rest = command[(cut + 1)..command.len()].clone()
+    if !shell.ends_with("sh") { return .None }
+    let word = if rest.starts_with("-lc ") {
+        rest[4..rest.len()].clone()
+    } else if rest.starts_with("-c ") {
+        rest[3..rest.len()].clone()
+    } else {
+        return .None
+    }
+    let n = word.len()
+    if n >= 2 && word.starts_with("'") && word.ends_with("'") {
+        let inner = word[1..n - 1].clone()
+        return if inner.contains("'") { .None } else { .Some(move inner) }
+    }
+    if !(n >= 2 && word.starts_with("\"") && word.ends_with("\"")) { return .None }
+    let inner = word[1..n - 1].clone()
+    let bytes = std.bytes.of_str(inner)
+    let out = std.bytes.Bytes.new()
+    let escaped = false
+    for i in 0..bytes.len() {
+        let u = bytes[i]
+        if escaped {
+            // Only these are escaped.
+            if u == '"' || u == '\\' || u == '$' || u == '`' {
+                out.push_byte(u)
+                escaped = false
+                continue
+            }
+            return .None
+        }
+        if u == '\\' {
+            escaped = true
+        } else if u == '"' || u == '$' || u == '`' {
+            return .None
+        } else {
+            out.push_byte(u)
+        }
+    }
+    if escaped { return .None }
+    match try out.to_str() {
+        .Ok(text) => .Some(text)
+        .Err(_) => .None
+    }
+}
+
+/// The subagents a call about subagents is about: the ids of their threads.
+pub fn agents_of(item: gasho.json.Value) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for v in list_at(item, "receiverThreadIds") {
+        if v.as_str() is .Some(s) { out.push(s.clone()) }
+    }
+    out
+}
+
+priv fn call_of(name: str, move input: gasho.json.Value, summary: Option<str>, shown_at_start: bool) -> ToolCall {
+    let text = match summary {
+        .Some(s) => s.clone()
+        .None => gasho.util.input_summary(input, std.u64.MAX)
+    }
+    ToolCall { name: name.clone(), input: move input, summary: text, shown_at_start: shown_at_start }
+}
+
+priv fn json_strs(a: Vec<str>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for s in a { out.push(gasho.json.text(s)) }
+    gasho.json.Value.Arr(move out)
+}
+
+/// The tool call an item is; none for the rest (messages, reasoning).
+pub fn tool_of(item: gasho.json.Value) -> Option<ToolCall> {
+    let kind = match text_at(item, "type") { .Some(k) => k.clone(), .None => { return .None } }
+    let input = gasho.json.object_new()
+    if kind == "commandExecution" {
+        if item.get("command") is .Some(c) {
+            let typed: Option<str> = match c.as_str() { .Some(s) => unwrapped(s), .None => .None }
+            match typed {
+                .Some(t) => input.set_str("command", t)
+                .None => input.set("command", c.clone())
+            }
+        }
+        return .Some(call_of("Bash", move input, .None, true))
+    }
+    if kind == "fileChange" {
+        let paths = std.text.join(paths_of(item), ", ")
+        return .Some(call_of("apply_patch", file_change_input(item), .Some(paths), true))
+    }
+    if kind == "mcpToolCall" {
+        let name = "mcp__${text_of_key(item, "server")}__${text_of_key(item, "tool")}"
+        let args = match object_at(item, "arguments") { .Some(a) => a, .None => move input }
+        return .Some(call_of(name, move args, .None, true))
+    }
+    if kind == "collabAgentToolCall" {
+        if text_at(item, "tool") == .Some("spawnAgent".clone()) {
+            // Only what it is asked is shown, so that the call reads the same when it starts and once it has.
+            if text_at(item, "prompt") is .Some(p) { input.set_str("prompt", p) }
+            return .Some(call_of("Agent", move input, .None, true))
+        }
+        let agents = agents_of(item)
+        let summary = match text_at(item, "prompt") { .Some(p) => p.clone(), .None => std.text.join(agents, ", ") }
+        input.set("agents", json_strs(agents))
+        if text_at(item, "prompt") is .Some(p) { input.set_str("prompt", p) }
+        return .Some(call_of(text_of_key(item, "tool"), move input, .Some(summary), true))
+    }
+    if kind == "webSearch" {
+        if text_at(item, "query") is .Some(q) { input.set_str("query", q) }
+        if object_at(item, "action") is .Some(action) {
+            match action {
+                .Obj(m) => {
+                    for k in gasho.js.keys(m) {
+                        if k == "type" { continue }
+                        let v = match m.get_cloned_str(k) { .Some(v) => v, .None => { continue } }
+                        if v.is_null() { continue }
+                        if input.get(k).is_none() { input.set(k, move v) }
+                    }
+                }
+                _ => {}
+            }
+        }
+        return .Some(call_of("WebSearch", move input, .None, false))
+    }
+    if kind == "imageView" {
+        put(mut input, "file_path", match item.get("path") { .Some(x) => .Some(x.clone()), .None => .None })
+        return .Some(call_of("Read", move input, .None, true))
+    }
+    .None
+}
+
+/// An MCP tool's result: the text it gave, else its structured content, or its error.
+priv fn mcp_result(item: gasho.json.Value) -> (str, bool) {
+    if at2(item, "error", "message") is .Some(m) {
+        if m.as_str() is .Some(s) { return (s.clone(), true) }
+    }
+    let result = get_or_null(item, "result")
+    let texts: Vec<str> = Vec.new()
+    for c in list_at(result, "content") {
+        if c.str_at("type") != .Some("text".clone()) { continue }
+        if c.str_at("text") is .Some(t) { texts.push(t.clone()) }
+    }
+    let text = if texts.is_empty() {
+        match result.get("structuredContent") {
+            .Some(v) => if v.is_null() { "".clone() } else { gasho.js.stringify(v) }
+            .None => "".clone()
+        }
+    } else {
+        std.text.join(texts, "\n")
+    }
+    (text, refused(item.str_at("status")))
+}
+
+/// What the subagents a call is about did: each one's state, and what it said last.
+priv fn agents_said(item: gasho.json.Value) -> str {
+    let out: Vec<str> = Vec.new()
+    if object_at(item, "agentsStates") is .Some(states) {
+        match states {
+            .Obj(m) => {
+                for id in gasho.js.keys(m) {
+                    let state = match m.get_cloned_str(id) { .Some(s) => s, .None => { continue } }
+                    let status = text_of_key(state, "status")
+                    match text_at(state, "message") {
+                        .Some(msg) => out.push("$id: $status\n$msg")
+                        .None => out.push("$id: $status")
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    std.text.join(out, "\n\n")
+}
+
+priv fn command_output(item: gasho.json.Value) -> str {
+    item.str_at("aggregatedOutput") ?? "".clone()
+}
+
+priv fn exit_failed(item: gasho.json.Value) -> bool {
+    match item.get("exitCode") {
+        .Some(x) => match x.as_f64() { .Some(c) => c != 0.0, .None => false }
+        .None => false
+    }
+}
+
+/// A command run with "!" (thread/shellCommand), as Claude Code records one of its shell mode.
+priv fn user_shell(item: gasho.json.Value) -> Vec<gasho.proto.TranscriptEntry> {
+    // Codex runs it wrapped; its one action holds it as typed.
+    let actions = list_at(item, "commandActions")
+    let command = if actions.len() == 1 {
+        actions[0].str_at("command") ?? "".clone()
+    } else {
+        item.str_at("command") ?? "".clone()
+    }
+    let output = gasho.util.clip(command_output(item), MAX_TEXT)
+    let failed = refused(item.str_at("status")) || exit_failed(item)
+    let stdout = if failed { "".clone() } else { output.clone() }
+    let stderr = if failed { output.clone() } else { "".clone() }
+    let id = item_id(item)
+    [
+        entry("$id:use", ts_of(item.get("startedAtMs")), .User, [text_block("<bash-input>$command</bash-input>")]),
+        entry("$id:result", ts_of(ended_ms(item)), .User, [text_block("<bash-stdout>$stdout</bash-stdout><bash-stderr>$stderr</bash-stderr>")]),
+    ]
+}
+
+/// What a tool call gave once it ended, and whether it failed.
+priv fn result_of(item: gasho.json.Value) -> (str, bool) {
+    let status = item.str_at("status")
+    let kind = item.str_at("type") ?? "".clone()
+    if kind == "commandExecution" { return (command_output(item), refused(status) || exit_failed(item)) }
+    if kind == "fileChange" { return (std.text.join(paths_of(item), "\n"), refused(status)) }
+    if kind == "mcpToolCall" { return mcp_result(item) }
+    if kind == "collabAgentToolCall" { return (agents_said(item), refused(status)) }
+    if kind == "webSearch" {
+        let text = match item.get("results") {
+            .Some(r) => if r.is_null() { "".clone() } else { gasho.js.stringify(r) }
+            .None => "".clone()
+        }
+        return (text, false)
+    }
+    ("".clone(), false)
+}
+
+/// Whether a tool call failed (or was declined).
+pub fn tool_failed(item: gasho.json.Value) -> bool {
+    let (_, failed) = result_of(item)
+    failed
+}
+
+priv fn image_blocks(content: Vec<gasho.json.Value>, text: str) -> u64 {
+    let lines: Vec<str> = text.lines()
+    let n: u64 = 0
+    for c in content {
+        if c.str_at("type") != .Some("localImage".clone()) { continue }
+        let path = match c.str_at("path") { .Some(p) => p.clone(), .None => { continue } }
+        let mention = "@$path"
+        let mentioned = false
+        for l in lines {
+            if gasho.js.trim(l) == mention { mentioned = true }
+        }
+        if !mentioned { n += 1 }
+    }
+    n
+}
+
+/// The texts of a userMessage's content, as the person wrote them: one of a thread that ran over codex-acp has what was
+/// told with the message in it.
+pub fn texts_of(content: Vec<gasho.json.Value>) -> str {
+    let texts: Vec<str> = Vec.new()
+    for c in content {
+        if c.str_at("type") == .Some("text".clone()) {
+            if c.str_at("text") is .Some(t) { texts.push(t.clone()) }
+        }
+    }
+    gasho.g2.without_note(std.text.join(texts, "\n"))
+}
+
+/// The entries of an item.
+pub fn entries_of_item(item: gasho.json.Value, started: bool) -> Vec<gasho.proto.TranscriptEntry> {
+    let ts = ts_of(item.get("startedAtMs"))
+    let in_progress = started || item.str_at("status") == .Some("inProgress".clone())
+    let kind = item.str_at("type") ?? "".clone()
+    // A command run with "!" is recorded once it has ended.
+    if kind == "commandExecution" && item.str_at("source") == .Some("userShell".clone()) {
+        if in_progress { return Vec.new() }
+        return user_shell(item)
+    }
+    if tool_of(item) is .Some(call) {
+        if started && !call.shown_at_start { return Vec.new() }
+        let most = if gasho.sessions.stubs_a.is_on_subtasks(call.name) { gasho.sessions.stubs_a.MAX_ANSWER_SHOWN } else { MAX_TOOL }
+        let use_entry = tool_use(item, call.name, call.input, .Some(gasho.util.clip(call.summary, MAX_SUMMARY)))
+        if in_progress { return [move use_entry] }
+        let (content, is_error) = result_of(item)
+        return [move use_entry, tool_result(item, gasho.util.clip(content, most), is_error)]
+    }
+    if kind == "contextCompaction" {
+        if started { return Vec.new() }
+        let e = entry(item_id(item), ts, .System, [text_block("Conversation compacted")])
+        e.compaction = .Some(gasho.proto.TranscriptEntryCompaction.Mark)
+        return [move e]
+    }
+    if kind == "userMessage" {
+        if started { return Vec.new() }
+        let content = list_at(item, "content")
+        let text = texts_of(content)
+        // An image sent from Gasho is also mentioned in the text; one sent otherwise shows as an image.
+        let images = image_blocks(content, text)
+        let blocks: Vec<gasho.proto.TranscriptBlock> = Vec.new()
+        if !text.is_empty() { blocks.push(text_block(gasho.util.clip(text, MAX_TEXT))) }
+        for _ in 0..images { blocks.push(gasho.proto.TranscriptBlock.Image) }
+        if blocks.is_empty() { return Vec.new() }
+        return [entry(item_id(item), ts, .User, move blocks)]
+    }
+    // The plan a turn in Plan ends with: Codex asks nothing about it.
+    if kind == "agentMessage" || kind == "plan" {
+        let text = item.str_at("text") ?? "".clone()
+        if !started && !text.is_empty() {
+            return [entry(item_id(item), ts, .Assistant, [text_block(gasho.util.clip(text, MAX_TEXT))])]
+        }
+        return Vec.new()
+    }
+    if kind == "reasoning" { return Vec.new() }
+    if started { return Vec.new() }
+    let input = gasho.json.object_new()
+    match item {
+        .Obj(m) => {
+            for k in gasho.js.keys(m) {
+                if k == "type" || k == "id" || k == "startedAtMs" || k == "completedAtMs" { continue }
+                if m.get_cloned_str(k) is .Some(v) { input.set(k, v.clone()) }
+            }
+        }
+        _ => {}
+    }
+    let e = tool_use(item, text_of_key(item, "type"), input, .None)
+    e.uuid = item_id(item)
+    [move e]
+}
+
+/// The error that a turn ended with, when the entry is that.
+pub fn turn_error(e: gasho.proto.TranscriptEntry) -> Option<str> {
+    if e.blocks.is_empty() { return .None }
+    match e.blocks[0] {
+        .Text(t) => if (e.role is .System) && e.uuid.ends_with(TURN_ERROR) { .Some(t.text.clone()) } else { .None }
+        _ => .None
+    }
+}
+
+/// What a turn's end adds to the conversation: the mark of an interrupted turn, the error of a failed one.
+pub fn entries_of_turn_end(turn: gasho.json.Value) -> Vec<gasho.proto.TranscriptEntry> {
+    let ts: Option<str> = match turn.get("completedAt") {
+        .Some(v) => match v.as_f64() { .Some(s) => ts_of(.Some(gasho.json.Value.Float(s * 1000.0))), .None => .None }
+        .None => .None
+    }
+    let id = text_of_key(turn, "id")
+    let status = turn.str_at("status") ?? "".clone()
+    if status == "interrupted" {
+        let e = entry("$id:interrupted", ts, .User, [text_block("[Request interrupted by user]")])
+        e.interrupted = .Some(true)
+        return [move e]
+    }
+    if status == "failed" {
+        if error_message(turn) is .Some(message) {
+            return [entry("$id$TURN_ERROR", ts, .System, [text_block(gasho.util.clip(message, MAX_TEXT))])]
+        }
+    }
+    Vec.new()
+}
+
+/// The message of a turn's error (`turn.error?.message`), when it says one.
+pub fn error_message(turn: gasho.json.Value) -> Option<str> {
+    match turn.get("error") {
+        .Some(e) => gasho.util.non_empty(e, "message")
+        .None => .None
+    }
+}
+
+/// An item of a thread, with its turn.
+pub struct TurnItem {
+    pub turn: str
+    pub item: gasho.json.Value
+}
+
+/// A whole conversation, from its turns and its items (each of them in order).
+pub fn transcript_of(turns: [gasho.json.Value], items: Vec<TurnItem>) -> Vec<gasho.proto.TranscriptEntry> {
+    let entries: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    for t in 0..turns.len() {
+        let id = turns[t].str_at("id")
+        for i in items {
+            if id == .Some(i.turn.clone()) {
+                for e in entries_of_item(i.item, false) { entries.push(e.clone()) }
+            }
+        }
+        for e in entries_of_turn_end(turns[t]) { entries.push(e.clone()) }
+    }
+    entries
+}
+
+/// Whether the text of a message's entry is not the whole message.
+pub fn was_cut(text: str) -> bool {
+    gasho.js.utf16_len(text) > MAX_TEXT
+}
+
+/// The whole text of an item that is a message, the person's or the agent's.
+pub fn whole_text(item: gasho.json.Value) -> Option<str> {
+    let kind = match item.str_at("type") { .Some(k) => k.clone(), .None => { return .None } }
+    if kind == "userMessage" { return .Some(texts_of(list_at(item, "content"))) }
+    if kind == "agentMessage" || kind == "plan" { return item.str_at("text") }
+    .None
+}
+
+/// The agent's last message among a turn's items.
+pub fn last_agent_text(items: Option<gasho.json.Value>) -> Option<str> {
+    let list = match items {
+        .Some(v) => match v { .Arr(a) => a.clone(), _ => { return .None } }
+        .None => { return .None }
+    }
+    let out: Option<str> = .None
+    for item in list {
+        let kind = item.str_at("type") ?? "".clone()
+        if kind != "agentMessage" && kind != "plan" { continue }
+        if item.str_at("text") is .Some(t) {
+            if !t.is_empty() { out = .Some(t.clone()) }
+        }
+    }
+    out
+}
+
+pub fn event_summary(text: Option<str>) -> Option<str> {
+    match text {
+        .Some(t) => if t.is_empty() { .None } else { .Some(gasho.util.clip(t, MAX_SUMMARY)) }
+        .None => .None
+    }
+}
+
+/// An approval or a question Codex waits for an answer to.
+pub struct CodexRequest {
+    /// The JSON-RPC id to answer.
+    pub id: gasho.json.Value
+    pub method: str
+    pub params: gasho.json.Value
+    pub info: gasho.proto.PermissionRequestInfo
+    /// What "always" is answered with: the allow from now on that Codex offers for this request, when the card can
+    /// show what it allows (`info.always` names it). None: "always" cannot be answered.
+    pub always_reply: Option<gasho.json.Value>
+}
+
+priv fn asked(params: gasho.json.Value) -> Vec<gasho.json.Value> { list_at(params, "questions") }
+
+priv fn options_of(q: gasho.json.Value) -> Vec<gasho.json.Value> { list_at(q, "options") }
+
+priv fn info_of(id: gasho.json.Value, tool_name: str, input: gasho.json.Value, summary: Option<str>, now: i64) -> gasho.proto.PermissionRequestInfo {
+    gasho.proto.PermissionRequestInfo {
+        at: now,
+        id: "codex-${gasho.js.string_of(id)}",
+        input: gasho.util.clip(gasho.js.stringify_pretty(input), MAX_TOOL),
+        summary: summary.clone(),
+        tool_name: tool_name.clone(),
+    }
+}
+
+priv fn clipped_unless_empty(s: str) -> Option<str> {
+    if s.is_empty() { .None } else { .Some(gasho.util.clip(s, MAX_SUMMARY)) }
+}
+
+priv fn with_reason(mut o: gasho.json.Value, params: gasho.json.Value) {
+    if text_at(params, "reason") is .Some(r) { o.set_str("reason", r) }
+}
+
+priv fn decision_reply(move d: gasho.json.Value) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("decision", d)
+    o
+}
+
+/// The request as Gasho's cards show it; none for one they cannot answer. `item`: the item it is about, as it started
+/// (a file change's request does not say what it changes).
+priv fn command_request(id: gasho.json.Value, params: gasho.json.Value, now: i64) -> (gasho.proto.PermissionRequestInfo, Option<gasho.json.Value>) {
+    let always_reply: Option<gasho.json.Value> = .None
+    let command = params.str_at("command") ?? "".clone()
+    let o = gasho.json.object_new()
+    o.set_str("command", command)
+    put(mut o, "cwd", match params.get("cwd") { .Some(x) => .Some(x.clone()), .None => .None })
+    with_reason(mut o, params)
+    let info = info_of(id, "Bash", o, .Some(gasho.util.clip(command, MAX_SUMMARY)), now)
+    if command_always(params) is .Some(found) {
+        let (name, decision) = (found.0.clone(), found.1.clone())
+        info.always = .Some(name)
+        always_reply = .Some(decision_reply(decision))
+    }
+    (move info, move always_reply)
+}
+
+priv fn change_request(id: gasho.json.Value, params: gasho.json.Value, item: Option<gasho.json.Value>, now: i64) -> (gasho.proto.PermissionRequestInfo, Option<gasho.json.Value>) {
+    let always_reply: Option<gasho.json.Value> = .None
+    let summary = match item {
+        .Some(i) => std.text.join(shown_paths_of(i), ", ")
+        .None => "".clone()
+    }
+    let input = match item {
+        .Some(i) => file_change_input(i)
+        .None => gasho.json.object_new()
+    }
+    // Only what Codex offers (availableDecisions): Codex 0.162.0 lists none for a file change, so it has no
+    // "always". Then only when the card names every file it allows; a root to grant (grantRoot) would allow more
+    // than those files.
+    let offered = false
+    for d in list_at(params, "availableDecisions") {
+        if (d.as_str() ?? "".clone()) == "acceptForSession" { offered = true }
+    }
+    let files_known = match item {
+        .Some(i) => {
+            let changes = changes_of(i)
+            let all = !changes.is_empty()
+            for c in changes {
+                if text_at(c, "path").is_none() { all = false }
+            }
+            all
+        }
+        .None => false
+    }
+    let no_grant_root = match params.get("grantRoot") { .Some(g) => g.is_null(), .None => true }
+    with_reason(mut input, params)
+    let info = info_of(id, "apply_patch", input, clipped_unless_empty(summary), now)
+    if offered && files_known && no_grant_root {
+        info.always = .Some("このセッションの間、$summary")
+        always_reply = .Some(decision_reply(gasho.json.text("acceptForSession")))
+    }
+    (move info, move always_reply)
+}
+
+priv fn permissions_request(id: gasho.json.Value, params: gasho.json.Value, now: i64) -> (gasho.proto.PermissionRequestInfo, Option<gasho.json.Value>) {
+    let always_reply: Option<gasho.json.Value> = .None
+    let summary = params.str_at("reason") ?? "".clone()
+    let o = gasho.json.object_new()
+    put(mut o, "permissions", match params.get("permissions") { .Some(x) => .Some(x.clone()), .None => .None })
+    put(mut o, "cwd", match params.get("cwd") { .Some(x) => .Some(x.clone()), .None => .None })
+    with_reason(mut o, params)
+    // "Always" grants what is asked for the rest of the session: only when the card shows all of it.
+    let grant = granted(params)
+    let shown_whole = gasho.js.utf16_len(gasho.js.stringify_pretty(o)) <= MAX_TOOL
+    let any = match grant { .Obj(m) => m.len() > 0, _ => false }
+    let info = info_of(id, "Permissions", o, clipped_unless_empty(summary), now)
+    if shown_whole && any {
+        info.always = .Some("このセッションの間、要求された権限".clone())
+        let r = gasho.json.object_new()
+        r.set("permissions", move grant)
+        r.set_str("scope", "session")
+        always_reply = .Some(move r)
+    }
+    (move info, move always_reply)
+}
+
+priv fn question_request(id: gasho.json.Value, params: gasho.json.Value, now: i64) -> (gasho.proto.PermissionRequestInfo, Option<gasho.json.Value>) {
+    let always_reply: Option<gasho.json.Value> = .None
+    let questions: Vec<gasho.proto.AskedQuestion> = Vec.new()
+    for q in asked(params) {
+        let options: Vec<gasho.proto.AskedOption> = Vec.new()
+        for o in options_of(q) {
+            options.push(gasho.proto.AskedOption {
+                description: text_at(o, "description"),
+                label: text_of(match o.get("label") { .Some(x) => .Some(x.clone()), .None => .None }),
+            })
+        }
+        questions.push(gasho.proto.AskedQuestion {
+            header: text_at(q, "header"),
+            options: move options,
+            question: text_of(match q.get("question") { .Some(x) => .Some(x.clone()), .None => .None }),
+        })
+    }
+    // In the order JSON.stringify writes them: question, header, options (label, description).
+    let shown: Vec<gasho.json.Value> = Vec.new()
+    for q in questions {
+        let o = gasho.json.object_new()
+        o.set_str("question", q.question)
+        if q.header is .Some(h) { o.set_str("header", h) }
+        let options: Vec<gasho.json.Value> = Vec.new()
+        for x in q.options {
+            let p = gasho.json.object_new()
+            p.set_str("label", x.label)
+            if x.description is .Some(d) { p.set_str("description", d) }
+            options.push(move p)
+        }
+        o.set("options", gasho.json.Value.Arr(move options))
+        shown.push(move o)
+    }
+    let summary = if questions.is_empty() {
+        "".clone()
+    } else {
+        gasho.util.clip(questions[0].question, MAX_SUMMARY)
+    }
+    let input = gasho.json.object_new()
+    input.set("questions", gasho.json.Value.Arr(move shown))
+    let info = info_of(id, "AskUserQuestion", input, .Some(move summary), now)
+    info.questions = .Some(move questions)
+    (move info, move always_reply)
+}
+
+pub fn request_of(id: gasho.json.Value, method: str, params: gasho.json.Value, item: Option<gasho.json.Value>, now: i64) -> Option<CodexRequest> {
+    let (info, always_reply) = if method == "item/commandExecution/requestApproval" {
+        command_request(id, params, now)
+    } else if method == "item/fileChange/requestApproval" {
+        change_request(id, params, item, now)
+    } else if method == "item/permissions/requestApproval" {
+        permissions_request(id, params, now)
+    } else if method == "item/tool/requestUserInput" {
+        question_request(id, params, now)
+    } else {
+        return .None
+    }
+    .Some(CodexRequest { id: id.clone(), method: method.clone(), params: params.clone(), info: move info, always_reply: move always_reply })
+}
+
+/// The rule Codex proposes, as the card names it: a rule stays in Codex's rules (`~/.codex/rules`) and allows every
+/// command that starts so, in every Codex session, Gasho's or not; its name says so.
+priv fn rule_name(amendment: Option<gasho.json.Value>) -> Option<str> {
+    let a: Vec<gasho.json.Value> = match amendment {
+        .Some(v) => match v { .Arr(a) => a.clone(), _ => { return .None } }
+        .None => { return .None }
+    }
+    if a.is_empty() { return .None }
+    .Some("ずっと・すべての Codex で、「${join_values(a, " ")}」で始まるコマンド")
+}
+
+/// The allow from now on that Codex offers for a command, as the card names it, and the decision that answers it:
+/// the rule Codex proposes for such commands, else not asking again for this command (or this host) in the session.
+/// A Codex that does not list what it offers (availableDecisions) offers the rule it proposes, if any.
+priv fn command_always(params: gasho.json.Value) -> Option<(str, gasho.json.Value)> {
+    let offered: Vec<gasho.json.Value> = match params.get("availableDecisions") {
+        .Some(v) => match v {
+            .Arr(a) => a.clone()
+            _ => { return proposed_rule(params) }
+        }
+        .None => { return proposed_rule(params) }
+    }
+    for d in offered {
+        if rule_name(at2(d, "acceptWithExecpolicyAmendment", "execpolicy_amendment")) is .Some(r) {
+            return .Some((r.clone(), d.clone()))
+        }
+    }
+    for d in offered {
+        if (d.as_str() ?? "".clone()) != "acceptForSession" { continue }
+        let host: Option<str> = match params.get("networkApprovalContext") {
+            .Some(n) => text_at(n, "host")
+            .None => .None
+        }
+        let what = match host {
+            .Some(h) => "$h への接続"
+            .None => "同じコマンド".clone()
+        }
+        return .Some(("このセッションの間、$what", d.clone()))
+    }
+    .None
+}
+
+priv fn proposed_rule(params: gasho.json.Value) -> Option<(str, gasho.json.Value)> {
+    let amendment: Option<gasho.json.Value> = match params.get("proposedExecpolicyAmendment") {
+        .Some(x) => .Some(x.clone())
+        .None => .None
+    }
+    let name = match rule_name(match amendment { .Some(a) => .Some(a.clone()), .None => .None }) {
+        .Some(n) => n.clone()
+        .None => { return .None }
+    }
+    let inner = gasho.json.object_new()
+    inner.set("execpolicy_amendment", match amendment { .Some(a) => a.clone(), .None => gasho.json.Value.Null })
+    let outer = gasho.json.object_new()
+    outer.set("acceptWithExecpolicyAmendment", move inner)
+    .Some((move name, move outer))
+}
+
+/// The permissions a request asks for, as they are granted: those it names.
+priv fn granted(params: gasho.json.Value) -> gasho.json.Value {
+    let out = gasho.json.object_new()
+    if object_at(params, "permissions") is .Some(p) {
+        match p {
+            .Obj(m) => {
+                for k in gasho.js.keys(m) {
+                    if m.get_cloned_str(k) is .Some(v) {
+                        if !v.is_null() { out.set(k, v.clone()) }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// `a.join(sep)`.
+priv fn join_values(a: Vec<gasho.json.Value>, sep: str) -> str {
+    let parts: Vec<str> = Vec.new()
+    for x in a { parts.push(if x.is_null() { "".clone() } else { gasho.js.string_of(x) }) }
+    std.text.join(parts, sep)
+}
+
+const NO_ALWAYS: str = "この確認には「今後も許可」を使えません。"
+const CANNOT_ANSWER: str = "この確認には答えられません。"
+
+priv fn single(key: str, v: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str(key, v)
+    o
+}
+
+/// What to answer a request with, for Gasho's answer; the error when that answer cannot be given to this request.
+pub struct ReplyError { pub message: str }
+
+pub fn reply_of(r: CodexRequest, decision: gasho.proto.PermissionDecision, answers: Option<Vec<gasho.proto.QuestionAnswer>>) -> gasho.json.Value fails { ReplyError } {
+    // A decision this version does not know takes the way replyOf of codex-map.ts gives it (as "always" for a
+    // command, "decline" for a file change, as "allow" for the rest), as the answers to Claude Code's sessions do.
+    let allow = decision is .Allow
+    let deny = decision is .Deny
+    let always_asked = decision is .Always
+    if r.method == "item/commandExecution/requestApproval" {
+        if allow { return single("decision", "accept") }
+        if deny { return single("decision", "decline") }
+        return always_of(r)?
+    }
+    if r.method == "item/fileChange/requestApproval" {
+        if always_asked { return always_of(r)? }
+        if allow { return single("decision", "accept") }
+        return single("decision", "decline")
+    }
+    if r.method == "item/permissions/requestApproval" {
+        if always_asked { return always_of(r)? }
+        let o = gasho.json.object_new()
+        o.set("permissions", if deny { gasho.json.object_new() } else { granted(r.params) })
+        o.set_str("scope", "turn")
+        return o
+    }
+    if r.method == "item/tool/requestUserInput" {
+        let replies = gasho.json.object_new()
+        if !deny {
+            let qs = asked(r.params)
+            for i in 0..qs.len() {
+                let a: Option<gasho.proto.QuestionAnswer> = match answers {
+                    .Some(list) => if i < list.len() { .Some(list[i].clone()) } else { .None }
+                    .None => .None
+                }
+                let options = options_of(qs[i])
+                let chosen: Vec<gasho.json.Value> = Vec.new()
+                if a is .Some(ans) {
+                    for k in ans.picked {
+                        if k < 0 { continue }
+                        let idx = k.to_u64()
+                        if idx >= options.len() { continue }
+                        if options[idx].is_null() { continue }
+                        chosen.push(get_or_null(options[idx], "label"))
+                    }
+                    if ans.text is .Some(t) {
+                        let t2 = gasho.js.trim(t)
+                        if !t2.is_empty() { chosen.push(gasho.json.text(t2)) }
+                    }
+                }
+                let entry_value = gasho.json.object_new()
+                entry_value.set("answers", gasho.json.Value.Arr(move chosen))
+                let id: Option<gasho.json.Value> = match qs[i].get("id") { .Some(x) => .Some(x.clone()), .None => .None }
+                replies.set(text_of(id), move entry_value)
+            }
+        }
+        let o = gasho.json.object_new()
+        o.set("answers", move replies)
+        return o
+    }
+    fail ReplyError { message: CANNOT_ANSWER.clone() }
+}
+
+priv fn always_of(r: CodexRequest) -> gasho.json.Value fails { ReplyError } {
+    match r.always_reply {
+        .Some(v) => v.clone()
+        .None => { fail ReplyError { message: NO_ALWAYS.clone() } }
+    }
+}

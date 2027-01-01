@@ -1,0 +1,239 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The context window and the tokens of a session of Codex (codex_tokens.rs), from its app-server's
+// thread/tokenUsage/updated (4rtofl/Gasho.Epic#55). Codex's `total` adds up every reply of the thread, but starts
+// again from zero when a context overflows: what each report adds to it is counted instead, in all, per hour and per
+// day, and kept with the thread in codex-threads.json, so that a restart counts nothing twice.
+
+namespace gasho.codex.tokens
+
+/// A count of the app-server's: an integer of 0 or more, a fraction rounded; 0 for anything else.
+priv fn count(v: Option<gasho.json.Value>) -> i64 {
+    match v {
+        .Some(x) => match gasho.proto.int_from_json(x) { .Some(i) => if i > 0 { i } else { 0 }, .None => 0 }
+        .None => 0
+    }
+}
+
+priv fn get_owned(v: gasho.json.Value, key: str) -> Option<gasho.json.Value> {
+    match v.get(key) { .Some(x) => .Some(x.clone()), .None => .None }
+}
+
+/// A breakdown of the app-server's (TokenUsageBreakdown) in Gasho's kinds, which do not overlap: its `inputTokens`
+/// holds the cached ones and those written to the cache.
+pub fn usage_of_breakdown(b: gasho.json.Value) -> gasho.sessions.tokens.Usage {
+    let cache_read = count(get_owned(b, "cachedInputTokens"))
+    let cache_write = count(get_owned(b, "cacheWriteInputTokens"))
+    let input = count(get_owned(b, "inputTokens")) - cache_read - cache_write
+    gasho.sessions.tokens.Usage {
+        input: if input > 0 { input } else { 0 },
+        output: count(get_owned(b, "outputTokens")),
+        cache_write: cache_write,
+        cache_read: cache_read,
+    }
+}
+
+/// The context window a report (ThreadTokenUsage) gives: the latest reply's tokens over the model's window. None when
+/// the app-server does not know the window. The same numbers keep the time they were first reported at.
+pub fn context_of(before: Option<gasho.proto.ContextWindow>, usage: gasho.json.Value, now: i64) -> Option<gasho.proto.ContextWindow> {
+    let size = count(get_owned(usage, "modelContextWindow"))
+    if size == 0 { return .None }
+    let used = match usage.get("last") { .Some(l) => count(get_owned(l, "totalTokens")), .None => 0 }
+    if before is .Some(b) {
+        if b.used == used && b.size == size { return .Some(b.clone()) }
+    }
+    let percent = (used.to_f64() / size.to_f64() * 100.0).round()
+    .Some(gasho.proto.ContextWindow { used: used, size: size, percent: if percent < 100.0 { percent } else { 100.0 }, at: now })
+}
+
+pub struct Hour {
+    pub start: i64
+    pub usage: gasho.sessions.tokens.Usage
+}
+
+pub struct Day {
+    pub date: str
+    pub tokens: i64
+}
+
+/// What a thread has used: Codex's total as it last reported it, and what each report added to that, in all, per hour
+/// (the last TOKEN_HOURS) and per day (the last year).
+pub struct ThreadUsage {
+    /// None until Codex first reports, when what the thread had used before it was taken in is not known.
+    pub seen: Option<gasho.sessions.tokens.Usage>
+    pub total: gasho.sessions.tokens.Usage
+    pub hours: Vec<Hour>
+    /// In the order they were first counted.
+    pub days: Vec<Day>
+}
+
+/// A thread started here: all it reports is its own, from zero.
+pub fn ThreadUsage.started() -> ThreadUsage {
+    ThreadUsage.from_base(gasho.sessions.tokens.Usage {})
+}
+
+/// A thread forked from one whose total Codex last reported as `base`: only what is added to it is the fork's own.
+pub fn ThreadUsage.from_base(base: gasho.sessions.tokens.Usage) -> ThreadUsage {
+    let u = ThreadUsage.awaiting(Vec.new())
+    u.seen = .Some(base)
+    u
+}
+
+/// A thread taken in with what it had used before unknown: what it reports first is what it had used by then, in its
+/// total but in no hour or day. `days` are those already counted for it, which what it uses from then on adds to.
+pub fn ThreadUsage.awaiting(move days: Vec<Day>) -> ThreadUsage {
+    ThreadUsage { seen: .None, total: gasho.sessions.tokens.Usage {}, hours: Vec.new(), days: move days }
+}
+
+priv fn over(a: i64, b: i64) -> i64 {
+    if a > b { a - b } else { 0 }
+}
+
+/// Takes Codex's total as reported at `now`; returns whether what is kept changed. A kind that went down (a context
+/// overflow) takes nothing back: it is the base for the next report.
+pub fn ThreadUsage.report(mut u: ThreadUsage, seen: gasho.sessions.tokens.Usage, now: i64) -> bool {
+    let before = match u.seen {
+        .Some(b) => b
+        .None => {
+            u.seen = .Some(seen)
+            gasho.sessions.tokens.Usage.add(mut u.total, seen, 1)
+            return true
+        }
+    }
+    let gained = gasho.sessions.tokens.Usage {
+        input: over(seen.input, before.input),
+        output: over(seen.output, before.output),
+        cache_write: over(seen.cache_write, before.cache_write),
+        cache_read: over(seen.cache_read, before.cache_read),
+    }
+    let changed = seen != before
+    u.seen = .Some(seen)
+    if gained.sum() == 0 { return changed }
+    gasho.sessions.tokens.Usage.add(mut u.total, gained, 1)
+    let hour = gasho.time.div_euclid(now, gasho.sessions.tokens.HOUR) * gasho.sessions.tokens.HOUR
+    let floor = hour - gasho.sessions.tokens.TOKEN_HOURS * gasho.sessions.tokens.HOUR
+    let kept: Vec<Hour> = Vec.new()
+    for h in u.hours {
+        if h.start > floor { kept.push(Hour { start: h.start, usage: h.usage }) }
+    }
+    u.hours = move kept
+    let n = u.hours.len()
+    if n > 0 && u.hours[n - 1].start == hour {
+        let last = u.hours[n - 1].usage
+        gasho.sessions.tokens.Usage.add(mut last, gained, 1)
+        u.hours[n - 1] = Hour { start: hour, usage: last }
+    } else {
+        u.hours.push(Hour { start: hour, usage: gained })
+    }
+    let first = gasho.sessions.token_days.first_day(now)
+    let today = gasho.sessions.token_days.token_day_of(now)
+    let days: Vec<Day> = Vec.new()
+    let found = false
+    for d in u.days {
+        if !(d.date >= first) { continue }
+        if d.date == today {
+            found = true
+            days.push(Day { date: d.date.clone(), tokens: d.tokens + gained.sum() })
+        } else {
+            days.push(Day { date: d.date.clone(), tokens: d.tokens })
+        }
+    }
+    if !found { days.push(Day { date: move today, tokens: gained.sum() }) }
+    u.days = move days
+    true
+}
+
+/// What the session has used, once it has used any.
+pub fn ThreadUsage.tokens(u: ThreadUsage) -> Option<gasho.proto.TokenUsage> {
+    if u.total.sum() > 0 { .Some(u.total.wire()) } else { .None }
+}
+
+/// The use per hour over the last TOKEN_HOURS hours, oldest first, once there is any.
+pub fn ThreadUsage.hours(u: ThreadUsage, now: i64) -> Option<Vec<(i64, gasho.proto.TokenUsage)>> {
+    let since = gasho.time.div_euclid(now, gasho.sessions.tokens.HOUR) * gasho.sessions.tokens.HOUR
+        - (gasho.sessions.tokens.TOKEN_HOURS - 1) * gasho.sessions.tokens.HOUR
+    let out: Vec<(i64, gasho.proto.TokenUsage)> = Vec.new()
+    for h in u.hours {
+        if h.start >= since { out.push((h.start, h.usage.wire())) }
+    }
+    if out.is_empty() { .None } else { .Some(move out) }
+}
+
+/// The tokens used per day (Japan Standard Time).
+pub fn ThreadUsage.days(u: ThreadUsage) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = Vec.new()
+    for d in u.days { out.push((d.date.clone(), d.tokens)) }
+    out
+}
+
+/// Codex's total as it last reported it, once it has.
+pub fn ThreadUsage.seen(u: ThreadUsage) -> Option<gasho.sessions.tokens.Usage> {
+    u.seen
+}
+
+// In the order of the protocol's TokenUsage.
+priv fn wire(u: gasho.sessions.tokens.Usage) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("input", gasho.json.num(u.input))
+    o.set("output", gasho.json.num(u.output))
+    o.set("cacheWrite", gasho.json.num(u.cache_write))
+    o.set("cacheRead", gasho.json.num(u.cache_read))
+    o
+}
+
+priv fn pair(move a: gasho.json.Value, move b: gasho.json.Value) -> gasho.json.Value {
+    gasho.json.Value.Arr([move a, move b])
+}
+
+/// As codex-threads.json keeps it.
+pub fn ThreadUsage.to_json(u: ThreadUsage) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("seen", match u.seen { .Some(s) => wire(s), .None => gasho.json.Value.Null })
+    o.set("total", wire(u.total))
+    let hours: Vec<gasho.json.Value> = Vec.new()
+    for h in u.hours { hours.push(pair(gasho.json.num(h.start), wire(h.usage))) }
+    o.set("hours", gasho.json.Value.Arr(move hours))
+    let days: Vec<gasho.json.Value> = Vec.new()
+    for d in u.days { days.push(pair(gasho.json.text(d.date), gasho.json.num(d.tokens))) }
+    o.set("days", gasho.json.Value.Arr(move days))
+    o
+}
+
+priv fn usage_in(v: Option<gasho.json.Value>) -> Option<gasho.sessions.tokens.Usage> {
+    let o = match v { .Some(x) => if gasho.json.is_object(x) { x.clone() } else { return .None }, .None => { return .None } }
+    .Some(gasho.sessions.tokens.Usage {
+        input: count(get_owned(o, "input")),
+        output: count(get_owned(o, "output")),
+        cache_write: count(get_owned(o, "cacheWrite")),
+        cache_read: count(get_owned(o, "cacheRead")),
+    })
+}
+
+/// What codex-threads.json kept; None when it is not that. A `seen` of null is a thread that Codex has not reported
+/// since it was taken in.
+pub fn ThreadUsage.from_json(v: gasho.json.Value) -> Option<ThreadUsage> {
+    let seen: Option<gasho.sessions.tokens.Usage> = match v.get("seen") {
+        .Some(s) => if s.is_null() { .None } else { .Some(usage_in(.Some(s.clone()))?) }
+        .None => { return .None }
+    }
+    let total = usage_in(get_owned(v, "total"))?
+    let hours: Vec<Hour> = Vec.new()
+    for p in gasho.codex.map.list_at(v, "hours") {
+        let parts = match p { .Arr(a) => a.clone(), _ => { continue } }
+        if parts.len() < 2 { continue }
+        let start = match gasho.proto.int_from_json(parts[0]) { .Some(i) => i, .None => { continue } }
+        let usage = match usage_in(.Some(parts[1].clone())) { .Some(u) => u, .None => { continue } }
+        hours.push(Hour { start: start, usage: usage })
+    }
+    let days: Vec<Day> = Vec.new()
+    for p in gasho.codex.map.list_at(v, "days") {
+        let parts = match p { .Arr(a) => a.clone(), _ => { continue } }
+        if parts.len() < 2 { continue }
+        let date = match parts[0].as_str() { .Some(s) => s.clone(), .None => { continue } }
+        let tokens = count(.Some(parts[1].clone()))
+        if tokens > 0 { days.push(Day { date: move date, tokens: tokens }) }
+    }
+    .Some(ThreadUsage { seen: seen, total: total, hours: move hours, days: move days })
+}

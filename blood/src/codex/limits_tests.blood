@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of codex_limits.rs.
+namespace gasho.codex.limits
+
+priv fn j(s: str) -> gasho.json.Value {
+    match try gasho.json.parse(s) { .Ok(v) => v, .Err(_) => gasho.json.Value.Null }
+}
+
+priv fn win(w: Option<gasho.proto.CodexLimitWindow>) -> str {
+    match w {
+        .Some(x) => "${x.percent} ${x.minutes ?? -1} ${x.resets_at ?? -1}"
+        .None => "none".clone()
+    }
+}
+
+priv fn shown(l: Option<gasho.proto.CodexLimits>) -> str {
+    match l {
+        .Some(x) => "${win(x.primary)}|${win(x.secondary)}|${x.plan ?? "-".clone()}|${x.at}"
+        .None => "none".clone()
+    }
+}
+
+// Rust: a_snapshot_gives_its_windows_in_ms_and_its_plan
+test "a snapshot gives its windows in ms and its plan" {
+    let s = j("{\"limitId\":\"codex\",\"primary\":{\"usedPercent\":3,\"windowDurationMins\":43200,\"resetsAt\":1799249850},\"secondary\":null,\"planType\":\"free\"}")
+    assert shown(limits_of(.Some(s), .None, 7)) == "3.0 43200 1799249850000|none|free|7"
+}
+
+// Rust: another_limit_and_a_snapshot_without_windows_tell_nothing_and_a_missing_plan_stays
+test "another limit and a snapshot without windows tell nothing" {
+    let before = limits_of(.Some(j("{\"primary\":{\"usedPercent\":10},\"planType\":\"plus\"}")), .None, 1)
+    let other = j("{\"limitId\":\"codex_other\",\"primary\":{\"usedPercent\":50}}")
+    assert limits_of(.Some(other), before.clone(), 2).is_none()
+    let credits = j("{\"primary\":null,\"secondary\":null,\"credits\":{\"hasCredits\":true,\"unlimited\":false}}")
+    assert limits_of(.Some(credits), before.clone(), 2).is_none()
+    assert limits_of(.Some(gasho.json.Value.Null), before.clone(), 2).is_none()
+    let later = limits_of(.Some(j("{\"secondary\":{\"usedPercent\":20}}")), before.clone(), 3)
+    assert shown(later) == "none|20.0 -1 -1|plus|3"
+}
+
+priv fn minutes(w: str) -> str {
+    let q = j("{\"pools\":[{\"poolId\":\"codex\",\"meters\":[{\"meterId\":\"primary\",\"usedPercent\":1}]}]}")
+    let meter = j("{\"meterId\":\"primary\",\"usedPercent\":1}")
+    meter.set_str("window", w)
+    let pool = j("{\"poolId\":\"codex\"}")
+    pool.set("meters", gasho.json.Value.Arr([move meter]))
+    q.set("pools", gasho.json.Value.Arr([move pool]))
+    match limits_of_quota(q, .None, 0) {
+        .Some(l) => match l.primary { .Some(p) => "${p.minutes ?? -1}", .None => "none".clone() }
+        .None => "none".clone()
+    }
+}
+
+// Rust: codex_acps_quota_gives_the_windows_of_the_pool_codex_in_ms_with_the_plan_given
+test "codex-acp quota gives the windows of the pool codex" {
+    let q = j("{\"pools\":[ {\"poolId\":\"codex_other\",\"meters\":[{\"meterId\":\"primary\",\"usedPercent\":90,\"window\":\"PT5H\"}]}, {\"poolId\":\"codex\",\"meters\":[ {\"meterId\":\"secondary\",\"usedPercent\":3,\"window\":\"P7D\"}, {\"meterId\":\"primary\",\"usedPercent\":42.5,\"window\":\"PT5H\",\"resetsAt\":\"2026-12-20T18:00:00.000Z\"}]}, {\"poolId\":\"credits\",\"meters\":[{\"meterId\":\"balance\",\"unit\":\"credits\",\"remaining\":10}]}]}")
+    assert shown(limits_of_quota(q, .Some("plus".clone()), 7)) == "42.5 300 1797789600000|3.0 10080 -1|plus|7"
+    assert minutes("PT90M") == "90"
+    assert minutes("P1M") == "-1"
+    assert limits_of_quota(j("{\"pools\":[]}"), .Some("plus".clone()), 0).is_none()
+    assert limits_of_quota(j("{\"pools\":[{\"poolId\":\"codex\",\"state\":\"available\",\"meters\":[]}]}"), .None, 0).is_none()
+}
+
+priv fn percent_of(s: Option<gasho.json.Value>) -> str {
+    match s {
+        .Some(v) => match gasho.codex.map.at2(v, "primary", "usedPercent") {
+            .Some(p) => gasho.json.write(p)
+            .None => "none".clone()
+        }
+        .None => "none".clone()
+    }
+}
+
+// Rust: a_read_gives_the_snapshot_of_the_limit_codex
+test "a read gives the snapshot of the limit codex" {
+    let r = j("{\"rateLimits\":{\"limitId\":\"codex_other\",\"primary\":{\"usedPercent\":50}},\"rateLimitsByLimitId\":{\"codex\":{\"limitId\":\"codex\",\"primary\":{\"usedPercent\":5}}}}")
+    assert percent_of(snapshot_of_read(r)) == "5"
+    let old = j("{\"rateLimits\":{\"primary\":{\"usedPercent\":6}}}")
+    assert percent_of(snapshot_of_read(old)) == "6"
+}
