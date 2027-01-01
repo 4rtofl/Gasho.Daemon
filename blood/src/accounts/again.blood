@@ -184,7 +184,7 @@ pub fn Book.probe_job(mut b: Book, agent: Agent, login_id: str) -> ProbeJob need
     ProbeJob { agent: agent, login_id: login_id.clone(), row: b.row(agent, id), rows: rows, default: b.default_id(agent), home: b.row(agent, HOME), o: b.o.clone() }
 }
 
-pub fn probe(job: ProbeJob) -> Probed needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+pub fn probe(job: ProbeJob) -> Probed needs { std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     let state = read_state(job.o, job.agent, job.row)
     let identity: Option<Vec<str>> = .None
     let same: Option<str> = .None

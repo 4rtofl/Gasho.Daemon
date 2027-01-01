@@ -522,7 +522,8 @@ pub fn rename_flow(c: Ctx, move r: SentRename) -> gasho.proto.CommandResult need
 
 /// Removes a session started from Gasho.
 pub fn remove_flow(c: Ctx, session_id: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    // unported: the sessions of Codex and the agents over ACP.
+    // Those of Codex and the agents over ACP are removed by their parts.
+    if removed_elsewhere(session_id) is .Some(r) { return r.clone() }
     if record_of(session_id).is_none() { return failed("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。") }
     // One going to sleep or coming back is removed as what it turns out to be.
     settled_asleep(session_id)

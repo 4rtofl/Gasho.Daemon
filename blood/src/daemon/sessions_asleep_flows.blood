@@ -18,7 +18,7 @@ pub enum AsleepFlow {
     StopTasks { id: str, task_id: Option<str>, to: ReplyTo }
 }
 
-pub fn run_asleep_flow(c: Ctx, move flow: AsleepFlow) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn run_asleep_flow(c: Ctx, move flow: AsleepFlow) needs { Main, Tty, std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     match move flow {
         .HibernateIdle { after_ms } => hibernate_idle(c, after_ms)
         .Wake { id, run } => { let _ = run_wake(c, id, run) }
@@ -128,7 +128,7 @@ pub fn hibernate_idle(c: Ctx, after_ms: i64) needs { Main, Tty, std.sys.Fs, std.
     for id in ids {
         if ready_to_hibernate(c, id, after_ms) is .Some(mode) { hibernate(c, id, mode, .Plain) }
     }
-    // unported: hibernate_idle of codex, antigravity, qwen and codex_acp (no session of theirs is kept yet).
+    // The other agents' sessions are let go by their parts (antigravity.intercept).
     asleep_done(.SweepDone)
 }
 
@@ -500,8 +500,8 @@ priv fn fork_source(c: Ctx, session_id: str, source: gasho.managed.ManagedSessio
 pub fn resume_flow(c: Ctx, session_id: str, move account: Option<str>, open: bool) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let file = gasho.sessions.transcript.find_transcript(c.claude_dir, session_id)
     if file.is_none() && !open {
-        // unported: resume_antigravity and resume_codex: a conversation Claude Code has no transcript for is theirs.
-        return failed("${gasho.sessions.history.NO_RECORD}（unported: Codex と Antigravity の会話は開き直せません）")
+        // A conversation Claude Code has no transcript for is the other agents': antigravity.intercept takes it before.
+        return failed(gasho.sessions.history.NO_RECORD)
     }
     if !yes(Ask.CanLaunch) { return failed(NO_TERMINAL) }
     // Open in two processes, the conversation would be written by both.
@@ -572,7 +572,7 @@ priv fn copy_opt(v: Option<str>) -> Option<str> { match v { .Some(x) => .Some(x.
 
 /// session.switchAccount once nothing refuses it (see switch_checked): hibernated, and brought back with `account`, or
 /// with the account it had if it cannot.
-pub fn switch_flow(c: Ctx, id: str, move had: Option<str>, account: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn switch_flow(c: Ctx, id: str, move had: Option<str>, account: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     match asleep_ask(.AccountRow(account.clone())) {
         .Asleep(.Row(o, row)) => if !gasho.accounts.logged_in(o, .Claude, row) { return failed(NOT_LOGGED_IN) }
         _ => {}

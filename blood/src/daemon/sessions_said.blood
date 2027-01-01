@@ -283,18 +283,54 @@ pub fn last_steps(entries: [gasho.proto.TranscriptEntry]) -> Option<gasho.json.V
 // ---- of a session ---------------------------------------------------------------------------------------------------
 
 /// The entries of a session's conversation just before the entry `before` (its last ones without it), and where they
-/// start. unported: the pages of Codex and ACP sessions.
+/// start. Codex's and the agents' over ACP are read from the entries kept of them (add_records).
 priv fn page_before(mut d: gasho.daemon.Daemon, id: str, before: Option<i64>) -> Result<ReadPage, str> needs { std.sys.Fs, std.sys.Clock } {
+    if codex_has(d, id) { return .Ok(record_page(d.codex.records, id, before)) }
+    if acp_has(d, id) { return .Ok(record_page(d.antigravity.records, id, before)) }
     let page = transcript_page(mut d, id, before, PAGE)
     if page.error is .Some(e) { return .Err(not_read(e)) }
     .Ok(move page)
 }
 
-/// Whether the last turn of the session `id` was cut. Not told of Claude Code's sessions. unported: the pages of Codex
-/// and ACP sessions.
-pub fn was_turn_cut(mut d: gasho.daemon.Daemon, id: str) -> bool {
-    note_unported(mut d, "was_turn_cut (the pages of Codex and ACP sessions)")
-    false
+/// Whether the last turn of the session `id` was cut: the person stopped it, or its agent stopped with gasho-daemon. Not
+/// told of Claude Code's sessions.
+pub fn was_turn_cut(mut d: gasho.daemon.Daemon, id: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !codex_has(d, id) && !acp_has(d, id) { return false }
+    match page_before(mut d, id, .None) {
+        .Ok(p) => ends_cut(p.entries.view_of())
+        .Err(_) => false
+    }
+}
+
+/// `entries` added to what is kept of a conversation, each in the place of one with its id, and at most `kept` of them.
+pub fn add_records(move had: Vec<gasho.proto.TranscriptEntry>, entries: Vec<gasho.proto.TranscriptEntry>, kept: u64) -> Vec<gasho.proto.TranscriptEntry> {
+    let all = move had
+    for e in entries {
+        let at: Option<u64> = .None
+        let n = all.len()
+        let from = if n > 50 { n - 50 } else { 0u64 }
+        for i in from..n {
+            if all[i].uuid == e.uuid { at = .Some(i) }
+        }
+        match at {
+            .Some(i) => all[i] = e.clone()
+            .None => all.push(e.clone())
+        }
+    }
+    if all.len() <= kept { return all }
+    let out: Vec<gasho.proto.TranscriptEntry> = []
+    for i in (all.len() - kept)..all.len() { out.push(all[i].clone()) }
+    out
+}
+
+priv fn record_page(records: Map<str, Vec<gasho.proto.TranscriptEntry>>, id: str, before: Option<i64>) -> ReadPage {
+    let out: Vec<gasho.proto.TranscriptEntry> = []
+    let all: Vec<gasho.proto.TranscriptEntry> = match records.lookup(id) { .Some(x) => x.clone(), .None => Vec.new() }
+    let total = all.len().to_i64()
+    let end: i64 = match before { .Some(b) => if b < total { b } else { total }, .None => total }
+    let start: i64 = if end > PAGE { end - PAGE } else { 0i64 }
+    for i in start..end { out.push(all[i.to_u64()].clone()) }
+    ReadPage { entries: move out, start: start, total: total }
 }
 
 /// The record that the transcript of the session `id` of Claude Code ends with when it is an error of the API.

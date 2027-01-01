@@ -29,6 +29,8 @@ pub fn new_run(cfg: gasho.config.DaemonConfig) -> RunState {
     }
 }
 
+const NOT_THIS_AGENT: str = "このエージェントのセッションでは、プラグインからエージェントを動かせません。"
+
 /// The agent of a session and the account it runs with.
 pub struct SessionAgent {
     pub agent: gasho.proto.AgentKind
@@ -43,10 +45,16 @@ pub enum AgentOf {
 
 /// The agent of the session `session_id` and the account it runs with, or why it cannot be run.
 pub fn session_agent(mut d: gasho.daemon.Daemon, session_id: str) -> AgentOf {
-    if codex_has(d, session_id) { return .Not("unported: the accounts of Codex (daemon/codex)".clone()) }
-    if acp_has(d, session_id) {
-        // unported: which ACP agent it is and its account (acp.rs): only Antigravity can be run.
-        return .Not("unported: the sessions of ACP agents (daemon/acp)".clone())
+    for i in d.codex.infos {
+        if i.session_id == session_id {
+            let account: str = match i.account { .Some(a) => a.clone(), .None => d.accounts.book.default_id(.Codex) }
+            return .Found(SessionAgent { agent: .Codex, account: move account })
+        }
+    }
+    if gasho.daemon.antigravity.info_of(d.antigravity, session_id) is .Some(i) {
+        if i.agent != .Some(.Antigravity) { return .Not(NOT_THIS_AGENT.clone()) }
+        let saved: Option<str> = match i.account { .Some(a) => .Some(a.clone()), .None => .None }
+        return .Found(SessionAgent { agent: .Antigravity, account: gasho.daemon.accounts.agy_account(d, saved) })
     }
     if tracked_index(d, session_id).is_none() { return .Not(NO_SESSION.clone()) }
     .Found(SessionAgent { agent: .Claude, account: gasho.daemon.accounts.claude_account_of(d, session_id) })
@@ -135,10 +143,9 @@ pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str
         .Not(why) => { return .No(.Say(move why)) }
     }
     if !gasho.ask_copy.is_copy_id(session_id) { return refused_say(gasho.ask_copy.BAD_ID) }
-    // unported: the model a session of Codex or Antigravity runs on (copy_model): none of them can be asked yet.
     let model: Option<str> = match found.agent {
         .Claude => options.model.clone()
-        _ => .None
+        _ => copy_model(d, found.agent, session_id)
     }
     if model is .Some(m) {
         if !gasho.ask_copy.is_model(m) { return refused_say(gasho.ask_copy.BAD_MODEL) }
@@ -183,7 +190,6 @@ pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str
 
 /// What the copies a gasho-daemon left in the middle take to be removed.
 pub fn sweep_job(d: gasho.daemon.Daemon) -> gasho.ask_copy.SweepJob needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
-    // unported: the sessions of ACP agents (never removed), with daemon/acp.
     let agys: Vec<gasho.ask_copy.SweepAgy> = []
     for id in d.accounts.book.ids(.Antigravity) {
         let spec = agent_run_spec(d, .Antigravity, id)
@@ -195,8 +201,49 @@ pub fn sweep_job(d: gasho.daemon.Daemon) -> gasho.ask_copy.SweepJob needs { std.
         claude_dir: d.cfg.claude_dir.clone(),
         agys: move agys,
         agy_default: d.accounts.book.default_id(.Antigravity),
-        sessions: Vec.new(),
+        sessions: acp_ids(d),
     }
+}
+
+/// The model a session of Codex or Antigravity runs on, as far as gasho-daemon knows it.
+priv fn copy_model(d: gasho.daemon.Daemon, agent: gasho.proto.AgentKind, session_id: str) -> Option<str> {
+    if agent == gasho.proto.AgentKind.Codex {
+        for i in d.codex.infos {
+            if i.session_id == session_id {
+                return match i.model { .Some(m) => if m.is_empty() { .None } else { .Some(m.clone()) }, .None => .None }
+            }
+        }
+        return .None
+    }
+    match gasho.daemon.antigravity.info_of(d.antigravity, session_id) {
+        .Some(i) => match i.model { .Some(m) => if m.is_empty() { .None } else { .Some(m.clone()) }, .None => .None }
+        .None => .None
+    }
+}
+
+/// The ids of the sessions of the agents over ACP, whose conversations are theirs: those loaded, and those their files
+/// keep, which may not have been read into memory yet.
+priv fn acp_ids(d: gasho.daemon.Daemon) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for i in d.antigravity.agy { out.push(i.session_id.clone()) }
+    for i in d.antigravity.qwen { out.push(i.session_id.clone()) }
+    for i in d.antigravity.codex { out.push(i.session_id.clone()) }
+    for name in ["antigravity-sessions.json", "qwen-sessions.json", "codex-acp-sessions.json"] {
+        let file = gasho.util.join(d.cfg.state_dir, name.clone())
+        if gasho.fsx.read_text(file) is .Some(text) {
+            let first = true
+            for part in text.split("\"sessionId\":\"") {
+                if !first {
+                    for id in part.split("\"") {
+                        out.push(id.clone())
+                        break
+                    }
+                }
+                first = false
+            }
+        }
+    }
+    out
 }
 
 /// The homes whose ~/.gemini may hold the conversations of an agy of the account: "home"'s, which every account links

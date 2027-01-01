@@ -37,7 +37,7 @@ struct FlowJob {
     flow: Flow
 }
 
-pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     match move flow {
         .Launch { r, to } => {
             let result = launch_flow(c, move r)
@@ -103,7 +103,7 @@ pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.
     }
 }
 
-priv fn flow_work(move job: FlowJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C } {
+priv fn flow_work(move job: FlowJob) needs { std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C } {
     let FlowJob { post, c, flow } = move job
     provide { std.mem.Arena } {
         let own = gasho.terminals.own_clean_env()
@@ -715,6 +715,7 @@ pub fn answer_request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
             let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Runner(RunnerEvent.Replied { ticket: ticket, result: move result })), { move e => gasho.daemon.drop_event(move e) })
             gasho.rt.done(move post)
         }
+        .HandedOn(id) => { let _ = d.sessions.launch.handed.put(id.clone(), move result) }
         .Nobody => {}
     }
 }

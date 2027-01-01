@@ -31,6 +31,8 @@ pub struct LoginProc {
     /// Codex: its app-server (one), and the login it started there.
     pub rpcs: Vec<Rpc>
     pub codex_login: str
+    /// Codex over codex-acp: its login.
+    pub acps: Option<AcpLogin>
     /// Claude Code, Antigravity: on a terminal (one), waiting for the code.
     pub terms: Vec<Term>
 }
@@ -48,7 +50,7 @@ pub enum Outcome {
 }
 
 /// Starts the CLI of the login and waits for the URL it shows.
-pub fn login_open(job: LoginJob) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { Refused } {
+pub fn login_open(job: LoginJob) -> Opened needs { std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { Refused } {
     match job.agent {
         .Claude => open_terminal_login(job, job.o.claude_bin, ["auth", "login", "--claudeai"])?
         .Antigravity => open_terminal_login(job, job.o.agy_bin, ["login", "--no-browser"])?
@@ -73,7 +75,7 @@ priv fn open_terminal_login(job: LoginJob, bin: str, args: Vec<str>) -> Opened n
     }
     let url = wait_for_url(mut term, job.agent)
     match url {
-        .Some(u) => Opened { proc: LoginProc { rpcs: Vec.new(), codex_login: "".clone(), terms: [move term] }, shown: Shown { url: u.clone(), user_code: .None, needs_code: true } }
+        .Some(u) => Opened { proc: LoginProc { rpcs: Vec.new(), codex_login: "".clone(), acps: .None, terms: [move term] }, shown: Shown { url: u.clone(), user_code: .None, needs_code: true } }
         .None => {
             let cli = if claude { "claude auth login".clone() } else { "agy login".clone() }
             gasho.util.log("$cli gave no URL: ${said(term.output(), .None)}")
@@ -99,8 +101,15 @@ priv fn wait_for_url(mut term: Term, agent: Agent) -> Option<str> needs { std.sy
     .None
 }
 
-priv fn open_codex_login(job: LoginJob) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { Refused } {
-    note_codex_acp(job.o, job.env)
+priv fn open_codex_login(job: LoginJob) -> Opened needs { std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { Refused } {
+    match codex_acp_of(job.o, job.env) {
+        .Some(a) => {
+            let started = acp_start_login(move a, URL_WAIT_MS)?
+            let AcpLoginStarted { login, shown } = move started
+            return Opened { proc: LoginProc { rpcs: Vec.new(), codex_login: "".clone(), acps: .Some(move login), terms: Vec.new() }, shown: Shown { url: shown.url.clone(), user_code: .Some(shown.code.clone()), needs_code: false } }
+        }
+        .None => {}
+    }
     let rpc = match try { start_rpc(job.o.codex_bin, cli_env(job.env), false)? } {
         .Ok(r) => r
         .Err(e) => {
@@ -122,7 +131,7 @@ priv fn open_codex_login(job: LoginJob) -> Opened needs { std.sys.Fs, std.sys.Pr
         .Some(codex_login) => match answer.str_at("verificationUrl") {
             .Some(url) => match answer.str_at("userCode") {
                 .Some(code) => {
-                    return Opened { proc: LoginProc { rpcs: [move rpc], codex_login: codex_login.clone(), terms: Vec.new() }, shown: Shown { url: url.clone(), user_code: .Some(code.clone()), needs_code: false } }
+                    return Opened { proc: LoginProc { rpcs: [move rpc], codex_login: codex_login.clone(), acps: .None, terms: Vec.new() }, shown: Shown { url: url.clone(), user_code: .Some(code.clone()), needs_code: false } }
                 }
                 .None => {}
             }
@@ -174,6 +183,18 @@ pub fn LoginProc.type_code(mut p: LoginProc, agent: Agent, code: str) -> Outcome
 
 /// Codex: what came of the login within `ms`; None while it goes on.
 pub fn LoginProc.wait_codex(mut p: LoginProc, ms: u64) -> Option<Outcome> needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    if p.acps is .Some(a) {
+        return match a.wait(ms) {
+            .None => .None
+            .Some(r) => match r {
+                .Ok(_) => .Some(Outcome.Done)
+                .Err(e) => {
+                    gasho.util.log("Codex's login failed ${redacted(e)}")
+                    .Some(Outcome.Failed { message: "Codex にログインできませんでした。".clone(), ended: true })
+                }
+            }
+        }
+    }
     if p.rpcs.is_empty() { return .None }
     let note = match p.rpcs[0].notification(ms) {
         .Some(n) => n
@@ -194,6 +215,7 @@ pub fn LoginProc.wait_codex(mut p: LoginProc, ms: u64) -> Option<Outcome> needs 
 
 /// The login is given up: Codex is told to cancel it.
 pub fn LoginProc.cancel(mut p: LoginProc) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    if p.acps is .Some(a) { a.cancel() }
     if p.rpcs.is_empty() { return }
     let params = gasho.json.object_new()
     params.set_str("loginId", p.codex_login)
@@ -201,8 +223,12 @@ pub fn LoginProc.cancel(mut p: LoginProc) needs { std.sys.Process, std.sys.Clock
 }
 
 /// Stops the CLI, and what it started.
-pub fn LoginProc.close(move p: LoginProc) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
-    let LoginProc { rpcs, codex_login: _, terms } = move p
+pub fn LoginProc.close(move p: LoginProc) needs { std.sys.Threads, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let LoginProc { rpcs, codex_login: _, acps, terms } = move p
+    match move acps {
+        .Some(login) => login.close()
+        .None => {}
+    }
     for rpc in move rpcs { rpc.close() }
     let t = move terms
     while t.try_pop() is .Some(term) { term.close() }

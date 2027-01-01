@@ -119,6 +119,20 @@ pub fn Waiting.wait(move w: Waiting) -> gasho.json.Value fails { gasho.codex.rpc
     }
 }
 
+/// The answer if it has come (the error's words): None while it is waited for.
+pub fn Waiting.poll(w: Waiting) -> Option<Result<gasho.json.Value, str>> {
+    match w.ch.try_recv() {
+        .Ok(a) => {
+            if a.error is .Some(e) { return .Some(.Err(e.message.clone())) }
+            .Some(.Ok(match a.result { .Some(v) => v.clone(), .None => gasho.json.Value.Null }))
+        }
+        .Err(e) => match e {
+            .Empty => .None
+            .Closed => .Some(.Err(w.lost.clone()))
+        }
+    }
+}
+
 /// The answer is not waited for.
 pub fn Waiting.forget(move w: Waiting) {
     let Waiting { ch, lost: _ } = move w
@@ -202,6 +216,11 @@ priv fn Rpc.begin_with(r: Rpc, method: str, move params: gasho.json.Value, timeo
 /// Sends a request: where its answer comes.
 pub fn Rpc.begin(r: Rpc, method: str, move params: gasho.json.Value) -> Waiting needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
     r.begin_with(method, move params, 0, 0, 0)?
+}
+
+/// `request_cancellable`, whose answer is polled for (Waiting.poll).
+pub fn Rpc.begin_cancellable(r: Rpc, method: str, move params: gasho.json.Value, token: u64, after_ms: u64) -> Waiting needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    r.begin_with(method, move params, 0, token, after_ms)?
 }
 
 /// Sends a request; waits for its answer `timeout_ms` at most (0: for ever, a turn takes as long as it takes).

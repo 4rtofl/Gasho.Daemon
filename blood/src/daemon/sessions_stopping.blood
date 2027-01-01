@@ -81,6 +81,27 @@ pub fn interrupt_flow(c: Ctx, session_id: str) -> gasho.proto.CommandResult need
     ok_result()
 }
 
+/// What the stop of a session of Codex or over ACP answered, waited for.
+priv fn handed_interrupted(id: str) -> gasho.proto.CommandResult needs { Main, Tty } {
+    let until = Tty.now() + HANDED_ON_WAIT
+    loop {
+        if stop_ask(.HandedResult(id.clone())) is .Asleep(.Settled(.Some(r))) { return r.clone() }
+        if Tty.now() >= until { return failed("止めようとしましたが、まだ作業中か、待っている入力があります。") }
+        Tty.sleep(HANDED_ON_STEP)
+    }
+}
+
+/// Removes the session `id` if it is one of Codex's or over ACP; None: it is neither.
+pub fn removed_elsewhere(id: str) -> Option<gasho.proto.CommandResult> needs { Main, Tty } {
+    if !(stop_ask(.OtherRemove(id.clone())) is .Asleep(.Settled(.Some(_)))) { return .None }
+    let until = Tty.now() + 60000
+    loop {
+        if stop_ask(.HandedResult(id.clone())) is .Asleep(.Settled(.Some(r))) { return .Some(r.clone()) }
+        if Tty.now() >= until { return .Some(failed("セッションを削除できませんでした。")) }
+        Tty.sleep(HANDED_ON_STEP)
+    }
+}
+
 priv fn handed_on_look(id: str) -> (Option<gasho.proto.SessionStatus>, Option<i64>, bool, bool) needs { Main } {
     match stop_ask(.HandedOnLook(id.clone())) {
         .Asleep(.Look { status, claude, waits, asleep }) => (status, claude, waits, asleep)
@@ -92,8 +113,10 @@ priv fn handed_on_look(id: str) -> (Option<gasho.proto.SessionStatus>, Option<i6
 /// go on by itself once its usage limit is reset. One that does nothing is left as it is. What may have it go on later all
 /// the same, for the person; or why it may still work. (Called by the orchestration's handoff, which others port.)
 pub fn stop_handed_on(c: Ctx, id: str) -> Result<Option<str>, str> needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    // unported: codex.interrupt and acp.interrupt (the sessions of Codex and the agents over ACP).
-    let r = interrupt_flow(c, id)
+    let r = match stop_ask(.HandedInterrupt(id.clone())) {
+        .Asleep(.Settled(.Some(_))) => handed_interrupted(id)
+        _ => interrupt_flow(c, id)
+    }
     let error: str = match r.error { .Some(e) => e.clone(), .None => "".clone() }
     let background = error == ONLY_BACKGROUND
     if r.error.is_some() && error != NOT_WORKING && error != ONLY_BACKGROUND { return .Err(error) }

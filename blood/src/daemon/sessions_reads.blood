@@ -189,12 +189,13 @@ pub fn history(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
     for t in d.sessions.tracked {
         let _ = open.insert(t.session_id.clone())
     }
-    if gasho.daemon.antigravity.available(d.antigravity) { let _ = d.antigravity.histories.put(request_id.clone(), (gasho.util.resolve(cwd), subfolders)) }
+    let codex = match d.codex.info { .Some(i) => i.status == .Available, .None => false }
+    if codex || gasho.daemon.antigravity.available(d.antigravity) { let _ = d.antigravity.histories.put(request_id.clone(), (gasho.util.resolve(cwd), subfolders)) }
     let job = HistoryJob { post: gasho.rt.post(l), request_id: request_id.clone(), claude_dir: d.cfg.claude_dir.clone(), folder: gasho.util.resolve(cwd), subfolders: subfolders, open: move open }
     let _ = gasho.rt.spawn(mut l, move job, history_work, history_lost)
 }
 
-/// Claude Code's conversations are read: those of Antigravity and Qwen Code are added to them.
+/// Claude Code's conversations are read: those of the other agents are added to them.
 pub fn history_done(mut d: gasho.daemon.Daemon, request_id: str, move conversations: Vec<gasho.proto.PastConversation>) needs { std.sys.Stdio, std.sys.Clock } {
     if d.antigravity.histories.remove(request_id) is .Some(of) {
         d.antigravity.requests.push(gasho.daemon.antigravity.Request.History { request_id: request_id.clone(), conversations: move conversations, folder: of.0.clone(), subfolders: of.1 })
@@ -205,7 +206,6 @@ pub fn history_done(mut d: gasho.daemon.Daemon, request_id: str, move conversati
 }
 
 pub fn history_listed(mut d: gasho.daemon.Daemon, request_id: str, move conversations: Vec<gasho.proto.PastConversation>, move more: Vec<gasho.proto.PastConversation>) needs { std.sys.Stdio, std.sys.Clock } {
-    note_unported(mut d, "the past conversations of Codex (codex_history)")
     let result = ok_result()
     result.history = .Some(gasho.sessions.history.merged(move conversations, more, gasho.sessions.history.HISTORY_LIMIT))
     command_result(mut d, request_id, move result)
@@ -262,7 +262,7 @@ struct LimitsJob {
     o: gasho.accounts.Options
 }
 
-priv fn limits_work(move job: LimitsJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+priv fn limits_work(move job: LimitsJob) needs { std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
     let LimitsJob { post, agent, account, id, agy, env, o } = move job
     let codex: Option<gasho.proto.CodexLimits> = .None
     let antigravity: Option<gasho.proto.AntigravityUsage> = .None
@@ -278,7 +278,19 @@ priv fn limits_work(move job: LimitsJob) needs { std.sys.Fs, std.sys.Process, st
             }
             antigravity = .Some(gasho.accounts.agy_usage_of(out, gasho.time.now_ms()))
         } else {
-            match try gasho.accounts.read_codex_limits_of(o, env) {
+            // Over codex-acp (the setting codex-acp), its quota, read on a process of its own for the account.
+            match gasho.accounts.read_codex_quota(o, env, .None) {
+                .Some(r) => match r {
+                    .Ok(l) => match l {
+                        .Some(l) => codex = .Some(l.clone())
+                        .None => error = .Some(CODEX_NO_LIMITS.clone())
+                    }
+                    .Err(e) => {
+                        gasho.util.log("codex-acp did not tell the usage limits of the account $id $e")
+                        error = .Some(CODEX_NOT_READ.clone())
+                    }
+                }
+                .None => match try gasho.accounts.read_codex_limits_of(o, env) {
                 .Ok(answer) => match gasho.accounts.limits_of_snapshot(gasho.accounts.snapshot_of_read(answer), .None, gasho.time.now_ms()) {
                     .Some(l) => codex = .Some(l.clone())
                     .None => error = .Some(CODEX_NO_LIMITS.clone())
@@ -287,6 +299,7 @@ priv fn limits_work(move job: LimitsJob) needs { std.sys.Fs, std.sys.Process, st
                     gasho.util.log("Codex did not tell the usage limits of the account $id ${e.message}")
                     error = .Some(CODEX_NOT_READ.clone())
                 }
+            }
             }
         }
     }
@@ -370,8 +383,6 @@ pub fn usage_get(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
                     return
                 }
             }
-        } else {
-            gasho.accounts.note_codex_acp(d.accounts.book.o, d.accounts.book.env(kind, id))
         }
         let job = LimitsJob { post: gasho.rt.post(l), agent: move agent, account: move account, id: id.clone(), agy: agy, env: d.accounts.book.env(kind, id), o: d.accounts.book.o.clone() }
         let _ = gasho.rt.spawn(mut l, move job, limits_work, limits_lost)
@@ -535,8 +546,6 @@ priv fn sessions_line(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> 
 
 /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
 pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> Vec<gasho.json.Value> needs { std.sys.Fs } {
-    // unported: the sessions of Codex and the agents over ACP.
-    note_unported(mut d, "the other agents in session.list")
     let copy = d.sessions.tracked.clone()
     // What the files say now is what the sessions wait on now.
     for i in 0..copy.len() {
@@ -607,10 +616,12 @@ priv fn folder_name(path: str) -> str {
     name
 }
 
-/// Antigravity's and Qwen Code's sessions in `session.list`. unported: those of Codex and codex-acp.
+/// The sessions of Codex and the agents over ACP in `session.list`.
 priv fn list_acp(mut d: gasho.daemon.Daemon, mut out: Vec<gasho.json.Value>) needs { std.sys.Fs } {
-    let all: Vec<gasho.proto.SessionInfo> = d.antigravity.agy.clone()
+    let all: Vec<gasho.proto.SessionInfo> = d.codex.infos.clone()
+    for s in d.antigravity.agy { all.push(s.clone()) }
     for s in d.antigravity.qwen { all.push(s.clone()) }
+    for s in d.antigravity.codex { all.push(s.clone()) }
     for s in all {
         let id = s.session_id.clone()
         let name: str = match s.name { .Some(n) => n.clone(), .None => folder_name(s.cwd) }

@@ -41,12 +41,15 @@ pub struct State {
     pub titles: Vec<(str, str)>
     /// The turn each thread last began, what a title is made for.
     pub last_turns: Map<str, gasho.proto.TranscriptTurn>
+    /// The latest entries of each thread's conversation, as they were appended: what the main thread reads of what was
+    /// said (sessions_said).
+    pub records: Map<str, Vec<gasho.proto.TranscriptEntry>>
     /// The timers that came due, done in `flush`.
     pub due: Vec<str>
 }
 
 pub fn new() -> State {
-    State { infos: Vec.new(), models: .None, info: .None, accounts: "".clone(), requests: Vec.new(), asked: Vec.new(), changed: false, models_changed: false, titles: Vec.new(), last_turns: Map.new(), due: Vec.new() }
+    State { infos: Vec.new(), models: .None, info: .None, accounts: "".clone(), requests: Vec.new(), asked: Vec.new(), changed: false, models_changed: false, titles: Vec.new(), last_turns: Map.new(), records: Map.new(), due: Vec.new() }
 }
 
 pub enum Asked {
@@ -57,6 +60,16 @@ pub enum Asked {
     Fork { id: str, name: Option<str>, chrome: bool, account: Option<str>, to: gasho.daemon.sessions.ReplyTo }
     /// A thread among the past conversations opened again (resume_codex).
     Resume { id: str, account: Option<str>, to: gasho.daemon.sessions.ReplyTo }
+    /// A start over the app-server that codex-acp was asked for first and not found.
+    ServerLaunch { a: gasho.codex.sessions.Launch, dir: str, chat: bool, to: gasho.daemon.sessions.ReplyTo }
+    /// Codex's threads among a folder's past conversations, added to those of the other agents.
+    History { request_id: str, conversations: Vec<gasho.proto.PastConversation>, more: Vec<gasho.proto.PastConversation>, folder: str, subfolders: bool, running: Set<str> }
+    /// The threads that nobody uses are let go (asleep.rs hibernate_idle).
+    Hibernate { after_ms: i64 }
+    /// A thread stopped for the session that its work is handed on to.
+    Interrupt { id: str, to: gasho.daemon.sessions.ReplyTo }
+    /// An account logged out (log_codex_out): its threads stop first, and go on with `to` (itself if it was not).
+    LogOut { job: gasho.accounts.LogoutJob, reply: gasho.daemon.accounts.Reply, account: str, to: str, stopped: i64 }
 }
 
 /// The folder of the session `id` of Codex's.
@@ -80,6 +93,7 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         .TranscriptGet(q) => has(d.codex, q.session_id)
         .SessionSkills(q) => has(d.codex, q.session_id)
         .SessionInterrupt(q) => has(d.codex, q.session_id)
+        .SessionCancelInput(q) => has(d.codex, q.session_id)
         .SessionStopTask(q) => has(d.codex, q.session_id)
         .SessionWake(q) => has(d.codex, q.session_id)
         .PermissionAnswer(q) => has(d.codex, q.session_id)
@@ -255,6 +269,11 @@ priv fn answer_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
             }
         }
         .Resume { id, account, to } => run_job(mut d, mut l, c, .Resume { to: move to, thread_id: id.clone(), account: move account, folders: chat_folders_of(d) })
+        .Hibernate { after_ms } => run_job(mut d, mut l, c, .Hibernate { after_ms: after_ms })
+        .Interrupt { id, to } => run_job(mut d, mut l, c, .Interrupt { id: id, to: move to })
+        .LogOut { job, reply, account, to, stopped } => run_job(mut d, mut l, c, .LogOut { job: move job, reply: reply, account: account, to: to, stopped: stopped })
+        .ServerLaunch { a, dir, chat, to } => run_job(mut d, mut l, c, .Launch { to: move to, dir: dir, chat: chat, a: move a })
+        .History { request_id, conversations, more, folder, subfolders, running } => run_job(mut d, mut l, c, .History { request_id: request_id, conversations: move conversations, more: move more, folder: folder, subfolders: subfolders, running: move running })
     }
 }
 
@@ -351,7 +370,6 @@ priv fn launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
             return
         }
     }
-    // unported: over codex-acp while the setting codex-acp is on (the sessions of the agents over ACP, blood-agents).
     // The screen's effort level is one of Claude Code's: Codex goes on at its own default. An alias of Claude Code's
     // names no model of Codex's.
     let model: Option<str> = match q.model {
@@ -389,6 +407,11 @@ priv fn launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
         chat: chat,
         options: move options,
         account: .Some(account),
+    }
+    // Over codex-acp while the setting codex-acp is on and codex-acp is found; else over the app-server.
+    if gasho.settings.read(d.cfg.state_dir).codex_acp {
+        d.antigravity.requests.push(gasho.daemon.antigravity.Request.CodexLaunch { a: move a, dir: dir, chat: chat, to: move to })
+        return
     }
     run_job(mut d, mut l, c, .Launch { to: move to, dir: dir, chat: chat, a: move a })
 }
@@ -489,6 +512,10 @@ enum Work {
     Remove { to: gasho.daemon.sessions.ReplyTo, session_id: str }
     Fork { to: gasho.daemon.sessions.ReplyTo, session_id: str, name: Option<str>, account: Option<str> }
     Resume { to: gasho.daemon.sessions.ReplyTo, thread_id: str, account: Option<str>, folders: gasho.sessions.chat.ChatFolders }
+    History { request_id: str, conversations: Vec<gasho.proto.PastConversation>, more: Vec<gasho.proto.PastConversation>, folder: str, subfolders: bool, running: Set<str> }
+    Hibernate { after_ms: i64 }
+    Interrupt { id: str, to: gasho.daemon.sessions.ReplyTo }
+    LogOut { job: gasho.accounts.LogoutJob, reply: gasho.daemon.accounts.Reply, account: str, to: str, stopped: i64 }
     Hub(gasho.proto.HubToDaemon)
 }
 
@@ -568,6 +595,27 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             answered(post, move to, move r)
         }
         .Remove { to, session_id } => answered(post, move to, s.remove(session_id))
+        .Interrupt { id, to } => answered(post, move to, s.interrupt(id))
+        .LogOut { job, reply, account, to, stopped } => {
+            let halted = s.stop_account(account).to_i64()
+            let ran = gasho.accounts.run_logout(job)
+            let target: str = if ran.error is .None || account != gasho.accounts.HOME { to.clone() } else { account.clone() }
+            s.move_account(account, target)
+            let _ = gasho.rt.send(post, gasho.daemon.Event.Accounts(gasho.daemon.accounts.Event.LogoutRan { ran: move ran, reply: reply, stopped: stopped + halted }), { move x => gasho.daemon.drop_event(move x) })
+        }
+        .Hibernate { after_ms } => {
+            s.hibernate_idle(after_ms)
+            tell(post, .Loaded)
+        }
+        .History { request_id, conversations, more, folder, subfolders, running } => {
+            let all = more.clone()
+            for t in s.history(folder, subfolders, gasho.sessions.history.HISTORY_LIMIT, CODEX_HISTORY_WAIT_MS) {
+                if gasho.sessions.history.codex_conversation(t) is .Some(x) {
+                    if !running.contains(x.session_id) { all.push(x.clone()) }
+                }
+            }
+            let _ = gasho.rt.send(post, gasho.daemon.Event.Antigravity(gasho.daemon.antigravity.Event.History { request_id: request_id.clone(), conversations: conversations.clone(), more: move all }), { move e => gasho.daemon.drop_event(move e) })
+        }
         .Fork { to, session_id, name, account } => answered(post, move to, fork(s, session_id, name, account))
         .Resume { to, thread_id, account, folders } => {
             match try s.reopen(thread_id, folders, account) {
@@ -623,9 +671,25 @@ priv fn hub_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
         }
         .SessionSkills(q) => result_of(post, q.request_id, s.skills(q.session_id))
         .SessionInterrupt(q) => result_of(post, q.request_id, s.interrupt(q.session_id))
+        .SessionCancelInput(q) => {
+            let taken = s.cancel_input(q.session_id, q.input_id)
+            result_of(post, q.request_id, if taken { gasho.daemon.sessions.ok_result() } else { gasho.daemon.sessions.failed("この指示は、もう送ったため取り消せません。") })
+        }
         .SessionStopTask(q) => result_of(post, q.request_id, s.stop_task(q.session_id, q.task_id.clone()))
         .SessionFork(q) => result_of(post, q.request_id, fork(s, q.session_id, q.name.clone(), q.account.clone()))
         other => { let _ = other }
+    }
+}
+
+/// The name a fork of `source` is given: `name` if it has one, else the source's with "のフォーク".
+pub fn fork_name_of(source: gasho.proto.SessionInfo, name: Option<str>) -> Result<str, str> {
+    let asked: str = match name {
+        .Some(n) => if gasho.js.trim(n).is_empty() { fork_source_name(source) } else { n.clone() }
+        .None => fork_source_name(source)
+    }
+    match gasho.managed.session_name(asked) {
+        .Ok(n) => .Ok(n.clone())
+        .Err(e) => .Err(e.clone())
     }
 }
 
@@ -635,11 +699,7 @@ priv fn fork(s: gasho.codex.sessions.Sessions, session_id: str, name: Option<str
         if i.session_id == session_id { found = .Some(i.clone()) }
     }
     let source = match move found { .Some(i) => move i, .None => { return failure("このセッションは見つかりません。") } }
-    let asked: str = match name {
-        .Some(n) => if gasho.js.trim(n).is_empty() { fork_source_name(source) } else { n.clone() }
-        .None => fork_source_name(source)
-    }
-    let checked = match gasho.managed.session_name(asked) {
+    let checked = match fork_name_of(source, name) {
         .Ok(n) => n.clone()
         .Err(e) => { return failure(e) }
     }
@@ -764,7 +824,11 @@ priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
             }
             d.hub.send(gasho.proto.DaemonToHub.Hook(gasho.proto.DaemonToHubHook { event: move event }))
         }
-        .Append { id, entries } => d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptAppend(gasho.proto.DaemonToHubTranscriptAppend { entries: move entries, session_id: move id }))
+        .Append { id, entries } => {
+            let had: Vec<gasho.proto.TranscriptEntry> = match d.codex.records.remove(id.clone()) { .Some(x) => move x, .None => Vec.new() }
+            let _ = d.codex.records.put(id.clone(), gasho.daemon.sessions.add_records(move had, entries, 600u64))
+            d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptAppend(gasho.proto.DaemonToHubTranscriptAppend { entries: move entries, session_id: move id }))
+        }
         .Turn { id, turn } => {
             let _ = d.codex.last_turns.put(id.clone(), turn.clone())
             provide { std.mem.Arena } { gasho.daemon.sessions.tell_turn(mut d, id, move turn) }

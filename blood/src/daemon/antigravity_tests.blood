@@ -73,15 +73,15 @@ test "a chat of Antigravity is among its operations" {
 priv linear struct AgForward {
     post: gasho.rt.Post<gasho.daemon.Event>
     heard: std.sync.Channel<gasho.antigravity.Happened>
-    qwen: bool
+    who: Who
 }
 
 priv fn ag_forward(move f: AgForward) needs { gasho.c.C } {
-    let AgForward { post, heard, qwen } = move f
+    let AgForward { post, heard, who } = move f
     loop {
         match try heard.recv() {
             .Ok(h) => {
-                let _ = gasho.rt.send(post, gasho.daemon.Event.Antigravity(Event.Heard { qwen: qwen, h: move h }), { move e => gasho.daemon.drop_event(move e) })
+                let _ = gasho.rt.send(post, gasho.daemon.Event.Antigravity(Event.Heard { who: who, h: move h }), { move e => gasho.daemon.drop_event(move e) })
             }
             .Err(_) => break
         }
@@ -91,7 +91,7 @@ priv fn ag_forward(move f: AgForward) needs { gasho.c.C } {
 }
 
 priv fn ag_forward_lost(move f: AgForward) {
-    let AgForward { post, heard, qwen: _ } = move f
+    let AgForward { post, heard, who: _ } = move f
     gasho.rt.done(move post)
     heard.close_drain({ move h => let _ = h })
 }
@@ -106,10 +106,10 @@ priv linear struct AgFix {
     next: u64
 }
 
-priv fn ag_sessions(mut l: gasho.rt.Loop<gasho.daemon.Event>, fk: gasho.antigravity.Fk, state: str, flavor: gasho.antigravity.Flavor, qwen: bool) -> gasho.antigravity.Sessions needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+priv fn ag_sessions(mut l: gasho.rt.Loop<gasho.daemon.Event>, fk: gasho.antigravity.Fk, state: str, flavor: gasho.antigravity.Flavor, who: Who) -> gasho.antigravity.Sessions needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
     let rules: gasho.antigravity.Rules = .Marked
     let host = gasho.antigravity.Host {
-        file: gasho.util.join(state, if qwen { "qwen-sessions.json" } else { "antigravity-sessions.json" }),
+        file: gasho.util.join(state, match who { .Agy => "antigravity-sessions.json", .Qwen => "qwen-sessions.json", .Codex => "codex-acp-sessions.json" }),
         version: "9.9.9".clone(),
         rules: rules,
         mcp: .None,
@@ -127,7 +127,7 @@ priv fn ag_sessions(mut l: gasho.rt.Loop<gasho.daemon.Event>, fk: gasho.antigrav
     let heard = std.sync.Channel.unbounded<gasho.antigravity.Happened>()
     let sink = heard.sink()
     let sessions = gasho.antigravity.Sessions.new(flavor, move host, fk.launcher(), move sink, move relays)
-    let f = AgForward { post: gasho.rt.post(l), heard: move heard, qwen: qwen }
+    let f = AgForward { post: gasho.rt.post(l), heard: move heard, who: who }
     let _ = gasho.rt.spawn(mut l, move f, ag_forward, ag_forward_lost)
     sessions
 }
@@ -148,11 +148,12 @@ priv fn ag_fix(found: Option<gasho.proto.AgentStatus>) -> AgFix needs { std.sys.
     let fix = gasho.daemon.sessions.lt_fix(dir.path())
     let d = gasho.daemon.sessions.lt_daemon(fix)
     let fk = gasho.antigravity.Fk.start()
-    let agy = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.antigravity(), false)
-    let qwen = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.qwen(), true)
+    let agy = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.antigravity(), .Agy)
+    let qwen = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.qwen(), .Qwen)
+    let codex = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.codex.acp.flavor(), .Codex)
     if found is .Some(s) { d.antigravity.agy_info = .Some(ag_info(s)) }
     let folder = fix.folder.clone()
-    AgFix { dir: move dir, fk: move fk, d: move d, l: move l, a: Acps { agy: move agy, qwen: move qwen }, folder: folder, next: 100 }
+    AgFix { dir: move dir, fk: move fk, d: move d, l: move l, a: Acps { agy: move agy, qwen: move qwen, codex: move codex }, folder: folder, next: 100 }
 }
 
 /// The main loop for `ms`, as daemon.blood runs it for what these sessions need.

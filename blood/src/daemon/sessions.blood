@@ -386,7 +386,7 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     // Looked at every AUTOMATIONS_EVERY_MS, the first time after one.
     gasho.rt.after(mut l, "sessions.automations", "", AUTOMATIONS_EVERY_MS, AUTOMATIONS_EVERY_MS)
     gasho.daemon.screen.start_sweep(mut d, mut l)
-    note_unported(mut d, "prune_attachments (the other agents' sessions are not loaded yet) of daemon.rs's run")
+    prune_attachments(d)
     start_scheduled(mut d, mut l)
     provide { std.mem.Arena } { start_copies(mut d, mut l) }
     refresh_folders(mut d, mut l)

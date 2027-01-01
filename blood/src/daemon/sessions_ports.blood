@@ -38,7 +38,7 @@ pub fn codex_has(d: gasho.daemon.Daemon, id: str) -> bool {
     gasho.daemon.codex.has(d.codex, id)
 }
 
-/// Whether `id` is a session of Antigravity or Qwen Code. unported: those of codex-acp (not wired yet).
+/// Whether `id` is a session of an agent over ACP: Antigravity's, Qwen Code's, or Codex's over codex-acp.
 pub fn acp_has(d: gasho.daemon.Daemon, id: str) -> bool {
     gasho.daemon.antigravity.has(d.antigravity, id)
 }
@@ -77,6 +77,7 @@ pub fn agent_cwds(mut d: gasho.daemon.Daemon, mut cwds: Vec<str>) {
     for i in d.codex.infos { cwds.push(i.cwd.clone()) }
     for i in d.antigravity.agy { cwds.push(i.cwd.clone()) }
     for i in d.antigravity.qwen { cwds.push(i.cwd.clone()) }
+    for i in d.antigravity.codex { cwds.push(i.cwd.clone()) }
 }
 
 /// What a session of Codex can do from Gasho: files sent with an input, its skills, "!", forking, the work it runs in
@@ -103,8 +104,14 @@ pub fn agent_infos(mut d: gasho.daemon.Daemon, mut agents: gasho.proto.MachineAg
     if d.codex.info is .Some(i) {
         let info = i.clone()
         info.can_launch = .Some(true)
-        info.models = d.codex.models.clone()
-        info.operations = .Some(codex_operations(d.codex.models.clone()))
+        // While its sessions start over codex-acp, codex-acp's models, named as the app-server names them.
+        let models: Option<Vec<gasho.proto.AgentModel>> = if d.antigravity.codex_models.is_some() {
+            gasho.codex.acp.merge_models(d.antigravity.codex_models.clone(), d.codex.models.clone())
+        } else {
+            d.codex.models.clone()
+        }
+        info.models = models.clone()
+        info.operations = .Some(codex_operations(models))
         agents.codex = .Some(move info)
     }
     gasho.daemon.antigravity.add_agents(d.antigravity, mut agents)

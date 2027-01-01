@@ -162,7 +162,7 @@ priv fn read_command(rx: i32, mut pending: std.bytes.Bytes, ms: i64) -> Command 
     .Nothing
 }
 
-priv fn login_work(move w: LoginWork) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+priv fn login_work(move w: LoginWork) needs { std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
     provide { std.mem.Arena } {
         let LoginWork { post, job, rx, tx, reply } = move w
         match try { gasho.accounts.login_open(job)? } {
@@ -214,7 +214,7 @@ struct ProbeWork {
     reply: Reply
 }
 
-priv fn probe_work(move w: ProbeWork) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+priv fn probe_work(move w: ProbeWork) needs { std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
     let ProbeWork { post, job, reply } = move w
     let probed = provide { std.mem.Arena } { gasho.accounts.probe(job) }
     post_event(post, .Probed { probed: move probed, reply: reply })
@@ -230,17 +230,18 @@ struct LogoutWork {
     post: gasho.rt.Post<gasho.daemon.Event>
     job: gasho.accounts.LogoutJob
     reply: Reply
+    stopped: i64
 }
 
-priv fn logout_work(move w: LogoutWork) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
-    let LogoutWork { post, job, reply } = move w
+priv fn logout_work(move w: LogoutWork) needs { std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let LogoutWork { post, job, reply, stopped } = move w
     let ran = provide { std.mem.Arena } { gasho.accounts.run_logout(job) }
-    post_event(post, .LogoutRan { ran: move ran, reply: reply })
+    post_event(post, .LogoutRan { ran: move ran, reply: reply, stopped: stopped })
     gasho.rt.done(move post)
 }
 
 priv fn logout_lost(move w: LogoutWork) {
-    let LogoutWork { post, job: _, reply: _ } = move w
+    let LogoutWork { post, job: _, reply: _, stopped: _ } = move w
     gasho.rt.done(move post)
 }
 
@@ -251,7 +252,7 @@ struct StatesWork {
     rows: Vec<gasho.accounts.Row>
 }
 
-priv fn states_work(move w: StatesWork) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+priv fn states_work(move w: StatesWork) needs { std.sys.Fs, std.sys.Threads, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
     let StatesWork { post, o, agent, rows } = move w
     provide { std.mem.Arena } {
         let bin = match agent {
@@ -426,13 +427,31 @@ pub fn on_account_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho
                     if agent == gasho.accounts.Agent.Claude && r.force != .Some(true) && !d.accounts.book.is_api(r.account) {
                         in_use = sessions_with_account(d, r.account)
                     }
+                    if agent == gasho.accounts.Agent.Codex && r.force != .Some(true) {
+                        for i in d.codex.infos { if i.account == .Some(r.account.clone()) { in_use.push(i.session_id.clone()) } }
+                        for i in d.antigravity.codex { if i.account == .Some(r.account.clone()) { in_use.push(i.session_id.clone()) } }
+                    }
+                    if agent == gasho.accounts.Agent.Antigravity && r.force != .Some(true) {
+                        for i in d.antigravity.agy { if i.account == .Some(r.account.clone()) { in_use.push(i.session_id.clone()) } }
+                    }
                     if !in_use.is_empty() {
                         answer(mut d, reply, gasho.proto.CommandResult { error: .Some(IN_USE.clone()), ok: false, in_use: .Some(move in_use) })
                     } else {
                         match try { d.accounts.book.logout_begin(agent, r.account)? } {
                             .Ok(job) => {
-                                let work = LogoutWork { post: gasho.rt.post(l), job: job, reply: reply }
-                                let _ = gasho.rt.spawn(mut l, move work, logout_work, logout_lost)
+                                // The turns of the account's sessions that stop with its login.
+                                let stopped = busy_of(d, agent, r.account)
+                                if agent == gasho.accounts.Agent.Codex {
+                                    // Codex's threads and codex-acp's process of the account stop first; the app-server
+                                    // logs out, and they go on with the default (kept when it could not be).
+                                    let now = d.accounts.book.default_id(.Codex)
+                                    let to: str = if now == r.account { gasho.accounts.HOME.clone() } else { move now }
+                                    d.antigravity.requests.push(.MoveAccount { from: r.account.clone(), to: .Some(r.account.clone()), codex: true })
+                                    d.codex.asked.push(.LogOut { job: move job, reply: reply, account: r.account.clone(), to: move to, stopped: stopped })
+                                } else {
+                                    let work = LogoutWork { post: gasho.rt.post(l), job: job, reply: reply, stopped: stopped }
+                                    let _ = gasho.rt.spawn(mut l, move work, logout_work, logout_lost)
+                                }
                             }
                             .Err(e) => answer(mut d, reply, error_result(e.message))
                         }
@@ -542,8 +561,10 @@ pub fn on_account_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.d
                 }
             }
         }
-        .LogoutRan { ran, reply } => {
+        .LogoutRan { ran, reply, stopped: theirs } => {
             let agent = ran.agent
+            let id = ran.id.clone()
+            let out = ran.error.is_none() || id != gasho.accounts.HOME
             match try { d.accounts.book.logout_apply(ran)? } {
                 .Ok(default_changed_too) => {
                     tell(mut d)
@@ -551,7 +572,13 @@ pub fn on_account_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.d
                     gasho.daemon.sessions.emit_sessions(mut d)
                     let stopped = default_changed(mut d, mut l, agent, default_changed_too)
                     if !default_changed_too { after_login(mut d, mut l, agent) }
-                    let shown: Option<i64> = match stopped { .Some(n) => if n > 0 { .Some(n) } else { .None }, .None => .None }
+                    // The sessions of Antigravity of a logged-out account go on with the default.
+                    if agent == gasho.accounts.Agent.Antigravity && id != gasho.accounts.HOME && out {
+                        let to = d.accounts.book.default_id(.Antigravity)
+                        d.antigravity.requests.push(.MoveAccount { from: id.clone(), to: .Some(move to), codex: false })
+                    }
+                    let n = (stopped ?? 0) + theirs
+                    let shown: Option<i64> = if n > 0 { .Some(n) } else { .None }
                     answer(mut d, reply, gasho.proto.CommandResult { ok: true, stopped_turns: shown })
                 }
                 .Err(err) => answer(mut d, reply, error_result(err.message))
@@ -692,4 +719,17 @@ priv fn remove_api_control(mut d: gasho.daemon.Daemon, id: str) -> str needs { s
         }
         .Err(e) => gasho.control.failure(e.message)
     }
+}
+
+/// How many of the sessions of Codex or Antigravity with `account` have a turn that stops with its login.
+priv fn busy_of(d: gasho.daemon.Daemon, agent: gasho.accounts.Agent, account: str) -> i64 {
+    let n = 0
+    if agent == gasho.accounts.Agent.Codex {
+        for i in d.codex.infos { if i.account == .Some(account.clone()) && i.status == .Busy { n += 1 } }
+        for i in d.antigravity.codex { if i.account == .Some(account.clone()) && i.status == .Busy { n += 1 } }
+    }
+    if agent == gasho.accounts.Agent.Antigravity && account != gasho.accounts.HOME {
+        for i in d.antigravity.agy { if i.account == .Some(account.clone()) && i.status == .Busy { n += 1 } }
+    }
+    n
 }

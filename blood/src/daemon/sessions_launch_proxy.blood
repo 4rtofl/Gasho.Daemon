@@ -37,6 +37,8 @@ pub struct Launch {
     /// The sessions being opened again or given their tools (asleep.reopening).
     pub reopening: Set<str>
     pub starting: gasho.starting.Starting
+    /// What such stops answered, by the session.
+    pub handed: Map<str, gasho.proto.CommandResult>
     /// The refreshes that a flow waits for, by ticket, once they have ended.
     pub waited: Set<u64>
     pub ticket: u64
@@ -88,6 +90,7 @@ pub fn new_launch() -> Launch {
         end_wait_ms: REMOVE_WAIT_MS,
         reopening: std.Set.new(),
         starting: gasho.starting.Starting {},
+        handed: Map.new(),
         waited: std.Set.new(),
         ticket: 0u64,
         listed: Map.new(),
@@ -163,6 +166,9 @@ pub enum ReplyTo {
     ScreenLate { session_id: str }
     /// A step of an automation or of a Reaction (accounts_automations.blood), by its ticket.
     Runner(u64)
+    /// The stop of a session of Codex or over ACP whose work is handed on (sessions_stopping.stop_handed_on), which
+    /// waits for it.
+    HandedOn(str)
     Nobody
 }
 

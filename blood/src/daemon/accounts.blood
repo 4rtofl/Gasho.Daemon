@@ -49,7 +49,7 @@ pub enum Event {
     LoginShown { job: gasho.accounts.LoginJob, shown: Option<gasho.accounts.Shown>, error: str, commands: i32, reply: Reply }
     LoginOutcome { agent: gasho.accounts.Agent, login_id: str, outcome: gasho.accounts.Outcome }
     Probed { probed: gasho.accounts.Probed, reply: Reply }
-    LogoutRan { ran: gasho.accounts.LogoutRan, reply: Reply }
+    LogoutRan { ran: gasho.accounts.LogoutRan, reply: Reply, stopped: i64 }
     StatesRead { agent: gasho.accounts.Agent, read: Vec<gasho.accounts.ReadState>, here: bool }
     CatalogsRead { read: Vec<CatalogRead> }
 }
