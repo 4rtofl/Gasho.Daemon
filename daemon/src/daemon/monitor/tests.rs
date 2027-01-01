@@ -14,7 +14,7 @@ use gasho_protocol::{
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, sleep_until};
 
 use super::super::trial::tests::{last_of, make, make_with};
 use super::*;
@@ -636,29 +636,44 @@ async fn the_memory_told_is_as_before() {
     assert_eq!(t.fake.reads(), 0, "it does not read what the monitor reads");
 }
 
-// 8.
+/// Waits for `it` with the paused clock held, for what runs a program: that clock goes on by itself while the program
+/// runs, and is then ahead of it by any amount. What blocks holds it; 20 s of the real time at most.
+async fn with_the_clock_held<T>(it: impl Future<Output = T>) -> T {
+    let (done, held) = mpsc::channel::<()>();
+    let hold = tokio::task::spawn_blocking(move || held.recv_timeout(Duration::from_secs(20)).is_ok());
+    let found = it.await;
+    drop(done);
+    hold.await.unwrap();
+    found
+}
+
+// 8. One by one: on macOS a program is run to read it.
 #[tokio::test(start_paused = true)]
 async fn the_memory_is_told_every_15_s_whether_someone_looks_or_not() {
     let mut t = Trial::new();
-    let told = |t: &mut Trial| {
-        let mut n = 0;
-        while let Ok(m) = t.sent.try_recv() {
-            n += usize::from(serde_json::from_str::<Value>(&m).unwrap()["type"] == "memory");
-        }
-        n
-    };
+    let second = Duration::from_secs(1);
     // As start does.
     t.d.tell_memory();
-    // At 15, 30 and 45 s, and so on. Counted well after: on macOS a program is run to read it, which this clock does
-    // not wait for.
-    sleep(Duration::from_secs(58)).await;
-    assert_eq!(told(&mut t), 3);
-    t.set(true);
-    sleep(Duration::from_secs(45)).await;
-    assert_eq!(told(&mut t), 3, "while it is read for the monitor");
-    t.set(false);
-    sleep(Duration::from_secs(45)).await;
-    assert_eq!(told(&mut t), 3);
+    let mut due = Instant::now();
+    for looks in [None, Some(true), Some(false)] {
+        if let Some(on) = looks {
+            t.set(on);
+        }
+        for _ in 0..3 {
+            due += Duration::from_secs(15);
+            sleep_until(due - second).await;
+            while let Ok(m) = t.sent.try_recv() {
+                let m: Value = serde_json::from_str(&m).unwrap();
+                assert_ne!(m["type"], "memory", "before it is due, looked at: {looks:?}");
+            }
+            sleep_until(due + second).await;
+            with_the_clock_held(next(&mut t.sent, "memory")).await;
+            assert!(
+                Instant::now() < due + 2 * second,
+                "not told as it is due, looked at: {looks:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
