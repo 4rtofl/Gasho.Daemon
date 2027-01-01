@@ -374,11 +374,54 @@ pub fn Sessions.sessions(s: Sessions) -> Vec<gasho.proto.SessionInfo> needs { st
     }
 }
 
+/// What the orchestration tools go by of a thread (orchestration(), access(), subtask(), stopped_at_limit(), cwd_of(),
+/// is_chat(), account_of() and the has_*() of codex_sessions.rs), all at once: the daemon keeps a copy of them.
+pub struct Facts {
+    pub id: str
+    pub orchestration: Option<bool>
+    pub chat: bool
+    pub cwd: str
+    pub access: gasho.managed.Access
+    pub subtask: Option<gasho.managed.Subtask>
+    pub spent: bool
+    pub tables: bool
+    pub g2rusl: bool
+    pub no_screen: bool
+    pub account: str
+}
+
+pub fn Sessions.facts(s: Sessions) -> Vec<Facts> {
+    s.inner.with_mutex { mut i =>
+        let out: Vec<Facts> = Vec.new()
+        for t in i.threads {
+            out.push(Facts {
+                id: t.info.session_id.clone(),
+                orchestration: t.orchestration_on(),
+                chat: t.info.profile.is_some(),
+                cwd: t.info.cwd.clone(),
+                access: t.access,
+                subtask: t.subtask.clone(),
+                spent: t.spent,
+                tables: t.tools.table,
+                g2rusl: t.tools.g2rusl,
+                no_screen: t.tools.no_screen,
+                account: t.account.clone(),
+            })
+        }
+        out
+    }
+}
+
 /// The tools of Gasho's MCP server the thread was started with.
 pub fn Sessions.tools_of(s: Sessions, session_id: str) -> gasho.mcp.Tools {
     s.inner.with_mutex { mut i =>
         match i.index_of(session_id) { .Some(k) => i.threads[k].tools, .None => gasho.mcp.Tools {} }
     }
+}
+
+/// The tools of Gasho's MCP server that a thread started from now on is given (CodexOptions::mcp_tools).
+pub fn Sessions.set_mcp_tools(s: Sessions, tools: gasho.mcp.Tools) {
+    s.host.with_mutex { mut h => h.mcp_tools = tools }
 }
 
 /// The tools a thread is given when it starts again (resumed, forked).

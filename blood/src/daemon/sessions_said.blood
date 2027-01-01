@@ -283,18 +283,38 @@ pub fn last_steps(entries: [gasho.proto.TranscriptEntry]) -> Option<gasho.json.V
 // ---- of a session ---------------------------------------------------------------------------------------------------
 
 /// The entries of a session's conversation just before the entry `before` (its last ones without it), and where they
-/// start. unported: the pages of Codex and ACP sessions.
+/// start. A conversation of Codex is the one last read (codex.Call.Read). unported: the pages of ACP sessions.
 priv fn page_before(mut d: gasho.daemon.Daemon, id: str, before: Option<i64>) -> Result<ReadPage, str> needs { std.sys.Fs, std.sys.Clock } {
+    if codex_has(d, id) { return codex_page(d, id, before) }
     let page = transcript_page(mut d, id, before, PAGE)
     if page.error is .Some(e) { return .Err(not_read(e)) }
     .Ok(move page)
 }
 
-/// Whether the last turn of the session `id` was cut. Not told of Claude Code's sessions. unported: the pages of Codex
-/// and ACP sessions.
-pub fn was_turn_cut(mut d: gasho.daemon.Daemon, id: str) -> bool {
-    note_unported(mut d, "was_turn_cut (the pages of Codex and ACP sessions)")
-    false
+priv fn codex_page(d: gasho.daemon.Daemon, id: str, before: Option<i64>) -> Result<ReadPage, str> {
+    match d.codex.said.get_view(id) {
+        .Some(c) => {
+            if c.error is .Some(e) { return .Err(not_read(e)) }
+            let total = c.entries.len().to_i64()
+            let end: i64 = match before { .Some(b) => if b < 0 { 0i64 } else if b < total { b } else { total }, .None => total }
+            let start: i64 = if end > PAGE { end - PAGE } else { 0i64 }
+            let entries: Vec<gasho.proto.TranscriptEntry> = []
+            for k in start.to_u64()..end.to_u64() { entries.push(c.entries[k].clone()) }
+            .Ok(ReadPage { entries: move entries, start: start, total: total })
+        }
+        // Never told as empty.
+        .None => .Err(not_read("the conversation of the session has not been read from Codex"))
+    }
+}
+
+/// Whether the last turn of the session `id` was cut. Not told of Claude Code's sessions. unported: the pages of ACP
+/// sessions.
+pub fn was_turn_cut(mut d: gasho.daemon.Daemon, id: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !codex_has(d, id) { return false }
+    match page_before(mut d, id, .None) {
+        .Ok(p) => ends_cut(p.entries.view_of())
+        .Err(_) => false
+    }
 }
 
 /// The record that the transcript of the session `id` of Claude Code ends with when it is an error of the API.
@@ -396,8 +416,14 @@ priv fn said_in_pages(mut d: gasho.daemon.Daemon, id: str, max: u64) -> Result<V
         if p.start == 0 || joined_len(said) > max { break }
         before = .Some(p.start)
     }
-    // unported: the whole texts of the messages of Codex that were cut (codex.whole_texts).
-    note_unported(mut d, "codex.whole_texts (said_in)")
+    // The messages that were cut, whole.
+    if d.codex.said.get_view(id) is .Some(c) {
+        for k in 0..said.len() {
+            if said[k].id is .Some(m) {
+                if c.whole.get_cloned_str(m) is .Some(text) { said[k].text = text.clone() }
+            }
+        }
+    }
     .Ok(move said)
 }
 

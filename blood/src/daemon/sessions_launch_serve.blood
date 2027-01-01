@@ -13,6 +13,8 @@ pub enum Flow {
     Input { r: SentInput, to: ReplyTo }
     Rename { r: SentRename, to: ReplyTo }
     Flush { id: str }
+    /// A plugin's sessions.messages of a session of Codex: its conversation is read first.
+    PluginMessages { req: u64, session: str, max: u32 }
     Remove { id: str, to: ReplyTo }
     End { ids: Vec<str>, to: ReplyTo }
     Forget { ended: Vec<gasho.managed.ManagedSession> }
@@ -73,6 +75,10 @@ pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.
         .NameWorktree { top, name, to } => {
             let result = name_worktree_flow(top, name)
             done(Ask.Reply { to: to, result: move result })
+        }
+        .PluginMessages { req, session, max } => {
+            let _ = codex_call(gasho.daemon.codex.Call.Read(session.clone()))
+            done(Ask.PluginMessages { req: req, session: session, max: max })
         }
         .RemoveUnused { r, req } => {
             // One started a moment ago, also outside Gasho, may not be tracked yet.
@@ -220,6 +226,9 @@ priv fn now_ns() -> u64 needs { std.sys.Clock } {
 
 pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move ask: Ask) -> Answer needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move ask {
+        .CodexHas(id) => .Yes(gasho.daemon.codex.facts_at(d.codex, id).is_some())
+        .CodexCall(call) => .Num(gasho.daemon.codex.ask_call(mut d, move call).to_i64())
+        .CodexDone(ticket) => .Result(gasho.daemon.codex.take_result(mut d, ticket))
         .Log(line) => {
             gasho.util.log(line)
             .Unit
@@ -639,6 +648,10 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
             .Unit
         }
         .WorktreeInUse { top, ms } => .Text(gasho.daemon.plugins.worktree_in_use(mut d, top, ms))
+        .PluginMessages { req, session, max } => {
+            d.plugins.said_due.push((req, session.clone(), max))
+            .Unit
+        }
         .UnusedDone { req, result, in_use } => {
             d.plugins.unused_done.push((req, gasho.proto.CommandResult.write(result), move in_use))
             .Unit

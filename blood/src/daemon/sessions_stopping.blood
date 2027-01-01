@@ -92,8 +92,8 @@ priv fn handed_on_look(id: str) -> (Option<gasho.proto.SessionStatus>, Option<i6
 /// go on by itself once its usage limit is reset. One that does nothing is left as it is. What may have it go on later all
 /// the same, for the person; or why it may still work. (Called by the orchestration's handoff, which others port.)
 pub fn stop_handed_on(c: Ctx, id: str) -> Result<Option<str>, str> needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    // unported: codex.interrupt and acp.interrupt (the sessions of Codex and the agents over ACP).
-    let r = interrupt_flow(c, id)
+    // unported: acp.interrupt (the sessions of the agents over ACP).
+    let r = if is_codex(id) { codex_call(gasho.daemon.codex.Call.Interrupt(id.clone())) } else { interrupt_flow(c, id) }
     let error: str = match r.error { .Some(e) => e.clone(), .None => "".clone() }
     let background = error == ONLY_BACKGROUND
     if r.error.is_some() && error != NOT_WORKING && error != ONLY_BACKGROUND { return .Err(error) }

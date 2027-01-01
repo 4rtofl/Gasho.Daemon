@@ -21,6 +21,59 @@ const UNKNOWN_ACCOUNT: str = "そのアカウントは、この working server �
 const NOT_INSTALLED: str = "この working server には Codex が入っていません。"
 const LOGIN_REQUIRED: str = "Codex にログインしていません。working server で codex login を実行してください。"
 const NOT_CHECKED: str = "Codex の状態を確かめられませんでした。working server で codex login status を実行して確かめてください。"
+const PROFILE_UNKNOWN: str = "この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。"
+const NO_CHAT_ORCHESTRATION: str = "チャットのセッションでは、オーケストレーションを使えません。"
+const CALL_LOST: str = "Codex を呼び出すスレッドを起こせませんでした。"
+
+/// What a flow asks of the handle (the orchestration's starts, inputs and reads). It is done in `flush`, and its result
+/// waits in State.done until the flow takes it (`take_result`).
+pub enum Call {
+    Launch(LaunchSpec)
+    Input(InputSpec)
+    Remove(str)
+    Rename { session_id: str, name: str }
+    Interrupt(str)
+    /// Reads the models Codex offers.
+    Models
+    /// Reads a thread's conversation into State.said.
+    Read(str)
+}
+
+pub struct LaunchSpec {
+    pub cwd: str
+    pub name: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub model: Option<str> = .None
+    pub launched_by: Option<str> = .None
+    /// Asked for as a chat; one started in a chat's folder is one too.
+    pub chat: bool = false
+    pub options: gasho.managed.StartOptions = gasho.managed.StartOptions {}
+    pub account: Option<str> = .None
+}
+
+pub struct InputSpec {
+    /// The id the input waits under.
+    pub id: str
+    pub session_id: str
+    pub text: str
+    pub switches: gasho.daemon.sessions.Switches
+    pub files: Vec<gasho.proto.InputFile>
+    /// Typed in Gasho's screen: a text that starts with "!" runs in the shell.
+    pub shell: bool
+}
+
+pub struct Asked {
+    pub key: str
+    pub call: Call
+}
+
+/// A thread's conversation as last read (`Call.Read`), with the whole texts of its messages that were cut.
+pub struct Conversation {
+    pub entries: Vec<gasho.proto.TranscriptEntry>
+    /// By the entry's uuid.
+    pub whole: Map<str, str>
+    pub error: Option<str>
+}
 
 pub struct State {
     /// The sessions of Codex as last told (the handle has the truth).
@@ -39,6 +92,21 @@ pub struct State {
     pub accounts: str
     /// What the accounts asked of the handle (a logout, the usage limits), done in `flush`.
     pub tasks: Vec<AccountTask>
+    /// What else the orchestration goes by of each session (read with `infos`).
+    pub facts: Vec<gasho.codex.sessions.Facts>
+    /// The calls of the flows that wait for the handle, those under way, and their results.
+    pub calls: Vec<Asked>
+    pub waiting: Set<str>
+    pub done: Map<str, gasho.proto.CommandResult>
+    pub call_count: u64
+    pub said: Map<str, Conversation>
+    /// What an input of the screen's could not switch before it was sent, by its request.
+    pub left: Map<str, Left>
+}
+
+pub struct Left {
+    pub fields: Vec<gasho.proto.SwitchField>
+    pub why: Vec<str>
 }
 
 /// What the accounts ask of the handle.
@@ -49,10 +117,14 @@ pub enum AccountTask {
     Move { from: str, to: str }
     /// usage.get of an account of Codex.
     Usage { agent: Option<gasho.proto.UsageAgent>, account: Option<str>, id: str, env: Vec<str>, o: gasho.accounts.Options, plan: Option<str> }
+    /// The usage limits of an account, for the orchestration.
+    PlanLimits { id: str, env: Vec<str>, o: gasho.accounts.Options, plan: Option<str> }
+    /// `parent` is the session that started the threads `ids` from now on.
+    Parent { ids: Vec<str>, parent: gasho.proto.SessionParent }
 }
 
 pub fn new() -> State {
-    State { infos: Vec.new(), models: .None, info: .None, requests: Vec.new(), changed: false, models_changed: false, due: Vec.new(), accounts: "".clone(), tasks: Vec.new() }
+    State { infos: Vec.new(), models: .None, info: .None, requests: Vec.new(), changed: false, models_changed: false, due: Vec.new(), accounts: "".clone(), tasks: Vec.new(), facts: Vec.new(), calls: Vec.new(), waiting: Set.new(), done: Map.new(), call_count: 0u64, said: Map.new(), left: Map.new() }
 }
 
 pub fn has(s: State, session_id: str) -> bool {
@@ -60,6 +132,41 @@ pub fn has(s: State, session_id: str) -> bool {
         if i.session_id == session_id { return true }
     }
     false
+}
+
+/// Where the facts of the session `id` are in `s.facts`.
+pub fn facts_at(s: State, id: str) -> Option<u64> {
+    for k in 0..s.facts.len() {
+        if s.facts[k].id == id { return .Some(k) }
+    }
+    .None
+}
+
+/// Takes in a call of a flow; the ticket its result is asked by.
+pub fn ask_call(mut d: gasho.daemon.Daemon, move call: Call) -> u64 {
+    d.codex.call_count += 1
+    let ticket = d.codex.call_count
+    d.codex.calls.push(Asked { key: call_key(ticket), call: move call })
+    ticket
+}
+
+priv fn call_key(ticket: u64) -> str { "codex-call-$ticket" }
+
+/// The result of the call, once there is one.
+pub fn take_result(mut d: gasho.daemon.Daemon, ticket: u64) -> Option<gasho.proto.CommandResult> {
+    d.codex.done.shift_remove(call_key(ticket))
+}
+
+/// Makes `parent` the session that started the sessions of Codex among `ids`, for good.
+pub fn set_parent(mut d: gasho.daemon.Daemon, ids: Vec<str>, parent: gasho.proto.SessionParent) {
+    let mine: Vec<str> = []
+    for k in 0..d.codex.infos.len() {
+        if ids.contains(d.codex.infos[k].session_id.clone()) {
+            d.codex.infos[k].launched_by = .Some(parent.clone())
+            mine.push(d.codex.infos[k].session_id.clone())
+        }
+    }
+    if !mine.is_empty() { d.codex.tasks.push(AccountTask.Parent { ids: move mine, parent: parent.clone() }) }
 }
 
 /// The sessions of Codex that run with the account `account`.
@@ -73,6 +180,13 @@ pub fn sessions_with_account(s: State, account: str) -> Vec<str> {
 
 /// What `codex app-server daemon start` and `stop` run with for each account of Codex, when the accounts (or the
 /// default) are not what the handle knows. The environment of an account is its CODEX_HOME over gasho-daemon's own.
+/// The figures' and the steps' tools, and the screen tools while there is a Senju (daemon.rs mcp_tools).
+priv fn keep_tools(d: gasho.daemon.Daemon, c: Codex) {
+    let tools = gasho.mcp.Tools.all()
+    tools.screen = gasho.daemon.screen.screen_ready(d)
+    c.sessions.set_mcp_tools(tools)
+}
+
 priv fn keep_accounts(mut d: gasho.daemon.Daemon, c: Codex) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let ids = d.accounts.book.ids(.Codex)
     let default = d.accounts.book.default_id(.Codex)
@@ -167,6 +281,7 @@ pub fn open(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>
         version: gasho.daemon.DAEMON_VERSION.clone(),
         default_account: d.accounts.book.default_id(.Codex),
         mcp: .Some(move mcp),
+        control_socket: .Some(gasho.control.socket_of(d.cfg.state_dir)),
         plugin_dir: gasho.session_args.plugin_dir(),
         starter: .Commands(Vec.new()),
         kept_file: .Some(kept.clone()),
@@ -180,6 +295,7 @@ pub fn open(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>
     let c = Codex { sessions: move sessions }
     d.codex.accounts = "".clone()
     keep_accounts(mut d, c)
+    keep_tools(d, c)
     run_job(mut d, mut l, c, .Load)
     let env = default_env(mut d)
     run_job(mut d, mut l, c, .Detect { bin: d.cfg.codex_bin.clone(), env: move env })
@@ -197,6 +313,7 @@ pub fn close(move c: Codex) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, st
 /// Runs what waits for the handle, and reads the sessions again when they changed.
 pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     keep_accounts(mut d, c)
+    keep_tools(d, c)
     while d.codex.tasks.try_pop() is .Some(t) {
         run_job(mut d, mut l, c, .Task(move t))
     }
@@ -213,19 +330,15 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     while d.codex.requests.try_pop() is .Some(m) {
         request(mut d, mut l, c, move m)
     }
+    while !d.codex.calls.is_empty() {
+        match try d.codex.calls.remove(0u64) {
+            .Ok(a) => do_call(mut d, mut l, c, move a)
+            .Err(_) => { break }
+        }
+    }
     if d.codex.changed {
         d.codex.changed = false
-        let infos = c.sessions.sessions()
-        // Each input waiting is sent once the thread's turn has ended, and starts a turn of its own.
-        for k in 0..infos.len() {
-            let attachments = gasho.util.join(d.cfg.attachments_dir, infos[k].session_id)
-            let waiting: Vec<gasho.proto.WaitingInput> = Vec.new()
-            for q in c.sessions.waiting(infos[k].session_id) {
-                if q.id is .Some(id) { waiting.push(gasho.daemon.sessions.waiting_of(id, q.text, attachments, true)) }
-            }
-            infos[k].queued_inputs = .Some(move waiting)
-        }
-        d.codex.infos = move infos
+        read_sessions(mut d, c)
         gasho.daemon.sessions.emit_sessions(mut d)
     }
     if d.codex.models_changed {
@@ -235,7 +348,57 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     }
 }
 
+/// Reads the sessions as the handle has them now.
+priv fn read_sessions(mut d: gasho.daemon.Daemon, c: Codex) needs { std.sys.Clock } {
+    let infos = c.sessions.sessions()
+    // Each input waiting is sent once the thread's turn has ended, and starts a turn of its own.
+    for k in 0..infos.len() {
+        let attachments = gasho.util.join(d.cfg.attachments_dir, infos[k].session_id)
+        let waiting: Vec<gasho.proto.WaitingInput> = Vec.new()
+        for q in c.sessions.waiting(infos[k].session_id) {
+            if q.id is .Some(id) { waiting.push(gasho.daemon.sessions.waiting_of(id, q.text, attachments, true)) }
+        }
+        infos[k].queued_inputs = .Some(move waiting)
+    }
+    d.codex.infos = move infos
+    d.codex.facts = c.sessions.facts()
+}
+
+priv fn do_call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move a: Asked) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let Asked { key, call } = move a
+    d.codex.waiting.insert(key.clone())
+    match move call {
+        .Launch(spec) => match prepare_launch(mut d, key, move spec) {
+            .Ok(w) => run_job(mut d, mut l, c, move w)
+            .Err(e) => reply(mut d, key, failure(e))
+        }
+        .Input(spec) => {
+            let InputSpec { id, session_id, text, switches, files, shell } = move spec
+            if !has(d.codex, session_id) {
+                reply(mut d, key, failure(gasho.codex.sessions.NO_SESSION.clone()))
+                return
+            }
+            match prepare_input(mut d, id, session_id, text, switches, files, shell) {
+                .Ok(p) => {
+                    let Prepared { input, unapplied } = move p
+                    run_job(mut d, mut l, c, .Input { request_id: key, session_id: session_id, input: move input, unapplied: move unapplied })
+                }
+                .Err(e) => reply(mut d, key, failure(e))
+            }
+        }
+        .Remove(id) => run_job(mut d, mut l, c, .Remove { request_id: key, session_id: id })
+        .Rename { session_id, name } => run_job(mut d, mut l, c, .Rename { request_id: key, session_id: session_id, name: name })
+        .Interrupt(id) => run_job(mut d, mut l, c, .Interrupt { request_id: key, session_id: id })
+        .Models => run_job(mut d, mut l, c, .ModelsFor(key))
+        .Read(id) => run_job(mut d, mut l, c, .Read { request_id: key, session_id: id })
+    }
+}
+
 priv fn request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move m: gasho.proto.HubToDaemon) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if m is .SessionRemove(q) {
+        gasho.util.log("removing Codex's session ${q.session_id}; its conversation stays with Codex")
+        let _ = try std.sys.Fs.remove_tree(gasho.util.join(d.cfg.attachments_dir, q.session_id))
+    }
     match move m {
         .SessionLaunch(q) => launch(mut d, mut l, c, move q)
         .SessionInput(q) => input(mut d, mut l, c, move q)
@@ -270,6 +433,21 @@ priv fn failure(e: str) -> gasho.proto.CommandResult {
 }
 
 priv fn reply(mut d: gasho.daemon.Daemon, request_id: str, move result: gasho.proto.CommandResult) {
+    if d.codex.waiting.remove(request_id.clone()) {
+        let _ = d.codex.done.put(request_id.clone(), move result)
+        return
+    }
+    if d.codex.left.shift_remove(request_id.clone()) is .Some(left) {
+        if result.ok {
+            for i in 0..left.fields.len() {
+                let unapplied: Vec<gasho.proto.SwitchField> = match result.unapplied { .Some(u) => u.clone(), .None => Vec.new() }
+                unapplied.push(left.fields[i])
+                result.unapplied = .Some(move unapplied)
+                let why = left.why[i].clone()
+                result.warning = .Some(match result.warning { .Some(w) => "$w $why", .None => why })
+            }
+        }
+    }
     d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: request_id.clone(), result: move result }))
 }
 
@@ -278,96 +456,147 @@ priv fn reply(mut d: gasho.daemon.Daemon, request_id: str, move result: gasho.pr
 priv fn launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move q: gasho.proto.HubToDaemonSessionLaunch) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let rid = q.request_id.clone()
     if q.profile is .Some(.Unrecognized) {
-        reply(mut d, rid, failure("この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。"))
+        reply(mut d, rid, failure(PROFILE_UNKNOWN))
         return
     }
-    let dir = gasho.util.resolve(q.cwd)
-    if !gasho.fsx.is_dir(dir) {
-        reply(mut d, rid, failure("フォルダーがありません：$dir"))
-        return
-    }
-    let name: Option<str> = match q.name {
-        .Some(n) => if gasho.js.trim(n).is_empty() {
-            .None
-        } else {
-            match gasho.managed.session_name(n) {
-                .Ok(x) => .Some(x.clone())
-                .Err(e) => {
-                    reply(mut d, rid, failure(e))
-                    return
-                }
-            }
-        }
-        .None => .None
-    }
-    match d.codex.info {
-        .Some(i) => {
-            if i.status == .LoginRequired {
-                reply(mut d, rid, failure(LOGIN_REQUIRED))
-                return
-            }
-            if i.status != .Available {
-                reply(mut d, rid, failure(NOT_CHECKED))
-                return
-            }
-        }
-        .None => {
-            reply(mut d, rid, failure(NOT_INSTALLED))
-            return
-        }
-    }
-    // unported: over codex-acp while the setting codex-acp is on (the sessions of the agents over ACP, blood-agents).
     // The screen's effort level is one of Claude Code's: Codex goes on at its own default. An alias of Claude Code's
     // names no model of Codex's.
     let model: Option<str> = match q.model {
         .Some(m) => if gasho.sessions.model_catalog.alias(m).is_none() { .Some(m.clone()) } else { .None }
         .None => .None
     }
-    if unknown_account(d, q.account) {
-        reply(mut d, rid, failure(UNKNOWN_ACCOUNT))
-        return
-    }
-    let chat = q.profile is .Some(.Chat)
-    let a = gasho.codex.sessions.Launch {
-        cwd: dir.clone(),
-        name: move name,
+    let spec = LaunchSpec {
+        cwd: q.cwd.clone(),
+        name: q.name.clone(),
         model: move model,
-        defaults: gasho.daemon.sessions.agent_default(d, gasho.proto.AgentKind.Codex),
-        chat: chat,
+        chat: q.profile is .Some(.Chat),
         options: gasho.managed.StartOptions { tables: q.tables == .Some(true), g2rusl: q.g2rusl == .Some(true), orchestration: q.orchestration == .Some(true) },
         account: q.account.clone(),
     }
-    run_job(mut d, mut l, c, .Launch { request_id: rid, dir: dir, chat: chat, a: move a })
+    match prepare_launch(mut d, rid, move spec) {
+        .Ok(w) => run_job(mut d, mut l, c, move w)
+        .Err(e) => reply(mut d, rid, failure(e))
+    }
+}
+
+/// launch.rs launch_agent and codex.rs launch_codex, up to what waits.
+priv fn prepare_launch(mut d: gasho.daemon.Daemon, key: str, move spec: LaunchSpec) -> Result<Work, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let options = spec.options.clone()
+    // The tables and interactive cards of the session that launched it.
+    if spec.launched_by is .Some(by) {
+        if d.sessions.managed.find(by) is .Some(k) {
+            options.tables = options.tables || d.sessions.managed.list[k].tables
+            options.g2rusl = options.g2rusl || d.sessions.managed.list[k].g2rusl
+        }
+        if facts_at(d.codex, by) is .Some(k) {
+            options.tables = options.tables || d.codex.facts[k].tables
+            options.g2rusl = options.g2rusl || d.codex.facts[k].g2rusl
+        }
+    }
+    if unknown_account(d, spec.account) { return .Err(UNKNOWN_ACCOUNT.clone()) }
+    let dir = gasho.util.resolve(spec.cwd)
+    let chat = spec.chat || match d.sessions.launch.chat_folders {
+        .Some(f) => f.contains(spec.cwd.clone())
+        .None => false
+    }
+    if options.orchestration && chat { return .Err(NO_CHAT_ORCHESTRATION.clone()) }
+    if !gasho.fsx.is_dir(dir) { return .Err("フォルダーがありません：$dir") }
+    let name: Option<str> = match spec.name {
+        .Some(n) => if gasho.js.trim(n).is_empty() {
+            .None
+        } else {
+            match gasho.managed.session_name(n) {
+                .Ok(x) => .Some(x.clone())
+                .Err(e) => { return .Err(e.clone()) }
+            }
+        }
+        .None => .None
+    }
+    // unported: over codex-acp while the setting codex-acp is on (the sessions of the agents over ACP, blood-agents).
+    let parent: Option<gasho.proto.SessionParent> = match spec.launched_by {
+        .Some(by) => gasho.daemon.sessions.parent_at(mut d, by)
+        .None => .None
+    }
+    let a = gasho.codex.sessions.Launch {
+        cwd: dir.clone(),
+        name: move name,
+        effort: spec.effort.clone(),
+        model: spec.model.clone(),
+        defaults: gasho.daemon.sessions.agent_default(d, gasho.proto.AgentKind.Codex),
+        launched_by: move parent,
+        chat: chat,
+        options: move options,
+        account: spec.account.clone(),
+    }
+    // It may have been installed or logged in to since it was last looked for.
+    let info: Option<gasho.proto.AgentStatus> = match d.codex.info { .Some(i) => .Some(i.status), .None => .None }
+    .Ok(.Launch { request_id: key.clone(), dir: dir, chat: chat, a: move a, info: info, bin: d.cfg.codex_bin.clone(), env: default_env(mut d) })
 }
 
 priv fn input(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move q: gasho.proto.HubToDaemonSessionInput) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     let rid = q.request_id.clone()
-    let body = gasho.js.trim(q.text)
+    // launch.rs input_from: what is not switched is named in the answer.
+    let goal = q.goal == .Some(true)
+    let orchestration = q.orchestration
+    let left_fields: Vec<gasho.proto.SwitchField> = []
+    let left_why: Vec<str> = []
+    if goal && gasho.daemon.sessions.no_goal(gasho.js.trim(q.text)) is .Some(why) {
+        goal = false
+        left_fields.push(.Goal)
+        left_why.push(why.clone())
+    }
+    if orchestration == .Some(true) && gasho.daemon.orchestration.orchestration_refused(mut d, q.session_id) is .Some(why) {
+        orchestration = .None
+        left_fields.push(.Orchestration)
+        left_why.push(gasho.orchestration.not_given(why))
+    }
+    let switches = gasho.daemon.sessions.Switches {
+        model: match q.model { .Some(m) => .Some(m.clone()), .None => .None },
+        effort: match q.effort { .Some(e) => .Some(gasho.proto.EffortLevel.name(e)), .None => .None },
+        ultracode: q.ultracode,
+        agent_model: q.agent_model.clone(),
+        agent_effort: q.agent_effort.clone(),
+        simplify: q.simplify,
+        fast: q.fast,
+        plan: q.plan,
+        goal: goal,
+        orchestration: orchestration,
+    }
     let files: Vec<gasho.proto.InputFile> = match q.files { .Some(f) => f.clone(), .None => Vec.new() }
-    if body.is_empty() && files.is_empty() {
-        reply(mut d, rid, failure("入力が空です。"))
-        return
+    match prepare_input(mut d, rid, q.session_id, q.text, switches, files, true) {
+        .Ok(p) => {
+            let Prepared { input, unapplied } = move p
+            if !left_fields.is_empty() { let _ = d.codex.left.put(rid.clone(), Left { fields: move left_fields, why: move left_why }) }
+            run_job(mut d, mut l, c, .Input { request_id: rid, session_id: q.session_id.clone(), input: move input, unapplied: move unapplied })
+        }
+        .Err(e) => reply(mut d, rid, failure(e))
     }
-    if gasho.js.utf16_len(body) > MAX_INPUT {
-        reply(mut d, rid, failure(gasho.managed.TOO_LONG))
-        return
-    }
-    // Typed in Gasho's screen: a text that starts with "!" runs in the shell.
-    if gasho.managed.shell_input_problem(body, files.len()) is .Some(refused) {
-        reply(mut d, rid, failure(refused))
-        return
+}
+
+struct Prepared {
+    input: gasho.codex.sessions.CodexInput
+    unapplied: Vec<gasho.proto.SwitchField>
+}
+
+/// codex.rs input_to_codex, up to what waits.
+priv fn prepare_input(mut d: gasho.daemon.Daemon, id: str, session_id: str, asked: str, switches: gasho.daemon.sessions.Switches, files: Vec<gasho.proto.InputFile>, shell: bool) -> Result<Prepared, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let body = gasho.js.trim(asked)
+    if body.is_empty() && files.is_empty() { return .Err("入力が空です。".clone()) }
+    if gasho.js.utf16_len(body) > MAX_INPUT { return .Err(gasho.managed.TOO_LONG.clone()) }
+    if shell {
+        if gasho.managed.shell_input_problem(body, files.len()) is .Some(refused) { return .Err(refused.clone()) }
     }
     // What only Claude Code can switch stays as it is.
     let unapplied: Vec<gasho.proto.SwitchField> = Vec.new()
-    if q.model.is_some() { unapplied.push(gasho.proto.SwitchField.Model) }
-    if q.effort.is_some() { unapplied.push(gasho.proto.SwitchField.Effort) }
-    if q.ultracode.is_some() { unapplied.push(gasho.proto.SwitchField.Ultracode) }
+    if switches.model.is_some() { unapplied.push(gasho.proto.SwitchField.Model) }
+    if switches.effort.is_some() { unapplied.push(gasho.proto.SwitchField.Effort) }
+    if switches.ultracode.is_some() { unapplied.push(gasho.proto.SwitchField.Ultracode) }
     let images: Vec<str> = Vec.new()
     let text = body.clone()
     if !files.is_empty() {
         // Every file is mentioned as @path on a line of its own, as Claude Code's are, and Codex opens it by that path.
         // Only an image Codex can see goes as an image as well.
-        match gasho.daemon.sessions.save_attachments_in(d.cfg.attachments_dir, q.session_id, files) {
+        match gasho.daemon.sessions.save_attachments_in(d.cfg.attachments_dir, session_id, files) {
             .Ok(paths) => {
                 let mentions = ""
                 for p in paths {
@@ -377,26 +606,23 @@ priv fn input(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
                 }
                 text = if text.is_empty() { mentions } else { "$text\n\n$mentions" }
             }
-            .Err(e) => {
-                reply(mut d, rid, failure(e))
-                return
-            }
+            .Err(e) => { return .Err(e.clone()) }
         }
     }
     let i = gasho.codex.sessions.CodexInput {
-        id: if rid.is_empty() { .None } else { .Some(rid.clone()) },
+        id: if id.is_empty() { .None } else { .Some(id.clone()) },
         text: move text,
         images: move images,
-        model: q.agent_model.clone(),
-        effort: q.agent_effort.clone(),
-        shell: true,
-        simplify: q.simplify,
-        fast: q.fast,
-        plan: q.plan,
-        goal: q.goal == .Some(true),
-        orchestration: q.orchestration,
+        model: switches.agent_model.clone(),
+        effort: switches.agent_effort.clone(),
+        shell: shell,
+        simplify: switches.simplify,
+        fast: switches.fast,
+        plan: switches.plan,
+        goal: switches.goal,
+        orchestration: switches.orchestration,
     }
-    run_job(mut d, mut l, c, .Input { request_id: rid, session_id: q.session_id.clone(), input: move i, unapplied: move unapplied })
+    .Ok(Prepared { input: move i, unapplied: move unapplied })
 }
 
 /// Whether the file is an image Codex can see (PNG, JPEG, GIF or WebP), by its first bytes: its name may say otherwise.
@@ -426,7 +652,12 @@ enum Work {
     Details
     Detect { bin: str, env: Vec<str> }
     Wake { request_id: str, session_id: str }
-    Launch { request_id: str, dir: str, chat: bool, a: gasho.codex.sessions.Launch }
+    Launch { request_id: str, dir: str, chat: bool, a: gasho.codex.sessions.Launch, info: Option<gasho.proto.AgentStatus>, bin: str, env: Vec<str> }
+    Remove { request_id: str, session_id: str }
+    Rename { request_id: str, session_id: str, name: str }
+    Interrupt { request_id: str, session_id: str }
+    ModelsFor(str)
+    Read { request_id: str, session_id: str }
     Input { request_id: str, session_id: str, input: gasho.codex.sessions.CodexInput, unapplied: Vec<gasho.proto.SwitchField> }
     Hub(gasho.proto.HubToDaemon)
     Task(AccountTask)
@@ -439,8 +670,27 @@ linear struct Job {
 }
 
 priv fn run_job(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move work: Work) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let asked = request_of(work)
     let job = Job { post: gasho.rt.post(l), sessions: c.sessions.share(), work: move work }
-    if !gasho.rt.spawn(mut l, move job, job_thread, job_lost) { d.hub.notes.push("could not start a thread for Codex") }
+    if !gasho.rt.spawn(mut l, move job, job_thread, job_lost) {
+        d.hub.notes.push("could not start a thread for Codex")
+        if asked is .Some(id) { reply(mut d, id, failure(CALL_LOST)) }
+    }
+}
+
+/// The request that the work answers.
+priv fn request_of(work: Work) -> Option<str> {
+    match work {
+        .Wake { request_id, session_id: _ } => .Some(request_id.clone())
+        .Launch { request_id, dir: _, chat: _, a: _, info: _, bin: _, env: _ } => .Some(request_id.clone())
+        .Input { request_id, session_id: _, input: _, unapplied: _ } => .Some(request_id.clone())
+        .Remove { request_id, session_id: _ } => .Some(request_id.clone())
+        .Rename { request_id, session_id: _, name: _ } => .Some(request_id.clone())
+        .Interrupt { request_id, session_id: _ } => .Some(request_id.clone())
+        .ModelsFor(request_id) => .Some(request_id.clone())
+        .Read { request_id, session_id: _ } => .Some(request_id.clone())
+        _ => .None
+    }
 }
 
 priv fn job_lost(move job: Job) needs { std.sys.Threads } {
@@ -488,7 +738,27 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             s.wake(session_id)
             result_of(post, request_id, success(.Some(session_id.clone())))
         }
-        .Launch { request_id, dir, chat, a } => {
+        .Launch { request_id, dir, chat, a, info, bin, env } => {
+            let status = if info == .Some(gasho.proto.AgentStatus.Available) {
+                info
+            } else {
+                let found = detect(bin, env)
+                let status: Option<gasho.proto.AgentStatus> = match found { .Some(i) => .Some(i.status), .None => .None }
+                tell(post, Event.Detected(move found))
+                status
+            }
+            let refused: Option<str> = match status {
+                .None => .Some(NOT_INSTALLED.clone())
+                .Some(x) => match x {
+                    .Available => .None
+                    .LoginRequired => .Some(LOGIN_REQUIRED.clone())
+                    _ => .Some(NOT_CHECKED.clone())
+                }
+            }
+            if refused is .Some(e) {
+                result_of(post, request_id, failure(e))
+                return
+            }
             match try s.launch(a) {
                 .Ok(t) => {
                     gasho.util.log("started Codex's thread ${t.thread_id} in $dir${if chat { " as a chat" } else { "" }}")
@@ -511,6 +781,26 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             }
             result_of(post, request_id, move r)
         }
+        .Remove { request_id, session_id } => {
+            gasho.util.log("removing Codex's session $session_id; its conversation stays with Codex")
+            result_of(post, request_id, s.remove(session_id))
+        }
+        .Rename { request_id, session_id, name } => result_of(post, request_id, s.rename(session_id, name))
+        .Interrupt { request_id, session_id } => result_of(post, request_id, s.interrupt(session_id))
+        .ModelsFor(request_id) => {
+            match try s.read_models_now() {
+                .Ok(_) => {
+                    tell(post, .ModelsRead)
+                    result_of(post, request_id, success(.None))
+                }
+                .Err(e) => result_of(post, request_id, failure(e.message))
+            }
+        }
+        .Read { request_id, session_id } => {
+            let said = read_conversation(s, session_id)
+            tell(post, Event.Read { session_id: session_id.clone(), said: move said })
+            result_of(post, request_id, success(.None))
+        }
         .Hub(m) => hub_work(post, s, move m)
         .Task(t) => account_work(post, s, move t)
     }
@@ -523,26 +813,60 @@ priv fn account_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.ses
             tell(post, Event.Stopped { account: account.clone(), stopped: stopped, reply: reply.clone() })
         }
         .Move { from, to } => s.move_account(from, to)
+        .Parent { ids, parent } => s.set_parent(ids, parent)
+        .PlanLimits { id, env, o, plan } => {
+            let (codex, error) = limits_told(s, id, env, o, plan)
+            let result: Result<gasho.proto.CodexLimits, str> = match codex {
+                .Some(l) => .Ok(l.clone())
+                .None => .Err(error ?? "".clone())
+            }
+            tell(post, Event.PlanLimits { account: id.clone(), result: move result })
+        }
         // codex-acp's quota while it is used, else the app-server the sessions are connected to, else one of its own.
         .Usage { agent, account, id, env, o, plan } => {
-            let told: (Option<gasho.proto.CodexLimits>, Option<str>) = match gasho.daemon.sessions.codex_quota_told(o, env, plan, id) {
-                .Some(t) => t
-                .None => gasho.daemon.sessions.codex_told(id, match s.read_limits_now(id) {
-                    .Some(r) => match r {
-                        .Read(v) => Result.Ok(v.clone())
-                        .Failed(e) => Result.Err(e.clone())
-                    }
-                    .None => match try gasho.accounts.read_codex_limits_of(o, env) {
-                        .Ok(v) => Result.Ok(v.clone())
-                        .Err(e) => Result.Err(e.message.clone())
-                    }
-                })
-            }
+            let told = limits_told(s, id, env, o, plan)
             let (codex, error) = told
             let done = gasho.daemon.sessions.Event.Limits { agent: agent.clone(), account: account.clone(), id: id.clone(), codex: codex, antigravity: .None, error: error }
             let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(move done), { move e => gasho.daemon.drop_event(move e) })
         }
     }
+}
+
+/// codex-acp's quota while it is used, else the app-server the sessions are connected to, else one of its own.
+priv fn limits_told(s: gasho.codex.sessions.Sessions, id: str, env: Vec<str>, o: gasho.accounts.Options, plan: Option<str>) -> (Option<gasho.proto.CodexLimits>, Option<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match gasho.daemon.sessions.codex_quota_told(o, env, plan, id) {
+        .Some(t) => t
+        .None => gasho.daemon.sessions.codex_told(id, match s.read_limits_now(id) {
+            .Some(r) => match r {
+                .Read(v) => Result.Ok(v.clone())
+                .Failed(e) => Result.Err(e.clone())
+            }
+            .None => match try gasho.accounts.read_codex_limits_of(o, env) {
+                .Ok(v) => Result.Ok(v.clone())
+                .Err(e) => Result.Err(e.message.clone())
+            }
+        })
+    }
+}
+
+/// A thread's conversation, whole: read once, and again only what it gained.
+priv fn read_conversation(s: gasho.codex.sessions.Sessions, id: str) -> Conversation needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let p = s.page(id, .None, std.i64.MAX)
+    let cut: Vec<str> = []
+    for e in p.entries {
+        if gasho.daemon.sessions.message_of(e) is .Some(m) {
+            if gasho.codex.map.was_cut(m.text) { cut.push(e.uuid.clone()) }
+        }
+    }
+    let whole: Map<str, str> = Map.new()
+    let error: Option<str> = p.error.clone()
+    if !cut.is_empty() {
+        match try s.whole_texts(id, cut) {
+            .Ok(all) => { for w in all { let _ = whole.put(w.id.clone(), w.text.clone()) } }
+            .Err(e) => { error = .Some(e.message.clone()) }
+        }
+    }
+    Conversation { entries: p.entries.clone(), whole: move whole, error: move error }
 }
 
 priv fn hub_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.sessions.Sessions, move m: gasho.proto.HubToDaemon) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
@@ -646,6 +970,8 @@ pub enum Event {
     /// The sessions may have changed.
     Loaded
     ModelsRead
+    Read { session_id: str, said: Conversation }
+    PlanLimits { account: str, result: Result<gasho.proto.CodexLimits, str> }
     Detected(Option<gasho.proto.AgentInfo>)
     /// A folder where a chat was started.
     ChatFolder(str)
@@ -653,10 +979,16 @@ pub enum Event {
     Stopped { account: str, stopped: u64, reply: gasho.daemon.accounts.Reply }
 }
 
-pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move e: Event) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move e {
-        .Heard(h) => heard(mut d, mut l, move h)
-        .Reply { request_id, result } => reply(mut d, request_id, move result)
+        .Heard(h) => heard(mut d, mut l, c, move h)
+        .Reply { request_id, result } => {
+            // What the sessions tell comes by another thread, and may not have come yet.
+            if d.codex.waiting.contains(request_id.clone()) { read_sessions(mut d, c) }
+            reply(mut d, request_id, move result)
+        }
+        .Read { session_id, said } => { let _ = d.codex.said.put(session_id.clone(), move said) }
+        .PlanLimits { account, result } => gasho.daemon.orchestration.codex_limits_read(mut d, account, result)
         .Page(p) => d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(move p))
         .Loaded => d.codex.changed = true
         .ModelsRead => d.codex.models_changed = true
@@ -679,10 +1011,15 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
     }
 }
 
-priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move h: gasho.codex.sessions.Happened) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move h: gasho.codex.sessions.Happened) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move h {
         .Changed => d.codex.changed = true
         .Event { event } => {
+            // The conversation read before it is no longer the session's.
+            let _ = d.codex.said.shift_remove(event.session_id.clone())
+            // What is done of the event goes by the session as it is now.
+            read_sessions(mut d, c)
+            d.codex.changed = true
             if event.event == "UserPromptSubmit" { gasho.daemon.sessions.turn_started(mut d, event.session_id) }
             if event.event == "Stop" { gasho.daemon.sessions.commander_ended(mut d, event.session_id, false) }
             if event.event == "StopFailure" {
