@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gasho_os::{fs, process, registry};
 
-use crate::install::{Layout, binary_in};
+use crate::install::{Layout, binary_in, is_version};
 
 /// Beside gasho-daemon in a release for Windows.
 pub const SERVICE: &str = "gasho-daemon-service";
@@ -17,6 +17,11 @@ pub const SERVICE: &str = "gasho-daemon-service";
 const RUN_NAME: &str = "GashoDaemon";
 /// gasho-daemon-service gives gasho-daemon 20 s to end.
 const STOP_WAIT: Duration = Duration::from_secs(50);
+/// How long a file that cannot be removed is tried again: a program that just ended, or one that looks for viruses, may
+/// have it for a moment.
+const REMOVE_WAIT: Duration = Duration::from_secs(10);
+/// The service's files in gasho-daemon's folder, beside those of the layout (service/src/windows.rs, log_hint).
+const SERVICE_FILES: [&str; 4] = ["service.json", "service.pid", "gasho-daemon.log", "gasho-daemon.log.1"];
 
 /// The programs of a release, by their files.
 pub fn programs() -> Vec<String> {
@@ -122,7 +127,8 @@ fn stop(root: &Path) -> Result<(), String> {
 }
 
 /// `uninstall`: takes away what `install` put in place, and the hooks in Claude Code's settings. The registration and
-/// what gasho-daemon keeps beside it stay. While a session's terminal runs from a version's folder, nothing is changed.
+/// what gasho-daemon keeps beside it stay, and so does what is not gasho-daemon's in the folder it is installed in. While
+/// a session's terminal runs from a version's folder, nothing is changed.
 pub fn uninstall(layout: &Layout, hooks: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
     if !layout.versions.is_dir() {
         return Err(format!("no gasho-daemon is installed in {}", layout.root.display()));
@@ -147,13 +153,144 @@ pub fn uninstall(layout: &Layout, hooks: &dyn Fn() -> Result<(), String>) -> Res
         set_user_path(&left.join(";"), expand).map_err(|e| format!("the user's PATH: {e}"))?;
         println!("took {dir} off the PATH");
     }
-    let aside = put_aside(layout)?;
-    std::fs::remove_dir_all(&layout.root).map_err(|e| format!("{}: {e}", layout.root.display()))?;
-    println!("removed {}", layout.root.display());
-    if let Some(aside) = aside {
-        remove_later(&aside);
+    let root = layout.root.as_path();
+    let aside = put_aside(layout, &crate::install::this_program(), &std::env::temp_dir())?;
+    let left = remove_layout(layout, aside.as_deref());
+    if let Some(aside) = &aside {
+        let empty = left.as_ref().is_ok_and(Vec::is_empty);
+        remove_later(aside, (empty && aside.parent() == Some(root)).then_some(root));
+    }
+    let left = left?;
+    if left.is_empty() {
+        println!("removed {}", root.display());
+    } else {
+        println!("took gasho-daemon out of {}", root.display());
+        println!(
+            "left the folder, for what is not gasho-daemon's in it: {}",
+            left.join(", ")
+        );
     }
     Ok(())
+}
+
+/// Takes away what gasho-daemon put in its folder, and the folder when nothing else is in it: whoever chose it
+/// (GASHO_DAEMON_HOME) may keep other things there. `aside` (put_aside) is left for remove_later. Gives the names of
+/// what else is there.
+fn remove_layout(layout: &Layout, aside: Option<&Path>) -> Result<Vec<String>, String> {
+    let root = layout.root.as_path();
+    let until = Instant::now() + REMOVE_WAIT;
+    while let Err(e) = remove_own(layout) {
+        if Instant::now() >= until {
+            return Err(format!(
+                "could not take all of gasho-daemon out of {}: {e}",
+                root.display()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let all = names_in(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let waits = aside.filter(|a| a.parent() == Some(root)).and_then(Path::file_name);
+    let left: Vec<String> = all.into_iter().filter(|n| waits.is_none_or(|w| *w != **n)).collect();
+    if left.is_empty()
+        && waits.is_none()
+        && let Err(e) = std::fs::remove_dir(root)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        // A terminal may be in it.
+        println!("left {}, which is empty: {e}", root.display());
+    }
+    Ok(left)
+}
+
+fn remove_own(layout: &Layout) -> Result<(), String> {
+    let of = |path: &Path| {
+        let path = path.display().to_string();
+        move |e: std::io::Error| format!("{path}: {e}")
+    };
+    // The link, and nothing of where it leads. What is no link there is not gasho-daemon's.
+    if layout.current.is_symlink() {
+        fs::remove_link(&layout.current).map_err(of(&layout.current))?;
+    }
+    let versions = &layout.versions;
+    for name in names_in(versions).map_err(of(versions))? {
+        if is_of_a_version(&name) {
+            let path = versions.join(name);
+            remove_real(&path).map_err(of(&path))?;
+        }
+    }
+    if versions.is_dir() && names_in(versions).map_err(of(versions))?.is_empty() {
+        std::fs::remove_dir(versions).map_err(of(versions))?;
+    }
+    let records = [
+        &layout.update_file,
+        &layout.trial_file,
+        &layout.rollback_file,
+        &layout.last_error_file,
+    ];
+    let mut own: Vec<String> = records
+        .iter()
+        .filter_map(|f| Some(f.file_name()?.to_string_lossy().into_owned()))
+        .chain(SERVICE_FILES.map(String::from))
+        .collect();
+    // What was there before as service.json (write_service_file) may be another program's.
+    let bak = "service.json.bak";
+    if std::fs::read_to_string(layout.root.join(bak)).is_ok_and(|text| starts_gasho_daemon(&text)) {
+        own.push(bak.into());
+    }
+    for name in names_in(&layout.root).map_err(of(&layout.root))? {
+        // `<file>.<process>.tmp`: of a file that was being written (self_update::write_whole).
+        let whole = name
+            .strip_suffix(".tmp")
+            .and_then(|n| n.rsplit_once('.'))
+            .filter(|(_, pid)| pid.parse::<u32>().is_ok())
+            .map_or(name.as_str(), |(file, _)| file);
+        let path = layout.root.join(&name);
+        if own.iter().any(|o| o == whole) && path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            remove_real(&path).map_err(of(&path))?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a name in `versions` is a version's, or of one being put together (self_update::staging_dir).
+fn is_of_a_version(name: &str) -> bool {
+    is_version(name)
+        || name
+            .strip_prefix('.')
+            .and_then(|n| n.split_once('-'))
+            .is_some_and(|(version, _)| is_version(version))
+}
+
+fn starts_gasho_daemon(service: &str) -> bool {
+    let program = fs::program_file(crate::install::PROGRAM);
+    crate::setup::service_argv(service)
+        .and_then(|argv| argv.into_iter().next())
+        .is_some_and(|p| Path::new(&p).file_name().is_some_and(|n| *n == *program))
+}
+
+/// The names in `dir`, in order. None where there is no such folder.
+fn names_in(dir: &Path) -> std::io::Result<Vec<String>> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut names = entries
+        .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
+        .collect::<std::io::Result<Vec<String>>>()?;
+    names.sort();
+    Ok(names)
+}
+
+/// Removes a file, or a folder with what is in it. A link stays: gasho-daemon makes none but `current`.
+fn remove_real(path: &Path) -> std::io::Result<()> {
+    let m = path.symlink_metadata()?;
+    if m.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else if m.is_file() {
+        std::fs::remove_file(path)
+    } else {
+        Ok(())
+    }
 }
 
 /// How many terminals of sessions run from the folders of the versions.
@@ -169,25 +306,36 @@ fn terminals_of(layout: &Layout) -> Result<usize, String> {
 }
 
 /// Windows lets no program that runs be removed, but lets it be renamed: this one, when it is one of the versions', goes
-/// into the temporary folder.
-fn put_aside(layout: &Layout) -> Result<Option<PathBuf>, String> {
-    let program = crate::install::this_program();
+/// into the temporary folder `temp`, or, where that is on another disk, to which nothing can be renamed, into the folder
+/// that gasho-daemon is installed in.
+fn put_aside(layout: &Layout, program: &Path, temp: &Path) -> Result<Option<PathBuf>, String> {
     let inside = |root: &Path| program.starts_with(root);
     if !inside(&layout.root) && !fs::real_path(&layout.root).is_ok_and(|r| inside(&r)) {
         return Ok(None);
     }
-    let aside = std::env::temp_dir().join(format!("gasho-daemon-removed-{}.exe", std::process::id()));
-    std::fs::rename(&program, &aside).map_err(|e| format!("{}: {e}", program.display()))?;
-    Ok(Some(aside))
+    let name = format!("gasho-daemon-removed-{}.exe", std::process::id());
+    let to = |dir: &Path| {
+        let aside = dir.join(&name);
+        std::fs::rename(program, &aside).map(|()| aside)
+    };
+    to(temp)
+        .or_else(|_| to(&layout.root))
+        .map(Some)
+        .map_err(|e| format!("{}: {e}", program.display()))
 }
 
-/// Removes the file once this process has ended. Left when that fails, it is in the temporary folder.
-fn remove_later(file: &Path) {
+/// Removes `file` once this process has ended, and then the folder `root`, which holds nothing else (it stays when it
+/// does).
+fn remove_later(file: &Path, root: Option<&Path>) {
     let mut c = std::process::Command::new(process::power_shell());
     c.args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg("Wait-Process -Id $env:GASHO_PID -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $env:GASHO_FILE")
+        .arg(
+            "Wait-Process -Id $env:GASHO_PID -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $env:GASHO_FILE; \
+             if ($env:GASHO_FOLDER) { [IO.Directory]::Delete($env:GASHO_FOLDER) }",
+        )
         .env("GASHO_PID", std::process::id().to_string())
         .env("GASHO_FILE", file)
+        .env("GASHO_FOLDER", root.unwrap_or(Path::new("")))
         .current_dir(std::env::temp_dir());
     let _ = process::spawn_apart(&c);
 }

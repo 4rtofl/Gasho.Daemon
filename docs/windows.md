@@ -39,7 +39,7 @@ irm https://gasho.4rtofl.org/daemon/install.ps1 | iex
 gasho-daemon uninstall
 ```
 
-自動起動、動いている gasho-daemon、Claude Code の設定に入れたフック、PATH、`%LOCALAPPDATA%\gasho\daemon` を取り除きます。登録と状態（`%USERPROFILE%\.config\gasho`）と、gasho-senju・gasho-hub も使うマシンの印は残します。セッションのターミナルが動いているあいだは、何も変えずに断ります。このコマンドは Windows だけにあります。
+自動起動、動いている gasho-daemon、Claude Code の設定に入れたフック、PATH、`%LOCALAPPDATA%\gasho\daemon`（`GASHO_DAEMON_HOME`）に gasho-daemon が置いたものを取り除きます。そのフォルダーは、ほかに何も無ければ消し、gasho-daemon のものでないファイルやフォルダーがあれば、それを残して、残したものの名前を出します。登録と状態（`%USERPROFILE%\.config\gasho`）と、gasho-senju・gasho-hub も使うマシンの印は残します。セッションのターミナルが動いているあいだは、何も変えずに断ります。このコマンドは Windows だけにあります。
 
 ## 自動起動
 
@@ -71,6 +71,8 @@ OS に頼むことは、crate の `os/`（gasho-os）にまとめています。
 | ターミナルのシェル | `$SHELL` | PowerShell（7 があれば 7、無ければ 5.1） |
 
 管理者は、ほかの利用者のファイルも開けます。macOS・Linux の root と同じです。
+
+state のフォルダーにほかの利用者が入れるとき、gasho-daemon は、起動するときにそのフォルダーを本人と SYSTEM だけのものにします（macOS・Linux の 0700 と同じ）。`GASHO_DAEMON_CONFIG` で選んだフォルダーでは、変えるのはフォルダーそのものと `daemon.env` だけで、もとからあるほかのファイルの権限は変えません。
 
 ## まだ使えないもの・違うもの
 
