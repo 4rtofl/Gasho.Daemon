@@ -159,7 +159,7 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         // The relays of the mock agents' sessions and the terminals go on without gasho-daemon: they are of this home, and
-        // end with it.
+        // end with it. So no name of a home is the start of another's.
         let _ = Command::new("pkill").arg("-f").arg(&self.dir).status();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -897,7 +897,7 @@ fn a_screen_connected_directly_opens_a_terminal_types_into_it_and_changes_its_si
 // #642, 2
 #[test]
 fn a_terminal_runs_on_while_gasho_daemon_restarts_and_a_screen_that_connects_again_goes_on_with_it() {
-    let home = Home::new("terminal-again");
+    let home = Home::new("restarted-terminal");
     home.enable();
     let d = home.run();
     home.opened();
