@@ -13,6 +13,7 @@ use crate::line::{Level, Line};
 use crate::lock::{Locked, TryLock, is_at, try_lock, unlock};
 use crate::redact::Redactor;
 use crate::segment::{Key, Kind, list, open};
+use crate::step::step;
 use crate::sweep::{SweepReport, sweep};
 use crate::time::{Clock, SystemClock, day_of, iso};
 
@@ -93,9 +94,22 @@ impl Options {
 #[derive(Clone)]
 pub struct Log(Arc<Inner>);
 
+/// What a log asks of the system, for which a test has something else.
+#[derive(Clone, Copy)]
+struct Os {
+    try_lock: TryLock,
+    /// Writes some of the bytes, or all.
+    write: fn(&File, &[u8]) -> io::Result<usize>,
+}
+
+const OS: Os = Os {
+    try_lock,
+    write: |mut file, bytes| file.write(bytes),
+};
+
 struct Inner {
     options: Options,
-    try_lock: TryLock,
+    os: Os,
     writer: Mutex<Writer>,
     /// The file `writer` writes to, for a panic that cannot have `writer`. Locked only to read or change it.
     spare: Mutex<Option<Arc<File>>>,
@@ -147,13 +161,13 @@ impl Log {
     /// Opens the log. Never fails: while the folder cannot be written, the lines are dropped and counted, and it is
     /// tried again every 30 seconds.
     pub fn open(options: Options) -> Log {
-        Log::open_with(options, try_lock)
+        Log::open_with(options, OS)
     }
 
-    fn open_with(options: Options, try_lock: TryLock) -> Log {
+    fn open_with(options: Options, os: Os) -> Log {
         let log = Log(Arc::new(Inner {
             options,
-            try_lock,
+            os,
             writer: Mutex::default(),
             spare: Mutex::default(),
             dropped: AtomicU64::new(0),
@@ -257,6 +271,7 @@ impl Log {
                 None
             }
         });
+        step("spared");
         if let Some(Some(file)) = spare {
             // Whoever holds the writer may have left half a line.
             let line = self.0.line(now, Level::Error, "panic", &text);
@@ -268,6 +283,19 @@ impl Log {
     #[cfg(test)]
     pub(crate) fn hold(&self) -> impl Sized + '_ {
         lock(&self.0.writer)
+    }
+
+    /// What the thread of the sweep does, in this one.
+    #[cfg(test)]
+    pub(crate) fn sweep_as_its_thread_does(&self) {
+        assert!(self.0.is_to_start());
+        self.0.sweep_until_done();
+    }
+
+    /// Asks for a sweep as a switch does; whether its thread has to be started.
+    #[cfg(test)]
+    pub(crate) fn ask_for_a_sweep(&self) -> bool {
+        self.0.is_to_start()
     }
 }
 
@@ -328,10 +356,10 @@ impl Inner {
         };
         if w.lost > 0 {
             let lost = format!("{} lines were not written ({})", w.lost, w.why);
-            open.add(now, &self.line(now, Level::Warn, "gasho_log", &lost))?;
+            open.add(self.os, now, &self.line(now, Level::Warn, "gasho_log", &lost))?;
             w.lost = 0;
         }
-        open.add(now, line)
+        open.add(self.os, now, line)
     }
 
     /// Makes sure that there is a segment to write a line of `now` to. Gives whether it is a new one.
@@ -351,10 +379,12 @@ impl Inner {
             // At once, so that the sweep can have it.
             unlock(&open.file);
             w.open = None;
+            step("switching");
         } else if w.failed_at.is_some_and(|t| !is_time(t, now)) {
             return Err(io::Error::other(w.why.clone()));
         }
         let opened = self.open_segment(now);
+        step("opened");
         let file = opened.as_ref().ok().map(|o| o.file.clone());
         let before = std::mem::replace(&mut *lock(&self.spare), file);
         drop(before);
@@ -377,6 +407,7 @@ impl Inner {
         let dir = &self.options.dir;
         make_dir(dir)?;
         let (all, alone) = list(dir)?;
+        step("listed");
         if alone {
             narrow(dir);
         }
@@ -391,7 +422,7 @@ impl Inner {
             let Ok(file) = open(File::options().read(true).append(true), &path) else {
                 continue;
             };
-            match (self.try_lock)(&file) {
+            match (self.os.try_lock)(&file) {
                 // Compressed since, by a sweep that had it: there is another file at its path, or none.
                 Locked::Yes if is_at(&file, &path) => {
                     if let Ok(open) = Open::of(s.key, path, file, now) {
@@ -411,7 +442,8 @@ impl Inner {
             let path = key.path(dir, Kind::Plain);
             match open(File::options().read(true).append(true).create_new(true), &path) {
                 Ok(file) => {
-                    let mine = match (self.try_lock)(&file) {
+                    step("made");
+                    let mine = match (self.os.try_lock)(&file) {
                         Locked::Yes => is_at(&file, &path),
                         Locked::Busy => false,
                         Locked::Unsupported => true,
@@ -433,35 +465,39 @@ impl Inner {
 
     fn sweep(&self) -> io::Result<SweepReport> {
         let of = &self.options;
-        sweep(&of.dir, &of.limits, of.clock.now_ms(), self.try_lock)
+        sweep(&of.dir, &of.limits, of.clock.now_ms(), self.os.try_lock)
     }
 
     /// Has the thread sweep; once more after it is done, when it is at it.
     fn sweep_soon(self: &Arc<Self>) {
-        if self.options.sweep == Sweep::Off {
-            return;
-        }
-        let mut s = lock(&self.sweeper);
-        if s.running {
-            s.again = true;
+        if self.options.sweep == Sweep::Off || !self.is_to_start() {
             return;
         }
         let me = self.clone();
-        let sweeps = move || {
-            loop {
-                // What fails is tried again at the next.
-                let _ = me.sweep();
-                let mut s = lock(&me.sweeper);
-                if !std::mem::take(&mut s.again) {
-                    s.running = false;
-                    return;
-                }
+        let thread = std::thread::Builder::new().name("gasho-log".into());
+        if thread.spawn(move || me.sweep_until_done()).is_err() {
+            lock(&self.sweeper).running = false;
+        }
+    }
+
+    /// Whether the sweep that is asked for has to be started: one that runs is followed by it.
+    fn is_to_start(&self) -> bool {
+        let mut s = lock(&self.sweeper);
+        s.again = s.running;
+        !std::mem::replace(&mut s.running, true)
+    }
+
+    fn sweep_until_done(&self) {
+        loop {
+            // What fails is tried again at the next.
+            let _ = self.sweep();
+            step("swept");
+            let mut s = lock(&self.sweeper);
+            if !std::mem::take(&mut s.again) {
+                s.running = false;
+                return;
             }
-        };
-        s.running = std::thread::Builder::new()
-            .name("gasho-log".into())
-            .spawn(sweeps)
-            .is_ok();
+        }
     }
 }
 
@@ -485,19 +521,19 @@ impl Open {
     }
 
     /// Writes a line at the end.
-    fn add(&mut self, now: i64, line: &str) -> io::Result<()> {
-        let done = self.write(line);
+    fn add(&mut self, os: Os, now: i64, line: &str) -> io::Result<()> {
+        let done = self.write(os, line);
         self.failed_at = done.as_ref().err().map(|_| self.failed_at.unwrap_or(now));
         done
     }
 
     /// In one write, if the system takes it whole.
-    fn write(&mut self, line: &str) -> io::Result<()> {
+    fn write(&mut self, os: Os, line: &str) -> io::Result<()> {
         let apart = if self.torn { "\n" } else { "" };
         let bytes = format!("{apart}{line}\n").into_bytes();
         let mut rest = &bytes[..];
         while !rest.is_empty() {
-            match (&*self.file).write(rest) {
+            match (os.write)(&self.file, rest) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(n) => {
                     self.size += n as u64;
@@ -548,6 +584,7 @@ pub fn global() -> Option<&'static Log> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
 
     fn options(dir: &Path) -> Options {
         Options {
@@ -564,33 +601,58 @@ mod tests {
     fn without_locks_each_log_makes_a_segment_of_its_own() {
         let tmp = tempfile::tempdir().unwrap();
         for _ in 0..3 {
-            let log = Log::open_with(options(tmp.path()), |_| Locked::Unsupported);
+            let os = Os {
+                try_lock: |_| Locked::Unsupported,
+                ..OS
+            };
+            let log = Log::open_with(options(tmp.path()), os);
             log.start("x");
             assert_eq!(log.dropped(), 0);
         }
         assert_eq!(files(tmp.path()).len(), 3);
     }
 
-    #[test]
-    fn half_a_line_is_set_apart_from_the_next() {
-        let tmp = tempfile::tempdir().unwrap();
-        let log = Log::open(options(tmp.path()));
-        log.write(Level::Info, "x", "one");
-        {
-            let mut w = lock(&log.0.writer);
-            let open = w.open.as_mut().unwrap();
-            (&*open.file).write_all(b"{\"at\":").unwrap();
-            open.torn = true;
+    thread_local! {
+        /// How many bytes the disk has room for.
+        static ROOM: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    /// Writes what there is room for, as a disk that fills up does.
+    fn write_in_room(file: &File, bytes: &[u8]) -> io::Result<usize> {
+        let n = bytes.len().min(ROOM.get());
+        if n == 0 {
+            return Err(io::ErrorKind::StorageFull.into());
         }
+        ROOM.set(ROOM.get() - n);
+        (OS.write)(file, &bytes[..n])
+    }
+
+    #[test]
+    fn half_a_line_is_set_apart_from_the_next_once_the_same_file_has_room() {
+        let tmp = tempfile::tempdir().unwrap();
+        let os = Os {
+            write: write_in_room,
+            ..OS
+        };
+        let log = Log::open_with(options(tmp.path()), os);
+        log.write(Level::Info, "x", "one");
+        ROOM.set(10);
         log.write(Level::Info, "x", "two");
         log.write(Level::Info, "x", "three");
+        assert_eq!((log.dropped(), ROOM.get()), (2, 0));
+        ROOM.set(usize::MAX);
+        log.write(Level::Info, "x", "four");
+        log.write(Level::Info, "x", "five");
+        assert_eq!(log.dropped(), 2);
+        assert_eq!(files(tmp.path()).len(), 1);
         let path = lock(&log.0.writer).open.as_ref().unwrap().path.clone();
         let held = fs::read_to_string(path).unwrap();
         let held: Vec<&str> = held.lines().collect();
-        assert_eq!(held.len(), 4);
-        assert_eq!(held[1], "{\"at\":");
+        assert_eq!(held.len(), 5, "{held:?}");
+        assert_eq!(held[1].len(), 10);
         let text = |i: usize| Line::parse(held[i]).unwrap().text;
-        assert_eq!([text(0), text(2), text(3)], ["one", "two", "three"]);
+        assert!(text(2).starts_with("2 lines were not written ("), "{}", text(2));
+        assert_eq!([text(0), text(3), text(4)], ["one", "four", "five"]);
     }
 
     #[test]
@@ -604,29 +666,5 @@ mod tests {
         assert_eq!(log.dropped(), 0);
         assert!(!tmp.path().join(format!("{day}-000.jsonl")).exists());
         assert!(tmp.path().join(format!("{day}-001.jsonl")).exists());
-    }
-
-    #[test]
-    fn a_sweep_asked_for_while_one_runs_is_run_after_it() {
-        let tmp = tempfile::tempdir().unwrap();
-        let log = Log::open(options(tmp.path()));
-        lock(&log.0.sweeper).running = true;
-        let me = Inner {
-            options: Options::new(tmp.path()),
-            try_lock,
-            writer: Mutex::default(),
-            spare: Mutex::default(),
-            dropped: AtomicU64::new(0),
-            sweeper: Mutex::new(Sweeper {
-                running: true,
-                again: false,
-            }),
-        };
-        let me = Arc::new(me);
-        me.sweep_soon();
-        assert!(lock(&me.sweeper).again);
-        // Not for a log that sweeps only when it is told to.
-        log.0.sweep_soon();
-        assert!(!lock(&log.0.sweeper).again);
     }
 }

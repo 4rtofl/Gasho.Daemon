@@ -4,9 +4,10 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -43,12 +44,12 @@ pub fn options(dir: &Path, clock: &Arc<At>) -> Options {
     }
 }
 
-/// The files of the folder, sorted, without the gate of the sweep.
+/// The files of the folder, sorted, without the gates.
 pub fn names(dir: &Path) -> Vec<String> {
     let mut all: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| n != ".sweep")
+        .filter(|n| !n.starts_with('.'))
         .collect();
     all.sort();
     all
@@ -82,6 +83,44 @@ pub fn put_gz(dir: &Path, name: &str, text: &str) {
     let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::default());
     gz.write_all(text.as_bytes()).unwrap();
     std::fs::write(dir.join(name), gz.finish().unwrap()).unwrap();
+}
+
+/// Has the file last written at `ms`, as the clock of a test does not.
+pub fn written_at(dir: &Path, name: &str, ms: i64) {
+    let file = std::fs::File::options().write(true).open(dir.join(name)).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_millis(ms as u64))
+        .unwrap();
+}
+
+/// Waits until `f` gives something: a minute at most.
+pub fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Some(t) = f() {
+            return t;
+        }
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// How each of `running` ended; none is left running.
+pub fn ended(mut running: Vec<Child>) -> Vec<ExitStatus> {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let all: Option<Vec<_>> = running.iter_mut().map(|c| c.try_wait().unwrap()).collect();
+        if let Some(all) = all {
+            return all;
+        }
+        if Instant::now() > end {
+            for c in &mut running {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            panic!("a process did not end");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 const CHILD: &str = "GASHO_LOG_TEST_DIR";

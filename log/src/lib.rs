@@ -23,11 +23,15 @@ mod lock;
 mod panic;
 #[cfg(not(target_family = "wasm"))]
 mod paths;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod races;
 #[cfg(not(target_family = "wasm"))]
 mod read;
 mod redact;
 #[cfg(not(target_family = "wasm"))]
 mod segment;
+#[cfg(not(target_family = "wasm"))]
+mod step;
 #[cfg(not(target_family = "wasm"))]
 mod sweep;
 #[cfg(not(target_family = "wasm"))]

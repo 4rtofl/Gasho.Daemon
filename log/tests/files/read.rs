@@ -8,7 +8,7 @@ use std::path::Path;
 use gasho_log::{Cursor, Level, Log, Page, Query, Reader};
 use tempfile::tempdir;
 
-use crate::common::{At, DAY, NOW, names, options, put_gz};
+use crate::common::{At, DAY, NOW, names, options, put_gz, written_at};
 
 fn line(at: &str, level: &str, text: &str) -> String {
     format!("{{\"at\":\"{at}\",\"level\":\"{level}\",\"from\":\"x\",\"text\":\"{text}\"}}\n")
@@ -84,6 +84,9 @@ fn lines_are_found_by_level_words_and_time() {
     ] {
         log.write(level, from, text);
         clock.add(DAY);
+    }
+    for (i, name) in names(tmp.path()).iter().enumerate() {
+        written_at(tmp.path(), name, NOW + i as i64 * DAY);
     }
     let found = |q: Query| all(tmp.path(), q).0;
     let q = Query::default;
@@ -240,6 +243,82 @@ fn what_is_no_line_is_passed_over_and_counted_and_other_files_are_not_read() {
     let p = Reader::new(tmp.path()).page(&Query::default()).unwrap();
     assert_eq!(said(&p), ["two", "more", "one"]);
     assert_eq!((p.skipped, p.next), (2, None));
+}
+
+// A panic writes to the segment that is open, whatever the day is by then.
+#[test]
+fn a_line_of_a_later_day_than_its_segment_is_found_by_its_time() {
+    let tmp = tempdir().unwrap();
+    let today = NOW - NOW % DAY;
+    let at = "2027-01-02T00:00:05.000Z";
+    let before = line("2027-01-01T10:00:00.000Z", "info", "the day before");
+    fs::write(
+        tmp.path().join("20270101-000.jsonl"),
+        before.clone() + "\n" + &line(at, "error", "panicked"),
+    )
+    .unwrap();
+    written_at(tmp.path(), "20270101-000.jsonl", today + 5000);
+    fs::write(tmp.path().join("20270101-001.jsonl"), &before).unwrap();
+    written_at(tmp.path(), "20270101-001.jsonl", today - DAY / 2);
+    // Written long before: it is not even looked at.
+    fs::write(tmp.path().join("20261231-000.jsonl.gz"), "not compressed").unwrap();
+    written_at(tmp.path(), "20261231-000.jsonl.gz", today - DAY);
+    let q = Query {
+        since_ms: Some(today),
+        ..Query::default()
+    };
+    let p = Reader::new(tmp.path()).page(&q).unwrap();
+    assert_eq!((said(&p), p.skipped), (vec!["panicked"], 0));
+    // Compressed, it is as old as it was.
+    let log = Log::open(options(tmp.path(), &At::new(NOW)));
+    log.sweep_now().unwrap();
+    assert!(names(tmp.path()).contains(&"20270101-000.jsonl.gz".to_string()));
+    let p = Reader::new(tmp.path()).page(&q).unwrap();
+    assert_eq!((said(&p), p.skipped), (vec!["panicked"], 0));
+}
+
+#[test]
+fn a_compressed_segment_that_is_broken_is_read_as_far_as_it_goes_and_told_of_each_time() {
+    let tmp = tempdir().unwrap();
+    let at = "2027-01-02T00:00:00.000Z";
+    let whole: String = (0..2000).map(|i| line(at, "info", &i.to_string())).collect();
+    put_gz(tmp.path(), "20270102-000.jsonl.gz", &whole);
+    let file = tmp.path().join("20270102-000.jsonl.gz");
+    let bytes = fs::read(&file).unwrap();
+    fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+    let mut reader = Reader::new(tmp.path());
+    for _ in 0..2 {
+        let p = reader.page(&Query::default()).unwrap();
+        assert!(!p.lines.is_empty());
+        assert_eq!(p.skipped, 1);
+    }
+}
+
+// A page that has looked at enough says where it got to, be it within what is no line.
+#[test]
+fn what_has_no_line_break_is_passed_over_a_piece_at_a_time() {
+    let tmp = tempdir().unwrap();
+    let at = "2027-01-02T00:00:00.000Z";
+    let long = "x".repeat(5 << 20);
+    let held = [
+        line(at, "info", "one"),
+        long.clone(),
+        "\n".into(),
+        line(at, "info", "two"),
+        long,
+    ]
+    .concat();
+    fs::write(tmp.path().join("20270102-000.jsonl"), &held).unwrap();
+    put_gz(tmp.path(), "20270101-000.jsonl.gz", &held);
+    let q = Query {
+        scan_bytes: 1,
+        ..Query::default()
+    };
+    let (got, pages) = all(tmp.path(), q);
+    assert_eq!(got, ["two", "one", "two", "one"]);
+    assert!((20..100).contains(&pages), "{pages}");
+    let p = Reader::new(tmp.path()).page(&Query::default()).unwrap();
+    assert!(said(&p).starts_with(&["two"]));
 }
 
 #[test]

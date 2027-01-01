@@ -63,6 +63,8 @@ mod tests {
             std::panic::set_hook(Box::new(move |info| {
                 previous(info);
                 std::fs::write(dir.join("ran"), "").unwrap();
+                // What panic = "abort" does after the hooks.
+                std::process::abort();
             }));
             let _log = log.hold();
             let _secrets = (std::env::var(HELD).unwrap() == "secrets").then(|| log.redactor().hold());

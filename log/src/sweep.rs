@@ -17,6 +17,7 @@ use flate2::write::GzEncoder;
 
 use crate::lock::{Locked, TryLock, is_at};
 use crate::segment::{GATE, Key, Kind, Segment, list, open};
+use crate::step::step;
 use crate::time::{day_of, days_of, ms_of};
 use crate::write::Limits;
 
@@ -159,11 +160,13 @@ fn compress(mut file: &File, dir: &Path, key: Key) -> io::Result<()> {
         out.flush()?;
         out.get_ref().sync_all()?;
         drop(out);
+        step("packed");
         fs::rename(&tmp, key.path(dir, Kind::Gz))
     };
     write().inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })?;
+    step("published");
     fs::remove_file(key.path(dir, Kind::Plain))
 }
 

@@ -7,6 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::step::step;
 use crate::time::days_of;
 
 /// The gate of the sweep: who has it locked sweeps.
@@ -97,6 +98,7 @@ pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Segment>, bool)> {
             alone &= name.to_str() == Some(GATE);
             continue;
         };
+        step("listing");
         // One that is gone by now, or is a folder or a link, is not the log's.
         let Some(meta) = entry.metadata().ok().filter(|m| m.is_file()) else {
             continue;

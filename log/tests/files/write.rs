@@ -7,7 +7,7 @@ use std::fs;
 use gasho_log::{Level, Limits, Log, Options, Sweep};
 use tempfile::tempdir;
 
-use crate::common::{At, DAY, NOW, again, child, lines, names, options, text, texts};
+use crate::common::{At, DAY, NOW, again, child, ended, lines, names, options, text, texts, until};
 
 #[test]
 fn a_start_leaves_a_line_with_the_time_the_level_and_the_version() {
@@ -45,6 +45,22 @@ fn a_folder_of_its_own_is_narrowed_and_one_with_other_files_is_left() {
         Log::open(options(&dir, &At::new(NOW))).start("x");
         assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, want, "{name}");
     }
+}
+
+// Of a program that did not narrow it, or that was copied there.
+#[cfg(unix)]
+#[test]
+fn a_segment_gone_on_with_is_kept_from_others_even_in_a_folder_that_is_not() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir().unwrap();
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(tmp.path().join("notes.txt"), "").unwrap();
+    let file = tmp.path().join("20270102-000.jsonl");
+    fs::write(&file, "").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    Log::open(options(tmp.path(), &At::new(NOW))).write(Level::Info, "x", "one");
+    assert_eq!(texts(tmp.path(), "20270102-000.jsonl"), ["one"]);
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
 #[test]
@@ -283,8 +299,11 @@ fn two_processes_in_one_folder_lose_no_line_and_mix_none() {
     if let Some(dir) = child() {
         let who = std::env::var("GASHO_LOG_TEST_WHO").unwrap();
         // The system's clock, and the sweep in its thread.
-        let mut o = Options::new(dir);
+        let mut o = Options::new(dir.join("logs"));
         o.limits.segment_bytes = 4096;
+        // Both at once, from the first line on.
+        fs::write(dir.join(format!("ready-{who}")), "").unwrap();
+        until("the other one", || dir.join("go").exists().then_some(()));
         let log = Log::open(o);
         for i in 0..LINES {
             log.write(Level::Info, &who, &i.to_string());
@@ -307,20 +326,25 @@ fn two_processes_in_one_folder_lose_no_line_and_mix_none() {
             .unwrap()
         })
         .collect();
-    for mut c in running {
-        assert!(c.wait().unwrap().success());
-    }
+    until("both", || {
+        whos.iter()
+            .all(|who| tmp.path().join(format!("ready-{who}")).exists())
+            .then_some(())
+    });
+    fs::write(tmp.path().join("go"), "").unwrap();
+    assert!(ended(running).iter().all(|s| s.success()));
+    let dir = tmp.path().join("logs");
     // What a process that ended left half done is put right.
-    let mut o = Options::new(tmp.path());
+    let mut o = Options::new(&dir);
     o.sweep = Sweep::Off;
     let log = Log::open(o);
     log.sweep_now().unwrap();
     drop(log);
     let mut all = Vec::new();
-    let mut files = names(tmp.path());
+    let mut files = names(&dir);
     files.sort_by_key(|n| (n.len() - if n.ends_with(".gz") { 3 } else { 0 }, n.clone()));
     for name in &files {
-        all.extend(lines(tmp.path(), name));
+        all.extend(lines(&dir, name));
     }
     assert!(files.len() > 2 * LINES * 60 / 4096, "{files:?}");
     for who in whos {

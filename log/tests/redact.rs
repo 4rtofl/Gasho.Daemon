@@ -4,6 +4,8 @@
 
 // The examples that gasho-log, Gasho.Hub's hublog and Gasho.iOS's RunLog share (testdata/redact.json): each gives what
 // it says, and gives it again when it is hidden twice.
+use std::time::{Duration, Instant};
+
 use gasho_log::Redactor;
 use serde_json::Value;
 
@@ -82,4 +84,91 @@ fn a_secret_told_later_is_hidden_by_every_clone() {
     let other = r.clone();
     other.add_secret("told-later");
     assert_eq!(r.redact("it is told-later"), "it is …");
+}
+
+#[test]
+fn a_url_within_another_hides_its_user_too() {
+    assert_eq!(
+        hidden(&[], "via https://proxy.example/https://user:pw@hub.example/a?b=c now"),
+        "via https://proxy.example/https://…@hub.example/a?… now"
+    );
+}
+
+// What hides a part must not open another to what hides the rest, whichever is found first: each part next to each.
+#[test]
+fn what_is_hidden_twice_is_the_same_whatever_is_side_by_side() {
+    let parts = [
+        "password=",
+        "Cookie: ",
+        "\"token\":",
+        "Bearer ",
+        "https://u:",
+        "pw@h/a",
+        "?q=1",
+        "told-one",
+        "one two",
+        "\"",
+        "'",
+        "\\\"",
+        " x ",
+        "\n",
+        ";",
+        "…",
+    ];
+    let r = Redactor::new();
+    for s in ["told-one", "one two", "password"] {
+        r.add_secret(s);
+    }
+    let mut wrong = Vec::new();
+    for a in parts {
+        for b in parts {
+            for c in parts {
+                for d in parts {
+                    let text = [a, b, c, d].concat();
+                    let once = r.redact(&text);
+                    let twice = r.redact(&once);
+                    if twice != once {
+                        wrong.push(format!("{text:?}: {once:?}, then {twice:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of them:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(20)].join("\n")
+    );
+}
+
+// A line is hidden before it is cut, so a long one must take no longer than its length has it take.
+#[test]
+fn a_long_line_of_what_looks_like_secrets_is_done_soon() {
+    let r = Redactor::new();
+    for i in 0..1000 {
+        r.add_secret(&format!("told-secret-{i}"));
+    }
+    for part in [
+        "Bearer.",
+        "Bearer ",
+        "Bearer \"",
+        "'cookie: a",
+        "'cookie: a'",
+        "password=\"",
+        "token:",
+        "http://",
+        "http://a?",
+        "https://a@",
+        "\\\"token\\\":",
+        "told-secret-",
+        "eyJa.",
+        "ya29.",
+    ] {
+        let text = part.repeat(300_000 / part.len());
+        let started = Instant::now();
+        r.redact(&text);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(10), "{part}: {took:?}");
+    }
 }

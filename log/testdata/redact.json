@@ -38,5 +38,19 @@
   {"name": "a variable of the environment", "secrets": [], "in": "GASHO_HOOK_SECRET=0123abcd GASHO_PORT=7742", "out": "GASHO_HOOK_SECRET=… GASHO_PORT=7742"},
   {"name": "a JWT and a token of GitHub", "secrets": [], "in": "jwt eyJhbGciOi.eyJzdWIi.c2ln and ghp_example1", "out": "jwt … and …"},
   {"name": "what is hidden already", "secrets": [], "in": "https://…@hub.example/a?… token=… \"secret\":\"…\" Bearer …", "out": "https://…@hub.example/a?… token=… \"secret\":\"…\" Bearer …"},
-  {"name": "words of Japanese", "secrets": [], "in": "登録コード ABCD-EF23 が違います。password=ひみつ でした", "out": "登録コード … が違います。password=… でした"}
+  {"name": "words of Japanese", "secrets": [], "in": "登録コード ABCD-EF23 が違います。password=ひみつ でした", "out": "登録コード … が違います。password=… でした"},
+  {"name": "a quote within the password of a URL", "secrets": [], "in": "GET https://user:p'ass@example.com/a", "out": "GET https://…@example.com/a"},
+  {"name": "brackets within the password of a URL", "secrets": [], "in": "https://user:p(w)@example.com/", "out": "https://…@example.com/"},
+  {"name": "brackets within the path of a URL", "secrets": [], "in": "GET https://example.com/a(b)/x?session=private-value", "out": "GET https://example.com/a(b)/x?…"},
+  {"name": "a query right after brackets", "secrets": [], "in": "https://host/a(b)?access=private", "out": "https://host/a(b)?…"},
+  {"name": "what Bearer is followed by, in quotes", "secrets": [], "in": "sent Bearer \"private-value\" to the hub", "out": "sent Bearer \"…\" to the hub"},
+  {"name": "a token after its scheme, in quotes", "secrets": [], "in": "token: Bearer \"private value\" was refused", "out": "token: … was refused"},
+  {"name": "a line break between a key and its value in JSON", "secrets": [], "in": "{\"password\":\n\"private-value\",\n\"name\":\"mac\"}", "out": "{\"password\":\n\"…\",\n\"name\":\"mac\"}"},
+  {"name": "a Cookie header that starts with quotes", "secrets": [], "in": "Cookie: \"a\"; session=private-value\nthis line stays", "out": "Cookie: …\nthis line stays"},
+  {"name": "a secret that was told is the name of a key", "secrets": ["password"], "in": "password=another-private-value", "out": "…=…"},
+  {"name": "a secret that was told is the name of a header", "secrets": ["Authorization"], "in": "Authorization: Bearer abc.def", "out": "…: …"},
+  {"name": "a secret that was told is the scheme of a token", "secrets": ["Bearer"], "in": "sent Bearer abc.def to the hub", "out": "sent … … to the hub"},
+  {"name": "a secret that was told is the scheme of a URL", "secrets": ["https:"], "in": "GET https://user:pw@example.com/a?b=c", "out": "GET …//…@example.com/a?…"},
+  {"name": "a secret that was told goes on past a value", "secrets": ["value and more"], "in": "password=private-value and more was refused", "out": "password=… was refused"},
+  {"name": "two secrets that were told share a part", "secrets": ["first-second", "second-third"], "in": "sent first-second-third to the hub", "out": "sent … to the hub"}
 ]
