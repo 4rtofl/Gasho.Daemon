@@ -30,6 +30,7 @@ use tokio::time::Instant;
 use crate::log;
 use crate::managed::random_hex;
 use crate::terminal::{HostHello, TerminalStart, Terminals};
+use crate::util::shown;
 
 /// The shells that may run on one working server at a time (those that exited and still show their end are not
 /// counted).
@@ -192,7 +193,7 @@ impl Shells {
 
     fn refuse(&self, o: &Opening, error: String) {
         if self.end_opening(o) {
-            self.opened(&o.terminal, Some(error));
+            self.opened(&o.terminal, Some(shown(&error)));
         }
     }
 

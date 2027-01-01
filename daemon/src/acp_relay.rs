@@ -50,6 +50,7 @@ use tokio::sync::{Notify, mpsc};
 use crate::acp_rpc::{AcpRpc, Answer, Handler, Reading};
 use crate::log;
 use crate::terminal::BoxFuture;
+use crate::util::aside;
 
 /// The protocol a relay speaks, and the oldest one this gasho-daemon speaks to.
 pub const PROTOCOL: u64 = 1;
@@ -724,7 +725,8 @@ impl Relays {
         names
     }
 
-    /// Starts `command` in a new relay, and attaches to it: its name, and the connection.
+    /// Starts `command` in a new relay, and attaches to it: its name, and the connection; or why it did not start, as a
+    /// line of the log has it (`util::aside`).
     pub async fn start(
         &self,
         agent: &'static str,
@@ -782,7 +784,8 @@ impl Relays {
             if tail.is_empty() {
                 String::new()
             } else {
-                format!("：\n{tail}")
+                // It has what the agent was given.
+                format!("：\n{}", aside(tail))
             }
         ))
     }

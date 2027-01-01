@@ -103,7 +103,7 @@ impl Direct {
         let state_dir = daemon.cfg.state_dir.clone();
         let (mut record, broken) = match record::read(&state_dir) {
             Ok(r) => (r.unwrap_or_default(), None),
-            Err(e) => (Record::default(), Some(e)),
+            Err(e) => (Record::default(), Some(shown(&e))),
         };
         // That of this process, where none is kept yet.
         record.machine_id = daemon.cfg.machine_id.clone();
@@ -486,7 +486,8 @@ pub async fn command(credentials: &Path, args: &[String]) -> Result<(bool, Strin
             _ => Ok((false, status_text(&s))),
         };
     }
-    let mut record = record::read(state_dir)?.unwrap_or_default();
+    let kept = record::read(state_dir).map_err(|e| shown(&e))?;
+    let mut record = kept.unwrap_or_default();
     if let Some(on) = on {
         if on && let Some(c) = config::registered(credentials)? {
             return Err(registered_with(&c.server));

@@ -19,7 +19,7 @@ use tokio::net::UnixStream;
 use crate::codex_rpc::reachable;
 use crate::log;
 use crate::terminal::replace_private;
-use crate::util::{Run, run};
+use crate::util::{Run, at_stage, json_error, run};
 
 /// How long `codex app-server daemon start` may take: it may have to start the app-server.
 const SERVER_START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -61,11 +61,14 @@ pub async fn stop_codex_server(command: &[String], env: &[(String, String)]) -> 
         clear_env: true,
         ..Run::default()
     };
-    run(file, &args, &o).await.map(|_| ()).map_err(|e| e.message)
+    let stopped = run(file, &args, &o).await;
+    stopped
+        .map(|_| ())
+        .map_err(|e| at_stage("codex app-server daemon stop", e.logged()))
 }
 
 /// Runs `command` (`codex app-server daemon start`, as `command` wraps it) with `env` alone, and gives the
-/// app-server's socket.
+/// app-server's socket; or why it did not start, as a line of the log has it (`util::aside`).
 pub async fn start_codex_server(command: &[String], env: &[(String, String)]) -> Result<CodexServer, String> {
     let Some((file, args)) = command.split_first() else {
         return Err("no command to start Codex's app-server".into());
@@ -78,7 +81,9 @@ pub async fn start_codex_server(command: &[String], env: &[(String, String)]) ->
         clear_env: true,
         ..Run::default()
     };
-    let stdout = run(file, &args, &o).await.map_err(|e| e.message)?;
+    let stdout = run(file, &args, &o)
+        .await
+        .map_err(|e| at_stage("codex app-server daemon start", e.logged()))?;
     codex_server_of(&stdout).ok_or_else(|| "codex app-server daemon start did not say where its socket is".into())
 }
 
@@ -112,8 +117,9 @@ impl StartedServers {
         let servers = match std::fs::read_to_string(&file) {
             Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
                 log!(
-                    "cannot read {}; Codex's app-servers are left running {e}",
-                    file.display()
+                    "cannot read {}; Codex's app-servers are left running {}",
+                    file.display(),
+                    json_error(&e)
                 );
                 BTreeMap::new()
             }),

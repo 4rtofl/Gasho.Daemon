@@ -25,7 +25,7 @@ use crate::orchestration::access::Access;
 use crate::orchestration::limits::{Hit, called, claude_hit, reason_of};
 use crate::orchestration::{Isolation, Task};
 use crate::terminal::replace_private;
-use crate::util::{aside, now_ms};
+use crate::util::{aside, json_error, now_ms};
 
 const FILE: &str = "subtasks.json";
 /// How often, and how many times, the transcript of a Claude Code whose turn failed is read for why: it is written at
@@ -85,8 +85,9 @@ impl Reroutes {
         let given = match std::fs::read(&file) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
                 log!(
-                    "could not read {}; its subtasks stay on their models {e}",
-                    file.display()
+                    "could not read {}; its subtasks stay on their models {}",
+                    file.display(),
+                    json_error(&e)
                 );
                 HashMap::new()
             }),

@@ -15,7 +15,7 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::util::{aside, filed};
+use crate::util::{aside, at_stage, filed};
 
 /// How long a request may take; starting a thread loads its settings and plugins.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -59,6 +59,11 @@ impl RpcError {
             }
             RpcError::Closed(_) | RpcError::Other(_) => text.to_string(),
         }
+    }
+
+    /// `logged`, with what was asked of the agent in the files of the log.
+    pub fn at(&self, method: &str) -> String {
+        at_stage(method, self.logged())
     }
 }
 
@@ -111,14 +116,15 @@ pub(crate) fn reachable(socket: &str) -> std::path::PathBuf {
 }
 
 impl CodexRpc {
-    /// Connects to the app-server on `socket` and introduces this client.
-    pub async fn connect(socket: &str, version: &str, handler: Handler) -> Result<Arc<CodexRpc>, RpcError> {
+    /// Connects to the app-server on `socket` and introduces this client; or why it cannot, as a line of the log has it
+    /// (`util::aside`), with how far it came.
+    pub async fn connect(socket: &str, version: &str, handler: Handler) -> Result<Arc<CodexRpc>, String> {
         let stream = UnixStream::connect(reachable(socket))
             .await
-            .map_err(|e| RpcError::Other(format!("connect {socket}: {e}")))?;
+            .map_err(|e| format!("connect {socket}: {e}"))?;
         let (ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
             .await
-            .map_err(|e| RpcError::Other(e.to_string()))?;
+            .map_err(|e| at_stage("WebSocket handshake", e))?;
         let (mut write, mut read) = ws.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
         let rpc = Arc::new(CodexRpc {
@@ -156,7 +162,7 @@ impl CodexRpc {
         });
         if let Err(e) = rpc.request("initialize", hello).await {
             rpc.close();
-            return Err(e);
+            return Err(e.at("initialize"));
         }
         rpc.send(&json!({ "method": "initialized" }));
         Ok(rpc)

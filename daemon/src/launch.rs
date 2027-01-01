@@ -55,7 +55,7 @@ use crate::session_args::{
 use crate::sessions::{AgentRow, list_agents, read_registry, session_status};
 use crate::terminal::{BoxFuture, SessionTerminal, TerminalStart};
 use crate::tool_hold::HeldTools;
-use crate::util::{aside, by_name, filed, is_inside, js_len, named, now_ms, terminal_label};
+use crate::util::{aside, by_name, filed, is_inside, js_len, named, now_ms, shown, terminal_label};
 use crate::worktrees::{changes_problem, removable_worktree, remove_worktree, worktree_changes};
 
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -267,9 +267,11 @@ pub fn result(ok: bool) -> CommandResult {
     }
 }
 
+/// A command that failed with `e`, which may be as a line of the log has it (`util::aside`): the person is shown all.
 pub fn error(e: impl Into<String>) -> CommandResult {
+    let e: String = e.into();
     CommandResult {
-        error: Some(e.into()),
+        error: Some(shown(&e)),
         ..result(false)
     }
 }
@@ -1575,8 +1577,7 @@ impl Daemon {
                         Err(e) => {
                             if !list_failed.swap(true, Ordering::SeqCst) {
                                 log!(
-                                    "{label}: could not read Claude Code's list of sessions, reading its file only {e}",
-                                    e = aside(&e)
+                                    "{label}: could not read Claude Code's list of sessions, reading its file only {e}"
                                 );
                             }
                         }

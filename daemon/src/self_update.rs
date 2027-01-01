@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 
 use crate::install::{Install, Layout, cli_in, install_command, is_version, machine, program_in, version_dir};
 use crate::setup::{LAUNCHD_LABEL, SYSTEMD_UNIT, ServiceForm, service_form};
-use crate::util::{Run, now_ms};
+use crate::util::{Run, aside, now_ms, panic_reason, shown};
 
 /// How gasho-daemon ends to be started again as another version (EX_TEMPFAIL: the service manager restarts it).
 pub const UPDATE_EXIT_CODE: i32 = 75;
@@ -105,7 +105,7 @@ fn trial_json(t: &Trial) -> Value {
     json!({ "from": t.from, "to": t.to, "at": t.at, "starts": t.starts })
 }
 
-/// Runs a command for an update: its stdout, or the end of what it said.
+/// Runs a command for an update: its stdout, or the end of what it said, as a line of the log has it (`util::aside`).
 async fn run(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) -> Result<String, String> {
     let o = Run {
         cwd: Some(cwd),
@@ -120,9 +120,9 @@ async fn run(cmd: &str, args: &[&str], cwd: &Path, timeout: Duration) -> Result<
         if e.killed {
             "時間がかかりすぎたので止めました".to_string()
         } else if said.is_empty() {
-            e.message
+            e.logged()
         } else {
-            said
+            e.logged_as(said)
         }
     })
 }
@@ -227,7 +227,7 @@ pub async fn install_version(layout: &Layout, version: &str, node: &str, release
 }
 
 /// Runs the installed version once as the service would (program_in), with `version`, which loads all of it, and
-/// checks that it says it is `version`.
+/// checks that it says it is `version`. Why not, as a line of the log has it.
 pub async fn check_version(dir: &Path, version: &str, node: &str) -> Result<(), String> {
     let argv =
         program_in(dir, node).unwrap_or_else(|| vec![node.to_string(), cli_in(dir).to_string_lossy().into_owned()]);
@@ -242,7 +242,11 @@ pub async fn check_version(dir: &Path, version: &str, node: &str) -> Result<(), 
         .map(crate::js::trim)
         .unwrap_or("");
     if said != version {
-        let said = if said.is_empty() { "不明な版" } else { said };
+        let said = match said {
+            "" => "不明な版".to_string(),
+            v if is_version(v) => v.to_string(),
+            other => aside(other),
+        };
         return Err(format!("入れた gasho-daemon が {version} ではなく {said} でした。"));
     }
     Ok(())
@@ -478,7 +482,10 @@ pub fn start_on_trial(layout: &Layout, version: &str, log: &dyn Fn(&str), now: i
     }
     let _ = std::fs::remove_file(&layout.trial_file);
     let _ = std::fs::remove_file(&layout.last_error_file);
-    log(&format!("{to} did not start well; went back to {from}: {error}"));
+    log(&format!(
+        "{to} did not start well; went back to {from}: {}",
+        panic_reason(&error)
+    ));
     Some(from)
 }
 
@@ -827,7 +834,7 @@ impl Updater {
                     .map(|t| progress(&self.o.version, DaemonUpdateStep::Trial, t.at));
                 s.failed = Some(DaemonUpdateInfoFailed {
                     at: Int(self.now()),
-                    error,
+                    error: shown(&error),
                     version: version.into(),
                 });
             }

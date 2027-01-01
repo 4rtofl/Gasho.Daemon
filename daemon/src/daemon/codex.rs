@@ -28,7 +28,7 @@ use crate::mcp::StartOptions;
 use crate::session_args::codex_instructions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::SessionTerminal;
-use crate::util::{aside, js_len};
+use crate::util::{aside, js_len, shown};
 
 /// How often the repository, branch and worktree of Codex's sessions are read again.
 const CODEX_DETAILS: Duration = Duration::from_secs(15);
@@ -118,7 +118,7 @@ pub(super) fn codex_parts(
                     }
                     let command = vec![codex_bin, "app-server".into(), "daemon".into(), "stop".into()];
                     if let Err(e) = stop_codex_server(&command, &codex_env(&account)).await {
-                        log!("could not stop Codex's app-server {e}", e = aside(&e));
+                        log!("could not stop Codex's app-server {e}");
                     }
                     if let Some(scope) = server.scope() {
                         let scope = format!("{scope}.scope");
@@ -415,7 +415,7 @@ impl Daemon {
                 }
             }
             Err(e) => {
-                log!("could not start a session of Codex {e}", e = aside(&e));
+                log!("could not start a session of Codex {e}");
                 spawn(self, |d| async move { d.refresh_codex().await });
                 error(format!("Codex のセッションを起動できませんでした：{e}"))
             }
@@ -458,8 +458,8 @@ impl Daemon {
                 }
             }
             Err(e) => {
-                log!("could not start a session of Codex over codex-acp {e}", e = aside(&e));
-                if e == crate::codex_acp::LOGIN {
+                log!("could not start a session of Codex over codex-acp {e}");
+                if shown(&e) == crate::codex_acp::LOGIN {
                     spawn(self, |d| async move { d.refresh_codex().await });
                     return error(e);
                 }
@@ -494,7 +494,7 @@ impl Daemon {
         let home = crate::util::home_dir().to_string_lossy().into_owned();
         let account = self.accounts.default_id(crate::accounts::Agent::Codex);
         if let Err(e) = self.codex_acp.read_models(&home, Some(&account)).await {
-            log!("could not read codex-acp's models {e}", e = aside(&e));
+            log!("could not read codex-acp's models {e}");
         }
     }
 
@@ -541,7 +541,7 @@ impl Daemon {
             }
             Err(e) if e == NOTHING_SAID => error(e),
             Err(e) => {
-                log!("could not fork Codex's thread {session_id} {e}", e = aside(&e));
+                log!("could not fork Codex's thread {session_id} {e}");
                 error(format!("Codex のセッションをフォークできませんでした：{e}"))
             }
         }
@@ -584,10 +584,7 @@ impl Daemon {
                 }
             }
             Err(e) => {
-                log!(
-                    "could not fork Codex's session {session_id} over codex-acp {e}",
-                    e = aside(&e)
-                );
+                log!("could not fork Codex's session {session_id} over codex-acp {e}");
                 error(format!("Codex のセッションをフォークできませんでした：{e}"))
             }
         }
@@ -687,7 +684,7 @@ impl Daemon {
                 }
             }
             Err(e) => {
-                log!("could not open Codex's thread {thread_id} again {e}", e = aside(&e));
+                log!("could not open Codex's thread {thread_id} again {e}");
                 error(e)
             }
         }

@@ -1007,8 +1007,8 @@ impl CodexSessions {
                 }
                 Err(e) if effort.is_some() || asked.is_some() => {
                     return Err(match asked {
-                        Some(m) => format!("モデル「{m}」があるかを確かめられませんでした：{e}"),
-                        None => e.to_string(),
+                        Some(m) => format!("モデル「{m}」があるかを確かめられませんでした：{}", e.logged()),
+                        None => e.logged(),
                     });
                 }
                 // The defaults go as they are, rather than a launch failing on them.
@@ -1039,7 +1039,7 @@ impl CodexSessions {
             Some((self.o.instructions)(tools))
         };
         if let Some(sub) = &options.subtask {
-            keep_to(sub, cwd, config.as_ref().map_err(RpcError::to_string)?, &mut params).await;
+            keep_to(sub, cwd, config.as_ref().map_err(RpcError::logged)?, &mut params).await;
         }
         if let Some(d) = rule.and_then(|rule| self.developer_instructions(cwd, &config, &rule)) {
             params["developerInstructions"] = json!(d);
@@ -1047,7 +1047,8 @@ impl CodexSessions {
         if let Some(mcp) = &mcp {
             mcp.add_to_codex(&mut params);
         }
-        let r = rpc.request("thread/start", params).await.map_err(|e| e.to_string())?;
+        let started = rpc.request("thread/start", params).await;
+        let r = started.map_err(|e| e.at("thread/start"))?;
         let thread_id = self
             .adopt_keyed(
                 mcp.as_ref(),
@@ -1097,12 +1098,12 @@ impl CodexSessions {
         let subtask = self
             .keep_subtask(source, &rpc, &mut params)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.logged())?;
         let mcp = self.add_mcp(tools, None, &mut params);
         let r = match rpc.request("thread/fork", params).await {
             Ok(r) => r,
             Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(NOTHING_SAID.into()),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.at("thread/fork")),
         };
         let cwd = r.get("thread").and_then(|t| str_at(t, "cwd")).map_or(cwd, String::from);
         let id = self
@@ -1175,7 +1176,7 @@ impl CodexSessions {
         let r = match rpc.request("thread/resume", params).await {
             Ok(r) => r,
             Err(e) if is_rpc_failure(&e, "no rollout found") => return Err(crate::history::NO_RECORD.into()),
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(e.at("thread/resume")),
         };
         let thread = r.get("thread").cloned().unwrap_or(Value::Null);
         let cwd = str_at(&thread, "cwd").unwrap_or_default().to_string();
@@ -1292,7 +1293,7 @@ impl CodexSessions {
                 match self.ensure(&account).await {
                     Ok(rpc) => rpc,
                     Err(e) => {
-                        log!("cannot reach Codex's app-server to list its threads {e}", e = aside(&e));
+                        log!("cannot reach Codex's app-server to list its threads {e}");
                         self.lock().list_failed_at = Some(now_ms());
                         return None;
                     }
@@ -1302,7 +1303,7 @@ impl CodexSessions {
         match self.threads_listed(&rpc, folder, subfolders, limit).await {
             Ok(threads) => Some(threads),
             Err(e) => {
-                log!("could not list Codex's threads in {folder} {e}", e = aside(&e));
+                log!("could not list Codex's threads in {folder} {e}");
                 None
             }
         }
@@ -1504,7 +1505,7 @@ impl CodexSessions {
             if let Some(c) = &cursor {
                 params["cursor"] = json!(c);
             }
-            let r = rpc.request("thread/list", params).await.map_err(|e| e.to_string())?;
+            let r = rpc.request("thread/list", params).await.map_err(|e| e.logged())?;
             let page = r.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
             read += page.len();
             for thread in page {
@@ -1797,7 +1798,7 @@ impl CodexSessions {
             let rpc = self.ensure(&account).await?;
             rpc.request("skills/list", json!({ "cwds": [cwd] }))
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.logged())
         };
         match listed.await {
             Ok(listed) => CommandResult {
@@ -1805,7 +1806,7 @@ impl CodexSessions {
                 ..result(true)
             },
             Err(e) => {
-                log!("could not list Codex's skills for {session_id} {e}", e = aside(&e));
+                log!("could not list Codex's skills for {session_id} {e}");
                 error(e)
             }
         }
@@ -1928,10 +1929,10 @@ impl CodexSessions {
             let rpc = self.ensure(&account).await?;
             rpc.request("thread/name/set", json!({ "threadId": session_id, "name": name }))
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.logged())
         };
         if let Err(e) = done.await {
-            log!("session.rename failed {e}", e = aside(&e));
+            log!("session.rename failed {e}");
             return error(e);
         }
         if let Some(t) = self.lock().thread(session_id, serial) {
@@ -2027,7 +2028,7 @@ impl CodexSessions {
             self.read_once(session_id, serial).await
         };
         if let Err(e) = read.await {
-            return (Vec::new(), 0, 0, Some(e));
+            return (Vec::new(), 0, 0, Some(shown(&e)));
         }
         let mut inner = self.lock();
         let Some(t) = inner.thread(session_id, serial) else {
@@ -2203,8 +2204,8 @@ impl CodexSessions {
             let rpc = match me.ensure(&account).await {
                 Ok(rpc) => rpc,
                 Err(e) => {
-                    log!("could not load the thread {id} {e}", e = aside(&e));
-                    me.wake_failed(&id, serial, &e);
+                    log!("could not load the thread {id} {e}");
+                    me.wake_failed(&id, serial, &shown(&e));
                     return;
                 }
             };
@@ -2230,7 +2231,8 @@ impl CodexSessions {
 
     // ---- the connection ----
 
-    /// The connection to the app-server of `account`, opened (and the app-server started) if need be.
+    /// The connection to the app-server of `account`, opened (and the app-server started) if need be; or why there is
+    /// none, as a line of the log has it (`util::aside`).
     async fn ensure(self: &Arc<Self>, account: &str) -> Result<Arc<CodexRpc>, String> {
         let opening = {
             let mut inner = self.lock();
@@ -2307,9 +2309,7 @@ impl CodexSessions {
                     }
                 })
             };
-            let rpc = CodexRpc::connect(&socket, &me.o.version, handler)
-                .await
-                .map_err(|e| e.to_string())?;
+            let rpc = CodexRpc::connect(&socket, &me.o.version, handler).await?;
             connected.store(true, Ordering::SeqCst);
             if !rpc.open() {
                 return Err("Codex との接続が切れました。".into());
@@ -2396,10 +2396,7 @@ impl CodexSessions {
         let account = account.to_string();
         tokio::spawn(async move {
             if let Err(e) = me.ensure(&account).await {
-                log!(
-                    "cannot connect to the app-server of Codex's account {account} {e}",
-                    e = aside(&e)
-                );
+                log!("cannot connect to the app-server of Codex's account {account} {e}");
                 me.retry_later(&account);
             }
         });
@@ -3038,11 +3035,8 @@ impl CodexSessions {
             };
             me.save().await;
             if gives && let Err(why) = me.give_orchestration(&rpc, &id, serial).await {
-                log!(
-                    "could not give Codex's thread {id} the orchestration tools {why}",
-                    why = aside(&why)
-                );
-                out.left.push((SwitchField::Orchestration, not_given(&why)));
+                log!("could not give Codex's thread {id} the orchestration tools {why}");
+                out.left.push((SwitchField::Orchestration, not_given(&shown(&why))));
                 // Not even loaded again without them: the input waits until it is.
                 let waits = me.lock().thread(&id, serial).is_some_and(|t| {
                     let waits = t.hibernated.is_some();
@@ -3256,7 +3250,7 @@ impl CodexSessions {
         }
         // Of a thread nothing was said in, Codex has nothing to load again until it is told something.
         if !said {
-            tell(rpc, id, &Tell::Rule.text()).await.map_err(|e| e.to_string())?;
+            tell(rpc, id, &Tell::Rule.text()).await.map_err(|e| e.logged())?;
         }
         if let Some(t) = self.lock().thread(id, serial) {
             t.leaving = true;
@@ -3284,7 +3278,7 @@ impl CodexSessions {
         if let Some(t) = self.lock().thread(id, serial) {
             t.leaving = false;
         }
-        r.map_err(|e| e.to_string())
+        r.map_err(|e| e.logged())
     }
 
     /// Tells the thread, before a message, what is due of its orchestration tools (Switched::due). With the next one
@@ -3471,7 +3465,8 @@ impl CodexSessions {
         ids: &[String],
     ) -> Result<HashMap<String, String>, String> {
         let account = self.lock().threads.get(session_id).map(|t| t.account.clone());
-        let rpc = self.ensure(&account.ok_or("session not found")?).await?;
+        let connected = self.ensure(&account.ok_or("session not found")?).await;
+        let rpc = connected.map_err(|e| shown(&e))?;
         let items = self.items(&rpc, session_id).await.map_err(|e| e.to_string())?;
         Ok(items
             .iter()

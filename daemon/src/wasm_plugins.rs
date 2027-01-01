@@ -65,7 +65,7 @@ use crate::github::GitHubProxy;
 use crate::media::MediaFailed;
 use crate::plugin_host::DRAIN;
 use crate::plugins::NO_ANSWER;
-use crate::util::aside;
+use crate::util::{aside, shown_and_kept, write_log_as};
 use crate::{log, log_local};
 pub use assets::Assets;
 pub use attachments::Attachments;
@@ -973,7 +973,7 @@ impl WasmPlugins {
             slot.failed = Some((s.version, error.into(), retry));
             slot.refuse_waiting(error);
         }
-        log!("plugin {id}: its component does not run: {}", cut(&why.logged));
+        log_why(&format!("plugin {id}: its component does not run"), &why);
         if retry {
             self.restart_later(id, serial);
         }
@@ -982,7 +982,7 @@ impl WasmPlugins {
 
     /// The part ended: failed with why, and started again later, unless it was stopped.
     fn ended(&self, id: &str, serial: u64, part: &Arc<Part>, why: Why) {
-        let (error, logged) = (cut(&why.said), cut(&why.logged));
+        let error = cut(&why.said);
         let again = {
             let mut inner = self.inner.lock().unwrap();
             let Some(slot) = inner.slots.get_mut(id).filter(|s| s.serial == serial) else {
@@ -996,14 +996,14 @@ impl WasmPlugins {
             slot.part = None;
             if !wanted {
                 // Another version is made ready, or could not be: that one is started, not this.
-                log!("plugin {id}: the component before stopped: {logged}");
+                log_why(&format!("plugin {id}: the component before stopped"), &why);
                 drop(inner);
                 return (self.opts.changed)();
             }
             let now = Instant::now();
             slot.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
             slot.crashes.push(now);
-            log!("plugin {id}: its component stopped: {logged}");
+            log_why(&format!("plugin {id}: its component stopped"), &why);
             if slot.crashes.len() >= MAX_CRASHES {
                 slot.failed = Some((Some(part.version.clone()), format!("{error} {TOO_MANY_CRASHES}"), false));
                 false
@@ -1541,6 +1541,14 @@ struct Serve {
     watch: Watch,
     groups: Groups,
     exceeded: Arc<AtomicBool>,
+}
+
+/// Logs `what` happened, and why: what stdout has of it and what the files of the log have are cut each on its own, as
+/// the marks around what the plugin said are no characters of it.
+fn log_why(what: &str, why: &Why) {
+    let (shown, kept) = shown_and_kept(&why.logged);
+    let line = |why: &str| format!("{what}: {}", cut(why));
+    write_log_as(None, module_path!(), &line(&shown), &line(&kept));
 }
 
 impl Serve {

@@ -931,7 +931,7 @@ impl Daemon {
             let rows = match self.list_claude(self.claude_account_of(session_id).as_deref()).await {
                 Ok(r) => r,
                 Err(e) => {
-                    log!("could not bring {session_id} back {e}", e = aside(&e));
+                    log!("could not bring {session_id} back {e}");
                     return self
                         .wake_failed(session_id, "Claude Code を再開できませんでした。")
                         .await;
@@ -962,7 +962,7 @@ impl Daemon {
                 Ok(true) => return self.wake_failed(session_id, OPEN_OUTSIDE).await,
                 Ok(false) => {}
                 Err(e) => {
-                    log!("could not bring {session_id} back {e}", e = aside(&e));
+                    log!("could not bring {session_id} back {e}");
                     return self
                         .wake_failed(session_id, "Claude Code を再開できませんでした。")
                         .await;

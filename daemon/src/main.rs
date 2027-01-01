@@ -386,7 +386,8 @@ async fn install_release(args: &[String], env_code: Option<String>, layout: &Lay
     println!("installing gasho-daemon {version} in {}", layout.versions.display());
     let node = service_node();
     let dir = installer::place_release(layout, version, &from)?;
-    self_update::check_version(&dir, version, &node).await?;
+    let checked = self_update::check_version(&dir, version, &node).await;
+    checked.map_err(|e| util::shown(&e))?;
 
     match installer::link_bin(layout, &home).map_err(|e| format!("{}: {e}", installer::bin_dir(&home).display()))? {
         installer::BinLink::Linked(link) => println!(

@@ -31,7 +31,7 @@ use crate::orchestration::handoff::{Given, Story};
 use crate::orchestration::limits::called;
 use crate::orchestration::profiles::Guide;
 use crate::terminal::replace_private;
-use crate::util::{aside, clip, now_ms};
+use crate::util::{aside, clip, json_error, now_ms};
 
 const FILE: &str = "handoffs.json";
 /// The roles whose candidates can take the work on, after the model that the person starts such sessions with.
@@ -109,7 +109,11 @@ impl Handoffs {
         let file = state_dir.join(FILE);
         let kept = match std::fs::read(&file) {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                log!("could not read {}; it is asked again {e}", file.display());
+                log!(
+                    "could not read {}; it is asked again {}",
+                    file.display(),
+                    json_error(&e)
+                );
                 Kept::default()
             }),
             Err(_) => Kept::default(),

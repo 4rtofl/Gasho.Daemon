@@ -27,7 +27,7 @@ use crate::orchestration::limits::reason_of;
 use crate::orchestration::profiles::{Guide, Role};
 use crate::orchestration::{self as tools, EFFORTS, MAX_TASKS};
 use crate::senju::tools::text_answer;
-use crate::util::{aside, shown};
+use crate::util::shown;
 
 mod collect;
 pub(super) mod delegate;
@@ -260,8 +260,7 @@ impl Daemon {
             let reading = tokio::spawn(self.clone().read_models_of(agent));
             let why = match tokio::time::timeout(MODELS_WAIT, reading).await {
                 Ok(Ok(Ok(()))) => return None,
-                // What the agent said, among others.
-                Ok(Ok(Err(e))) => aside(e),
+                Ok(Ok(Err(e))) => e,
                 Ok(Err(e)) => e.to_string(),
                 Err(_) => format!("{} 秒待っても、モデルの一覧を答えませんでした。", MODELS_WAIT.as_secs()),
             };

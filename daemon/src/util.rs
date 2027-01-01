@@ -115,6 +115,36 @@ pub fn terminal_label(terminal: &str) -> String {
     }
 }
 
+/// What was being done as `e` failed, for a line of the log: the files have `stage` before `e`, which may keep nothing of
+/// what another program said but a code.
+pub fn at_stage(stage: &str, e: impl std::fmt::Display) -> String {
+    format!("{}{e}", filed(format!("{stage}: ")))
+}
+
+/// Why JSON could not be read, in a line of the log. What does not fit the type it is read as is quoted, and may be
+/// anything the JSON has: the files of the log have where it is.
+pub fn json_error(e: &serde_json::Error) -> String {
+    if !e.is_data() {
+        return e.to_string();
+    }
+    // A value read already, and not a text, has no lines.
+    let at = match e.line() {
+        0 => String::new(),
+        line => format!(", at line {line} column {}", e.column()),
+    };
+    format!("{}{}", aside(e), filed(format!(" (a value that does not fit{at})")))
+}
+
+/// Why it panicked, in a line of the log: the files do not keep the text that std quotes when it could not be cut where
+/// it was asked to. (gasho-log leaves it out of the line of the panic itself.)
+pub fn panic_reason(reason: &str) -> String {
+    let told = gasho_log::without_quoted(reason);
+    match &reason[told.len()..] {
+        "" => reason.into(),
+        quoted => format!("{told}{}", aside(quoted)),
+    }
+}
+
 /// A text with parts put `aside` or `filed`, as a person sees it.
 pub fn shown(text: &str) -> String {
     shown_and_kept(text).0
@@ -127,7 +157,7 @@ pub fn kept(line: &str) -> String {
 }
 
 /// A line of the log as stdout shows it, and as the files keep it. Of a text that was cut, a part may have lost its end.
-fn shown_and_kept(line: &str) -> (String, String) {
+pub fn shown_and_kept(line: &str) -> (String, String) {
     let mut shown = String::with_capacity(line.len());
     let mut kept = String::with_capacity(line.len());
     let mut rest = line;

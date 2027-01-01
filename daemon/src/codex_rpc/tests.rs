@@ -310,7 +310,7 @@ async fn why_the_app_server_cannot_be_connected_to_has_in_the_files_of_the_log_h
     let dir = tempfile::tempdir().unwrap();
     let why = async |socket: &std::path::Path| {
         let r = CodexRpc::connect(socket.to_str().unwrap(), "0.0.0", heard().0).await;
-        r.err().unwrap().to_string()
+        r.err().unwrap()
     };
     // Nobody listens on its socket.
     let none = dir.path().join("none.sock");

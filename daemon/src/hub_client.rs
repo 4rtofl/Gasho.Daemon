@@ -17,7 +17,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::config::NoNewUrl;
 use crate::log;
-use crate::util::aside;
+use crate::util::{aside, filed};
 
 /// What a Gasho server says in words that are always the same: why it closes a machine's connection, and why it does not
 /// take what /api/handover gives it. The files of the log have these, and no other words of it (`said_by_hub`).
@@ -458,6 +458,8 @@ pub fn connect(
             let mut opened = false;
             // Why no connection was opened.
             let mut unopened: Option<String> = None;
+            // What ended it, when neither end closed it.
+            let mut cut = String::new();
             let close = match timeout(OPEN_WITHIN, tokio_tungstenite::connect_async(target.as_str())).await {
                 Ok(Ok((ws, _))) => {
                     opened = true;
@@ -504,7 +506,7 @@ pub fn connect(
                                         }
                                         Some(Ok(_)) => {}
                                         Some(Err(e)) => {
-                                            close = Some((u16::from(CloseCode::Abnormal), e.to_string()));
+                                            cut = e.to_string();
                                             break;
                                         }
                                         None => break,
@@ -520,7 +522,7 @@ pub fn connect(
                                     match sent {
                                         Ok(Ok(())) => {}
                                         Ok(Err(e)) => {
-                                            close = Some((u16::from(CloseCode::Abnormal), e.to_string()));
+                                            cut = e.to_string();
                                             break;
                                         }
                                         Err(_) => {
@@ -546,9 +548,10 @@ pub fn connect(
             let was_ready = h.ready.swap(false, Ordering::SeqCst);
             let (code, reason) = close.unwrap_or((u16::from(CloseCode::Abnormal), String::new()));
             if was_ready {
-                log!("hub: disconnected ({code} {reason})");
+                // stdout has the line as it was before the log had files, without it.
+                log!("hub: disconnected ({code} {reason}{})", filed(&cut));
             } else {
-                let why = unopened.unwrap_or_else(|| format!("closed before it was taken ({code} {reason})"));
+                let why = unopened.unwrap_or_else(|| format!("closed before it was taken ({code} {reason}{cut})"));
                 if let Some(line) = failures.told(&target, &why) {
                     log!("{line}");
                 }

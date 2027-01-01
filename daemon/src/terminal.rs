@@ -28,7 +28,7 @@ use tokio::sync::OnceCell;
 use crate::log;
 use crate::managed::{NO_EXPANSION, scope_args, signal};
 use crate::screen::{Screen, read_screen};
-use crate::util::{Run, run};
+use crate::util::{Run, aside, run, terminal_label};
 
 /// The size of a terminal while nobody is attached: that of zellij's background sessions, which the screen readers know.
 pub const TERMINAL_COLS: u16 = 50;
@@ -225,8 +225,9 @@ impl Terminals {
     }
 
     /// Starts `file args…` in `cwd` in a new terminal named `name`, in a systemd scope of its own where the user's
-    /// systemd runs. Resolves with the program's PID once the terminal answers; fails (with the end of its log) if it
-    /// does not. A terminal of that name that runs is left as it is, and the start refused.
+    /// systemd runs. Resolves with the program's PID once the terminal answers; fails (with the end of its log, as a line
+    /// of the log has it: `util::aside`) if it does not. A terminal of that name that runs is left as it is, and the
+    /// start refused.
     pub async fn start_terminal(&self, o: TerminalStart) -> Result<i64, String> {
         let scope = o.name.clone();
         self.start_sized(o, &scope, TERMINAL_COLS, TERMINAL_ROWS).await
@@ -243,15 +244,16 @@ impl Terminals {
         let socket = self.socket_of(&o.name);
         // Unix sockets take a path of about 100 bytes at most (104 on macOS).
         if socket.as_os_str().len() > 100 {
+            let label = terminal_label(&o.name);
             return Err(format!(
-                "the path of the terminal's socket is too long: {}",
-                socket.display()
+                "the path of the terminal's socket is too long: {}/{label}.sock",
+                self.dir.display()
             ));
         }
         // Before any of the files is written: they are that terminal's.
         match UnixStream::connect(&socket).await {
             Err(e) if nobody_listens(e.kind()) => {}
-            _ => return Err(format!("the terminal {} runs already", o.name)),
+            _ => return Err(format!("the terminal {} runs already", terminal_label(&o.name))),
         }
         let config = json!({
             "name": o.name,
@@ -349,12 +351,13 @@ impl Terminals {
         }
         Err(format!(
             "the terminal {} did not start{}{}",
-            o.name,
+            terminal_label(&o.name),
             failed.map(|f| format!(" ({f})")).unwrap_or_default(),
             if tail.is_empty() {
                 String::new()
             } else {
-                format!(":\n{tail}")
+                // What the host and its program said.
+                format!(":\n{}", aside(tail))
             }
         ))
     }

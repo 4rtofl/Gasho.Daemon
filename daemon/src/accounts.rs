@@ -51,7 +51,7 @@ use tokio::sync::oneshot;
 
 use crate::log;
 use crate::managed::{own_clean_env, random_uuid};
-use crate::util::{Run, aside, filed, now_ms, run};
+use crate::util::{Run, aside, filed, json_error, now_ms, run};
 
 mod again;
 mod api;
@@ -693,7 +693,11 @@ impl Accounts {
             Ok(text) => match serde_json::from_str::<Saved>(&text) {
                 Ok(s) => s.cleaned(),
                 Err(e) => {
-                    log!("cannot read {}; only the accounts of home are used {e}", file.display());
+                    log!(
+                        "cannot read {}; only the accounts of home are used {}",
+                        file.display(),
+                        json_error(&e)
+                    );
                     Saved::default()
                 }
             },
@@ -703,7 +707,7 @@ impl Accounts {
             .ok()
             .and_then(|text| {
                 serde_json::from_str(&text)
-                    .map_err(|e| log!("cannot read {API_CONVERSATIONS} {e}"))
+                    .map_err(|e| log!("cannot read {API_CONVERSATIONS} {}", json_error(&e)))
                     .ok()
             });
         let me = Arc::new(Accounts {

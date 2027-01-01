@@ -22,7 +22,7 @@ use gasho_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::log;
-use crate::util::is_inside;
+use crate::util::{is_inside, json_error};
 
 /// Sessions started a day (from the working server's midnight), by all the automations together.
 pub const DAILY_LIMIT: usize = 20;
@@ -693,7 +693,11 @@ struct RunsFile {
 fn read_json<T: for<'de> Deserialize<'de> + Default>(file: &Path) -> T {
     match std::fs::read_to_string(file) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-            log!("{}: cannot read it ({e}); starting without it", file.display());
+            log!(
+                "{}: cannot read it ({}); starting without it",
+                file.display(),
+                json_error(&e)
+            );
             T::default()
         }),
         Err(_) => T::default(),

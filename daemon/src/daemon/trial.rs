@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 use super::{DAEMON_VERSION, Daemon, failed};
 use crate::log;
 use crate::self_update::{UpdateSetup, Updater, UpdaterOptions, node_of, repo_info, trial_ms_of};
+use crate::util::panic_reason;
 
 /// The file in the state folder where an older gasho-daemon kept the release channel the Gasho server said last.
 /// There is no channel now (4rtofl/Gasho.Daemon#343): it is removed, unread.
@@ -174,7 +175,7 @@ impl Daemon {
         }
         let d = self.clone();
         let trial = watch_trial(u.clone(), TRIAL_START_LIMIT, move |why| {
-            crate::log_error!("stopped on trial: {why}");
+            crate::log_error!("stopped on trial: {}", panic_reason(&why));
             tokio::spawn(async move { d.quit(1).await });
         });
         let previous = std::panic::take_hook();

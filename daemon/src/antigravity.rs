@@ -58,7 +58,7 @@ use crate::permissions::asked_questions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
-use crate::util::{aside, clip, iso_time, now_ms};
+use crate::util::{aside, at_stage, clip, iso_time, json_error, now_ms, shown};
 
 /// How long starting agy, its initialize, and opening a conversation may take: session/new and session/load take about
 /// 2 s.
@@ -1524,6 +1524,11 @@ fn message_of(flavor: &Flavor, e: &RpcError) -> String {
     }
 }
 
+/// `message_of`, in a line of the log, whose files have what was asked of the agent and the code of its answer.
+fn refused_at(flavor: &Flavor, method: &str, e: &RpcError) -> String {
+    at_stage(method, e.logged_as(message_of(flavor, e)))
+}
+
 /// The clientInfo and clientCapabilities of initialize: Gasho, as itself. Questions come as forms, and a login from
 /// the terminal is offered when agy is not logged in. agy is not given the files nor a terminal of this side. A flavor
 /// shown as Codex (as_codex) takes subagents as sessions of their own, and is told of compactions.
@@ -1623,7 +1628,8 @@ impl AgySessions {
     }
 
     /// The shared process of `account` (Flavor::shared), started and initialized when none runs, with what initialize
-    /// said it can do; one start at a time. The process is not ended for want of a session while the Starting lasts.
+    /// said it can do; one start at a time. The process is not ended for want of a session while the Starting lasts. Why
+    /// there is none is as a line of the log has it (`util::aside`).
     async fn process(&self, account: Option<&str>, chat: bool) -> Result<(Starting<'_>, Value), String> {
         let _one = self.spawning.lock().await;
         let key = (account.map(String::from), chat);
@@ -1651,7 +1657,7 @@ impl AgySessions {
             Ok(i) => i,
             Err(e) => {
                 self.lock().forget_early(&rpc);
-                return Err(message_of(self.o.flavor, &e));
+                return Err(refused_at(self.o.flavor, "initialize", &e));
             }
         };
         let caps = init.get("agentCapabilities").cloned().unwrap_or(json!({}));
@@ -1858,7 +1864,8 @@ impl AgySessions {
     }
 
     /// Reads the models the agent offers in `folder` before any session runs, with the account `account` (session/options,
-    /// Flavor::options; else as a conversation opens, one opened for it): they are learnt as a session's are.
+    /// Flavor::options; else as a conversation opens, one opened for it): they are learnt as a session's are. Why they
+    /// are not is as a line of the log has it (`util::aside`).
     pub async fn read_models(&self, folder: &str, account: Option<&str>) -> Result<(), String> {
         if !self.o.flavor.options {
             return self.read_opened_models(folder, account).await;
@@ -1874,7 +1881,7 @@ impl AgySessions {
             .rpc()
             .request("session/options", json!({ "cwd": folder }), Some(REQUEST_TIMEOUT))
             .await
-            .map_err(|e| message_of(self.o.flavor, &e))?;
+            .map_err(|e| refused_at(self.o.flavor, "session/options", &e))?;
         let learnt = learn(
             &mut self.lock().models,
             answer.get("configOptions").unwrap_or(&Value::Null),
@@ -1892,19 +1899,20 @@ impl AgySessions {
         let rpc = (self.o.start)(folder, false, account, "", false, Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
         // Closed also when the reading is given up on (its future dropped by a timeout).
         let _closing = CloseOnDrop::new(&rpc);
-        let opened = async {
-            rpc.request("initialize", hello(self.o.flavor, &self.o.version), Some(OPEN_TIMEOUT))
-                .await?;
-            let params = json!({ "cwd": folder, "mcpServers": [] });
-            rpc.request("session/new", params, Some(OPEN_TIMEOUT)).await
-        }
-        .await
-        .map_err(|e: RpcError| {
+        let refused = |method: &str, e: RpcError| {
             if matches!(e, RpcError::Failed { code: Some(-32000), .. }) {
                 (self.o.logged_out)(account);
             }
-            message_of(self.o.flavor, &e)
-        })?;
+            refused_at(self.o.flavor, method, &e)
+        };
+        rpc.request("initialize", hello(self.o.flavor, &self.o.version), Some(OPEN_TIMEOUT))
+            .await
+            .map_err(|e| refused("initialize", e))?;
+        let params = json!({ "cwd": folder, "mcpServers": [] });
+        let opened = rpc
+            .request("session/new", params, Some(OPEN_TIMEOUT))
+            .await
+            .map_err(|e| refused("session/new", e))?;
         let learnt = learn(
             &mut self.lock().models,
             opened.get("configOptions").unwrap_or(&Value::Null),
@@ -2031,12 +2039,12 @@ impl AgySessions {
                     (self.o.models_changed)();
                 }
                 Ok(_) => {}
-                Err(e) => log!("could not read {} {e}", self.models_file().display()),
+                Err(e) => log!("could not read {} {}", self.models_file().display(), json_error(&e)),
             }
         }
         let saved: Vec<Saved> = match tokio::fs::read_to_string(&self.o.file).await {
             Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-                log!("could not read {} {e}", self.o.file.display());
+                log!("could not read {} {}", self.o.file.display(), json_error(&e));
                 Vec::new()
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
@@ -2693,7 +2701,7 @@ impl AgySessions {
                 None => rpc
                     .request("initialize", hello(self.o.flavor, &self.o.version), Some(OPEN_TIMEOUT))
                     .await
-                    .map_err(|e| message_of(self.o.flavor, &e))?
+                    .map_err(|e| refused_at(self.o.flavor, "initialize", &e))?
                     .get("agentCapabilities")
                     .cloned()
                     .unwrap_or(json!({})),
@@ -2717,7 +2725,7 @@ impl AgySessions {
                     if matches!(e, RpcError::Failed { code: Some(-32000), .. }) {
                         (self.o.logged_out)(account.as_deref());
                     }
-                    message_of(self.o.flavor, &e)
+                    refused_at(self.o.flavor, "session/new", &e)
                 })
         }
         .await;
@@ -2876,7 +2884,7 @@ impl AgySessions {
             // A subtask is not left in a mode that may go further than the session that gave it.
             if self.unkept(&id) {
                 self.remove(&id).await;
-                return Err(format!("権限のモードを設定できませんでした：{e}"));
+                return Err(format!("権限のモードを設定できませんでした：{}", aside(&e)));
             }
             why.push(format!(
                 "{} を {} のモードにできず、既定のモードのまま起動しました：{e}",
@@ -3237,7 +3245,7 @@ impl AgySessions {
                 None => rpc
                     .request("initialize", hello(self.o.flavor, &self.o.version), Some(OPEN_TIMEOUT))
                     .await
-                    .map_err(|e| message_of(self.o.flavor, &e))?
+                    .map_err(|e| refused_at(self.o.flavor, "initialize", &e))?
                     .get("agentCapabilities")
                     .cloned()
                     .unwrap_or(json!({})),
@@ -3275,7 +3283,7 @@ impl AgySessions {
                 if matches!(e, RpcError::Failed { code: Some(-32000), .. }) {
                     (self.o.logged_out)(account.as_deref());
                 }
-                message_of(self.o.flavor, &e)
+                refused_at(self.o.flavor, method, &e)
             })
         }
         .await;
@@ -3373,7 +3381,8 @@ impl AgySessions {
             );
             // Nor is a subtask gone on with then (see start).
             if self.unkept(id) {
-                let failed = self.failed_to_open(id, serial, format!("権限のモードを設定できませんでした：{e}"));
+                let failed =
+                    self.failed_to_open(id, serial, format!("権限のモードを設定できませんでした：{}", aside(&e)));
                 self.let_go(id, rpc, true).await;
                 return failed;
             }
@@ -3383,7 +3392,11 @@ impl AgySessions {
         Ok(())
     }
 
+    /// The session's agent did not start again: `e`, as a line of the log has it (`util::aside`), and as the person is
+    /// shown it from here on.
     fn failed_to_open(&self, id: &str, serial: u64, e: String) -> Result<(), String> {
+        log!("could not start {}'s session {id} again {e}", self.o.flavor.name);
+        let e = shown(&e);
         if let Some(s) = self.lock().session(id, serial) {
             s.rpc = None;
             s.running_account = None;
@@ -3391,11 +3404,6 @@ impl AgySessions {
             s.hibernated = true;
             s.resume_error = Some(e.clone());
         }
-        log!(
-            "could not start {}'s session {id} again {e}",
-            self.o.flavor.name,
-            e = aside(&e)
-        );
         Err(e)
     }
 
@@ -4629,11 +4637,7 @@ impl AgySessions {
                         .await
                 }
                 Err(e) => {
-                    log!(
-                        "could not name {}'s session {id} in it {e}",
-                        self.o.flavor.name,
-                        e = aside(&e)
-                    );
+                    log!("could not name {}'s session {id} in it {e}", self.o.flavor.name);
                     return;
                 }
             },
@@ -4995,11 +4999,7 @@ impl AgySessions {
                     l
                 }
                 Err(e) => {
-                    log!(
-                        "could not list {}'s conversations {e}",
-                        self.o.flavor.name,
-                        e = aside(&e)
-                    );
+                    log!("could not list {}'s conversations {e}", self.o.flavor.name);
                     return Vec::new();
                 }
             },
@@ -5085,7 +5085,7 @@ impl AgySessions {
             Ok::<_, RpcError>(all)
         }
         .await;
-        listed.map_err(|e| message_of(self.o.flavor, &e))
+        listed.map_err(|e| e.logged_as(message_of(self.o.flavor, &e)))
     }
 
     /// Opens a past conversation of agy again (one of `history`'s) as a session: loads it, with what was said. One of a
@@ -5237,7 +5237,7 @@ impl AgySessions {
         let forked = rpc
             .request("session/fork", params, Some(OPEN_TIMEOUT))
             .await
-            .map_err(|e| message_of(self.o.flavor, &e))?;
+            .map_err(|e| refused_at(self.o.flavor, "session/fork", &e))?;
         let fork = str_at(&forked, "sessionId")
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("{} がセッションの ID を返しませんでした。", self.o.flavor.name))?
@@ -5310,7 +5310,7 @@ impl AgySessions {
             && self.unkept(&fork)
         {
             self.remove(&fork).await;
-            return Err(format!("権限のモードを設定できませんでした：{e}"));
+            return Err(format!("権限のモードを設定できませんでした：{}", aside(&e)));
         }
         self.describe(&fork, serial).await;
         self.save().await;
