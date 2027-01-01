@@ -107,6 +107,8 @@ pub struct State {
     /// The calls of the flows that wait for the handle, those under way, and their results.
     pub calls: Vec<Asked>
     pub waiting: Set<str>
+    /// Sessions.waiting_inputs, read with `infos` (trial.rs inputs_to_type).
+    pub waiting_inputs: u64
     pub done: Map<str, gasho.proto.CommandResult>
     pub call_count: u64
     pub said: Map<str, Conversation>
@@ -138,7 +140,7 @@ pub enum AccountTask {
 }
 
 pub fn new() -> State {
-    State { infos: Vec.new(), models: .None, info: .None, requests: Vec.new(), changed: false, models_changed: false, due: Vec.new(), accounts: "".clone(), tasks: Vec.new(), facts: Vec.new(), calls: Vec.new(), waiting: Set.new(), done: Map.new(), call_count: 0u64, said: Map.new(), turns: Map.new(), left: Map.new(), opening: Map.new() }
+    State { infos: Vec.new(), models: .None, info: .None, requests: Vec.new(), changed: false, models_changed: false, due: Vec.new(), accounts: "".clone(), tasks: Vec.new(), facts: Vec.new(), calls: Vec.new(), waiting: Set.new(), waiting_inputs: 0u64, done: Map.new(), call_count: 0u64, said: Map.new(), turns: Map.new(), left: Map.new(), opening: Map.new() }
 }
 
 pub fn has(s: State, session_id: str) -> bool {
@@ -388,6 +390,7 @@ priv fn read_sessions(mut d: gasho.daemon.Daemon, c: Codex) needs { std.sys.Cloc
         infos[k].queued_inputs = .Some(move waiting)
     }
     d.codex.infos = move infos
+    d.codex.waiting_inputs = c.sessions.waiting_inputs()
     d.codex.facts = c.sessions.facts()
 }
 

@@ -414,6 +414,8 @@ test "an input to an idle session starts a turn while it works inputs wait and g
         assert t.input(said("2つ目")).queued == .Some(true)
         assert t.input(said("3つ目")).queued == .Some(true)
         assert t.info().pending_inputs == .Some(2i64)
+        // They would be lost with a restart, so an update waits for them (trial.rs inputs_to_type).
+        assert t.s.waiting_inputs() == 2u64
         assert t.count("turn/start") == 1
         t.fake.notify("thread/status/changed", "{\"status\":{\"type\":\"idle\"}}")
         t.until(.Called("turn/start".clone(), 2))
