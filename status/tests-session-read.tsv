@@ -151,7 +151,7 @@ daemon::pins::tests::pins_that_cannot_be_saved_are_logged_and_kept_and_are_saved
 daemon::pins::tests::tabs_pinned_and_unpinned_at_once_are_saved_as_they_are_kept	skipped	4 スレッドから同時に保存する場面。Blood の固定の一覧は主スレッドだけが触る
 daemon::pins::tests::the_earliest_pinned_are_let_go_past_the_most_kept	ported	blood/src/sessions/pins_tests.blood "the earliest pinned are let go past the most kept"
 daemon::reads::tests::github_s_issues_and_pull_requests_are_read_and_said	ported	blood/src/daemon/files_tests.blood "GitHub's issues and pull requests are read and said"
-daemon::reads::tests::usage_get_reads_the_limits_of_the_account_it_names	unported	home 以外のアカウント・Codex・Antigravity の使用量はアカウントと各エージェントの担当
+daemon::reads::tests::usage_get_reads_the_limits_of_the_account_it_names	ported	blood/src/daemon/accounts_tests.blood "usage get reads the limits of the account it names"
 daemon::said::tests::a_conversation_ends_cut_until_something_is_said_after_the_mark_of_it	ported	blood/src/daemon/sessions_tests.blood "a conversation ends cut until something is said after the mark of it"
 daemon::said::tests::a_session_of_claude_code_is_read_from_the_end_of_its_transcript	ported	blood/src/daemon/sessions_tests.blood "a session of claude code is read from the end of its transcript"
 daemon::said::tests::of_codexs_conversation_what_the_person_and_the_agent_said_is_kept	ported	blood/src/daemon/sessions_tests.blood "of codexs conversation what the person and the agent said is kept"

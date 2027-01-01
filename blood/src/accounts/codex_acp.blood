@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The accounts of Codex asked of codex-acp (accounts/codex_acp.rs), when the settings have the sessions of Codex run on
+// it. Only reading what its auth status says is here: a process of codex-acp is an ACP client (AcpRpc), which belongs
+// to the task "Codex と ACP" and is not written yet. `open_codex_acp` says so, and what would have used it falls back to
+// Codex's app-server.
+
+namespace gasho.accounts
+
+/// What codex-acp's auth status says of an account; None when it does not say.
+pub fn codex_acp_state_of(status: gasho.json.Value) -> Option<AccountState> {
+    match status.str_at("state") ?? "".clone() {
+        "authenticated" => {
+            let active: Option<gasho.json.Value> = .None
+            let first: Option<gasho.json.Value> = .None
+            match status.get("accounts") {
+                .Some(list) => match list {
+                    .Arr(all) => {
+                        for a in all {
+                            if first.is_none() { first = .Some(a.clone()) }
+                            if active.is_none() && a.bool_at("active") == .Some(true) { active = .Some(a.clone()) }
+                        }
+                    }
+                    _ => {}
+                }
+                .None => {}
+            }
+            let account = match active { .Some(a) => Option<gasho.json.Value>.Some(a), .None => first }
+            let plan: Option<str> = .None
+            let email: Option<str> = .None
+            if account is .Some(a) {
+                if a.str_at("label") is .Some(l) {
+                    if l.starts_with("ChatGPT ") { plan = .Some(std.text.ascii_lower_str(l[8..l.len()].clone())) }
+                }
+                email = a.str_at("email")
+            }
+            .Some(AccountState { status: .Available, email: email_of(email), plan: plan_of(plan) })
+        }
+        "not_required" => .Some(AccountState { status: .Available, email: .None, plan: .None })
+        "unauthenticated" => .Some(logged_out_state())
+        _ => .None
+    }
+}
+
+/// unported: a process of codex-acp for one account (AcpRpc, owned by the task "Codex と ACP"). Fails with why, so that
+/// the caller logs it and uses Codex's app-server instead.
+pub fn open_codex_acp(env: Vec<str>) fails { Refused } {
+    fail Refused { message: "unported: codex-acp for the accounts of Codex (its ACP client is not written)" }
+}

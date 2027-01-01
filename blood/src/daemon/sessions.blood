@@ -294,6 +294,8 @@ pub enum Event {
     Usage { account: str, run: u64, asked: Option<gasho.sessions.plan_usage.Asked>, error: str }
     /// Haiku titled a turn.
     Titled { session_id: str, turn: gasho.proto.TranscriptTurn, run: u64, title: Option<gasho.proto.TurnTitle>, log: Option<str> }
+    /// The usage limits of an account of Codex or Antigravity were read (see usage.get).
+    Limits { agent: Option<gasho.proto.UsageAgent>, account: Option<str>, id: str, codex: Option<gasho.proto.CodexLimits>, antigravity: Option<gasho.proto.AntigravityUsage>, error: Option<str> }
     /// Claude Code and its login were looked at.
     Claude { read: u64, info: ClaudeInfo }
     /// The keys that answer Claude Code's dialog were pressed, or not (see sessions_busy_answer.blood).
@@ -320,6 +322,7 @@ pub fn drop_event(move e: Event) {
         .FirstRead { session_id: _, file: _, followed } => { let _ = followed }
         .Usage { account: _, run: _, asked, error: _ } => { let _ = asked }
         .Titled { session_id: _, turn, run: _, title: _, log: _ } => { let _ = turn }
+        .Limits { agent: _, account: _, id: _, codex: _, antigravity: _, error: _ } => {}
         .Claude { read: _, info } => { let _ = info }
         .Driven { task, outcome } => {
             let _ = task
@@ -337,6 +340,7 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         .Usage { account, run, asked, error } => usage_done(mut d, account, run, move asked, error)
         .History { request_id, conversations } => history_done(mut d, request_id, move conversations)
         .Titled { session_id, turn, run, title, log } => title_done(mut d, session_id, move turn, run, move title, move log)
+        .Limits { agent, account, id, codex, antigravity, error } => limits_done(mut d, move agent, move account, id, move codex, move antigravity, move error)
         .Claude { read, info } => claude_seen(mut d, read, move info)
         .Driven { task, outcome } => driven(mut d, mut l, move task, move outcome)
         .Ask { ask, reply } => {

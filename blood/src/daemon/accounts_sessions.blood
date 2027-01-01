@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The account of each session (daemon/accounts.rs, 4rtofl/Gasho.Epic#498): the one it was started with, which what runs
+// for it uses too. Which accounts of Claude Code are in the Cyber Verification Program is judged by the models they are
+// offered (4rtofl/Gasho.Epic#1442): the sessions started with them show it.
+
+namespace gasho.daemon.accounts
+
+/// What a session of Claude Code shows of the Cyber Verification Program (SessionInfo.cvp): that of the account it runs
+/// with, as last judged. Absent unless it is in the program.
+pub fn session_cvp(d: gasho.daemon.Daemon, account: Option<str>) -> Option<gasho.proto.SessionCvp> {
+    match account {
+        .Some(a) if d.accounts.book.cvp(a) => .Some(gasho.proto.SessionCvp { enabled: true, source: .Account, tier: .None })
+        _ => .None
+    }
+}
+
+/// The sessions started from Gasho, running or hibernated, that run with Claude Code's account `account`.
+pub fn sessions_with_account(d: gasho.daemon.Daemon, account: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in d.sessions.managed.list {
+        if m.account == .Some(account.clone()) { out.push(m.session_id.clone()) }
+    }
+    out
+}
+
+/// Whether the session `session_id` (one Gasho started, also by an id it had before /clear) runs with an API connection.
+pub fn runs_on_api(d: gasho.daemon.Daemon, session_id: str) -> bool {
+    if d.sessions.managed.find(session_id) is .Some(i) {
+        if d.sessions.managed.list[i].account is .Some(a) { return d.accounts.book.is_api(a) }
+    }
+    false
+}
+
+/// The account of Claude Code the session `session_id` (also by an id it had before /clear) runs with: the one it was
+/// started with while that is saved, else the default. One that runs with an API connection, or ran with it before it
+/// was removed from Gasho: that one, so that what runs for it never sends its conversation elsewhere.
+pub fn claude_account_of(d: gasho.daemon.Daemon, session_id: str) -> str {
+    let own: Option<str> = .None
+    if d.sessions.managed.find(session_id) is .Some(i) { own = d.sessions.managed.list[i].account.clone() }
+    if own.is_none() { own = d.accounts.book.api_of_conversation(session_id) }
+    match own {
+        .Some(a) => if d.accounts.book.is_api(a) || d.accounts.book.has(.Claude, a) { return a.clone() }
+        .None => {}
+    }
+    d.accounts.book.default_id(.Claude)
+}
+
+/// The models Claude Code offers the account a session of it runs with, once read.
+pub fn catalog_of_session(d: gasho.daemon.Daemon, session_id: str) -> Option<Vec<gasho.proto.CatalogModel>> {
+    d.accounts.book.catalog(claude_account_of(d, session_id))
+}
+
+/// The account of Claude Code (of Codex, of Antigravity, for such an `agent`) a session starts with: `asked` (of an
+/// account it has), else `otherwise` (a fork's source's, a conversation's last), else the default.
+pub fn account_to_start(d: gasho.daemon.Daemon, agent: Option<gasho.proto.AgentKind>, asked: Option<str>, otherwise: Option<str>) -> Result<str, str> {
+    let of: gasho.accounts.Agent = match agent {
+        .Some(k) => gasho.accounts.agent_of(k) ?? gasho.accounts.Agent.Claude
+        .None => .Claude
+    }
+    let asked = match asked {
+        .Some(a) => a.clone()
+        .None => {
+            return Result.Ok(match otherwise { .Some(o) => o.clone(), .None => d.accounts.book.default_id(of) })
+        }
+    }
+    let pickable = match agent {
+        .Some(k) => gasho.accounts.agent_of(k).is_some()
+        .None => true
+    }
+    if !pickable { return Result.Err(NO_PICK_HERE.clone()) }
+    if !d.accounts.book.has(of, asked) { return Result.Err(UNKNOWN_ACCOUNT.clone()) }
+    Result.Ok(asked)
+}
+
+/// What `claude agents` runs with besides gasho-daemon's environment: the account `account` (while saved, else the
+/// default). Every account's folder links to "home"'s sessions, so each lists them all.
+pub fn claude_list_env(d: gasho.daemon.Daemon, account: Option<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let id = match account {
+        .Some(a) if d.accounts.book.has(.Claude, a) => a.clone()
+        _ => d.accounts.book.default_id(.Claude)
+    }
+    d.accounts.book.env(.Claude, id)
+}
+
+/// The account of Antigravity an agy runs with: `account` while it is saved, else the default.
+pub fn agy_account(d: gasho.daemon.Daemon, account: Option<str>) -> str {
+    match account {
+        .Some(a) if d.accounts.book.has(.Antigravity, a) => a.clone()
+        _ => d.accounts.book.default_id(.Antigravity)
+    }
+}
+
+/// What an agy of the account `account` (see agy_account) runs with besides gasho-daemon's environment, its folder made
+/// ready. Moving the running sessions of Codex and Antigravity when their account is logged out (log_codex_out,
+/// log_agy_out) is for the tasks that run them.
+pub fn agy_env(d: gasho.daemon.Daemon, account: Option<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    d.accounts.book.prepare(.Antigravity, agy_account(d, account))
+}

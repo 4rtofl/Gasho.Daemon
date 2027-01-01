@@ -38,15 +38,6 @@ pub enum AgentOf {
     Not(str)
 }
 
-/// The account a session of Claude Code runs with: the one it was started with, else home.
-priv fn run_account(d: gasho.daemon.Daemon, session_id: str) -> str {
-    if d.sessions.managed.find(session_id) is .Some(k) {
-        if d.sessions.managed.list[k].account is .Some(a) { return a.clone() }
-    }
-    // unported: the default account of Claude Code (accounts).
-    "home".clone()
-}
-
 /// The agent of the session `session_id` and the account it runs with, or why it cannot be run.
 pub fn session_agent(mut d: gasho.daemon.Daemon, session_id: str) -> AgentOf {
     if codex_has(d, session_id) { return .Not("unported: the accounts of Codex (daemon/codex)".clone()) }
@@ -55,15 +46,15 @@ pub fn session_agent(mut d: gasho.daemon.Daemon, session_id: str) -> AgentOf {
         return .Not("unported: the sessions of ACP agents (daemon/acp)".clone())
     }
     if tracked_index(d, session_id).is_none() { return .Not(NO_SESSION.clone()) }
-    .Found(SessionAgent { agent: .Claude, account: run_account(d, session_id) })
+    .Found(SessionAgent { agent: .Claude, account: gasho.daemon.accounts.claude_account_of(d, session_id) })
 }
 
 /// Whether the session's agent can be run, or why not.
-pub fn session_runnable(mut d: gasho.daemon.Daemon, session_id: str) -> AgentOf {
+pub fn session_runnable(mut d: gasho.daemon.Daemon, session_id: str) -> AgentOf needs { std.sys.Fs } {
     match session_agent(mut d, session_id) {
         .Found(s) => {
-            // unported: whether the account is usable (accounts usable); only home is taken.
-            if s.account != "home" { return .Not("unported: the accounts of Claude Code (accounts)".clone()) }
+            let kind: gasho.accounts.Agent = gasho.accounts.agent_of(s.agent) ?? gasho.accounts.Agent.Claude
+            if (try d.accounts.book.usable(kind, s.account)) is .Err(e) { return .Not(e.message.clone()) }
             .Found(move s)
         }
         .Not(why) => .Not(move why)
@@ -71,7 +62,7 @@ pub fn session_runnable(mut d: gasho.daemon.Daemon, session_id: str) -> AgentOf 
 }
 
 /// SessionWire.run of the session.
-pub fn plugin_run_wire(mut d: gasho.daemon.Daemon, session_id: str) -> gasho.proto.SessionRunWire {
+pub fn plugin_run_wire(mut d: gasho.daemon.Daemon, session_id: str) -> gasho.proto.SessionRunWire needs { std.sys.Fs } {
     match session_runnable(mut d, session_id) {
         .Found(_) => gasho.session_run.run_wire(.None)
         .Not(why) => gasho.session_run.run_wire(.Some(move why))
@@ -80,14 +71,14 @@ pub fn plugin_run_wire(mut d: gasho.daemon.Daemon, session_id: str) -> gasho.pro
 
 /// How to run `agent` with the account `account`: its program, with gasho-daemon's own environment cleaned (as its
 /// sessions start) and the account's.
-pub fn agent_run_spec(cfg: gasho.config.DaemonConfig, agent: gasho.proto.AgentKind, account: str) -> gasho.session_run.RunSpec needs { gasho.c.C, std.mem.Arena } {
+pub fn agent_run_spec(d: gasho.daemon.Daemon, agent: gasho.proto.AgentKind, account: str) -> gasho.session_run.RunSpec needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let program = match agent {
-        .Codex => cfg.codex_bin.clone()
-        .Antigravity => cfg.agy_bin.clone()
-        _ => cfg.claude_bin.clone()
+        .Codex => d.cfg.codex_bin.clone()
+        .Antigravity => d.cfg.agy_bin.clone()
+        _ => d.cfg.claude_bin.clone()
     }
-    // unported: the environment of an account other than home (accounts prepare).
-    gasho.session_run.run_spec(program, gasho.terminals.own_clean_env(), Vec.new())
+    let kind: gasho.accounts.Agent = gasho.accounts.agent_of(agent) ?? gasho.accounts.Agent.Claude
+    gasho.session_run.run_spec(program, gasho.terminals.own_clean_env(), d.accounts.book.prepare(kind, account))
 }
 
 pub enum PluginRun {
@@ -96,9 +87,9 @@ pub enum PluginRun {
 }
 
 /// How to run the agent of the session `session_id` for a daemon part.
-pub fn plugin_run(mut d: gasho.daemon.Daemon, session_id: str) -> PluginRun needs { gasho.c.C, std.mem.Arena } {
+pub fn plugin_run(mut d: gasho.daemon.Daemon, session_id: str) -> PluginRun needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     match session_runnable(mut d, session_id) {
-        .Found(s) => .Spec(agent_run_spec(d.cfg, s.agent, s.account))
+        .Found(s) => .Spec(agent_run_spec(d, s.agent, s.account))
         .Not(why) => .Not(move why)
     }
 }
@@ -116,7 +107,7 @@ pub struct AskCopyOptions {
 }
 
 /// Whether a copy of the session can be asked, or why not, for the person.
-pub fn can_ask_copy(mut d: gasho.daemon.Daemon, session_id: str) -> Option<str> {
+pub fn can_ask_copy(mut d: gasho.daemon.Daemon, session_id: str) -> Option<str> needs { std.sys.Fs } {
     match session_runnable(mut d, session_id) {
         .Found(_) => .None
         .Not(why) => .Some(move why)
@@ -135,7 +126,7 @@ priv fn refused_say(text: str) -> PreparedCopy {
 
 /// The copy of the session `session_id` to ask once with `prompt`: it stops when `stop` (a file, gasho.ask_copy.put_flag)
 /// says so.
-pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str, options: AskCopyOptions, stop: str) -> PreparedCopy needs { std.sys.Fs, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str, options: AskCopyOptions, stop: str) -> PreparedCopy needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let found = match session_runnable(mut d, session_id) {
         .Found(s) => s
         .Not(why) => { return .No(.Say(move why)) }
@@ -165,8 +156,15 @@ pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str
     gasho.fsx.make_dirs(d.sessions.run.copies.root, 448u32) catch { _ => {} }
     d.sessions.run.copies.note_root()
     let homes: Vec<str> = []
-    // unported: the own home of an account other than home (accounts).
+    // The homes whose ~/.gemini may hold the conversations of an agy of the account: "home"'s, which every account links
+    // to, and the account's own, which agy makes what "home" does not have yet in.
     homes.push(d.cfg.agy_home.clone())
+    let spec = agent_run_spec(d, found.agent, found.account)
+    if found.account != "home" {
+        let own: Option<str> = .None
+        for e in spec.env { if e.starts_with("HOME=") { own = .Some(e[5..e.len()].clone()) } }
+        if own is .Some(h) { homes.push(h.clone()) }
+    }
     let stops: Vec<str> = []
     stops.push(stop.clone())
     stops.push(d.sessions.run.copies.closing.clone())
@@ -178,7 +176,7 @@ pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str
         prompt: prompt.clone(),
         model: move model,
         effort: move effort,
-        spec: agent_run_spec(d.cfg, found.agent, found.account),
+        spec: move spec,
         homes: move homes,
         claude_dir: d.cfg.claude_dir.clone(),
         root: d.sessions.run.copies.root.clone(),
@@ -189,12 +187,12 @@ pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str
 }
 
 /// What the copies a gasho-daemon left in the middle take to be removed.
-pub fn sweep_job(d: gasho.daemon.Daemon) -> gasho.ask_copy.SweepJob needs { gasho.c.C, std.mem.Arena } {
+pub fn sweep_job(d: gasho.daemon.Daemon) -> gasho.ask_copy.SweepJob needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     // unported: the sessions of ACP agents (never removed), with daemon/acp.
     gasho.ask_copy.SweepJob {
         root: d.sessions.run.copies.root.clone(),
         claude_dir: d.cfg.claude_dir.clone(),
-        agy: agent_run_spec(d.cfg, .Antigravity, "home"),
+        agy: agent_run_spec(d, .Antigravity, "home"),
         agy_home: d.cfg.agy_home.clone(),
         sessions: Vec.new(),
     }

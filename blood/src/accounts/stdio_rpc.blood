@@ -1,0 +1,203 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A `codex app-server` started for one account (accounts/stdio_rpc.rs): to read whom it is logged in as, and to log
+// it in, apart from the app-server the sessions of Codex are threads of: JSON-RPC, a message a line.
+
+namespace gasho.accounts
+
+const START_TIMEOUT_MS: u64 = 20000u64
+
+priv fn rpc_io_text(k: std.sys.IoKind) -> str {
+    match k {
+        .NotFound => "No such file or directory (os error 2)".clone()
+        .Denied => "Permission denied (os error 13)".clone()
+        _ => "could not be started".clone()
+    }
+}
+
+pub struct Notification {
+    pub method: str
+    pub params: gasho.json.Value
+}
+
+pub struct Rpc {
+    child: std.sys.IoChild
+    pid: u32
+    bin: str
+    buf: std.bytes.Bytes
+    next: u64
+    notifications: Vec<Notification>
+    ended: bool
+}
+
+priv fn would_block(e: std.sys.IoError) -> bool {
+    match e.kind {
+        .TimedOut => true
+        .WouldBlock => true
+        _ => false
+    }
+}
+
+/// Starts `<bin> app-server` with `env` alone, and initializes it.
+pub fn start_rpc(bin: str, env: Vec<str>) -> Rpc needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
+    let command = std.sys.command(bin)
+    std.sys.arg(mut command, "app-server")
+    command.env = .Some(env.clone())
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = match try { std.sys.spawn_io(command, options)? } {
+        .Ok(c) => c
+        .Err(e) => { fail Refused { message: "$bin app-server: ${rpc_io_text(e.kind)}" } }
+    }
+    let pid = child.pid()
+    let rpc = Rpc { child: move child, pid: pid, bin: bin.clone(), buf: std.bytes.Bytes.new(), next: 0u64, notifications: Vec.new(), ended: false }
+    let client = gasho.json.object_new()
+    client.set_str("name", "gasho_daemon")
+    client.set_str("title", "Gasho")
+    client.set_str("version", gasho.daemon.DAEMON_VERSION)
+    let params = gasho.json.object_new()
+    params.set("clientInfo", move client)
+    // Experimental: account/read's userId and workspaceRouting (again.blood).
+    let capabilities = gasho.json.object_new()
+    capabilities.set("experimentalApi", gasho.json.Value.Bool(true))
+    params.set("capabilities", move capabilities)
+    match try { rpc.request("initialize", move params, START_TIMEOUT_MS)? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            rpc.close()
+            fail Refused { message: e.message.clone() }
+        }
+    }
+    let ready = gasho.json.object_new()
+    ready.set_str("method", "initialized")
+    rpc.send(ready)
+    rpc
+}
+
+priv fn Rpc.send(mut r: Rpc, move message: gasho.json.Value) needs { std.sys.Process, std.sys.Clock } {
+    let line = "${gasho.json.write(message)}\n"
+    let bytes = std.bytes.of_str(line)
+    let sent: u64 = 0
+    let deadline = std.sys.Clock.now() + 5000000000u64
+    while sent < bytes.len() && std.sys.Clock.now() < deadline {
+        match try { r.child.write_some(bytes[sent..bytes.len()])? } {
+            .Ok(n) => sent += n
+            .Err(e) => { if !would_block(e) { return } }
+        }
+    }
+}
+
+/// The next whole line, read for at most `ms`.
+priv fn Rpc.line(mut r: Rpc, ms: u64) -> Option<str> needs { std.sys.Process, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + ms * 1000000u64
+    loop {
+        let all = r.buf.view_of()
+        let end: Option<u64> = .None
+        for i in 0..all.len() {
+            if all[i] == '\n' {
+                end = .Some(i)
+                break
+            }
+        }
+        if end is .Some(i) {
+            let line = std.text.from_utf8_lossy(all[0..i])
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(all[i + 1..all.len()])
+            r.buf = move rest
+            return .Some(line)
+        }
+        if r.ended || std.sys.Clock.now() >= deadline { return .None }
+        match try { r.child.read_stdout_within(mut r.buf, 20000000u64)? } {
+            .Ok(n) => { if n == 0 { r.ended = true } }
+            .Err(e) => { if !would_block(e) { r.ended = true } }
+        }
+    }
+}
+
+/// One line read: the answer to `waiting` (Some), a notification kept, or a request answered.
+priv fn Rpc.take(mut r: Rpc, line: str, waiting: u64) -> Option<Result<gasho.json.Value, str>> needs { std.sys.Process, std.sys.Clock } {
+    let v = match try gasho.json.parse(line) { .Ok(v) => v.clone(), .Err(_) => { return .None } }
+    let id = v.get("id")
+    let method = v.str_at("method")
+    match method {
+        .Some(m) => match id {
+            .Some(i) => {
+                let error = gasho.json.object_new()
+                error.set("code", gasho.json.Value.Int(-32601))
+                error.set_str("message", "not supported")
+                let answer = gasho.json.object_new()
+                answer.set("id", i.clone())
+                answer.set("error", move error)
+                r.send(move answer)
+            }
+            .None => {
+                let params: gasho.json.Value = match v.get("params") { .Some(p) => p.clone(), .None => .Null }
+                r.notifications.push(Notification { method: m.clone(), params: params })
+            }
+        }
+        .None => {
+            let got: Option<i64> = match id { .Some(i) => i.as_i64(), .None => .None }
+            if got != .Some(waiting.to_i64()) { return .None }
+            match v.get("error") {
+                .Some(e) => { return .Some(Result.Err(e.str_at("message") ?? "error".clone())) }
+                .None => {
+                    let result: gasho.json.Value = match v.get("result") { .Some(x) => x.clone(), .None => .Null }
+                    return .Some(Result.Ok(result))
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn Rpc.request(mut r: Rpc, method: str, move params: gasho.json.Value, ms: u64) -> gasho.json.Value needs { std.sys.Process, std.sys.Clock } fails { Refused } {
+    let id = r.next
+    r.next += 1
+    let m = gasho.json.object_new()
+    m.set("id", gasho.json.Value.Int(id.to_i64()))
+    m.set_str("method", method)
+    m.set("params", move params)
+    r.send(move m)
+    let deadline = std.sys.Clock.now() + ms * 1000000u64
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail Refused { message: "Codex's app-server did not answer $method" } }
+        match r.line((deadline - now) / 1000000u64) {
+            .Some(line) => match r.take(line, id) {
+                .Some(a) => match move a {
+                    .Ok(v) => { return v.clone() }
+                    .Err(e) => { fail Refused { message: e.clone() } }
+                }
+                .None => {}
+            }
+            .None => {
+                if r.ended { fail Refused { message: "Codex's app-server ended before answering $method" } }
+            }
+        }
+    }
+}
+
+/// The next thing the app-server says on its own, waited for at most `ms`; None when there is none yet or it ended
+/// (`has_ended` tells which).
+pub fn Rpc.notification(mut r: Rpc, ms: u64) -> Option<Notification> needs { std.sys.Process, std.sys.Clock } {
+    if r.notifications.is_empty() {
+        match r.line(ms) {
+            .Some(line) => { let _ = r.take(line, r.next) }
+            .None => {}
+        }
+    }
+    if r.notifications.is_empty() { return .None }
+    match try r.notifications.remove(0) { .Ok(n) => .Some(move n), .Err(_) => .None }
+}
+
+pub fn Rpc.has_ended(r: Rpc) -> bool { r.ended && r.notifications.is_empty() }
+
+/// Stops the app-server, and what it started (its group).
+pub fn Rpc.close(move r: Rpc) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let Rpc { child, pid, bin: _, buf: _, next: _, notifications: _, ended: _ } = move r
+    let _ = gasho.c.C.kill(-(pid.to_i32()), 9i32)
+    let c = move child
+    let _ = try c.wait_within(5000000000u64)
+    let _ = try c.close_exit()
+}

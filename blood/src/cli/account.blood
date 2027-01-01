@@ -1,0 +1,181 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `gasho-daemon account` (account_cli.rs, 4rtofl/Gasho.Epic#715): adds, lists and removes the API connections, accounts
+// of Claude Code that reach an Anthropic-compatible API, through the control socket (account.*). The API key is read
+// from a file or standard input: given as an argument, it would be seen in the list of processes and kept in the shell's
+// history.
+
+namespace gasho.cli
+
+/// Where the API key is read from.
+pub enum KeyFrom {
+    File(str)
+    Stdin
+}
+
+/// What `gasho-daemon account <args>` asks: "list", "add-api" or "remove".
+pub struct AccountAsk {
+    pub op: str
+    pub id: str = ""
+    pub name: str = ""
+    pub url: str = ""
+    pub model: str = ""
+    pub context_tokens: Option<u64> = .None
+    pub key: Option<KeyFrom> = .None
+}
+
+priv fn account_usage() -> str { "usage: gasho-daemon\n$ACCOUNT_USAGE" }
+
+priv fn valued_of(a: str) -> Option<str> {
+    let valued: [str; 5] = ["--name", "--url", "--model", "--context-tokens", "--key-file"]
+    for i in 0..valued.len() {
+        let k: str = valued[i].clone()
+        if a == k || a.starts_with("$k=") { return .Some(k) }
+    }
+    .None
+}
+
+priv fn whole_number(s: str) -> Option<u64> {
+    let t: str = if s.starts_with("+") { s[1..s.len()].clone() } else { s.clone() }
+    if t.is_empty() { return .None }
+    let n: u64 = 0u64
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b < '0' || b > '9' { return .None }
+        let digit: u64 = (b - '0').to_u64()
+        if n > (18446744073709551615u64 - digit) / 10u64 { return .None }
+        n = n * 10u64 + digit
+    }
+    .Some(n)
+}
+
+pub fn account_ask(args: Vec<str>) -> Result<AccountAsk, str> {
+    if args.is_empty() { return .Err(account_usage()) }
+    let sub: str = args[0].clone()
+    let values: Map<str, str> = Map.new()
+    let key_stdin = false
+    let words: Vec<str> = []
+    let i: u64 = 1u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--key-stdin" {
+            key_stdin = true
+        } else if a == "--key" || a.starts_with("--key=") {
+            return .Err("the API key is not taken as an argument: give --key-file FILE or --key-stdin".clone())
+        } else if valued_of(a) is .Some(k) {
+            let v: str = if a.len() > k.len() {
+                a[k.len() + 1..a.len()].clone()
+            } else {
+                i += 1
+                if i >= args.len() { return .Err("$k needs a value") }
+                args[i].clone()
+            }
+            let name: str = k[2..k.len()].clone()
+            if values.contains_str(name) { return .Err("$k is given twice") }
+            let _ = values.put(name, v)
+        } else if a.starts_with("--") {
+            return .Err("unknown option: $a\n${account_usage()}")
+        } else {
+            words.push(a)
+        }
+        i += 1
+    }
+    match sub {
+        "list" => {
+            if !words.is_empty() || !values.is_empty() || key_stdin { return .Err(account_usage()) }
+            .Ok(AccountAsk { op: "list".clone() })
+        }
+        "add-api" => {
+            if !words.is_empty() { return .Err(account_usage()) }
+            let name = match values.get_cloned_str("name") { .Some(v) => v.clone(), .None => { return .Err("--name is needed".clone()) } }
+            let url = match values.get_cloned_str("url") { .Some(v) => v.clone(), .None => { return .Err("--url is needed".clone()) } }
+            let model = match values.get_cloned_str("model") { .Some(v) => v.clone(), .None => { return .Err("--model is needed".clone()) } }
+            let key: KeyFrom = match values.get_cloned_str("key-file") {
+                .Some(f) => {
+                    if key_stdin { return .Err("give the API key with either --key-file FILE or --key-stdin".clone()) }
+                    .File(f.clone())
+                }
+                .None => {
+                    if !key_stdin { return .Err("give the API key with either --key-file FILE or --key-stdin".clone()) }
+                    .Stdin
+                }
+            }
+            let context_tokens: Option<u64> = match values.get_cloned_str("context-tokens") {
+                .Some(n) => match whole_number(n) {
+                    .Some(x) => .Some(x)
+                    .None => { return .Err("--context-tokens must be a whole number, not $n") }
+                }
+                .None => .None
+            }
+            .Ok(AccountAsk { op: "add-api".clone(), name: name, url: url, model: model, context_tokens: context_tokens, key: .Some(key) })
+        }
+        "remove" => {
+            if words.len() != 1u64 { return .Err("account remove needs the API connection's id\n${account_usage()}") }
+            if !values.is_empty() || key_stdin { return .Err(account_usage()) }
+            .Ok(AccountAsk { op: "remove".clone(), id: words[0].clone() })
+        }
+        _ => .Err(account_usage())
+    }
+}
+
+/// The key `ask` names: the file's text, or standard input's.
+pub fn read_account_key(ask: AccountAsk) -> Result<str, str> needs { std.sys.Fs, std.sys.Stdio, std.mem.Arena } {
+    match ask.key {
+        .Some(k) => match k {
+            .File(f) => {
+                let read: Option<str> = try { std.sys.Fs.read_text(f)? }
+                match read {
+                    .Some(t) => .Ok(t.clone())
+                    .None => .Err("$f: could not read")
+                }
+            }
+            .Stdin => match try std.sys.Stdio.read_all_bytes(1048576u64) {
+                .Ok(b) => .Ok(std.text.from_utf8_lossy(b.view_of()))
+                .Err(e) => .Err("standard input: $e")
+            }
+        }
+        .None => .Ok("".clone())
+    }
+}
+
+/// The request to the control socket.
+pub fn account_request(ask: AccountAsk, key: str) -> str {
+    let req = gasho.json.object_new()
+    req.set_str("op", "account.${ask.op}")
+    if ask.op == "add-api" {
+        req.set_str("name", ask.name)
+        req.set_str("url", ask.url)
+        req.set_str("model", ask.model)
+        req.set_str("key", key)
+        if ask.context_tokens is .Some(n) { req.set("contextTokens", .UInt(n)) }
+    } else if ask.op == "remove" {
+        req.set_str("id", ask.id)
+    }
+    gasho.json.write(req)
+}
+
+/// What is printed of the answer `r`, or the error to show.
+pub fn account_said(ask: AccountAsk, r: gasho.json.Value) -> Result<str, str> {
+    let ok = match r.get("ok") { .Some(v) => v.as_bool() == .Some(true), .None => false }
+    if !ok { return .Err(match r.str_at("error") { .Some(e) => e.clone(), .None => "no answer".clone() }) }
+    let shown: gasho.json.Value = if ask.op == "list" {
+        match r.get("accounts") { .Some(a) => a.clone(), .None => .Arr(Vec.new()) }
+    } else if ask.op == "add-api" {
+        match r.get("account") {
+            .Some(a) => a.clone()
+            .None => {
+                let o = gasho.json.object_new()
+                o.set("id", match r.get("id") { .Some(i) => i.clone(), .None => .Null })
+                o
+            }
+        }
+    } else {
+        let o = gasho.json.object_new()
+        o.set_str("id", ask.id)
+        o.set("removed", .Bool(true))
+        o
+    }
+    .Ok(gasho.json.write_pretty(shown))
+}

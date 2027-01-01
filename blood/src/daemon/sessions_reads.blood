@@ -131,13 +131,13 @@ priv fn answer_skills(mut d: gasho.daemon.Daemon, request_id: str, session_id: s
         }
     }
     let worktree: Option<gasho.proto.SessionWorktree> = match d.sessions.tracked[t].worktree { .Some(w) => .Some(w.clone()), .None => .None }
-    // unported: the claude.ai account of the session's account.
     // The sessions Gasho starts load its plugin (session_args.rs).
     let plugin_dirs: Vec<str> = []
     if managed_has(d, session_id) {
         if d.sessions.launch.plugin_dir is .Some(p) { plugin_dirs.push(p.clone()) }
     }
-    let claude_json = gasho.util.join(gasho.util.home_dir(), ".claude.json")
+    // The claude.ai account of the session's account.
+    let claude_json = d.accounts.book.claude_json(gasho.daemon.accounts.claude_account_of(d, session_id))
     let places = gasho.sessions.skills.SkillPlaces {
         claude_dir: d.cfg.claude_dir.clone(),
         claude_json: move claude_json,
@@ -197,6 +197,7 @@ pub fn history_done(mut d: gasho.daemon.Daemon, request_id: str, move conversati
 struct UsageJob {
     post: gasho.rt.Post<gasho.daemon.Event>
     account: str
+    env: Vec<str>
     run: u64
     cell: u64
     claude: str
@@ -206,8 +207,7 @@ struct UsageJob {
 }
 
 priv fn usage_work(move job: UsageJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
-    let UsageJob { post, account, run, cell, claude, dir, run_ms, stopped } = move job
-    let env: Vec<str> = []
+    let UsageJob { post, account, env, run, cell, claude, dir, run_ms, stopped } = move job
     let (asked, reaper) = gasho.sessions.plan_usage.fetch(claude, dir, env, run_ms, stopped, cell)
     let (asked, error): (Option<gasho.sessions.plan_usage.Asked>, str) = match move asked {
         .Ok(a) => (Option.Some(move a), "".clone())
@@ -219,7 +219,7 @@ priv fn usage_work(move job: UsageJob) needs { std.sys.Fs, std.sys.Process, std.
 }
 
 priv fn usage_lost(move job: UsageJob) {
-    let UsageJob { post, account: _, run: _, cell: _, claude: _, dir: _, run_ms: _, stopped: _ } = move job
+    let UsageJob { post, account: _, env: _, run: _, cell: _, claude: _, dir: _, run_ms: _, stopped: _ } = move job
     gasho.rt.done(move post)
 }
 
@@ -228,29 +228,108 @@ priv fn usage_message(mut d: gasho.daemon.Daemon, move agent: Option<gasho.proto
     d.hub.send(gasho.proto.DaemonToHub.Usage(gasho.proto.DaemonToHubUsage { account: move account, agent: move agent, usage: move usage, error: move error }))
 }
 
+pub const USAGE_NOT_SAVED: str = "このアカウントは保存されていません。"
+pub const USAGE_API: str = "API 接続には、プランの使用量がありません。"
+pub const CODEX_NOT_READ: str = "Codex の使用量の上限を読めませんでした。"
+pub const CODEX_NO_LIMITS: str = "このアカウントの Codex は、使用量の上限を伝えませんでした（API キーでのログインなど）。"
+
+struct LimitsJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    agent: Option<gasho.proto.UsageAgent>
+    account: Option<str>
+    id: str
+    agy: bool
+    env: Vec<str>
+    o: gasho.accounts.Options
+}
+
+priv fn limits_work(move job: LimitsJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let LimitsJob { post, agent, account, id, agy, env, o } = move job
+    let codex: Option<gasho.proto.CodexLimits> = .None
+    let antigravity: Option<gasho.proto.AntigravityUsage> = .None
+    let error: Option<str> = .None
+    provide { std.mem.Arena } {
+        if agy {
+            let out: str = match try gasho.accounts.read_agy_usage_of(o, env) {
+                .Ok(out) => out.clone()
+                .Err(e) => {
+                    gasho.util.log("agy did not tell the usage limits of the account $id ${e.message}")
+                    "".clone()
+                }
+            }
+            antigravity = .Some(gasho.accounts.agy_usage_of(out, gasho.time.now_ms()))
+        } else {
+            match try gasho.accounts.read_codex_limits_of(o, env) {
+                .Ok(answer) => match gasho.accounts.limits_of_snapshot(gasho.accounts.snapshot_of_read(answer), .None, gasho.time.now_ms()) {
+                    .Some(l) => codex = .Some(l.clone())
+                    .None => error = .Some(CODEX_NO_LIMITS.clone())
+                }
+                .Err(e) => {
+                    gasho.util.log("Codex did not tell the usage limits of the account $id ${e.message}")
+                    error = .Some(CODEX_NOT_READ.clone())
+                }
+            }
+        }
+    }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Limits { agent: agent, account: account, id: id.clone(), codex: codex, antigravity: antigravity, error: error }), { move e => gasho.daemon.drop_event(move e) })
+    gasho.rt.done(move post)
+}
+
+priv fn limits_lost(move job: LimitsJob) {
+    let LimitsJob { post, agent: _, account: _, id: _, agy: _, env: _, o: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// The limits of Codex or Antigravity came: told, and agy's kept for a while.
+pub fn limits_done(mut d: gasho.daemon.Daemon, move agent: Option<gasho.proto.UsageAgent>, move account: Option<str>, id: str, move codex: Option<gasho.proto.CodexLimits>, move antigravity: Option<gasho.proto.AntigravityUsage>, move error: Option<str>) {
+    if antigravity is .Some(a) { let _ = d.accounts.waiting.agy_cache.put(id.clone(), a.clone()) }
+    limits_message(mut d, move agent, move account, move codex, move antigravity, move error)
+}
+
+priv fn limits_message(mut d: gasho.daemon.Daemon, move agent: Option<gasho.proto.UsageAgent>, move account: Option<str>, move codex: Option<gasho.proto.CodexLimits>, move antigravity: Option<gasho.proto.AntigravityUsage>, move error: Option<str>) {
+    if error is .Some(e) { d.hub.notes.push("could not read the plan's usage limits $e") }
+    d.hub.send(gasho.proto.DaemonToHub.Usage(gasho.proto.DaemonToHubUsage { account: move account, agent: move agent, codex: move codex, antigravity: move antigravity, error: move error }))
+}
+
 /// usage.get: the usage limits of `agent`'s account `account`: when neither is given, those of Claude Code's default.
-pub fn usage_get(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move agent: Option<gasho.proto.UsageAgent>, move account: Option<str>) needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Process, gasho.c.C } {
-    match agent {
-        .None => {}
+pub fn usage_get(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move agent: Option<gasho.proto.UsageAgent>, move account: Option<str>) needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let kind: gasho.accounts.Agent = match agent {
+        .None => .Claude
         .Some(a) => match a {
-            .Claude => {}
+            .Claude => .Claude
+            .Codex => .Codex
+            .Antigravity => .Antigravity
             .Unrecognized => {
                 usage_message(mut d, agent.clone(), account.clone(), .None, .Some(NOT_READ.clone()))
                 return
             }
-            _ => {
-                // unported: the usage limits of Codex and Antigravity (their parts and the accounts)
-                note_unported(mut d, "usage.get of Codex and Antigravity")
-                usage_message(mut d, agent.clone(), account.clone(), .None, .Some("unported: usage.get of this agent".clone()))
-                return
-            }
         }
     }
-    // unported: the accounts besides home (saved accounts and API connections).
-    let id = match account { .Some(a) => a.clone(), .None => "home".clone() }
-    if id != "home" {
-        note_unported(mut d, "usage.get of an account besides home")
-        usage_message(mut d, agent.clone(), account.clone(), .None, .Some("unported: usage.get of this account".clone()))
+    let id = match account { .Some(a) => a.clone(), .None => d.accounts.book.default_id(kind) }
+    if !d.accounts.book.has(kind, id) {
+        usage_message(mut d, agent.clone(), account.clone(), .None, .Some(USAGE_NOT_SAVED.clone()))
+        return
+    }
+    // Its API has no plan of claude.ai to read.
+    if d.accounts.book.is_api(id) {
+        usage_message(mut d, agent.clone(), account.clone(), .None, .Some(USAGE_API.clone()))
+        return
+    }
+    if kind != gasho.accounts.Agent.Claude {
+        let agy = kind == gasho.accounts.Agent.Antigravity
+        if agy {
+            // What agy told is told again for a while.
+            if d.accounts.waiting.agy_cache.get_cloned_str(id) is .Some(last) {
+                if gasho.time.now_ms() - last.at < gasho.accounts.AGY_KEEP_MS {
+                    limits_message(mut d, move agent, move account, .None, .Some(last.clone()), .None)
+                    return
+                }
+            }
+        } else {
+            gasho.accounts.note_codex_acp(d.accounts.book.o, d.accounts.book.env(kind, id))
+        }
+        let job = LimitsJob { post: gasho.rt.post(l), agent: move agent, account: move account, id: id.clone(), agy: agy, env: d.accounts.book.env(kind, id), o: d.accounts.book.o.clone() }
+        let _ = gasho.rt.spawn(mut l, move job, limits_work, limits_lost)
         return
     }
     d.sessions.usage_count += 1
@@ -263,6 +342,7 @@ pub fn usage_get(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
             let job = UsageJob {
                 post: gasho.rt.post(l),
                 account: id.clone(),
+                env: d.accounts.book.env(.Claude, id),
                 run: run,
                 cell: cell,
                 claude: d.sessions.plan_usage.claude.clone(),

@@ -1,0 +1,573 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// launch/tests.rs, the accounts: which account a session is started with, an API connection, the CVP, and where the
+// sessions of an account besides "home" keep their memory (accounts/memory.rs, 4rtofl/Gasho.Epic#1744).
+
+namespace gasho.daemon.sessions
+
+/// A saved account of Claude Code besides "home", and a fake `claude` that answers `auth status` too.
+priv fn sl_daemon(f: LtFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    lt_program(f.claude, "#!/bin/sh\nif [ \"$$1\" = auth ]; then echo '{\"loggedIn\":true}'; exit 0; fi\ncat '${f.agents}'\n")
+    sl_loaded(f)
+}
+
+priv fn sl_loaded(f: LtFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let d = lt_daemon(f)
+    let state = d.cfg.accounts_state_dir()
+    lt_mkdirs("$state/accounts/claude/$SA_ACCOUNT")
+    if (std.sys.Fs.exists("$state/accounts.json") ?? false) != true {
+        lt_write("$state/accounts.json", "{\"claude\":{\"default\":\"home\",\"accounts\":[\"$SA_ACCOUNT\"]}}")
+    }
+    // Never the person's own .claude.json.
+    d.accounts.book.o.claude_json = "${f.dir}/.claude.json"
+    let o = d.accounts.book.o.clone()
+    d.accounts.book = gasho.accounts.load(move o)
+    d
+}
+
+priv fn sl_start(f: LtFix, folder: str) -> LtStart needs { gasho.c.C } {
+    let s = lt_start_new(f)
+    s.folder = folder.clone()
+    s
+}
+
+/// The value of `name` the `n`th start was given.
+priv fn sl_env(st: view std.sync.Shared<std.sync.Mutex<LtStart>>, n: u64, name: str) -> Option<str> needs { std.sys.Threads } {
+    let head = "$name="
+    let found: Option<str> = .None
+    std.sync.Shared.with_mutex(st, { mut s =>
+        if n < s.started.len() {
+            for e in s.started[n].env {
+                if e.starts_with(head) { found = .Some(e[head.len()..e.len()].clone()) }
+            }
+        }
+    })
+    found
+}
+
+priv fn sl_args(st: view std.sync.Shared<std.sync.Mutex<LtStart>>, n: u64) -> Vec<str> needs { std.sys.Threads } {
+    let out: Vec<str> = []
+    std.sync.Shared.with_mutex(st, { mut s =>
+        if n < s.started.len() {
+            for a in s.started[n].args { out.push(a.clone()) }
+        }
+    })
+    out
+}
+
+priv fn sl_account(d: gasho.daemon.Daemon, id: str) -> Option<str> {
+    match lt_record(d, id).account {
+        .Some(a) => .Some(a.clone())
+        .None => .None
+    }
+}
+
+// Rust: launch::tests::a_session_starts_with_the_default_account_its_claude_config_dir_linking_to_the_rest_of_home
+test "a session starts with the default account its claude config dir linking to the rest of home" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let first = lt_daemon(f)
+        let state = first.cfg.accounts_state_dir()
+        lt_mkdirs("$state/accounts/claude/$SA_ACCOUNT")
+        lt_write("$state/accounts/claude/$SA_ACCOUNT/.credentials.json", "{}")
+        lt_write("$state/accounts.json", "{\"claude\":{\"default\":\"$SA_ACCOUNT\",\"accounts\":[\"$SA_ACCOUNT\"]}}")
+        let d = sl_daemon(f)
+        let dir = "$state/accounts/claude/$SA_ACCOUNT"
+        let st = std.sync.Shared.new_mutex(lt_start_new(f))
+        let fake = LtFake.Starting(std.sync.Shared.share(st))
+        let r = lt_launch(mut d, mut l, fake, lt_req(f, "account-test", true))
+        assert lt_ok(r)
+        assert sl_env(st, 0u64, "CLAUDE_CONFIG_DIR") == .Some(dir.clone())
+        // Its conversations go where gasho-daemon reads them.
+        match try { std.sys.Fs.read_link("$dir/sessions")? } {
+            .Ok(p) => assert "$p" == "${f.claude_dir}/sessions"
+            .Err(_) => assert false
+        }
+        // The capabilities tell the accounts, the default among them.
+        let told = gasho.proto.MachineAccounts.write(d.accounts.book.machine(true, false, false))
+        assert lt_at(told, "claude.accounts.0.id") == "\"home\""
+        assert lt_at(told, "claude.accounts.0.default") == "false"
+        assert lt_at(told, "claude.accounts.1.id") == "\"$SA_ACCOUNT\""
+        assert lt_at(told, "claude.accounts.1.default") == "true"
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: launch::tests::a_session_starts_with_the_account_asked_for_keeps_it_and_says_it
+test "a session starts with the account asked for keeps it and says it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = sl_daemon(f)
+        let dir = "${d.cfg.accounts_state_dir()}/accounts/claude/$SA_ACCOUNT"
+        let st = std.sync.Shared.new_mutex(lt_start_new(f))
+        let fake = LtFake.Starting(std.sync.Shared.share(st))
+        // Also before the Gasho server tells any Beta feature (Stable).
+        let from = lt_mark(d)
+        emit_capabilities(mut d)
+        let caps = lt_since(d, from, "capabilities")
+        assert caps.len() == 1u64 && lt_at(caps[0], "canPickAccount") == "true"
+        let refused = lt_req(f, "acc", true)
+        refused.account = .Some("nope".clone())
+        assert lt_error(lt_launch(mut d, mut l, fake, move refused)).contains("保存されていません")
+        let codex = lt_req(f, "acc", true)
+        codex.agent = .Some(.Codex)
+        codex.account = .Some(SA_ACCOUNT.clone())
+        assert !lt_error(lt_launch(mut d, mut l, fake, move codex)).is_empty()
+        let asked = lt_req(f, "acc", true)
+        asked.account = .Some(SA_ACCOUNT.clone())
+        let r = lt_launch(mut d, mut l, fake, move asked)
+        assert lt_at(r, "sessionId") == "\"$LT_SID\""
+        assert sl_env(st, 0u64, "CLAUDE_CONFIG_DIR") == .Some(dir.clone())
+        assert sl_account(d, LT_SID) == .Some(SA_ACCOUNT.clone())
+        let saved = lt_value("${std.sys.Fs.read_text("${d.cfg.state_dir}/managed.json") ?? "".clone()}")
+        assert lt_at(saved, "0.account") == "\"$SA_ACCOUNT\""
+        let row = lt_control(mut d, mut l, fake, "{\"op\":\"session.list\"}")
+        assert lt_at(row, "sessions.0.account") == "\"$SA_ACCOUNT\""
+        // What runs for it runs with its account: its turns' titles, `claude agents`, its skills' claude.ai account.
+        assert gasho.daemon.accounts.claude_account_of(d, LT_SID) == SA_ACCOUNT
+        let env = gasho.daemon.accounts.claude_list_env(d, .Some(SA_ACCOUNT.clone()))
+        assert env == ["CLAUDE_CONFIG_DIR=$dir".clone()]
+        assert d.accounts.book.claude_json(SA_ACCOUNT) == "$dir/.claude.json"
+        // An account in use is logged out only once that is confirmed: the sessions are named.
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"account.logout\",\"requestId\":\"out\",\"agent\":\"claude\",\"account\":\"$SA_ACCOUNT\"}")
+        let answer = lt_answered(mut d, mut l, fake, from, "out")
+        assert !lt_ok(answer)
+        assert lt_at(answer, "inUse") == "[\"$LT_SID\"]"
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: launch::tests::without_an_account_asked_for_a_session_starts_with_the_default_as_before_and_records_it
+test "without an account asked for a session starts with the default as before and records it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = sl_daemon(f)
+        let st = std.sync.Shared.new_mutex(lt_start_new(f))
+        let fake = LtFake.Starting(std.sync.Shared.share(st))
+        assert lt_ok(lt_launch(mut d, mut l, fake, lt_req(f, "plain", true)))
+        assert sl_env(st, 0u64, "CLAUDE_CONFIG_DIR").is_none()
+        assert sl_account(d, LT_SID) == .Some("home".clone())
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: launch::tests::an_api_connection_added_from_the_control_socket_starts_sessions_with_its_api_and_stays_while_used
+test "an api connection added from the control socket starts sessions with its api and stays while used" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = sl_daemon(f)
+        let key = "sk-gasho-test-key-not-real"
+        let url = "https://api.example.com/anthropic"
+        let st = std.sync.Shared.new_mutex(lt_start_new(f))
+        let fake = LtFake.Starting(std.sync.Shared.share(st))
+        let add = "{\"op\":\"account.add-api\",\"name\":\"Local\",\"url\":\"$url\",\"model\":\"qwen\",\"key\":\"$key\"}"
+        // Added, also before the Gasho server tells any Beta feature (Stable): listed, never with its URL nor its key.
+        let refused = lt_control(mut d, mut l, fake, add.replace("https://api.example.com/anthropic", "http://api.example.com"))
+        assert !lt_ok(refused)
+        let added = lt_control(mut d, mut l, fake, add)
+        assert lt_ok(added)
+        assert lt_at(added, "active") == "true"
+        let id = added.str_at("id") ?? "".clone()
+        assert !id.is_empty()
+        let listed = lt_control(mut d, mut l, fake, "{\"op\":\"account.list\"}")
+        let text = gasho.json.write(listed.clone())
+        assert text.contains("\"name\":\"Local\"") && text.contains("\"model\":\"qwen\"") && text.contains("\"api\":{")
+        for answer in [refused.clone(), added.clone(), listed.clone()] {
+            let t = gasho.json.write(answer.clone())
+            assert !t.contains(key) && !t.contains("api.example.com")
+        }
+        // Started with it: its API in its environment, neither the URL nor the key in its arguments.
+        let asked = lt_req(f, "api", true)
+        asked.account = .Some(id.clone())
+        let r = lt_launch(mut d, mut l, fake, move asked)
+        assert lt_at(r, "sessionId") == "\"$LT_SID\""
+        assert sl_env(st, 0u64, "ANTHROPIC_BASE_URL") == .Some(url.clone())
+        assert sl_env(st, 0u64, "ANTHROPIC_AUTH_TOKEN") == .Some(key.clone())
+        assert sl_env(st, 0u64, "ANTHROPIC_MODEL") == .Some("qwen".clone())
+        assert sl_env(st, 0u64, "ANTHROPIC_API_KEY").is_none()
+        for a in sl_args(st, 0u64) { assert !a.contains(key) && !a.contains("api.example.com") }
+        assert gasho.daemon.accounts.runs_on_api(d, LT_SID)
+        assert gasho.daemon.accounts.claude_account_of(d, LT_SID) == id
+        // In use, it is neither removed nor logged out (forced or not), and never made the default.
+        let r = lt_control(mut d, mut l, fake, "{\"op\":\"account.remove\",\"id\":\"$id\"}")
+        assert !lt_ok(r)
+        assert lt_at(r, "inUse") == "[{\"sessionId\":\"$LT_SID\",\"name\":\"api\"}]"
+        assert lt_error(r).contains("session remove")
+        for force in ["".clone(), ",\"force\":true".clone()] {
+            let from = lt_mark(d)
+            lt_message(mut d, mut l, "{\"type\":\"account.logout\",\"requestId\":\"out$from\",\"agent\":\"claude\",\"account\":\"$id\"$force}")
+            let r = lt_answered(mut d, mut l, fake, from, "out$from")
+            assert !lt_ok(r)
+            assert lt_error(r).contains("account remove")
+        }
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"account.default.set\",\"requestId\":\"default\",\"agent\":\"claude\",\"account\":\"$id\"}")
+        assert !lt_ok(lt_answered(mut d, mut l, fake, from, "default"))
+        assert d.accounts.book.default_id(.Claude) == "home"
+        // Its API has no plan to read the usage of.
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"usage.get\",\"account\":\"$id\"}")
+        for _ in 0..400u64 {
+            if !lt_since(d, from, "usage").is_empty() { break }
+            lt_pump(mut d, mut l, fake, 5u64)
+        }
+        let usage = lt_since(d, from, "usage")
+        assert usage.len() == 1u64 && lt_error(usage[0]).contains("API 接続")
+        assert d.accounts.book.is_api(id)
+        // A session started without an account gets nothing of it.
+        d.sessions.managed.remove(LT_SID)
+        let r = lt_launch(mut d, mut l, fake, lt_req(f, "api", true))
+        assert lt_ok(r)
+        for name in ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_API_KEY"] {
+            assert sl_env(st, 1u64, name).is_none()
+        }
+        // Once no session runs with it, it goes with its key.
+        assert gasho.daemon.accounts.sessions_with_account(d, id).is_empty()
+        let r = lt_control(mut d, mut l, fake, "{\"op\":\"account.remove\",\"id\":\"$id\"}")
+        assert lt_ok(r)
+        assert !d.accounts.book.has(.Claude, id)
+        assert (std.sys.Fs.exists("${d.cfg.accounts_state_dir()}/accounts/api-keys/$id") ?? true) != true
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// ---- where the sessions of an account besides "home" keep their memory ------------------------------------------
+
+/// A shell script in `dir` with git set up to write as a test.
+priv fn sl_git(dir: str, body: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let script = "$dir/sl-git.sh"
+    lt_program(script, "#!/bin/sh\nset -e\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\nexport GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com\nexport GIT_ALLOW_PROTOCOL=file\ncd '$dir'\n$body\n")
+    let ran = try { gasho.proc.run(script, Vec.new(), gasho.proc.Run { timeout_ms: 30000u64 })? }
+    assert ran is .Ok(_)
+}
+
+/// A repository with one commit at `name` in the test's folder.
+priv fn sl_repository(f: LtFix, name: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    sl_git(f.dir, "git init -q '$name'\ngit -C '$name' commit -q --allow-empty -m a")
+    "${f.dir}/$name"
+}
+
+/// A repository with a submodule in libs/Sub.x: the submodule's folder.
+priv fn sl_submodule(f: LtFix) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let source = sl_repository(f, "source")
+    let repo = sl_repository(f, "Foo.Bar")
+    sl_git(repo, "git -c protocol.file.allow=always submodule --quiet add '$source' libs/Sub.x")
+    "$repo/libs/Sub.x"
+}
+
+/// The memory folder of "home" that Claude Code names after `of`.
+priv fn sl_memory_of(f: LtFix, of: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    for i in 0..of.len() {
+        let b = of.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+            out.push_byte(b)
+        } else if b < 0x80u8 || b >= 0xc0u8 {
+            out.push_byte('-')
+        }
+    }
+    let name = std.text.from_utf8_lossy(out.view_of())
+    .Some("${f.claude_dir}/projects/$name/memory")
+}
+
+/// The autoMemoryDirectory a session of `account` is started with in `folder`, if any.
+priv fn sl_memory_given(f: LtFix, folder: str, account: str, move options: gasho.managed.StartOptions) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let l = lt_loop()?
+    defer lt_close(move l)
+    let d = sl_daemon(f)
+    let st = std.sync.Shared.new_mutex(sl_start(f, folder))
+    let fake = LtFake.Starting(std.sync.Shared.share(st))
+    let asked = LaunchRequest { cwd: folder.clone(), name: .Some("memory".clone()), trust: true }
+    asked.account = .Some(account.clone())
+    asked.options = move options
+    let r = lt_launch(mut d, mut l, fake, move asked)
+    assert lt_ok(r)
+    let args = sl_args(st, 0u64)
+    let given: Option<str> = match lt_settings(args).str_at("autoMemoryDirectory") {
+        .Some(m) => .Some(m.clone())
+        .None => .None
+    }
+    lt_release(move fake)
+    std.sync.Shared.release_mutex(move st)
+    given
+}
+
+// Rust: launch::tests::a_session_of_another_account_in_a_repository_keeps_its_memory_in_homes_folder_named_after_the_repository
+test "a session of another account in a repository keeps its memory in homes folder named after the repository" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let f = lt_fix(tmp.path().clone())
+        let repo = sl_repository(f, "Foo.Bar")
+        let given = sl_memory_given(f, repo, SA_ACCOUNT, gasho.managed.StartOptions {})?
+        assert given == sl_memory_of(f, repo)
+        let said = given ?? "".clone()
+        assert said.ends_with("-Foo-Bar/memory")
+        // Not through the account's own folder, whose projects/ is a link.
+        assert !said.contains(SA_ACCOUNT)
+        // A folder in it, and a link to it, are the same project.
+        let tmp2 = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp2.close() catch { _ => {} }
+        let f2 = lt_fix(tmp2.path().clone())
+        let repo2 = sl_repository(f2, "Foo.Bar")
+        lt_mkdirs("$repo2/a/b")
+        assert sl_memory_given(f2, "$repo2/a/b", SA_ACCOUNT, gasho.managed.StartOptions {})? == sl_memory_of(f2, repo2)
+        let tmp3 = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp3.close() catch { _ => {} }
+        let f3 = lt_fix(tmp3.path().clone())
+        let repo3 = sl_repository(f3, "Foo.Bar")
+        sl_git(f3.dir, "ln -s '$repo3' link")
+        assert sl_memory_given(f3, "${f3.dir}/link", SA_ACCOUNT, gasho.managed.StartOptions {})? == sl_memory_of(f3, repo3)
+    }
+}
+
+// Rust: launch::tests::in_a_worktree_the_memory_is_named_after_the_repository_it_was_made_from
+test "in a worktree the memory is named after the repository it was made from" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let f = lt_fix(tmp.path().clone())
+        let repo = sl_repository(f, "Foo.Bar")
+        sl_git(repo, "git worktree add -q ../trees/w1")
+        assert sl_memory_given(f, "${f.dir}/trees/w1", SA_ACCOUNT, gasho.managed.StartOptions {})? == sl_memory_of(f, repo)
+        // One of a bare repository: after the bare repository's folder.
+        let tmp2 = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp2.close() catch { _ => {} }
+        let f2 = lt_fix(tmp2.path().clone())
+        let _ = sl_repository(f2, "source")
+        sl_git(f2.dir, "git clone -q --bare source bare.git\ngit -C bare.git worktree add -q ../w1")
+        assert sl_memory_given(f2, "${f2.dir}/w1", SA_ACCOUNT, gasho.managed.StartOptions {})? == sl_memory_of(f2, "${f2.dir}/bare.git")
+    }
+}
+
+// Rust: launch::tests::in_a_submodule_the_memory_is_named_after_its_folder_and_in_a_worktree_of_one_after_its_git_folder
+test "in a submodule the memory is named after its folder and in a worktree of one after its git folder" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let f = lt_fix(tmp.path().clone())
+        let sub = sl_submodule(f)
+        assert sl_memory_given(f, sub, SA_ACCOUNT, gasho.managed.StartOptions {})? == sl_memory_of(f, sub)
+        let tmp2 = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp2.close() catch { _ => {} }
+        let f2 = lt_fix(tmp2.path().clone())
+        let sub2 = sl_submodule(f2)
+        let tree = "${f2.dir}/trees/s1"
+        sl_git(sub2, "git worktree add -q '$tree'")
+        assert sl_memory_given(f2, tree, SA_ACCOUNT, gasho.managed.StartOptions {})? == sl_memory_of(f2, "${f2.dir}/Foo.Bar/.git/modules/libs/Sub.x")
+    }
+}
+
+// Rust: launch::tests::in_a_folder_outside_git_the_memory_is_named_after_the_folder
+test "in a folder outside git the memory is named after the folder" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let f = lt_fix(tmp.path().clone())
+        let plain = "${f.dir}/日本語 plain/é_x"
+        lt_mkdirs(plain)
+        assert sl_memory_given(f, plain, SA_ACCOUNT, gasho.managed.StartOptions {})? == sl_memory_of(f, plain)
+    }
+}
+
+// Rust: launch::tests::a_memory_folder_the_person_set_is_left_as_it_is
+test "a memory folder the person set is left as it is" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let f = lt_fix(tmp.path().clone())
+        let set = "{\"autoMemoryDirectory\":\"~/notes\"}"
+        let repo = sl_repository(f, "repo")
+        lt_write("${f.claude_dir}/settings.json", set)
+        assert sl_memory_given(f, repo, SA_ACCOUNT, gasho.managed.StartOptions {})?.is_none()
+        for file in ["settings.json", "settings.local.json"] {
+            let one = std.test.TempDir.new_in("/tmp", "gs")?
+            defer one.close() catch { _ => {} }
+            let g = lt_fix(one.path().clone())
+            let r = sl_repository(g, "repo")
+            lt_mkdirs("$r/.claude")
+            lt_write("$r/.claude/$file", set)
+            assert sl_memory_given(g, r, SA_ACCOUNT, gasho.managed.StartOptions {})?.is_none()
+        }
+        // Settings that say nothing of it change nothing.
+        let tmp2 = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp2.close() catch { _ => {} }
+        let f2 = lt_fix(tmp2.path().clone())
+        let repo2 = sl_repository(f2, "repo")
+        lt_write("${f2.claude_dir}/settings.json", "{\"model\":\"opus\"}")
+        assert sl_memory_given(f2, repo2, SA_ACCOUNT, gasho.managed.StartOptions {})? == sl_memory_of(f2, repo2)
+    }
+}
+
+// Rust: launch::tests::where_claude_codes_name_for_the_folder_is_not_sure_no_memory_folder_is_given
+test "where claude codes name for the folder is not sure no memory folder is given" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let f = lt_fix(tmp.path().clone())
+        // A name of 200 characters is whole; a longer one is cut, with a hash after it.
+        for (length, whole) in [(200u64, true), (201u64, false)] {
+            let one = std.test.TempDir.new_in("/tmp", "gs")?
+            defer one.close() catch { _ => {} }
+            let g = lt_fix(one.path().clone())
+            let long = g.dir.clone()
+            while length - long.len() > 101u64 { long = "$long/${"x".repeat(99u64)}" }
+            long = "$long/${"y".repeat(length - long.len() - 1u64)}"
+            assert long.len() == length
+            lt_mkdirs(long)
+            let expected: Option<str> = if whole { sl_memory_of(g, long) } else { .None }
+            assert sl_memory_given(g, long, SA_ACCOUNT, gasho.managed.StartOptions {})? == expected
+        }
+        // A worktree moved by hand: its repository does not know it there.
+        let repo = sl_repository(f, "repo")
+        sl_git(repo, "git worktree add -q ../w1")
+        sl_git(f.dir, "mv w1 moved")
+        assert sl_memory_given(f, "${f.dir}/moved", SA_ACCOUNT, gasho.managed.StartOptions {})?.is_none()
+        // A `.git` that git did not write.
+        let tmp2 = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp2.close() catch { _ => {} }
+        let f2 = lt_fix(tmp2.path().clone())
+        lt_mkdirs("${f2.dir}/odd")
+        lt_write("${f2.dir}/odd/.git", "odd\n")
+        assert sl_memory_given(f2, "${f2.dir}/odd", SA_ACCOUNT, gasho.managed.StartOptions {})?.is_none()
+        // A `.git` that is a link.
+        let tmp3 = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp3.close() catch { _ => {} }
+        let f3 = lt_fix(tmp3.path().clone())
+        let repo3 = sl_repository(f3, "repo")
+        lt_mkdirs("${f3.dir}/linked")
+        sl_git(f3.dir, "ln -s '$repo3/.git' linked/.git")
+        assert sl_memory_given(f3, "${f3.dir}/linked", SA_ACCOUNT, gasho.managed.StartOptions {})?.is_none()
+    }
+}
+
+// ---- the CVP -----------------------------------------------------------------------------------------------------
+
+/// The last message of `kind` since `from`.
+priv fn sl_last(d: gasho.daemon.Daemon, from: u64, kind: str) -> Option<gasho.json.Value> {
+    let all = lt_since(d, from, kind)
+    if all.is_empty() { return .None }
+    .Some(all[all.len() - 1u64].clone())
+}
+
+/// The cvp the session `id` is told with in a `sessions` message, "null" if none.
+priv fn sl_cvp(m: gasho.json.Value, id: str) -> str {
+    for i in 0..2u64 {
+        if lt_at(m, "sessions.$i.sessionId") == "\"$id\"" {
+            let cvp = lt_at(m, "sessions.$i.cvp")
+            return if cvp.is_empty() { "null".clone() } else { cvp }
+        }
+    }
+    "none".clone()
+}
+
+/// Reads what Claude Code says and runs the loop until the account of "home" is told as `cvp` and the session as
+/// `session`.
+priv fn sl_judged(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, cvp: str, session: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let from = lt_mark(d)
+    refresh_claude(mut d, mut l)
+    for _ in 0..600u64 {
+        lt_pump(mut d, mut l, fake, 10u64)
+        let caps = sl_last(d, from, "capabilities")
+        let sessions = sl_last(d, from, "sessions")
+        if caps is .Some(c) {
+            if sessions is .Some(s) {
+                if lt_at(c, "accounts.claude.accounts.0.cvp") == cvp && sl_cvp(s, LT_SID) == session {
+                    assert lt_at(c, "canSetAccountCvp") == "null"
+                    return
+                }
+            }
+        }
+    }
+    assert false
+}
+
+// Rust: launch::tests::the_capabilities_and_the_sessions_are_sent_again_when_an_account_is_judged_in_or_out_of_the_cvp
+test "the capabilities and the sessions are sent again when an account is judged in or out of the cvp" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        // A Claude Code logged in to "home" while the file `plan` is there, on the plan it holds, that offers the models
+        // in the file `models`.
+        let plan = "${f.dir}/plan"
+        let models = "${f.dir}/models"
+        lt_program(f.claude, "#!/bin/sh\ncase \"$$1 $$2\" in\n\"--version \") echo '2.1.355 (Claude Code)';;\n\"auth status\") if [ -f '$plan' ]; then\n  printf '{\"loggedIn\":true,\"email\":\"home@example.com\",\"subscriptionType\":\"%s\"}\\n' \"$$(cat '$plan')\"\n  else echo '{\"loggedIn\":false}'; exit 1; fi;;\n\"auth logout\") rm '$plan';;\n\"-p --input-format\") IFS= read -r line; cat '$models';;\n*) cat '${f.agents}';;\nesac\n")
+        lt_write(plan, "max")
+        lt_write(models, "${gasho.sessions.model_catalog.reply("[{\"value\": \"opus\", \"resolvedModel\": \"claude-opus-5-5\", \"displayName\": \"Opus 5.5\"}]")}\n")
+        let first = lt_daemon(f)
+        lt_write("${first.cfg.accounts_state_dir()}/accounts.json", "{\"claude\":{\"default\":\"home\",\"cvp\":[\"home\"]}}")
+        let d = sl_loaded(f)
+        lt_add(mut d, LT_SID, "t-cvp", lt_own_pid(), f.folder, "cvp")
+        d.sessions.managed.list[0].account = .Some("home".clone())
+        let outside = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        let pid = lt_own_pid()
+        lt_write_agents(f, "[${sl_row(pid, LT_SID, f.folder)},${sl_row(pid, outside, f.folder)}]")
+        let st = std.sync.Shared.new_mutex(lt_start_new(f))
+        let fake = LtFake.Starting(std.sync.Shared.share(st))
+        // Without a tier (4rtofl/Gasho.Epic#1080 brings it, with the status read from a refusal).
+        let on = "{\"enabled\":true,\"source\":\"account\"}"
+        // Started, before any model is read: as it was last judged. A session started outside Gasho has no account known.
+        let from = lt_mark(d)
+        lt_refresh(mut d, mut l, fake)
+        let sessions = sl_last(d, from, "sessions")
+        assert sessions.is_some()
+        if sessions is .Some(s) {
+            assert sl_cvp(s, LT_SID) == on
+            assert sl_cvp(s, outside) == "null"
+        }
+        // Offered no Mythos: out.
+        sl_judged(mut d, mut l, fake, "false", "null")
+        // Offered Mythos (read again at once, as the plan changed): in.
+        lt_write(models, "${gasho.sessions.model_catalog.reply(gasho.sessions.model_catalog.models_2_1_353())}\n")
+        lt_write(plan, "team")
+        sl_judged(mut d, mut l, fake, "true", on)
+        // Logged out from Gasho: out at once.
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"account.logout\",\"requestId\":\"out\",\"agent\":\"claude\",\"account\":\"home\",\"force\":true}")
+        let out = false
+        for _ in 0..1000u64 {
+            lt_pump(mut d, mut l, fake, 10u64)
+            if !d.accounts.book.cvp("home") {
+                if sl_last(d, from, "sessions") is .Some(s) {
+                    if sl_cvp(s, LT_SID) == "null" {
+                        out = true
+                        break
+                    }
+                }
+            }
+        }
+        assert out
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+priv fn sl_row(pid: i64, id: str, cwd: str) -> str {
+    "{\"pid\":$pid,\"sessionId\":\"$id\",\"cwd\":\"$cwd\",\"status\":\"idle\"}"
+}

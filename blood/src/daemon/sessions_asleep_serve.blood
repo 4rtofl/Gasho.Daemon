@@ -54,6 +54,16 @@ pub enum AsleepAsk {
     ReadWhole(str)
     ReactionOf(str)
     AccountOf(str)
+    /// The environment `claude agents` lists the session's with.
+    ListEnv(str)
+    HasAccount(str)
+    AccountRow(str)
+    SwitchSettled { id: str, account: str }
+    AccountToStart { agent: Option<gasho.proto.AgentKind>, asked: Option<str>, of: Option<str> }
+    /// The environment `claude agents` lists with for the account (the default without one).
+    ListEnvFor(Option<str>)
+    /// What a Claude Code is started with for its account (the default without one) in `dir`.
+    StartAccount { account: Option<str>, dir: str }
     SetAccount { id: str, account: Option<str> }
     GiveUpOrchestration(str)
     TakeOrchestration(str)
@@ -74,6 +84,12 @@ pub enum AsleepAnswer {
     Running(Option<(str, i64)>)
     Failing(Option<Option<str>>)
     Conversation(Option<ConversationState>)
+    Env(Vec<str>)
+    Row(gasho.accounts.Options, gasho.accounts.Row)
+    Settled(Option<gasho.proto.CommandResult>)
+    Picked(Result<str, str>)
+    /// The environment changes of the account, and the memory folder it is given.
+    Start(Vec<str>, Option<str>)
     Background(Vec<gasho.proto.BackgroundTask>)
     Look { status: Option<gasho.proto.SessionStatus>, claude: Option<i64>, waits: bool, asleep: bool }
 }
@@ -378,6 +394,22 @@ pub fn serve_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
         }
         .ReactionOf(id) => .Text(reaction_that_started(mut d, id))
         .AccountOf(id) => .Text(.Some(claude_account_of(d, id)))
+        .ListEnv(id) => .Asleep(.Env(gasho.daemon.accounts.claude_list_env(d, .Some(claude_account_of(d, id)))))
+        .HasAccount(id) => .Yes(d.accounts.book.has(.Claude, id))
+        .AccountRow(id) => .Asleep(.Row(d.accounts.book.o.clone(), d.accounts.book.row(.Claude, id)))
+        .SwitchSettled { id, account } => .Asleep(.Settled(switch_settled(mut d, id, account)))
+        .AccountToStart { agent, asked, of } => {
+            let otherwise: Option<str> = match of { .Some(id) => .Some(claude_account_of(d, id)), .None => .None }
+            .Asleep(.Picked(account_to_start(d, agent, asked, otherwise)))
+        }
+        .ListEnvFor(account) => .Asleep(.Env(gasho.daemon.accounts.claude_list_env(d, account)))
+        .StartAccount { account, dir } => {
+            let id = match account { .Some(a) => a.clone(), .None => d.accounts.book.default_id(.Claude) }
+            let changes = d.accounts.book.prepare(.Claude, id)
+            let env = gasho.proc.with_env(gasho.terminals.own_clean_env(), changes.clone())
+            let memory = d.accounts.book.claude_memory_dir(id, dir, env)
+            .Asleep(.Start(changes, memory))
+        }
         .SetAccount { id, account } => {
             set_session_account(mut d, id, account)
             .Unit

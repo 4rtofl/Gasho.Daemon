@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// codex_limits.rs and agy_usage.rs: what Codex and agy tell of their usage limits.
+
+namespace gasho.accounts
+
+priv fn lj(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => .Null
+    }
+}
+
+priv fn lw(w: Option<gasho.proto.CodexLimitWindow>, percent: f64, minutes: Option<i64>, resets_at: Option<i64>) -> bool {
+    match w {
+        .Some(w) => w.percent == percent && w.minutes == minutes && w.resets_at == resets_at
+        .None => false
+    }
+}
+
+// Rust: codex_limits::tests::a_snapshot_gives_its_windows_in_ms_and_its_plan
+test "a snapshot gives its windows in ms and its plan" {
+    let s = lj(r#"{"limitId":"codex","primary":{"usedPercent":3,"windowDurationMins":43200,"resetsAt":1799249850},"secondary":null,"planType":"free"}"#)
+    match limits_of_snapshot(.Some(s), .None, 7) {
+        .Some(l) => {
+            assert lw(l.primary, 3.0, .Some(43200), .Some(1799249850000))
+            assert l.secondary.is_none()
+            assert l.plan == .Some("free".clone())
+            assert l.at == 7
+        }
+        .None => assert false
+    }
+}
+
+// Rust: codex_limits::tests::another_limit_and_a_snapshot_without_windows_tell_nothing_and_a_missing_plan_stays
+test "another limit and a snapshot without windows tell nothing and a missing plan stays" {
+    let before = limits_of_snapshot(.Some(lj(r#"{"primary":{"usedPercent":10},"planType":"plus"}"#)), .None, 1)
+    let other = lj(r#"{"limitId":"codex_other","primary":{"usedPercent":50}}"#)
+    assert limits_of_snapshot(.Some(other), before.clone(), 2).is_none()
+    let credits = lj(r#"{"primary":null,"secondary":null,"credits":{"hasCredits":true,"unlimited":false}}"#)
+    assert limits_of_snapshot(.Some(credits), before.clone(), 2).is_none()
+    assert limits_of_snapshot(.Some(.Null), before.clone(), 2).is_none()
+    match limits_of_snapshot(.Some(lj(r#"{"secondary":{"usedPercent":20}}"#)), before.clone(), 3) {
+        .Some(later) => {
+            assert later.primary.is_none()
+            assert match later.secondary { .Some(w) => w.percent == 20.0, .None => false }
+            assert later.plan == .Some("plus".clone())
+        }
+        .None => assert false
+    }
+}
+
+// Rust: codex_limits::tests::codex_acps_quota_gives_the_windows_of_the_pool_codex_in_ms_with_the_plan_given
+test "codex acps quota gives the windows of the pool codex in ms with the plan given" {
+    provide { std.sys.Host } {
+        let q = lj(r#"{"pools":[{"poolId":"codex_other","meters":[{"meterId":"primary","usedPercent":90,"window":"PT5H"}]},{"poolId":"codex","meters":[{"meterId":"secondary","usedPercent":3,"window":"P7D"},{"meterId":"primary","usedPercent":42.5,"window":"PT5H","resetsAt":"2026-12-20T18:00:00.000Z"}]},{"poolId":"credits","meters":[{"meterId":"balance","unit":"credits","remaining":10}]}]}"#)
+        match limits_of_quota(q, .Some("plus".clone()), 7) {
+            .Some(l) => {
+                assert lw(l.primary, 42.5, .Some(300), .Some(1797789600000))
+                assert lw(l.secondary, 3.0, .Some(10080), .None)
+                assert l.plan == .Some("plus".clone())
+                assert l.at == 7
+            }
+            .None => assert false
+        }
+        for (w, m) in [("PT90M", Option<i64>.Some(90)), ("P1M", Option<i64>.None)] {
+            let one = lj("{\"pools\":[{\"poolId\":\"codex\",\"meters\":[{\"meterId\":\"primary\",\"usedPercent\":1,\"window\":\"$w\"}]}]}")
+            assert match limits_of_quota(one, .None, 0) {
+                .Some(l) => match l.primary { .Some(p) => p.minutes == m, .None => false }
+                .None => false
+            }
+        }
+        // An account without a quota source, or a pool without windows, tells nothing to go by.
+        assert limits_of_quota(lj("{\"pools\":[]}"), .Some("plus".clone()), 0).is_none()
+        assert limits_of_quota(lj(r#"{"pools":[{"poolId":"codex","state":"available","meters":[]}]}"#), .None, 0).is_none()
+    }
+}
+
+priv fn used(v: Option<gasho.json.Value>) -> str {
+    match v {
+        .Some(s) => match s.get("primary") {
+            .Some(p) => match p.get("usedPercent") { .Some(x) => gasho.json.write(x.clone()), .None => "".clone() }
+            .None => "".clone()
+        }
+        .None => "".clone()
+    }
+}
+
+// Rust: codex_limits::tests::a_read_gives_the_snapshot_of_the_limit_codex
+test "a read gives the snapshot of the limit codex" {
+    let r = lj(r#"{"rateLimits":{"limitId":"codex_other","primary":{"usedPercent":50}},"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":5}}}}"#)
+    assert used(snapshot_of_read(r)) == "5"
+    assert used(snapshot_of_read(lj(r#"{"rateLimits":{"primary":{"usedPercent":6}}}"#))) == "6"
+}
+
+/// What agy 1.6.0 printed, but for the words of the reply.
+const AGY_PRINTED: str = r#"{"status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t64%\t2026-12-20T10:53:03Z\n","command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Orchestrator (Neon)","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.64,"reset_time":"2026-12-20T10:53:03Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.9,"reset_time":"2026-12-18T17:43:15Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1},{"id":"3p-5h","window":"5h","remaining_fraction":1}]}]}}}"#
+
+priv fn near(a: f64, b: f64) -> bool { a - b < 0.000001 && b - a < 0.000001 }
+
+// Rust: agy_usage::tests::usage_of_reads_each_group_s_windows_as_the_share_used
+test "usage of reads each group s windows as the share used" {
+    provide { std.sys.Host } {
+        let u = agy_usage_of(AGY_PRINTED, 7)
+        assert u.at == 7
+        assert u.groups.len() == 2 && u.groups[0].name == "Gemini Models" && u.groups[1].name == "Claude and GPT models"
+        let gemini = u.groups[0].clone()
+        assert std.text.join(gemini.models, "|") == "Gemini 4 Neon|Gemini 4 Carbon|Orchestrator (Neon)"
+        assert match gemini.five_hour { .Some(w) => near(w.percent, 10.0) && w.resets_at == gasho.js.date_parse("2026-12-18T17:43:15Z"), .None => false }
+        assert match gemini.weekly { .Some(w) => near(w.percent, 36.0), .None => false }
+        // A bucket without reset_time: no time.
+        let other = u.groups[1].clone()
+        assert std.text.join(other.models, "|") == "Claude Opus 5.5|Claude Sonnet 5.5"
+        assert match other.weekly { .Some(w) => w.percent == 0.0 && w.resets_at.is_none(), .None => false }
+    }
+}
+
+// Rust: agy_usage::tests::usage_of_leaves_out_what_it_cannot_read
+test "usage of leaves out what it cannot read" {
+    provide { std.sys.Host } {
+        // Not the JSON (agy not logged in prints an error on stderr, nothing on stdout).
+        assert agy_usage_of("", 1).groups.is_empty()
+        assert agy_usage_of("Error: Please sign in", 1).groups.is_empty()
+        assert agy_usage_of("{\"status\":\"SUCCESS\"}", 1).groups.is_empty()
+        // No name, no limit it knows, a fraction that is not a number: left out. No description: no models. A fraction
+        // outside 0-1 is kept to it.
+        let out = r#"{"command":{"data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.5}]},{"name":"Other","buckets":[{"window":"monthly","remaining_fraction":0.5}]},{"name":"Odd","buckets":[{"window":"5h","remaining_fraction":"half"}]},{"name":"Kept","buckets":[{"window":"weekly","remaining_fraction":1.5}]}]}}}"#
+        let u = agy_usage_of(out, 1)
+        assert u.groups.len() == 1
+        assert u.groups[0].name == "Kept"
+        assert u.groups[0].models.is_empty() && u.groups[0].five_hour.is_none()
+        assert match u.groups[0].weekly { .Some(w) => w.percent == 0.0, .None => false }
+        // Kept to what the Gasho server passes on.
+        let long = "あ".repeat(100)
+        let many: Vec<str> = []
+        for n in 0..60 { many.push("M$n") }
+        let group = "{\"name\":\"$long\",\"description\":\"Models: ${std.text.join(many, ", ")}\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":0.5}]}"
+        let groups: Vec<str> = []
+        for _n in 0..25 { groups.push(group.clone()) }
+        let full = agy_usage_of("{\"command\":{\"data\":{\"groups\":[${std.text.join(groups, ",")}]}}}", 1)
+        assert full.groups.len() == AGY_GROUPS
+        assert gasho.js.utf16_len(full.groups[0].name) == AGY_NAME_UNITS
+        assert full.groups[0].models.len() == AGY_MODELS
+    }
+}

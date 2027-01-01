@@ -1,0 +1,209 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The CLI of a login under way (accounts.rs start_claude_login, start_agy_login, start_codex_login, login_code,
+// wait_codex_login): it runs on a thread of the login's own, which the main thread talks to through a pipe.
+
+namespace gasho.accounts
+
+/// What a login is to be started with.
+pub struct LoginJob {
+    pub agent: Agent
+    pub login_id: str
+    /// The account to be, and its folder.
+    pub id: str
+    pub dir: str
+    /// Its environment (Book.env).
+    pub env: Vec<str>
+    pub o: Options
+}
+
+/// What the CLI showed of a login it started.
+pub struct Shown {
+    pub url: str
+    pub user_code: Option<str>
+    pub needs_code: bool
+}
+
+/// The CLI of a login.
+pub struct LoginProc {
+    /// Codex: its app-server (one), and the login it started there.
+    pub rpcs: Vec<Rpc>
+    pub codex_login: str
+    /// Claude Code, Antigravity: on a terminal (one), waiting for the code.
+    pub terms: Vec<Term>
+}
+
+pub struct Opened {
+    pub proc: LoginProc
+    pub shown: Shown
+}
+
+/// What came of a code typed (or of Codex's login).
+pub enum Outcome {
+    /// Logged in: the account is to be saved (keep_login).
+    Done
+    Failed { message: str, ended: bool }
+}
+
+/// Starts the CLI of the login and waits for the URL it shows.
+pub fn login_open(job: LoginJob) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { Refused } {
+    match job.agent {
+        .Claude => open_terminal_login(job, job.o.claude_bin, ["auth", "login", "--claudeai"])?
+        .Antigravity => open_terminal_login(job, job.o.agy_bin, ["login", "--no-browser"])?
+        .Codex => open_codex_login(job)?
+    }
+}
+
+priv fn open_terminal_login(job: LoginJob, bin: str, args: Vec<str>) -> Opened needs { std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let claude = job.agent == Agent.Claude
+    let extra = job.env.clone()
+    // The person opens the URL in their own browser, wherever that is.
+    extra.push("BROWSER=true".clone())
+    if !claude { extra.push("NO_COLOR=1".clone()) }
+    let command = if claude { "auth login".clone() } else { "login".clone() }
+    let term = match try { start_term(bin, args, cli_env(extra))? } {
+        .Ok(t) => t
+        .Err(e) => {
+            gasho.util.log("cannot start $bin $command ${e.message}")
+            let what = if claude { "Claude Code".clone() } else { "Antigravity".clone() }
+            fail Refused { message: "$what のログインを始められませんでした。" }
+        }
+    }
+    let url = wait_for_url(mut term, job.agent)
+    match url {
+        .Some(u) => Opened { proc: LoginProc { rpcs: Vec.new(), codex_login: "".clone(), terms: [move term] }, shown: Shown { url: u.clone(), user_code: .None, needs_code: true } }
+        .None => {
+            let cli = if claude { "claude auth login".clone() } else { "agy login".clone() }
+            gasho.util.log("$cli gave no URL: ${said(term.output(), .None)}")
+            term.close()
+            let what = if claude { "Claude Code".clone() } else { "Antigravity".clone() }
+            fail Refused { message: "$what がログインの URL を出しませんでした。" }
+        }
+    }
+}
+
+/// Waits for a login's CLI to show the URL to open and to ask for the code its page shows (`agent`'s words); the URL it
+/// showed before it ended, if it ended.
+priv fn wait_for_url(mut term: Term, agent: Agent) -> Option<str> needs { std.sys.Clock, gasho.c.C } {
+    let deadline = std.sys.Clock.now() + URL_WAIT_MS * 1000000u64
+    while std.sys.Clock.now() < deadline {
+        let seen = term.output()
+        if url_in(seen) is .Some(url) {
+            if seen.contains(agent.asks()) { return .Some(url.clone()) }
+        }
+        if term.exit_code().is_some() { return url_in(term.output()) }
+        term.step(100i64)
+    }
+    .None
+}
+
+priv fn open_codex_login(job: LoginJob) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { Refused } {
+    note_codex_acp(job.o, job.env)
+    let rpc = match try { start_rpc(job.o.codex_bin, cli_env(job.env))? } {
+        .Ok(r) => r
+        .Err(e) => {
+            gasho.util.log("cannot start Codex's app-server to log in ${e.message}")
+            fail Refused { message: "Codex のログインを始められませんでした。" }
+        }
+    }
+    let params = gasho.json.object_new()
+    params.set_str("type", "chatgptDeviceCode")
+    let answer = match try { rpc.request("account/login/start", move params, URL_WAIT_MS)? } {
+        .Ok(a) => a.clone()
+        .Err(e) => {
+            gasho.util.log("Codex did not start the login ${e.message}")
+            rpc.close()
+            fail Refused { message: "Codex がログインを始めませんでした。" }
+        }
+    }
+    match answer.str_at("loginId") {
+        .Some(codex_login) => match answer.str_at("verificationUrl") {
+            .Some(url) => match answer.str_at("userCode") {
+                .Some(code) => {
+                    return Opened { proc: LoginProc { rpcs: [move rpc], codex_login: codex_login.clone(), terms: Vec.new() }, shown: Shown { url: url.clone(), user_code: .Some(code.clone()), needs_code: false } }
+                }
+                .None => {}
+            }
+            .None => {}
+        }
+        .None => {}
+    }
+    gasho.util.log("Codex's account/login/start gave no device code: ${redacted(gasho.json.write(answer))}")
+    rpc.close()
+    fail Refused { message: "Codex がログインの URL を出しませんでした。" }
+}
+
+priv fn count_of(text: str, what: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at + what.len() <= text.len() {
+        if text[at..at + what.len()] == what {
+            n += 1
+            at += what.len()
+        } else {
+            at += 1
+        }
+    }
+    n
+}
+
+/// Types the code Claude Code's (Antigravity's) page showed into its CLI, and waits until the login ends, or the CLI
+/// asks again.
+pub fn LoginProc.type_code(mut p: LoginProc, agent: Agent, code: str) -> Outcome needs { std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    if p.terms.is_empty() { return Outcome.Failed { message: "Codex のログインには、コードを送りません。".clone(), ended: false } }
+    let asks = agent.asks()
+    let asked = count_of(p.terms[0].output(), asks)
+    if !p.terms[0].write(std.bytes.of_str("$code\r")) { return Outcome.Failed { message: NO_LOGIN.clone(), ended: false } }
+    let deadline = std.sys.Clock.now() + CODE_WAIT_MS * 1000000u64
+    while std.sys.Clock.now() < deadline {
+        if p.terms[0].exit_code() is .Some(ended) {
+            if ended == 0 { return Outcome.Done }
+            gasho.util.log("the login of ${agent.label()} ended without logging in: ${said(p.terms[0].output(), .Some(code.clone()))}")
+            // agy does not ask again after a code it did not take: the login is over.
+            return Outcome.Failed { message: "ログインできませんでした。もう一度ログインを始めてください。".clone(), ended: true }
+        }
+        if count_of(p.terms[0].output(), asks) > asked {
+            return Outcome.Failed { message: "コードが通りませんでした。ページのコードをもう一度送ってください。".clone(), ended: false }
+        }
+        p.terms[0].step(100i64)
+    }
+    Outcome.Failed { message: "時間内にログインが終わりませんでした。".clone(), ended: false }
+}
+
+/// Codex: what came of the login within `ms`; None while it goes on.
+pub fn LoginProc.wait_codex(mut p: LoginProc, ms: u64) -> Option<Outcome> needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    if p.rpcs.is_empty() { return .None }
+    let note = match p.rpcs[0].notification(ms) {
+        .Some(n) => n
+        .None => {
+            if p.rpcs[0].has_ended() { return .Some(Outcome.Failed { message: "Codex のログインが途中で終わりました。".clone(), ended: true }) }
+            return .None
+        }
+    }
+    if note.method != "account/login/completed" { return .None }
+    if note.params.str_at("loginId") is .Some(theirs) {
+        if theirs != p.codex_login { return .None }
+    }
+    if note.params.bool_at("success") == .Some(true) { return .Some(Outcome.Done) }
+    let why = note.params.str_at("error") ?? "".clone()
+    gasho.util.log("Codex's login failed ${redacted(why)}")
+    .Some(Outcome.Failed { message: "Codex にログインできませんでした。".clone(), ended: true })
+}
+
+/// The login is given up: Codex is told to cancel it.
+pub fn LoginProc.cancel(mut p: LoginProc) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    if p.rpcs.is_empty() { return }
+    let params = gasho.json.object_new()
+    params.set_str("loginId", p.codex_login)
+    let _ = try p.rpcs[0].request("account/login/cancel", move params, COMMAND_TIMEOUT_MS)
+}
+
+/// Stops the CLI, and what it started.
+pub fn LoginProc.close(move p: LoginProc) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let LoginProc { rpcs, codex_login: _, terms } = move p
+    for rpc in move rpcs { rpc.close() }
+    let t = move terms
+    while t.try_pop() is .Some(term) { term.close() }
+}

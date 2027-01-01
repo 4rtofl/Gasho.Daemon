@@ -73,25 +73,25 @@ priv fn ac_daemon(x: AcFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.C
 }
 
 /// The job of a copy of s1.
-priv fn ac_prepare(mut d: gasho.daemon.Daemon, stop: str, prompt: str, move options: AskCopyOptions) -> PreparedCopy needs { std.sys.Fs, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+priv fn ac_prepare(mut d: gasho.daemon.Daemon, stop: str, prompt: str, move options: AskCopyOptions) -> PreparedCopy needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     prepare_ask_copy(mut d, "s1", prompt, options, stop)
 }
 
 /// The job of a copy of a session `id` of `agent` on `model`, made from s1's.
-priv fn ac_job(mut d: gasho.daemon.Daemon, stop: str, agent: gasho.proto.AgentKind, id: str, model: str) -> gasho.ask_copy.CopyJob needs { std.sys.Fs, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+priv fn ac_job(mut d: gasho.daemon.Daemon, stop: str, agent: gasho.proto.AgentKind, id: str, model: str) -> gasho.ask_copy.CopyJob needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     match ac_prepare(mut d, stop, "いまの様子は？", AskCopyOptions {}) {
         .Ready(j) => {
             if agent != .Claude {
                 j.agent = agent
                 j.session_id = id.clone()
                 j.model = if model == "" { Option<str>.None } else { .Some(model.clone()) }
-                j.spec = agent_run_spec(d.cfg, agent, "home")
+                j.spec = agent_run_spec(d, agent, "home")
             }
             j
         }
         .No(_) => {
             assert false
-            gasho.ask_copy.CopyJob { agent: agent, account: "".clone(), session_id: "".clone(), cwd: "".clone(), prompt: "".clone(), model: .None, effort: "".clone(), spec: agent_run_spec(d.cfg, agent, "home"), homes: Vec.new(), claude_dir: "".clone(), root: "".clone(), seconds: 0u64, second_ms: 0u64, stops: Vec.new() }
+            gasho.ask_copy.CopyJob { agent: agent, account: "".clone(), session_id: "".clone(), cwd: "".clone(), prompt: "".clone(), model: .None, effort: "".clone(), spec: agent_run_spec(d, agent, "home"), homes: Vec.new(), claude_dir: "".clone(), root: "".clone(), seconds: 0u64, second_ms: 0u64, stops: Vec.new() }
         }
     }
 }
@@ -703,5 +703,43 @@ test "an agent that ignores sigterm does not outlive gasho daemon" {
         ac_nothing_left(x)
         keep.release()
         ch.close_drain({ move s => let _ = s })
+    }
+}
+
+// Rust: ask_copy::tests::a_copy_runs_with_the_api_connection_of_its_session
+test "a copy runs with the api connection of its session" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        ac_agent(x, "claude", AC_ANSWERS)
+        let key = "sk-gasho-test-key-not-real"
+        let first = sl_loaded(x.f)
+        let id = sa_api_at(mut first)
+        let d = sl_loaded(x.f)
+        d.cfg.claude_bin = "${x.dir}/bin/claude"
+        d.sessions.tracked.push(new_session("s1", "/work/app"))
+        lt_add(mut d, "s1", "t", 1i64, "/work/app", "s1")
+        d.sessions.managed.list[0].account = .Some(id.clone())
+        assert ac_ask(mut d, .Claude, "s1", "") == "ok $AC_ANSWER"
+        let env = lt_read("${ac_only(x, "claude", "-p").dir}/env")
+        assert env.contains("ANTHROPIC_BASE_URL=https://api.example.com\n")
+        assert env.contains("ANTHROPIC_AUTH_TOKEN=$key\n")
+        assert env.contains("/accounts/claude/$id\n")
+        ac_nothing_left(x)
+        // Without its key: why, as ctx.session.run says it, and nothing runs.
+        std.sys.Fs.remove("${d.cfg.accounts_state_dir()}/accounts/api-keys/$id")?
+        let why = match plugin_run(mut d, "s1") {
+            .Not(w) => w.clone()
+            .Spec(_) => "".clone()
+        }
+        assert !why.is_empty()
+        assert can_ask_copy(mut d, "s1") == .Some(why.clone())
+        match prepare_ask_copy(mut d, "s1", "x", AskCopyOptions {}, "/nonexistent/stop") {
+            .No(e) => assert ac_said(.No(e.clone())) == "say $why"
+            .Ready(_) => assert false
+        }
+        assert can_ask_copy(mut d, "gone").is_some()
+        assert ac_ran(x, "claude", "-p").len() == 1u64
     }
 }

@@ -16,7 +16,7 @@ pub enum Flow {
     Remove { id: str, to: ReplyTo }
     End { ids: Vec<str>, to: ReplyTo }
     Forget { ended: Vec<gasho.managed.ManagedSession> }
-    PutBack { before: gasho.sessions.fast_setting.Remembered }
+    PutBack { file: str, before: gasho.sessions.fast_setting.Remembered }
     Screens { all: bool, ids: Set<str> }
     Sweep
     /// The copies of sessions left before are removed (ask_copy/).
@@ -60,7 +60,7 @@ pub fn run_flow(c: Ctx, move flow: Flow) needs { Main, Tty, std.sys.Fs, std.sys.
             done(Ask.Reply { to: to, result: move result })
         }
         .Forget { ended } => forget_flow(c, move ended)
-        .PutBack { before } => put_back_flow(c, before)
+        .PutBack { file, before } => put_back_flow(c, file, before)
         .Screens { all, ids } => {
             screens_flow(c, Only { all: all, ids: move ids })
             done(Ask.ScreensDone)
@@ -163,16 +163,16 @@ pub fn run_flushes(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon
 priv struct ListJob2 {
     post: gasho.rt.Post<gasho.daemon.Event>
     claude_bin: str
+    env: Vec<str>
     ticket: u64
     rc: str
 }
 
 priv fn list2_work(move job: ListJob2) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
-    let ListJob2 { post, claude_bin, ticket, rc } = move job
+    let ListJob2 { post, claude_bin, env, ticket, rc } = move job
     let rows: Vec<gasho.sessions.sessions.AgentRow> = []
     let error: Option<str> = .None
     provide { std.mem.Arena } {
-        let env: Vec<str> = []
         match try gasho.sessions.sessions.list_agents(claude_bin, env) {
             .Ok(r) => rows = move r
             .Err(e) => error = .Some(e.message.clone())
@@ -183,7 +183,7 @@ priv fn list2_work(move job: ListJob2) needs { std.sys.Process, std.sys.Clock, g
 }
 
 priv fn list2_lost(move job: ListJob2) {
-    let ListJob2 { post, claude_bin: _, ticket: _, rc: _ } = move job
+    let ListJob2 { post, claude_bin: _, env: _, ticket: _, rc: _ } = move job
     gasho.rt.done(move post)
 }
 
@@ -387,7 +387,7 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
             .Unit
         }
         .Taken { id, text, since } => .Yes(prompt_taken(d, id, text, since))
-        .Needed { id, item } => .Needed(switches_needed(d, id, item, .None))
+        .Needed { id, item } => .Needed(switches_needed(d, id, item, gasho.daemon.accounts.catalog_of_session(d, id)))
         .SetSimplify { id, on } => {
             if d.sessions.managed.index_of(id) is .Some(k) { d.sessions.managed.list[k].simplify = on }
             .Unit
@@ -397,8 +397,7 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
                 .Some(t) => match d.sessions.tracked[t].model { .Some(m) => .Some(m.clone()), .None => .None }
                 .None => .None
             }
-            // unported: the account's model list and API connections (accounts).
-            .Context(SwitchContext { current: move current, models: d.sessions.models.clone() })
+            .Context(SwitchContext { current: move current, models: d.sessions.models.clone(), catalog: gasho.daemon.accounts.catalog_of_session(d, id), on_api: gasho.daemon.accounts.runs_on_api(d, id) })
         }
         .SessionSwitches(id) => .Num(session_switches(d, id))
         .FastRecord(id) => {
@@ -454,12 +453,13 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
             d.sessions.launch.ticket += 1
             .Num(d.sessions.launch.ticket.to_i64())
         }
-        .ListStart { ticket, account: _, rc } => {
+        .ListStart { ticket, account, rc } => {
             if d.sessions.launch.listing.contains(ticket) {
                 .Yes(false)
             } else {
                 d.sessions.launch.listing.insert(ticket)
-                let job = ListJob2 { post: gasho.rt.post(l), claude_bin: d.cfg.claude_bin.clone(), ticket: ticket, rc: rc.clone() }
+                let env = gasho.daemon.accounts.claude_list_env(d, .Some(account.clone()))
+                let job = ListJob2 { post: gasho.rt.post(l), claude_bin: d.cfg.claude_bin.clone(), env: move env, ticket: ticket, rc: rc.clone() }
                 if !gasho.rt.spawn(mut l, move job, list2_work, list2_lost) { let _ = d.sessions.launch.listing.remove(ticket) }
                 .Yes(true)
             }
@@ -654,18 +654,21 @@ pub fn answer_request(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
 
 // ---- the fast mode setting and the model names ------------------------------------------------------------------
 
-/// The settings of "home". unported: the settings of other accounts (accounts).
-priv fn settings_of(claude_dir: str) -> str {
-    gasho.util.join(claude_dir, "settings.json")
+/// The settings of the account the session runs with.
+priv fn settings_of(d: gasho.daemon.Daemon, session_id: str) -> str needs { gasho.c.C, std.mem.Arena } {
+    d.accounts.book.claude_settings(gasho.daemon.accounts.claude_account_of(d, session_id))
 }
 
 /// /fast writes the account's `fastMode`: remembered before it is typed, put back afterwards.
 pub fn fast_setting(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, put_back: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
     if put_back {
-        if d.sessions.launch.fast_before.remove(id.clone()) is .Some(before) { spawn_flow(mut d, mut l, Flow.PutBack { before: move before }) }
+        if d.sessions.launch.fast_before.remove(id.clone()) is .Some(before) {
+            let file = provide { std.mem.Arena } { settings_of(d, id) }
+            spawn_flow(mut d, mut l, Flow.PutBack { file: file, before: move before })
+        }
         return
     }
-    let file = settings_of(d.cfg.claude_dir)
+    let file = provide { std.mem.Arena } { settings_of(d, id) }
     match try gasho.sessions.fast_setting.remember(file) {
         .Ok(before) => { let _ = d.sessions.launch.fast_before.put(id.clone(), move before) }
         .Err(e) => d.hub.notes.push("cannot read $file; leaving it as /fast leaves it ${e.message}")
@@ -673,8 +676,7 @@ pub fn fast_setting(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
 }
 
 /// Claude Code writes the setting after it has drawn the answer: looked at again a few times.
-priv fn put_back_flow(c: Ctx, before: gasho.sessions.fast_setting.Remembered) needs { Main, Tty, std.sys.Fs, gasho.c.C, std.mem.Arena } {
-    let file = settings_of(c.claude_dir)
+priv fn put_back_flow(c: Ctx, file: str, before: gasho.sessions.fast_setting.Remembered) needs { Main, Tty, std.sys.Fs, gasho.c.C, std.mem.Arena } {
     let waits: [u64; 3] = [500u64, 1500u64, 3000u64]
     for i in 0..waits.len() {
         Tty.sleep(waits[i])

@@ -92,6 +92,8 @@ pub fn lt_config(f: LtFix) -> gasho.config.DaemonConfig {
 /// A daemon whose flows the test runs, connected to the Gasho server.
 pub fn lt_daemon(f: LtFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let d = gasho.daemon.new(lt_config(f))
+    // Never the person's own .claude.json.
+    d.accounts.book.o.claude_json = "${f.dir}/.claude.json"
     d.hub.on_event(.Ready, std.sys.Clock.now())
     d.hub.flush_queued()
     d.sessions.can_launch = true
@@ -978,6 +980,7 @@ pub fn lt_pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
         match gasho.rt.next(mut l) {
             .Event(e) => match move e {
                 .Sessions(x) => on_event(mut d, mut l, move x)
+                .Accounts(x) => gasho.daemon.accounts.on_event(mut d, mut l, move x)
                 other => gasho.daemon.drop_event(move other)
             },
             .Timer { name, arg } => {

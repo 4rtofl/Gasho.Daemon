@@ -1,0 +1,694 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the Gasho server and the control socket ask of the accounts (daemon/accounts.rs, 4rtofl/Gasho.Daemon#132): logging
+// in, typing Claude Code's code, giving a login up, logging out, switching the default, and the API connections that
+// `gasho-daemon account` adds and removes. The accounts are gasho.accounts'; here the daemon runs their CLIs on threads
+// and answers when they are done.
+
+namespace gasho.daemon.accounts
+
+pub const NO_AGENT: str = "この種類のエージェントのアカウントは扱えません。"
+pub const NO_PICK_HERE: str = "このエージェントのセッションでは、アカウントを選べません。"
+pub const UNKNOWN_ACCOUNT: str = "そのアカウントは、この working server に保存されていません。"
+pub const IN_USE: str = "このアカウントを使っているセッションがあります。"
+
+/// Who waits for the answer to what was asked of the accounts.
+pub enum Reply {
+    /// A request of the Gasho server.
+    Hub(str)
+    /// A connection of the control socket.
+    Control(u64)
+    Nobody
+}
+
+/// The answers kept while a thread works.
+pub struct Waiting {
+    /// The code typed into the login of each id.
+    pub codes: Map<str, str>
+    /// The models of the accounts are being read on a thread.
+    pub catalog_busy: bool
+    /// They are to be read again once that is done.
+    pub catalog_again: bool
+    /// Codex and agy were found at their last look.
+    pub codex_here: bool
+    pub agy_here: bool
+    /// What agy last told of each account.
+    pub agy_cache: Map<str, gasho.proto.AntigravityUsage>
+}
+
+pub fn new_waiting() -> Waiting {
+    Waiting { codes: Map.new(), catalog_busy: false, catalog_again: false, codex_here: false, agy_here: false, agy_cache: Map.new() }
+}
+
+/// Where the accounts are kept and the agents' programs, from the daemon's configuration (daemon.rs).
+pub fn options_of(cfg: gasho.config.DaemonConfig) -> gasho.accounts.Options needs { gasho.c.C, std.mem.Arena } {
+    gasho.accounts.Options {
+        state_dir: cfg.accounts_state_dir()
+        claude_home: cfg.claude_dir.clone()
+        // The mocks' "home" (mock_agents.rs) is not the person's: its .claude.json is in its folder.
+        claude_json: if cfg.mock_home.is_some() {
+            gasho.util.join(cfg.claude_dir, ".claude.json")
+        } else {
+            gasho.util.join(gasho.util.home_dir(), ".claude.json")
+        }
+        codex_home: cfg.codex_home.clone()
+        agy_home: cfg.agy_home.clone()
+        claude_bin: cfg.claude_bin.clone()
+        codex_bin: cfg.codex_bin.clone()
+        agy_bin: cfg.agy_bin.clone()
+        codex_acp_bin: cfg.codex_acp_bin.clone()
+    }
+}
+
+/// An empty book, before `start` reads accounts.json.
+pub fn empty_book() -> gasho.accounts.Book {
+    let o = gasho.accounts.Options { state_dir: "".clone(), claude_home: "".clone(), claude_json: "".clone(), codex_home: .None, agy_home: "".clone(), claude_bin: "".clone(), codex_bin: "".clone(), agy_bin: "".clone(), codex_acp_bin: "".clone() }
+    gasho.accounts.Book { o: o, saved: gasho.accounts.default_saved(), states: Map.new(), logins: Vec.new(), api_conversations: Map.new(), catalogs: Map.new(), catalog_people: Map.new(), catalog_again: Vec.new(), changed: false }
+}
+
+/// Reads the accounts kept on this working server (Accounts::load). Once, before the sessions start.
+pub fn start(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    d.accounts.book = gasho.accounts.load(options_of(d.cfg))
+}
+
+/// The accounts of the agents in the capabilities: Codex's and Antigravity's while they are installed.
+pub fn capability_accounts(d: gasho.daemon.Daemon, claude: bool) -> gasho.proto.MachineAccounts {
+    d.accounts.book.machine(claude, d.accounts.waiting.codex_here, d.accounts.waiting.agy_here)
+}
+
+/// The models Claude Code offers the default account, for new sessions (each account's are in `accounts`).
+pub fn capability_catalog(d: gasho.daemon.Daemon) -> Option<Vec<gasho.proto.CatalogModel>> {
+    d.accounts.book.catalog(d.accounts.book.default_id(.Claude))
+}
+
+priv fn command_result(ok: bool) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: ok }
+}
+
+priv fn error_result(message: str) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { error: .Some(message.clone()), ok: false }
+}
+
+priv fn answer(mut d: gasho.daemon.Daemon, reply: Reply, move result: gasho.proto.CommandResult) {
+    match reply {
+        .Hub(id) => d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: id.clone(), result: move result }))
+        .Control(_) | .Nobody => {}
+    }
+}
+
+/// Tells the Gasho server of the accounts when what is told of them changed.
+pub fn tell(mut d: gasho.daemon.Daemon) {
+    if d.accounts.book.take_changed() { gasho.daemon.sessions.emit_capabilities(mut d) }
+}
+
+// ---- threads -------------------------------------------------------------------------------------------------------
+
+struct LoginWork {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    job: gasho.accounts.LoginJob
+    /// The pipe the main thread writes commands to: its read end and write end.
+    rx: i32
+    tx: i32
+    reply: Reply
+}
+
+priv fn login_lost(move w: LoginWork) needs { gasho.c.C, std.sys.Fs } {
+    let LoginWork { post, job, rx, tx, reply: _ } = move w
+    gasho.c.C.fd_close(rx)
+    gasho.c.C.fd_close(tx)
+    let _ = try std.sys.Fs.remove_tree(job.dir)
+    gasho.rt.done(move post)
+}
+
+priv fn post_event(post: gasho.rt.Post<gasho.daemon.Event>, move e: Event) needs { gasho.c.C } {
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Accounts(move e), { move x => gasho.daemon.drop_event(move x) })
+}
+
+/// What the main thread asked of a login: the code to type, or to give it up.
+enum Command {
+    Nothing
+    Code(str)
+    GiveUp
+}
+
+priv fn read_command(rx: i32, mut pending: std.bytes.Bytes, ms: i64) -> Command needs { gasho.c.C } {
+    let all = pending.view_of()
+    let end: Option<u64> = .None
+    for i in 0..all.len() {
+        if all[i] == '\n' {
+            end = .Some(i)
+            break
+        }
+    }
+    if end is .Some(i) {
+        let line = std.text.from_utf8_lossy(all[0..i])
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(all[i + 1..all.len()])
+        pending = move rest
+        if line.starts_with("C") { return .Code(line[1..line.len()].clone()) }
+        return .GiveUp
+    }
+    let fds: Vec<i32> = [rx]
+    let events: Vec<i32> = [gasho.tn.READ]
+    if gasho.c.C.poll(fds, mut events, ms) <= 0 { return .Nothing }
+    let buf: Vec<u8> = Vec.filled<u8>(4096, 0)
+    let n = gasho.c.C.fd_read(rx, mut buf)
+    // The write end closed: nothing more is asked of the login.
+    if n <= 0 { return .GiveUp }
+    pending.push_bytes(buf[0..n.to_u64()])
+    .Nothing
+}
+
+priv fn login_work(move w: LoginWork) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    provide { std.mem.Arena } {
+        let LoginWork { post, job, rx, tx, reply } = move w
+        match try { gasho.accounts.login_open(job)? } {
+            .Ok(opened) => {
+                let gasho.accounts.Opened { proc, shown } = move opened
+                let p = move proc
+                post_event(post, .LoginShown { job: job.clone(), shown: .Some(shown.clone()), error: "".clone(), commands: tx, reply: reply.clone() })
+                let pending = std.bytes.Bytes.new()
+                let codex = job.agent == gasho.accounts.Agent.Codex
+                loop {
+                    match read_command(rx, mut pending, if codex { 0i64 } else { 200i64 }) {
+                        .Nothing => {}
+                        .GiveUp => {
+                            p.cancel()
+                            break
+                        }
+                        .Code(code) => {
+                            let outcome = p.type_code(job.agent, code)
+                            let over = match outcome {
+                                .Done => true
+                                .Failed { ended, .. } => ended
+                            }
+                            post_event(post, .LoginOutcome { agent: job.agent, login_id: job.login_id.clone(), outcome: move outcome })
+                            if over { break }
+                        }
+                    }
+                    if codex {
+                        if p.wait_codex(200u64) is .Some(outcome) {
+                            post_event(post, .LoginOutcome { agent: job.agent, login_id: job.login_id.clone(), outcome: move outcome })
+                            break
+                        }
+                    }
+                }
+                p.close()
+            }
+            .Err(e) => {
+                gasho.c.C.fd_close(tx)
+                post_event(post, .LoginShown { job: job.clone(), shown: .None, error: e.message.clone(), commands: -1i32, reply: reply })
+            }
+        }
+        gasho.c.C.fd_close(rx)
+        gasho.rt.done(move post)
+    }
+}
+
+struct ProbeWork {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    job: gasho.accounts.ProbeJob
+    reply: Reply
+}
+
+priv fn probe_work(move w: ProbeWork) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let ProbeWork { post, job, reply } = move w
+    let probed = provide { std.mem.Arena } { gasho.accounts.probe(job) }
+    post_event(post, .Probed { probed: move probed, reply: reply })
+    gasho.rt.done(move post)
+}
+
+priv fn probe_lost(move w: ProbeWork) {
+    let ProbeWork { post, job: _, reply: _ } = move w
+    gasho.rt.done(move post)
+}
+
+struct LogoutWork {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    job: gasho.accounts.LogoutJob
+    reply: Reply
+}
+
+priv fn logout_work(move w: LogoutWork) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let LogoutWork { post, job, reply } = move w
+    let ran = provide { std.mem.Arena } { gasho.accounts.run_logout(job) }
+    post_event(post, .LogoutRan { ran: move ran, reply: reply })
+    gasho.rt.done(move post)
+}
+
+priv fn logout_lost(move w: LogoutWork) {
+    let LogoutWork { post, job: _, reply: _ } = move w
+    gasho.rt.done(move post)
+}
+
+struct StatesWork {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    o: gasho.accounts.Options
+    agent: gasho.accounts.Agent
+    rows: Vec<gasho.accounts.Row>
+}
+
+priv fn states_work(move w: StatesWork) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let StatesWork { post, o, agent, rows } = move w
+    provide { std.mem.Arena } {
+        let bin = match agent {
+            .Claude => "".clone()
+            .Codex => o.codex_bin.clone()
+            .Antigravity => o.agy_bin.clone()
+        }
+        // An agent that is not installed has no accounts to tell of.
+        let here = agent == gasho.accounts.Agent.Claude || gasho.machine.found(bin)
+        let read = if here { gasho.accounts.read_states(o, agent, rows) } else { Vec.new() }
+        post_event(post, .StatesRead { agent: agent, read: move read, here: here })
+    }
+    gasho.rt.done(move post)
+}
+
+priv fn states_lost(move w: StatesWork) {
+    let StatesWork { post, o: _, agent: _, rows: _ } = move w
+    gasho.rt.done(move post)
+}
+
+/// What was read of the models of one account.
+pub struct CatalogRead {
+    pub item: gasho.accounts.CatalogItem
+    pub read: Result<Vec<gasho.proto.CatalogModel>, str>
+}
+
+struct CatalogWork {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    o: gasho.accounts.Options
+    items: Vec<gasho.accounts.CatalogItem>
+}
+
+priv fn catalog_work(move w: CatalogWork) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let CatalogWork { post, o, items } = move w
+    let read: Vec<CatalogRead> = []
+    for item in items {
+        let r = gasho.accounts.read_catalog(o, item)
+        read.push(CatalogRead { item: item.clone(), read: move r })
+    }
+    post_event(post, .CatalogsRead { read: move read })
+    gasho.rt.done(move post)
+}
+
+priv fn catalog_lost(move w: CatalogWork) {
+    let CatalogWork { post, o: _, items: _ } = move w
+    gasho.rt.done(move post)
+}
+
+// ---- reading the states and the models ------------------------------------------------------------------------------
+
+/// Reads every account of `agent` again on a thread.
+pub fn refresh_agent(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, agent: gasho.accounts.Agent) needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Poll, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let rows = d.accounts.book.rows_to_read(agent)
+    let job = StatesWork { post: gasho.rt.post(l), o: d.accounts.book.o.clone(), agent: agent, rows: rows }
+    let _ = gasho.rt.spawn(mut l, move job, states_work, states_lost)
+}
+
+/// Looks at the accounts of every agent.
+pub fn refresh_all(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Poll, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    for agent in gasho.accounts.all_agents() { refresh_agent(mut d, mut l, agent) }
+}
+
+/// Reads the models Claude Code offers each account (Accounts::refresh_catalogs); tells the Gasho server when they, or
+/// the accounts taken to be in the Cyber Verification Program by them, changed: also its sessions, which show it.
+pub fn refresh_catalogs(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Poll, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    if d.accounts.waiting.catalog_busy {
+        d.accounts.waiting.catalog_again = true
+        return
+    }
+    let plan = d.accounts.book.catalog_plan(gasho.time.now_ms())
+    let _ = d.accounts.book.take_changed()
+    if plan.changed { catalogs_changed(mut d) }
+    if plan.items.is_empty() { return }
+    d.accounts.waiting.catalog_busy = true
+    let job = CatalogWork { post: gasho.rt.post(l), o: d.accounts.book.o.clone(), items: plan.items.clone() }
+    let _ = gasho.rt.spawn(mut l, move job, catalog_work, catalog_lost)
+}
+
+priv fn catalogs_changed(mut d: gasho.daemon.Daemon) needs { std.sys.Clock } {
+    gasho.daemon.sessions.emit_capabilities(mut d)
+    gasho.daemon.sessions.emit_sessions(mut d)
+}
+
+// ---- requests -------------------------------------------------------------------------------------------------------
+
+/// A login saved an account, or one was logged out: the states are read again and told.
+priv fn after_login(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, agent: gasho.accounts.Agent) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match agent {
+        .Claude => gasho.daemon.sessions.refresh_claude(mut d, mut l)
+        _ => refresh_agent(mut d, mut l, agent)
+    }
+}
+
+/// Follows a change of `agent`'s default (`changed`): gives how many turns stopped, as the Rust version answers it. Its
+/// state is read again. (Codex's sessions, which Codex's app-server would take with it, are the task "Codex と ACP"'s.)
+priv fn default_changed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, agent: gasho.accounts.Agent, changed: bool) -> Option<i64> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if changed { after_login(mut d, mut l, agent) }
+    if agent == gasho.accounts.Agent.Codex { .Some(0i64) } else { .None }
+}
+
+priv fn start_login(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, agent: gasho.accounts.Agent, move reply: Reply) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let job = match try { d.accounts.book.login_begin(agent)? } {
+        .Ok(j) => j
+        .Err(e) => {
+            tell(mut d)
+            answer(mut d, reply, error_result(e.message))
+            return
+        }
+    }
+    tell(mut d)
+    let pipe = gasho.c.C.pipe()
+    if pipe < 0 {
+        d.accounts.book.login_not_started(job)
+        answer(mut d, reply, error_result(gasho.accounts.NO_ACCOUNT_FOLDER))
+        return
+    }
+    let rx = (pipe & 0xffffffffi64).to_i32()
+    let tx = (pipe >> 32).to_i32()
+    let work = LoginWork { post: gasho.rt.post(l), job: job, rx: rx, tx: tx, reply: reply }
+    let _ = gasho.rt.spawn(mut l, move work, login_work, login_lost)
+}
+
+/// Answers a code that was typed into a login that is over.
+priv fn answer_code(mut d: gasho.daemon.Daemon, login_id: str, move result: gasho.proto.CommandResult) {
+    if d.accounts.waiting.codes.remove(login_id.clone()) is .Some(request_id) {
+        answer(mut d, .Hub(request_id.clone()), move result)
+    }
+}
+
+/// Answers account.* of the Gasho server; gives back the rest.
+pub fn on_account_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match m {
+        .AccountLoginStart(r) => {
+            match gasho.accounts.agent_of(r.agent) {
+                .None => answer(mut d, .Hub(r.request_id.clone()), error_result(NO_AGENT))
+                .Some(agent) => start_login(mut d, mut l, agent, .Hub(r.request_id.clone()))
+            }
+            .None
+        }
+        .AccountLoginCode(r) => {
+            let reply = Reply.Hub(r.request_id.clone())
+            match try { d.accounts.book.code_for(r.login_id, r.code)? } {
+                .Ok(to) => {
+                    let _ = d.accounts.waiting.codes.put(to.login_id.clone(), r.request_id.clone())
+                    let line = std.bytes.of_str("C${to.code}\n")
+                    if to.commands < 0i32 || gasho.c.C.fd_write(to.commands, line) < 0i64 {
+                        answer_code(mut d, to.login_id, error_result(gasho.accounts.NO_LOGIN))
+                    }
+                }
+                .Err(e) => answer(mut d, reply, error_result(e.message))
+            }
+            .None
+        }
+        .AccountLoginCancel(r) => {
+            let result = match try { d.accounts.book.login_cancel(r.login_id)? } {
+                .Ok(_) => command_result(true)
+                .Err(e) => error_result(e.message)
+            }
+            // A code waiting for its answer is of a login whose CLI is stopped.
+            answer_code(mut d, r.login_id, error_result("ログインできませんでした。もう一度ログインを始めてください。"))
+            tell(mut d)
+            answer(mut d, .Hub(r.request_id.clone()), move result)
+            .None
+        }
+        .AccountLogout(r) => {
+            let reply = Reply.Hub(r.request_id.clone())
+            match gasho.accounts.agent_of(r.agent) {
+                .None => answer(mut d, reply, error_result(NO_AGENT))
+                .Some(agent) => {
+                    // An API connection refuses to be logged out before it is looked at.
+                    let in_use: Vec<str> = []
+                    if agent == gasho.accounts.Agent.Claude && r.force != .Some(true) && !d.accounts.book.is_api(r.account) {
+                        in_use = sessions_with_account(d, r.account)
+                    }
+                    if !in_use.is_empty() {
+                        answer(mut d, reply, gasho.proto.CommandResult { error: .Some(IN_USE.clone()), ok: false, in_use: .Some(move in_use) })
+                    } else {
+                        match try { d.accounts.book.logout_begin(agent, r.account)? } {
+                            .Ok(job) => {
+                                let work = LogoutWork { post: gasho.rt.post(l), job: job, reply: reply }
+                                let _ = gasho.rt.spawn(mut l, move work, logout_work, logout_lost)
+                            }
+                            .Err(e) => answer(mut d, reply, error_result(e.message))
+                        }
+                    }
+                }
+            }
+            .None
+        }
+        .AccountDefaultSet(r) => {
+            let reply = Reply.Hub(r.request_id.clone())
+            match gasho.accounts.agent_of(r.agent) {
+                .None => answer(mut d, reply, error_result(NO_AGENT))
+                .Some(agent) => match try { d.accounts.book.set_default(agent, r.account)? } {
+                    .Ok(changed) => {
+                        tell(mut d)
+                        let stopped = default_changed(mut d, mut l, agent, changed)
+                        answer(mut d, reply, gasho.proto.CommandResult { ok: true, stopped_turns: stopped })
+                    }
+                    .Err(e) => answer(mut d, reply, error_result(e.message))
+                }
+            }
+            .None
+        }
+        .AccountApiAdd(r) => {
+            // Neither the URL nor the key is logged.
+            gasho.util.log("account.api.add from the Gasho server")
+            let tokens: Option<u64> = match r.context_tokens {
+                .Some(n) => .Some(if n < 0 { 0u64 } else { n.to_u64() })
+                .None => .None
+            }
+            let result = match try { add_api_from(mut d, r.name, r.url, r.model, tokens, r.key)? } {
+                .Ok(id) => gasho.proto.CommandResult { ok: true, account: .Some(id.clone()) }
+                .Err(e) => error_result(e.message)
+            }
+            tell(mut d)
+            answer(mut d, .Hub(r.request_id.clone()), move result)
+            .None
+        }
+        _ => .Some(move m)
+    }
+}
+
+priv fn add_api_from(mut d: gasho.daemon.Daemon, name: str, url: str, model: str, tokens: Option<u64>, key: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { gasho.accounts.Refused } {
+    let conn = gasho.accounts.checked_api(name, url, model, tokens)?
+    let key = gasho.accounts.key_of(key)?
+    d.accounts.book.add_api(conn, key)?
+}
+
+// ---- what the threads found -----------------------------------------------------------------------------------------
+
+priv fn probe_login(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, agent: gasho.accounts.Agent, login_id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let reply = match d.accounts.waiting.codes.get_cloned_str(login_id) {
+        .Some(r) => Reply.Hub(r.clone())
+        .None => Reply.Nobody
+    }
+    let _ = d.accounts.waiting.codes.remove(login_id.clone())
+    match try { d.accounts.book.probe_job(agent, login_id)? } {
+        .Ok(job) => {
+            let work = ProbeWork { post: gasho.rt.post(l), job: job, reply: reply }
+            let _ = gasho.rt.spawn(mut l, move work, probe_work, probe_lost)
+        }
+        .Err(e) => answer(mut d, reply, error_result(e.message))
+    }
+}
+
+pub fn on_account_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move e {
+        .LoginShown { job, shown, error, commands, reply } => {
+            match shown {
+                .Some(s) => {
+                    let login = d.accounts.book.login_shown(job, s.clone(), commands)
+                    gasho.rt.after(mut l, "accounts.login", login.login_id, gasho.accounts.LOGIN_TIMEOUT_MS, 0u64)
+                    tell(mut d)
+                    answer(mut d, reply, gasho.proto.CommandResult { ok: true, login: .Some(move login) })
+                }
+                .None => {
+                    d.accounts.book.login_not_started(job)
+                    answer(mut d, reply, error_result(error))
+                }
+            }
+        }
+        .LoginOutcome { agent, login_id, outcome } => {
+            match move outcome {
+                .Done => probe_login(mut d, mut l, agent, login_id)
+                .Failed { message, ended } => {
+                    d.accounts.book.login_failed(agent, login_id, message, ended)
+                    tell(mut d)
+                    answer_code(mut d, login_id, error_result(message))
+                }
+            }
+        }
+        .Probed { probed, reply } => {
+            let agent = probed.agent
+            let login_id = probed.login_id.clone()
+            match try { d.accounts.book.keep_login(probed)? } {
+                .Ok(_) => {
+                    gasho.rt.cancel(mut l, "accounts.login", login_id)
+                    tell(mut d)
+                    // Codex's login has no one waiting for it: its state is read again all the same.
+                    if agent != gasho.accounts.Agent.Codex { after_login(mut d, mut l, agent) }
+                    answer(mut d, reply, command_result(true))
+                }
+                .Err(err) => {
+                    d.accounts.book.login_failed(agent, login_id, err.message, true)
+                    tell(mut d)
+                    answer(mut d, reply, error_result(err.message))
+                }
+            }
+        }
+        .LogoutRan { ran, reply } => {
+            let agent = ran.agent
+            match try { d.accounts.book.logout_apply(ran)? } {
+                .Ok(default_changed_too) => {
+                    tell(mut d)
+                    // Its sessions no longer show the Cyber Verification Program.
+                    gasho.daemon.sessions.emit_sessions(mut d)
+                    let stopped = default_changed(mut d, mut l, agent, default_changed_too)
+                    if !default_changed_too { after_login(mut d, mut l, agent) }
+                    let shown: Option<i64> = match stopped { .Some(n) => if n > 0 { .Some(n) } else { .None }, .None => .None }
+                    answer(mut d, reply, gasho.proto.CommandResult { ok: true, stopped_turns: shown })
+                }
+                .Err(err) => answer(mut d, reply, error_result(err.message))
+            }
+        }
+        .StatesRead { agent, read, here } => {
+            match agent {
+                .Codex => d.accounts.waiting.codex_here = here
+                .Antigravity => d.accounts.waiting.agy_here = here
+                .Claude => {}
+            }
+            let changed = if here {
+                d.accounts.book.refresh_apply(agent, read)
+            } else {
+                d.accounts.book.forget_states(agent)
+                false
+            }
+            if changed { gasho.daemon.sessions.emit_capabilities(mut d) }
+            if agent == gasho.accounts.Agent.Claude { refresh_catalogs(mut d, mut l) }
+        }
+        .CatalogsRead { read } => {
+            let changed = false
+            let now = gasho.time.now_ms()
+            for r in read {
+                if d.accounts.book.catalog_apply(r.item, r.read.clone(), now) { changed = true }
+            }
+            let _ = d.accounts.book.take_changed()
+            d.accounts.waiting.catalog_busy = false
+            if changed { catalogs_changed(mut d) }
+            if d.accounts.waiting.catalog_again {
+                d.accounts.waiting.catalog_again = false
+                refresh_catalogs(mut d, mut l)
+            }
+        }
+    }
+}
+
+// ---- the control socket ---------------------------------------------------------------------------------------------
+
+/// Claude Code's accounts as `gasho-daemon account list` prints them: the API connections with their models (and
+/// `active`, always true now, for the callers that read it), without their URLs and keys.
+priv fn listed_accounts(d: gasho.daemon.Daemon) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    let claude = match d.accounts.book.machine(true, false, false).claude { .Some(c) => c, .None => { return out } }
+    for a in claude.accounts {
+        let conn = d.accounts.book.api(a.id)
+        let v = gasho.proto.AgentAccount.write(a)
+        if conn is .Some(c) {
+            if c.context_tokens is .Some(n) {
+                if v.get("api") is .Some(api) {
+                    let api = api.clone()
+                    api.set("contextTokens", gasho.json.Value.Int(n.to_i64()))
+                    v.set("api", move api)
+                }
+            }
+            v.set("active", gasho.json.Value.Bool(true))
+        }
+        out.push(move v)
+    }
+    out
+}
+
+priv fn reply_line(move o: gasho.json.Value) -> str { gasho.json.write(o) }
+
+priv fn ok_object() -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("ok", gasho.json.Value.Bool(true))
+    o
+}
+
+priv fn text_of(request: gasho.json.Value, k: str) -> str { request.str_at(k) ?? "".clone() }
+
+/// `gasho-daemon account` from the control socket: adds, lists and removes the API connections. Neither the URL nor the
+/// key is logged or answered.
+pub fn on_account_control(mut d: gasho.daemon.Daemon, op: str, request: gasho.json.Value) -> str needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    match op {
+        "account.list" => {
+            let o = ok_object()
+            o.set("accounts", gasho.json.Value.Arr(listed_accounts(d)))
+            reply_line(move o)
+        }
+        "account.add-api" => {
+            gasho.util.log("account.add-api from the control socket")
+            let tokens: Option<u64> = match request.get("contextTokens") { .Some(v) => v.as_u64(), .None => .None }
+            let added = try add_api_from(mut d, text_of(request, "name"), text_of(request, "url"), text_of(request, "model"), tokens, text_of(request, "key"))
+            tell(mut d)
+            match added {
+                .Ok(id) => {
+                    let account = gasho.json.Value.Null
+                    for a in listed_accounts(d) {
+                        if a.str_at("id") == .Some(id.clone()) { account = a.clone() }
+                    }
+                    let o = ok_object()
+                    o.set_str("id", id)
+                    o.set("active", gasho.json.Value.Bool(true))
+                    o.set("account", move account)
+                    reply_line(move o)
+                }
+                .Err(e) => gasho.control.failure(e.message)
+            }
+        }
+        "account.remove" => remove_api_control(mut d, request.str_at("id") ?? "".clone())
+        _ => gasho.control.failure("unknown op: $op")
+    }
+}
+
+priv fn remove_api_control(mut d: gasho.daemon.Daemon, id: str) -> str needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    if !d.accounts.book.is_api(id) {
+        return gasho.control.failure("その id の API 接続は保存されていません（Claude Code と Codex のアカウントは、Gasho の画面からログアウトします）。")
+    }
+    gasho.util.log("account.remove of $id from the control socket")
+    let in_use = sessions_with_account(d, id)
+    if !in_use.is_empty() {
+        let named: Vec<str> = []
+        let sessions: Vec<gasho.json.Value> = []
+        for i in in_use {
+            named.push("  ${gasho.daemon.sessions.session_label(d, i)}")
+            let name = match d.sessions.managed.index_of(i) { .Some(k) => d.sessions.managed.list[k].name.clone(), .None => "".clone() }
+            let s = gasho.json.object_new()
+            s.set_str("sessionId", i)
+            s.set_str("name", name)
+            sessions.push(move s)
+        }
+        let list = std.text.join(named, "\n")
+        let o = gasho.json.object_new()
+        o.set("ok", gasho.json.Value.Bool(false))
+        o.set_str("error", "この API 接続を使っているセッション（休止中も含む）があるため、消せません。\n$list\n先にこれらのセッションを終えてください（gasho-daemon session remove <セッションの id>）。休止中のセッションは、Gasho の画面から別のアカウントを選んで再開すれば、この API 接続から外れます。そのあと、もう一度消してください。")
+        o.set("inUse", gasho.json.Value.Arr(move sessions))
+        return reply_line(move o)
+    }
+    let removed = try d.accounts.book.remove_api(id)
+    tell(mut d)
+    match removed {
+        .Ok(_) => {
+            let o = ok_object()
+            o.set_str("id", id)
+            reply_line(move o)
+        }
+        .Err(e) => gasho.control.failure(e.message)
+    }
+}

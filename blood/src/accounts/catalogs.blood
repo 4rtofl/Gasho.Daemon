@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The models Claude Code offers each of its accounts, and the Cyber Verification Program judged by them (accounts.rs
+// refresh_catalogs, login_renewed).
+
+namespace gasho.accounts
+
+/// One account whose models are to be asked.
+pub struct CatalogItem {
+    pub id: str
+    /// The login they are asked for.
+    pub email: Option<str>
+    pub plan: Option<str>
+    /// The account's environment (Book.prepare).
+    pub env: Vec<str>
+    /// The email address changed since they were last asked: another person.
+    pub another_person: bool
+}
+
+/// What a refresh of the catalogs is to do.
+pub struct CatalogPlan {
+    /// What is told changed already (catalogs dropped, accounts out of the program).
+    pub changed: bool
+    pub items: Vec<CatalogItem>
+}
+
+priv fn same_models(a: Option<Vec<gasho.proto.CatalogModel>>, b: Option<Vec<gasho.proto.CatalogModel>>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => {
+                if x.len() != y.len() { return false }
+                for i in 0..x.len() {
+                    if !gasho.proto.CatalogModel.write(x[i]).same(gasho.proto.CatalogModel.write(y[i])) { return false }
+                }
+                true
+            }
+            .None => false
+        }
+        .None => b.is_none()
+    }
+}
+
+priv fn Book.told_models(b: Book) -> u64 {
+    let n: u64 = 0
+    for k in b.catalogs.keys() {
+        if b.catalogs.get_cloned_str(k) is .Some(c) {
+            if c.models.is_some() { n += 1 }
+        }
+    }
+    n
+}
+
+/// The accounts whose models are to be asked now: those logged in (not the API connections, which run a model of their
+/// own) whose models are not known, a day old, or were read for another login (an hour after a failed read), or were
+/// logged in again. Those of an account no longer saved or logged in are forgotten, and one logged out is taken out of
+/// the program.
+pub fn Book.catalog_plan(mut b: Book, now: i64) -> CatalogPlan needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let states: Map<str, AccountState> = Map.new()
+    for k in b.states.keys() {
+        if b.states.get_cloned_str(k) is .Some(s) { let _ = states.put(k.clone(), s.clone()) }
+    }
+    let ids: Vec<str> = []
+    let emails: Vec<Option<str>> = []
+    let plans: Vec<Option<str>> = []
+    for id in b.ids(.Claude) {
+        if b.is_api(id) { continue }
+        if states.get_cloned_str(state_key(.Claude, id)) is .Some(st) {
+            if st.status == gasho.proto.AgentStatus.Available {
+                ids.push(id.clone())
+                emails.push(st.email.clone())
+                plans.push(st.plan.clone())
+            }
+        }
+    }
+    let before = b.told_models()
+    for k in b.catalogs.keys() {
+        if !has_id(ids, k) { let _ = b.catalogs.remove(k.clone()) }
+    }
+    let changed = b.told_models() != before
+    for k in states.keys() {
+        // Not one whose login could not be read (Unknown).
+        if k.starts_with("claude/") {
+            if states.get_cloned_str(k) is .Some(st) {
+                if st.status == gasho.proto.AgentStatus.LoginRequired {
+                    if b.judge_cvp(k[7..k.len()].clone(), false) { changed = true }
+                }
+            }
+        }
+    }
+    let items: Vec<CatalogItem> = []
+    for i in 0..ids.len() {
+        let id = ids[i].clone()
+        let kept = b.catalogs.get_cloned_str(id)
+        let again = has_id(b.catalog_again, id)
+        b.catalog_again = without_id(b.catalog_again, id)
+        let due = match kept {
+            .None => true
+            .Some(k) => again || !same_text(k.email, emails[i]) || !same_text(k.plan, plans[i]) ||
+                (k.models.is_none() && now - k.at >= CATALOG_RETRY_MS) ||
+                (k.models.is_some() && now - k.at >= CATALOG_MAX_AGE_MS)
+        }
+        if !due { continue }
+        let another_person = match b.catalog_people.get_cloned_str(id) {
+            .Some(p) => !same_text(p, emails[i])
+            .None => false
+        }
+        let _ = b.catalog_people.put(id.clone(), emails[i].clone())
+        let env = b.prepare(.Claude, id)
+        items.push(CatalogItem { id: id, email: emails[i].clone(), plan: plans[i].clone(), env: env, another_person: another_person })
+    }
+    CatalogPlan { changed: changed, items: items }
+}
+
+/// Asks Claude Code for the models of an account (a thread).
+pub fn read_catalog(o: Options, item: CatalogItem) -> Result<Vec<gasho.proto.CatalogModel>, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match try { gasho.sessions.model_catalog.read(o.claude_bin, item.env, gasho.util.join(o.state_dir, CATALOG_DIR))? } {
+        .Ok(models) => Result.Ok(models.clone())
+        .Err(e) => Result.Err(e.message.clone())
+    }
+}
+
+/// Takes what was read; tells whether what is told of the models or of the program changed.
+pub fn Book.catalog_apply(mut b: Book, item: CatalogItem, move read: Result<Vec<gasho.proto.CatalogModel>, str>, now: i64) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let kept = b.catalogs.get_cloned_str(item.id)
+    let kept_models: Option<Vec<gasho.proto.CatalogModel>> = .None
+    let before: Option<Vec<gasho.proto.CatalogModel>> = .None
+    if kept is .Some(k) {
+        before = k.models.clone()
+        if same_text(k.email, item.email) && same_text(k.plan, item.plan) { kept_models = k.models.clone() }
+    }
+    let changed = false
+    let at = now
+    let models: Option<Vec<gasho.proto.CatalogModel>> = .None
+    match move read {
+        .Ok(m) => {
+            if b.judge_cvp(item.id, gasho.sessions.model_catalog.has_mythos(m)) { changed = true }
+            models = .Some(m.clone())
+        }
+        .Err(e) => {
+            gasho.util.log("could not read the models Claude Code offers the account ${item.id} $e")
+            if item.another_person {
+                if b.judge_cvp(item.id, false) { changed = true }
+            }
+            // What was read for the same login stays, and is asked again in an hour.
+            if kept_models is .Some(m) {
+                at = now - CATALOG_MAX_AGE_MS + CATALOG_RETRY_MS
+                models = .Some(m.clone())
+            }
+        }
+    }
+    if !same_models(models, before) { changed = true }
+    let _ = b.catalogs.put(item.id.clone(), Catalog { at: at, email: item.email.clone(), plan: item.plan.clone(), models: move models })
+    changed
+}
+
+/// The same person logged in again to Claude Code's account `id` (again.blood), as `email` now: the models are asked
+/// again at once, and until they are read, the account stays as it was last judged, also under another address.
+pub fn Book.login_renewed(mut b: Book, id: str, email: Option<str>) {
+    let _ = b.catalog_people.put(id.clone(), email.clone())
+    if !has_id(b.catalog_again, id) { b.catalog_again.push(id.clone()) }
+}

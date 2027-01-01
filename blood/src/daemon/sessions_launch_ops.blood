@@ -105,7 +105,13 @@ priv fn launch_claude(c: Ctx, move r: LaunchRequest) -> gasho.proto.CommandResul
             options.g2rusl = options.g2rusl || parent.g2rusl
         }
     }
-    let account = match r.account { .Some(a) => a.clone(), .None => "home".clone() }
+    let account: str = match Main.ask(Ask.Asleep(AsleepAsk.AccountToStart { agent: r.agent, asked: match r.account { .Some(a) => .Some(a.clone()), .None => .None }, of: .None })) {
+        .Asleep(.Picked(p)) => match p {
+            .Ok(a) => a.clone()
+            .Err(e) => { return failed(e) }
+        }
+        _ => { return failed(NO_TERMINAL) }
+    }
     let chat = (r.profile is .Some(.Chat)) || yes(Ask.IsChatFolder(r.cwd.clone()))
     if chat && r.chrome { return failed("チャットのセッションは、Claude in Chrome つきでは起動できません。") }
     if options.orchestration && chat { return failed(CHAT_NO_ORCHESTRATION) }
@@ -524,7 +530,7 @@ pub fn remove_flow(c: Ctx, session_id: str) -> gasho.proto.CommandResult needs {
 /// Ends a session's Claude Code with SIGTERM, which keeps its conversation, and closes its terminal. One that does not
 /// end in time is killed with its terminal.
 pub fn end_claude(c: Ctx, m: gasho.managed.ManagedSession, session_id: str) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let env: Vec<str> = []
+    let env = list_env(match m.account { .Some(a) => .Some(a.clone()), .None => .None })
     let ours = false
     match try gasho.sessions.sessions.list_agents(c.claude_bin, env) {
     .Err(_) => {}
@@ -573,7 +579,7 @@ pub fn remove_claude_tmp(c: Ctx, session_id: str, pid: i64) needs { Main, Tty, s
 
 /// Ends Claude Codes started outside Gasho (session.end).
 pub fn end_flow(c: Ctx, session_ids: Vec<str>) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let env: Vec<str> = []
+    let env = list_env(.None)
     let all: Vec<gasho.sessions.sessions.AgentRow> = match try gasho.sessions.sessions.list_agents(c.claude_bin, env) {
         .Ok(r) => move r
         .Err(e) => { return failed(e.message) }

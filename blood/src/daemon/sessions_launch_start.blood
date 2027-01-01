@@ -83,10 +83,13 @@ pub fn start_claude(c: Ctx, dir: str, rc_name: str, o: ClaudeStart, terminal: Op
             break
         }
     }
-    let account = match o.account { .Some(a) => a.clone(), .None => "home".clone() }
-    if account != "home" { return start_failed("unported: the accounts of Claude Code (accounts)") }
+    // Its account (its CLAUDE_CONFIG_DIR, none for "home"): a switch of the default changes only the sessions started
+    // from now on.
+    let (changes, memory): (Vec<str>, Option<str>) = match Main.ask(Ask.Asleep(AsleepAsk.StartAccount { account: match o.account { .Some(a) => .Some(a.clone()), .None => .None }, dir: dir.clone() })) {
+        .Asleep(.Start(env, memory)) => (move env, move memory)
+        _ => (Vec.new(), Option.None)
+    }
     // Claude Code does not start with a folder it cannot use: it then uses its default one.
-    let changes: Vec<str> = []
     match try gasho.sessions.claude_tmp.prepare_claude_tmp(c.claude_tmp_dir, gasho.sessions.claude_tmp.uid()) {
         .Ok(_) => changes.push("CLAUDE_CODE_TMPDIR=${c.claude_tmp_dir}")
         .Err(e) => say("cannot use ${c.claude_tmp_dir} for Claude Code's temporary files; starting it with its default folder ${e.message}")
@@ -119,7 +122,8 @@ pub fn start_claude(c: Ctx, dir: str, rc_name: str, o: ClaudeStart, terminal: Op
     more.set("hooks", move hooks)
     // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only.
     more.set("fastModePerSessionOptIn", gasho.json.Value.Bool(true))
-    // unported: an account's memory folder (accounts claude_memory_dir); "home" has none to tell.
+    // An account's session writes its memory in "home"'s folder itself: through its own, Claude Code asks each time.
+    if memory is .Some(m) { more.set_str(gasho.accounts.MEMORY_SETTING, m) }
     let status = gasho.session_args.status_line_launch(c.hook_socket, c.hook_secret.clone(), user, commands.status_line, move more)
     for k in status.env.keys_view() {
         match status.env.get_cloned_str(k) { .Some(v) => changes.push("$k=$v"), .None => {} }
@@ -212,7 +216,7 @@ pub fn claude_listed(c: Ctx, terminal: str, pid: i64, dir: str, rc_name: str, o:
     let list_started: Option<u64> = .None
     // Claude Code's file can have the session id before its state, while a dialog may still be drawn.
     let id_without_status = false
-    let account = match o.account { .Some(a) => a.clone(), .None => "home".clone() }
+    let account = match o.account { .Some(a) => a.clone(), .None => "".clone() }
     while Tty.now() < deadline {
         let step = if id_without_status || Tty.now() - begun >= LAUNCH_FAST_FOR_MS { LAUNCH_STEP_MS } else { LAUNCH_FAST_STEP_MS }
         Tty.sleep(step)

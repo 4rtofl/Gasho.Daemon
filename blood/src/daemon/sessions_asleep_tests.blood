@@ -33,6 +33,8 @@ pub struct AsTerm {
     pub killed: Vec<str> = []
     pub started: Vec<gasho.terminals.TerminalStart> = []
     pub fail_start: bool = false
+    /// The next start fails, and those after it do not.
+    pub fail_once: bool = false
     pub procs: Vec<i64> = []
     /// What the screen shows in place of the prompt box drawn from the rest.
     pub screen: Option<str> = .None
@@ -127,7 +129,8 @@ pub layer Tty.AsTermed(state: view std.sync.Shared<std.sync.Mutex<AsTerm>>): Tty
         let broken = false
         let dir = ""
         std.sync.Shared.with_mutex(state, { mut t =>
-            broken = t.fail_start
+            broken = t.fail_start || t.fail_once
+            t.fail_once = false
             dir = t.dir.clone()
         })
         if broken { return Result.Err("no terminal".clone()) }

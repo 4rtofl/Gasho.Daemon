@@ -1,0 +1,658 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The state of the accounts (accounts.rs Accounts), which only the main thread touches. What runs a CLI is not done
+// here: a method gives what a thread is to run (a snapshot, cli.blood), and takes what it found.
+
+namespace gasho.accounts
+
+/// Where the accounts are kept, and the programs of the agents. Copied to the threads.
+pub struct Options {
+    pub state_dir: str
+    /// "home" of Claude Code (~/.claude, GASHO_CLAUDE_DIR).
+    pub claude_home: str
+    /// The .claude.json of Claude Code's "home": ~/.claude.json, beside the home folder, as Claude Code keeps it
+    /// without CLAUDE_CONFIG_DIR.
+    pub claude_json: str
+    /// "home" of Codex: the CODEX_HOME gasho-daemon was given, if any (else ~/.codex, which Codex takes by itself).
+    pub codex_home: Option<str>
+    /// "home" of Antigravity: the home folder, which holds ~/.gemini (the HOME gasho-daemon has).
+    pub agy_home: str
+    pub claude_bin: str
+    pub codex_bin: str
+    pub agy_bin: str
+    /// codex-acp, which Codex's accounts are read and logged in with while the setting codex-acp is on and it is found;
+    /// else Codex's app-server.
+    pub codex_acp_bin: str
+}
+
+/// What was read of the models Claude Code offers an account.
+pub struct Catalog {
+    /// When they were last asked (ms).
+    pub at: i64
+    /// The login they were asked for (its email address and plan): another is asked again at once.
+    pub email: Option<str>
+    pub plan: Option<str>
+    /// What it answered; None when it could not be read, and nothing was read for that login before.
+    pub models: Option<Vec<gasho.proto.CatalogModel>>
+}
+
+/// A login under way, as listed.
+pub struct Login {
+    pub agent: Agent
+    pub shown: gasho.proto.AccountLogin
+    pub id: str
+    /// The account's folder, to be saved once the login is over; "" once it is another's to take away (keep_login).
+    pub dir: str
+    /// Where the thread of the login takes its commands, -1 for none (tests).
+    pub commands: i32
+    /// The login ended (logged in, failed, given up): nothing more is sent to it.
+    pub ended: bool
+}
+
+pub struct Book {
+    pub o: Options
+    pub saved: Saved
+    /// What the CLI last said, by "<agent>/<id>".
+    pub states: Map<str, AccountState>
+    pub logins: Vec<Login>
+    /// The API connection each conversation last ran with, by its session id, also once its session was removed: opened
+    /// again, it goes on there and is not sent to the default account. Kept in accounts/api-conversations.json.
+    pub api_conversations: Map<str, str>
+    /// The models Claude Code offers each account of it (model_catalog.blood).
+    pub catalogs: Map<str, Catalog>
+    /// The email address each account of Claude Code had when its models were last asked, also while its login is not
+    /// known ("" for none): another one is another person, whose models are to tell whether the account is in the Cyber
+    /// Verification Program.
+    pub catalog_people: Map<str, Option<str>>
+    /// The accounts of Claude Code logged in again (login_renewed), whose models are asked again at once.
+    pub catalog_again: Vec<str>
+    /// Set when what is told of the accounts changed (the Rust `changed` callback); the daemon takes it.
+    pub changed: bool
+}
+
+/// The accounts kept in accounts.json, without the folders of accounts it does not list (a login gasho-daemon stopped
+/// during).
+pub fn load(move o: Options) -> Book needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    narrow(o.state_dir)
+    let file = gasho.util.join(o.state_dir, "accounts.json")
+    let saved = default_saved()
+    if gasho.fsx.read_text(file) is .Some(text) {
+        match try { parse_saved(text)? } {
+            .Ok(s) => saved = cleaned(move s)
+            .Err(e) => gasho.util.log("cannot read $file; only the accounts of home are used ${e.message}")
+        }
+    }
+    let conversations: Map<str, str> = Map.new()
+    if gasho.fsx.read_text(gasho.util.join(o.state_dir, API_CONVERSATIONS)) is .Some(text) {
+        match try gasho.json.parse(text) {
+            .Ok(v) => match v {
+                .Obj(m) => {
+                    for k in m.keys() {
+                        if m.get_cloned_str(k) is .Some(x) {
+                            if x.as_str() is .Some(a) { let _ = conversations.put(k.clone(), a.clone()) }
+                        }
+                    }
+                }
+                _ => gasho.util.log("cannot read $API_CONVERSATIONS invalid type: expected a map")
+            }
+            .Err(_) => gasho.util.log("cannot read $API_CONVERSATIONS not JSON")
+        }
+    }
+    let b = Book {
+        o: o
+        saved: saved
+        states: Map.new()
+        logins: Vec.new()
+        api_conversations: move conversations
+        catalogs: Map.new()
+        catalog_people: Map.new()
+        catalog_again: Vec.new()
+        changed: false
+    }
+    for agent in all_agents() {
+        let listed = b.agent_saved(agent).accounts.clone()
+        let names = b.agent_saved(agent).names
+        for k in names.keys() {
+            if names.get_cloned_str(k) is .Some(all) {
+                for n in all { listed.push(n.clone()) }
+            }
+        }
+        if (try std.sys.Fs.list(b.root(agent))) is .Ok(entries) {
+            for e in entries {
+                if is_account_id(e.name) && !has_id(listed, e.name) {
+                    if e.kind == .Dir {
+                        let _ = try std.sys.Fs.remove_tree(gasho.util.join(b.root(agent), e.name))
+                    }
+                }
+            }
+        }
+    }
+    b.link_names()
+    // The keys of API connections no longer saved.
+    if (try std.sys.Fs.list(b.keys_dir())) is .Ok(entries) {
+        for e in entries {
+            if !b.saved.claude.api.contains_str(e.name) {
+                let _ = try std.sys.Fs.remove(gasho.util.join(b.keys_dir(), e.name))
+            }
+        }
+    }
+    b
+}
+
+pub fn Book.agent_saved(b: Book, agent: Agent) -> SavedAgent {
+    match agent {
+        .Claude => b.saved.claude.clone()
+        .Codex => b.saved.codex.clone()
+        .Antigravity => b.saved.antigravity.clone()
+    }
+}
+
+priv fn Book.put_saved(mut b: Book, agent: Agent, move a: SavedAgent) {
+    match agent {
+        .Claude => b.saved.claude = move a
+        .Codex => b.saved.codex = move a
+        .Antigravity => b.saved.antigravity = move a
+    }
+}
+
+/// Whether what is told of the accounts changed since the last call.
+pub fn Book.take_changed(mut b: Book) -> bool {
+    let c = b.changed
+    b.changed = false
+    c
+}
+
+/// Where the keys of the API connections are kept, a file each.
+pub fn Book.keys_dir(b: Book) -> str {
+    gasho.util.join(gasho.util.join(b.o.state_dir, "accounts"), "api-keys")
+}
+
+pub fn Book.key_file(b: Book, id: str) -> str {
+    gasho.util.join(b.keys_dir(), id)
+}
+
+/// The API connection `id` is, if it is one.
+pub fn Book.api(b: Book, id: str) -> Option<ApiConn> {
+    b.saved.claude.api.get_cloned_str(id)
+}
+
+/// Whether `id` is an API connection saved here.
+pub fn Book.is_api(b: Book, id: str) -> bool {
+    b.saved.claude.api.contains_str(id)
+}
+
+/// The API connection the conversation `session_id` last ran with, while that is saved.
+pub fn Book.api_of_conversation(b: Book, session_id: str) -> Option<str> {
+    match b.api_conversations.get_cloned_str(session_id) {
+        .Some(id) => if b.is_api(id) { .Some(id.clone()) } else { .None }
+        .None => .None
+    }
+}
+
+/// A conversation that ran, with its account.
+pub struct Ran {
+    pub session_id: str
+    pub account: Option<str>
+}
+
+/// Remembers which of the conversations `ran` (session ids, each with its account) run with an API connection.
+pub fn Book.note_conversations(mut b: Book, ran: Vec<Ran>) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let changed = false
+    for r in ran {
+        match r.account {
+            .Some(a) if b.is_api(a) => {
+                if b.api_conversations.get_cloned_str(r.session_id) != .Some(a.clone()) {
+                    let _ = b.api_conversations.put(r.session_id.clone(), a.clone())
+                    changed = true
+                }
+            }
+            _ => {
+                if b.api_conversations.contains_str(r.session_id) {
+                    let _ = b.api_conversations.remove(r.session_id.clone())
+                    changed = true
+                }
+            }
+        }
+    }
+    for k in b.api_conversations.keys() {
+        if b.api_conversations.get_cloned_str(k) is .Some(a) {
+            if !b.is_api(a) {
+                let _ = b.api_conversations.remove(k.clone())
+                changed = true
+            }
+        }
+    }
+    if !changed { return .None }
+    let o = gasho.json.object_new()
+    for k in sorted_keys_of(b.api_conversations.keys()) {
+        if b.api_conversations.get_cloned_str(k) is .Some(a) { o.set_str(k, a) }
+    }
+    let file = gasho.util.join(b.o.state_dir, API_CONVERSATIONS)
+    let tmp = "${file}.tmp"
+    match try { gasho.terminals.write_private(tmp, "${gasho.json.write(o)}\n")? } {
+        .Ok(_) => match try { std.sys.Fs.rename(tmp, file)? } {
+            .Ok(_) => .None
+            .Err(e) => .Some("could not save $file ${e.kind}")
+        }
+        .Err(e) => .Some("could not save $file ${e.message}")
+    }
+}
+
+pub fn Book.root(b: Book, agent: Agent) -> str {
+    gasho.util.join(gasho.util.join(b.o.state_dir, "accounts"), agent.name())
+}
+
+/// The folder of an account: that of "home", or its own.
+pub fn Book.home_dir(b: Book, agent: Agent) -> str needs { gasho.c.C, std.mem.Arena } {
+    match agent {
+        .Claude => b.o.claude_home.clone()
+        .Codex => match b.o.codex_home {
+            .Some(h) => h.clone()
+            .None => gasho.util.join(gasho.util.home_dir(), ".codex")
+        }
+        .Antigravity => b.o.agy_home.clone()
+    }
+}
+
+pub fn Book.dir(b: Book, agent: Agent, id: str) -> str needs { gasho.c.C, std.mem.Arena } {
+    if id == HOME { b.home_dir(agent) } else { gasho.util.join(b.root(agent), id) }
+}
+
+/// The names the folder of the account `id` is or was given to its sessions by, the one given now last.
+pub fn Book.folder_names(b: Book, agent: Agent, id: str) -> Vec<str> {
+    let out: Vec<str> = [id.clone()]
+    if b.agent_saved(agent).names.get_cloned_str(id) is .Some(all) {
+        for n in all { out.push(n.clone()) }
+    }
+    out
+}
+
+/// Makes the links that give Claude Code's accounts' folders their other names, where they are gone.
+pub fn Book.link_names(b: Book) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let names = b.saved.claude.names
+    for id in names.keys() {
+        if names.get_cloned_str(id) is .Some(all) {
+            for n in all {
+                let link = b.dir(.Claude, n)
+                if !there(link) {
+                    match try { std.sys.Fs.symlink(id, link)? } {
+                        .Ok(_) => {}
+                        .Err(e) => gasho.util.log("cannot link $link to $id ${e.kind}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the agent's processes for an account run with besides gasho-daemon's own environment, cleaned ("NAME=value"
+/// each).
+pub fn Book.env(b: Book, agent: Agent, id: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if id != HOME {
+        let names = b.folder_names(agent, id)
+        let dir = b.dir(agent, names[names.len() - 1])
+        let env: Vec<str> = ["${agent.variable()}=$dir"]
+        if agent == Agent.Antigravity { env.push("$AGY_FILE_TOKEN_NAME=$AGY_FILE_TOKEN_VALUE") }
+        if agent == Agent.Claude {
+            if b.api(id) is .Some(conn) {
+                // Without its key, Claude Code asks for a login: it is never given another's.
+                let key = match read_key(b.key_file(id)) {
+                    .Some(k) => k.clone()
+                    .None => {
+                        gasho.util.log("cannot read the API key of $id; its sessions start without one")
+                        "".clone()
+                    }
+                }
+                for e in conn.env(key) {
+                    if !e.ends_with("=") { env.push(e.clone()) }
+                }
+            }
+        }
+        return env
+    }
+    match agent {
+        .Codex => match b.o.codex_home {
+            .Some(h) => ["CODEX_HOME=$h"]
+            .None => Vec.new()
+        }
+        _ => Vec.new()
+    }
+}
+
+pub fn Book.default_id(b: Book, agent: Agent) -> str {
+    b.agent_saved(agent).default.clone()
+}
+
+/// `env` of the default account.
+pub fn Book.default_env(b: Book, agent: Agent) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    b.env(agent, b.default_id(agent))
+}
+
+/// The account `id`, ready for a process of the agent to start with: `env`, with a link in its folder for each entry
+/// "home" has, and for Claude Code the answers to its first start (4rtofl/Gasho.Epic#1325). Every start of an agent's
+/// session goes through here, with the account the session runs with.
+pub fn Book.prepare(b: Book, agent: Agent, id: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    if id != HOME {
+        let dir = b.dir(agent, id)
+        if agent == Agent.Claude {
+            // Where Claude Code never ran with "home", it would make these in the account's folder instead of "home"'s.
+            for name in claude_read() {
+                let shared = gasho.util.join(b.home_dir(agent), name)
+                match try { gasho.fsx.make_dirs(shared, 448u32)? } {
+                    .Ok(_) => {}
+                    .Err(e) => gasho.util.log("cannot make $shared ${e.kind}")
+                }
+            }
+        }
+        match try { b.link_home(agent, dir)? } {
+            .Ok(_) => {}
+            .Err(e) => gasho.util.log("cannot link ${b.home_dir(agent)} into $dir ${e.kind}")
+        }
+        if agent == Agent.Claude { b.answer_first_start(dir) }
+    }
+    b.env(agent, id)
+}
+
+/// The memory folder given to a session of Claude Code's account `id` (none for "home").
+pub fn Book.claude_memory_dir(b: Book, id: str, cwd: str, env: Vec<str>) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if id == HOME { return .None }
+    memory_dir(b.home_dir(.Claude), cwd, env)
+}
+
+/// Gives the folder `dir` of an account of Claude Code the answers "home" has to its first start. One that cannot be
+/// given them is used as it is.
+pub fn Book.answer_first_start(b: Book, dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    match try { add_first_start_answers(b.o.claude_json, gasho.util.join(dir, ".claude.json"))? } {
+        .Ok(_) => {}
+        .Err(e) => gasho.util.log("cannot copy the answers to Claude Code's first start ${e.message}")
+    }
+}
+
+/// Makes the folder `dir` of an account of `agent` hold a link to each entry of "home" but its own, at each level.
+pub fn Book.link_home(b: Book, agent: Agent, dir: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let home = b.home_dir(agent)
+    for level in agent.levels() {
+        let here = if level.dir.is_empty() { dir.clone() } else { gasho.util.join(dir, level.dir) }
+        gasho.fsx.make_dirs(here, 448u32)?
+        let from = if level.dir.is_empty() { home.clone() } else { gasho.util.join(home, level.dir) }
+        link_shared(from, here, level.own)?
+    }
+}
+
+/// The .claude.json of Claude Code's account `id`, which names the claude.ai account it is signed in with and the name
+/// of its plan.
+pub fn Book.claude_json(b: Book, id: str) -> str needs { gasho.c.C, std.mem.Arena } {
+    if id == HOME { b.o.claude_json.clone() } else { gasho.util.join(b.dir(.Claude, id), ".claude.json") }
+}
+
+/// The user's settings of Claude Code's account `id` (settings.json in its CLAUDE_CONFIG_DIR).
+pub fn Book.claude_settings(b: Book, id: str) -> str needs { gasho.c.C, std.mem.Arena } {
+    gasho.util.join(b.dir(.Claude, id), "settings.json")
+}
+
+pub fn state_key(agent: Agent, id: str) -> str { "${agent.name()}/$id" }
+
+/// Whether a process of `agent` can run with the account `id` now, and why not, for the person (without its folder or
+/// its key): an API connection whose key cannot be read, or an account the CLI last said is logged out. One whose state
+/// is not known yet is tried.
+pub fn Book.usable(b: Book, agent: Agent, id: str) needs { std.sys.Fs } fails { Refused } {
+    if agent == Agent.Claude && b.is_api(id) {
+        match read_key(b.key_file(id)) {
+            .Some(k) => { if !k.is_empty() { return } }
+            .None => {}
+        }
+        fail Refused { message: NO_KEY.clone() }
+    }
+    if b.states.get_cloned_str(state_key(agent, id)) is .Some(st) {
+        if st.status == gasho.proto.AgentStatus.LoginRequired {
+            fail Refused { message: "このセッションのアカウントは、${agent.label()} にログインしていません。Gasho のアカウントの画面でログインし直してください。" }
+        }
+    }
+}
+
+/// The models Claude Code offers the account `id` of it, once read.
+pub fn Book.catalog(b: Book, id: str) -> Option<Vec<gasho.proto.CatalogModel>> {
+    match b.catalogs.get_cloned_str(id) {
+        .Some(c) => c.models.clone()
+        .None => .None
+    }
+}
+
+/// Whether `id` is an account of `agent` saved here.
+pub fn Book.has(b: Book, agent: Agent, id: str) -> bool {
+    has_id(b.ids(agent), id)
+}
+
+pub fn Book.ids(b: Book, agent: Agent) -> Vec<str> {
+    let out: Vec<str> = [HOME.clone()]
+    for id in b.agent_saved(agent).accounts { out.push(id.clone()) }
+    out
+}
+
+priv fn Book.accounts_of(b: Book, agent: Agent) -> gasho.proto.AgentAccounts {
+    let default = b.default_id(agent)
+    let accounts: Vec<gasho.proto.AgentAccount> = []
+    for id in b.ids(agent) {
+        if agent == Agent.Claude {
+            if b.api(id) is .Some(conn) {
+                accounts.push(gasho.proto.AgentAccount {
+                    api: .Some(gasho.proto.AgentAccountApi { model: conn.model.clone(), name: conn.name.clone() })
+                    cvp: .None
+                    default: false
+                    email: .None
+                    id: id.clone()
+                    model_catalog: .None
+                    plan: .None
+                    status: .Available
+                })
+                continue
+            }
+        }
+        let st = b.states.get_cloned_str(state_key(agent, id)) ?? unknown_state()
+        accounts.push(gasho.proto.AgentAccount {
+            api: .None
+            cvp: if agent == Agent.Claude { .Some(b.cvp(id)) } else { .None }
+            default: id == default
+            email: st.email.clone()
+            id: id.clone()
+            model_catalog: if agent == Agent.Claude { b.catalog(id) } else { .None }
+            plan: st.plan.clone()
+            status: st.status
+        })
+    }
+    let login: Option<gasho.proto.AccountLogin> = .None
+    for l in b.logins {
+        if l.agent == agent { login = .Some(l.shown.clone()) }
+    }
+    gasho.proto.AgentAccounts { accounts: accounts, login: login }
+}
+
+/// The accounts of `claude`, `codex` and `antigravity` (those installed, and Antigravity's while they are managed), as
+/// told to the Gasho server; the API connections without their URLs.
+pub fn Book.machine(b: Book, claude: bool, codex: bool, antigravity: bool) -> gasho.proto.MachineAccounts {
+    gasho.proto.MachineAccounts {
+        claude: if claude { .Some(b.accounts_of(.Claude)) } else { .None }
+        codex: if codex { .Some(b.accounts_of(.Codex)) } else { .None }
+        antigravity: if antigravity { .Some(b.accounts_of(.Antigravity)) } else { .None }
+    }
+}
+
+/// The plan of an account of `agent` as it was last read.
+pub fn Book.plan(b: Book, agent: Agent, id: str) -> Option<str> {
+    match b.states.get_cloned_str(state_key(agent, id)) {
+        .Some(s) => s.plan.clone()
+        .None => .None
+    }
+}
+
+/// Takes what the threads read of the accounts of `agent` (id by id); tells whether what is told of them changed.
+pub fn Book.refresh_apply(mut b: Book, agent: Agent, read: Vec<ReadState>) -> bool {
+    let prefix = "${agent.name()}/"
+    let changed = false
+    let count: u64 = 0
+    for k in b.states.keys() {
+        if k.starts_with(prefix) { count += 1 }
+    }
+    if count != read.len() { changed = true }
+    for r in read {
+        match b.states.get_cloned_str(state_key(agent, r.id)) {
+            .Some(s) => if !s.same(r.state) { changed = true },
+            .None => changed = true
+        }
+    }
+    b.forget_states(agent)
+    for r in read {
+        let _ = b.states.put(state_key(agent, r.id), r.state.clone())
+    }
+    changed
+}
+
+/// Forgets what was read of `agent`'s accounts (it is not installed).
+pub fn Book.forget_states(mut b: Book, agent: Agent) {
+    let prefix = "${agent.name()}/"
+    for k in b.states.keys() {
+        if k.starts_with(prefix) { let _ = b.states.remove(k.clone()) }
+    }
+}
+
+/// Writes accounts.json (0600), by way of accounts.json.tmp.
+pub fn Book.save(b: Book) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let text = saved_text(b.saved)
+    let file = gasho.util.join(b.o.state_dir, "accounts.json")
+    let tmp = gasho.util.join(b.o.state_dir, "accounts.json.tmp")
+    match try { gasho.terminals.write_private(tmp, text)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail Refused { message: "cannot write $tmp ${e.message}" } }
+    }
+    // One left by an older gasho-daemon keeps its mode when opened.
+    if (try std.ffi.CStr.from_str(tmp)) is .Ok(c) {
+        let _ = gasho.c.C.chmod(c, 384u32)
+    }
+    match try { std.sys.Fs.rename(tmp, file)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail Refused { message: "cannot write $file ${e.kind}" } }
+    }
+}
+
+/// Changes accounts.json: `agent`'s part becomes `changed`. As the Rust version, the change stays in memory when the
+/// file cannot be written.
+pub fn Book.change(mut b: Book, agent: Agent, move changed: SavedAgent) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Refused } {
+    b.put_saved(agent, move changed)
+    b.save()?
+}
+
+/// Makes `id` the default of `agent`. Gives whether it changed.
+pub fn Book.set_default(mut b: Book, agent: Agent, id: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Refused } {
+    if !b.has(agent, id) { fail Refused { message: NO_ACCOUNT.clone() } }
+    // What runs with the default (the plan's usage, Claude Code's state) needs a login of claude.ai.
+    if b.is_api(id) { fail Refused { message: "API 接続は、既定のアカウントにできません。" } }
+    if b.default_id(agent) == id { return false }
+    let a = b.agent_saved(agent)
+    a.default = id.clone()
+    match try { b.change(agent, move a)? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            gasho.util.log(e.message)
+            fail Refused { message: NO_SAVE.clone() }
+        }
+    }
+    gasho.util.log("the default account of ${agent.label()} is now $id")
+    b.changed = true
+    true
+}
+
+/// Whether Claude Code's account `id` is in the Cyber Verification Program, as last judged.
+pub fn Book.cvp(b: Book, id: str) -> bool {
+    has_id(b.saved.claude.cvp, id)
+}
+
+/// Takes Claude Code's account `id` to be in the Cyber Verification Program or not, kept in accounts.json, which is
+/// written only when that changes. Gives whether it changed. Nothing for one that is not saved (logged out meanwhile),
+/// and for an API connection: it is not a claude.ai account.
+pub fn Book.judge_cvp(mut b: Book, id: str, enabled: bool) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if b.cvp(id) == enabled || !b.has(.Claude, id) || b.is_api(id) { return false }
+    let a = b.agent_saved(.Claude)
+    if enabled {
+        a.cvp.push(id.clone())
+        a.cvp.sort()
+    } else {
+        a.cvp = without_id(a.cvp, id)
+    }
+    // It holds until gasho-daemon starts again all the same.
+    match try { b.change(.Claude, move a)? } {
+        .Ok(_) => {}
+        .Err(e) => gasho.util.log(e.message)
+    }
+    let word = if enabled { "in" } else { "out of" }
+    gasho.util.log("the account $id of Claude Code is now taken to be $word the Cyber Verification Program")
+    true
+}
+
+/// Saves an API connection with its key: a folder of its own, given to its sessions as CLAUDE_CONFIG_DIR, that links to
+/// every entry of "home" but the login. Gives its id.
+pub fn Book.add_api(mut b: Book, conn: ApiConn, key: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+    if b.ids(.Claude).len() >= MAX_ACCOUNTS { fail Refused { message: "保存できるアカウントは $MAX_ACCOUNTS 個までです。" } }
+    let id = gasho.managed.random_uuid()
+    let dir = b.dir(.Claude, id)
+    let key_file = b.key_file(id)
+    let why = b.make_api_folder(dir, key_file, key)
+    if why is .Some(e) {
+        gasho.util.log("cannot make the folder $dir of an API connection $e")
+        let _ = try std.sys.Fs.remove_tree(dir)
+        let _ = try std.sys.Fs.remove(key_file)
+        fail Refused { message: "API 接続のフォルダーを用意できませんでした。" }
+    }
+    let a = b.agent_saved(.Claude)
+    a.accounts.push(id.clone())
+    let _ = a.api.put(id.clone(), conn.clone())
+    match try { b.change(.Claude, move a)? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            gasho.util.log(e.message)
+            let _ = try std.sys.Fs.remove_tree(dir)
+            let _ = try std.sys.Fs.remove(key_file)
+            fail Refused { message: NO_SAVE.clone() }
+        }
+    }
+    gasho.util.log("saved an API connection of Claude Code ($id)")
+    b.changed = true
+    id
+}
+
+/// The folder and key of a new API connection; Some(why) when they cannot be made.
+priv fn Book.make_api_folder(b: Book, dir: str, key_file: str, key: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    match try { gasho.fsx.make_dirs(dir, 448u32)? } { .Ok(_) => {}, .Err(e) => { return .Some("${e.kind}") } }
+    // Claude Code asks a folder without it to go through its first start (the theme, the login): also where "home"
+    // never did.
+    match try { gasho.terminals.write_private(gasho.util.join(dir, ".claude.json"), "{\"hasCompletedOnboarding\":true}\n")? } {
+        .Ok(_) => {}
+        .Err(e) => { return .Some(e.message.clone()) }
+    }
+    b.answer_first_start(dir)
+    match try { link_shared(b.home_dir(.Claude), dir, claude_own())? } { .Ok(_) => {}, .Err(e) => { return .Some("${e.kind}") } }
+    match try { write_key(key_file, key)? } { .Ok(_) => {}, .Err(e) => { return .Some("${e.kind}") } }
+    .None
+}
+
+/// Forgets an API connection, with its folder and its key.
+pub fn Book.remove_api(mut b: Book, id: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Refused } {
+    if !b.is_api(id) { fail Refused { message: "その API 接続は保存されていません。" } }
+    let a = b.agent_saved(.Claude)
+    a.accounts = without_id(a.accounts, id)
+    let _ = a.api.remove(id.clone())
+    match try { b.change(.Claude, move a)? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            gasho.util.log(e.message)
+            fail Refused { message: NO_SAVE.clone() }
+        }
+    }
+    let dir = b.dir(.Claude, id)
+    match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $dir ${e.kind}") }
+    let key_file = b.key_file(id)
+    match try { std.sys.Fs.remove(key_file)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $key_file ${e.kind}") }
+    gasho.util.log("removed the API connection $id")
+    b.changed = true
+}

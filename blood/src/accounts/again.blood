@@ -1,0 +1,388 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Starting, keeping and giving up logins (accounts.rs login_start, keep_login; accounts/again.rs, 4rtofl/Gasho.Epic#1446:
+// logging in to an account that is listed already renews its row's login, and no row is added).
+
+namespace gasho.accounts
+
+priv fn say_cannot_remove(dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $dir ${e.kind}") }
+}
+
+/// The first part of starting a login: gives up the one under way, and makes the folder of the account to be.
+pub fn Book.login_begin(mut b: Book, agent: Agent) -> LoginJob needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+    if b.ids(agent).len() >= MAX_ACCOUNTS { fail Refused { message: "保存できるアカウントは $MAX_ACCOUNTS 個までです。" } }
+    // One login per agent: the one under way is given up.
+    b.give_up_agent(agent)
+    let id = gasho.managed.random_uuid()
+    let dir = b.dir(agent, id)
+    match try { gasho.fsx.make_dirs(dir, 448u32)? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            gasho.util.log("cannot make $dir ${e.kind}")
+            fail Refused { message: NO_ACCOUNT_FOLDER.clone() }
+        }
+    }
+    LoginJob { agent: agent, login_id: gasho.managed.random_uuid(), id: id.clone(), dir: dir.clone(), env: b.env(agent, id), o: b.o.clone() }
+}
+
+priv fn Book.give_up_agent(mut b: Book, agent: Agent) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    for i in 0..b.logins.len() {
+        if b.logins[i].agent == agent {
+            match try b.logins.remove(i) { .Ok(l) => end_login(move l), .Err(_) => {} }
+            return
+        }
+    }
+}
+
+/// Stops a login's CLI (its thread), and takes its folder away.
+pub fn end_login(move l: Login) needs { std.sys.Fs, gasho.c.C } {
+    if l.commands >= 0i32 {
+        let _ = gasho.c.C.fd_write(l.commands, std.bytes.of_str("X\n"))
+        gasho.c.C.fd_close(l.commands)
+    }
+    if !l.dir.is_empty() { let _ = try std.sys.Fs.remove_tree(l.dir) }
+}
+
+/// Takes the login's CLI failing to start: its folder goes.
+pub fn Book.login_not_started(b: Book, job: LoginJob) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove_tree(job.dir)
+}
+
+/// Lists the login whose CLI showed its URL. `commands` is the pipe its thread takes commands from (-1 for none).
+pub fn Book.login_shown(mut b: Book, job: LoginJob, shown: Shown, commands: i32) -> gasho.proto.AccountLogin needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    b.give_up_agent(job.agent)
+    let login = gasho.proto.AccountLogin {
+        error: .None
+        login_id: job.login_id.clone()
+        needs_code: shown.needs_code
+        started_at: gasho.time.now_ms()
+        url: shown.url.clone()
+        user_code: shown.user_code.clone()
+    }
+    gasho.util.log("logging a new account of ${job.agent.label()} in")
+    b.logins.push(Login { agent: job.agent, shown: login.clone(), id: job.id.clone(), dir: job.dir.clone(), commands: commands, ended: false })
+    b.changed = true
+    login
+}
+
+priv fn Book.login_at(b: Book, login_id: str) -> Option<u64> {
+    for i in 0..b.logins.len() {
+        if b.logins[i].shown.login_id == login_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Book.login_cancel(mut b: Book, login_id: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Refused } {
+    match b.login_at(login_id) {
+        .Some(i) => {
+            let l = match try b.logins.remove(i) { .Ok(l) => move l, .Err(_) => { fail Refused { message: NO_LOGIN.clone() } } }
+            gasho.util.log("a login of ${l.agent.label()} was given up")
+            end_login(move l)
+            b.changed = true
+        }
+        .None => { fail Refused { message: NO_LOGIN.clone() } }
+    }
+}
+
+/// Gives a login up when the person does not finish it (LOGIN_TIMEOUT).
+pub fn Book.login_timed_out(mut b: Book, login_id: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if b.login_at(login_id) is .Some(i) {
+        let l = match try b.logins.remove(i) { .Ok(l) => move l, .Err(_) => { return } }
+        let label = l.agent.label()
+        end_login(move l)
+        gasho.util.log("a login of $label was given up: it took too long")
+        b.changed = true
+    }
+}
+
+/// The login that takes a code (`login_code`): its agent and its thread's pipe.
+pub struct CodeTo {
+    pub agent: Agent
+    pub login_id: str
+    pub code: str
+    pub commands: i32
+}
+
+pub fn Book.code_for(b: Book, login_id: str, code: str) -> CodeTo fails { Refused } {
+    let code = gasho.js.trim(code)
+    let bad = code.is_empty() || code.len() > 1000
+    let i: u64 = 0
+    while i < code.len() {
+        let c = code.byte(i)
+        if c < 0x20u8 || c == 0x7fu8 || (c == 0xc2u8 && i + 1 < code.len() && code.byte(i + 1) < 0xa0u8) { bad = true }
+        i += 1
+    }
+    if bad { fail Refused { message: "コードが正しくありません。" } }
+    for l in b.logins {
+        if l.shown.login_id == login_id && !l.ended {
+            if l.agent == Agent.Codex { fail Refused { message: "Codex のログインには、コードを送りません。" } }
+            return CodeTo { agent: l.agent, login_id: l.shown.login_id.clone(), code: code.clone(), commands: l.commands }
+        }
+    }
+    fail Refused { message: NO_LOGIN.clone() }
+}
+
+/// Marks a login failed: it stays listed with why, until it is given up or another starts.
+pub fn Book.login_failed(mut b: Book, agent: Agent, login_id: str, error: str, ended: bool) needs { gasho.c.C } {
+    if b.login_at(login_id) is .Some(i) {
+        let l = match try b.logins.remove(i) { .Ok(l) => move l, .Err(_) => { return } }
+        l.shown.error = .Some(error.clone())
+        if ended {
+            l.ended = true
+            if l.commands >= 0i32 {
+                let _ = gasho.c.C.fd_write(l.commands, std.bytes.of_str("X\n"))
+                gasho.c.C.fd_close(l.commands)
+                l.commands = -1i32
+            }
+        }
+        let _ = try b.logins.insert(i, move l)
+    }
+    b.changed = true
+}
+
+/// What is asked of the CLIs once a login ended well.
+pub struct ProbeJob {
+    pub agent: Agent
+    pub login_id: str
+    /// The account to be.
+    pub row: Row
+    /// The accounts added from Gasho that are no API connections.
+    pub rows: Vec<Row>
+    pub default: str
+    pub home: Row
+    pub o: Options
+}
+
+pub struct Probed {
+    pub agent: Agent
+    pub login_id: str
+    pub state: AccountState
+    /// Whose login it is, when that can be told.
+    pub identity: Option<Vec<str>>
+    /// The account listed that has that login.
+    pub same: Option<str>
+}
+
+/// The login ended: what is to be asked about it.
+pub fn Book.probe_job(mut b: Book, agent: Agent, login_id: str) -> ProbeJob needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let at = match b.login_at(login_id) {
+        .Some(i) => i
+        .None => { fail Refused { message: NO_LOGIN.clone() } }
+    }
+    if b.logins[at].agent != agent || b.logins[at].dir.is_empty() { fail Refused { message: NO_LOGIN.clone() } }
+    let l = match try b.logins.remove(at) { .Ok(l) => move l, .Err(_) => { fail Refused { message: NO_LOGIN.clone() } } }
+    l.ended = true
+    let id = l.id.clone()
+    let _ = try b.logins.insert(at, move l)
+    let rows: Vec<Row> = []
+    for x in b.agent_saved(agent).accounts {
+        if !(agent == Agent.Claude && b.is_api(x)) { rows.push(b.row(agent, x)) }
+    }
+    ProbeJob { agent: agent, login_id: login_id.clone(), row: b.row(agent, id), rows: rows, default: b.default_id(agent), home: b.row(agent, HOME), o: b.o.clone() }
+}
+
+pub fn probe(job: ProbeJob) -> Probed needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let state = read_state(job.o, job.agent, job.row)
+    let identity: Option<Vec<str>> = .None
+    let same: Option<str> = .None
+    if state.status == gasho.proto.AgentStatus.Available {
+        // Before the folder is linked to "home"'s entries: what is asked of the CLI is of the login alone.
+        identity = identity_of(job.o, job.agent, job.row)
+        if identity is .Some(i) { same = same_account(job.o, job.agent, i.clone(), job.rows, job.default, job.home) }
+    }
+    Probed { agent: job.agent, login_id: job.login_id.clone(), state: state, identity: identity, same: same }
+}
+
+/// Saves the account a login logged in, with a link for each entry of "home"; or, when that account is listed already,
+/// renews its login.
+pub fn Book.keep_login(mut b: Book, probed: Probed) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let agent = probed.agent
+    let at = match b.login_at(probed.login_id) {
+        .Some(i) => i
+        .None => { fail Refused { message: NO_LOGIN.clone() } }
+    }
+    let id = b.logins[at].id.clone()
+    let dir = b.logins[at].dir.clone()
+    if dir.is_empty() { fail Refused { message: NO_LOGIN.clone() } }
+    if probed.state.status != gasho.proto.AgentStatus.Available {
+        fail Refused { message: "${agent.label()} にログインできませんでした。" }
+    }
+    if probed.same is .Some(same) {
+        if probed.identity is .Some(identity) {
+            if same == HOME || b.can_renew(agent, dir) {
+                // From here, the folder is no longer the login's: given up now, it would take the row's away.
+                let l = match try b.logins.remove(at) { .Ok(l) => move l, .Err(_) => { fail Refused { message: NO_LOGIN.clone() } } }
+                l.dir = "".clone()
+                let _ = try b.logins.insert(at, move l)
+                if same == HOME {
+                    say_cannot_remove(dir)
+                } else {
+                    match try { b.renew(agent, same, dir, identity)? } {
+                        .Ok(_) => {}
+                        .Err(e) => {
+                            let _ = try std.sys.Fs.remove_tree(dir)
+                            fail Refused { message: e.message.clone() }
+                        }
+                    }
+                    let email = probed.state.email.clone()
+                    let _ = b.states.put(state_key(agent, same), probed.state.clone())
+                    if agent == Agent.Claude { b.login_renewed(same, email) }
+                }
+                if b.login_at(probed.login_id) is .Some(i) {
+                    match try b.logins.remove(i) {
+                        .Ok(l) => { if l.commands >= 0i32 { gasho.c.C.fd_close(l.commands) } }
+                        .Err(_) => {}
+                    }
+                }
+                gasho.util.log("logged ${agent.label()} in again to the account $same: none is added")
+                b.changed = true
+                return
+            }
+        }
+    }
+    let linked = b.clean_login_folder(agent, dir)
+    if linked is .Some(e) {
+        gasho.util.log("cannot make the folder $dir of the account $e")
+        fail Refused { message: "アカウントのフォルダーを用意できませんでした。" }
+    }
+    // Its CLI has ended: what the login wrote in .claude.json is there, and stays.
+    if agent == Agent.Claude { b.answer_first_start(dir) }
+    if b.ids(agent).len() >= MAX_ACCOUNTS { fail Refused { message: "保存できるアカウントは $MAX_ACCOUNTS 個までです。" } }
+    let a = b.agent_saved(agent)
+    a.accounts.push(id.clone())
+    if probed.identity is .Some(i) { let _ = a.identities.put(id.clone(), i.clone()) }
+    match try { b.change(agent, move a)? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            gasho.util.log(e.message)
+            fail Refused { message: NO_SAVE.clone() }
+        }
+    }
+    let _ = b.states.put(state_key(agent, id), probed.state.clone())
+    if b.login_at(probed.login_id) is .Some(i) {
+        match try b.logins.remove(i) {
+            .Ok(l) => { if l.commands >= 0i32 { gasho.c.C.fd_close(l.commands) } }
+            .Err(_) => {}
+        }
+    }
+    gasho.util.log("saved a new account of ${agent.label()} ($id)")
+    b.changed = true
+}
+
+/// Leaves in the folder of a new account only its own entries, and links "home"'s. Some(why) when it cannot.
+priv fn Book.clean_login_folder(b: Book, agent: Agent, dir: str) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    for level in agent.levels() {
+        let here = if level.dir.is_empty() { dir.clone() } else { gasho.util.join(dir, level.dir) }
+        match try { keep_only(here, level.own)? } { .Ok(_) => {}, .Err(e) => { return .Some("${e.kind}") } }
+    }
+    match try { b.link_home(agent, dir)? } { .Ok(_) => {}, .Err(e) => { return .Some("${e.kind}") } }
+    .None
+}
+
+/// Whether the login made in `dir` can be given to a row: it is in its file, or its CLI finds it by the folder's name.
+pub fn Book.can_renew(b: Book, agent: Agent, dir: str) -> bool needs { std.sys.Fs } {
+    agent == Agent.Claude || is_file(gasho.util.join(dir, agent.login_file()))
+}
+
+/// Gives the .claude.json `own` of a row the account that `new`, of a login of the same account, names, where it names
+/// another or shows another plan. The rest of `own` stays.
+priv fn take_account(new: str, own: str) needs { std.sys.Fs, std.sys.Random, gasho.c.C } fails { Refused } {
+    let account = match json_object(new)? {
+        .Some(n) => match n.get("oauthAccount") {
+            .Some(a) => a.clone()
+            .None => { return }
+        }
+        .None => { return }
+    }
+    let all = match json_object(own)? { .Some(a) => a, .None => gasho.json.object_new() }
+    let same = true
+    for k in ["accountUuid", "organizationUuid", "planDisplayName"] {
+        let old: Option<gasho.json.Value> = match all.get("oauthAccount") { .Some(a) => a.get(k), .None => .None }
+        let fresh = account.get(k)
+        match old {
+            .Some(x) => match fresh {
+                .Some(y) => if !x.same(y) { same = false },
+                .None => same = false
+            }
+            .None => if fresh.is_some() { same = false }
+        }
+    }
+    if same { return }
+    all.set("oauthAccount", move account)
+    write_claude_json(own, all)?
+}
+
+/// Gives the account `id` the login of the same account made in `dir`, which is taken away (or made another name of the
+/// account's folder). When it fails, the account keeps the login it had, or has the new one.
+pub fn Book.renew(mut b: Book, agent: Agent, id: str, dir: str, identity: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+    if !b.has(agent, id) { fail Refused { message: NO_ACCOUNT.clone() } }
+    let own = b.dir(agent, id)
+    let from = gasho.util.join(dir, agent.login_file())
+    let to = gasho.util.join(own, agent.login_file())
+    let in_file = is_file(from)
+    if in_file {
+        let why: Option<str> = .None
+        match try { gasho.fsx.make_dirs(gasho.util.parent(to), 448u32)? } {
+            .Ok(_) => match try { std.sys.Fs.rename(from, to)? } { .Ok(_) => {}, .Err(e) => why = .Some("${e.kind}") }
+            .Err(e) => why = .Some("${e.kind}")
+        }
+        if why is .Some(e) {
+            gasho.util.log("cannot renew the login of $id $e")
+            fail Refused { message: NO_RENEWAL.clone() }
+        }
+    }
+    if agent == Agent.Claude {
+        match try { take_account(gasho.util.join(dir, ".claude.json"), gasho.util.join(own, ".claude.json"))? } {
+            .Ok(_) => {}
+            .Err(e) => gasho.util.log("cannot copy the account of the login to $id ${e.message}")
+        }
+    }
+    if agent == Agent.Claude && (std.os.target() is .MacOs || !in_file) {
+        match try { b.name_folder(id, dir, identity)? } {
+            .Ok(_) => { return }
+            .Err(e) => {
+                gasho.util.log("cannot renew the login of $id ${e.message}")
+                fail Refused { message: NO_RENEWAL.clone() }
+            }
+        }
+    }
+    say_cannot_remove(dir)
+    let known = match b.agent_saved(agent).identities.get_cloned_str(id) {
+        .Some(k) => std.text.join(k, "\n") == std.text.join(identity, "\n")
+        .None => false
+    }
+    if !known {
+        let a = b.agent_saved(agent)
+        let _ = a.identities.put(id.clone(), identity.clone())
+        // It has its login all the same.
+        match try { b.change(agent, move a)? } { .Ok(_) => {}, .Err(e) => gasho.util.log(e.message) }
+    }
+}
+
+/// Makes `dir`, the folder a login of Claude Code's account `id` was made in, a link to the account's folder, and the
+/// name its sessions are given from now on.
+priv fn Book.name_folder(mut b: Book, id: str, dir: str, identity: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let parts = gasho.util.components(dir)
+    if parts.is_empty() { fail Refused { message: "no name" } }
+    let name = parts[parts.len() - 1].clone()
+    match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => { fail Refused { message: "${e.kind}" } } }
+    match try { std.sys.Fs.symlink(id, dir)? } { .Ok(_) => {}, .Err(e) => { fail Refused { message: "${e.kind}" } } }
+    let before = b.agent_saved(.Claude)
+    let a = b.agent_saved(.Claude)
+    let names = a.names.get_cloned_str(id) ?? Vec.new()
+    names.push(name.clone())
+    let _ = a.names.put(id.clone(), move names)
+    let _ = a.identities.put(id.clone(), identity.clone())
+    match try { b.change(.Claude, move a)? } {
+        .Ok(_) => {}
+        .Err(e) => {
+            // The account goes by the name it had, as accounts.json still says.
+            b.saved.claude = move before
+            let _ = try std.sys.Fs.remove(dir)
+            fail Refused { message: e.message.clone() }
+        }
+    }
+}

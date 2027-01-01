@@ -24,18 +24,16 @@ pub fn sessions_gone(mut d: gasho.daemon.Daemon, gone: Vec<str>) {
     note_unported(mut d, "sessions_gone (daemon/orchestration, screen, browsers)")
 }
 
-// ---- accounts ---------------------------------------------------------------------------------------------------
+// ---- accounts (gasho.daemon.accounts) --------------------------------------------------------------------------
 
-/// accounts.rs claude_list_env: the environment `claude agents --json` is run with. unported: the accounts.
-pub fn claude_list_env(mut d: gasho.daemon.Daemon) -> Vec<str> {
-    note_unported(mut d, "claude_list_env (accounts)")
-    Vec.new()
+/// accounts.rs claude_list_env: the environment `claude agents --json` is run with, that of the default account.
+pub fn claude_list_env(mut d: gasho.daemon.Daemon) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    gasho.daemon.accounts.claude_list_env(d, .None)
 }
 
-/// The environment of the account a session runs with (title_turn). unported: the accounts.
-pub fn claude_env_of(mut d: gasho.daemon.Daemon, session_id: str) -> Vec<str> {
-    note_unported(mut d, "claude_account_of and the accounts' environment")
-    Vec.new()
+/// The environment of the account a session runs with (title_turn).
+pub fn claude_env_of(mut d: gasho.daemon.Daemon, session_id: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    d.accounts.book.prepare(.Claude, gasho.daemon.accounts.claude_account_of(d, session_id))
 }
 
 // ---- codex, acp, antigravity ------------------------------------------------------------------------------------
@@ -196,31 +194,14 @@ pub fn told_with_prompt(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) -
 /// g2/simplify.rs TOLD.
 const SIMPLIFY_TOLD: str = "利用者は「回答を簡略化」をオンにしている。この指示と一緒に届いた発言への返答だけは、次のように書く。(1) 初めの 1〜2 文で、結論か答えを書く。(2) 続けるのは、それが無いと利用者が判断や操作を誤る点だけにし、箇条書きで 3 つまでにする。(3) 聞かれていない背景・例・言い換え・別の案・補足は書かない。(4) G2RUSL の動くカード（g2_check の札）を置かず、その代わりの表・文字で描いた絵・長い説明も足さない。図（gasho-ui）の使い方は、いつもと同じにする。(5) 頼まれた成果物（コード・文書・一覧など）と作業の中身は、短くせず、いつもと同じにする。この指示そのものには触れない。"
 
-// ---- accounts: what asleep.rs asks (accounts.rs). Only "home", the account every machine has, is known. ------------
+// ---- accounts: what asleep.rs asks (accounts.rs) ---------------------------------------------------------------
 
-/// accounts.rs claude_account_of. unported: the API connections a conversation ran with and the default account.
+/// accounts.rs claude_account_of.
 pub fn claude_account_of(d: gasho.daemon.Daemon, session_id: str) -> str {
-    if d.sessions.managed.find(session_id) is .Some(k) {
-        if d.sessions.managed.list[k].account is .Some(a) { return a.clone() }
-    }
-    "home".clone()
+    gasho.daemon.accounts.claude_account_of(d, session_id)
 }
 
-/// accounts.rs account_to_start: `asked`, else `otherwise`, else the default. unported: the accounts besides "home".
-pub fn account_to_start(agent: Option<gasho.proto.AgentKind>, asked: Option<str>, otherwise: Option<str>) -> Result<str, str> {
-    match asked {
-        .Some(a) => if a == "home" { .Ok(a.clone()) } else { .Err("unported: the accounts of Claude Code (accounts)".clone()) }
-        .None => .Ok(match otherwise { .Some(o) => o.clone(), .None => "home".clone() })
-    }
+/// accounts.rs account_to_start: `asked`, else `otherwise`, else the default.
+pub fn account_to_start(d: gasho.daemon.Daemon, agent: Option<gasho.proto.AgentKind>, asked: Option<str>, otherwise: Option<str>) -> Result<str, str> {
+    gasho.daemon.accounts.account_to_start(d, agent, asked, otherwise)
 }
-
-/// accounts.rs is_api. unported: the accounts besides "home".
-pub fn account_is_api(account: str) -> Result<bool, str> {
-    if account == "home" { .Ok(false) } else { .Err("unported: the accounts of Claude Code (accounts)".clone()) }
-}
-
-/// accounts.rs logged_in. unported: the accounts.
-pub fn account_logged_in(account: str) -> Result<bool, str> {
-    .Err("unported: whether an account is logged in (accounts)".clone())
-}
-

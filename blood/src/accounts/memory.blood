@@ -1,0 +1,183 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Where Claude Code's sessions of an account besides "home" keep their memory (accounts/memory.rs,
+// 4rtofl/Gasho.Epic#1744). Claude Code tells such a session a path through its CLAUDE_CONFIG_DIR, whose projects/ is a
+// link into ~/.claude, and asks the person each time it writes there, in auto mode too. Given the folder itself (the
+// setting autoMemoryDirectory) it does not ask.
+//
+// The folder must be the one Claude Code picks with "home", or what the person had it remember is not seen: its name is
+// made here as Claude Code 2.1.358 makes it (docs/accounts.md tells the rules and how they were checked), and where
+// that is not sure, none is given and Claude Code goes on asking.
+
+namespace gasho.accounts
+
+/// The setting of Claude Code that names the folder.
+pub const MEMORY_SETTING: str = "autoMemoryDirectory"
+/// The longest name Claude Code gives a project's folder: it cuts a longer one, and puts a hash after it.
+const LONGEST_NAME: u64 = 200u64
+
+/// What moves or names the memory's folder in Claude Code's environment.
+pub fn moved_by() -> Vec<str> {
+    ["CLAUDE_CODE_PROJECT_DIR_NAME", "CLAUDE_CODE_REMOTE_MEMORY_DIR", "CLAUDE_COWORK_MEMORY_PATH_OVERRIDE"]
+}
+
+/// What Claude Code takes a folder to be part of.
+priv struct Project {
+    /// The top of the working tree the folder is in, else the folder itself.
+    top: str
+    /// The path the memory's folder is named after.
+    named_after: str
+}
+
+priv fn real(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !gasho.fsx.exists(path) { return .None }
+    match try { std.sys.Fs.resolve(path)? } { .Ok(p) => .Some(p.clone()), .Err(_) => .None }
+}
+
+/// The memory folder, in the folder `claude_home` of "home", of a session started in `cwd` with `env` ("NAME=value").
+/// None when Claude Code's own name for it is not sure, or when the person set a memory folder (`--settings`, which it
+/// is given in, would win over theirs).
+pub fn memory_dir(claude_home: str, cwd: str, env: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    for name in moved_by() {
+        let prefix = "$name="
+        for e in env {
+            if e.starts_with(prefix) && e.len() > prefix.len() { return .None }
+        }
+    }
+    let cwd = match real(cwd) { .Some(c) => c, .None => { return .None } }
+    let project = match project_of(cwd) { .Some(p) => p, .None => { return .None } }
+    let folders: Vec<str> = []
+    let dir = cwd.clone()
+    while gasho.util.is_inside(dir, project.top) {
+        folders.push(dir.clone())
+        let up = gasho.util.parent(dir)
+        if up == dir { break }
+        dir = up.clone()
+    }
+    folders.push(project.named_after.clone())
+    let settings: Vec<str> = [gasho.util.join(claude_home, "settings.json")]
+    for folder in folders {
+        for name in ["settings.json", "settings.local.json"] {
+            settings.push(gasho.util.join(gasho.util.join(folder, ".claude"), name))
+        }
+    }
+    for file in settings {
+        if may_set_memory(file) { return .None }
+    }
+    // Without a link on the way: that is what Claude Code asks about.
+    let projects = match real(gasho.util.join(claude_home, "projects")) { .Some(p) => p, .None => { return .None } }
+    let named = match name_of(project.named_after) { .Some(n) => n, .None => { return .None } }
+    .Some(gasho.util.join(gasho.util.join(projects, named), "memory"))
+}
+
+/// The project of the real path `cwd`. None when what git keeps there does not say it plainly.
+priv fn project_of(cwd: str) -> Option<Project> needs { std.sys.Fs } {
+    let dir = cwd.clone()
+    loop {
+        let dot = gasho.util.join(dir, ".git")
+        match try std.sys.Fs.stat(dot) {
+            .Ok(st) => {
+                let named_after = "".clone()
+                if st.kind == .Dir {
+                    named_after = dir.clone()
+                } else if st.kind == .File {
+                    match named_by_git_file(dir, dot) {
+                        .Some(n) => named_after = n.clone()
+                        .None => { return .None }
+                    }
+                } else {
+                    return .None
+                }
+                return .Some(Project { top: dir.clone(), named_after: named_after })
+            }
+            .Err(e) => {
+                if !gasho.fsx.not_found(e) { return .None }
+            }
+        }
+        let up = gasho.util.parent(dir)
+        if up == dir || up.is_empty() { break }
+        dir = up.clone()
+    }
+    .Some(Project { top: cwd.clone(), named_after: cwd.clone() })
+}
+
+/// A path written in a file of git's, relative to `base`.
+priv fn path_in(base: str, text: str) -> Option<str> {
+    let t = gasho.js.trim(text)
+    if t.is_empty() { .None } else { .Some(gasho.util.resolve_in(base, t)) }
+}
+
+priv fn file_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    gasho.fsx.read_text(path)
+}
+
+/// What the memory is named after in `dir`, whose `.git` is the file `dot`: `dir` itself in a submodule; in a worktree
+/// the main one, or the git folder when that is not a `.git` (a bare repository's, a submodule's in .git/modules).
+priv fn named_by_git_file(dir: str, dot: str) -> Option<str> needs { std.sys.Fs } {
+    let text = match file_text(dot) { .Some(t) => t, .None => { return .None } }
+    let first = text.split("\n")[0].clone()
+    if !first.starts_with("gitdir:") { return .None }
+    let to = match path_in(dir, first[7..first.len()].clone()) { .Some(p) => p, .None => { return .None } }
+    let git_dir = match real(to) { .Some(p) => p, .None => { return .None } }
+    let common = "".clone()
+    let read: Option<str> = try { std.sys.Fs.read_text(gasho.util.join(git_dir, "commondir"))? }
+    match read {
+        .Some(c) => {
+            let p = match path_in(git_dir, c) { .Some(p) => p, .None => { return .None } }
+            match real(p) {
+                .Some(r) => common = r.clone()
+                .None => { return .None }
+            }
+        }
+        .None => {
+            // Not there: a submodule. Anything else: not sure.
+            if there(gasho.util.join(git_dir, "commondir")) { return .None }
+            return .Some(dir.clone())
+        }
+    }
+    // Claude Code takes a worktree for its repository's only when the repository knows it at this place.
+    let back = match file_text(gasho.util.join(git_dir, "gitdir")) { .Some(t) => t, .None => { return .None } }
+    let back = match path_in(git_dir, back) { .Some(p) => p, .None => { return .None } }
+    let back = match real(back) { .Some(p) => p, .None => { return .None } }
+    if gasho.util.parent(git_dir) != gasho.util.join(common, "worktrees") || back != dot { return .None }
+    let last = gasho.util.components(common)
+    if !last.is_empty() && last[last.len() - 1] == ".git" {
+        .Some(gasho.util.parent(common))
+    } else {
+        .Some(common.clone())
+    }
+}
+
+/// Claude Code's name for the folder of the project at `path`: a "-" for each UTF-16 unit that is not an ASCII letter
+/// or digit. None for one it would cut.
+pub fn name_of(path: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+            out.push_byte(b)
+        } else if b < 0x80u8 || b >= 0xc0u8 {
+            // A character above U+FFFF (4 bytes of UTF-8) is two UTF-16 units.
+            out.push_byte('-')
+            if b >= 0xf0u8 { out.push_byte('-') }
+        }
+        i += 1
+    }
+    let name = std.text.from_utf8_lossy(out.view_of())
+    if name.len() <= LONGEST_NAME { .Some(name) } else { .None }
+}
+
+/// Whether the settings in `file` set the memory's folder, or cannot be read to tell.
+pub fn may_set_memory(file: str) -> bool needs { std.sys.Fs } {
+    let read: Option<str> = try { std.sys.Fs.read_text(file)? }
+    match read {
+        .Some(text) => match try gasho.json.parse(text) {
+            .Ok(v) => v.get(MEMORY_SETTING).is_some()
+            .Err(_) => true
+        }
+        .None => there(file)
+    }
+}

@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/session_run/tests.rs, the accounts: how a session's agent is run for a daemon part. The accounts are loaded as
+// in sessions_accounts_launch_tests.blood.
+
+namespace gasho.daemon.sessions
+
+const SR_KEY: str = "sk-gasho-test-key-not-real"
+
+priv fn sr_daemon(f: LtFix, account: str) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let d = sl_loaded(f)
+    d.sessions.tracked.push(new_session("s1", "/w"))
+    lt_add(mut d, "s1", "t", 1i64, "/w", "s1")
+    d.sessions.managed.list[0].account = .Some(account.clone())
+    d
+}
+
+priv fn sr_value(env: Vec<str>, name: str) -> Option<str> {
+    let head = "$name="
+    for e in env {
+        if e.starts_with(head) { return .Some(e[head.len()..e.len()].clone()) }
+    }
+    .None
+}
+
+// Rust: session_run::tests::a_session_of_an_api_connection_runs_with_its_url_and_key_only
+test "a session of an api connection runs with its url and key only" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let f = lt_fix(tmp.path().clone())
+        let first = sl_loaded(f)
+        let id = sa_api_at(mut first)
+        let d = sr_daemon(f, id)
+        let folder = ""
+        match plugin_run(mut d, "s1") {
+            .Spec(spec) => {
+                assert sr_value(spec.env, "ANTHROPIC_BASE_URL") == .Some("https://api.example.com".clone())
+                assert sr_value(spec.env, "ANTHROPIC_AUTH_TOKEN") == .Some(SR_KEY.clone())
+                folder = sr_value(spec.env, "CLAUDE_CONFIG_DIR") ?? "".clone()
+            }
+            .Not(_) => assert false
+        }
+        assert folder.ends_with(id)
+        // What the daemon part is told holds neither.
+        let told = ""
+        for s in plugin_sessions(mut d) { told.push(gasho.json.write(gasho.proto.SessionInfo.write(s.clone()))) }
+        assert !told.contains(SR_KEY) && !told.contains(folder) && !told.contains("example.com")
+        // Without its key, it does not run with another login.
+        std.sys.Fs.remove("${d.cfg.accounts_state_dir()}/accounts/api-keys/$id")?
+        let reason = match plugin_run(mut d, "s1") {
+            .Not(why) => why.clone()
+            .Spec(_) => "".clone()
+        }
+        assert reason.contains("API 接続のキー")
+        let wire = plugin_run_wire(mut d, "s1")
+        assert !wire.ok && wire.reason == .Some(reason.clone())
+    }
+}
+
+priv fn sa_api_at(mut d: gasho.daemon.Daemon) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let added = try {
+        let conn = gasho.accounts.checked_api("Local", "https://api.example.com", "qwen", .None)?
+        d.accounts.book.add_api(conn, SR_KEY)?
+    }
+    match added {
+        .Ok(id) => id.clone()
+        .Err(_) => {
+            assert false
+            "".clone()
+        }
+    }
+}
+
+// Rust: session_run::tests::a_session_of_an_account_logged_out_says_why_it_does_not_run
+test "a session of an account logged out says why it does not run" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let f = lt_fix(tmp.path().clone())
+        let d = sr_daemon(f, SA_ACCOUNT)
+        let folder = match plugin_run(mut d, "s1") {
+            .Spec(spec) => sr_value(spec.env, "CLAUDE_CONFIG_DIR") ?? "".clone()
+            .Not(_) => "".clone()
+        }
+        assert folder.ends_with(SA_ACCOUNT)
+        let _ = d.accounts.book.states.put(gasho.accounts.state_key(.Claude, SA_ACCOUNT), gasho.accounts.AccountState { status: .LoginRequired, email: .None, plan: .None })
+        let reason = match plugin_run(mut d, "s1") {
+            .Not(why) => why.clone()
+            .Spec(_) => "".clone()
+        }
+        assert reason.contains("Claude Code にログインしていません")
+        assert !reason.contains(SA_ACCOUNT)
+        let wire = plugin_run_wire(mut d, "s1")
+        assert !wire.ok && wire.reason == .Some(reason.clone())
+    }
+}

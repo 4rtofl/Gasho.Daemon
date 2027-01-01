@@ -288,7 +288,8 @@ priv fn view_managed(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.S
     sessions[i].orchestration = if m.orchestration && !m.switched.off { .Some(true) } else { .None }
     sessions[i].account = match m.account { .Some(a) => .Some(a.clone()), .None => .None }
     sessions[i].reaction_id = match m.reaction_id { .Some(r) => .Some(r.clone()), .None => .None }
-    // unported: cvp (accounts), automation_id (automations).
+    sessions[i].cvp = gasho.daemon.accounts.session_cvp(d, match m.account { .Some(a) => .Some(a.clone()), .None => .None })
+    // unported: automation_id (automations).
     if m.hibernated is .Some(h) {
         hibernated_info(d, id, h, mut sessions, i)
     } else if pending > 0u64 && d.sessions.launch.resume_blocked.contains(m.terminal) {
