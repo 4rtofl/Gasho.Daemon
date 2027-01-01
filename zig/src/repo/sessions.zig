@@ -3,8 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! What the parts of this area need of the sessions, which the session, codex and agents areas keep. session.init sets
-//! `d.repo.sessions` (before repo.init); until then, what needs them fails with "unported: …". What is returned lives
-//! in the arena given.
+//! `d.repo.sessions` before repo.init. What is returned lives in the arena given.
 
 const std = @import("std");
 const Io = std.Io;

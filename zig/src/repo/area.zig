@@ -7,8 +7,7 @@
 //!
 //! core はこのファイルだけを呼ぶ。この作業のセッションは、このフォルダーの中だけを書く（ARCHITECTURE.md）。
 //!
-//! What needs the sessions goes through `State.sessions` (sessions.zig), which session.init sets; until then it fails
-//! with "unported: …".
+//! What needs the sessions goes through `State.sessions` (sessions.zig), which session.init sets before repo.init.
 
 const std = @import("std");
 const Io = std.Io;
@@ -221,7 +220,7 @@ pub const Service = struct {
         var cwds: []const []const u8 = &.{};
         if (s.sessions()) |x| {
             cwds = try x.cwds(x.ctx, a);
-        } else log("unported: the folders of the sessions are not among those a session can start in", .{});
+        } else log("the folders of the sessions are not among those a session can start in", .{});
         const found = try repos.launchableFolders(a, s.io, s.home, cwds);
         // Not waited for (git runs in every folder), and read again also when the folders are the same: their
         // repositories gain and lose worktrees.
@@ -398,7 +397,8 @@ pub const Service = struct {
     // ---- the Gasho server's requests ------------------------------------------------------------------------------
 
     fn need(s: *Service, comptime what: []const u8) Sessions {
-        return s.sessions() orelse @panic("unported: the sessions, for " ++ what);
+        // session/area.zig sets them before repo.init, so what the daemon runs has them.
+        return s.sessions() orelse @panic("the sessions are not set, for " ++ what);
     }
 
     const Graph = struct { graph: ?p.GitGraph = null, @"error": ?[]const u8 = null };

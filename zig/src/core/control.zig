@@ -293,7 +293,8 @@ pub fn parseRequest(arena: Allocator, v: Value, parse_screen: ?ParseScreenCall, 
 
     // A call of a screen tool (`gasho-daemon mcp`): it only calls; no op here makes a grant or sets a policy.
     if (eq(op, screen_call_op) or eq(op, orchestration_call_op)) {
-        const parse = parse_screen orelse @panic("unported: screen parse_call");
+        // The daemon's control server is always given it (Daemon.startControl).
+        const parse = parse_screen orelse @panic("the control server has no parser of screen calls");
         return parse(arena, op, f.r, why);
     }
 

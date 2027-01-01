@@ -177,7 +177,8 @@ pub const Asleep = struct {
 };
 
 fn host(l: *Launched) Host {
-    return l.asleep.host orelse @panic("unported: the sessions' host is not set");
+    // Wiring.create sets it before anything of the sessions runs.
+    return l.asleep.host orelse @panic("the sessions' host is not set");
 }
 
 fn failed(text: []const u8) CommandResult {

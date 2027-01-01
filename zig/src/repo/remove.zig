@@ -73,7 +73,7 @@ pub fn removeWorktreeIf(s: *Service, arena: Allocator, path: []const u8, branch:
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
     };
-    const sessions = s.sessions() orelse @panic("unported: the sessions of a worktree, for worktree.remove");
+    const sessions = s.sessions() orelse @panic("the sessions are not set, for worktree.remove");
     var r: Removal = .{ .s = s, .arena = arena, .sessions = sessions, .w = w, .force = force, .pushed = pushed, .unused_ms = unused_ms };
     if (try r.used()) |used| return .{ .used = used };
     if (branch) |b| {
@@ -147,7 +147,7 @@ pub fn controlRemoveWorktree(s: *Service, arena: Allocator, dir: []const u8, for
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
     };
-    const sessions = s.sessions() orelse @panic("unported: the sessions of a worktree, for worktree.remove");
+    const sessions = s.sessions() orelse @panic("the sessions are not set, for worktree.remove");
     // Their names as they are before they end: once ended, they are gone from the lists.
     const names = try sessions.names(sessions.ctx, arena);
     const r = try removeWorktree(s, arena, w.path, null, force, &.{});

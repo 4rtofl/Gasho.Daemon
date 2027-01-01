@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! gasho-daemon (main.rs): the commands. `run` is core/daemon.zig; the others are here or in the files they are of.
-//! What is not ported ends with `unported: <command>`.
 
 const std = @import("std");
 const Io = std.Io;

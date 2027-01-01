@@ -28,7 +28,7 @@ const model_catalog = @import("../../session/model_catalog.zig");
 const regex = @import("../../visual/regex.zig");
 const unix = @import("../../terminal_host/unix.zig");
 const mcp = @import("../../visual/mcp.zig");
-const automation_cli = @import("../../system/automation_cli.zig");
+const automations_cli = @import("../../system/automations_cli.zig");
 const mock = @import("mock.zig");
 const login = @import("login.zig");
 const limits = @import("limits.zig");
@@ -1492,6 +1492,65 @@ pub fn controlSocket(a: Allocator, home: []const u8) Allocator.Error!?[]const u8
     return try control.controlSocketOf(a, parent);
 }
 
+/// `gasho-daemon automation` with `args`, its requests sent to the control socket `file`: what it prints. The mock
+/// reads no file and no standard input, and is in no repository.
+fn automationCommand(a: Allocator, io: Io, args: []const []const u8, file: []const u8, why: *Why) error{ Failed, OutOfMemory }![]const u8 {
+    var ran: AutomationRun = .{ .arena = a, .io = io, .file = file };
+    automations_cli.automationCommand(a, args, &.{
+        .context = &ran,
+        .request = AutomationRun.request,
+        .read_file = AutomationRun.readFile,
+        .read_stdin = AutomationRun.readStdin,
+        .out = AutomationRun.out,
+        .resolve = AutomationRun.resolve,
+        .here_repo = AutomationRun.hereRepo,
+    }, why) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Failed, error.Canceled => return error.Failed,
+    };
+    if (ran.failed) return error.OutOfMemory;
+    return ran.printed.items;
+}
+
+const AutomationRun = struct {
+    arena: Allocator,
+    io: Io,
+    file: []const u8,
+    printed: std.ArrayList(u8) = .empty,
+    failed: bool = false,
+
+    fn of(ctx: *anyopaque) *AutomationRun {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn request(ctx: *anyopaque, a: Allocator, req: Value, why: *Why) control.Error!Value {
+        return controlRequest(a, of(ctx).io, of(ctx).file, req, why);
+    }
+
+    fn readFile(_: *anyopaque, a: Allocator, path: []const u8, why: *Why) control.Error![]const u8 {
+        return why.fail(a, "{s}: the mock reads no file", .{path});
+    }
+
+    fn readStdin(_: *anyopaque, a: Allocator, why: *Why) control.Error![]const u8 {
+        return why.fail(a, "the mock reads no standard input", .{});
+    }
+
+    fn out(ctx: *anyopaque, text: []const u8) void {
+        const r = of(ctx);
+        r.printed.appendSlice(r.arena, text) catch {
+            r.failed = true;
+        };
+    }
+
+    fn resolve(_: *anyopaque, a: Allocator, path: []const u8) Allocator.Error![]const u8 {
+        return util.resolve(a, path);
+    }
+
+    fn hereRepo(_: *anyopaque, _: Allocator) control.Error!?[]const u8 {
+        return null;
+    }
+};
+
 /// Sends `req` to the control socket `file` as `gasho-daemon session …` does, and gives its answer.
 fn controlRequest(a: Allocator, io: Io, file: []const u8, req: Value, why: *Why) error{ Failed, OutOfMemory }!Value {
     _ = io;
@@ -1975,7 +2034,7 @@ pub const Session = struct {
                     // Run as Claude Code runs it: allowed without asking in a Reaction's conversation (session_args.rs).
                     var why: Why = .{};
                     const run: error{ Failed, OutOfMemory }![]const u8 = if (s.control) |file|
-                        automation_cli.automationCommand(a, s.io, args, file)
+                        automationCommand(a, s.io, args, file, &why)
                     else
                         why.fail(a, "gasho-daemon is not running: no control socket", .{});
                     if (run) |output| {

@@ -875,16 +875,69 @@ test "the_wait_tells_the_control_socket_with_the_sessions_id_and_the_turn_ends_w
     try testing.expect((try f.results())[1].is_error);
 }
 
-// In a Reaction's conversation the mock runs `gasho-daemon automation edit` (system/automation_cli.zig, not ported yet:
-// that side is not run here). Out of a Reaction's folder it says it is no Reaction's and does nothing.
+/// A control socket that answers the two requests of `gasho-daemon automation edit`, keeping them in `heard`.
+fn automationDaemon(server: *std.Io.net.Server, a: std.mem.Allocator, heard: *std.ArrayList(Value)) void {
+    for (0..2) |_| {
+        var c = server.accept(io) catch return;
+        defer c.close(io);
+        var in: [4096]u8 = undefined;
+        var reader = c.reader(io, &in);
+        const line = reader.interface.takeDelimiterExclusive('\n') catch return;
+        const req = json.parse(a, a.dupe(u8, line) catch return) catch return;
+        heard.append(a, req) catch return;
+        const answer = if (std.mem.eql(u8, str(req, "op"), "automation.list"))
+            "{\"ok\":true,\"active\":true,\"automations\":[{\"id\":\"r1\",\"name\":\"朝\",\"draft\":true,\"enabled\":false}]}\n"
+        else
+            "{\"ok\":true,\"automation\":{\"id\":\"r1\",\"name\":\"朝\",\"enabled\":true}}\n";
+        var out: [4096]u8 = undefined;
+        var writer = c.writer(io, &out);
+        writer.interface.writeAll(answer) catch return;
+        writer.interface.flush() catch return;
+    }
+}
+
+// In a Reaction's conversation, `gasho-daemon automation edit <its id> …` defines it over the control socket, as the
+// command does (system/automations_cli.zig); elsewhere the mock says it is no Reaction's and does nothing.
 test "a_reactions_conversation_defines_it_with_the_automation_command_and_another_session_does_not" {
+    {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const s = try f.session("/w");
+        defer s.destroy();
+        try s.runTurn("/mock:reaction");
+        try testing.expectEqual(0, (try f.results()).len);
+        try testing.expectEqualStrings(scenario.NOT_A_REACTION, try f.lastSaid());
+    }
     var f = try Fixture.init();
     defer f.deinit();
-    const s = try f.session("/w");
+    // A path of a unix socket is short.
+    const socket = try std.fmt.allocPrint(f.a(), "/tmp/gasho-zig-mock-{d}.sock", .{std.c.getpid()});
+    const address = try std.Io.net.UnixAddress.init(socket);
+    var server = try address.listen(io, .{});
+    defer std.Io.Dir.deleteFileAbsolute(io, socket) catch {};
+    defer server.deinit(io);
+    var heard: std.ArrayList(Value) = .empty;
+    var answering = try io.concurrent(automationDaemon, .{ &server, f.a(), &heard });
+    defer answering.cancel(io);
+    try fs.makeDirs(io, try f.path("reactions/r1"), 0o777);
+    const s = try f.session(try f.path("reactions/r1"));
     defer s.destroy();
+    s.control = socket;
     try s.runTurn("/mock:reaction");
-    try testing.expectEqual(0, (try f.results()).len);
-    try testing.expectEqualStrings(scenario.NOT_A_REACTION, try f.lastSaid());
+    answering.await(io);
+    try testing.expectEqual(2, heard.items.len);
+    try testing.expectEqualStrings("automation.list", str(heard.items[0], "op"));
+    const want = "{\"op\":\"automation.update\",\"id\":\"r1\",\"automation\":{\"name\":\"朝\",\"trigger\":{\"type\":\"schedule\",\"at\":\"09:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\"]},\"folder\":{\"type\":\"path\",\"path\":\"/w\"},\"prompt\":\"/cur\"}}";
+    try testing.expect((try json.parse(f.a(), want)).eql(heard.items[1]));
+    var commands: usize = 0;
+    for (try f.records()) |r| {
+        const b = firstBlock(r) orelse continue;
+        const input = b.get("input") orelse continue;
+        const command = Value.asString(input.get("command")) orelse continue;
+        commands += 1;
+        try testing.expectEqualStrings("gasho-daemon automation edit r1 --on schedule --at 09:00 --days 'mon,tue,wed,thu,fri' --cwd /w --prompt /cur", command);
+    }
+    try testing.expectEqual(1, commands);
 }
 
 // The images: the PNG written in the session's folder before the text that shows it, and no tool shown for it.
