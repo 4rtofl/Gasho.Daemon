@@ -276,6 +276,30 @@ fn a_line_of_a_later_day_than_its_segment_is_found_by_its_time() {
     assert_eq!((said(&p), p.skipped), (vec!["panicked"], 0));
 }
 
+// Where a file's time is not that of its last line, as on another computer's disk.
+#[test]
+fn the_segment_right_before_the_period_is_read_whatever_its_time_is() {
+    let tmp = tempdir();
+    let today = NOW - NOW % DAY;
+    for (name, text) in [("20261231-000", "two before"), ("20270101-000", "right before")] {
+        let held = line("2027-01-02T00:00:05.000Z", "error", text);
+        fs::write(tmp.path().join(format!("{name}.jsonl")), held).unwrap();
+        written_at(tmp.path(), &format!("{name}.jsonl"), today - DAY / 2);
+    }
+    let at = "2027-01-02T00:00:09.000Z";
+    fs::write(tmp.path().join("20270102-000.jsonl"), line(at, "info", "of the day")).unwrap();
+    written_at(tmp.path(), "20270102-000.jsonl", today + 9000);
+    // On one page, and on a page for each.
+    for limit in [200, 1] {
+        let q = Query {
+            since_ms: Some(today),
+            limit,
+            ..Query::default()
+        };
+        assert_eq!(all(tmp.path(), q).0, ["of the day", "right before"]);
+    }
+}
+
 #[test]
 fn a_compressed_segment_that_is_broken_is_read_as_far_as_it_goes_and_told_of_each_time() {
     let tmp = tempdir();

@@ -126,6 +126,34 @@ fn an_empty_segment_beside_its_compressed_one_goes_and_not_the_other() {
     assert_eq!(names(tmp.path()), ["20270102-000.jsonl.gz"]);
 }
 
+// What is written to it would be all that is left of the two, once it is compressed.
+#[test]
+fn a_segment_that_has_a_compressed_one_beside_it_is_not_gone_on_with() {
+    for beside in ["", "half a line"] {
+        let tmp = tempdir();
+        let clock = At::now();
+        open(tmp.path(), &clock).write(Level::Info, "x", "kept");
+        assert_eq!(swept(tmp.path()).unwrap().sealed, 1);
+        let gz = std::fs::read(tmp.path().join("20270102-000.jsonl.gz")).unwrap();
+        std::fs::write(tmp.path().join("20270102-000.jsonl"), beside).unwrap();
+        let log = open(tmp.path(), &clock);
+        log.write(Level::Info, "x", "after");
+        assert_eq!(
+            names(tmp.path()),
+            ["20270102-000.jsonl", "20270102-000.jsonl.gz", "20270102-001.jsonl"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("20270102-000.jsonl")).unwrap(),
+            beside
+        );
+        assert_eq!(std::fs::read(tmp.path().join("20270102-000.jsonl.gz")).unwrap(), gz);
+        if beside.is_empty() {
+            swept(tmp.path()).unwrap();
+            assert_eq!(held(tmp.path()), ["kept", "after"]);
+        }
+    }
+}
+
 #[test]
 fn a_sweep_right_after_a_segment_is_made_does_not_take_it_from_the_one_that_makes_it() {
     let tmp = tempdir();
