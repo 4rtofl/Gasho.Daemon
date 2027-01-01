@@ -314,6 +314,8 @@ fn answerOf(
 }
 
 const Proxy = struct {
+    /// The proxy itself is spoken to over TLS ("https://").
+    tls: bool = false,
     host: []const u8,
     port: u16,
     /// "Basic …".
@@ -337,22 +339,24 @@ fn noProxy(list: []const u8, host: []const u8) bool {
     return false;
 }
 
+/// ureq's Proxy: `given`, else the first of the environment's variables that names one it knows. A socks proxy is not
+/// spoken to (ureq is built without it): with "socks", "socks4" and "socks5" the connection is made without a proxy,
+/// and with "socks4a" and "socks5h", where the proxy would look the name up, no connection is made.
 fn proxyFor(arena: Allocator, given: ?[]const u8, host: []const u8) !?Proxy {
     const text = given orelse text: {
         const names = [_][:0]const u8{ "ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy" };
         const found = for (names) |name| {
-            if (env(name)) |v| if (v.len > 0) break v;
+            if (env(name)) |v| if (try proxyUri(arena, v) != null) break v;
         } else return null;
         if (env("NO_PROXY") orelse env("no_proxy")) |list| if (noProxy(list, host)) return null;
         break :text found;
     };
-    if (text.len == 0) return null;
-    const uri = Uri.parse(text) catch Uri.parseAfterScheme("http", text) catch return null;
-    // "host:port" without a scheme parses with the host as its scheme.
-    const whole = if (uri.host == null) Uri.parseAfterScheme("http", text) catch return null else uri;
-    if (!named(whole.scheme, "http")) @panic("unported: a proxy that is itself https or socks");
+    const whole = try proxyUri(arena, text) orelse return null;
+    for ([_][]const u8{ "socks", "socks4", "socks5" }) |scheme| if (named(whole.scheme, scheme)) return null;
+    for ([_][]const u8{ "socks4a", "socks5h" }) |scheme| if (named(whole.scheme, scheme)) return error.ConnectionRefused;
+    const secure = named(whole.scheme, "https");
     const raw = whole.host orelse return null;
-    var proxy: Proxy = .{ .host = try raw.toRawMaybeAlloc(arena), .port = whole.port orelse 80 };
+    var proxy: Proxy = .{ .tls = secure, .host = try raw.toRawMaybeAlloc(arena), .port = whole.port orelse @as(u16, if (secure) 443 else 80) };
     if (whole.user != null or whole.password != null) {
         const user = if (whole.user) |u| try u.toRawMaybeAlloc(arena) else "";
         const password = if (whole.password) |p| try p.toRawMaybeAlloc(arena) else "";
@@ -362,6 +366,18 @@ fn proxyFor(arena: Allocator, given: ?[]const u8, host: []const u8) !?Proxy {
         proxy.authorization = try std.fmt.allocPrint(arena, "Basic {s}", .{encoded});
     }
     return proxy;
+}
+
+/// The URI of a proxy's text; null when it names none (an empty one, or a scheme no proxy has).
+fn proxyUri(arena: Allocator, text: []const u8) Allocator.Error!?Uri {
+    if (text.len == 0) return null;
+    // Without a scheme it is an http one.
+    const full = if (std.mem.find(u8, text, "://") == null) try std.fmt.allocPrint(arena, "http://{s}", .{text}) else text;
+    const whole = Uri.parse(full) catch return null;
+    for ([_][]const u8{ "http", "https", "socks", "socks4", "socks4a", "socks5", "socks5h" }) |scheme| {
+        if (named(whole.scheme, scheme)) return if (whole.host == null) null else whole;
+    }
+    return null;
 }
 
 /// Through a proxy: CONNECT, then TLS (for https) and the request inside the tunnel. std.http.Client is not used here:
@@ -402,35 +418,35 @@ fn inner(
     in: *Io.Reader,
     out: *Io.Writer,
 ) !Answer {
+    var bundle: Bundle = if (request.ca) |ca| ca.* else .empty;
+    var lock: Io.RwLock = .init;
+    // TLS to the proxy itself: everything after goes inside it.
+    var outer: tls.Client = undefined;
+    var tunnel_in = in;
+    var tunnel_out = out;
+    if (proxy.tls) {
+        if (request.ca == null) return error.NoCertificates;
+        outer = try handshake(arena, io, proxy.host, in, out, &bundle, &lock);
+        tunnel_in = &outer.reader;
+        tunnel_out = &outer.writer;
+    }
     // In an URL, an IPv6 address has brackets.
     const bracket = std.mem.findScalar(u8, host.bytes, ':') != null and host.bytes[0] != '[';
     const authority = try std.fmt.allocPrint(arena, "{s}{s}{s}", .{ if (bracket) "[" else "", host.bytes, if (bracket) "]" else "" });
-    try out.print("CONNECT {s}:{d} HTTP/1.1\r\nhost: {s}:{d}\r\nuser-agent: {s}\r\n", .{ authority, port, authority, port, request.user_agent });
-    if (proxy.authorization) |a| try out.print("proxy-authorization: {s}\r\n", .{a});
-    try out.writeAll("\r\n");
-    try out.flush();
-    var connect: std.http.Reader = .{ .in = in, .state = .ready, .interface = undefined, .max_head_len = 64 * 1024, .side = .response };
+    try tunnel_out.print("CONNECT {s}:{d} HTTP/1.1\r\nhost: {s}:{d}\r\nuser-agent: {s}\r\n", .{ authority, port, authority, port, request.user_agent });
+    if (proxy.authorization) |a| try tunnel_out.print("proxy-authorization: {s}\r\n", .{a});
+    try tunnel_out.writeAll("\r\n");
+    try tunnel_out.flush();
+    if (proxy.tls) try out.flush();
+    var connect: std.http.Reader = .{ .in = tunnel_in, .state = .ready, .interface = undefined, .max_head_len = 64 * 1024, .side = .response };
     const connected = try Head.parse(try connect.receiveHead());
     if (connected.status != .ok) return error.ProxyConnectFailed;
 
-    var bundle: Bundle = if (request.ca) |ca| ca.* else .empty;
-    var lock: Io.RwLock = .init;
     var client: tls.Client = undefined;
-    var plain_in = in;
-    var plain_out = out;
+    var plain_in = tunnel_in;
+    var plain_out = tunnel_out;
     if (protocol == .tls) {
-        var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
-        io.random(&entropy);
-        client = try tls.Client.init(in, out, .{
-            .host = .{ .explicit = host.bytes },
-            .ca = .{ .bundle = .{ .gpa = arena, .io = io, .lock = &lock, .bundle = &bundle } },
-            .read_buffer = try arena.alloc(u8, tls.Client.min_buffer_len + 64 * 1024),
-            .write_buffer = try arena.alloc(u8, tls.Client.min_buffer_len),
-            .entropy = &entropy,
-            .realtime_now = Io.Clock.real.now(io),
-            // The content length tells a cut answer.
-            .allow_truncation_attacks = true,
-        });
+        client = try handshake(arena, io, host.bytes, tunnel_in, tunnel_out, &bundle, &lock);
         plain_in = &client.reader;
         plain_out = &client.writer;
     }
@@ -452,7 +468,8 @@ fn inner(
     try w.writeAll("\r\n");
     if (x.method.requestHasBody()) if (x.body) |b| try w.writeAll(b);
     try w.flush();
-    if (protocol == .tls) try out.flush();
+    if (protocol == .tls) try tunnel_out.flush();
+    if (proxy.tls) try out.flush();
 
     var reader: std.http.Reader = .{ .in = plain_in, .state = .ready, .interface = undefined, .max_head_len = 64 * 1024, .side = .response };
     while (true) {
@@ -463,6 +480,30 @@ fn inner(
         }
         return answerOf(arena, request, x.method, &reader, head_bytes);
     }
+}
+
+/// A TLS connection to `host` over `in` and `out`.
+fn handshake(
+    arena: Allocator,
+    io: Io,
+    host: []const u8,
+    in: *Io.Reader,
+    out: *Io.Writer,
+    bundle: *Bundle,
+    lock: *Io.RwLock,
+) !tls.Client {
+    var entropy: [tls.Client.Options.entropy_len]u8 = undefined;
+    io.random(&entropy);
+    return tls.Client.init(in, out, .{
+        .host = .{ .explicit = host },
+        .ca = .{ .bundle = .{ .gpa = arena, .io = io, .lock = lock, .bundle = bundle } },
+        .read_buffer = try arena.alloc(u8, tls.Client.min_buffer_len + 64 * 1024),
+        .write_buffer = try arena.alloc(u8, tls.Client.min_buffer_len),
+        .entropy = &entropy,
+        .realtime_now = Io.Clock.real.now(io),
+        // The content length tells a cut answer.
+        .allow_truncation_attacks = true,
+    });
 }
 
 const testing = std.testing;
@@ -702,6 +743,44 @@ test "through a proxy: CONNECT, and TLS inside it for https" {
     // What follows CONNECT is a TLS handshake, not the request.
     const after = kept.items[std.mem.find(u8, kept.items, "\r\n\r\n").? + 4 ..];
     try testing.expectEqualStrings("\x16", after);
+}
+
+fn firstByte(io: Io, listener: *Io.net.Server, kept: *std.ArrayList(u8), arena: Allocator) !void {
+    const stream = try listener.accept(io);
+    defer stream.close(io);
+    var in_buffer: [4096]u8 = undefined;
+    var in = stream.reader(io, &in_buffer);
+    try kept.append(arena, try in.interface.takeByte());
+}
+
+test "an https proxy is spoken to over TLS, and a socks one is not spoken to" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var address = try Io.net.IpAddress.parse("127.0.0.1", 0);
+    var listener = try address.listen(io, .{});
+    defer listener.deinit(io);
+    const port = listener.socket.address.getPort();
+
+    var kept: std.ArrayList(u8) = .empty;
+    var serving = try io.concurrent(firstByte, .{ io, &listener, &kept, a });
+    const ca: Bundle = .empty;
+    const proxy = try std.fmt.allocPrint(a, "https://127.0.0.1:{d}", .{port});
+    try testing.expect(std.meta.isError(send(a, io, .{ .url = "http://example.invalid/", .proxy = proxy, .ca = &ca })));
+    try serving.await(io);
+    try testing.expectEqualStrings("\x16", kept.items);
+
+    for ([_][]const u8{ "socks", "socks4", "SOCKS5" }) |scheme| {
+        try testing.expectEqual(null, try proxyFor(a, try std.fmt.allocPrint(a, "{s}://127.0.0.1:1", .{scheme}), "x"));
+    }
+    for ([_][]const u8{ "socks4a", "socks5h" }) |scheme| {
+        try testing.expectError(error.ConnectionRefused, proxyFor(a, try std.fmt.allocPrint(a, "{s}://127.0.0.1:1", .{scheme}), "x"));
+    }
+    try testing.expectEqual(null, try proxyFor(a, "ftp://127.0.0.1:1", "x"));
+    const plain = (try proxyFor(a, "proxy.example:8080", "x")).?;
+    try testing.expect(!plain.tls and plain.port == 8080);
+    try testing.expectEqualStrings("proxy.example", plain.host);
 }
 
 test "no_proxy and roots" {
