@@ -302,7 +302,7 @@ pub fn parse_request(v: &Value) -> Result<Value, String> {
                 put("force", json!(true));
             }
         }
-        "daemon.status" => put("op", json!(op)),
+        "daemon.status" | "direct.enable" | "direct.disable" | "direct.status" => put("op", json!(op)),
         // A call of a screen tool (`gasho-daemon mcp`): it only calls; no op here makes a grant or sets a policy.
         op @ (crate::senju::tools::CALL_OP | crate::orchestration::CALL_OP) => {
             return crate::daemon::screen::parse_call(op, &r);
