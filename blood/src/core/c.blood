@@ -13,6 +13,7 @@ pub shareable extern service C {
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"
     fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv"
     fn getpid() -> i32 = "getpid"
+    fn nfc(data: [u8]) -> u64 = "gn_nfc"
     fn getuid() -> u32 = "getuid"
     fn birth_ms(path: [u8]) -> i64 = "gn_birth_ms"
     fn detect_tld(src: [u8], tld: [u8]) -> u64 = "gn_detect_tld"

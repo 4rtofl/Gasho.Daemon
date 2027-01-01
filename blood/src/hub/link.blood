@@ -120,7 +120,7 @@ pub fn message_of(text: str) -> Option<gasho.proto.HubToDaemon> {
 }
 
 priv fn tell(post: gasho.rt.Post<gasho.daemon.Event>, move e: Event) needs { gasho.c.C } {
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Hub(move e), { move x => let _ = x })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Hub(move e), { move x => gasho.daemon.drop_event(move x) })
 }
 
 priv fn say(line: str) needs { std.sys.Stdio, std.sys.Clock } {

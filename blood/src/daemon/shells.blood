@@ -246,7 +246,7 @@ priv fn run_job(move job: Job) needs { gasho.c.C, std.sys.Clock, std.sys.Fs, std
     }
     let Job { post, terminals: _, env: _, starting: _, what } = move job
     let done = Ensured { terminal: what.terminal.clone(), opening: what.opening, name: what.name.clone(), cwd: what.cwd.clone(), cols: what.cols, rows: what.rows, error: move error }
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Shells(Event.Ensured(move done)), { move x => let _ = x })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Shells(Event.Ensured(move done)), { move x => gasho.daemon.drop_event(move x) })
     gasho.rt.done(move post)
 }
 

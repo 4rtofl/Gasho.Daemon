@@ -1,0 +1,670 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The requests that wait (launch.rs launch_with_profile, input_from, send_input, rename, remove_session, end_claude,
+// remove_claude_tmp, end). Each runs on a thread of its own (sessions_launch_serve.blood).
+
+namespace gasho.daemon.sessions
+
+/// The most a Claude Code's process is waited for when it is removed (REMOVE_WAIT).
+pub const REMOVE_WAIT_MS: u64 = 8000u64
+/// How long a removed session's Claude Code is waited for before its temporary folder goes.
+const CLAUDE_END_WAIT_MS: u64 = 2000u64
+/// The most characters of an input.
+const MAX_INPUT: u64 = 20000u64
+/// The most characters an agent takes as a goal: Claude Code's /goal takes a longer one for no message.
+const MAX_GOAL: u64 = 4000u64
+
+const UNKNOWN_PROFILE: str = "この gasho-daemon は、その起動の設定を知りません。gasho-daemon を更新してください。"
+const CHAT_NO_ORCHESTRATION: str = "チャットのセッションでは、オーケストレーションを使えません。"
+pub const NO_TERMINAL: str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。"
+const NOT_TOLD: str = "このセッションは前の gasho-daemon が起動したため、「回答を簡略化」をまだ Claude に伝えられません。休止から再開すると効きます。"
+pub const MCP_DECLINED: str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。"
+const CODEX_NO_CHROME: str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。"
+
+pub struct LaunchRequest {
+    pub cwd: str
+    pub name: Option<str> = .None
+    pub trust: bool = false
+    pub agent: Option<gasho.proto.AgentKind> = .None
+    pub chrome: bool = false
+    pub effort: Option<str> = .None
+    pub model: Option<str> = .None
+    pub launched_by: Option<str> = .None
+    pub profile: Option<gasho.proto.SessionProfile> = .None
+    pub account: Option<str> = .None
+    pub options: gasho.managed.StartOptions = gasho.managed.StartOptions {}
+    pub reaction: Option<str> = .None
+}
+
+/// Where an input came from: Gasho's screen, the control socket, or a run of an automation.
+pub enum InputFrom {
+    Screen
+    Control
+    Automation
+}
+
+/// What an input asks to switch first.
+pub struct Switches {
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub ultracode: Option<bool> = .None
+    pub fast: Option<bool> = .None
+    pub agent_model: Option<str> = .None
+    pub agent_effort: Option<str> = .None
+    pub simplify: Option<bool> = .None
+    pub plan: Option<bool> = .None
+    pub goal: bool = false
+    pub orchestration: Option<bool> = .None
+}
+
+/// Whether Claude Code is switched by commands and keys of its own for one of the fields.
+priv fn switches_fields(s: Switches) -> bool {
+    s.model.is_some() || s.effort.is_some() || s.ultracode.is_some() || s.fast.is_some() || s.plan.is_some()
+}
+
+pub struct SentInput {
+    pub request_id: str
+    pub session_id: str
+    pub text: str
+    pub switches: Switches
+    pub files: Vec<gasho.proto.InputFile>
+    pub from: InputFrom
+}
+
+pub struct SentRename {
+    pub request_id: str
+    pub session_id: str
+    pub name: str
+}
+
+// ---- launching --------------------------------------------------------------------------------------------------
+
+pub fn launch_flow(c: Ctx, move r: LaunchRequest) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    // A profile this version does not know is not started as an ordinary session.
+    if r.profile is .Some(.Unrecognized) { return failed(UNKNOWN_PROFILE) }
+    match r.agent {
+        .Some(.Codex) => { return failed(if r.chrome { CODEX_NO_CHROME.clone() } else { "unported: the sessions of Codex".clone() }) }
+        .Some(.Antigravity) => { return failed(if r.chrome { "Antigravity のセッションは、Claude in Chrome つきでは起動できません。".clone() } else { "unported: the sessions of Antigravity".clone() }) }
+        .Some(.Qwen) => { return failed(if r.chrome { "Qwen Code のセッションは、Claude in Chrome つきでは起動できません。".clone() } else { "unported: the sessions of Qwen Code".clone() }) }
+        _ => {}
+    }
+    let starting = num(Ask.TakeStarting(r.cwd.clone())).to_u64()
+    let result = launch_claude(c, move r)
+    done(Ask.DoneStarting(starting))
+    result
+}
+
+priv fn launch_claude(c: Ctx, move r: LaunchRequest) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let options = r.options.clone()
+    // The tables and interactive cards of the session that launched it (has_tables, has_g2rusl).
+    if r.launched_by is .Some(by) {
+        if record_of(by) is .Some(parent) {
+            options.tables = options.tables || parent.tables
+            options.g2rusl = options.g2rusl || parent.g2rusl
+        }
+    }
+    let account = match r.account { .Some(a) => a.clone(), .None => "home".clone() }
+    let chat = (r.profile is .Some(.Chat)) || yes(Ask.IsChatFolder(r.cwd.clone()))
+    if chat && r.chrome { return failed("チャットのセッションは、Claude in Chrome つきでは起動できません。") }
+    if options.orchestration && chat { return failed(CHAT_NO_ORCHESTRATION) }
+    // An agent this version does not know is not started as Claude Code.
+    if r.agent is .Some(.Unrecognized) { return failed("この gasho-daemon は、そのエージェントを起動できません。gasho-daemon を更新してください。") }
+    if !yes(Ask.CanLaunch) { return failed(NO_TERMINAL) }
+    let dir = gasho.util.resolve(r.cwd)
+    if !folder_exists(dir) { return failed("フォルダーがありません：$dir") }
+    // Without a name, "<folder>-gasho" until the first message names it (#15).
+    let given: Option<str> = match r.name {
+        .Some(n) => {
+            let t = gasho.js.trim(n.clone())
+            if t.is_empty() { .None } else { .Some(t) }
+        }
+        .None => .None
+    }
+    let auto_name = given.is_none()
+    let rc_name = match move given { .Some(n) => move n, .None => "${last_part(dir)}-gasho" }
+    let claude_args: Vec<str> = []
+    if r.model is .Some(m) {
+        claude_args.push("--model".clone())
+        claude_args.push(m.clone())
+    }
+    if r.effort is .Some(e) {
+        claude_args.push("--effort".clone())
+        claude_args.push(e.clone())
+    }
+    let started = start_claude(c, dir, rc_name, ClaudeStart {
+        claude_args: move claude_args,
+        trust: r.trust,
+        chrome: r.chrome,
+        chat: chat,
+        account: .Some(account.clone()),
+        options: options.clone(),
+    }, .None)
+    let s: ClaudeStarted = match move started {
+        .Ok(s) => move s
+        .Failed(f) => {
+            let result = failed(f.error)
+            if f.needs_trust is .Some(w) {
+                result.needs_trust = .Some(true)
+                result.trust_warnings = .Some(w.clone())
+            }
+            return result
+        }
+    }
+    let parent: Option<gasho.proto.SessionParent> = match r.launched_by {
+        .Some(by) => match Main.ask(Ask.ParentAt(by.clone())) { .Parent(p) => move p, _ => .None }
+        .None => .None
+    }
+    let m = gasho.managed.ManagedSession.new(s.session_id, s.terminal, s.pid, dir, rc_name)
+    m.auto_name = auto_name
+    m.chrome = r.chrome
+    m.launched_by = move parent
+    m.account = .Some(account.clone())
+    m.set_start_options(options.clone())
+    m.reaction_id = match r.reaction { .Some(x) => .Some(x.clone()), .None => .None }
+    if chat {
+        m.profile = .Some("chat".clone())
+        m.reads_attachments = s.reads_attachments
+        done(Ask.ChatFolder(dir.clone()))
+    }
+    // Claude Code goes on with --effort after /clear too, which nothing says then.
+    let effort: Option<gasho.proto.EffortLevel> = match r.effort { .Some(e) => launch_effort_of(e), .None => .None }
+    if effort.is_some() {
+        if r.effort is .Some(e) { m.set_effort(e) }
+    }
+    done(Ask.Add(move m))
+    done(Ask.Save)
+    wait_refresh()
+    // Until its transcript or its screen says one, its effort level is the one it was started with. Only once it is
+    // tracked: a refresh that listed the sessions before it started would forget it again.
+    done(Ask.StartedWithEffort { id: s.session_id.clone(), effort: effort })
+    // A folder trusted just now is one to offer from now on.
+    done(Ask.RefreshFolders)
+    let result = ok_result()
+    result.session_id = .Some(s.session_id.clone())
+    if s.mcp_declined { result.warning = .Some(MCP_DECLINED.clone()) }
+    result
+}
+
+priv fn launch_effort_of(word: str) -> Option<gasho.proto.EffortLevel> {
+    match try gasho.proto.EffortLevel.read(gasho.json.text(word)) {
+        .Ok(e) => if gasho.proto.EffortLevel.write(e).as_str() == .Some(word.clone()) { .Some(e) } else { .None }
+        .Err(_) => .None
+    }
+}
+
+// ---- typing into a session ---------------------------------------------------------------------------------------
+
+/// Why `body` is sent as it is and not made the session's goal, if it is not.
+priv fn no_goal(body: str) -> Option<str> {
+    if body.is_empty() {
+        .Some("文が無いため、ゴールにしませんでした。".clone())
+    } else if body.starts_with("/") || body.starts_with("!") {
+        .Some("コマンドはゴールにできないため、そのまま送りました。".clone())
+    } else if gasho.js.utf16_len(body) > MAX_GOAL {
+        .Some("ゴールは 4,000 文字までのため、メッセージとして送りました。".clone())
+    } else {
+        .None
+    }
+}
+
+/// `input_from`: an input into a session started from Gasho, with the switches to make first.
+pub fn input_flow(c: Ctx, move r: SentInput) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    // unported: HANDED_ON (orchestration: the session whose work went on in another one).
+    let left_fields: Vec<gasho.proto.SwitchField> = []
+    let left_why: Vec<str> = []
+    if r.switches.goal {
+        if no_goal(gasho.js.trim(r.text.clone())) is .Some(why) {
+            r.switches.goal = false
+            left_fields.push(.Goal)
+            left_why.push(why.clone())
+        }
+    }
+    let result = send_input(c, r)
+    if !result.ok { return result }
+    // without: what could not be switched is named in the answer.
+    for i in 0..left_fields.len() {
+        let unapplied: Vec<gasho.proto.SwitchField> = match result.unapplied { .Some(u) => u.clone(), .None => Vec.new() }
+        unapplied.push(left_fields[i])
+        result.unapplied = .Some(move unapplied)
+        let why = left_why[i].clone()
+        result.warning = .Some(match result.warning { .Some(w) => "$w $why", .None => why })
+    }
+    result
+}
+
+priv fn send_input(c: Ctx, r: SentInput) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    // By the session's id from here on: `session_id` can be one the session had before /clear, and /clear can give it a
+    // new id while the files are written.
+    let m: gasho.managed.ManagedSession = match find_record(r.session_id) {
+        .Some(m) => move m
+        .None => { return failed("このセッションには Gasho から入力できません。入力できるのは、Gasho が起動したセッションだけです。") }
+    }
+    let id = m.session_id.clone()
+    let terminal = m.terminal.clone()
+    let hibernated = m.hibernated.is_some()
+    let chat = m.is_chat()
+    let hooked = m.prompt_hook
+    if r.switches.agent_model.is_some() || r.switches.agent_effort.is_some() {
+        return failed("Claude Code のセッションでは、Codex のモデルと Effort を選べません。")
+    }
+    let body = gasho.js.trim(r.text.clone())
+    if body.is_empty() && r.files.is_empty() { return failed("入力が空です。") }
+    if gasho.js.utf16_len(body) > MAX_INPUT { return failed(gasho.managed.TOO_LONG) }
+    // A chat has no shell (4rtofl/Gasho.Epic#208), and an automation's text is for the agent
+    // (4rtofl/Gasho.Epic#1424): a text that starts with "!" goes to the model as a message.
+    let automation = r.from is .Automation
+    let message_only = chat || automation
+    let shell: Option<str> = if message_only { .None } else { gasho.managed.shell_input_problem(body, r.files.len()) }
+    let refused: Option<str> = match gasho.managed.refused_command(body) { .Some(x) => .Some(x.clone()), .None => move shell }
+    if refused is .Some(why) { return failed(why) }
+    // A hibernated chat starts again with Read, as a chat started now does.
+    let reads = hibernated || m.reads_attachments
+    if chat && !r.files.is_empty() && !reads { return failed(gasho.sessions.chat.CANNOT_READ_FILES) }
+    let body = if r.switches.goal {
+        "/goal $body"
+    } else if message_only {
+        gasho.sessions.chat.claude_chat_text(body)
+    } else {
+        body
+    }
+    let message = body.clone()
+    if !r.files.is_empty() {
+        // Claude Code reads the files mentioned as @path when the message is sent while Claude does not work. Typed
+        // while it works, the message reaches Claude as it was typed, @path and all, and Claude opens the files itself
+        // (#96).
+        let paths: Vec<str> = match save_attachments(c, id, r.files) {
+            .Ok(p) => move p
+            .Err(e) => { return failed(e) }
+        }
+        let mentions: Vec<str> = []
+        for p in paths { mentions.push("@$p") }
+        let mentioned = std.text.join(mentions, "\n")
+        message = if body.is_empty() { mentioned } else { "$body\n\n$mentioned" }
+        // With the cursor right after an @path, Claude Code offers to complete it, and Enter takes the offer instead of
+        // sending the message. A space after the path closes the offer; Claude Code records the message without it.
+        message.push(" ")
+    }
+    let orchestration = match r.switches.orchestration {
+        .Some(on) => yes(Ask.SwitchOrchestration { id: id.clone(), on: on })
+        .None => false
+    }
+    // A text, with files or not, may be typed while Claude works; a switch or a command waits for the turn to end.
+    let plain = !switches_fields(r.switches) && !orchestration && !message.starts_with("/") && !message.starts_with("!")
+    done(Ask.Enqueue { id: id.clone(), input: gasho.managed.QueuedInput {
+        id: .Some(r.request_id.clone()),
+        text: message,
+        model: r.switches.model.clone(),
+        effort: r.switches.effort.clone(),
+        ultracode: r.switches.ultracode,
+        fast: r.switches.fast,
+        simplify: r.switches.simplify,
+        plan: r.switches.plan,
+        orchestration: orchestration,
+        while_busy: plain,
+        as_message: automation,
+    } })
+    // Saved before it is typed, which can wait long: gasho-daemon may be restarted meanwhile.
+    done(Ask.Save)
+    let expired = expired_warning(id)
+    // One that comes back is started with the hook.
+    let untold = r.switches.simplify == .Some(true) && !hibernated && !hooked
+    if hibernated {
+        // Typed once it is back; the screen shows that it is coming back.
+        done(Ask.Wake(id.clone()))
+        done(Ask.Emit)
+        let result = ok_result()
+        result.queued = .Some(true)
+        result.warning = move expired
+        return result
+    }
+    let warnings: Vec<str> = []
+    let switched: Vec<gasho.proto.SwitchField> = []
+    let failed_to_type = false
+    // The queue may have held earlier inputs: what happened to those is not this request's to report.
+    match flush_flow(c, id) {
+        .Done(o) => {
+            if o.id == .Some(r.request_id.clone()) {
+                for w in o.out.warnings { warnings.push(w.clone()) }
+                for f in o.out.unapplied { switched.push(f) }
+            }
+        }
+        .Nothing => {}
+        .Error(e) => {
+            // The input is back on the queue and is sent later: saying that it failed would invite sending it again.
+            say("could not send the input to $id yet $e")
+            failed_to_type = true
+        }
+    }
+    let now = match session_at(terminal) { .Some(a) => a.id.clone(), .None => id.clone() }
+    let queued = yes(Ask.IsQueued { id: now, request: r.request_id.clone() })
+    done(Ask.Emit)
+    if failed_to_type { warnings.push("Claude Code の画面を操作できませんでした。入力は待たせてあり、あとで送ります。".clone()) }
+    if expired is .Some(x) { warnings.push(x.clone()) }
+    if untold { warnings.push(NOT_TOLD.clone()) }
+    // Each once, in the order first met.
+    let unapplied: Vec<gasho.proto.SwitchField> = []
+    for f in switched {
+        let seen = false
+        for u in unapplied {
+            if gasho.json.write(gasho.proto.SwitchField.write(u)) == gasho.json.write(gasho.proto.SwitchField.write(f)) { seen = true }
+        }
+        if !seen { unapplied.push(f) }
+    }
+    let result = ok_result()
+    result.queued = .Some(queued)
+    if !warnings.is_empty() { result.warning = .Some(std.text.join(warnings, " ")) }
+    if !unapplied.is_empty() { result.unapplied = .Some(move unapplied) }
+    result
+}
+
+/// The record of a session by any id it has had (managed().find).
+priv fn find_record(session_id: str) -> Option<gasho.managed.ManagedSession> needs { Main } {
+    match Main.ask(Ask.Found(session_id.clone())) { .Record(r) => move r, _ => .None }
+}
+
+/// What the screen is told, once, of the inputs dropped as too old when gasho-daemon started.
+priv fn expired_warning(id: str) -> Option<str> needs { Main } {
+    let dropped = ask_texts(Ask.TakeExpired(id.clone()))
+    if dropped.is_empty() { return .None }
+    let first = gasho.js.trim(dropped[0].clone())
+    let head = ""
+    let n: u64 = 0
+    for ch in first.chars() {
+        if n == 40u64 { break }
+        let u: u32 = ch
+        head.push(std.text.from_scalar(u))
+        n += 1
+    }
+    let more = ""
+    let all: u64 = 0
+    for _ in first.chars() { all += 1 }
+    if all > 40u64 { more.push("…") }
+    .Some("保存してから 24 時間を過ぎた入力 ${dropped.len()} 件（「$head$more」など）は、送らずに捨てました。必要なら送り直してください。")
+}
+
+/// Saves files sent with an input into the session's attachment folder; returns their paths.
+pub fn save_attachments(c: Ctx, session_id: str, files: Vec<gasho.proto.InputFile>) -> Result<Vec<str>, str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let dir = gasho.util.join(c.attachments_dir, session_id)
+    match try { gasho.fsx.make_dirs(dir, 0o700u32)? } {
+        .Ok(_) => {}
+        .Err(e) => { return .Err("could not write ${e.path}") }
+    }
+    // 20261112T130512
+    let iso = gasho.time.iso(gasho.time.now_ms())
+    let stamp = ""
+    let n: u64 = 0
+    for ch in iso.chars() {
+        let u: u32 = ch
+        if u == 45 || u == 58 { continue }
+        if n == 15u64 { break }
+        stamp.push(std.text.from_scalar(u))
+        n += 1
+    }
+    let paths: Vec<str> = []
+    for i in 0..files.len() {
+        let file = gasho.util.join(dir, "$stamp-${i + 1}-${gasho.managed.safe_file_name(files[i].name)}")
+        let clean = ""
+        for ch in files[i].data.chars() {
+            let u: u32 = ch
+            if u == 32 || (u >= 9 && u <= 13) || u == 61 { continue }
+            clean.push(std.text.from_scalar(u))
+        }
+        // Any padding, and trailing bits that are not zero, are accepted.
+        let data = match try std.enc.base64_decode_vec_with(std.bytes.of_str(clean), .StandardNoPad, .Lenient) {
+            .Ok(d) => move d
+            .Err(_) => { return .Err("Invalid symbol in the file".clone()) }
+        }
+        match try { gasho.fsx.write_new(file, data, 0o600u32)? } {
+            .Ok(_) => {}
+            .Err(e) => { return .Err("could not write ${e.path}") }
+        }
+        paths.push(file)
+    }
+    .Ok(paths)
+}
+
+// ---- renaming, ending and removing -------------------------------------------------------------------------------
+
+pub fn rename_flow(c: Ctx, move r: SentRename) -> gasho.proto.CommandResult needs { std.sys.Random, std.sys.Stdio, Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    // unported: rename_codex and rename_antigravity.
+    let m: gasho.managed.ManagedSession = match find_record(r.session_id) {
+        .Some(m) => move m
+        .None => { return failed("このセッションの名前は変えられません。変えられるのは、Gasho が起動したセッションだけです。") }
+    }
+    let id = m.session_id.clone()
+    let terminal = m.terminal.clone()
+    let checked = match gasho.managed.session_name(r.name) {
+        .Ok(n) => n.clone()
+        .Err(e) => { return failed(e) }
+    }
+    if m.hibernated.is_some() {
+        // Told to Claude Code once it runs again (see wake); renaming is no reason to bring it back.
+        done(Ask.RenameHibernated { id: id.clone(), name: checked.clone() })
+        done(Ask.Save)
+        say("renaming hibernated $id to \"$checked\"")
+        done(Ask.Emit)
+        let result = ok_result()
+        result.queued = .Some(false)
+        return result
+    }
+    // Also a name from the first message still waiting: the one asked for now wins. /clear may have given the session
+    // its new id meanwhile: the /rename waits under that one.
+    id = text_of(Ask.SetName { id: id.clone(), name: checked.clone() }) ?? id
+    // Other inputs waiting go first, and typing them can take long: the answer does not wait for them.
+    let ahead = num(Ask.Pending(id.clone())) > 0i64
+    done(Ask.Enqueue { id: id.clone(), input: gasho.managed.QueuedInput { id: .Some(r.request_id.clone()), text: gasho.managed.rename_command(checked) } })
+    // Saved with the name, before the /rename is typed (see `input`).
+    done(Ask.Save)
+    say("renaming $id to \"$checked\"")
+    done(Ask.Emit)
+    let expired = expired_warning(id)
+    if ahead {
+        let result = ok_result()
+        result.queued = .Some(true)
+        result.warning = move expired
+        return result
+    }
+    let warnings: Vec<str> = []
+    if expired is .Some(x) { warnings.push(x.clone()) }
+    match flush_flow(c, id) {
+        // The queue may have held earlier inputs: what happened to those is not this request's to report.
+        .Done(o) => {
+            if o.id == .Some(r.request_id.clone()) {
+                for w in o.out.warnings { warnings.push(w.clone()) }
+            }
+        }
+        .Nothing => {}
+        .Error(e) => {
+            say("could not send /rename to $id yet $e")
+            warnings.push("Claude Code の画面を操作できませんでした。名前の変更は待たせてあり、あとで送ります。".clone())
+        }
+    }
+    done(Ask.Emit)
+    let now = match session_at(terminal) { .Some(a) => a.id.clone(), .None => id.clone() }
+    let result = ok_result()
+    result.queued = .Some(num(Ask.Pending(now)) > 0i64)
+    if !warnings.is_empty() { result.warning = .Some(std.text.join(warnings, " ")) }
+    result
+}
+
+/// Removes a session started from Gasho.
+pub fn remove_flow(c: Ctx, session_id: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    // unported: the sessions of Codex and the agents over ACP.
+    if record_of(session_id).is_none() { return failed("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。") }
+    // One going to sleep or coming back is removed as what it turns out to be.
+    settled_asleep(session_id)
+    let m: gasho.managed.ManagedSession = match record_of(session_id) {
+        .Some(m) => move m
+        .None => { return failed("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。") }
+    }
+    // Its Claude Code and terminal have ended already; its PID may be another process's by now.
+    let asleep = m.hibernated.is_some()
+    // From here on nothing is typed into it, and Gasho no longer shows it.
+    if !asleep { done(Ask.OwnPid { pid: m.pid, on: true }) }
+    done(Ask.Remove(session_id.clone()))
+    done(Ask.Save)
+    done(Ask.Emit)
+    if !asleep { end_claude(c, m, session_id) }
+    let ids: Vec<str> = [m.session_id.clone()]
+    if m.previous_ids is .Some(p) {
+        for x in p { ids.push(x.clone()) }
+    }
+    for x in ids { let _ = try std.sys.Fs.remove_tree(gasho.util.join(c.attachments_dir, x)) }
+    done(Ask.CountRemoved(session_id.clone()))
+    say("removed session ${m.name} ($session_id); closed its terminal ${m.terminal}")
+    remove_claude_tmp(c, session_id, m.pid)
+    wait_refresh()
+    // Removed, its tab is no longer pinned.
+    done(Ask.Unpin(session_id.clone()))
+    ok_result()
+}
+
+/// Ends a session's Claude Code with SIGTERM, which keeps its conversation, and closes its terminal. One that does not
+/// end in time is killed with its terminal.
+pub fn end_claude(c: Ctx, m: gasho.managed.ManagedSession, session_id: str) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let env: Vec<str> = []
+    let ours = false
+    match try gasho.sessions.sessions.list_agents(c.claude_bin, env) {
+    .Err(_) => {}
+    .Ok(rows) => {
+        for i in 0..rows.len() {
+            if rows[i].pid == .Some(m.pid) {
+                ours = match rows[i].session_id { .Some(s) => s == session_id, .None => false }
+                break
+            }
+        }
+    }
+    }
+    if !ours { done(Ask.OwnPid { pid: m.pid, on: false }) }
+    if ours {
+        gasho.managed.signal(m.pid, 15i32)
+        let waited: u64 = 0
+        while waited < REMOVE_WAIT_MS && gasho.managed.is_alive(m.pid) {
+            Tty.sleep(250u64)
+            waited += 250u64
+        }
+    }
+    Tty.kill(m.terminal)
+    if ours && gasho.managed.is_alive(m.pid) {
+        say("${m.name} did not end; stopping it")
+        gasho.managed.signal(m.pid, 9i32)
+    }
+}
+
+/// Removes the temporary folder of a session just removed, once its Claude Code has ended. If it has not, or if the
+/// folder is still needed, it stays.
+pub fn remove_claude_tmp(c: Ctx, session_id: str, pid: i64) needs { Main, Tty, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let waited: u64 = 0
+    while waited < CLAUDE_END_WAIT_MS && gasho.managed.is_alive(pid) {
+        Tty.sleep(100u64)
+        waited += 100u64
+    }
+    if gasho.managed.is_alive(pid) || yes(Ask.TmpNeeded(session_id.clone())) || ask_texts(Ask.TmpShown(session_id.clone())).contains(session_id.clone()) {
+        say("the temporary folder of $session_id is left for the regular clean-up")
+        return
+    }
+    match try gasho.sessions.claude_tmp.remove_session_tmp(c.claude_tmp_dir, session_id, gasho.sessions.claude_tmp.uid()) {
+        .Ok(_) => {}
+        .Err(e) => say("could not remove the temporary folder of $session_id ${e.path}")
+    }
+}
+
+/// Ends Claude Codes started outside Gasho (session.end).
+pub fn end_flow(c: Ctx, session_ids: Vec<str>) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let env: Vec<str> = []
+    let all: Vec<gasho.sessions.sessions.AgentRow> = match try gasho.sessions.sessions.list_agents(c.claude_bin, env) {
+        .Ok(r) => move r
+        .Err(e) => { return failed(e.message) }
+    }
+    // A Claude Code that a plugin runs in its own folder is no session, and is never signalled.
+    let plugin_data = text_of(Ask.PluginDataDir) ?? "".clone()
+    let rows: Vec<gasho.sessions.sessions.AgentRow> = []
+    for i in 0..all.len() {
+        let inside = match all[i].cwd { .Some(cwd) => gasho.util.is_inside(cwd, plugin_data), .None => false }
+        if !inside { rows.push(all[i].clone()) }
+    }
+    let own = ask_texts(Ask.OwnPids)
+    for id in session_ids {
+        let started_here = yes(Ask.Has(id.clone()))
+        if !started_here {
+            for i in 0..rows.len() {
+                if rows[i].session_id == .Some(id.clone()) {
+                    if rows[i].pid is .Some(p) {
+                        if own.contains("$p") { started_here = true }
+                    }
+                }
+            }
+        }
+        if started_here { return failed("Gasho が起動したセッションは、ここでは終了できません。終了するときは、セッションを削除してください。") }
+    }
+    let ended: Vec<str> = []
+    let signalled_ids: Vec<str> = []
+    let signalled_pids: Vec<i64> = []
+    let no_process: Vec<str> = []
+    for id in session_ids {
+        let found = false
+        for i in 0..rows.len() {
+            if rows[i].session_id != .Some(id.clone()) { continue }
+            found = true
+            match rows[i].pid {
+                .Some(p) => if p != 0 {
+                    signalled_ids.push(id.clone())
+                    signalled_pids.push(p)
+                } else {
+                    no_process.push(id.clone())
+                }
+                .None => no_process.push(id.clone())
+            }
+            break
+        }
+        if !found { ended.push(id.clone()) }
+    }
+    for p in signalled_pids { gasho.managed.signal(p, 15i32) }
+    let waited: u64 = 0
+    while waited < c.end_wait_ms {
+        let alive = false
+        for p in signalled_pids { if gasho.managed.is_alive(p) { alive = true } }
+        if !alive { break }
+        Tty.sleep(250u64)
+        waited += 250u64
+    }
+    let running: Vec<str> = []
+    let newly: Vec<str> = []
+    for k in 0..signalled_ids.len() {
+        if gasho.managed.is_alive(signalled_pids[k]) { running.push(signalled_ids[k].clone()) } else { newly.push(signalled_ids[k].clone()) }
+    }
+    for id in newly { ended.push(id.clone()) }
+    if !ended.is_empty() { say("ended Claude Code outside Gasho: ${labels_of(ended, ", ")}") }
+    let problems: Vec<str> = []
+    if !running.is_empty() { problems.push("次の会話の Claude Code は終了しませんでした。元の端末で終了してください：${labels_of(running, "、")}") }
+    if !no_process.is_empty() { problems.push("次の会話はバックグラウンドで動いているため、終了できません：${labels_of(no_process, "、")}") }
+    wait_refresh()
+    if ended.is_empty() {
+        return failed(if problems.is_empty() { "終了する会話がありません。".clone() } else { std.text.join(problems, " ") })
+    }
+    let result = ok_result()
+    result.ended = .Some(move ended)
+    if !problems.is_empty() { result.warning = .Some(std.text.join(problems, " ")) }
+    result
+}
+
+priv fn labels_of(ids: Vec<str>, between: str) -> str needs { Main } {
+    let out: Vec<str> = []
+    for id in ids { out.push(text_of(Ask.Label(id.clone())) ?? id.clone()) }
+    std.text.join(out, between)
+}
+
+priv fn folder_exists(p: str) -> bool needs { std.sys.Fs } {
+    match try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))? } {
+        .Ok(st) => st.kind == .Dir
+        .Err(_) => false
+    }
+}
+
+/// The last component of a path (Path::file_name).
+pub fn last_part(p: str) -> str {
+    let parts = gasho.util.components(p)
+    if parts.is_empty() { "".clone() } else { parts[parts.len() - 1u64].clone() }
+}

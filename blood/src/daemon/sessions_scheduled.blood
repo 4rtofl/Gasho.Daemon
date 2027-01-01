@@ -1,0 +1,165 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The daemon's side of daemon/scheduled.rs (the list itself is sessions/scheduled.blood): schedule.create, .edit,
+// .cancel and .list of the Gasho server and of the control socket, the list told to the Gasho server, and the timer that
+// types each message at its time as `gasho-daemon session send` types one.
+
+namespace gasho.daemon.sessions
+
+/// The timer that sends them: set again at each change and each time it fires.
+const SCHEDULED_TIMER: str = "sessions.scheduled"
+
+/// Whether a message can be typed into the session `id`: one Gasho started (also by an id it had before /clear), or one
+/// of Codex, Antigravity or Qwen Code. Its id now, if so.
+pub fn typable(mut d: gasho.daemon.Daemon, id: str) -> Option<str> {
+    if d.sessions.managed.find(id) is .Some(k) { return .Some(d.sessions.managed.list[k].session_id.clone()) }
+    if codex_has(d, id) || acp_has(d, id) { return .Some(id.clone()) }
+    .None
+}
+
+priv fn scheduled_result(move id: Option<str>) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: true, scheduled_id: move id }
+}
+
+/// schedule.create.
+pub fn schedule_create(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, text: str, send_at: i64) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let now = gasho.time.now_ms()
+    if gasho.scheduled.refusal(text, send_at, now) is .Some(why) { return failed(why) }
+    let found = match typable(mut d, session_id) { .Some(s) => move s, .None => { return failed(gasho.scheduled.NOT_TYPABLE) } }
+    let id = gasho.managed.random_uuid()
+    d.sessions.run.scheduled.add(gasho.proto.ScheduledMessage { id: id.clone(), session_id: move found, text: text.clone(), send_at: send_at, created_at: now, state: .Waiting })
+    d.hub.notes.push("a message is scheduled for ${gasho.time.iso(send_at)}")
+    emit_scheduled(mut d)
+    rearm_scheduled(mut d, mut l)
+    scheduled_result(.Some(move id))
+}
+
+/// schedule.edit.
+pub fn schedule_edit(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, send_at: i64) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    if send_at <= gasho.time.now_ms() { return failed(gasho.scheduled.PAST) }
+    if !d.sessions.run.scheduled.edit(id, send_at) { return failed(gasho.scheduled.UNKNOWN) }
+    emit_scheduled(mut d)
+    rearm_scheduled(mut d, mut l)
+    scheduled_result(.None)
+}
+
+/// schedule.cancel.
+pub fn schedule_cancel(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    if !d.sessions.run.scheduled.cancel(id) { return failed(gasho.scheduled.UNKNOWN) }
+    emit_scheduled(mut d)
+    rearm_scheduled(mut d, mut l)
+    scheduled_result(.None)
+}
+
+pub fn scheduled_messages(d: gasho.daemon.Daemon) -> Vec<gasho.proto.ScheduledMessage> {
+    d.sessions.run.scheduled.list()
+}
+
+/// Tells the Gasho server the list when it changed since it was last told.
+pub fn emit_scheduled(mut d: gasho.daemon.Daemon) {
+    if !d.hub.connected() { return }
+    if d.sessions.run.scheduled.to_tell() is .Some(messages) {
+        d.hub.send(gasho.proto.DaemonToHub.ScheduledMessages(gasho.proto.DaemonToHubScheduledMessages { messages: messages.clone() }))
+    }
+}
+
+/// Connected again: the Gasho server is told the list again.
+pub fn scheduled_on_ready(mut d: gasho.daemon.Daemon) {
+    d.sessions.run.scheduled.tell_again()
+}
+
+/// The session goes on under another id (/clear).
+pub fn scheduled_rekey(mut d: gasho.daemon.Daemon, from: str, to: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    d.sessions.run.scheduled.rekey(from, to)
+}
+
+/// Sends each message at its time, for as long as gasho-daemon runs: the list is read, and those whose time passed while
+/// it was stopped fail.
+pub fn start_scheduled(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let file = d.sessions.run.scheduled.file.clone()
+    d.sessions.run.scheduled = gasho.scheduled.load(file, gasho.time.now_ms())
+    emit_scheduled(mut d)
+    rearm_scheduled(mut d, mut l)
+}
+
+priv fn rearm_scheduled(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Clock } {
+    let wait = d.sessions.run.scheduled.wait_ms(gasho.time.now_ms())
+    let ms: u64 = if wait < 1i64 { 1u64 } else { wait.to_u64() }
+    gasho.rt.after(mut l, SCHEDULED_TIMER, "", ms, 0u64)
+}
+
+/// The timer fired: what is due is typed.
+pub fn scheduled_due(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    let due = d.sessions.run.scheduled.take_due(gasho.time.now_ms())
+    if !due.is_empty() { emit_scheduled(mut d) }
+    for m in due { send_scheduled(mut d, mut l, m.clone()) }
+    rearm_scheduled(mut d, mut l)
+}
+
+/// Types `m` into its session as `gasho-daemon session send` does; kept as failed when it cannot be.
+priv fn send_scheduled(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.ScheduledMessage) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    let session_id = match typable(mut d, m.session_id) {
+        .Some(s) => move s
+        .None => {
+            d.hub.notes.push("a scheduled message was not sent: ${m.session_id} is not there")
+            d.sessions.run.scheduled.failed(move m, gasho.scheduled.NO_SESSION)
+            emit_scheduled(mut d)
+            return
+        }
+    }
+    let input = SentInput {
+        request_id: "scheduled-${m.id}",
+        session_id: session_id.clone(),
+        text: m.text.clone(),
+        switches: Switches {},
+        files: Vec.new(),
+        from: .Control,
+    }
+    spawn_flow(mut d, mut l, Flow.Input { r: move input, to: .Scheduled { m: move m, session_id: move session_id } })
+}
+
+/// The answer of typing `m` came.
+pub fn scheduled_sent(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.ScheduledMessage, session_id: str, move result: gasho.proto.CommandResult) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    if result.ok {
+        d.hub.notes.push("sent the message scheduled for ${gasho.time.iso(m.send_at)} to $session_id")
+        return
+    }
+    let said = result.error ?? "".clone()
+    let why = "送れませんでした：$said"
+    d.hub.notes.push("a scheduled message was not sent to $session_id: $why")
+    d.sessions.run.scheduled.failed(move m, why)
+    emit_scheduled(mut d)
+    rearm_scheduled(mut d, mut l)
+}
+
+/// schedule.create, .edit and .cancel of the Gasho server; other messages are given back.
+pub fn on_schedule_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let (request_id, result) = match move m {
+        .ScheduleCreate(q) => (q.request_id.clone(), schedule_create(mut d, mut l, q.session_id, q.text, q.send_at))
+        .ScheduleEdit(q) => (q.request_id.clone(), schedule_edit(mut d, mut l, q.id, q.send_at))
+        .ScheduleCancel(q) => (q.request_id.clone(), schedule_cancel(mut d, mut l, q.id))
+        other => { return .Some(move other) }
+    }
+    d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: move request_id, result: move result }))
+    .None
+}
+
+/// schedule.create, .list and .cancel of the control socket (`gasho-daemon session send --at`, `scheduled`,
+/// `unschedule`); `req` is parsed.
+pub fn schedule_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, op: str, req: gasho.json.Value) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let result = match op {
+        "schedule.create" => schedule_create(mut d, mut l, req.str_at("sessionId") ?? "".clone(), req.str_at("text") ?? "".clone(), req.i64_at("sendAt") ?? 0i64)
+        "schedule.cancel" => schedule_cancel(mut d, mut l, req.str_at("id") ?? "".clone())
+        _ => {
+            let list: Vec<gasho.json.Value> = Vec.new()
+            for m in scheduled_messages(d) { list.push(gasho.proto.ScheduledMessage.write(m.clone())) }
+            let o = gasho.json.object_new()
+            o.set("ok", gasho.json.Value.Bool(true))
+            o.set("messages", gasho.json.Value.Arr(move list))
+            return gasho.json.write(o)
+        }
+    }
+    gasho.json.write(gasho.proto.CommandResult.write(result))
+}

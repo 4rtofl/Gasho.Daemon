@@ -3,12 +3,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // More of Claude Code's screen (dialogs.rs): the permission dialog's choices and text, the effort level in the /model
-// picker and its output, and the name taken from the conversation's title. The list of background tasks is for the part
-// that stops them.
+// picker and its output, the list of background tasks (/tasks) and the footer item that opens it, the line that says
+// Claude waits for its subagents, and the name taken from the conversation's title.
 
 namespace gasho.dialogs
 
 /// One choice of a dialog: "❯ 1. Yes" (the cursor is on it), "  2. No".
+@derive(Eq)
 pub struct DialogOption {
     pub n: u64
     pub label: str
@@ -208,4 +209,171 @@ pub fn title_name(title: str) -> Option<str> {
     }
     let name = gasho.js.trim_end(name)
     if name.is_empty() { .None } else { .Some(move name) }
+}
+
+/// Whether Claude's turn has ended and Claude waits for subagents or workflows running in the background: Claude Code's
+/// line above the prompt box then says "✻ Waiting for 1 background agent to finish".
+pub fn waiting_for_background(screen: str) -> bool needs { gasho.c.C } {
+    let lines = gasho.screen.screen_lines(screen)
+    let (top, _) = match gasho.screen.prompt_box(lines) { .Some(at) => at, .None => { return false } }
+    let from = if top > 6 { top - 6 } else { 0u64 }
+    gasho.re.is_match("\\bWaiting for \\d+ background \\w+", gasho.screen.squeeze(std.text.join(lines.slice(from, top), " ")))
+}
+
+/// Whether Claude Code waits for its usage limit to be reset and goes on by itself then: the lines at the bottom of its
+/// screen say so, and that Esc cancels it.
+pub fn waits_for_reset(screen: str) -> bool needs { gasho.c.C } {
+    let last = gasho.screen.squeeze(std.text.join(gasho.screen.bottom_lines(screen, 8u64), " "))
+    gasho.re.is_match("\\bContinuing (?:automatically at|shortly)\\b.*\\besc to cancel\\b", last)
+}
+
+/// Whether the item for the background tasks in the footer under the prompt box ("1 shell", "2 local agents") has the
+/// keys: ↓ from the prompt box gives it to it, and Claude Code then draws it in reverse video.
+pub fn tasks_item_focused(s: gasho.screen.Screen) -> bool needs { gasho.c.C } {
+    let lines = gasho.screen.screen_lines(s.plain)
+    let (_, bottom) = match gasho.screen.prompt_box(lines) { .Some(at) => at, .None => { return false } }
+    if s.reversed.is_empty() { return false }
+    let reversed: Vec<str> = Vec.new()
+    for l in s.reversed.split("\n") { reversed.push(l.clone()) }
+    let end = if bottom + 3 < reversed.len() { bottom + 3 } else { reversed.len() }
+    let footer = if bottom + 1 <= end { std.text.join(reversed.slice(bottom + 1, end), " ") } else { "".clone() }
+    gasho.re.is_match("(?i)\\b\\d+ [a-z]", gasho.screen.squeeze(footer))
+}
+
+/// Whether ↓ from the prompt box gave the keys to the row of subagents under the footer ("❯ ● main", shown while
+/// subagents run) instead of the item for the background tasks; ↑ gives them back to the prompt box.
+pub fn agent_row_focused(screen: str) -> bool needs { gasho.c.C } {
+    let lines = gasho.screen.screen_lines(screen)
+    let (_, bottom) = match gasho.screen.prompt_box(lines) { .Some(at) => at, .None => { return false } }
+    for i in (bottom + 1)..lines.len() {
+        if gasho.re.is_match("^\\s*❯\\s*[●◯○◉]\\s", lines[i].clone()) { return true }
+    }
+    false
+}
+
+/// A row of Claude Code's list of background tasks (/tasks).
+@derive(Eq)
+pub struct TaskRow {
+    /// What the row shows of the task (a shell's command, a subagent's description), cut with "…" to fit.
+    pub label: str
+    /// The word after it: "running", "done", …
+    pub state: str
+    /// The row has the cursor (❯).
+    pub selected: bool
+    /// The group it is listed in ("Shells", "Local agents", "Completed", …), or for a list of one group, what its
+    /// summary says ("1 active shell").
+    pub group: str
+}
+
+/// Claude Code's list of background tasks, or its view of one task (shown at once when /tasks finds only one; ← goes
+/// back to the list from it). `cursor_away`: the cursor is on a row that is no task ("Earlier in this session").
+@derive(Eq)
+pub enum TasksDialog {
+    List { summary: str, rows: Vec<TaskRow>, cursor_away: bool }
+    Details
+}
+
+/// The states of a row whose task has ended.
+priv fn ended_state(state: str) -> bool {
+    state == "done" || state == "completed" || state == "failed" || state == "error" || state == "stopped" || state == "killed" || state == "cancelled" || state == "canceled"
+}
+
+/// Claude Code's list of background tasks (or the view of one), when it is at the bottom of the screen.
+pub fn tasks_dialog(screen: str) -> Option<TasksDialog> needs { gasho.c.C } {
+    let lines = gasho.screen.screen_lines(screen)
+    let end = lines.len()
+    while end > 0 && lines[end - 1].is_empty() { end -= 1 }
+    let tail = gasho.screen.squeeze(std.text.join(lines.slice(if end > 3 { end - 3 } else { 0u64 }, end), " "))
+    if gasho.re.is_match("← to go back\\b.*\\bto close\\b", tail) { return .Some(.Details) }
+    if !gasho.re.is_match("(?i)\\bEsc to close$$", tail) { return .None }
+    // The list runs from its heading ("Background"), right under the top edge of its panel, down to the hints.
+    let found: Option<u64> = .None
+    let i = end
+    while i > 0 {
+        i -= 1
+        if gasho.js.trim(lines[i].clone()) == "Background" {
+            found = .Some(i)
+            break
+        }
+    }
+    let top = match found { .Some(t) => t, .None => { return .None } }
+    if top < 1 || !gasho.re.is_match("^\\s*(▔{10,}|─{10,})\\s*$$", lines[top - 1].clone()) { return .None }
+    let body: Vec<str> = Vec.new()
+    for j in (top + 1)..end {
+        if !lines[j].is_empty() { body.push(lines[j].clone()) }
+    }
+    let first = if body.is_empty() { "".clone() } else { gasho.js.trim(body[0].clone()) }
+    // The list's summary under its heading; 2.1.331 leaves it out once nothing runs.
+    let summary = if gasho.re.is_match("^(\\d+ |No tasks\\b)", first) { first.clone() } else { "".clone() }
+    let rows: Vec<TaskRow> = Vec.new()
+    let group = summary.clone()
+    let cursor_away = false
+    for j in (if summary.is_empty() { 0u64 } else { 1u64 })..body.len() {
+        let line = body[j].clone()
+        // "❯ ● sleep 900          running", "✔ slow helper   done · Haiku 5.5": a status mark, the label, then its state.
+        let pattern = "^\\s*(❯\\s*)?[●◯○◉◎✔✓✗✘×■◆⏺]\\s+(.+?)\\s{2,}([a-z]+)\\b"
+        if gasho.re.captures(pattern, line) is .Some(row) {
+            rows.push(TaskRow { label: gasho.js.trim(row[2].clone()), state: row[3].clone(), selected: !row[1].is_empty(), group: group.clone() })
+            continue
+        }
+        if line.contains("Earlier in this session") {
+            // Rows under it (when it is opened) are tasks of earlier, ended ones.
+            group = "Earlier in this session".clone()
+            if gasho.re.is_match("^\\s*❯", line) { cursor_away = true }
+            continue
+        }
+        // "Shells (2)", "Local agents (1)", "Completed (1)" (2.1.325), "Background agents", "Completed" (2.1.331).
+        if gasho.re.captures("^\\s*([A-Z][A-Za-z ]*?)(?: \\(\\d+\\))?\\s*$$", line) is .Some(heading) {
+            group = heading[1].clone()
+        }
+    }
+    .Some(TasksDialog.List { summary: move summary, rows: move rows, cursor_away: cursor_away })
+}
+
+/// Whether a row of the list is a task that still runs (and can be stopped).
+pub fn task_row_active(row: TaskRow) -> bool needs { gasho.c.C } {
+    !ended_state(row.state) && !gasho.re.is_match("^(Completed|Earlier in this session)$$", row.group)
+}
+
+/// What kind of task a row of the list is, by its group's heading (or the list's summary): None when it does not say.
+pub fn task_row_kind(row: TaskRow) -> Option<gasho.proto.BackgroundTaskKind> needs { gasho.c.C } {
+    let g = row.group.clone()
+    if gasho.re.is_match("(?i)shell", g) {
+        .Some(.Shell)
+    } else if gasho.re.is_match("(?i)monitor", g) {
+        .Some(.Monitor)
+    } else if gasho.re.is_match("(?i)workflow", g) {
+        .Some(.Workflow)
+    } else if gasho.re.is_match("(?i)agent|team", g) {
+        .Some(.Agent)
+    } else {
+        .None
+    }
+}
+
+priv fn normal(t: str) -> str needs { gasho.c.C } {
+    gasho.js.trim(gasho.screen.squeeze(t))
+}
+
+/// Whether a row of the list shows a task: its label is one of `texts` (the task's command, its title), or the start of
+/// one when the list cut it ("…"). Spaces and line breaks count as one space.
+pub fn task_row_shows(row: TaskRow, texts: Vec<Option<str>>) -> bool needs { gasho.c.C } {
+    let label = normal(row.label)
+    let cut = label.ends_with("…")
+    let head = label.clone()
+    if cut {
+        while head.ends_with("…") { head = head[0..(head.len() - "…".len())].clone() }
+        head = gasho.js.trim_end(head)
+    }
+    if head.is_empty() { return false }
+    for t in texts {
+        match t {
+            .Some(x) => {
+                let t = normal(x)
+                if (cut && t.starts_with(head)) || (!cut && t == head) { return true }
+            }
+            .None => {}
+        }
+    }
+    false
 }

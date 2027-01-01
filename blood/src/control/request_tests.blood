@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.control
+
+priv fn req_of(text: str) -> gasho.json.Value {
+    gasho.json.parse(text) catch { _ => gasho.json.Value.Null }
+}
+
+/// The request kept, as JSON; else why it was refused.
+priv fn parsed(text: str) -> str {
+    match try parse_request(req_of(text)) {
+        .Ok(v) => gasho.json.write(v)
+        .Err(e) => "error: ${e.message}"
+    }
+}
+
+priv fn keeps(text: str, kept: str) -> bool {
+    match try parse_request(req_of(text)) {
+        .Ok(v) => v.same(req_of(kept))
+        .Err(_) => false
+    }
+}
+
+priv fn refuses(text: str, why: str) -> bool {
+    match try parse_request(req_of(text)) {
+        .Ok(_) => false
+        .Err(e) => e.message.contains(why)
+    }
+}
+
+// Rust: the_control_socket_neither_grants_screens_nor_sets_a_senjus_policy
+test "the control socket neither grants screens nor sets a senjus policy" {
+    for op in [
+        "{\"op\":\"screen.grant\",\"sessionId\":\"s\",\"device\":\"d\",\"level\":\"operate\"}",
+        "{\"op\":\"screen.revoke\",\"sessionId\":\"s\",\"device\":\"d\"}",
+        "{\"op\":\"senju.policy.set\",\"device\":\"d\",\"policy\":\"operate\"}",
+        "{\"op\":\"permission.answer\",\"sessionId\":\"s\",\"permissionId\":\"p\",\"decision\":\"always\"}",
+    ] {
+        assert refuses(op, "unknown op")
+    }
+}
+
+// Rust: parse_request_keeps_only_the_fields_of_each_op
+test "parse_request keeps only the fields of each op" {
+    assert keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"trust\":\"yes\",\"extra\":1}", "{\"op\":\"session.launch\",\"cwd\":\"/a\"}")
+    // Only an automation's run marks the session it starts: not one launched from outside.
+    assert keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"reactionId\":\"a1\"}", "{\"op\":\"session.launch\",\"cwd\":\"/a\"}")
+    assert keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"g2rusl\":true}", "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"g2rusl\":true}")
+    assert !keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"g2rusl\":\"yes\"}", "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"g2rusl\":true}")
+    assert keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"tables\":true}", "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"tables\":true}")
+    assert keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"tables\":\"yes\"}", "{\"op\":\"session.launch\",\"cwd\":\"/a\"}")
+    assert keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"orchestration\":true}", "{\"op\":\"session.launch\",\"cwd\":\"/a\"}")
+    assert keeps("{\"op\":\"session.list\",\"x\":1}", "{\"op\":\"session.list\"}")
+    assert keeps("{\"op\":\"session.list\",\"fresh\":true,\"x\":1}", "{\"op\":\"session.list\",\"fresh\":true}")
+    assert keeps("{\"op\":\"session.list\",\"fresh\":\"yes\"}", "{\"op\":\"session.list\"}")
+    assert refuses("{\"op\":\"session.rename\",\"sessionId\":\"s\"}", "name must be a string")
+    assert keeps("{\"op\":\"session.wait\",\"sessionId\":\"s\",\"for\":\"CI\",\"then\":\"直す\",\"x\":1}", "{\"op\":\"session.wait\",\"sessionId\":\"s\",\"for\":\"CI\",\"then\":\"直す\"}")
+    assert refuses("{\"op\":\"session.wait\",\"sessionId\":\"s\",\"for\":\"CI\"}", "then must be a string")
+    // gasho-daemon session answer: read (no answers), or answered.
+    assert keeps("{\"op\":\"session.answer\",\"sessionId\":\"s\",\"decision\":\"always\"}", "{\"op\":\"session.answer\",\"sessionId\":\"s\"}")
+    assert keeps("{\"op\":\"session.answer\",\"sessionId\":\"s\",\"id\":\"q1\",\"answers\":[\"A 案\",\"明日\"]}", "{\"op\":\"session.answer\",\"sessionId\":\"s\",\"id\":\"q1\",\"answers\":[\"A 案\",\"明日\"]}")
+    for wrong in ["[]", "\"A 案\"", "[1]"] {
+        assert refuses("{\"op\":\"session.answer\",\"sessionId\":\"s\",\"answers\":$wrong}", "answers must be")
+    }
+    assert refuses("null", "unknown op")
+    assert parsed("null") == "error: unknown op: undefined"
+    assert parsed("{\"op\":5}") == "error: unknown op: 5"
+    // gasho-daemon automation.
+    assert keeps("{\"op\":\"automation.update\",\"id\":\"a1\",\"automation\":{\"name\":\"t\"},\"x\":1}", "{\"op\":\"automation.update\",\"id\":\"a1\",\"automation\":{\"name\":\"t\"}}")
+    for wrong in [
+        "{\"op\":\"automation.add\",\"automation\":\"t\"}",
+        "{\"op\":\"automation.update\",\"automation\":{}}",
+        "{\"op\":\"automation.set\",\"id\":\"a1\",\"enabled\":\"no\"}",
+        "{\"op\":\"automation.runs\",\"limit\":-1}",
+    ] {
+        assert parsed(wrong).starts_with("error: ")
+    }
+    // gasho-daemon update.
+    assert keeps("{\"op\":\"daemon.status\",\"x\":1}", "{\"op\":\"daemon.status\"}")
+    assert keeps("{\"op\":\"daemon.update\",\"version\":\"1.0.2\",\"x\":1}", "{\"op\":\"daemon.update\",\"version\":\"1.0.2\"}")
+    assert refuses("{\"op\":\"daemon.update\"}", "version must be a string")
+    assert keeps("{\"op\":\"session.remove\",\"sessionId\":\"s\",\"force\":true}", "{\"op\":\"session.remove\",\"sessionId\":\"s\"}")
+    assert refuses("{\"op\":\"session.remove\"}", "sessionId must be a string")
+    assert keeps("{\"op\":\"worktree.remove\",\"path\":\"/w\",\"force\":true,\"branch\":\"b\",\"pushed\":[\"x\"]}", "{\"op\":\"worktree.remove\",\"path\":\"/w\",\"force\":true}")
+    assert keeps("{\"op\":\"worktree.remove\",\"path\":\"/w\",\"force\":\"yes\"}", "{\"op\":\"worktree.remove\",\"path\":\"/w\"}")
+    assert refuses("{\"op\":\"worktree.remove\",\"path\":1}", "path must be a string")
+    // An agent it knows, and no other; chrome only as true.
+    assert keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"codex\"}", "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"codex\"}")
+    assert refuses("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"gemini\"}", "unknown agent")
+    assert keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"chrome\":\"yes\"}", "{\"op\":\"session.launch\",\"cwd\":\"/a\"}")
+    // Claude Code's effort levels are known here; Codex's depend on its model.
+    assert keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"effort\":\"xhigh\"}", "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"effort\":\"xhigh\"}")
+    assert keeps("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"codex\",\"effort\":\"ultra\"}", "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"codex\",\"effort\":\"ultra\"}")
+    assert refuses("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"claude\",\"effort\":\"ultra\"}", "unknown effort level for Claude Code: ultra")
+    assert refuses("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"claude\",\"effort\":\"High\"}", "unknown effort level for Claude Code: High")
+    assert refuses("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"antigravity\",\"effort\":\"ultra\"}", "unknown effort level for Antigravity: ultra")
+    assert refuses("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"codex\",\"effort\":\"\"}", "effort must not be empty")
+    assert refuses("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"codex\",\"effort\":3}", "effort must be a string")
+    // A model is one of the agent's, which the launch checks.
+    for entry in [
+        "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"claude\",\"model\":\"claude-sonnet-5-5\"}",
+        "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"codex\",\"model\":\"gpt-5.5\"}",
+        "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"antigravity\",\"model\":\"gemini-4-neon\"}",
+        "{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"qwen\",\"model\":\"qwen3.5-plus(openai)\"}",
+    ] {
+        assert keeps(entry, entry)
+    }
+    assert refuses("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"model\":\"\"}", "model must not be empty")
+    assert refuses("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"model\":3}", "model must be a string")
+    assert refuses("{\"op\":\"session.launch\",\"cwd\":\"/a\",\"agent\":\"codex\",\"model\":\"\"}", "model must not be empty")
+    assert keeps("{\"op\":\"session.fork\",\"sessionId\":\"s\",\"chrome\":true,\"name\":\"n\"}", "{\"op\":\"session.fork\",\"sessionId\":\"s\",\"name\":\"n\",\"chrome\":true}")
+    assert parsed("{\"op\":\"session.fork\",\"sessionId\":\"s\",\"chrome\":true,\"name\":\"n\"}") == "{\"op\":\"session.fork\",\"sessionId\":\"s\",\"name\":\"n\",\"chrome\":true}"
+    assert keeps("{\"op\":\"worktree.name\",\"path\":\"/w\",\"name\":\"n\",\"force\":true}", "{\"op\":\"worktree.name\",\"path\":\"/w\",\"name\":\"n\"}")
+    assert refuses("{\"op\":\"worktree.name\",\"path\":\"/w\",\"name\":1}", "name must be a string")
+    // A call of a screen or an orchestration tool.
+    assert parsed("{\"op\":\"screen.call\",\"key\":\"k\",\"tool\":\"screen_wait\",\"x\":1}") == "{\"op\":\"screen.call\",\"key\":\"k\",\"tool\":\"screen_wait\",\"arguments\":{}}"
+    assert refuses("{\"op\":\"orchestration.call\",\"key\":\"k\",\"tool\":\"screen_wait\"}", "unknown tool of orchestration.call: screen_wait")
+    assert refuses("{\"op\":\"screen.call\",\"key\":\"k\",\"tool\":\"screen_wait\",\"arguments\":[]}", "arguments must be an object")
+}
+
+// Rust: parse_request_keeps_the_fields_of_the_scheduled_messages
+test "parse_request keeps the fields of the scheduled messages" {
+    assert keeps("{\"op\":\"schedule.create\",\"sessionId\":\"s\",\"text\":\"t\",\"sendAt\":5,\"x\":1}", "{\"op\":\"schedule.create\",\"sessionId\":\"s\",\"text\":\"t\",\"sendAt\":5}")
+    assert refuses("{\"op\":\"schedule.create\",\"sessionId\":\"s\",\"text\":\"t\",\"sendAt\":\"soon\"}", "sendAt")
+    assert keeps("{\"op\":\"schedule.list\",\"x\":1}", "{\"op\":\"schedule.list\"}")
+    assert keeps("{\"op\":\"schedule.cancel\",\"id\":\"m1\",\"x\":1}", "{\"op\":\"schedule.cancel\",\"id\":\"m1\"}")
+}
+
+// Rust: the_caller_is_claude_codes_session_or_else_the_thread_of_codex_that_runs_the_command
+test "the caller is claude codes session or else the thread of codex that runs the command" {
+    assert (caller_session_id(.None, .Some("thread-1".clone())) ?? "".clone()) == "thread-1"
+    assert (caller_session_id(.Some("claude-1".clone()), .Some("thread-1".clone())) ?? "".clone()) == "claude-1"
+    assert (caller_session_id(.Some("".clone()), .Some("thread-1".clone())) ?? "".clone()) == "thread-1"
+    assert caller_session_id(.None, .None).is_none()
+}

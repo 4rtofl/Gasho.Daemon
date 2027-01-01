@@ -7,10 +7,14 @@
 
 namespace gasho.daemon.accounts
 
-pub struct State {}
+pub struct State {
+    /// Why the hook socket or port could not be listened on (set at startup; daemon.status).
+    pub hook_socket_error: Option<str>
+    pub hook_port_error: Option<str>
+}
 
 pub fn new() -> State {
-    State {}
+    State { hook_socket_error: .None, hook_port_error: .None }
 }
 
 /// The messages of the Gasho server that this part answers; the others are given back.
@@ -45,7 +49,35 @@ pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 /// An operation of the control socket (account.*, automation.*, update, daemon.status). The answer is one line of JSON; None when it is given later with
 /// `d.answer_control(id, line)`.
 pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, op: str, request: gasho.json.Value) -> Option<str> {
-    // unported: control account.*, automation.*, update, daemon.status
+    if op == "daemon.status" { return .Some(status(d)) }
+    // unported: control account.*, automation.*, update
     d.hub.notes.push("unported: control $op")
     .Some(gasho.control.failure("unported: $op"))
+}
+
+/// daemon.rs control_status: what `update` and `session launch` read. Only a daemon built from a clone exists yet, so
+/// `home` is null and the update says why it cannot be done (self_update.rs repo_info).
+priv fn status(d: gasho.daemon.Daemon) -> str {
+    let update = gasho.proto.DaemonUpdateInfo {
+        can_update: false,
+        reason: .Some("リポジトリの clone からビルドして動かしているので、Gasho からは更新できません。git pull してビルドし直してから、gasho-daemon を動かし直してください。".clone()),
+    }
+    let o: Map<str, gasho.json.Value> = Map.new()
+    o.insert("ok", gasho.json.Value.Bool(true))
+    o.insert("version", gasho.json.Value.Str(gasho.daemon.DAEMON_VERSION.clone()))
+    o.insert("home", gasho.json.Value.Null)
+    o.insert("update", gasho.proto.DaemonUpdateInfo.write(update))
+    let options: Vec<gasho.json.Value> = Vec.new()
+    for x in gasho.control.launch_options() { options.push(gasho.json.Value.Str(x.clone())) }
+    o.insert("launchOptions", gasho.json.Value.Arr(move options))
+    o.insert("hookSocketError", optional(d.accounts.hook_socket_error))
+    o.insert("hookPortError", optional(d.accounts.hook_port_error))
+    gasho.json.write(gasho.json.Value.Obj(move o))
+}
+
+priv fn optional(s: Option<str>) -> gasho.json.Value {
+    match s {
+        .Some(x) => gasho.json.Value.Str(x.clone())
+        .None => gasho.json.Value.Null
+    }
 }

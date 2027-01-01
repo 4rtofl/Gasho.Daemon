@@ -1,0 +1,565 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Whether a session's screen tool may use a Senju (senju.rs, 4rtofl/Gasho.Epic#782): decided here, in one place, for
+// every agent. Access.decide looks, in this order, at
+//   1. the Senju: stopped, waiting for the person, or not connected -> refused;
+//   2. its policy "off" -> refused;
+//   3. its policy lets the call go without asking ("operate", or "view" for viewing) -> it goes;
+//   4. the session's grant has the level -> it goes;
+//   5. the person refused that level in this session -> refused, not asked again;
+//   6. else the person is asked (a question with `screen`); a question already open for the same is waited on.
+// The grants are kept in memory only, and only the person's operations that the Gasho server relays make them or take
+// them away. A call that waits for an answer is a number (`waiter`): the answers to give the waiting calls are put in
+// `told`, which the daemon takes after each operation; a call that stops waiting says so (stop_waiting).
+
+namespace gasho.senju
+
+/// How the id of a question asked here starts: an answer to it (permission.answer) is this module's.
+pub const QUESTION_PREFIX: str = "screen-"
+
+/// The tool name the questions show.
+pub const QUESTION_TOOL: str = "Gasho の画面の道具"
+
+/// The level a command needs: screenshot and zoom view, the rest operate.
+pub fn level_of(c: gasho.proto.ScreenCommand) -> gasho.proto.ScreenLevel {
+    match c {
+        .Screenshot(_) | .Zoom(_) => .View
+        _ => .Operate
+    }
+}
+
+/// The level in Gasho's words: 見る, 操作する.
+pub fn level_words(level: gasho.proto.ScreenLevel) -> str {
+    match level {
+        .View => "見る".clone()
+        .Operate | .Unrecognized => "操作する".clone()
+    }
+}
+
+priv fn rank(level: gasho.proto.ScreenLevel) -> i64 {
+    match level {
+        .View => 0i64
+        .Operate => 1i64
+        .Unrecognized => 2i64
+    }
+}
+
+/// What "always" gives, in Gasho's words (PermissionRequestInfo.always).
+priv fn always_words(level: gasho.proto.ScreenLevel, holder: bool) -> str {
+    if holder { return "このセッションのあいだ、画面を操作する（ほかのセッションから移す）".clone() }
+    "このセッションのあいだ、画面を${level_words(level)}"
+}
+
+pub fn refusal(kind: gasho.proto.ScreenRefusalKind, reason: str) -> gasho.proto.ScreenRefusal {
+    gasho.proto.ScreenRefusal { kind: kind, reason: reason.clone() }
+}
+
+/// What a call is told while the person has not answered yet.
+pub fn waiting_reason(device: str, level: gasho.proto.ScreenLevel) -> str {
+    "Gasho のアプリで、${device}の画面を${level_words(level)}かを利用者に聞いています。まだ答えがありません。答えが来たら Gasho がこのセッションに知らせるので、それまでほかの作業を進めるか、待ってからもう一度呼んでください。"
+}
+
+/// How the person answered a question, as a call waiting on it is told.
+pub enum Answer {
+    /// This call only: the question's id goes with it (screen.request's permissionId).
+    Once(str)
+    /// From now on in this session (the grant is made).
+    Always
+    /// Refused, with what the person wrote.
+    Denied(Option<str>)
+    /// The question went without an answer (the session ended, the Senju stopped, …): why.
+    Gone(gasho.proto.ScreenRefusal)
+}
+
+pub struct Told {
+    pub waiter: u64
+    pub answer: Answer
+}
+
+/// A question asked of the person.
+struct Asked {
+    id: str
+    info: gasho.proto.PermissionRequestInfo
+    session_id: str
+    device: str
+    level: gasho.proto.ScreenLevel
+    holder: bool
+    waiting: Vec<u64>
+}
+
+/// What decide says of a call.
+pub enum Decision {
+    Refused(gasho.proto.ScreenRefusal)
+    /// It goes, with the id of a question answered "allow" for it, when it goes on that.
+    Go(Option<str>)
+    /// The person is asked (question `id`; `new`: just now): the answer comes to `waiter`.
+    Ask { id: str, new: bool, waiter: u64 }
+}
+
+struct Grant {
+    session_id: str
+    device: str
+    level: gasho.proto.ScreenLevel
+    name: str
+}
+
+struct Refused {
+    session_id: str
+    device: str
+    level: gasho.proto.ScreenLevel
+}
+
+struct Spare {
+    session_id: str
+    device: str
+    level: gasho.proto.ScreenLevel
+    id: str
+}
+
+/// The Senjus as the Gasho server last told, the sessions' grants, what the person refused, and the questions open.
+pub struct Access {
+    devices: Vec<gasho.proto.SenjuInfo>
+    grants: Vec<Grant>
+    denied: Vec<Refused>
+    /// In the order they were asked.
+    asked: Vec<Asked>
+    /// The id of a question answered "allow" after its call stopped waiting, for the next call to go on it once.
+    spare: Vec<Spare>
+    pub told: Vec<Told>
+    waiters: u64
+}
+
+pub fn new() -> Access {
+    Access { devices: Vec.new(), grants: Vec.new(), denied: Vec.new(), asked: Vec.new(), spare: Vec.new(), told: Vec.new(), waiters: 0u64 }
+}
+
+pub fn Access.devices(a: Access) -> Vec<gasho.proto.SenjuInfo> {
+    let out: Vec<gasho.proto.SenjuInfo> = Vec.new()
+    for d in a.devices { out.push(d.clone()) }
+    out
+}
+
+pub fn Access.has_devices(a: Access) -> bool {
+    !a.devices.is_empty()
+}
+
+pub fn Access.device(a: Access, id: str) -> Option<gasho.proto.SenjuInfo> {
+    for d in a.devices {
+        if d.id == id { return .Some(d.clone()) }
+    }
+    .None
+}
+
+pub enum Picked {
+    Device(gasho.proto.SenjuInfo)
+    Why(str)
+}
+
+/// The Senju a call names, or the only one there is.
+pub fn Access.pick(a: Access, device: Option<str>) -> Picked {
+    let wanted = match device { .Some(d) => d.clone(), .None => "".clone() }
+    if wanted != "" {
+        for d in a.devices {
+            if d.id == wanted || d.name == wanted { return .Device(d.clone()) }
+        }
+        return .Why("端末「$wanted」は Gasho に登録されていません。screen_devices で一覧を見て、id を device に渡します。")
+    }
+    if a.devices.is_empty() { return .Why("Gasho に登録された Senju（画面を見せる端末）がありません。利用者に、Gasho.Senju を入れた機械を Gasho の端末として登録してもらいます。".clone()) }
+    if a.devices.len() == 1 { return .Device(a.devices[0].clone()) }
+    .Why("Senju が 2 つ以上あります。screen_devices で一覧を見て、使う端末の id を device に渡します。".clone())
+}
+
+/// The level this session was granted on this Senju.
+pub fn Access.granted(a: Access, session_id: str, device: str) -> Option<gasho.proto.ScreenLevel> {
+    for g in a.grants {
+        if g.session_id == session_id && g.device == device { return .Some(g.level) }
+    }
+    .None
+}
+
+/// The session's grants, as SessionInfo.screenGrants tells them, in the Senjus' ids' order.
+pub fn Access.grants_of(a: Access, session_id: str) -> Option<Vec<gasho.proto.ScreenGrant>> {
+    let ids: Vec<str> = []
+    for g in a.grants {
+        if g.session_id == session_id { ids.push(g.device.clone()) }
+    }
+    if ids.is_empty() { return .None }
+    ids.sort()
+    let out: Vec<gasho.proto.ScreenGrant> = Vec.new()
+    for id in ids {
+        for g in a.grants {
+            if g.session_id == session_id && g.device == id { out.push(gasho.proto.ScreenGrant { device: id.clone(), device_name: g.name.clone(), level: g.level }) }
+        }
+    }
+    .Some(move out)
+}
+
+/// The questions open for the session, as its permissionRequests show them.
+pub fn Access.questions_of(a: Access, session_id: str) -> Vec<gasho.proto.PermissionRequestInfo> {
+    let out: Vec<gasho.proto.PermissionRequestInfo> = Vec.new()
+    for q in a.asked {
+        if q.session_id == session_id { out.push(q.info.clone()) }
+    }
+    out
+}
+
+/// The sessions with grants, refusals or questions (to find those that ended).
+pub fn Access.sessions(a: Access) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for g in a.grants { out.insert(g.session_id.clone()) }
+    for q in a.asked { out.insert(q.session_id.clone()) }
+    for r in a.denied { out.insert(r.session_id.clone()) }
+    out
+}
+
+priv fn refused_already(a: Access, session_id: str, device: str, level: gasho.proto.ScreenLevel) -> bool {
+    for r in a.denied {
+        if r.session_id == session_id && r.device == device && r.level == level { return true }
+    }
+    false
+}
+
+/// Decides a call of the session `me` (as the Gasho server names it) on `device` at `level` (see the top).
+pub fn Access.decide(mut a: Access, me: gasho.proto.ScreenSession, device: str, level: gasho.proto.ScreenLevel, now: i64) -> Decision needs { std.sys.Random } {
+    let d = match a.device(device) {
+        .Some(d) => d.clone()
+        .None => { return .Refused(refusal(.Offline, "この端末は Gasho に登録されていません。screen_devices で一覧を見ます。")) }
+    }
+    // 1. The Senju itself.
+    if (d.stopped ?? false) {
+        return .Refused(refusal(.Stopped, "${d.name}の Senju は、止めるスイッチで止められています。利用者が戻すまで、画面は使えません。もう一度呼ばずに、利用者に伝えます。"))
+    }
+    if d.needs_human is .Some(what) {
+        return .Refused(refusal(.NeedsHuman, "${d.name}は、人の操作を待っています（$what）。自分ではやり直さず、利用者にこの操作を頼みます。"))
+    }
+    if !d.connected {
+        return .Refused(refusal(.Offline, "${d.name}の Senju が Gasho につながっていません。利用者に、その機械で Senju が動いているかを確かめてもらいます。"))
+    }
+    // 2, 3. Its policy.
+    match d.policy {
+        .Off => { return .Refused(refusal(.Policy, "${d.name}は、Gasho の端末の設定で「使わせない」になっています。使うには、利用者に設定を変えてもらいます。")) }
+        .Operate => { return .Go(.None) }
+        .View => { if level == .View { return .Go(.None) } }
+        _ => {}
+    }
+    // 4. The session's grant.
+    if a.granted(me.session_id, device) is .Some(g) {
+        if rank(g) >= rank(level) { return .Go(.None) }
+    }
+    // 5. Refused in this session: operating includes viewing, so a refusal to view refuses operating too.
+    if refused_already(a, me.session_id, device, level) || (level == .Operate && refused_already(a, me.session_id, device, .View)) {
+        return .Refused(refusal(.Denied, "このセッションでは、利用者が${d.name}の画面を${level_words(level)}ことを断りました。もう一度聞くことはしないので、画面を使わずに進めるか、利用者に頼みます。"))
+    }
+    // An "allow" that came after its call stopped waiting: this call goes on it.
+    for i in 0..a.spare.len() {
+        if a.spare[i].session_id == me.session_id && a.spare[i].device == device && a.spare[i].level == level {
+            let id = a.spare[i].id.clone()
+            let _ = try a.spare.remove(i)
+            return .Go(.Some(move id))
+        }
+    }
+    // 6. Ask, or wait on the same question.
+    a.waiters += 1u64
+    let waiter = a.waiters
+    for i in 0..a.asked.len() {
+        if a.asked[i].session_id == me.session_id && a.asked[i].device == device && a.asked[i].level == level {
+            a.asked[i].waiting.push(waiter)
+            return .Ask { id: a.asked[i].id.clone(), new: false, waiter: waiter }
+        }
+    }
+    // Operating: another session may operate it now; the question is whether to move it here.
+    let holder: Option<gasho.proto.ScreenSession> = .None
+    if level == .Operate {
+        if d.operator is .Some(o) {
+            if !(o.session_id == me.session_id && o.machine == me.machine) { holder = .Some(o.clone()) }
+        }
+    }
+    let id = "$QUESTION_PREFIX${gasho.managed.random_uuid()}"
+    let summary = match holder {
+        .Some(h) => "${d.name}の画面を操作する（いまは「${h.name ?? h.session_id.clone()}」が操作できます）"
+        .None => "${d.name}の画面を${level_words(level)}"
+    }
+    let held = holder.is_some()
+    let info = gasho.proto.PermissionRequestInfo {
+        always: .Some(always_words(level, held)),
+        at: now,
+        id: id.clone(),
+        input: "".clone(),
+        screen: .Some(gasho.proto.ScreenAsk { device: device.clone(), device_name: d.name.clone(), holder: move holder, level: level }),
+        summary: .Some(move summary),
+        tool_name: QUESTION_TOOL.clone(),
+    }
+    let waiting: Vec<u64> = Vec.new()
+    waiting.push(waiter)
+    a.asked.push(Asked { id: id.clone(), info: move info, session_id: me.session_id.clone(), device: device.clone(), level: level, holder: held, waiting: move waiting })
+    .Ask { id: move id, new: true, waiter: waiter }
+}
+
+pub struct Question {
+    pub session_id: str
+    pub device: str
+    pub level: gasho.proto.ScreenLevel
+}
+
+/// Whether `id` is a question asked here, and of which session.
+pub fn Access.question(a: Access, id: str) -> Option<Question> {
+    for q in a.asked {
+        if q.id == id { return .Some(Question { session_id: q.session_id.clone(), device: q.device.clone(), level: q.level }) }
+    }
+    .None
+}
+
+/// The call of `waiter` no longer waits.
+pub fn Access.stop_waiting(mut a: Access, waiter: u64) {
+    for i in 0..a.asked.len() {
+        for j in 0..a.asked[i].waiting.len() {
+            if a.asked[i].waiting[j] == waiter {
+                let _ = try a.asked[i].waiting.remove(j)
+                return
+            }
+        }
+    }
+}
+
+pub enum Answered {
+    /// Whether a call still waited on it.
+    Taken(bool)
+    /// Why it cannot be taken.
+    Not(str)
+}
+
+/// The person's answer to a question (permission.answer, relayed by the Gasho server). Its calls that still wait are
+/// told; when none does any more, an "allow" is kept for the next call (spare).
+pub fn Access.answer(mut a: Access, session_id: str, id: str, decision: gasho.proto.PermissionDecision, message: Option<str>) -> Answered {
+    let found: Option<u64> = .None
+    for i in 0..a.asked.len() {
+        if a.asked[i].id == id {
+            found = .Some(i)
+            break
+        }
+    }
+    let at = match found { .Some(i) => i, .None => { return .Not("この確認には、すでに答えられています。".clone()) } }
+    if a.asked[at].session_id != session_id { return .Not("この確認は、このセッションのものではありません。".clone()) }
+    if decision == .Allow && a.asked[at].holder { return .Not("ほかのセッションが操作している端末なので、この 1 回だけは許せません。「このセッションのあいだ」で移すか、断ります。".clone()) }
+    if decision == .Unrecognized { return .Not("この答え方は、この版の gasho-daemon には分かりません。".clone()) }
+    let q = match try a.asked.remove(at) { .Ok(q) => move q, .Err(_) => { return .Not("この確認には、すでに答えられています。".clone()) } }
+    match decision {
+        .Always => a.grant(q.session_id, q.device, q.level)
+        .Deny | .Unrecognized => a.denied.push(Refused { session_id: q.session_id.clone(), device: q.device.clone(), level: q.level })
+        .Allow => {}
+    }
+    let words: Option<str> = match message {
+        .Some(m) => if m.trim() == "" { .None } else { .Some(m.clone()) }
+        .None => .None
+    }
+    let waited = !q.waiting.is_empty()
+    for w in q.waiting {
+        let answer: Answer = match decision {
+            .Allow => .Once(id.clone())
+            .Always => .Always
+            _ => .Denied(words.clone())
+        }
+        a.told.push(Told { waiter: w, answer: move answer })
+    }
+    if !waited && decision == .Allow {
+        put_spare(mut a, Spare { session_id: q.session_id.clone(), device: q.device.clone(), level: q.level, id: id.clone() })
+    }
+    .Taken(waited)
+}
+
+priv fn put_spare(mut a: Access, move s: Spare) {
+    for i in 0..a.spare.len() {
+        if a.spare[i].session_id == s.session_id && a.spare[i].device == s.device && a.spare[i].level == s.level {
+            a.spare[i].id = s.id.clone()
+            return
+        }
+    }
+    a.spare.push(move s)
+}
+
+/// Lets the session use the Senju at `level` (an answer "always", screen.grant): a grant only rises (operate has view in
+/// it). A refusal of it in this session is forgotten.
+pub fn Access.grant(mut a: Access, session_id: str, device: str, level: gasho.proto.ScreenLevel) {
+    let name = match a.device(device) { .Some(d) => d.name.clone(), .None => "".clone() }
+    let had = false
+    for i in 0..a.grants.len() {
+        if a.grants[i].session_id == session_id && a.grants[i].device == device {
+            had = true
+            if rank(level) > rank(a.grants[i].level) {
+                a.grants[i].level = level
+                a.grants[i].name = name.clone()
+            }
+        }
+    }
+    if !had { a.grants.push(Grant { session_id: session_id.clone(), device: device.clone(), level: level, name: move name }) }
+    let i: u64 = 0u64
+    while i < a.denied.len() {
+        if a.denied[i].session_id == session_id && a.denied[i].device == device && rank(a.denied[i].level) <= rank(level) {
+            let _ = try a.denied.remove(i)
+        } else {
+            i += 1u64
+        }
+    }
+    // The questions it answers: their calls go.
+    let j: u64 = 0u64
+    while j < a.asked.len() {
+        if a.asked[j].session_id == session_id && a.asked[j].device == device && rank(a.asked[j].level) <= rank(level) {
+            let removed = try { a.asked.remove(j)? }
+            if removed is .Ok(q) {
+                for w in q.waiting { a.told.push(Told { waiter: w, answer: .Always }) }
+            }
+        } else {
+            j += 1u64
+        }
+    }
+}
+
+priv fn drop_spare(mut a: Access, session_id: str, device: str) {
+    let i: u64 = 0u64
+    while i < a.spare.len() {
+        if a.spare[i].session_id == session_id && a.spare[i].device == device {
+            let _ = try a.spare.remove(i)
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Takes the session's grant of the Senju back (screen.revoke), and what it may still use of an "allow": its next call is
+/// asked for again. What the person refused stays refused.
+pub fn Access.revoke(mut a: Access, session_id: str, device: str) -> bool {
+    let had = false
+    let i: u64 = 0u64
+    while i < a.grants.len() {
+        if a.grants[i].session_id == session_id && a.grants[i].device == device {
+            had = true
+            let _ = try a.grants.remove(i)
+        } else {
+            i += 1u64
+        }
+    }
+    drop_spare(mut a, session_id, device)
+    had
+}
+
+/// The Gasho server has no record of the person's leave for this session's calls on the Senju ("notAllowed": it
+/// connected again, or forgot it): gasho-daemon forgets it too, and asks again.
+pub fn Access.forget_device(mut a: Access, session_id: str, device: str) {
+    let _ = a.revoke(session_id, device)
+}
+
+/// The session ended: its grants, refusals and questions go (the calls waiting are told why).
+pub fn Access.end_session(mut a: Access, session_id: str) -> bool {
+    let changed = false
+    let i: u64 = 0u64
+    while i < a.grants.len() {
+        if a.grants[i].session_id == session_id {
+            changed = true
+            let _ = try a.grants.remove(i)
+        } else {
+            i += 1u64
+        }
+    }
+    let k: u64 = 0u64
+    while k < a.denied.len() {
+        if a.denied[k].session_id == session_id {
+            changed = true
+            let _ = try a.denied.remove(k)
+        } else {
+            k += 1u64
+        }
+    }
+    let m: u64 = 0u64
+    while m < a.spare.len() {
+        if a.spare[m].session_id == session_id {
+            let _ = try a.spare.remove(m)
+        } else {
+            m += 1u64
+        }
+    }
+    let j: u64 = 0u64
+    while j < a.asked.len() {
+        if a.asked[j].session_id == session_id {
+            changed = true
+            let removed = try { a.asked.remove(j)? }
+            if removed is .Ok(q) {
+                for w in q.waiting { a.told.push(Told { waiter: w, answer: .Gone(refusal(.Failed, "セッションが終わりました。")) }) }
+            }
+        } else {
+            j += 1u64
+        }
+    }
+    changed
+}
+
+priv fn gone_device(devices: Vec<gasho.proto.SenjuInfo>, id: str) -> bool {
+    for d in devices {
+        if d.id == id { return (d.stopped ?? false) || d.policy == .Off }
+    }
+    true
+}
+
+priv fn held_elsewhere(devices: Vec<gasho.proto.SenjuInfo>, device: str, machine: str, session_id: str) -> bool {
+    for d in devices {
+        if d.id == device {
+            if d.operator is .Some(o) { return !(o.machine == machine && o.session_id == session_id) }
+            return false
+        }
+    }
+    false
+}
+
+/// The Senjus as the Gasho server tells them now (senju). Every grant of a Senju that stopped, is "off" or is no longer
+/// registered goes, and its questions with it. A grant to operate a Senju that another session operates now (its
+/// operator) becomes one to view, as the Gasho server's record does. `machine`: this gasho-daemon's id. The sessions
+/// whose grants or questions changed, sorted.
+pub fn Access.set_devices(mut a: Access, move devices: Vec<gasho.proto.SenjuInfo>, machine: str) -> Vec<str> {
+    let gone: Set<str> = Set.new()
+    for d in a.devices {
+        if gone_device(devices, d.id) { gone.insert(d.id.clone()) }
+    }
+    for g in a.grants {
+        if gone_device(devices, g.device) { gone.insert(g.device.clone()) }
+    }
+    a.devices = move devices
+    let changed: Set<str> = Set.new()
+    let i: u64 = 0u64
+    while i < a.grants.len() {
+        if gone.contains(a.grants[i].device) {
+            changed.insert(a.grants[i].session_id.clone())
+            let _ = try a.grants.remove(i)
+            continue
+        }
+        if a.grants[i].level == .Operate && held_elsewhere(a.devices, a.grants[i].device, machine, a.grants[i].session_id) {
+            a.grants[i].level = .View
+            changed.insert(a.grants[i].session_id.clone())
+        }
+        i += 1u64
+    }
+    let s: u64 = 0u64
+    while s < a.spare.len() {
+        if gone.contains(a.spare[s].device) {
+            let _ = try a.spare.remove(s)
+        } else {
+            s += 1u64
+        }
+    }
+    let j: u64 = 0u64
+    while j < a.asked.len() {
+        if gone.contains(a.asked[j].device) {
+            changed.insert(a.asked[j].session_id.clone())
+            let removed = try { a.asked.remove(j)? }
+            if removed is .Ok(q) {
+                for w in q.waiting { a.told.push(Told { waiter: w, answer: .Gone(refusal(.Stopped, "端末が止められたか、使わせない設定になったか、登録を外されたため、確認を取り下げました。")) }) }
+            }
+        } else {
+            j += 1u64
+        }
+    }
+    let out: Vec<str> = []
+    for k in changed.items_view() { out.push(k.clone()) }
+    out.sort()
+    out
+}

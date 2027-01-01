@@ -1,0 +1,1186 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// launch/tests.rs: the harness. The daemon is a whole one whose flows (sessions_launch_proxy.blood) run on threads as
+// they do for real, against a fake terminal (the service Tty) and a fake `claude` (a script that prints the agents in a
+// file). The test is the main loop. FakeStart and FakeClaude are those of the Rust version.
+
+namespace gasho.daemon.sessions
+
+pub const LT_SID: str = "11111111-2222-3333-4444-666666666666"
+pub const LT_HOST: str = "/x/gasho-terminal-host"
+pub const LT_BOX_ROWS: u64 = 20u64
+
+// ---- the folder of a test --------------------------------------------------------------------------------------
+
+pub struct LtFix {
+    pub dir: str
+    pub folder: str
+    pub agents: str
+    pub claude_dir: str
+    pub claude: str
+}
+
+pub fn lt_write(path: str, text: str) needs { std.sys.Fs, gasho.c.C } {
+    let written = try std.sys.Fs.write(path, std.bytes.of_str(text))
+    assert written is .Ok(_)
+}
+
+pub fn lt_read(path: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    text ?? "".clone()
+}
+
+pub fn lt_mkdirs(path: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    try { gasho.fsx.make_dirs(path, 0o700u32)? } catch { _ => {} }
+}
+
+pub fn lt_program(path: str, text: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    lt_write(path, text)
+    let c = std.ffi.CStr.from_str(path) catch { _ => { return } }
+    let _ = gasho.c.C.chmod(c, 0o755u32)
+}
+
+/// A folder of the test's own, with a fake `claude` that prints agents.json.
+pub fn lt_fix(dir: str) -> LtFix needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let agents = "$dir/agents.json"
+    lt_write(agents, "[]")
+    let claude = "$dir/claude"
+    lt_program(claude, "#!/bin/sh\ncat '$agents'\n")
+    let folder = "$dir/cloned"
+    lt_mkdirs(folder)
+    let claude_dir = "$dir/claude-dir"
+    lt_mkdirs("$claude_dir/sessions")
+    LtFix { dir: dir.clone(), folder: folder, agents: agents, claude_dir: claude_dir, claude: claude }
+}
+
+pub fn lt_config(f: LtFix) -> gasho.config.DaemonConfig {
+    let dir = f.dir.clone()
+    gasho.config.DaemonConfig {
+        hub_url: "ws://127.0.0.1:1".clone(),
+        server: .None,
+        machine_id: "m".clone(),
+        token: "t".clone(),
+        hook_port: 0u16,
+        hook_secret: .None,
+        claude_dir: f.claude_dir.clone(),
+        claude_bin: f.claude.clone(),
+        codex_bin: "$dir/no-codex",
+        agy_bin: "/nonexistent/gasho-test-agy".clone(),
+        qwen_bin: "/nonexistent/gasho-test-qwen".clone(),
+        codex_acp_bin: "/nonexistent/gasho-test-codex-acp".clone(),
+        agy_hooks_file: "$dir/agy-hooks.json",
+        agy_home: "$dir/agy-home",
+        codex_home: .None,
+        accounts_dir: .None,
+        automations_dir: .None,
+        reactions_dir: "$dir/reactions",
+        poll_interval_ms: 60000u64,
+        state_dir: dir.clone(),
+        plugin_data_dir: "$dir/plugin-data",
+        plugin_cache_dir: "$dir/plugin-cache",
+        run_plugins: false,
+        gh_bin: "gh".clone(),
+        attachments_dir: "$dir/attachments",
+        claude_tmp_dir: "$dir/claude-tmp",
+        hibernate_after_ms: .None,
+        mock_home: .None,
+    }
+}
+
+/// A daemon whose flows the test runs, connected to the Gasho server.
+pub fn lt_daemon(f: LtFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let d = gasho.daemon.new(lt_config(f))
+    d.hub.on_event(.Ready, std.sys.Clock.now())
+    d.hub.flush_queued()
+    d.sessions.can_launch = true
+    d.sessions.launch.manual = true
+    d.sessions.launch.enter_wait_ms = 400u64
+    d.sessions.launch.native_host = LT_HOST.clone()
+    d.sessions.launch.chat_folders = .Some(gasho.sessions.chat.load("${f.dir}/chat-folders.json").folders.clone())
+    d
+}
+
+pub fn lt_daemon_with_mcp(f: LtFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let d = lt_daemon(f)
+    d.sessions.launch.mcp_program = .Some("/opt/gasho/current/gasho-daemon".clone())
+    d
+}
+
+pub fn lt_write_agents(f: LtFix, rows: str) needs { std.sys.Fs, gasho.c.C } { lt_write(f.agents, rows) }
+
+/// Claude Code's file of the process `pid` (~/.claude/sessions/<pid>.json).
+pub fn lt_registry(f: LtFix, pid: i64, v: str) needs { std.sys.Fs, gasho.c.C } { lt_write("${f.claude_dir}/sessions/$pid.json", v) }
+
+pub fn lt_own_pid() -> i64 needs { gasho.c.C } { gasho.c.C.getpid().to_i64() }
+
+// ---- processes standing in for Claude Code ---------------------------------------------------------------------
+
+/// A process that is reaped once it ends. With `stays`, it does not end on SIGTERM.
+pub fn lt_child(dir: str, stays: bool) -> i64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    if stays {
+        lt_child_running(dir, "i=0; while [ $$i -lt 40 ]; do sleep 1; i=$$((i+1)); done", true)
+    } else {
+        lt_child_running(dir, "exec sleep 40", false)
+    }
+}
+
+/// The same, running the shell's `body` (which ignores SIGTERM with `deaf`); back once it runs.
+pub fn lt_child_running(dir: str, body: str, deaf: bool) -> i64 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let ready = "$dir/ready-${gasho.managed.random_uuid()}"
+    let trap = if deaf { "trap '' TERM; " } else { "" }
+    let script = "$trap: > '$ready'; $body"
+    let args: Vec<str> = ["sh".clone(), "-c".clone(), script]
+    let env: Vec<str> = ["PATH=/usr/bin:/bin".clone()]
+    let spec = gasho.tn.Spec { cwd: "".clone(), failed: "".clone(), paths: ["/bin/sh".clone()], args: move args, env: move env }
+    let bytes = match try spec.encode() {
+        .Ok(b) => b
+        .Err(_) => {
+            assert false
+            return 0i64
+        }
+    }
+    let pid = gasho.c.C.spawn(bytes, -1i32, -1i32, -1i32, 1u8)
+    assert pid > 0i64
+    gasho.c.C.reap_later(pid.to_i32())
+    for _ in 0..1000u64 {
+        if gasho.fsx.exists(ready) { break }
+        std.sys.Clock.sleep(std.time.millis(5i64))
+    }
+    pid
+}
+
+pub fn lt_kill(pid: i64) needs { gasho.c.C } {
+    if pid > 1i64 { let _ = gasho.c.C.kill(pid.to_i32(), 9i32) }
+}
+
+// ---- the fake terminals ----------------------------------------------------------------------------------------
+
+pub enum LtShown {
+    Trust
+    Mcp
+    Chrome
+    Repl
+    Exited
+}
+
+/// Claude Code starting in a folder it does not trust, as far as the daemon sees and drives it.
+pub struct LtStart {
+    pub mcp: bool = false
+    pub chrome: bool = false
+    pub warnings: Vec<str> = []
+    pub repository: Vec<str> = []
+    pub yes_2_1_358: Option<str> = .None
+    pub agents: str
+    pub folder: str
+    pub listed_as: Option<str> = .None
+    pub registry: Option<str> = .None
+    pub pid: i64 = 0i64
+    pub shown: LtShown = LtShown.Trust
+    pub cursor: u64 = 0u64
+    pub chrome_shown: bool = false
+    pub keys: Vec<str> = []
+    pub started: Vec<gasho.terminals.TerminalStart> = []
+    pub killed: Vec<str> = []
+    pub trusted: bool = false
+    pub asks: bool = false
+    pub quiet: bool = false
+    pub id_first: bool = false
+    pub no_status: bool = false
+    pub blank_for: Option<u64> = .None
+    pub blank_until: u64 = 0u64
+}
+
+pub fn lt_start_new(f: LtFix) -> LtStart needs { gasho.c.C } {
+    LtStart { agents: f.agents.clone(), folder: f.folder.clone(), pid: lt_own_pid() }
+}
+
+pub fn lt_to(mut s: LtStart, state: LtShown) needs { std.sys.Fs, gasho.c.C } {
+    let to = state
+    if to is .Repl && s.chrome && !s.chrome_shown {
+        s.chrome_shown = true
+        to = .Chrome
+    }
+    let at_prompt = to is .Repl
+    s.shown = to
+    // Once its prompt is up, `claude agents` lists the session, and Claude Code's file has its id.
+    if !at_prompt { return }
+    let status = if s.no_status { "" } else { ",\"status\":\"idle\"" }
+    let name = match s.listed_as { .Some(n) => ",\"name\":\"$n\"", .None => "".clone() }
+    let row = "{\"pid\":${s.pid},\"sessionId\":\"$LT_SID\",\"cwd\":\"${s.folder}\"$status$name}"
+    match s.registry {
+        .Some(r) => lt_write(r, row)
+        .None => lt_write(s.agents, "[$row]")
+    }
+}
+
+pub struct LtQuestion {
+    pub esc: str
+    pub on_resume: bool
+}
+
+pub enum LtOpens {
+    /// A panel of Claude Code's own, which this many Esc close.
+    Panel(u64)
+    Permission
+    Work
+    Resume
+}
+
+pub struct LtOpen {
+    pub opens: LtOpens
+    pub command: str
+    pub escs: u64
+}
+
+pub enum LtKey {
+    Key(str)
+    Paste(str)
+}
+
+/// Claude Code 2.1.322's prompt box, as far as the daemon sees and drives it.
+pub struct LtClaude {
+    pub box_text: str = ""
+    pub shell: bool = false
+    pub shell_on_paste: bool = false
+    pub ran: Vec<str> = []
+    pub conversation: Vec<str> = []
+    pub enter_delay_ms: u64 = 0u64
+    pub lose_enter: bool = false
+    pub submitted: Vec<str> = []
+    pub queue: Vec<LtKey> = []
+    pub busy_until: Option<u64> = .None
+    pub pending: Option<str> = .None
+    pub enter_fails: bool = false
+    pub screen_fails_after: Option<u64> = .None
+    pub above: Vec<str> = []
+    pub question: Option<LtQuestion> = .None
+    pub question_on_enter: Option<LtQuestion> = .None
+    pub question_keys: Vec<str> = []
+    pub registry: Option<str> = .None
+    pub opens: Vec<(str, LtOpens)> = []
+    pub open: Option<LtOpen> = .None
+    pub file: Option<str> = .None
+    pub starts: bool = false
+    pub pressed: Vec<str> = []
+    pub reads: u64 = 0u64
+    pub unreadable_on_enter: bool = false
+    pub unreadable: bool = false
+    pub pid: i64 = 0i64
+    /// A file read as a text is pasted (the daemon's managed.json), and what it held then.
+    pub read_at_paste: Option<str> = .None
+    pub read_then: str = ""
+    /// The next paste reaches the box, but the call fails.
+    pub paste_error: bool = false
+    /// The /model picker while it is open (its cursor's row), and the model's row (3: Sonnet).
+    pub picker: Option<u64> = .None
+    pub model: u64 = 3u64
+}
+
+pub fn lt_box_rows(text: str) -> Vec<str> {
+    let rows: Vec<str> = []
+    for line in text.split("\n") {
+        let row = ""
+        let width: u64 = 0u64
+        for c in line.chars() {
+            let u: u32 = c
+            let w: u64 = if u < 128u32 { 1u64 } else { 2u64 }
+            if width + w > 48u64 {
+                rows.push(std.mem.replace(mut row, "".clone()))
+                width = 0u64
+            }
+            row.push(std.text.from_scalar(u))
+            width += w
+        }
+        rows.push(row)
+    }
+    rows
+}
+
+priv fn lt_write_file(s: LtClaude, status: str, waiting_for: Option<str>) needs { std.sys.Fs, gasho.c.C } {
+    if s.file is .Some(file) {
+        let w = match waiting_for { .Some(x) => "\"$x\"", .None => "null".clone() }
+        lt_write(file, "{\"pid\":${s.pid},\"sessionId\":\"$LT_SID\",\"status\":\"$status\",\"waitingFor\":$w}")
+    }
+}
+
+priv fn lt_write_status(s: LtClaude, status: str) needs { std.sys.Fs, gasho.c.C } {
+    if s.registry is .Some(file) {
+        lt_write(file, "{\"pid\":${s.pid},\"sessionId\":\"$LT_SID\",\"status\":\"$status\",\"waitingFor\":\"dialog open\"}")
+    }
+}
+
+/// Opens a panel or a permission request in place of the prompt box, as Enter on `command` does.
+pub fn lt_open(mut s: LtClaude, move opens: LtOpens, command: str) needs { std.sys.Fs, gasho.c.C } {
+    let escs = match opens { .Panel(n) => n, _ => 1u64 }
+    let waiting_for = if opens is .Permission { "permission prompt" } else { "dialog open" }
+    lt_write_file(s, "waiting", .Some(waiting_for.clone()))
+    s.open = .Some(LtOpen { opens: opens, command: command.clone(), escs: escs })
+}
+
+pub fn lt_open_question(mut s: LtClaude, move q: LtQuestion) needs { std.sys.Fs, gasho.c.C } {
+    s.question = .Some(q)
+    lt_write_status(s, "waiting")
+}
+
+/// A key to the question: Esc closes the forms it knows, Enter takes the choice under the cursor.
+pub fn lt_question_key(mut s: LtClaude, key: str) needs { std.sys.Fs, gasho.c.C } {
+    s.question_keys.push(key.clone())
+    let q = match s.question { .Some(q) => q.clone(), .None => { return } }
+    match key {
+        "Up" => s.question = .Some(LtQuestion { esc: q.esc.clone(), on_resume: true })
+        "Down" => s.question = .Some(LtQuestion { esc: q.esc.clone(), on_resume: false })
+        "Esc" => if q.esc != "dismiss" && q.esc != "resume" { return }
+        "Enter" => if !q.on_resume {
+            s.conversation = ["（新しい会話）".clone()]
+        }
+        _ => { return }
+    }
+    if key == "Esc" || key == "Enter" {
+        s.question = .None
+        lt_write_status(s, "idle")
+    }
+}
+
+priv fn lt_pop_byte_chars(text: str) -> str {
+    let chars: Vec<u32> = []
+    for c in text.chars() {
+        let u: u32 = c
+        chars.push(u)
+    }
+    let out = ""
+    if chars.len() > 0u64 {
+        for i in 0..(chars.len() - 1u64) { out.push(std.text.from_scalar(chars[i])) }
+    }
+    out
+}
+
+priv fn lt_model_row(i: u64) -> str {
+    if i == 0u64 { "Default (recommended)".clone() } else if i == 1u64 { "Opus 5.5".clone() } else if i == 2u64 { "Fable 5.2".clone() } else if i == 3u64 { "Sonnet 5.5".clone() } else { "Haiku 5.5".clone() }
+}
+
+/// The keys of the /model picker: `s` takes the row for this session, Enter would save it for every session.
+priv fn lt_picker_key(mut s: LtClaude, cursor: u64, key: str) {
+    if key == "Up" {
+        if cursor > 0u64 { s.picker = .Some(cursor - 1u64) }
+    } else if key == "Down" {
+        if cursor < 4u64 { s.picker = .Some(cursor + 1u64) }
+    } else if key == "s" || key == "Enter" {
+        s.model = cursor
+        s.picker = .None
+        s.conversation.push("❯ /model".clone())
+        s.conversation.push("  ⎿  Set model to ${lt_model_row(cursor)} for this session only with medium effort")
+    } else if key == "Esc" {
+        s.picker = .None
+        s.conversation.push("❯ /model".clone())
+        s.conversation.push("  ⎿  Kept model as X".clone())
+    }
+}
+
+pub fn lt_press(mut s: LtClaude, key: str, now: u64) needs { std.sys.Fs, gasho.c.C } {
+    s.pressed.push(key.clone())
+    if s.picker is .Some(cursor) {
+        lt_picker_key(mut s, cursor, key)
+        return
+    }
+    if s.open is .Some(o) {
+        if key == "Esc" {
+            let left = o.escs - 1u64
+            if left == 0u64 {
+                s.open = .None
+                s.conversation.push("  ⎿  Closed".clone())
+                lt_write_file(s, "idle", .None)
+            } else {
+                let next = LtOpen { opens: o.opens, command: o.command.clone(), escs: left }
+                s.open = .Some(move next)
+            }
+        }
+        return
+    }
+    let words = std.text.split_whitespace(s.box_text)
+    let command = if words.len() > 0u64 { words[0].clone() } else { "".clone() }
+    if key == "Enter" {
+        let found: Option<LtOpens> = .None
+        for i in 0..s.opens.len() {
+            if s.opens[i].0 == command {
+                found = .Some(s.opens[i].1.clone())
+                break
+            }
+        }
+        if found is .Some(opens) {
+            if opens is .Work {
+                lt_write_file(s, "busy", .None)
+            } else {
+                let text = std.mem.replace(mut s.box_text, "".clone())
+                s.conversation.push("❯ $text")
+                s.submitted.push(text)
+                lt_open(mut s, move opens, command)
+                return
+            }
+        }
+    }
+    match key {
+        // Back to the start of the line on the screen: of a line too long for the box, its last part only.
+        "Ctrl u" => {
+            let start = match try s.box_text.rfind("\n") { .Ok(i) => i + 1u64, .Err(_) => 0u64 }
+            let rows = lt_box_rows(s.box_text[start..s.box_text.len()])
+            let keep = start
+            if rows.len() > 0u64 {
+                for i in 0..(rows.len() - 1u64) { keep += rows[i].len() }
+            }
+            s.box_text = s.box_text[0u64..keep].clone()
+        }
+        "Backspace" => {
+            if s.box_text.is_empty() { s.shell = false } else { s.box_text = lt_pop_byte_chars(s.box_text) }
+        }
+        "Enter" => {
+            if s.box_text.is_empty() { return }
+            if s.shell {
+                s.shell = false
+                let text = std.mem.replace(mut s.box_text, "".clone())
+                s.conversation.push("! $text")
+                s.ran.push(text)
+                return
+            }
+            if s.lose_enter {
+                s.lose_enter = false
+                return
+            }
+            if s.unreadable_on_enter {
+                s.unreadable_on_enter = false
+                s.unreadable = true
+                return
+            }
+            if s.question_on_enter is .Some(q) {
+                let asked = q.clone()
+                s.question_on_enter = .None
+                lt_open_question(mut s, move asked)
+                return
+            }
+            s.busy_until = .Some(now + s.enter_delay_ms)
+            s.pending = .Some(s.box_text.clone())
+        }
+        "Esc" => {
+            let kept: Vec<str> = []
+            for l in s.above {
+                if !l.contains("Teach auto mode") && !l.contains("Esc to cancel") { kept.push(l.clone()) }
+            }
+            s.above = move kept
+        }
+        _ => {
+            let dismiss = false
+            for l in s.above { if l.contains("Dismiss") { dismiss = true } }
+            if key == "0" && dismiss {
+                s.above = []
+            } else {
+                let count: u64 = 0u64
+                for _ in key.chars() { count += 1u64 }
+                if count == 1u64 { s.box_text.push(key) }
+            }
+        }
+    }
+}
+
+pub fn lt_pump_claude(mut s: LtClaude, now: u64) needs { std.sys.Fs, gasho.c.C } {
+    loop {
+        if s.busy_until is .Some(t) {
+            if now < t { return }
+        }
+        if s.pending is .Some(p) {
+            let text = p.clone()
+            s.pending = .None
+            s.box_text = "".clone()
+            if text == "/model" {
+                s.picker = .Some(s.model)
+                continue
+            }
+            s.conversation.push("❯ $text")
+            s.submitted.push(move text)
+            continue
+        }
+        if s.queue.is_empty() { return }
+        let k = match try s.queue.remove(0u64) { .Ok(k) => move k, .Err(_) => { return } }
+        match move k {
+            .Paste(t) => {
+                if s.shell_on_paste && s.box_text.is_empty() {
+                    s.shell = true
+                    s.box_text = t.clone()
+                } else if t.starts_with("!") && s.box_text.is_empty() && !s.shell && s.question.is_none() {
+                    // Behind the question, Claude Code 2.1.337 puts what is typed into the prompt box.
+                    s.shell = true
+                    s.box_text.push(t[1u64..t.len()])
+                } else {
+                    s.box_text.push(t)
+                }
+            }
+            .Key(key) => {
+                if s.question.is_some() { lt_question_key(mut s, key) } else { lt_press(mut s, key, now) }
+            }
+        }
+    }
+}
+
+/// The screen, as a dump of the terminal gives it. An empty box shows a suggestion, drawn dim.
+pub fn lt_ansi(mut s: LtClaude, now: u64) -> str needs { std.sys.Fs, gasho.c.C } {
+    lt_pump_claude(mut s, now)
+    if s.question is .Some(q) { return gasho.screen.resume_screen(q.on_resume, q.esc != "dismiss", q.esc) }
+    let lines: Vec<str> = [" ▐▛███▛█   Claude Code v2.1.322".clone(), "❯ 前の指示".clone(), "● はい".clone()]
+    for l in s.conversation { lines.push(l.clone()) }
+    let rule = "▔".repeat(50u64)
+    if s.picker is .Some(cursor) {
+        lines.push(rule)
+        lines.push("   Select model".clone())
+        for i in 0..5u64 {
+            let at = if i == cursor { "❯" } else { " " }
+            let mark = if i == s.model { " ✔" } else { "" }
+            lines.push("   $at ${i + 1u64}.  ${lt_model_row(i)}$mark")
+        }
+        lines.push("     ▸   More models".clone())
+        lines.push("   ◐ Medium effort ←/→ to adjust".clone())
+        lines.push("   Enter to set as default · s to use this".clone())
+        lines.push("   session only · Esc to cancel".clone())
+        return std.text.join(lines, "\n")
+    }
+    if s.open is .Some(o) {
+        match o.opens {
+            .Panel(_) => {
+                lines.push(rule)
+                lines.push("  The panel of ${o.command}")
+                lines.push("  ❯ First".clone())
+                lines.push("  ↑/↓ to navigate · Esc to close".clone())
+                lines.push("".clone())
+                return std.text.join(lines, "\n")
+            }
+            .Resume => {
+                lines.push(rule)
+                lines.push("  Resume this conversation?".clone())
+                lines.push("  This conversation has been inactive for 8h 32m and is 585.7k tokens long.".clone())
+                lines.push("  ❯ Resume".clone())
+                lines.push("    Start a new conversation".clone())
+                lines.push("  Enter to confirm · Esc to dismiss".clone())
+                lines.push("".clone())
+                return std.text.join(lines, "\n")
+            }
+            _ => {
+                lines.push("─".repeat(50u64))
+                lines.push(" Bash command ${o.command}")
+                lines.push(" Do you want to proceed?".clone())
+                lines.push(" ❯ 1. Yes".clone())
+                lines.push("   2. No".clone())
+                lines.push("".clone())
+                lines.push(" Esc to cancel · Tab to amend".clone())
+                return std.text.join(lines, "\n")
+            }
+        }
+    }
+    for l in s.above { lines.push(l.clone()) }
+    let mark = if s.shell { "!" } else { "❯" }
+    let rows: Vec<str> = []
+    if s.box_text.is_empty() && s.shell {
+        rows.push("! ".clone())
+    } else if s.box_text.is_empty() {
+        rows.push("❯ \x1b[2m前の指示をもう一度\x1b[22m".clone())
+    } else {
+        let all = lt_box_rows(s.box_text)
+        for i in 0..all.len() {
+            rows.push(if i == 0u64 { "$mark ${all[i]}" } else { "  ${all[i]}" })
+        }
+    }
+    // A box of more lines than it shows: Claude Code 2.1.353 hides the first ones, and says so in the rule.
+    let hidden = if rows.len() > LT_BOX_ROWS { rows.len() - LT_BOX_ROWS } else { 0u64 }
+    if !s.unreadable {
+        if hidden > 0u64 {
+            let head = "─── ↑ $hidden more "
+            let n: u64 = 0u64
+            for _ in head.chars() { n += 1u64 }
+            lines.push("$head${"─".repeat(50u64 - n)}")
+        } else {
+            lines.push("─".repeat(50u64))
+        }
+    }
+    for i in hidden..rows.len() { lines.push(rows[i].clone()) }
+    lines.push("─".repeat(50u64))
+    lines.push("  ⏵⏵ auto mode on (shift+tab to cycle)".clone())
+    lines.push("".clone())
+    std.text.join(lines, "\n")
+}
+
+// ---- the services ----------------------------------------------------------------------------------------------
+
+priv fn lt_now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000u64 }
+
+priv fn lt_screen_of_ltstarting(state: view std.sync.Shared<std.sync.Mutex<LtStart>>) -> Option<gasho.screen.Screen> needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let now = lt_now()
+    let text = ""
+    std.sync.Shared.with_mutex(state, { mut s =>
+        text = if now < s.blank_until {
+            "".clone()
+        } else {
+            match s.shown {
+                .Trust => {
+                    let on_yes = s.cursor == 1u64
+                    match s.yes_2_1_358 {
+                        .Some(yes) => gasho.screen.trust_screen_2_1_358(on_yes, yes)
+                        .None => gasho.screen.trust_screen_in(on_yes, s.warnings.clone(), s.repository.clone())
+                    }
+                }
+                .Mcp => gasho.screen.mcp_screen()
+                .Chrome => gasho.screen.chrome_screen()
+                .Repl => if s.quiet { gasho.screen.repl_screen(Vec.new()).replace("◐ medium · /effort", "") } else { gasho.screen.repl_screen(Vec.new()) }
+                .Exited => "".clone()
+            }
+        }
+    })
+    .Some(gasho.screen.read_screen(text))
+}
+
+pub layer Tty.LtStarting(state: view std.sync.Shared<std.sync.Mutex<LtStart>>): Tty needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    fn screen(terminal: str) -> Option<gasho.screen.Screen> { lt_screen_of_ltstarting(state) }
+
+    fn screens(names: Vec<str>) -> Vec<Option<gasho.screen.Screen>> {
+        let out: Vec<Option<gasho.screen.Screen>> = []
+        for n in names { out.push(lt_screen_of_ltstarting(state)) }
+        out
+    }
+
+    fn viewers(terminal: str) -> Option<i64> { .Some(0i64) }
+
+    fn keys(terminal: str, keys: Vec<str>) -> Result<(), str> {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            for k in keys {
+                s.keys.push(k.clone())
+                let shown = s.shown
+                match shown {
+                    .Trust => match k {
+                        "Down" => s.cursor = 1u64
+                        "Up" => s.cursor = 0u64
+                        "Enter" => {
+                            let yes = s.cursor == 1u64
+                            let next = if !yes { LtShown.Exited } else if s.mcp { LtShown.Mcp } else { LtShown.Repl }
+                            lt_to(mut s, next)
+                        }
+                        "Esc" => lt_to(mut s, .Exited)
+                        _ => {}
+                    }
+                    .Mcp | .Chrome => if k == "Esc" || k == "Enter" { lt_to(mut s, .Repl) }
+                    _ => {}
+                }
+            }
+        })
+        .Ok(())
+    }
+
+    fn paste(terminal: str, text: str) -> Result<(), str> { .Ok(()) }
+
+    fn start_terminal(o: gasho.terminals.TerminalStart) -> Result<i64, str> {
+        let now = lt_now()
+        let pid: i64 = 0i64
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.started.push(o.clone())
+            s.blank_until = match s.blank_for { .Some(b) => now + b, .None => 0u64 }
+            pid = s.pid
+            if s.id_first {
+                if s.registry is .Some(r) {
+                    lt_write(r, "{\"pid\":${s.pid},\"sessionId\":\"$LT_SID\",\"cwd\":\"${s.folder}\"}")
+                }
+            }
+            if s.trusted { lt_to(mut s, .Repl) }
+            if s.asks { lt_to(mut s, .Trust) }
+        })
+        .Ok(pid)
+    }
+
+    fn kill(terminal: str) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.killed.push(terminal.clone())
+            s.shown = .Exited
+        })
+    }
+
+    fn sleep(ms: u64) { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+    fn now() -> u64 { lt_now() }
+}
+
+priv fn lt_screen_of_lttyping(state: view std.sync.Shared<std.sync.Mutex<LtClaude>>) -> Option<gasho.screen.Screen> needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let now = lt_now()
+    let text = ""
+    let failed = false
+    std.sync.Shared.with_mutex(state, { mut s =>
+        s.reads += 1u64
+        if s.screen_fails_after is .Some(n) {
+            if n == 0u64 { failed = true } else { s.screen_fails_after = .Some(n - 1u64) }
+        }
+        if !failed { text = lt_ansi(mut s, now) }
+    })
+    if failed { return .None }
+    .Some(gasho.screen.read_screen(text))
+}
+
+pub layer Tty.LtTyping(state: view std.sync.Shared<std.sync.Mutex<LtClaude>>): Tty needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    fn screen(terminal: str) -> Option<gasho.screen.Screen> { lt_screen_of_lttyping(state) }
+
+    fn screens(names: Vec<str>) -> Vec<Option<gasho.screen.Screen>> {
+        let out: Vec<Option<gasho.screen.Screen>> = []
+        for n in names { out.push(lt_screen_of_lttyping(state)) }
+        out
+    }
+
+    fn viewers(terminal: str) -> Option<i64> { .Some(0i64) }
+
+    fn keys(terminal: str, keys: Vec<str>) -> Result<(), str> {
+        let now = lt_now()
+        let broke = false
+        std.sync.Shared.with_mutex(state, { mut s =>
+            for k in keys {
+                s.queue.push(LtKey.Key(k.clone()))
+                if k == "Enter" && s.enter_fails { broke = true }
+            }
+            lt_pump_claude(mut s, now)
+        })
+        if broke { return Result.Err("send-keys timed out".clone()) }
+        Result.Ok(())
+    }
+
+    fn paste(terminal: str, text: str) -> Result<(), str> {
+        let now = lt_now()
+        let broke = false
+        std.sync.Shared.with_mutex(state, { mut s =>
+            if s.read_at_paste is .Some(file) {
+                let read: Option<str> = try std.sys.Fs.read_text(file)
+                if read is .Some(t) { s.read_then = t.clone() }
+            }
+            s.queue.push(LtKey.Paste(text.clone()))
+            lt_pump_claude(mut s, now)
+            broke = s.paste_error
+            s.paste_error = false
+        })
+        if broke { return Result.Err("the pane did not answer".clone()) }
+        Result.Ok(())
+    }
+
+    fn start_terminal(o: gasho.terminals.TerminalStart) -> Result<i64, str> {
+        let pid: i64 = 0i64
+        let starts = false
+        std.sync.Shared.with_mutex(state, { mut s =>
+            starts = s.starts
+            pid = s.pid
+            if s.starts { lt_write_file(s, "idle", .None) }
+        })
+        if !starts { return Result.Err("no".clone()) }
+        Result.Ok(pid)
+    }
+
+    fn kill(terminal: str) {}
+    fn sleep(ms: u64) { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+    fn now() -> u64 { lt_now() }
+}
+
+// ---- the loop --------------------------------------------------------------------------------------------------
+
+/// Screens per terminal, for the reading of them in passing (Rust: busy::tests::Screens).
+pub struct LtScreens {
+    pub shown: Map<str, str>
+    /// How often each terminal was asked for its screen.
+    pub asked: Map<str, u64>
+    /// Terminals that do not answer.
+    pub stopped: Set<str>
+}
+
+pub fn lt_screens() -> LtScreens { LtScreens { shown: Map.new(), asked: Map.new(), stopped: Set.new() } }
+
+priv fn lt_screen_shown(state: view std.sync.Shared<std.sync.Mutex<LtScreens>>, terminal: str) -> Option<gasho.screen.Screen> needs { std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let text: Option<str> = .None
+    std.sync.Shared.with_mutex(state, { mut s =>
+        let n = s.asked.get_cloned_str(terminal) ?? 0u64
+        let _ = s.asked.put(terminal.clone(), n + 1u64)
+        if !s.stopped.contains(terminal) { text = s.shown.get_cloned_str(terminal) }
+    })
+    match move text {
+        .Some(t) => .Some(gasho.screen.read_screen(t))
+        .None => .None
+    }
+}
+
+pub layer Tty.LtScreened(state: view std.sync.Shared<std.sync.Mutex<LtScreens>>): Tty needs { std.sys.Threads, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    fn screen(terminal: str) -> Option<gasho.screen.Screen> { lt_screen_shown(state, terminal) }
+
+    fn screens(names: Vec<str>) -> Vec<Option<gasho.screen.Screen>> {
+        let out: Vec<Option<gasho.screen.Screen>> = []
+        for n in names { out.push(lt_screen_shown(state, n)) }
+        out
+    }
+
+    fn viewers(terminal: str) -> Option<i64> { .Some(0i64) }
+
+    fn keys(terminal: str, keys: Vec<str>) -> Result<(), str> { .Ok(()) }
+    fn paste(terminal: str, text: str) -> Result<(), str> { .Ok(()) }
+    fn start_terminal(o: gasho.terminals.TerminalStart) -> Result<i64, str> { .Err("no".clone()) }
+    fn kill(terminal: str) {}
+    fn sleep(ms: u64) { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+    fn now() -> u64 { lt_now() }
+}
+
+pub enum LtFake {
+    Starting(std.sync.Shared<std.sync.Mutex<LtStart>>)
+    Typing(std.sync.Shared<std.sync.Mutex<LtClaude>>)
+    Screens(std.sync.Shared<std.sync.Mutex<LtScreens>>)
+    /// sessions_asleep_tests.blood
+    Term(std.sync.Shared<std.sync.Mutex<AsTerm>>)
+    /// sessions_stopping_tests.blood
+    Bg(std.sync.Shared<std.sync.Mutex<BgTerm>>)
+}
+
+priv fn lt_share(f: LtFake) -> LtFake {
+    match f {
+        .Starting(s) => LtFake.Starting(std.sync.Shared.share(s))
+        .Typing(s) => LtFake.Typing(std.sync.Shared.share(s))
+        .Screens(s) => LtFake.Screens(std.sync.Shared.share(s))
+        .Term(s) => LtFake.Term(std.sync.Shared.share(s))
+        .Bg(s) => LtFake.Bg(std.sync.Shared.share(s))
+    }
+}
+
+priv enum LtTask {
+    Run(Flow)
+    RemoveTmp { id: str, pid: i64 }
+    /// claude_listed of a Claude Code that is starting: the id it has, or "failed: …".
+    Listed { terminal: str, pid: i64, dir: str, rc_name: str }
+    Type { terminal: str, text: str, entered: bool, keep_typed: bool, as_message: bool, enter_wait_ms: u64 }
+}
+
+priv struct LtJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    c: Ctx
+    task: LtTask
+    fake: LtFake
+    said: std.sync.Sink<str>
+}
+
+priv fn lt_run_task(c: Ctx, move task: LtTask) -> str needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    match move task {
+        .Run(flow) => {
+            run_flow(c, move flow)
+            "done".clone()
+        }
+        .RemoveTmp { id, pid } => {
+            remove_claude_tmp(c, id, pid)
+            "done".clone()
+        }
+        .Listed { terminal, pid, dir, rc_name } => {
+            match claude_listed(c, terminal, pid, dir, rc_name, ClaudeStart {}) {
+                .Ok(s) => s.session_id.clone()
+                .Failed(e) => "failed: ${e.error}"
+            }
+        }
+        .Type { terminal, text, entered, keep_typed, as_message, enter_wait_ms } => {
+            match type_text(terminal, text, entered, keep_typed, .None, as_message, enter_wait_ms) {
+                .Ok(r) => match r {
+                    .Sent => "Sent".clone()
+                    .Unsure => "Unsure".clone()
+                    .NotTyped => "NotTyped".clone()
+                }
+                .Err(e) => "Err: $e"
+            }
+        }
+    }
+}
+
+priv fn lt_work(move job: LtJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.sys.Threads } {
+    let LtJob { post, c, task, fake, said } = move job
+    provide { std.mem.Arena } {
+        match move fake {
+            .Starting(s) => {
+                let out = ""
+                provide { Tty.LtStarting(s) } {
+                    provide { Main.Thread(post) } { out = lt_run_task(c, move task) }
+                }
+                let _ = said.send(out)
+                std.sync.Shared.release_mutex(move s)
+            }
+            .Typing(s) => {
+                let out = ""
+                provide { Tty.LtTyping(s) } {
+                    provide { Main.Thread(post) } { out = lt_run_task(c, move task) }
+                }
+                let _ = said.send(out)
+                std.sync.Shared.release_mutex(move s)
+            }
+            .Screens(s) => {
+                let out = ""
+                provide { Tty.LtScreened(s) } {
+                    provide { Main.Thread(post) } { out = lt_run_task(c, move task) }
+                }
+                let _ = said.send(out)
+                std.sync.Shared.release_mutex(move s)
+            }
+            .Bg(s) => {
+                let out = ""
+                provide { Tty.BgTermed(s) } {
+                    provide { Main.Thread(post) } { out = lt_run_task(c, move task) }
+                }
+                let _ = said.send(out)
+                std.sync.Shared.release_mutex(move s)
+            }
+            .Term(s) => {
+                let out = ""
+                provide { Tty.AsTermed(s) } {
+                    provide { Main.Thread(post) } { out = lt_run_task(c, move task) }
+                }
+                let _ = said.send(out)
+                std.sync.Shared.release_mutex(move s)
+            }
+        }
+    }
+    said.release()
+    gasho.rt.done(move post)
+}
+
+priv fn lt_lost(move job: LtJob) {
+    let LtJob { post, c: _, task: _, fake, said } = move job
+    lt_release(move fake)
+    said.release()
+    gasho.rt.done(move post)
+}
+
+pub fn lt_release(move f: LtFake) {
+    match move f {
+        .Starting(s) => std.sync.Shared.release_mutex(move s)
+        .Typing(s) => std.sync.Shared.release_mutex(move s)
+        .Screens(s) => std.sync.Shared.release_mutex(move s)
+        .Term(s) => std.sync.Shared.release_mutex(move s)
+        .Bg(s) => std.sync.Shared.release_mutex(move s)
+    }
+}
+
+priv fn lt_spawn(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, move task: LtTask, move said: std.sync.Sink<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    let c = ctx_of(d)
+    let job = LtJob { post: gasho.rt.post(l), c: move c, task: move task, fake: lt_share(fake), said: move said }
+    let started = gasho.rt.spawn(mut l, move job, lt_work, lt_lost)
+    assert started
+}
+
+/// Starts the flows the daemon asked for since the last look (their ends are not waited for).
+pub fn lt_queued(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
+    while !d.sessions.launch.queued.is_empty() {
+        let flow = match try d.sessions.launch.queued.remove(0u64) { .Ok(f) => move f, .Err(_) => { return } }
+        let ch = std.sync.Channel.unbounded<str>()
+        lt_spawn(mut d, mut l, fake, LtTask.Run(move flow), ch.sink())
+        ch.close_drain({ move x => let _ = x })
+    }
+}
+
+/// The main loop for `ms`.
+pub fn lt_pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    lt_queued(mut d, mut l, fake)
+    gasho.rt.after(mut l, "test.until", "", ms, 0u64)
+    loop {
+        match gasho.rt.next(mut l) {
+            .Event(e) => match move e {
+                .Sessions(x) => on_event(mut d, mut l, move x)
+                other => gasho.daemon.drop_event(move other)
+            },
+            .Timer { name, arg } => {
+                if name == "test.until" { break }
+                gasho.daemon.on_timer(mut d, mut l, name, arg)
+            }
+            .Ready(token) => on_fd(mut d, mut l, token)
+            .Signal(_) => {}
+        }
+        lt_queued(mut d, mut l, fake)
+    }
+    lt_queued(mut d, mut l, fake)
+}
+
+priv fn lt_await(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, move task: LtTask) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let ch = std.sync.Channel.unbounded<str>()
+    lt_spawn(mut d, mut l, fake, move task, ch.sink())
+    let out: Option<str> = .None
+    for _ in 0..6000u64 {
+        match ch.try_recv() {
+            .Ok(s) => {
+                out = .Some(move s)
+                break
+            }
+            .Err(_) => {}
+        }
+        lt_pump(mut d, mut l, fake, 5u64)
+    }
+    ch.close_drain({ move x => let _ = x })
+    assert out.is_some()
+    out ?? "".clone()
+}
+
+/// Runs a flow to its end.
+pub fn lt_run(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, move flow: Flow) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let _ = lt_await(mut d, mut l, fake, LtTask.Run(move flow))
+}
+
+/// type_input of the Rust version: "Sent", "Unsure", "NotTyped" or "Err: …".
+pub fn lt_type(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, terminal: str, text: str, entered: bool, keep_typed: bool) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let enter_wait_ms = d.sessions.launch.enter_wait_ms
+    lt_await(mut d, mut l, fake, LtTask.Type { terminal: terminal.clone(), text: text.clone(), entered: entered, keep_typed: keep_typed, as_message: false, enter_wait_ms: enter_wait_ms })
+}
+
+pub fn lt_listed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, terminal: str, pid: i64, dir: str, rc_name: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    lt_await(mut d, mut l, fake, LtTask.Listed { terminal: terminal.clone(), pid: pid, dir: dir.clone(), rc_name: rc_name.clone() })
+}
+
+/// Waits for a refresh to end (refresh_wait).
+pub fn lt_refresh(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    d.sessions.launch.ticket += 1
+    let ticket = d.sessions.launch.ticket
+    d.sessions.refresh_waiters.push(Waiter.Ticket(ticket))
+    start_refresh(mut d, mut l)
+    for _ in 0..3000u64 {
+        if d.sessions.launch.waited.remove(ticket) { return }
+        lt_pump(mut d, mut l, fake, 5u64)
+    }
+    assert false
+}
+
+/// A message of the Gasho server.
+pub fn lt_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let v = lt_value(json)
+    let read = try { gasho.proto.HubToDaemon.read(move v)? }
+    match move read {
+        .Ok(m) => gasho.daemon.on_message(mut d, mut l, move m)
+        .Err(_) => assert false
+    }
+}
+
+/// A request of the control socket: its answer, waited for when it comes later.
+pub fn lt_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, json: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let conn = 100u64 + d.control_replies.len()
+    if gasho.daemon.on_control(mut d, mut l, conn, json) is .Some(line) { return lt_value(line) }
+    for _ in 0..3000u64 {
+        for r in d.control_replies {
+            if r.id == conn { return lt_value(r.body) }
+        }
+        lt_pump(mut d, mut l, fake, 5u64)
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
+pub fn lt_remove_tmp(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, id: str, pid: i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let _ = lt_await(mut d, mut l, fake, LtTask.RemoveTmp { id: id.clone(), pid: pid })
+}
+
+/// Waits until no clean-up of the temporary folders runs or is asked for, then runs one.
+pub fn lt_sweep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    lt_idle_sweeps(mut d, mut l, fake)
+    lt_run(mut d, mut l, fake, Flow.Sweep)
+}
+
+pub fn lt_idle_sweeps(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    for _ in 0..3000u64 {
+        lt_pump(mut d, mut l, fake, 5u64)
+        if !d.sessions.launch.sweeping && !d.sessions.launch.sweep_wanted && d.sessions.launch.queued.is_empty() { return }
+    }
+    assert false
+}
+
+/// Starts a flow without waiting for it (it runs while the test pumps).
+pub fn lt_begin(mut d: gasho.daemon.Daemon, move flow: Flow) {
+    d.sessions.launch.queued.push(move flow)
+}
+
+// ---- what was sent ---------------------------------------------------------------------------------------------
+
+pub fn lt_value(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+pub fn lt_mark(d: gasho.daemon.Daemon) -> u64 { gasho.hub.outbox_of(d.hub).len() }
+
+pub fn lt_since(d: gasho.daemon.Daemon, from: u64, kind: str) -> Vec<gasho.json.Value> {
+    let all = gasho.hub.outbox_of(d.hub)
+    let out: Vec<gasho.json.Value> = []
+    for i in from..all.len() {
+        let v = lt_value(all[i])
+        if v.str_at("type") == .Some(kind.clone()) { out.push(move v) }
+    }
+    out
+}
+
+/// The JSON at a path such as "0.sessionId"; "null" where there is none.
+pub fn lt_at(v: gasho.json.Value, path: str) -> str {
+    let current = v.clone()
+    for part in path.split(".") {
+        let next: Option<gasho.json.Value> = .None
+        match current {
+            .Arr(a) => {
+                for i in 0..a.len() {
+                    if "$i" == part { next = .Some(a[i].clone()) }
+                }
+            }
+            _ => if current.get(part) is .Some(x) { next = .Some(x.clone()) }
+        }
+        match move next {
+            .Some(x) => current = move x
+            .None => { return "null".clone() }
+        }
+    }
+    gasho.json.write(current)
+}
+
+/// The result of the command answered with `request_id` since `from`; Null while none was.
+pub fn lt_result(d: gasho.daemon.Daemon, from: u64, request_id: str) -> gasho.json.Value {
+    for v in lt_since(d, from, "command.result") {
+        if v.str_at("requestId") == .Some(request_id.clone()) { return v.get("result") ?? gasho.json.Value.Null }
+    }
+    gasho.json.Value.Null
+}
+
+/// Waits until `request_id` is answered.
+pub fn lt_answered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, from: u64, request_id: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    for _ in 0..3000u64 {
+        let v = lt_result(d, from, request_id)
+        if !(v is .Null) { return v }
+        lt_pump(mut d, mut l, fake, 5u64)
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
+/// session.launch as `d.launch` of the Rust version: its result.
+pub fn lt_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, move r: LaunchRequest) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let from = lt_mark(d)
+    lt_run(mut d, mut l, fake, Flow.Launch { r: move r, to: .Hub("lt".clone()) })
+    lt_answered(mut d, mut l, fake, from, "lt")
+}
+
+/// `d.input` of the Rust version.
+pub fn lt_input(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, request: str, session: str, text: str, move switches: Switches, move files: Vec<gasho.proto.InputFile>, move from_kind: InputFrom) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let from = lt_mark(d)
+    let r = SentInput { request_id: request.clone(), session_id: session.clone(), text: text.clone(), switches: move switches, files: move files, from: move from_kind }
+    lt_run(mut d, mut l, fake, Flow.Input { r: move r, to: .Hub(request.clone()) })
+    lt_answered(mut d, mut l, fake, from, request)
+}
+
+/// flush_input of the Rust version.
+pub fn lt_flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    lt_run(mut d, mut l, fake, Flow.Flush { id: id.clone() })
+}
+
+pub fn lt_loop() -> gasho.rt.Loop<gasho.daemon.Event> needs { std.sys.Signals, std.sys.Poll, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+    l
+}
+
+pub fn lt_close(move l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Signals, std.sys.Poll, std.sys.Net } {
+    gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+}
+
+pub fn lt_ok(v: gasho.json.Value) -> bool { lt_at(v, "ok") == "true" }
+
+pub fn lt_error(v: gasho.json.Value) -> str { v.str_at("error") ?? "".clone() }
+
+pub fn lt_warning(v: gasho.json.Value) -> str { v.str_at("warning") ?? "".clone() }

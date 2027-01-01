@@ -1,0 +1,707 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/ask_copy/tests.rs, with stand-ins for claude, codex and agy: shell scripts that write down what they were run
+// with. The agents' own CLIs never run. unported: the sessions of Codex and Antigravity, so their copies are asked
+// with a job made from s1's (ac_job).
+
+namespace gasho.daemon.sessions
+
+const AC_TRANSCRIPT: str = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"ベンチを作って\"}}\n{\"type\":\"assistant\",\"message\":{\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"sleep 25\"}}]}}\n{\"type\":\"assistant\",\"message\":{\"model\":\"<synthetic>\",\"content\":[{\"type\":\"text\",\"text\":\"…\"}]}}\n"
+
+/// Claude Code's answer (--output-format json), after what tells how it was run.
+const AC_ANSWERS: str = "cat > \"$$n/stdin\"\nprintf '%s' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\" いま: `sleep 25` を実行中\\n\"}'"
+/// Runs on, with a process of its own, until it is stopped.
+const AC_HANGS: str = "sleep 120 & echo $$! > \"$$n/child\"; touch \"$$n/hangs\"; wait"
+const AC_ANSWER: str = "いま: `sleep 25` を実行中"
+
+struct AcFix {
+    f: LtFix
+    /// Its real path.
+    dir: str
+}
+
+priv fn ac_project(x: AcFix) -> str { "${x.f.claude_dir}/projects/-work-app" }
+
+priv fn ac_transcript(x: AcFix) -> str { "${ac_project(x)}/s1.jsonl" }
+
+priv fn ac_copies(x: AcFix) -> str { "${x.dir}/plugin-data/${gasho.ask_copy.FOLDER}" }
+
+priv fn ac_brain(x: AcFix) -> str { "${x.dir}/agy-home/.gemini/antigravity-cli/brain" }
+
+/// Without any agent, and with the transcript of Claude Code's session s1 of /work/app.
+priv fn ac_fix(tmp: str) -> AcFix needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let dir: str = match try { std.sys.Fs.resolve(tmp)? } {
+        .Ok(r) => r
+        .Err(_) => tmp.clone()
+    }
+    let x = AcFix { f: lt_fix(dir), dir: dir.clone() }
+    lt_mkdirs("$dir/ran")
+    lt_mkdirs("$dir/bin")
+    lt_mkdirs(ac_project(x))
+    lt_write(ac_transcript(x), AC_TRANSCRIPT)
+    x
+}
+
+/// Makes the stand-in for `agent`: it writes down how it is run in $n, then does `body`.
+priv fn ac_agent(x: AcFix, agent: str, body: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let text = "#!/bin/sh\nn=\"${x.dir}/ran/$${0##*/}-$$1-$$$$\"\nmkdir \"$$n\"\nfor a in \"$$@\"; do printf '%s\\0' \"$$a\"; done > \"$$n/args\"\npwd > \"$$n/cwd\"\nenv > \"$$n/env\"\necho $$$$ > \"$$n/pid\"\ntouch \"$$n/ready\"\n$body\n"
+    lt_program("${x.dir}/bin/$agent", text)
+}
+
+/// A `codex` with the MCP servers `servers`, that does `body` when it is asked.
+priv fn ac_codex(x: AcFix, servers: str, body: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    ac_agent(x, "codex", "if [ \"$$1\" = mcp ]; then printf '%s' '$servers'; exit 0; fi\n$body")
+}
+
+/// An `agy` that forks a conversation into f1 (with its brain/f1/), and does `prompted` when it is asked.
+priv fn ac_agy(x: AcFix, forking: str, prompted: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let brain = ac_brain(x)
+    let body = "[ \"$$1\" = acp ] || exit 0\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$$line\" >> \"$$n/stdin\"\n  id=$${line#*'\"id\":'}; id=$${id%%,*}\n  case \"$$line\" in\n  *'\"method\":\"initialize\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":'$$id',\"result\":{\"protocolVersion\":1}}';;\n  *'\"method\":\"session/fork\"'*)\n    $forking\n    mkdir -p \"$brain/f1\"\n    echo '{\"jsonrpc\":\"2.0\",\"id\":'$$id',\"result\":{\"sessionId\":\"f1\",\"configOptions\":[{\"id\":\"model\",\"category\":\"model\",\"currentValue\":\"gemini-a\",\"options\":[{\"value\":\"gemini-a\"},{\"value\":\"gemini-b\"}]}]}}';;\n  *'\"method\":\"session/set_config_option\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":'$$id',\"result\":{}}';;\n  *'\"method\":\"session/prompt\"'*)\n    $prompted\n    ;;\n  esac\ndone"
+    ac_agent(x, "agy", body)
+}
+
+/// A gasho-daemon whose agents are the stand-ins, with Claude Code's session s1 in /work/app.
+priv fn ac_daemon(x: AcFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let d = lt_daemon(x.f)
+    d.cfg.claude_bin = "${x.dir}/bin/claude"
+    d.cfg.codex_bin = "${x.dir}/bin/codex"
+    d.cfg.agy_bin = "${x.dir}/bin/agy"
+    d.sessions.tracked.push(new_session("s1", "/work/app"))
+    d
+}
+
+/// The job of a copy of s1.
+priv fn ac_prepare(mut d: gasho.daemon.Daemon, stop: str, prompt: str, move options: AskCopyOptions) -> PreparedCopy needs { std.sys.Fs, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    prepare_ask_copy(mut d, "s1", prompt, options, stop)
+}
+
+/// The job of a copy of a session `id` of `agent` on `model`, made from s1's.
+priv fn ac_job(mut d: gasho.daemon.Daemon, stop: str, agent: gasho.proto.AgentKind, id: str, model: str) -> gasho.ask_copy.CopyJob needs { std.sys.Fs, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    match ac_prepare(mut d, stop, "いまの様子は？", AskCopyOptions {}) {
+        .Ready(j) => {
+            if agent != .Claude {
+                j.agent = agent
+                j.session_id = id.clone()
+                j.model = if model == "" { Option<str>.None } else { .Some(model.clone()) }
+                j.spec = agent_run_spec(d.cfg, agent, "home")
+            }
+            j
+        }
+        .No(_) => {
+            assert false
+            gasho.ask_copy.CopyJob { agent: agent, account: "".clone(), session_id: "".clone(), cwd: "".clone(), prompt: "".clone(), model: .None, effort: "".clone(), spec: agent_run_spec(d.cfg, agent, "home"), homes: Vec.new(), claude_dir: "".clone(), root: "".clone(), seconds: 0u64, second_ms: 0u64, stops: Vec.new() }
+        }
+    }
+}
+
+priv fn ac_said(a: gasho.ask_copy.CopyAnswer) -> str {
+    match a {
+        .Answer(t) => "ok $t"
+        .No(e) => match e {
+            .Say(s) => "say $s"
+            .Log(s) => "log $s"
+        }
+    }
+}
+
+priv fn ac_run(move job: gasho.ask_copy.CopyJob) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    ac_said(gasho.ask_copy.run_copy(move job))
+}
+
+priv fn ac_ask(mut d: gasho.daemon.Daemon, agent: gasho.proto.AgentKind, id: str, model: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    ac_run(ac_job(mut d, "/nonexistent/stop", agent, id, model))
+}
+
+priv fn ac_ask_with(mut d: gasho.daemon.Daemon, prompt: str, model: str, effort: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let options = AskCopyOptions { model: .Some(model.clone()), effort: .Some(effort.clone()) }
+    match ac_prepare(mut d, "/nonexistent/stop", prompt, move options) {
+        .Ready(j) => ac_run(move j)
+        .No(e) => ac_said(.No(move e))
+    }
+}
+
+struct AcThreadJob {
+    job: gasho.ask_copy.CopyJob
+    said: std.sync.Sink<str>
+}
+
+priv fn ac_work(move t: AcThreadJob) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C } {
+    let AcThreadJob { job, said } = move t
+    provide { std.mem.Arena } {
+        let _ = said.send(ac_run(move job))
+    }
+    said.release()
+}
+
+/// A copy asked beside the test.
+priv fn ac_start(move job: gasho.ask_copy.CopyJob, move said: std.sync.Sink<str>) -> Vec<std.sys.Thread<()>> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Threads, gasho.c.C } {
+    let threads: Vec<std.sys.Thread<()>> = Vec.new()
+    match std.sys.Thread.spawn(AcThreadJob { job: move job, said: move said }, std.sys.Thread.Options {}, ac_work) {
+        .Ok(t) => threads.push(move t)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            let AcThreadJob { job: _, said } = move arg
+            said.release()
+            assert false
+        }
+    }
+    threads
+}
+
+priv fn ac_join(move threads: Vec<std.sys.Thread<()>>) {
+    threads.drain_with({ move t => std.sys.Thread.join(move t) })
+}
+
+struct AcRan {
+    dir: str
+    args: Vec<str>
+    cwd: str
+}
+
+priv fn ac_list(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+    if move listed is .Some(all) {
+        for e in all { names.push(e.name.clone()) }
+    }
+    names.sort()
+    names
+}
+
+priv fn ac_joined(dir: str) -> str needs { std.sys.Fs } { std.text.join(ac_list(dir), ",") }
+
+/// The runs so far of the stand-in for `agent` whose first argument is `first`.
+priv fn ac_ran(x: AcFix, agent: str, first: str) -> Vec<AcRan> needs { std.sys.Fs, gasho.c.C } {
+    let start = "$agent-$first-"
+    let all: Vec<AcRan> = Vec.new()
+    for name in ac_list("${x.dir}/ran") {
+        let dir = "${x.dir}/ran/$name"
+        if !name.starts_with(start) || !gasho.fsx.exists("$dir/ready") { continue }
+        let args: Vec<str> = []
+        for a in lt_read("$dir/args").split("\0") { args.push(a.clone()) }
+        let _ = try args.pop()
+        all.push(AcRan { dir: dir.clone(), args: move args, cwd: "${lt_read("$dir/cwd").trim()}" })
+    }
+    all
+}
+
+/// The one run of it.
+priv fn ac_only(x: AcFix, agent: str, first: str) -> AcRan needs { std.sys.Fs, gasho.c.C } {
+    let all = ac_ran(x, agent, first)
+    assert all.len() == 1u64
+    AcRan { dir: all[0].dir.clone(), args: all[0].args.clone(), cwd: all[0].cwd.clone() }
+}
+
+priv fn ac_hanging(x: AcFix, agent: str, first: str) -> u64 needs { std.sys.Fs, gasho.c.C } {
+    let n = 0u64
+    for r in ac_ran(x, agent, first) {
+        if gasho.fsx.exists("${r.dir}/hangs") { n += 1u64 }
+    }
+    n
+}
+
+priv fn ac_wait_hanging(x: AcFix, agent: str, first: str, count: u64) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    for _ in 0..3000u64 {
+        if ac_hanging(x, agent, first) == count { return }
+        std.sys.Clock.sleep(std.time.millis(10i64))
+    }
+    assert false
+}
+
+priv fn ac_alive(pid: str) -> bool needs { gasho.c.C } {
+    let parsed: Option<u64> = try std.num.parse_u64("${pid.trim()}")
+    let n = match parsed { .Some(n) => n, .None => { return false } }
+    gasho.c.C.kill(n.to_i32(), 0) == 0
+}
+
+/// Nothing of the copies is left: no folder, link or conversation, and no process. The session's own transcript is as
+/// it was.
+priv fn ac_nothing_left(x: AcFix) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    assert ac_joined(ac_copies(x)) == ""
+    assert ac_joined("${x.f.claude_dir}/projects") == "-work-app"
+    assert ac_joined(ac_project(x)) == "s1.jsonl"
+    assert lt_read(ac_transcript(x)) == AC_TRANSCRIPT
+    assert ac_joined(ac_brain(x)) == ""
+    for name in ac_list("${x.dir}/ran") {
+        for file in ["pid", "child"] {
+            let path = "${x.dir}/ran/$name/$file"
+            if !gasho.fsx.exists(path) { continue }
+            let pid = lt_read(path)
+            let tries = 0u64
+            while ac_alive(pid) && tries < 500u64 {
+                std.sys.Clock.sleep(std.time.millis(10i64))
+                tries += 1u64
+            }
+            assert !ac_alive(pid)
+        }
+    }
+}
+
+priv fn ac_args(r: AcRan) -> str { std.text.join(r.args.clone(), " | ") }
+
+test "claude code forks the session from a link to its transcript without tools or a saved session" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        let look = "p=\"${x.f.claude_dir}/projects/$$(pwd | sed 's/[^a-zA-Z0-9]/-/g')\"\nreadlink \"$$p/s1.jsonl\" > \"$$n/link\"\ncp copy.json \"$$n/left\"\n$AC_ANSWERS"
+        ac_agent(x, "claude", look)
+        let d = ac_daemon(x)
+        assert ac_ask(mut d, .Claude, "s1", "") == "ok $AC_ANSWER"
+        let ran = ac_only(x, "claude", "-p")
+        // The model of the transcript's last reply (not Claude Code's own message).
+        assert ac_args(ran) == "-p | いまの様子は？ | --resume | s1 | --fork-session | --no-session-persistence | --tools |  | --model | claude-opus-5-5 | --effort | low | --output-format | json | --strict-mcp-config | --disable-slash-commands | --settings | {\"disableAllHooks\":true}"
+        assert lt_read("${ran.dir}/stdin") == ""
+        assert gasho.util.parent(ran.cwd) == ac_copies(x)
+        assert "${lt_read("${ran.dir}/link").trim()}" == ac_transcript(x)
+        let project = gasho.ask_copy.project_of(ran.cwd, x.f.claude_dir)
+        assert lt_read("${ran.dir}/left") == "{\"claudeProject\":\"$project\"}"
+        ac_nothing_left(x)
+    }
+}
+
+test "claude code answers with the model and the effort asked for and a question is never an option" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        ac_agent(x, "claude", AC_ANSWERS)
+        let d = ac_daemon(x)
+        assert ac_ask_with(mut d, "--dangerously-skip-permissions", "haiku", "high") == "ok $AC_ANSWER"
+        let ran = ac_only(x, "claude", "-p")
+        assert ran.args[1] == "\n--dangerously-skip-permissions"
+        assert ran.args[8] == "--model" && ran.args[9] == "haiku" && ran.args[10] == "--effort" && ran.args[11] == "high"
+        assert ac_ask_with(mut d, "x", "a b", "low") == "say ${gasho.ask_copy.BAD_MODEL}"
+        assert ac_ask_with(mut d, "x", "--x", "low") == "say ${gasho.ask_copy.BAD_MODEL}"
+        assert ac_ask_with(mut d, "x", "haiku", "--x") == "say ${gasho.ask_copy.BAD_EFFORT}"
+        assert ac_ran(x, "claude", "-p").len() == 1u64
+    }
+}
+
+priv fn ac_off() -> str {
+    let out: Vec<str> = []
+    for c in ["features.shell_tool=false", "features.unified_exec=false", "features.view_image=false", "features.apps=false", "features.browser_use=false", "features.browser_use_external=false", "features.computer_use=false", "features.in_app_browser=false", "features.image_generation=false", "features.multi_agent=false", "features.multi_agent_v2=false", "features.plugins=false", "features.remote_plugin=false", "features.tool_suggest=false", "features.skill_search=false", "features.goals=false", "features.sleep_tool=false", "features.code_mode_host=false", "features.hooks=false", "agents.enabled=false", "tools.experimental_request_user_input.enabled=false", "web_search=\"disabled\""] {
+        out.push("-c | $c")
+    }
+    std.text.join(out, " | ")
+}
+
+test "codex forks the session by its id ephemeral in a read only sandbox and without tools" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        ac_codex(x, "[]", "cat > \"$$n/stdin\"; echo 'いま: テストを実行中'")
+        let d = ac_daemon(x)
+        assert ac_ask(mut d, .Codex, "c1", "") == "ok いま: テストを実行中"
+        let ran = ac_only(x, "codex", "exec")
+        let args = "exec | fork | c1 | いまの様子は？ | --ephemeral | --skip-git-repo-check | -c | sandbox_mode=\"read-only\" | -c | approval_policy=\"never\" | ${ac_off()}"
+        assert ac_args(ran) == args
+        assert lt_read("${ran.dir}/stdin") == ""
+        assert gasho.util.parent(ran.cwd) == ac_copies(x)
+        ac_nothing_left(x)
+        // On the session's model, once gasho-daemon knows it.
+        assert std.text.join(gasho.ask_copy.codex_copy_args("いまの様子は？", "c1", .Some("gpt-6.2".clone()), Vec.new()), " | ") == "$args | -c | model=\"gpt-6.2\""
+        // The person's MCP servers are asked for in the same folder and with the same config.
+        let list = ac_only(x, "codex", "mcp")
+        assert ac_args(list) == "mcp | list | --json | ${ac_off()}"
+        assert list.cwd == ran.cwd
+    }
+}
+
+test "codex runs without the persons mcp servers or not at all" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        let d = ac_daemon(x)
+        ac_codex(x, "[{\"name\":\"docs\",\"enabled\":true},{\"name\":\"a.b\"}]", "echo ok")
+        assert ac_ask(mut d, .Codex, "c1", "") == "ok ok"
+        let ran = ac_only(x, "codex", "exec")
+        assert ran.args.len() == 56u64
+        assert ran.args[54] == "-c" && ran.args[55] == "mcp_servers={\"docs\"={enabled=false},\"a.b\"={enabled=false}}"
+        // Which they are is not known.
+        ac_codex(x, "not JSON", "echo ok")
+        assert ac_ask(mut d, .Codex, "c1", "").starts_with("log ")
+        assert ac_ran(x, "codex", "exec").len() == 1u64
+        ac_nothing_left(x)
+    }
+}
+
+const AC_CHUNKS: str = "echo '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"a1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"親の続き\"}}}}'\necho '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"f1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"いま: \"}}}}'\necho '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"f1\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"sleep 25 の完了待ち\"}}}}'\necho '{\"jsonrpc\":\"2.0\",\"id\":'$$id',\"result\":{\"stopReason\":\"end_turn\"}}'"
+
+test "antigravity forks the session over acp refuses every permission and goes on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        let asks = "echo '{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"f1\",\"options\":[{\"optionId\":\"allow\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"kind\":\"reject_once\"}]}}'\nIFS= read -r reply; printf '%s\\n' \"$$reply\" >> \"$$n/replies\"\necho '{\"jsonrpc\":\"2.0\",\"id\":100,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"f1\",\"options\":[{\"optionId\":\"allow\",\"kind\":\"allow_once\"}]}}'\nIFS= read -r reply; printf '%s\\n' \"$$reply\" >> \"$$n/replies\"\n$AC_CHUNKS"
+        ac_agy(x, "", asks)
+        let d = ac_daemon(x)
+        assert ac_ask(mut d, .Antigravity, "a1", "gemini-b") == "ok いま: sleep 25 の完了待ち"
+        let acp = ac_only(x, "agy", "acp")
+        assert ac_args(acp) == "acp"
+        assert gasho.util.parent(acp.cwd) == ac_copies(x)
+        let sent: Vec<gasho.json.Value> = Vec.new()
+        for line in lt_read("${acp.dir}/stdin").split("\n") {
+            if line != "" { sent.push(lt_value(line.clone())) }
+        }
+        let methods: Vec<str> = []
+        for m in sent { if m.str_at("method") is .Some(name) { methods.push(name.clone()) } }
+        assert std.text.join(methods, ",") == "initialize,session/fork,session/set_config_option,session/prompt"
+        assert lt_at(sent[0], "params.clientCapabilities") == "{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false}"
+        assert lt_at(sent[1], "params") == "{\"sessionId\":\"a1\",\"cwd\":\"${acp.cwd}\",\"mcpServers\":[]}"
+        // The session's model.
+        assert lt_at(sent[2], "params") == "{\"sessionId\":\"f1\",\"configId\":\"model\",\"value\":\"gemini-b\"}"
+        assert lt_at(sent[3], "params") == "{\"sessionId\":\"f1\",\"prompt\":[{\"type\":\"text\",\"text\":\"いまの様子は？\"}]}"
+        assert "${lt_read("${acp.dir}/replies").trim()}" == "{\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"no\"}}}\n{\"jsonrpc\":\"2.0\",\"id\":100,\"result\":{\"outcome\":{\"outcome\":\"cancelled\"}}}"
+        assert ac_args(ac_only(x, "agy", "conversations")) == "conversations | clean | --yes | f1"
+        ac_nothing_left(x)
+    }
+}
+
+test "nothing is left when the time is up" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        ac_agent(x, "claude", AC_HANGS)
+        ac_agy(x, "", AC_HANGS)
+        let d = ac_daemon(x)
+        // 10 "seconds" of 300 ms each: less than 10 was asked for.
+        d.sessions.run.copies.second_ms = 300u64
+        match ac_prepare(mut d, "/nonexistent/stop", "x", AskCopyOptions { timeout_ms: 1000u64 }) {
+            .Ready(j) => assert ac_run(move j) == "say 10 秒のうちに答えが返らなかったので、止めました。"
+            .No(_) => assert false
+        }
+        ac_nothing_left(x)
+        let job = ac_job(mut d, "/nonexistent/stop", .Antigravity, "a1", "gemini-b")
+        job.seconds = 10u64
+        assert ac_run(move job) == "say 10 秒のうちに答えが返らなかったので、止めました。"
+        ac_nothing_left(x)
+    }
+}
+
+test "nothing is left when it is stopped or gasho daemon ends" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        ac_agent(x, "claude", AC_HANGS)
+        ac_agy(x, "", AC_HANGS)
+        let d = ac_daemon(x)
+        let ch = std.sync.Channel.unbounded<str>()
+        // A channel with no sink left is closed: one is kept while copies are started one after another.
+        let keep = ch.sink()
+
+        let stop = "${x.dir}/stop-claude"
+        let t = ac_start(ac_job(mut d, stop, .Claude, "s1", ""), ch.sink())
+        ac_wait_hanging(x, "claude", "-p", 1u64)
+        gasho.ask_copy.put_flag(stop)
+        ac_join(move t)
+        assert (ch.recv() catch { _ => "".clone() }) == "say ${gasho.ask_copy.STOPPED}"
+        ac_nothing_left(x)
+
+        let stop = "${x.dir}/stop-agy"
+        let t = ac_start(ac_job(mut d, stop, .Antigravity, "a1", "gemini-b"), ch.sink())
+        ac_wait_hanging(x, "agy", "acp", 1u64)
+        gasho.ask_copy.put_flag(stop)
+        ac_join(move t)
+        assert (ch.recv() catch { _ => "".clone() }) == "say ${gasho.ask_copy.STOPPED}"
+        ac_nothing_left(x)
+        assert ac_ran(x, "agy", "conversations").len() == 1u64
+
+        // gasho-daemon ends.
+        let t = ac_start(ac_job(mut d, "/nonexistent/stop", .Claude, "s1", ""), ch.sink())
+        ac_wait_hanging(x, "claude", "-p", 2u64)
+        d.sessions.run.copies.stop_all()
+        ac_nothing_left(x)
+        ac_join(move t)
+        assert (ch.recv() catch { _ => "".clone() }) == "say ${gasho.ask_copy.STOPPED}"
+        assert ac_ask(mut d, .Claude, "s1", "") == "say ${gasho.ask_copy.STOPPED}"
+        assert ac_ran(x, "claude", "-p").len() == 2u64
+        keep.release()
+        ch.close_drain({ move s => let _ = s })
+    }
+}
+
+test "a fork antigravity makes while it is being stopped is removed too" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        ac_agy(x, "touch \"$$n/forking\"; sleep 1", AC_CHUNKS)
+        let d = ac_daemon(x)
+        let ch = std.sync.Channel.unbounded<str>()
+        // A channel with no sink left is closed: one is kept while copies are started one after another.
+        let keep = ch.sink()
+        let stop = "${x.dir}/stop"
+        let t = ac_start(ac_job(mut d, stop, .Antigravity, "a1", "gemini-b"), ch.sink())
+        for _ in 0..3000u64 {
+            let forking = false
+            for r in ac_ran(x, "agy", "acp") { if gasho.fsx.exists("${r.dir}/forking") { forking = true } }
+            if forking { break }
+            std.sys.Clock.sleep(std.time.millis(10i64))
+        }
+        gasho.ask_copy.put_flag(stop)
+        ac_join(move t)
+        assert (ch.recv() catch { _ => "".clone() }) == "say ${gasho.ask_copy.STOPPED}"
+        assert ac_args(ac_only(x, "agy", "conversations")) == "conversations | clean | --yes | f1"
+        ac_nothing_left(x)
+        keep.release()
+        ch.close_drain({ move s => let _ = s })
+    }
+}
+
+test "eight copies run at once and the others wait for their turn within their time" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        let go = "${x.dir}/go"
+        ac_agent(x, "claude", "while [ ! -e '$go' ]; do sleep 0.05; done\n$AC_ANSWERS")
+        let d = ac_daemon(x)
+        let ch = std.sync.Channel.unbounded<str>()
+        // A channel with no sink left is closed: one is kept while copies are started one after another.
+        let keep = ch.sink()
+        let threads: Vec<std.sys.Thread<()>> = Vec.new()
+        for _ in 0..9u64 {
+            ac_start(ac_job(mut d, "/nonexistent/stop", .Claude, "s1", ""), ch.sink()).drain_with({ move t => threads.push(move t) })
+        }
+        for _ in 0..3000u64 {
+            if ac_ran(x, "claude", "-p").len() == 8u64 { break }
+            std.sys.Clock.sleep(std.time.millis(10i64))
+        }
+        std.sys.Clock.sleep(std.time.millis(300i64))
+        assert ac_ran(x, "claude", "-p").len() == 8u64
+        lt_write(go, "")
+        for _ in 0..9u64 { assert (ch.recv() catch { _ => "".clone() }) == "ok $AC_ANSWER" }
+        ac_join(move threads)
+        assert ac_ran(x, "claude", "-p").len() == 9u64
+        ac_nothing_left(x)
+
+        // With every slot held, a copy's time passes before its turn.
+        lt_write(go, "")
+        let held: Vec<std.sys.Fs.Lock> = Vec.new()
+        for i in 0..8u64 {
+            let locked: Option<Option<std.sys.Fs.Lock>> = try std.sys.Fs.try_lock_path("${ac_copies(x)}.slot-$i.lock")
+            if move locked is .Some(l) { if move l is .Some(lock) { held.push(move lock) } }
+        }
+        assert held.len() == 8u64
+        d.sessions.run.copies.second_ms = 1u64
+        assert ac_ask(mut d, .Claude, "s1", "") == "say 90 秒のうちに答えが返らなかったので、止めました。"
+        assert ac_ran(x, "claude", "-p").len() == 9u64
+        held.drain_with({ move lock => lock.release() })
+        keep.release()
+        ch.close_drain({ move s => let _ = s })
+    }
+}
+
+priv fn ac_leave(dir: str, left: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    lt_mkdirs(dir)
+    lt_write("$dir/${gasho.ask_copy.LOCK}", "")
+    lt_write("$dir/${gasho.ask_copy.LEFT}", left)
+}
+
+test "the clean up at the start removes only what has the shape of a copys" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        ac_agent(x, "agy", "")
+        let d = ac_daemon(x)
+        let copies = ac_copies(x)
+        let project_of_its_own = "$copies/11111111-1111-4111-8111-111111111111"
+        let project_of_a_session = "$copies/22222222-2222-4222-8222-222222222222"
+        let session = "$copies/33333333-3333-4333-8333-333333333333"
+        let empty = "$copies/44444444-4444-4444-8444-444444444444"
+        let no_copy = "$copies/55555555-5555-4555-8555-555555555555"
+        let project = gasho.ask_copy.project_of(project_of_its_own, x.f.claude_dir)
+        lt_mkdirs("$project/memory")
+        std.sys.Fs.symlink(ac_transcript(x), "$project/s1.jsonl")?
+        lt_mkdirs("${ac_brain(x)}/f9")
+        lt_mkdirs("${ac_brain(x)}/a1")
+        ac_leave(project_of_its_own, "{\"claudeProject\":\"$project\",\"agyConversation\":\"f9\"}")
+        // Neither the folder of a session, nor a session's conversation, nor a path.
+        ac_leave(project_of_a_session, "{\"claudeProject\":\"${ac_project(x)}\",\"agyConversation\":\"../a1\"}")
+        ac_leave(session, "{\"agyConversation\":\"a1\"}")
+        lt_mkdirs(empty)
+        lt_mkdirs(no_copy)
+        lt_write("$no_copy/notes.txt", "")
+        lt_mkdirs("$copies/notes")
+        // unported: the sessions of ACP agents (sweep_job has none): the Antigravity session a1 is given here.
+        let job = sweep_job(d)
+        job.sessions.push("a1".clone())
+        gasho.ask_copy.sweep(move job)
+        assert ac_joined(copies) == "55555555-5555-4555-8555-555555555555,notes"
+        assert ac_joined("${x.f.claude_dir}/projects") == "-work-app"
+        assert lt_read(ac_transcript(x)) == AC_TRANSCRIPT
+        assert ac_joined(ac_brain(x)) == "a1"
+        assert ac_args(ac_only(x, "agy", "conversations")) == "conversations | clean | --yes | f9"
+    }
+}
+
+test "another gasho daemons clean up leaves a copy that runs" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        ac_agent(x, "claude", AC_HANGS)
+        ac_agy(x, "", AC_HANGS)
+        let d = ac_daemon(x)
+        let ch = std.sync.Channel.unbounded<str>()
+        // A channel with no sink left is closed: one is kept while copies are started one after another.
+        let keep = ch.sink()
+        let stop = "${x.dir}/stop"
+        let a = ac_start(ac_job(mut d, stop, .Claude, "s1", ""), ch.sink())
+        let b = ac_start(ac_job(mut d, stop, .Antigravity, "a1", "gemini-b"), ch.sink())
+        ac_wait_hanging(x, "claude", "-p", 1u64)
+        ac_wait_hanging(x, "agy", "acp", 1u64)
+        let other = ac_daemon(x)
+        gasho.ask_copy.sweep(sweep_job(other))
+        assert ac_list(ac_copies(x)).len() == 2u64
+        assert ac_list("${x.f.claude_dir}/projects").len() == 2u64
+        assert ac_joined(ac_brain(x)) == "f1"
+        gasho.ask_copy.put_flag(stop)
+        ac_join(move a)
+        ac_join(move b)
+        ac_nothing_left(x)
+        keep.release()
+        ch.close_drain({ move s => let _ = s })
+    }
+}
+
+test "a copy is no session and the session keeps its own transcript" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        ac_agent(x, "claude", AC_HANGS)
+        let d = ac_daemon(x)
+        let ch = std.sync.Channel.unbounded<str>()
+        // A channel with no sink left is closed: one is kept while copies are started one after another.
+        let keep = ch.sink()
+        let stop = "${x.dir}/stop"
+        let t = ac_start(ac_job(mut d, stop, .Claude, "s1", ""), ch.sink())
+        ac_wait_hanging(x, "claude", "-p", 1u64)
+        let copy = ac_only(x, "claude", "-p").cwd.clone()
+        // Nor when it is named as a session Gasho started, whose id it forks.
+        lt_add(mut d, "s1", "t", 1i64, "/work/app", "s1")
+        assert runs_for_plugin(d, copy, "s1")
+        assert !runs_for_plugin(d, "/work/app", "s1")
+        // The link in the copy's folder is never taken for the session's transcript, which would go with it.
+        assert ac_list("${x.f.claude_dir}/projects").len() == 2u64
+        assert gasho.sessions.transcript.find_transcript(x.f.claude_dir, "s1") == .Some(ac_transcript(x))
+        gasho.ask_copy.put_flag(stop)
+        ac_join(move t)
+        assert (ch.recv() catch { _ => "".clone() }).starts_with("say ")
+        ac_nothing_left(x)
+        keep.release()
+        ch.close_drain({ move s => let _ = s })
+    }
+}
+
+test "claude code says why it gave no answer and leaves nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        let d = ac_daemon(x)
+        // No Claude Code.
+        assert ac_ask(mut d, .Claude, "s1", "") == "say Claude Code が見つかりません（gasho-daemon の GASHO_CLAUDE_BIN）。"
+        let cases: Vec<(str, str)> = [
+            ("echo '{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in · Please run /login\"}'; exit 1".clone(), "このマシンの Claude Code にログインしてから、もう一度覗いてください（claude を開いて /login）。".clone()),
+            ("echo 'No conversation found with session ID: s1' >&2; exit 1".clone(), "覗けませんでした（No conversation found with session ID: s1）。".clone()),
+            ("echo '{\"type\":\"result\",\"is_error\":true,\"result\":\"5-hour limit reached\"}'; exit 1".clone(), "覗けませんでした（5-hour limit reached）。".clone()),
+            ("exit 1".clone(), "覗けませんでした。".clone()),
+            ("echo '{\"type\":\"result\",\"is_error\":false,\"result\":\"\"}'".clone(), "Claude Code が何も答えませんでした。".clone()),
+        ]
+        for i in 0..cases.len() {
+            ac_agent(x, "claude", cases[i].0)
+            assert ac_ask(mut d, .Claude, "s1", "") == "say ${cases[i].1}"
+            ac_nothing_left(x)
+        }
+        // No transcript: nothing runs.
+        d.sessions.tracked.push(new_session("s9", "/work/app"))
+        let before = ac_ran(x, "claude", "-p").len()
+        match prepare_ask_copy(mut d, "s9", "x", AskCopyOptions {}, "/nonexistent/stop") {
+            .Ready(j) => assert ac_run(move j) == "say このセッションの会話の記録が見つかりません。"
+            .No(_) => assert false
+        }
+        assert ac_ran(x, "claude", "-p").len() == before
+        ac_nothing_left(x)
+    }
+}
+
+test "codex says why it gave no answer" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        let d = ac_daemon(x)
+        assert ac_ask(mut d, .Codex, "c1", "") == "say Codex が見つかりません（gasho-daemon の GASHO_CODEX_BIN）。"
+        let cases: Vec<(str, str)> = [
+            ("printf 'Reading prompt\\nERROR: unexpected status 401 Unauthorized\\nbye\\n' >&2; exit 1".clone(), "このマシンの Codex にログインしてから、もう一度覗いてください（codex login）。".clone()),
+            ("printf 'error: no such thread\\nbye\\n' >&2; exit 1".clone(), "覗けませんでした（error: no such thread）。".clone()),
+            ("exit 1".clone(), "覗けませんでした。".clone()),
+            ("exit 0".clone(), "Codex が何も答えませんでした。".clone()),
+        ]
+        for i in 0..cases.len() {
+            ac_codex(x, "[]", cases[i].0)
+            assert ac_ask(mut d, .Codex, "c1", "") == "say ${cases[i].1}"
+            ac_nothing_left(x)
+        }
+    }
+}
+
+priv fn ac_reply(what: str) -> str { "echo '{\"jsonrpc\":\"2.0\",\"id\":'$$id',$what}'" }
+
+test "antigravity says why it gave no answer and leaves nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        let d = ac_daemon(x)
+        assert ac_ask(mut d, .Antigravity, "a1", "gemini-b") == "say Antigravity (agy) が見つかりません（gasho-daemon の GASHO_AGY_BIN）。"
+        let cases: Vec<(str, str)> = [
+            (ac_reply("\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}"), "このマシンの Antigravity にログインしてから、もう一度覗いてください（agy login）。".clone()),
+            (ac_reply("\"error\":{\"code\":-32603,\"message\":\"boom\"}"), "覗けませんでした（boom）。".clone()),
+            (ac_reply("\"result\":{\"stopReason\":\"cancelled\"}"), "Antigravity が答えるのを止めました。".clone()),
+            (ac_reply("\"result\":{\"stopReason\":\"end_turn\"}"), "Antigravity が何も答えませんでした。".clone()),
+            ("echo 'panic: x' >&2; exit 2".clone(), "Antigravity が答える前に終わりました（panic: x）。".clone()),
+            ("exit 2".clone(), "Antigravity が答える前に終わりました（終了コード 2）。".clone()),
+        ]
+        for i in 0..cases.len() {
+            ac_agy(x, "", cases[i].0)
+            assert ac_ask(mut d, .Antigravity, "a1", "gemini-b") == "say ${cases[i].1}"
+            ac_nothing_left(x)
+        }
+    }
+}
+
+// 4rtofl/Gasho.Daemon#469: a CLI, and a child of it that holds none of its output, which both ignore SIGTERM.
+test "an agent that ignores sigterm does not outlive gasho daemon" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let x = ac_fix(tmp.path().clone())
+        let stubborn = "i=0; while [ $$i -lt 600 ]; do sleep 0.1; i=$$((i+1)); done"
+        ac_agent(x, "claude", "trap '' TERM\n($stubborn) </dev/null >/dev/null 2>&1 & echo $$! > \"$$n/child\"\ntouch \"$$n/hangs\"\n$stubborn")
+        let d = ac_daemon(x)
+        let ch = std.sync.Channel.unbounded<str>()
+        // A channel with no sink left is closed: one is kept while copies are started one after another.
+        let keep = ch.sink()
+        let t = ac_start(ac_job(mut d, "/nonexistent/stop", .Claude, "s1", ""), ch.sink())
+        ac_wait_hanging(x, "claude", "-p", 1u64)
+        let started = std.sys.Clock.now()
+        d.sessions.run.copies.stop_all()
+        assert std.sys.Clock.now() - started < 10000000000u64
+        ac_join(move t)
+        assert (ch.recv() catch { _ => "".clone() }) == "say ${gasho.ask_copy.STOPPED}"
+        ac_nothing_left(x)
+        keep.release()
+        ch.close_drain({ move s => let _ = s })
+    }
+}

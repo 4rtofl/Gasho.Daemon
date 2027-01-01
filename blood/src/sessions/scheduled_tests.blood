@@ -1,0 +1,187 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.scheduled
+
+priv fn message(id: str, send_at: i64, created_at: i64) -> gasho.proto.ScheduledMessage {
+    gasho.proto.ScheduledMessage { created_at: created_at, error: .None, id: id.clone(), send_at: send_at, session_id: "s1".clone(), state: gasho.proto.ScheduledMessageState.Waiting, text: "続けて".clone() }
+}
+
+priv fn ids(list: Vec<gasho.proto.ScheduledMessage>) -> str {
+    let out: Vec<str> = []
+    for i in 0..list.len() { out.push(list[i].id.clone()) }
+    std.text.join(out, ",")
+}
+
+priv fn saved(file: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    to_json(load(file, 0).list())
+}
+
+// Rust: messages_are_kept_across_a_restart_and_one_due_while_stopped_fails_with_why
+test "messages are kept across a restart and one due while stopped fails with why" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-scheduled-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/scheduled-messages.json"
+        let s = load(file, 0)
+        s.add(message("early", 1000, 0))
+        s.add(message("late", 5000, 0))
+        s.rekey("s1", "s2")
+
+        let again = load(file, 2000)
+        let list = again.list()
+        assert list.len() == 2
+        assert is_failed(list[0])
+        assert (list[0].error ?? "".clone()) == STOPPED
+        assert is_waiting(list[1])
+        assert list[0].session_id == "s2" && list[1].session_id == "s2"
+        // A failed message is not sent.
+        assert again.take_due(2000).is_empty()
+        assert (again.next_at() ?? 0i64) == 5000
+        // Saved as failed: started again, it says so still.
+        assert to_json(load(file, 2000).list()) == to_json(again.list())
+    }
+}
+
+// Rust: a_message_due_is_taken_once_a_changed_time_holds_and_a_cancelled_one_is_never_due
+test "a message due is taken once, a changed time holds and a cancelled one is never due" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-scheduled-")?
+        defer dir.close() catch { _ => {} }
+        let s = load("${dir.path()}/scheduled-messages.json", 0)
+        s.add(message("a", 1000, 0))
+        s.add(message("b", 1000, 0))
+        s.add(message("c", 1000, 0))
+        assert s.edit("b", 3000)
+        assert s.cancel("c")
+        assert !s.cancel("c")
+        assert !s.edit("c", 3000)
+        assert ids(s.take_due(1000)) == "a"
+        assert s.take_due(2000).is_empty()
+        assert ids(s.take_due(3000)) == "b"
+        assert s.list().is_empty()
+    }
+}
+
+// Rust: a_failed_message_goes_back_in_its_place_and_waits_again_once_its_time_is_changed
+test "a failed message goes back in its place and waits again once its time is changed" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-scheduled-")?
+        defer dir.close() catch { _ => {} }
+        let s = load("${dir.path()}/scheduled-messages.json", 0)
+        s.add(message("first", 1000, 1))
+        s.add(message("second", 9000, 2))
+        let due = s.take_due(1000)
+        assert due.len() == 1
+        s.failed(due[0].clone(), NO_SESSION)
+        let list = s.list()
+        assert list[0].id == "first" && is_failed(list[0])
+        assert (list[0].error ?? "".clone()) == NO_SESSION
+        assert s.edit("first", 5000)
+        let after = s.list()
+        assert is_waiting(after[0]) && after[0].error.is_none()
+    }
+}
+
+// Rust: past_the_most_failed_kept_those_due_earliest_are_let_go
+test "past the most failed kept those due earliest are let go" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-scheduled-")?
+        defer dir.close() catch { _ => {} }
+        let s = load("${dir.path()}/scheduled-messages.json", 0)
+        for n in 0..(MAX_FAILED + 1) {
+            s.add(message("$n", 100 + n.to_i64(), 0))
+        }
+        s.add(message("waiting", 10000, 0))
+        let due = s.take_due(1000)
+        for i in 0..due.len() {
+            s.failed(due[i].clone(), NO_SESSION)
+        }
+        let list = s.list()
+        // The most failed kept, and the one waiting; the one due earliest is let go.
+        assert list.len() == MAX_FAILED + 1
+        let kept = ids(list)
+        assert !",$kept,".contains(",0,")
+        assert ",$kept,".contains(",waiting,")
+    }
+}
+
+// Rust: messages_changed_at_once_are_saved_as_they_are_kept (one thread changes the list here: in turn, not at once)
+test "messages changed in turn are saved as they are kept" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-scheduled-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/scheduled-messages.json"
+        let s = load(file, 0)
+        for round in 1..21 {
+            s.add(message("due-1", 1000, 0))
+            s.add(message("due-2", 1000, 0))
+            let due = s.take_due(1000)
+            assert due.len() == 2
+            s.failed(due[0].clone(), NO_SESSION)
+            let _ = s.cancel("added-${round - 1}")
+            s.failed(due[1].clone(), NO_SESSION)
+            s.add(message("added-$round", 9000, 0))
+            assert saved(file) == to_json(s.list())
+        }
+    }
+}
+
+// Rust: a_list_that_cannot_be_saved_is_logged_and_kept_and_is_saved_whole_at_the_next_change
+test "a list that cannot be saved is logged and kept, and is saved whole at the next change" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-scheduled-")?
+        defer dir.close() catch { _ => {} }
+        let missing = "${dir.path()}/missing"
+        let file = "$missing/scheduled-messages.json"
+        let s = load(file, 0)
+        s.add(message("a", 5000, 0))
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("could not save $file ")
+        assert s.list().len() == 1
+
+        std.sys.Fs.create_dir_mode(missing, 0o755u32)?
+        s.add(message("b", 5000, 0))
+        assert s.list().len() == 2
+        assert saved(file) == to_json(s.list())
+    }
+}
+
+// Rust: what_changes_nothing_is_not_saved
+test "what changes nothing is not saved" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-scheduled-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/scheduled-messages.json"
+        let s = load(file, 0)
+        s.add(message("a", 5000, 0))
+        std.sys.Fs.remove(file)?
+        assert !s.edit("none", 6000)
+        assert !s.cancel("none")
+        s.rekey("none", "s2")
+        assert s.take_due(1000).is_empty()
+        assert !std.sys.Fs.exists(file)?
+    }
+}
+
+test "the list is told when it changed, what schedule.create refuses, and how long the sending loop sleeps" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-scheduled-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/scheduled-messages.json"
+        let s = load(file, 0)
+        assert s.to_tell().is_some()
+        assert s.to_tell().is_none()
+        assert s.wait_ms(0) == LOOK_AGAIN_MS
+        s.add(message("a", 5000, 7))
+        assert s.wait_ms(4000) == 1000
+        assert s.wait_ms(6000) == 0
+        assert std.sys.Fs.read_text(file)? == "[{\"createdAt\":7,\"id\":\"a\",\"sendAt\":5000,\"sessionId\":\"s1\",\"state\":\"waiting\",\"text\":\"続けて\"}]\n"
+        assert s.to_tell().is_some()
+        s.tell_again()
+        assert s.to_tell().is_some()
+        assert (refusal("x", 5, 5) ?? "".clone()) == PAST
+        assert (refusal(" \n", 6, 5) ?? "".clone()) == EMPTY
+        assert refusal("x", 6, 5).is_none()
+    }
+}

@@ -1,0 +1,408 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Starting Claude Code in a terminal of its own and answering what it asks while it starts (launch.rs start_claude,
+// claude_listed, answer_trust, answer_resume_question, close_with). Runs on a thread.
+
+namespace gasho.daemon.sessions
+
+pub const LAUNCH_TIMEOUT_MS: u64 = 30000u64
+/// A Claude Code that is starting is looked at this often for its first LAUNCH_FAST_FOR, then every LAUNCH_STEP.
+const LAUNCH_FAST_STEP_MS: u64 = 100u64
+const LAUNCH_FAST_FOR_MS: u64 = 2000u64
+const LAUNCH_STEP_MS: u64 = 500u64
+/// `claude agents --json`, read on the side while Claude Code's file has no session id: not before this long after the
+/// start.
+const LAUNCH_LIST_AFTER_MS: u64 = 1000u64
+
+/// How a Claude Code that is starting is waited for (launch.rs ClaudeStart).
+pub struct ClaudeStart {
+    pub claude_args: Vec<str> = Vec.new()
+    pub resuming: bool = false
+    pub trust: bool = false
+    /// Start it with `--chrome`; its first explanation of it is closed with Enter.
+    pub chrome: bool = false
+    /// Start it as a chat, without the plugin and the rule about worktrees.
+    pub chat: bool = false
+    /// Session ids it is not taken as started with (a fork never takes the session it was forked from).
+    pub not_ids: Vec<str> = Vec.new()
+    /// The only session id it is taken as started with (bringing a hibernated session back).
+    pub only_id: Option<str> = .None
+    /// The account of Claude Code it runs with; "home" when None.
+    pub account: Option<str> = .None
+    pub options: gasho.managed.StartOptions = gasho.managed.StartOptions {}
+}
+
+/// A Claude Code that started.
+pub struct ClaudeStarted {
+    pub session_id: str
+    pub terminal: str
+    pub pid: i64
+    /// Claude Code asked how to resume an old, long session, and was answered.
+    pub resume_asked: bool = false
+    pub mcp_declined: bool = false
+    pub reads_attachments: bool = false
+}
+
+pub struct StartFailed {
+    pub error: str
+    pub needs_trust: Option<Vec<str>> = .None
+}
+
+pub enum Started {
+    Ok(ClaudeStarted)
+    Failed(StartFailed)
+}
+
+priv fn start_failed(error: str) -> Started {
+    .Failed(StartFailed { error: error.clone() })
+}
+
+/// A subtask goes no further than the session that gave it (orchestration/access.rs Subtask::claude_args).
+/// unported: the orchestration (orchestration/access.rs).
+priv fn with_subtask_args(mut args: Vec<str>, sub: gasho.managed.Subtask) -> bool {
+    false
+}
+
+/// Starts `claude --remote-control=<rc_name> [claude_args…]` in `dir` in a new terminal, and waits until Claude Code's
+/// file (or `claude agents`) has it with a session id.
+pub fn start_claude(c: Ctx, dir: str, rc_name: str, o: ClaudeStart, terminal: Option<str>) -> Started needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let terminal = match terminal { .Some(t) => t, .None => gasho.managed.terminal_name(rc_name, .None) }
+    let claude_args = o.claude_args.clone()
+    if o.chrome { claude_args.push("--chrome".clone()) }
+    if o.options.subtask.is_some() {
+        // unported: a subtask's arguments (orchestration/access.rs)
+        return start_failed("unported: the sessions of subtasks (orchestration)")
+    }
+    // Until `claude agents` lists it, nothing says that the folder of a conversation being opened again is in use.
+    let resume_at: u64 = claude_args.len()
+    for i in 0..claude_args.len() {
+        if claude_args[i] == "--resume" {
+            if i + 1 < claude_args.len() { done(Ask.Opening { id: claude_args[i + 1].clone(), ms: LAUNCH_TIMEOUT_MS }) }
+            break
+        }
+    }
+    let account = match o.account { .Some(a) => a.clone(), .None => "home".clone() }
+    if account != "home" { return start_failed("unported: the accounts of Claude Code (accounts)") }
+    // Claude Code does not start with a folder it cannot use: it then uses its default one.
+    let changes: Vec<str> = []
+    match try gasho.sessions.claude_tmp.prepare_claude_tmp(c.claude_tmp_dir, gasho.sessions.claude_tmp.uid()) {
+        .Ok(_) => changes.push("CLAUDE_CODE_TMPDIR=${c.claude_tmp_dir}")
+        .Err(e) => say("cannot use ${c.claude_tmp_dir} for Claude Code's temporary files; starting it with its default folder ${e.message}")
+    }
+    let commands: gasho.session_args.SessionCommands = match Main.ask(Ask.Commands) {
+        .Commands(k) => match move k {
+            .Some(k) => move k
+            .None => {
+                let k = gasho.session_args.session_commands(c.native_host)
+                say("status lines and hooks run on ${k.status_line[0]}")
+                done(Ask.SetCommands(k.clone()))
+                k
+            }
+        }
+        _ => gasho.session_args.session_commands(c.native_host)
+    }
+    // Its status line reports the context window and the plan's usage limits to gasho-daemon.
+    let user = gasho.session_args.user_status_line(dir, c.claude_dir)
+    let more = gasho.json.object_new()
+    // A chat reads the files attached to it, which its hook alone holds it to.
+    let reads = o.chat
+    let hooks = if reads {
+        more.set("disableAllHooks", gasho.json.Value.Bool(false))
+        gasho.session_args.chat_read_hooks(commands.chat_read, c.attachments_dir)
+    } else {
+        gasho.session_args.guard_hooks(commands.guard)
+    }
+    merge_hooks(mut hooks, gasho.session_args.question_hooks(commands.question, c.hook_socket))
+    merge_hooks(mut hooks, gasho.session_args.prompt_hooks(commands.prompt, c.hook_socket))
+    more.set("hooks", move hooks)
+    // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only.
+    more.set("fastModePerSessionOptIn", gasho.json.Value.Bool(true))
+    // unported: an account's memory folder (accounts claude_memory_dir); "home" has none to tell.
+    let status = gasho.session_args.status_line_launch(c.hook_socket, c.hook_secret.clone(), user, commands.status_line, move more)
+    for k in status.env.keys_view() {
+        match status.env.get_cloned_str(k) { .Some(v) => changes.push("$k=$v"), .None => {} }
+    }
+    let env = gasho.proc.with_env(gasho.terminals.own_clean_env(), changes)
+    // One argument: a name starting with "-" given on its own would be read as Claude Code's options.
+    let args: Vec<str> = ["--remote-control=$rc_name"]
+    for a in claude_args { args.push(a.clone()) }
+    for a in status.args { args.push(a.clone()) }
+    // Gasho's MCP server and the rule on its tools: the session keeps them. The screen tools are given as they are now
+    // (unless it was started without them), and neither they nor the orchestration tools to a chat (or a Reaction's
+    // conversation); their key is made for this start, and bound to the session once its id is known.
+    let all = gasho.mcp.Tools.all()
+    all.screen = match Main.ask(Ask.ScreenReady) { .Yes(y) => y, _ => false }
+    let tools = all.asked(o.options.no_screen, o.options.tables, o.options.g2rusl, o.options.orchestration)
+    if o.chat {
+        tools = tools.without_screen()
+        tools.orchestration = false
+    }
+    if tools.orchestration { return start_failed("unported: the orchestration tools (daemon/orchestration)") }
+    let screen_key: Option<str> = .None
+    let mcp: Option<gasho.session_args.GashoMcp> = match c.mcp_program {
+        .Some(p) => {
+            let base = gasho.session_args.GashoMcp { program: p.clone(), tools: tools }
+            let env: Option<gasho.session_args.ScreenEnv> = if tools.needs_key() {
+                match Main.ask(Ask.ScreenKey) {
+                    .Texts(t) => {
+                        screen_key = .Some(t[0].clone())
+                        .Some(gasho.session_args.ScreenEnv { key: t[0].clone(), socket: t[1].clone() })
+                    }
+                    _ => .None
+                }
+            } else {
+                .None
+            }
+            base.for_start(tools, move env)
+        }
+        .None => .None
+    }
+    if o.chat {
+        // A chat has no tool to work in a worktree with, nor the Skill tool.
+        let chat: Option<gasho.sessions.chat.ChatMcp> = match mcp {
+            .Some(m) => .Some(gasho.sessions.chat.ChatMcp { claude_args: m.claude_args(), tool_names: m.tools.claude_tool_names(), rule: m.tools.rule() })
+            .None => .None
+        }
+        for a in gasho.sessions.chat.claude_chat_args(chat, reads) { args.push(a.clone()) }
+    } else {
+        // unported: a Reaction's conversation (automations reaction_rule).
+        for a in gasho.session_args.agent_worktree_args(c.plugin_dir.clone(), mcp) { args.push(a.clone()) }
+    }
+    let pid = match Tty.start_terminal(gasho.terminals.TerminalStart { name: terminal.clone(), cwd: dir.clone(), file: c.claude_bin.clone(), args: move args, env: move env }) {
+        .Ok(pid) => pid
+        .Err(e) => {
+            say("could not start a terminal for \"$rc_name\" $e")
+            return start_failed("Claude Code を起動できませんでした（端末を用意できませんでした）。")
+        }
+    }
+    done(Ask.OwnPid { pid: pid, on: true })
+    let chat_word = if o.chat { " as a chat" } else { "" }
+    let with_args = if claude_args.is_empty() { "".clone() } else { " with ${std.text.join(claude_args, " ")}" }
+    say("launching \"$rc_name\" in $dir (terminal $terminal)$chat_word$with_args")
+    match claude_listed(c, terminal, pid, dir, rc_name, o) {
+        .Ok(s) => {
+            let started = move s
+            started.reads_attachments = reads
+            if screen_key is .Some(key) { done(Ask.BindScreenKey { key: key.clone(), id: started.session_id.clone() }) }
+            .Ok(move started)
+        }
+        .Failed(f) => .Failed(move f)
+    }
+}
+
+priv fn merge_hooks(mut into: gasho.json.Value, move from: gasho.json.Value) {
+    if from is .Obj(fields) {
+        for k in fields.keys_view() {
+            match from.get(k) { .Some(v) => into.set(k, v.clone()), .None => {} }
+        }
+    }
+}
+
+/// Answers what a Claude Code asks while it starts, until its file (or `claude agents`) has its session id.
+pub fn claude_listed(c: Ctx, terminal: str, pid: i64, dir: str, rc_name: str, o: ClaudeStart) -> Started needs { Main, Tty, std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let begun = Tty.now()
+    let deadline = begun + LAUNCH_TIMEOUT_MS
+    let mcp_declined = false
+    let resume_asked = false
+    // Claude Code's file has the session id as soon as its list does (the list reads the file). The list is read on the
+    // side.
+    let list_ticket = num(Ask.ListTicket).to_u64()
+    let list_started: Option<u64> = .None
+    // Claude Code's file can have the session id before its state, while a dialog may still be drawn.
+    let id_without_status = false
+    let account = match o.account { .Some(a) => a.clone(), .None => "home".clone() }
+    while Tty.now() < deadline {
+        let step = if id_without_status || Tty.now() - begun >= LAUNCH_FAST_FOR_MS { LAUNCH_STEP_MS } else { LAUNCH_FAST_STEP_MS }
+        Tty.sleep(step)
+        // The dialogs are drawn at the bottom, in place of the prompt box. A conversation being resumed can quote their
+        // words above it, so only a dialog that has the keys counts.
+        let screen = match Tty.screen(terminal) { .Some(s) => s.plain.clone(), .None => "".clone() }
+        let question = gasho.screen.trust_question(screen)
+        // Its "Yes, …" trusts more than the folder asked about.
+        let home: Option<gasho.screen.TrustQuestion> = if question.is_none() { gasho.screen.home_trust_question(screen) } else { .None }
+        if question.is_some() || home.is_some() || (gasho.screen.dialog_open(screen) && gasho.screen.at_bottom(screen, gasho.screen.TRUST_PROMPT_RE, 15)) {
+            if !o.trust {
+                Tty.kill(terminal)
+                let warnings: Vec<str> = match question {
+                    .Some(q) => q.warnings.clone()
+                    .None => match home { .Some(q) => q.warnings.clone(), .None => Vec.new() }
+                }
+                return .Failed(StartFailed { error: "このフォルダーは、まだ Claude Code に信頼されていません。".clone(), needs_trust: .Some(warnings) })
+            }
+            if home.is_some() {
+                Tty.kill(terminal)
+                say("\"$rc_name\": did not trust $dir, as Claude Code asked to trust the home folder with it")
+                return start_failed("Claude Code が、このリポジトリと一緒にホームのフォルダーも信頼するかを尋ねました。頼まれたフォルダーより広く信頼することになるので、答えずに終わりました。端末で一度 claude を起動し、自分で答えてから、もう一度試してください。")
+            }
+            let answered = question.is_some() && answer_trust(terminal) is .Ok(_)
+            if !answered {
+                Tty.kill(terminal)
+                return start_failed("Claude Code の「このフォルダーを信頼するか」の確認に答えられませんでした。端末で一度 claude を起動して信頼してから、もう一度試してください。")
+            }
+            say("\"$rc_name\": trusted $dir in Claude Code, as asked from Gasho")
+            continue
+        }
+        if gasho.screen.mcp_question_open(screen) {
+            if close_with(terminal, "Esc", |s: str| !gasho.screen.mcp_question_open(s)) is .Err(_) {
+                Tty.kill(terminal)
+                return start_failed("Claude Code が、このフォルダーの MCP サーバーを使うかを尋ねたまま、答えを受け付けませんでした。")
+            }
+            mcp_declined = true
+            say("\"$rc_name\": started without the new MCP servers of $dir")
+            continue
+        }
+        if o.chrome && gasho.screen.chrome_onboarding_open(screen) {
+            if close_with(terminal, "Enter", |s: str| !gasho.screen.chrome_onboarding_open(s)) is .Err(_) {
+                Tty.kill(terminal)
+                return start_failed("Claude Code が Claude in Chrome の説明を出したまま、Enter を受け付けませんでした。")
+            }
+            say("\"$rc_name\": closed the explanation of Claude in Chrome")
+            continue
+        }
+        if o.resuming && gasho.screen.resume_question_shown(screen) {
+            match answer_resume_question(terminal) {
+                .Ok(true) => {
+                    resume_asked = true
+                    continue
+                }
+                .Ok(false) => {}
+                .Err(_) => {
+                    Tty.kill(terminal)
+                    return start_failed("Claude Code が会話の再開のしかたを尋ねたまま、答えを受け付けませんでした。")
+                }
+            }
+        }
+        let reg = gasho.sessions.sessions.read_registry(c.claude_dir, pid)
+        // Its state is written once its prompt box is up.
+        let has_status = match reg {
+            .Some(r) => match r.status { .Some(s) => !s.is_empty(), .None => false }
+            .None => false
+        }
+        let from_file: Option<str> = match reg {
+            .Some(r) => match r.session_id {
+                .Some(s) => if !s.is_empty() && !o.not_ids.contains(s.clone()) && (o.only_id.is_none() || o.only_id == .Some(s.clone())) { .Some(s.clone()) } else { .None }
+                .None => .None
+            }
+            .None => .None
+        }
+        id_without_status = from_file.is_some() && !has_status
+        let in_file = from_file.is_some()
+        let id: Option<str> = match from_file {
+            // Without its state, the id is taken only after a whole LAUNCH_STEP.
+            .Some(id) => if has_status || step == LAUNCH_STEP_MS { .Some(id.clone()) } else { .None }
+            .None => {
+                let found: Option<str> = .None
+                if Main.ask(Ask.Listed(list_ticket)) is .Rows(rows) {
+                    if rows is .Some(r) {
+                        for i in 0..r.len() {
+                            if r[i].pid == .Some(pid) {
+                                if r[i].session_id is .Some(s) {
+                                    if !s.is_empty() && !o.not_ids.contains(s.clone()) && (o.only_id.is_none() || o.only_id == .Some(s.clone())) {
+                                        found = .Some(s.clone())
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                found
+            }
+        }
+        if id is .Some(session_id) {
+            return .Ok(ClaudeStarted { session_id: session_id.clone(), terminal: terminal.clone(), pid: pid, resume_asked: resume_asked, mcp_declined: mcp_declined })
+        }
+        if !gasho.managed.is_alive(pid) { break }
+        // The list only while the file has no id, and not as often as the screen is looked at.
+        let due = match list_started { .Some(t) => Tty.now() - t >= LAUNCH_STEP_MS, .None => true }
+        if !in_file && Tty.now() - begun >= LAUNCH_LIST_AFTER_MS && due {
+            if yes(Ask.ListStart { ticket: list_ticket, account: account.clone(), rc: rc_name.clone() }) { list_started = .Some(Tty.now()) }
+        }
+    }
+    if Tty.screen(terminal) is .Some(last) {
+        let lines = gasho.screen.bottom_lines(last.plain, 8)
+        let shown = ""
+        for i in 0..lines.len() {
+            if i > 0 { shown.push("\n") }
+            shown.push(lines[i])
+        }
+        say("\"$rc_name\" did not start; the end of its screen:\n$shown")
+    }
+    Tty.kill(terminal)
+    start_failed("Claude Code を起動できませんでした（時間内にセッションを確認できませんでした）。")
+}
+
+/// Answers Claude Code's question whether to trust the folder with "Yes, I trust this folder" (and its repository) or
+/// "Yes, I trust this repository": the cursor is moved there one key at a time, and Enter is pressed only once it is
+/// there, and only once.
+priv fn answer_trust(terminal: str) -> Result<(), str> needs { Tty, gasho.c.C } {
+    let step: u64 = 200
+    for _ in 0..6u64 {
+        let screen = match Tty.screen(terminal) { .Some(s) => s.plain.clone(), .None => { return .Err("the screen cannot be read".clone()) } }
+        let q = match gasho.screen.trust_question(screen) { .Some(q) => move q, .None => { return .Err("the trust question is not on the screen".clone()) } }
+        if q.on_yes {
+            match Tty.keys(terminal, ["Enter".clone()]) {
+                .Ok(_) => {}
+                .Err(e) => { return .Err(e.clone()) }
+            }
+            if wait_screen_tty(terminal, |s: gasho.screen.Screen| gasho.screen.trust_question(s.plain).is_none(), 5000u64, step).is_some() { return .Ok(()) }
+            return .Err("the trust question did not close".clone())
+        }
+        let key = if q.yes_below { "Down".clone() } else { "Up".clone() }
+        match Tty.keys(terminal, [key]) {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(e.clone()) }
+        }
+        let _ = wait_screen_tty(terminal, |s: gasho.screen.Screen| match gasho.screen.trust_question(s.plain) { .Some(q) => q.on_yes, .None => false }, 1500u64, step)
+    }
+    .Err("the cursor did not reach \"Yes, I trust this …\"".clone())
+}
+
+/// Answers Claude Code's question about resuming an old, long conversation so that the conversation goes on as it was.
+/// Asked as it is resumed, Esc does that. Asked of a running session that has sat idle, the answer is "Resume", with
+/// Enter, pressed only with the cursor seen on it. Ok(false) when no question it can answer is open.
+pub fn answer_resume_question(terminal: str) -> Result<bool, str> needs { Tty, gasho.c.C } {
+    let step: u64 = 200
+    for _ in 0..4u64 {
+        let screen = match Tty.screen(terminal) { .Some(s) => s.plain.clone(), .None => { return .Err("the screen cannot be read".clone()) } }
+        if gasho.screen.resume_question_open(screen) {
+            match close_with(terminal, "Esc", |s: str| !gasho.screen.resume_question_open(s)) {
+                .Ok(_) => {}
+                .Err(e) => { return .Err(e.clone()) }
+            }
+            return .Ok(true)
+        }
+        let q = match gasho.screen.idle_resume_question(screen) { .Some(q) => move q, .None => { return .Ok(false) } }
+        if q.on_resume {
+            match Tty.keys(terminal, ["Enter".clone()]) {
+                .Ok(_) => {}
+                .Err(e) => { return .Err(e.clone()) }
+            }
+            return if wait_screen_tty(terminal, |s: gasho.screen.Screen| !gasho.screen.resume_question_shown(s.plain), 5000u64, step).is_some() {
+                .Ok(true)
+            } else {
+                .Err("the question about resuming did not close".clone())
+            }
+        }
+        match Tty.keys(terminal, ["Up".clone()]) {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(e.clone()) }
+        }
+        let _ = wait_screen_tty(terminal, |s: gasho.screen.Screen| match gasho.screen.idle_resume_question(s.plain) { .Some(q) => q.on_resume, .None => true }, 1500u64, step)
+    }
+    .Err("the cursor did not reach \"Resume\"".clone())
+}
+
+/// `key` to what Claude Code shows while it starts until `closed`.
+pub fn close_with(terminal: str, key: str, closed: str -> bool) -> Result<(), str> needs { Tty, gasho.c.C } {
+    for _ in 0..3u64 {
+        match Tty.keys(terminal, [key.clone()]) {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(e.clone()) }
+        }
+        if wait_screen_tty(terminal, |s: gasho.screen.Screen| closed(s.plain), 3000u64, 200u64).is_some() { return .Ok(()) }
+    }
+    .Err("$key did not close what Claude Code showed")
+}

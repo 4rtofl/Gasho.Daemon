@@ -226,6 +226,14 @@ pub fn unwatch<E: ?Discard + std.Portable>(mut l: Loop<E>, fd: std.os.BorrowedFd
 /// Ends the loop. Threads still running are waited for: end what they wait on first.
 pub fn close<E: ?Discard + std.Portable>(move l: Loop<E>, lost: (move E) -> () from { lost }) needs { std.sys.Signals, std.sys.Poll, std.sys.Net } {
     let Loop { ch, sink, wake_rx, wake_tx, poller, signals, timers: _, threads, ready: _, next_token: _ } = move l
+    // A thread may wait for an answer to what it sent: nothing more is taken, and what waits here is dropped first.
+    std.sync.Channel.close(ch)
+    loop {
+        match ch.try_recv() {
+            .Ok(e) => lost(move e)
+            .Err(_) => break
+        }
+    }
     while threads.try_pop() is .Some(t) {
         std.sys.Thread.join(move t)
     }

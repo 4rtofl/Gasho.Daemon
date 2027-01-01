@@ -62,7 +62,7 @@ priv fn patterned(n: u64) -> Vec<u8> {
 }
 
 /// "media error notFound" of a reply.
-priv fn refused_of(m: gasho.json.Value) -> str {
+priv fn media_refused_of(m: gasho.json.Value) -> str {
     "${at(m, "media")} ${at(m, "error")} ${at(m, "notFound")}"
 }
 
@@ -183,7 +183,7 @@ test "a file is read or refused before the Gasho server gives up on a first refr
         let d = daemon(dir, "/bin/false")
         let l = open_loop()?
         // No refresh runs. It had the id s0 before /clear, by which the Gasho server goes on asking.
-        d.sessions.managed.push(Managed { session_id: "s1".clone(), name: "s1".clone(), cwd: work.clone(), terminal: "t1".clone(), previous_ids: ["s0".clone()] })
+        d.sessions.managed.add(gasho.managed.ManagedSession { session_id: "s1".clone(), name: "s1".clone(), cwd: work.clone(), terminal: "t1".clone(), previous_ids: .Some(["s0".clone()]) })
         for row in [("s1".clone(), attached.clone()), ("s1".clone(), work.clone()), ("s0".clone(), work.clone())] {
             let (session, folder) = row
             let from = mark(d)
@@ -240,7 +240,7 @@ test "nothing out of the session's folder is read" {
         let l = open_loop()?
         following_in(mut d, mut l, work)
         for path in ["$dir/outside/a.zip", "$dir/work-old/a.zip", "$work/../outside/a.zip", "$work/sub/../../outside/a.zip", "$work/file-link.zip", "$work/folder-link/a.zip", "$dir/outside/gone.zip"] {
-            assert refused_of(media_of(mut d, mut l, path, 0i64)) == "null $NOT_SHOWN_SAID null"
+            assert media_refused_of(media_of(mut d, mut l, path, 0i64)) == "null $NOT_SHOWN_SAID null"
         }
         close_loop(move l)
     }
@@ -258,9 +258,9 @@ test "a file gone from the session's folder is not found, and a folder or a FIFO
         let d = daemon(dir, "/bin/false")
         let l = open_loop()?
         following_in(mut d, mut l, work)
-        assert refused_of(media_of(mut d, mut l, "$work/gone.zip", 0i64)) == "null $MISSING_SAID true"
+        assert media_refused_of(media_of(mut d, mut l, "$work/gone.zip", 0i64)) == "null $MISSING_SAID true"
         for name in ["sub".clone(), "pipe.zip".clone()] {
-            assert refused_of(media_of(mut d, mut l, "$work/$name", 0i64)) == "null $PLAIN_SAID null"
+            assert media_refused_of(media_of(mut d, mut l, "$work/$name", 0i64)) == "null $PLAIN_SAID null"
         }
         // The session's folder itself.
         assert at(media_of(mut d, mut l, work, 0i64), "media") == "null"
@@ -293,16 +293,16 @@ test "a file attached in the conversation is read from the session's attachment 
         write_text("$dir/claude/projects/p/s1.jsonl", "{\"type\":\"user\",\"cwd\":\"$work\",\"message\":{\"content\":\"見て\\n\\n@$shot \"}}\n")?
         let d = daemon(dir, "/bin/false")
         let l = open_loop()?
-        d.sessions.managed.push(Managed { session_id: "s1".clone(), name: "s1".clone(), cwd: work.clone(), terminal: "t1".clone(), previous_ids: ["s0".clone()] })
+        d.sessions.managed.add(gasho.managed.ManagedSession { session_id: "s1".clone(), name: "s1".clone(), cwd: work.clone(), terminal: "t1".clone(), previous_ids: .Some(["s0".clone()]) })
         following_in(mut d, mut l, work)
         for path in [shot.clone(), old.clone()] {
             assert whole_of(mut d, mut l, path, png) == "\"image/png\" same"
         }
         // Another session's, one out of the folders, and those a ".." or a link takes out of them.
         for path in ["$attachments/s2/20261208T090000-1-other.png", secret.clone(), "$attachments/s1/../s2/20261208T090000-1-other.png", "$attachments/s1/link.png", "$attachments/s1/sub/20261208T090000-1-other.png"] {
-            assert refused_of(media_of(mut d, mut l, path, 0i64)) == "null $NOT_SHOWN_SAID null"
+            assert media_refused_of(media_of(mut d, mut l, path, 0i64)) == "null $NOT_SHOWN_SAID null"
         }
-        assert refused_of(media_of(mut d, mut l, "$attachments/s1/gone.png", 0i64)) == "null $MISSING_SAID true"
+        assert media_refused_of(media_of(mut d, mut l, "$attachments/s1/gone.png", 0i64)) == "null $MISSING_SAID true"
         close_loop(move l)
     }
 }
@@ -325,7 +325,7 @@ test "a FIFO Claude sent is not waited for" {
         let l = open_loop()?
         following_in(mut d, mut l, work)
         for name in ["x.png".clone(), "noext".clone()] {
-            assert refused_of(media_of(mut d, mut l, "$work/$name", 0i64)) == "null $PLAIN_SAID null"
+            assert media_refused_of(media_of(mut d, mut l, "$work/$name", 0i64)) == "null $PLAIN_SAID null"
         }
         assert whole_of(mut d, mut l, "$work/shot.png", png_bytes()) == "\"image/png\" same"
         close_loop(move l)
@@ -431,7 +431,7 @@ priv fn removal(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
     "${at(m, "result.ok")} ${at(m, "result.error")}"
 }
 
-// Rust has no test of this at the daemon (the scenarios of conformance that cover it start sessions, which is not ported).
+// Rust has no test of this at the daemon (the scenarios of conformance that cover it start sessions).
 test "worktree.remove keeps a worktree with changes or a session in it, and removes a clean one" {
     provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = test_folder()?
@@ -444,10 +444,10 @@ test "worktree.remove keeps a worktree with changes or a session in it, and remo
         let asked = "{\"type\":\"worktree.remove\",\"requestId\":\"r\",\"path\":\"${t.done}\"}"
         assert removal(mut d, mut l, asked).starts_with("false ")
         assert gasho.fsx.is_dir(t.done)
-        // A session in it: nothing is ended or removed.
+        // A session in it that cannot be ended: nothing is removed.
         track(mut d, "s9", t.wip)
         let wip = "{\"type\":\"worktree.remove\",\"requestId\":\"r\",\"path\":\"${t.wip}\",\"force\":true}"
-        assert removal(mut d, mut l, wip).contains("unported: ending the 1 session(s)")
+        assert removal(mut d, mut l, wip).contains("worktree は削除していません。")
         assert gasho.fsx.is_dir(t.wip)
         // The main worktree is never removed.
         let main = "{\"type\":\"worktree.remove\",\"requestId\":\"r\",\"path\":\"${t.repo}\",\"force\":true}"

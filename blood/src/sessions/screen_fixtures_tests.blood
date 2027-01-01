@@ -1,0 +1,45 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The fixtures of screen/tests.rs that are long screens.
+
+namespace gasho.screen
+
+pub const PARAGRAPH: str = "AWS と Cloudflare の両方のアカウントで、それぞれのリポジトリのフォルダー infra/install に入り、`cd infra/install && npm install && npx wrangler deploy` を流してもらえますか。終わったら、出てきた URL と、ブラウザーで開いたときに表示される版の番号を教えてください。AWS と Cloudflare の両方のアカウントで、それぞれのリポジトリのフォルダー infra/install に入り、`cd infra/install && npm install && npx wrangler deploy` を流してもらえますか。終わったら、出てきた URL と、ブラウザーで開いたときに表示される版の番号を教えてください。AWS と Cloudflare の両方のアカウントで、それぞれのリポジトリのフォルダー infra/install に入り、`cd infra/install && npm install && npx wrangler deploy` を流してもらえますか。終わったら、出てきた URL と、ブラウザーで開いたときに表示される版の番号を教えてください。AWS と Cloudflare の両方のアカウントで、それぞれのリポジトリのフォルダー infra/install に入り、`cdを返せばデプロイは済んでいます。"
+pub const PICKER: str = "❯ 1. 前の回答の箇条書き\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n   Select model\n   Switch between Claude models. Your pick\n     1.  Default (recommended)  Opus 5.5 · Best\n                                for everyday,\n     2.  Opus 5.5               For complex\n     3.  Fable 5.2              For your\n   ❯ 4.  Sonnet 5.5 ✔           Most efficient\n     5.  Haiku 5.5              Fastest for\n     ▸   More models\n   ◐ Medium effort (default) ←/→ to adjust\n   Enter to set as default · s to use this\n   session only · Esc to cancel"
+pub const PICKER_OTHERS_2_1_353: str = "❯ /model\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  Select model\n  Your pick is the default for new sessions. For other models, use --model.\n\n    1.  Default (recommended) ✔  Opus 5.5 · For complex work and everyday tasks\n    2.  Opus 5.5                 For complex work and everyday tasks\n    3.  Fable 5.2                For your toughest challenges\n    4.  Sonnet 5.5               Most efficient for simpler tasks\n    5.  Haiku 5.5                Fastest for quick answers\n  ❯ ▾   More models\n    6.  Fable 5.1                For your toughest challenges\n    7.  Haiku 4.5                Fastest for quick answers\n    8.  Sonnet 5                 Most efficient for simpler tasks\n    9.  Opus 5                   For complex work and everyday tasks\n    10. Fable 5                  For your toughest challenges\n    11. Opus 4.8                 For complex work and everyday tasks\n    12. Opus 4.7                 For complex work and everyday tasks\n    13. Opus 4.6                 For complex work and everyday tasks\n    14. Mythos 5.2\n    15. Mythos 5.1\n\n  ◐ Medium effort (default) ←/→ to adjust\n\n  ↑/↓ to navigate · s to use this session only · enter to collapse · esc to cancel"
+pub const PICKER_DEFAULT_SONNET: str = "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔ ● high · ultracode · /effort ▔\n   Select model\n   ❯ 1.  Default (recommend… ✔  Sonnet 5.5 ·\n                                Efficient for\n     2.  Opus 5.5               For complex\n     3.  Fable 5.2              For your\n     4.  Sonnet 5.5             Most efficient\n     5.  Haiku 5.5              Fastest for\n     ▸   More models\n   ◉ xHigh effort ←/→ to adjust · Ultracode on\n   (/effort)\n   Enter to set as default · s to use this\n   session only · Esc to cancel"
+pub const PICKER_2_1_345: str = "❯ /model\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  Select model\n  Your pick is the default for new sessions. For\n  other models, use --model.\n\n    1.  Default (recommended)  Opus 5.5\n    2.  Opus 5.5               For complex work\n                               and everyday\n                               tasks\n    3.  Fable 5.2              For your toughest\n                               challenges\n    4.  Sonnet 5.5             Most efficient\n                               for simpler tasks\n  ❯ 5.  Haiku 5.5 ✔            Fastest for quick\n                               answers\n    ▸   More models\n\n\n  ◐ Medium effort (default) ←/→ to adjust\n\n  s to use this session only · enter to save ·\n  esc to cancel"
+pub const PICKER_2_1_345_DEFAULT: str = "\n           Claude Code v2.1.345\n ▐▛███▛█   Opus 5.5 with medium effort\n▝▜██████▀  Claude Ultra\n ▝▝   ▝▝   ~/…/scratchpad/switch-test\n\n\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  Select model\n  Your pick is the default for new sessions. For\n  other models, use --model.\n\n  ❯ 1.  Default (recommend… ✔  Opus 5.5\n    2.  Opus 5.5               For complex work\n                               and everyday\n                               tasks\n    3.  Fable 5.2              For your toughest\n                               challenges\n    4.  Sonnet 5.5             Most efficient\n                               for simpler tasks\n    5.  Haiku 5.5              Fastest for quick\n                               answers\n    ▸   More models\n\n  Best for everyday, complex tasks\n\n  ◐ Medium effort (default) ←/→ to adjust\n\n  s to use this session only · enter to save ·\n  esc to cancel"
+pub const PICKER_2_1_353_DEFAULT_WRAPPED: str = "\n           Claude Code v2.1.353\n ▐▛███▛█   Opus 5.5 with medium effort\n▝▜██████▀  Claude Ultra\n ▝▝   ▝▝   ~/…/scratchpad/switch-test\n\n\n\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  Select model\n  Your pick is the default for new sessions. For\n  other models, use --model.\n\n  ❯ 1.  Default             ✔  Opus 5.5\n        (recommended)\n    2.  Opus 5.5               For complex work\n                               and everyday\n                               tasks\n    3.  Fable 5.2              For your toughest\n                               challenges\n    4.  Sonnet 5.5             Most efficient\n                               for simpler tasks\n    5.  Haiku 5.5              Fastest for quick\n                               answers\n    ▸   More models\n\n  For complex work and everyday tasks\n\n  ◐ Medium effort (default) ←/→ to adjust\n\n  Use /fast to turn on fast mode (Opus 5.5).\n\n  s to use this session only · enter to save ·\n  esc to cancel"
+pub const PERMISSIONS_WARNING: str = " ⚠ This folder pre-approves 1 tool permission in\n .claude/settings.json:\n   Bash(ls:*)\n These will apply without asking. Only proceed if\n you trust this configuration."
+pub const QUESTION_2_1_325: str = " ▐▛███▛█   Claude Code v2.1.325\n❯ 版の番号を決めて\n● どちらの版にしますか？\n──────────────────────────────────────────────────\n ☐ 版の番号\n\n│ どちらの版にしますか？\n\n❯ 1. PR #9 を 0.11.0 で出す (Recommended)\n  2. PR #8 を先に待つ\n  3. Type something.\n──────────────────────────────────────────────────\n  4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n"
+pub const QUESTION_2_1_339: str = " ▐▛███▛█   Claude Code v2.1.339\n▝▜██████▀  Opus 5.5 · Claude Ultra\n ▝▝   ▝▝   ~/.cache/g148/proj\n❯ AskUserQuestion ツールで、「好きな色は？」と 1\n  問だけ聞いてください（選択肢は 赤 と\n  青）。ほかのことはしないでください。\n──────────────────────────────────────────────────\n  Ask · 好きな色\n  好きな色は？\n  ❯ 1. 赤\n       赤が好き\n    2. 青\n       青が好き\n    3. Type something else\n  Enter to select · Esc to cancel\n───────────────────────────────────────── exp148 ─\n"
+pub const QUESTION_2_1_353: str = " ▐▛███▛█   Claude Code v2.1.353\n❯ 表の版を確かめて\n● 4 つ聞きます。\n──────────────────────────────────────────────────\n  Ask  No.51 区分の版   No.53 掃除対象\n   No.10/39 集約   No.62 日程   Submit\n\n  │ 【No.51 判定基準の版】表1の値（…）は、20\n  │ 12年に改定される前の EPA の区分です。…\n  ❯ 1. 2024年版に変える（推奨）\n       EPA の今の区分に合わせる。…\n    2. 今の表のまま\n       版は本文に明記済み。…\n    3. Type something else\n\n  enter to select · esc to cancel\n──────────── ダストセンサー要求仕様書（EPA AQI） ─\n"
+pub const YES_AND_HOME: str = "Yes, I trust this repository and my home folder"
+
+pub fn collapsed() -> Vec<str> {
+    [
+        "  に入り、`cd infra/install && npm install &&".clone(),
+        "  npx wrangler deploy`".clone(),
+        "  を流してもらえますか。終わったら、出てきた URL".clone(),
+        "  と、ブラウザーで開いたときに表示される版の番".clone(),
+        "  号を教えてください。AWS と Cloudflare の両方の".clone(),
+        "  アカウントで、それぞれのリポジトリのフォルダー".clone(),
+        "  infra/install に入り、`cd infra/install &&".clone(),
+        "  npm install && npx wrangler deploy`".clone(),
+        "  を流してもらえますか。終わったら、出てきた URL".clone(),
+        "  と、ブラウザーで開いたときに表示される版の番".clone(),
+        "  号を教えてください。AWS と Cloudflare の両方の".clone(),
+        "  アカウントで、それぞれのリポジトリのフォルダー".clone(),
+        "  infra/install に入り、`cd infra/install &&".clone(),
+        "  npm install && npx wrangler deploy`".clone(),
+        "  を流してもらえますか。終わったら、出てきた URL".clone(),
+        "  と、ブラウザーで開いたときに表示される版の番".clone(),
+        "  号を教えてください。AWS と Cloudflare の両方の".clone(),
+        "  アカウントで、それぞれのリポジトリのフォルダー".clone(),
+        "  infra/install".clone(),
+        "  に入り、`cdを返せばデプロイは済んでいます。".clone(),
+    ]
+}

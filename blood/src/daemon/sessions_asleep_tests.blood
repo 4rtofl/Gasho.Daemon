@@ -1,0 +1,532 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// asleep/tests.rs: a daemon with one session started from Gasho, left alone for hours, against a fake terminal (the
+// service Tty), a fake `claude agents` and processes standing in for Claude Code, which are signalled.
+
+namespace gasho.daemon.sessions
+
+pub const AS_SID: str = "11111111-2222-3333-4444-777777777777"
+pub const AS_FORK: str = "33333333-2222-3333-4444-777777777777"
+pub const AS_HOUR: i64 = 3600000i64
+const AS_NAME: str = "眠るセッション"
+const AS_AUTO: str = "  ⏵⏵ auto mode on (shift+tab to cycle)"
+
+pub enum AsEsc {
+    Taken
+    Ignored
+    Fails
+}
+
+/// The terminal of the session: its prompt box, what was entered into it, and whether ultracode and fast mode are on.
+pub struct AsTerm {
+    pub typed: str = ""
+    pub entered: Vec<str> = []
+    pub ultracode: bool = false
+    pub fast: bool = false
+    pub transcript: Option<str> = .None
+    pub viewers: i64 = 0i64
+    pub footer: str = ""
+    pub footer_started: Option<str> = .None
+    pub esc: AsEsc = AsEsc.Taken
+    pub killed: Vec<str> = []
+    pub started: Vec<gasho.terminals.TerminalStart> = []
+    pub fail_start: bool = false
+    pub procs: Vec<i64> = []
+    /// What the screen shows in place of the prompt box drawn from the rest.
+    pub screen: Option<str> = .None
+    /// A file read as a terminal starts, and what it held then.
+    pub read_at_start: Option<str> = .None
+    pub read: Vec<str> = []
+    pub keys: Vec<str> = []
+    pub dir: str = ""
+    pub agents: str = ""
+    pub folder: str = ""
+    /// The id the Claude Codes it starts are listed under.
+    pub listed_as: str = ""
+}
+
+pub fn as_row(pid: i64, id: str, folder: str) -> str needs { std.sys.Clock } {
+    "{\"pid\":$pid,\"sessionId\":\"$id\",\"cwd\":\"$folder\",\"status\":\"idle\",\"startedAt\":${gasho.time.now_ms() - 5i64 * AS_HOUR}}"
+}
+
+priv fn as_screen_of(state: view std.sync.Shared<std.sync.Mutex<AsTerm>>) -> Option<gasho.screen.Screen> needs { std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let text = ""
+    std.sync.Shared.with_mutex(state, { mut t =>
+        if t.screen is .Some(s) {
+            text = s.clone()
+        } else {
+            let rule = "─".repeat(50u64)
+            let top = "${"─".repeat(30u64)}${if t.ultracode { " ultracode ─" } else { "" }}"
+            let footer = if t.fast {
+                "  ↯ ? for shortcuts".clone()
+            } else {
+                match t.footer_started { .Some(f) => if t.started.is_empty() { t.footer.clone() } else { f.clone() }, .None => t.footer.clone() }
+            }
+            let lines: Vec<str> = [top, "❯ ${t.typed.replace("\n", "\n  ")}", rule, footer, "".clone()]
+            text = std.text.join(lines, "\n")
+        }
+    })
+    .Some(gasho.screen.plain_screen(text))
+}
+
+priv fn as_key(mut t: AsTerm, k: str) -> bool needs { std.sys.Fs, gasho.c.C } {
+    t.keys.push(k.clone())
+    if k == "Esc" && t.esc is .Fails { return false }
+    if k == "Ctrl u" || k == "Backspace" {
+        t.typed = "".clone()
+    } else if k == "Enter" {
+        let typed = std.mem.replace(mut t.typed, "".clone())
+        if typed == "/effort ultracode on" { t.ultracode = true }
+        if typed == "/fast on" {
+            t.fast = true
+            if t.transcript is .Some(file) {
+                lt_records(file, [
+                    "{\"type\":\"user\",\"sessionId\":\"$AS_SID\",\"message\":{\"role\":\"user\",\"content\":\"<command-name>/fast</command-name>\\n            <command-message>fast</command-message>\\n            <command-args>on</command-args>\"}}",
+                    "{\"type\":\"user\",\"sessionId\":\"$AS_SID\",\"message\":{\"role\":\"user\",\"content\":\"<local-command-stdout>Fast mode ON</local-command-stdout>\"}}",
+                ])
+            }
+        }
+        t.entered.push(typed)
+    }
+    true
+}
+
+pub layer Tty.AsTermed(state: view std.sync.Shared<std.sync.Mutex<AsTerm>>): Tty needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    fn screen(terminal: str) -> Option<gasho.screen.Screen> { as_screen_of(state) }
+
+    fn screens(names: Vec<str>) -> Vec<Option<gasho.screen.Screen>> {
+        let out: Vec<Option<gasho.screen.Screen>> = []
+        for n in names { out.push(as_screen_of(state)) }
+        out
+    }
+
+    fn viewers(terminal: str) -> Option<i64> {
+        let v: i64 = 0i64
+        std.sync.Shared.with_mutex(state, { mut t => v = t.viewers })
+        .Some(v)
+    }
+
+    fn keys(terminal: str, keys: Vec<str>) -> Result<(), str> {
+        let ok = true
+        std.sync.Shared.with_mutex(state, { mut t =>
+            for k in keys {
+                if ok { ok = as_key(mut t, k) }
+            }
+        })
+        if ok { Result.Ok(()) } else { Result.Err("no terminal".clone()) }
+    }
+
+    fn paste(terminal: str, text: str) -> Result<(), str> {
+        std.sync.Shared.with_mutex(state, { mut t => t.typed = text.clone() })
+        Result.Ok(())
+    }
+
+    fn start_terminal(o: gasho.terminals.TerminalStart) -> Result<i64, str> {
+        let broken = false
+        let dir = ""
+        std.sync.Shared.with_mutex(state, { mut t =>
+            broken = t.fail_start
+            dir = t.dir.clone()
+        })
+        if broken { return Result.Err("no terminal".clone()) }
+        let pid = lt_child(dir, false)
+        std.sync.Shared.with_mutex(state, { mut t =>
+            if t.read_at_start is .Some(file) { t.read.push(lt_read(file)) }
+            t.started.push(o.clone())
+            t.procs.push(pid)
+            lt_write(t.agents, "[${as_row(pid, t.listed_as, t.folder)}]")
+        })
+        Result.Ok(pid)
+    }
+
+    fn kill(terminal: str) {
+        std.sync.Shared.with_mutex(state, { mut t => t.killed.push(terminal.clone()) })
+    }
+
+    fn sleep(ms: u64) { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+    fn now() -> u64 { std.sys.Clock.now() / 1000000u64 }
+}
+
+// ---- reading and changing the fake -----------------------------------------------------------------------------
+
+pub fn as_with(t: view std.sync.Shared<std.sync.Mutex<AsTerm>>, f: |mut AsTerm| -> ()) needs { std.sys.Threads } {
+    std.sync.Shared.with_mutex(t, { mut s => f(mut s) })
+}
+
+pub fn as_entered(t: view std.sync.Shared<std.sync.Mutex<AsTerm>>) -> str needs { std.sys.Threads } {
+    let out = ""
+    std.sync.Shared.with_mutex(t, { mut s => out = std.text.join(s.entered, "|") })
+    out
+}
+
+pub fn as_args(t: view std.sync.Shared<std.sync.Mutex<AsTerm>>, i: u64) -> Vec<str> needs { std.sys.Threads } {
+    let out: Vec<str> = []
+    std.sync.Shared.with_mutex(t, { mut s =>
+        if i < s.started.len() {
+            for a in s.started[i].args { out.push(a.clone()) }
+        }
+    })
+    out
+}
+
+pub fn as_started(t: view std.sync.Shared<std.sync.Mutex<AsTerm>>) -> u64 needs { std.sys.Threads } {
+    let n: u64 = 0u64
+    std.sync.Shared.with_mutex(t, { mut s => n = s.started.len() })
+    n
+}
+
+pub fn as_killed(t: view std.sync.Shared<std.sync.Mutex<AsTerm>>) -> str needs { std.sys.Threads } {
+    let out = ""
+    std.sync.Shared.with_mutex(t, { mut s => out = std.text.join(s.killed, "|") })
+    out
+}
+
+pub fn as_transcript(f: LtFix) -> str { "${f.claude_dir}/projects/p/$AS_SID.jsonl" }
+
+pub fn as_daemon(f: LtFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let d = lt_daemon(f)
+    d.cfg.hibernate_after_ms = .Some(AS_HOUR)
+    d.sessions.launch.end_wait_ms = 500u64
+    let options: Vec<gasho.proto.ModelOption> = [gasho.proto.ModelOption { id: "haiku".clone(), name: "Haiku 5.5".clone() }]
+    d.sessions.models = .Some(gasho.sessions.models.Models { at: gasho.time.now_ms(), options: move options })
+    d
+}
+
+pub struct AsFix {
+    pub term: std.sync.Shared<std.sync.Mutex<AsTerm>>
+    pub first: i64
+}
+
+/// The folder, the transcript, the fake terminal and the one session, running for five hours.
+pub fn as_setup(mut d: gasho.daemon.Daemon, f: LtFix) -> AsFix needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    lt_mkdirs("${f.claude_dir}/projects/p")
+    let old = gasho.time.iso(gasho.time.now_ms() - 5i64 * AS_HOUR)
+    lt_write(as_transcript(f), "{\"type\":\"assistant\",\"uuid\":\"a1\",\"timestamp\":\"$old\",\"cwd\":\"${f.folder}\",\"effort\":\"low\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"はい\"}]}}\n")
+    let first = lt_child(f.dir, false)
+    lt_write_agents(f, "[${as_row(first, AS_SID, f.folder)}]")
+    let term = AsTerm { footer: AS_AUTO.clone(), dir: f.dir.clone(), agents: f.agents.clone(), folder: f.folder.clone(), listed_as: AS_SID.clone() }
+    term.procs.push(first)
+    let m = gasho.managed.ManagedSession.new(AS_SID, "t1", first, f.folder, AS_NAME)
+    m.launched_at = gasho.time.now_ms() - 5i64 * AS_HOUR
+    d.sessions.managed.add(m)
+    AsFix { term: std.sync.Shared.new(std.sync.Mutex.new(move term)), first: first }
+}
+
+pub fn as_fake(x: AsFix) -> LtFake { LtFake.Term(std.sync.Shared.share(x.term)) }
+
+/// Ends the processes the fake started.
+pub fn as_end(move x: AsFix) needs { std.sys.Threads, gasho.c.C } {
+    let AsFix { term, first: _ } = move x
+    std.sync.Shared.with_mutex(term, { mut s =>
+        for p in s.procs { lt_kill(p) }
+    })
+    std.sync.Shared.release_mutex(move term)
+}
+
+/// The list of sessions read and the transcript with it.
+pub fn as_refresh(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    lt_refresh(mut d, mut l, fake)
+    lt_pump(mut d, mut l, fake, 30u64)
+}
+
+pub fn as_idle(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    lt_run(mut d, mut l, fake, Flow.Asleep(AsleepFlow.HibernateIdle { after_ms: AS_HOUR }))
+    lt_pump(mut d, mut l, fake, 30u64)
+}
+
+pub fn as_input(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, text: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    lt_input(mut d, mut l, fake, "r1", AS_SID, text, Switches {}, Vec.new(), .Screen)
+}
+
+/// Waits until no session is coming back or being hibernated and nothing is left to start.
+pub fn as_waked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    run_flushes(mut d, mut l)
+    for _ in 0..4000u64 {
+        lt_pump(mut d, mut l, fake, 5u64)
+        if d.sessions.launch.asleep.waking.is_empty() { break }
+    }
+    assert d.sessions.launch.asleep.waking.is_empty()
+    lt_pump(mut d, mut l, fake, 50u64)
+}
+
+/// Waits until `text` was entered into the terminal.
+pub fn as_wait_entered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, text: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    run_flushes(mut d, mut l)
+    for _ in 0..4000u64 {
+        if as_entered(x.term).contains(text) { break }
+        let fake = as_fake(x)
+        lt_pump(mut d, mut l, fake, 5u64)
+        lt_release(move fake)
+    }
+    assert as_entered(x.term).contains(text)
+}
+
+/// The session as the last list of sessions sent shows it; Null when it is not there.
+pub fn as_shown(d: gasho.daemon.Daemon) -> gasho.json.Value {
+    let all = lt_since(d, 0u64, "sessions")
+    if all.is_empty() { return gasho.json.Value.Null }
+    if all[all.len() - 1].get("sessions") is .Some(list) {
+        if list is .Arr(a) {
+            for i in 0..a.len() {
+                if a[i].str_at("sessionId") == .Some(AS_SID.clone()) { return a[i].clone() }
+            }
+        }
+    }
+    gasho.json.Value.Null
+}
+
+pub fn as_hibernated(d: gasho.daemon.Daemon) -> bool { lt_record(d, AS_SID).hibernated.is_some() }
+
+pub fn as_h(d: gasho.daemon.Daemon) -> gasho.managed.Hibernated {
+    match lt_record(d, AS_SID).hibernated {
+        .Some(h) => h.clone()
+        .None => {
+            assert false
+            gasho.managed.Hibernated {}
+        }
+    }
+}
+
+/// A request of the Gasho server about a session (session.fork and the like): its result.
+pub fn as_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, kind: str, id: str, more: str, req: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let from = lt_mark(d)
+    lt_message(mut d, mut l, "{\"type\":\"$kind\",\"requestId\":\"$req\",\"sessionId\":\"$id\"$more}")
+    run_flushes(mut d, mut l)
+    lt_answered(mut d, mut l, fake, from, req)
+}
+
+/// A daemon on the files of `f` (a restart of gasho-daemon): what was saved, with the terminals that answer.
+pub fn as_restart(f: LtFix, move live: Vec<(str, gasho.terminals.HostHello)>, end_wait: u64) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Threads, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let d = as_daemon(f)
+    d.sessions.launch.end_wait_ms = end_wait
+    let (saved, _) = gasho.managed.read_saved(d.sessions.managed.file.clone())
+    let env: Vec<str> = []
+    let built_in = gasho.terminals.Terminals.new(d.cfg.state_dir, env.clone(), gasho.terminals.native_host(), true)
+    let terminals = gasho.terminals.SessionTerminals.new(move built_in, gasho.terminals.Zellij.new(env))
+    if saved is .Some(s) { load_saved(mut d, s.clone(), mut terminals, live) }
+    d
+}
+
+pub fn as_live(name: str, pid: i64) -> Vec<(str, gasho.terminals.HostHello)> {
+    let h = gasho.terminals.HostHello { name: name.clone(), pid: pid, cwd: "".clone(), started_at: 0.0, exited: .None, viewers: .Some(0i64) }
+    [(name.clone(), h)]
+}
+
+pub fn as_no_live() -> Vec<(str, gasho.terminals.HostHello)> { [] }
+
+pub fn as_alive(pid: i64) -> bool needs { gasho.c.C } { gasho.managed.is_alive(pid) }
+
+pub fn as_until_ended(pid: i64) needs { std.sys.Clock, gasho.c.C } {
+    for _ in 0..2000u64 {
+        if !gasho.managed.is_alive(pid) { return }
+        std.sys.Clock.sleep(std.time.millis(5i64))
+    }
+    assert false
+}
+
+pub fn as_saved(f: LtFix) -> str needs { std.sys.Fs } { lt_read("${f.dir}/managed.json") }
+
+pub fn as_tracked_info(d: gasho.daemon.Daemon, id: str) -> gasho.proto.SessionInfo {
+    if tracked_index(d, id) is .Some(t) { return d.sessions.tracked[t].clone() }
+    assert false
+    new_session(id, "/x")
+}
+
+pub fn as_said(text: str, at: i64) -> str {
+    "{\"type\":\"user\",\"uuid\":\"u$at\",\"timestamp\":\"${gasho.time.iso(at)}\",\"message\":{\"role\":\"user\",\"content\":\"$text\"}}"
+}
+
+pub fn as_reply(uuid: str, at: i64, folder: str) -> str {
+    "{\"type\":\"assistant\",\"uuid\":\"$uuid\",\"timestamp\":\"${gasho.time.iso(at)}\",\"cwd\":\"$folder\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"はい\"}]}}"
+}
+
+pub fn as_appended(d: gasho.daemon.Daemon, from: u64) -> str {
+    let out = ""
+    for v in lt_since(d, from, "transcript.append") {
+        if v.str_at("sessionId") == .Some(AS_SID.clone()) {
+            if v.get("entries") is .Some(e) { out.push(gasho.json.write(e.clone())) }
+        }
+    }
+    out
+}
+
+pub fn as_now() -> i64 needs { std.sys.Clock } { gasho.time.now_ms() }
+
+pub fn as_ask_history(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, folder: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let from = lt_mark(d)
+    lt_message(mut d, mut l, "{\"type\":\"session.history\",\"requestId\":\"h\",\"cwd\":\"$folder\"}")
+    run_flushes(mut d, mut l)
+    lt_answered(mut d, mut l, fake, from, "h")
+}
+
+pub fn as_set_chat(mut d: gasho.daemon.Daemon) {
+    if d.sessions.managed.index_of(AS_SID) is .Some(k) { d.sessions.managed.list[k].profile = .Some("chat".clone()) }
+}
+
+pub fn as_set_reaction(mut d: gasho.daemon.Daemon, id: str) {
+    if d.sessions.managed.index_of(AS_SID) is .Some(k) { d.sessions.managed.list[k].reaction_id = .Some(id.clone()) }
+}
+
+pub fn as_set_launched(mut d: gasho.daemon.Daemon, id: str, at: i64) {
+    if d.sessions.managed.index_of(id) is .Some(k) { d.sessions.managed.list[k].launched_at = at }
+}
+
+pub fn as_set_pid(mut d: gasho.daemon.Daemon, pid: i64) {
+    if d.sessions.managed.index_of(AS_SID) is .Some(k) { d.sessions.managed.list[k].pid = pid }
+}
+
+pub fn as_set_hibernated_now(mut d: gasho.daemon.Daemon) needs { std.sys.Clock } {
+    if d.sessions.managed.index_of(AS_SID) is .Some(k) { d.sessions.managed.list[k].hibernated = .Some(gasho.managed.Hibernated { at: gasho.time.now_ms() }) }
+}
+
+pub fn as_set_resuming_in(mut d: gasho.daemon.Daemon, terminal: str) needs { std.sys.Clock } {
+    if d.sessions.managed.index_of(AS_SID) is .Some(k) { d.sessions.managed.list[k].hibernated = .Some(gasho.managed.Hibernated { at: gasho.time.now_ms(), resuming_in: .Some(terminal.clone()) }) }
+}
+
+pub fn as_set_hibernated_scheduled(mut d: gasho.daemon.Daemon, at: i64) needs { std.sys.Clock } {
+    if d.sessions.managed.index_of(AS_SID) is .Some(k) {
+        d.sessions.managed.list[k].set_scheduled_at(.Some(at))
+        d.sessions.managed.list[k].hibernated = .Some(gasho.managed.Hibernated { at: gasho.time.now_ms() })
+    }
+}
+
+pub fn as_set_forked(mut d: gasho.daemon.Daemon, at: i64) {
+    if d.sessions.managed.index_of(AS_SID) is .Some(k) { let _ = d.sessions.managed.list[k].rest.put("forkedAt".clone(), gasho.json.num(at)) }
+}
+
+/// Whether Claude Code was started as a chat: the chat arguments, with Read or not, no plugin and no rule.
+pub fn as_as_chat(args: Vec<str>, reads: bool) -> bool {
+    let chat = gasho.sessions.chat.claude_chat_args(.None, reads)
+    for a in chat { if !args.contains(a.clone()) { return false } }
+    !args.contains("--plugin-dir".clone()) && !args.contains("--append-system-prompt".clone())
+}
+
+pub fn as_chat_folder(mut d: gasho.daemon.Daemon, folder: str) needs { std.sys.Fs, gasho.c.C } {
+    let folders = std.mem.replace(mut d.sessions.launch.chat_folders, .None)
+    let kept = match move folders {
+        .Some(f) => f
+        .None => gasho.sessions.chat.load("${folder}-chat-folders.json").folders
+    }
+    let _ = kept.add(folder)
+    d.sessions.launch.chat_folders = .Some(move kept)
+}
+
+pub fn as_shown_of(d: gasho.daemon.Daemon, id: str) -> gasho.json.Value {
+    let all = lt_since(d, 0u64, "sessions")
+    if all.is_empty() { return gasho.json.Value.Null }
+    if all[all.len() - 1].get("sessions") is .Some(list) {
+        if list is .Arr(a) {
+            for i in 0..a.len() {
+                if a[i].str_at("sessionId") == .Some(id.clone()) { return a[i].clone() }
+            }
+        }
+    }
+    gasho.json.Value.Null
+}
+
+pub fn as_terminal_of_start(t: view std.sync.Shared<std.sync.Mutex<AsTerm>>, i: u64) -> str needs { std.sys.Threads } {
+    let out = ""
+    std.sync.Shared.with_mutex(t, { mut s =>
+        if i < s.started.len() { out = s.started[i].name.clone() }
+    })
+    out
+}
+
+pub fn as_first_read(t: view std.sync.Shared<std.sync.Mutex<AsTerm>>) -> str needs { std.sys.Threads } {
+    let out = ""
+    std.sync.Shared.with_mutex(t, { mut s =>
+        if !s.read.is_empty() { out = s.read[0].clone() }
+    })
+    out
+}
+
+/// Ends the Claude Codes the fake started.
+pub fn as_kill_started(t: view std.sync.Shared<std.sync.Mutex<AsTerm>>) needs { std.sys.Threads, gasho.c.C } {
+    std.sync.Shared.with_mutex(t, { mut s =>
+        for i in 1..s.procs.len() { lt_kill(s.procs[i]) }
+    })
+}
+
+pub fn as_picker(rows: Vec<str>) -> str {
+    let lines: Vec<str> = ["".clone(), "   Select model".clone()]
+    for r in rows { lines.push(r.clone()) }
+    lines.push("   Enter to set as default · s to use this session only · Esc to cancel".clone())
+    std.text.join(lines, "\n")
+}
+
+pub fn as_ask_line(at: i64) -> str {
+    "{\"type\":\"assistant\",\"uuid\":\"a2\",\"timestamp\":\"${gasho.time.iso(at)}\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_q\",\"name\":\"AskUserQuestion\",\"input\":{\"questions\":[{\"question\":\"どちらの案で進めますか？\",\"header\":\"案\",\"options\":[{\"label\":\"A 案\"},{\"label\":\"B 案\"}],\"multiSelect\":false}]}}]}}"
+}
+
+pub fn as_conversation_file(f: LtFix, id: str) -> str { "${f.claude_dir}/projects/${gasho.sessions.history.project_dir_name(f.folder)}/$id.jsonl" }
+
+/// A conversation of the folder in Claude Code's files.
+pub fn as_conversation(f: LtFix, id: str, text: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    lt_mkdirs("${f.claude_dir}/projects/${gasho.sessions.history.project_dir_name(f.folder)}")
+    lt_write(as_conversation_file(f, id), "{\"type\":\"user\",\"cwd\":\"${f.folder}\",\"message\":{\"role\":\"user\",\"content\":\"$text\"}}\n")
+}
+
+pub fn as_until_settled(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    for _ in 0..2000u64 {
+        let until = d.sessions.launch.settle_until.get_cloned_str(AS_SID) ?? 0u64
+        if gasho.time.now_ms().to_u64() > until { return }
+        lt_pump(mut d, mut l, fake, 50u64)
+    }
+    assert false
+}
+
+/// Claude scheduled work four hours ago, and /clear is about to give the session the id NEXT.
+pub fn as_scheduled_then_cleared(mut d: gasho.daemon.Daemon, f: LtFix) -> i64 needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let at = gasho.time.now_ms() - 4i64 * AS_HOUR
+    as_set_launched(mut d, AS_SID, at - AS_HOUR / 2i64)
+    lt_records(as_transcript(f), ["{\"type\":\"assistant\",\"uuid\":\"c1\",\"timestamp\":\"${gasho.time.iso(at)}\",\"cwd\":\"${f.folder}\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"CronCreate\",\"input\":{}}]}}".clone()])
+    lt_write("${f.claude_dir}/projects/p/33333333-2222-3333-4444-777777777777.jsonl", "${as_reply("n1", at, f.folder)}\n")
+    at
+}
+
+/// A session has come back with the inputs kept for it, and gasho-daemon stops before typing them: the terminals that
+/// answer then.
+pub fn as_back_not_typed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, x: AsFix, f: LtFix, texts: Vec<str>) -> Vec<(str, gasho.terminals.HostHello)> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let fake = as_fake(x)
+    as_idle(mut d, mut l, fake)
+    lt_write_agents(f, "[]")
+    for i in 0..texts.len() {
+        d.sessions.managed.enqueue(AS_SID, gasho.managed.QueuedInput { id: .Some("r$i"), text: texts[i].clone() })
+    }
+    save_managed(mut d)
+    // This gasho-daemon types nothing from here on.
+    let _ = d.sessions.launch.settle_until.put(AS_SID.clone(), gasho.time.now_ms().to_u64() + 3600000u64)
+    let _ = as_ask(mut d, mut l, fake, "session.wake", AS_SID, "", "b1")
+    as_waked(mut d, mut l, fake)
+    assert d.sessions.managed.pending(AS_SID) == texts.len()
+    lt_release(move fake)
+    let name = as_terminal_of_start(x.term, 0u64)
+    let pid: i64 = 0i64
+    std.sync.Shared.with_mutex(x.term, { mut s => pid = s.procs[s.procs.len() - 1u64] })
+    as_live(name, pid)
+}
+
+/// Typing the next kept input begins now: it is marked so (typingAt).
+pub fn as_typing_begins(mut d: gasho.daemon.Daemon) needs { std.sys.Clock } {
+    if d.sessions.managed.next(AS_SID, false) is .Some(item) {
+        let item = item.clone()
+        item.typing_at = .Some(gasho.time.now_ms())
+        d.sessions.managed.unshift(AS_SID, move item)
+    }
+}
+
+/// managed.json cannot be replaced: a directory is in its place.
+pub fn as_block_file(file: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let removed = try std.sys.Fs.remove(file)
+    if removed is .Err(_) {}
+    lt_mkdirs("$file/keep")
+}
+
+pub fn as_unblock_file(file: str) needs { std.sys.Fs } {
+    let removed = try std.sys.Fs.remove("$file/keep")
+    if removed is .Err(_) {}
+    let removed = try std.sys.Fs.remove(file)
+    if removed is .Err(_) {}
+}

@@ -56,7 +56,7 @@ priv fn open_loop() -> gasho.rt.Loop<gasho.daemon.Event> needs { std.sys.Signals
 }
 
 priv fn close_loop(move l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Signals, std.sys.Poll, std.sys.Net } {
-    gasho.rt.close(move l, { move e => let _ = e })
+    gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
 }
 
 /// The main loop for `ms`.
@@ -67,7 +67,7 @@ priv fn pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
             .Event(e) => match move e {
                 .Sessions(x) => on_event(mut d, mut l, move x)
                 .Files(x) => gasho.daemon.files.on_event(mut d, mut l, move x)
-                other => { let _ = other }
+                other => gasho.daemon.drop_event(move other)
             },
             .Timer { name, arg } => {
                 if name == "test.until" { break }
@@ -175,7 +175,7 @@ priv fn track(mut d: gasho.daemon.Daemon, id: str, cwd: str) {
 }
 
 priv fn manage(mut d: gasho.daemon.Daemon, id: str, cwd: str) {
-    d.sessions.managed.push(Managed { session_id: id.clone(), cwd: cwd.clone(), name: "t".clone() })
+    d.sessions.managed.add(gasho.managed.ManagedSession { session_id: id.clone(), cwd: cwd.clone(), name: "t".clone() })
 }
 
 priv fn idle_state() -> gasho.sessions.transcript.ClaudeState {
@@ -719,7 +719,7 @@ test "a hibernated sessions tokens counted once it slept stay as they were and a
         follow_now(mut d, mut l, "s1")
         count_tokens(mut d, .None)
         // It sleeps: its Claude Code has ended, and what it wrote last is counted once it stopped working.
-        d.sessions.managed[0].hibernated = true
+        d.sessions.managed.list[0].hibernated = .Some(gasho.managed.Hibernated {})
         d.sessions.tracked[0].status = .Idle
         append_line(file, reply("m2", gasho.time.iso(now - 600000), 2200))?
         count_tokens(mut d, .None)
@@ -736,7 +736,7 @@ test "a hibernated sessions tokens counted once it slept stay as they were and a
             assert counted(mut d) == slept
         }
         // Back, it is counted again.
-        d.sessions.managed[0].hibernated = false
+        d.sessions.managed.list[0].hibernated = .None
         d.sessions.tracked[0].status = .Busy
         count_tokens(mut d, .None)
         assert counted(mut d).contains("|7700|")
@@ -1189,5 +1189,52 @@ test "gasho daemon says it takes the caller of plugin request" {
         let from = mark(d)
         emit_capabilities(mut d)
         assert at(since(d, from, "capabilities")[0], "canTakePluginCaller") == "true"
+    }
+}
+
+// The flows of launch.rs run on threads and ask the main loop (sessions_launch_proxy.blood).
+
+test "input, rename and remove of a session gasho did not start are answered through the flow's thread" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = open_loop()?
+        defer close_loop(move l)
+        let d = daemon(tmp.path().clone(), "/bin/false")
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"session.input\",\"requestId\":\"i\",\"sessionId\":\"nope\",\"text\":\"a\"}")
+        let answer = wait_one(mut d, mut l, from, "command.result")
+        assert at(answer, "result.error") == "\"このセッションには Gasho から入力できません。入力できるのは、Gasho が起動したセッションだけです。\""
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"session.rename\",\"requestId\":\"n\",\"sessionId\":\"nope\",\"name\":\"x\"}")
+        let answer = wait_one(mut d, mut l, from, "command.result")
+        assert at(answer, "result.error") == "\"このセッションの名前は変えられません。変えられるのは、Gasho が起動したセッションだけです。\""
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"session.remove\",\"requestId\":\"m\",\"sessionId\":\"nope\"}")
+        let answer = wait_one(mut d, mut l, from, "command.result")
+        assert at(answer, "result.error") == "\"このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。\""
+    }
+}
+
+test "a launch in a folder that is not there says so, and an input that waits is cancelled" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let dir = tmp.path().clone()
+        let l = open_loop()?
+        defer close_loop(move l)
+        let d = daemon(dir, "/bin/false")
+        d.sessions.can_launch = true
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"session.launch\",\"requestId\":\"s\",\"cwd\":\"$dir/none\"}")
+        let answer = wait_one(mut d, mut l, from, "command.result")
+        assert at(answer, "result.error") == "\"フォルダーがありません：$dir/none\""
+        d.sessions.managed.add(gasho.managed.ManagedSession.new("s1", "t1", 1i64, dir, "n"))
+        let _ = d.sessions.managed.enqueue("s1", gasho.managed.QueuedInput { id: .Some("q".clone()), text: "a".clone() })
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"session.cancelInput\",\"requestId\":\"c\",\"sessionId\":\"s1\",\"inputId\":\"q\"}")
+        let answer = wait_one(mut d, mut l, from, "command.result")
+        assert at(answer, "result.ok") == "true"
+        assert d.sessions.managed.pending("s1") == 0u64
     }
 }

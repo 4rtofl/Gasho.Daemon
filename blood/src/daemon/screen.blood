@@ -7,17 +7,31 @@
 
 namespace gasho.daemon.screen
 
-pub struct State {}
+/// The screen tools (screen_tools.blood): the Senjus and grants (in memory only), the sessions' keys, the calls waiting,
+/// and the questions whose calls stopped waiting.
+pub struct State {
+    pub access: gasho.senju.Access
+    pub keys: Map<str, str>
+    pub keys_loaded: bool
+    pub calls: Vec<Call>
+    pub finished: Vec<Finished>
+    pub late: Set<str>
+    pub seq: u64
+    /// gasho.senju.ANSWER_WAIT_MS and RESULT_WAIT_MS; shortened by the tests.
+    pub answer_wait_ms: u64
+    pub result_wait_ms: u64
+}
 
 pub fn new() -> State {
-    State {}
+    State { access: gasho.senju.new(), keys: Map.new(), keys_loaded: false, calls: Vec.new(), finished: Vec.new(), late: Set.new(), seq: 0u64, answer_wait_ms: gasho.senju.ANSWER_WAIT_MS, result_wait_ms: gasho.senju.RESULT_WAIT_MS }
 }
 
 /// The messages of the Gasho server that this part answers; the others are given back.
-pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> {
+pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Fs, gasho.c.C, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Threads, std.sys.Stdio } {
+    let m = match on_screen_message(mut d, mut l, move m) { .Some(m) => m, .None => { return .None } }
     match m {
-        .ScreenResult(_) | .Senju(_) | .ScreenGrant(_) | .ScreenRevoke(_) | .BrowserOpen(_) | .BrowserClose(_) | .BrowserShow(_) | .BrowserResize(_) | .BrowserTabAdd(_) | .BrowserTabClose(_) | .BrowserTabSelect(_) | .BrowserNavigate(_) | .BrowserHistory(_) | .BrowserInput(_) | .BrowserFrameAck(_) | .BrowserElementGet(_) | .BrowserElementReveal(_) | .BrowserMarksSet(_) | .BrowserConsoleGet(_) | .BrowserSelectionGet(_) | .BrowserSelectChoose(_) | .BrowserPortsGet(_) | .BrowserDataClear(_) | .BrowserControl(_) | .BrowserInstall(_) | .BrowserRefused(_) => {
-            // unported: the screen tools and the browsers (screen.rs, browser.rs).
+        .BrowserOpen(_) | .BrowserClose(_) | .BrowserShow(_) | .BrowserResize(_) | .BrowserTabAdd(_) | .BrowserTabClose(_) | .BrowserTabSelect(_) | .BrowserNavigate(_) | .BrowserHistory(_) | .BrowserInput(_) | .BrowserFrameAck(_) | .BrowserElementGet(_) | .BrowserElementReveal(_) | .BrowserMarksSet(_) | .BrowserConsoleGet(_) | .BrowserSelectionGet(_) | .BrowserSelectChoose(_) | .BrowserPortsGet(_) | .BrowserDataClear(_) | .BrowserControl(_) | .BrowserInstall(_) | .BrowserRefused(_) => {
+            // unported: the browsers (browser.rs).
             gasho.daemon.unported(mut d, m)
             .None
         }
@@ -37,7 +51,9 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 }
 
 /// A timer of this part: one whose name starts with "screen." (gasho.rt.after).
-pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) {}
+pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Fs, gasho.c.C, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Threads, std.sys.Stdio } {
+    on_call_timer(mut d, mut l, name, arg)
+}
 
 /// The connection to the Gasho server was made.
 pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) {}

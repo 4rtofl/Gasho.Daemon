@@ -9,7 +9,7 @@ SPDX-License-Identifier: MPL-2.0
 ## できたこと
 
 - 部品（`blood/src/files/`）：git の状態・差分・グラフ・操作、`gh` の呼び出し、GitHub の Issue と PR の読み取り、worktree を作る・消す、登録したリポジトリ、clone と新しいフォルダー、ファイルの一覧・読み書き・文字コードの判定、画像と動画
-- daemon（`blood/src/daemon/files.blood`）：`git.graph`・`dir.get`・`file.get`・`file.write`・`media.get`・`github.refs`・`folder.create`・`repo.*`・`worktree.remove`・`worktree.name` の結果、制御の `worktree.remove`・`worktree.name`、リポジトリの定期の読み直し
+- daemon（`blood/src/daemon/files.blood`）：`git.graph`・`dir.get`・`file.get`・`file.write`・`media.get`・`github.refs`・`folder.create`・`repo.*`・リポジトリの定期の読み直し
 - CLI：`gasho-daemon worktree remove`・`worktree name`（`blood/src/cli/worktree.blood`）
 
 ## 確かめたこと
@@ -24,7 +24,6 @@ SPDX-License-Identifier: MPL-2.0
 
 ## 未移植（この範囲）
 
-- `worktree.remove` で、中にあるセッションを終了して外すところ（`launch.rs` の end と remove が未移植）。セッションがあるときは `unported:` を返し、何も消さない
 - Codex と ACP のセッションのフォルダーと添付フォルダー（追跡が未移植）
 - プラグインへの GitHub の橋渡し：daemon.js の部分（`ctx.github`）は `blood/src/daemon/plugins_node.blood` で移した。wasm の component の部分（daemon の `wasm_plugins`）も `blood/src/daemon/components/` と `plugins_wasm.blood` で移した（component の `sessions.launch` と `sessions.ask` は、launch.rs と ask_copy.rs が未移植なので `unported:` で断る）
 - `the_files_the_mock_of_claude_code_sends_are_read_whole_and_no_other` の試験（Claude Code の代役が未移植）
@@ -37,4 +36,4 @@ SPDX-License-Identifier: MPL-2.0
 
 ## 次の作業へ
 
-- 起動の担当：`daemon/files.blood` の `checked` の `// unported:` で、中のセッションを終了してから `.Remove` に進める。そのあと突き合わせの `worktrees`・`agent-worktrees` を流す
+- `worktree.remove`・`worktree.name` の daemon 側は、起動の担当の `daemon/sessions_launch_worktree.blood`（中のセッションを終了してから消す）に一本化した。突き合わせの `worktrees`・`agent-worktrees` は、まだ流していない

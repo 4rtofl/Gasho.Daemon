@@ -1,0 +1,301 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The messages sent to a session at a time (daemon/scheduled.rs's Scheduled; 4rtofl/Gasho.Epic#849). gasho-daemon keeps
+// them in scheduled-messages.json beside managed.json, so that they are sent with no screen open and are still there
+// after a restart.
+//
+// One whose time passed while gasho-daemon was stopped is not sent: it is "failed" when gasho-daemon starts. One whose
+// session is not there at its time, or that cannot be typed, is "failed" too. Those failed stay until cancelled, at most
+// MAX_FAILED of them.
+//
+// Only the main thread touches the list, so it needs no lock. After a change, the loop that sends reads `next_at`
+// again, and `to_tell` says whether the Gasho server is to be told.
+
+namespace gasho.scheduled
+
+/// At most this many failed messages are kept: past it, the one due earliest is let go. The newest failures are the
+/// ones the person has yet to see, and refusing new messages for old failures would stop the feature until someone
+/// cleans the list.
+pub const MAX_FAILED: u64 = 50
+
+/// The longest the loop that sends them sleeps before it reads the clock again. Its sleep is measured on a clock that
+/// stops while the machine sleeps, so a message due meanwhile is sent within this once the machine wakes.
+pub const LOOK_AGAIN_MS: i64 = 30000
+
+pub const STOPPED: str = "gasho-daemon が止まっていたあいだに送る時刻を過ぎたので、送りませんでした"
+pub const NO_SESSION: str = "送る時刻に、送り先のセッションがありませんでした"
+pub const PAST: str = "送る時刻が過ぎています。これから先の日時を選んでください。"
+pub const UNKNOWN: str = "この予約はありません。送ったか、取り消されています。"
+pub const EMPTY: str = "入力が空です。"
+pub const NOT_TYPABLE: str = "このセッションには予約できません。予約できるのは、Gasho から入力できるセッションだけです。"
+/// The longest input, in UTF-16 units (launch.rs's MAX_INPUT).
+pub const MAX_TEXT: u64 = 20000
+/// Why an input longer than MAX_TEXT is refused (launch.rs's TOO_LONG).
+pub const TOO_LONG_TEXT: str = "入力が長すぎます。20,000 文字までにしてください。"
+
+/// The messages kept, the earliest made first.
+pub struct Scheduled {
+    pub file: str
+    pub messages: Vec<gasho.proto.ScheduledMessage>
+    /// The list as last told the Gasho server on this connection (JSON).
+    sent: Option<str> = .None
+}
+
+priv fn scheduled_parse(text: str) -> Result<Vec<gasho.proto.ScheduledMessage>, str> {
+    let v = match try gasho.json.parse(text) {
+        .Ok(v) => v
+        .Err(e) => { return .Err(e.message.clone()) }
+    }
+    let out: Vec<gasho.proto.ScheduledMessage> = []
+    match v {
+        .Arr(items) => {
+            for i in 0..items.len() {
+                match try gasho.proto.ScheduledMessage.read(items[i].clone()) {
+                    .Ok(m) => out.push(move m)
+                    .Err(_) => { return .Err("invalid value in item $i") }
+                }
+            }
+        }
+        _ => { return .Err("invalid type: expected a sequence".clone()) }
+    }
+    .Ok(move out)
+}
+
+/// The list as it is saved and sent (`serde_json::to_string`).
+pub fn to_json(messages: Vec<gasho.proto.ScheduledMessage>) -> str {
+    let items: Vec<gasho.json.Value> = []
+    for i in 0..messages.len() { items.push(gasho.proto.ScheduledMessage.write(messages[i])) }
+    gasho.json.write(gasho.json.Value.Arr(move items))
+}
+
+priv fn is_waiting(m: gasho.proto.ScheduledMessage) -> bool {
+    match m.state {
+        .Waiting => true
+        _ => false
+    }
+}
+
+priv fn is_failed(m: gasho.proto.ScheduledMessage) -> bool {
+    match m.state {
+        .Failed => true
+        _ => false
+    }
+}
+
+priv fn scheduled_fail(mut m: gasho.proto.ScheduledMessage, why: str) {
+    m.state = gasho.proto.ScheduledMessageState.Failed
+    m.error = .Some(why.clone())
+}
+
+/// Past MAX_FAILED failed messages, lets go of those due earliest.
+priv fn let_go_of_failed(mut list: Vec<gasho.proto.ScheduledMessage>) {
+    let failed: u64 = 0
+    for i in 0..list.len() {
+        if is_failed(list[i]) { failed += 1 }
+    }
+    let over = if failed > MAX_FAILED { failed - MAX_FAILED } else { 0 }
+    while over > 0 {
+        let earliest: Option<u64> = .None
+        for i in 0..list.len() {
+            if is_failed(list[i]) {
+                match earliest {
+                    .Some(e) => {
+                        if list[i].send_at < list[e].send_at { earliest = .Some(i) }
+                    }
+                    .None => earliest = .Some(i),
+                }
+            }
+        }
+        match earliest {
+            .Some(e) => { let _ = try list.remove(e) }
+            .None => { return }
+        }
+        over -= 1
+    }
+}
+
+/// Saves the list; one that cannot be saved is logged and kept, and saved whole at the next change.
+priv fn scheduled_save(s: Scheduled) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    match try gasho.terminals.replace_private(s.file, "${to_json(s.messages)}\n") {
+        .Ok(_) => {}
+        .Err(e) => gasho.util.log("could not save ${s.file} ${e.message}")
+    }
+}
+
+/// A list with nothing read yet (`load` reads the file once the daemon starts).
+pub fn empty(file: str) -> Scheduled {
+    Scheduled { file: file.clone(), messages: Vec.new() }
+}
+
+/// Reads `file` (none when there is none, or when it cannot be read: logged). Those whose time is before `now` were due
+/// while gasho-daemon was stopped: they fail (STOPPED).
+pub fn load(file: str, now: i64) -> Scheduled needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let messages: Vec<gasho.proto.ScheduledMessage> = []
+    let why = ""
+    match try std.sys.Fs.read(file) {
+        .Ok(bytes) => match try std.text.from_utf8_slice(bytes.view_of()) {
+            .Ok(text) => match scheduled_parse(text) {
+                .Ok(list) => messages = move list
+                .Err(e) => why = e.clone(),
+            }
+            .Err(_) => why = "stream did not contain valid UTF-8"
+        }
+        .Err(e) => {
+            if !gasho.fsx.not_found(e) { why = "read failed" }
+        }
+    }
+    if !why.is_empty() { gasho.util.log("cannot read $file; starting without the scheduled messages $why") }
+    let s = Scheduled { file: file.clone(), messages: move messages }
+    let missed = false
+    for i in 0..s.messages.len() {
+        if is_waiting(s.messages[i]) && s.messages[i].send_at <= now {
+            scheduled_fail(mut s.messages[i], STOPPED)
+            missed = true
+        }
+    }
+    if missed {
+        gasho.util.log("scheduled messages due while gasho-daemon was stopped were not sent")
+        let_go_of_failed(mut s.messages)
+        scheduled_save(s)
+    }
+    s
+}
+
+pub fn Scheduled.list(s: Scheduled) -> Vec<gasho.proto.ScheduledMessage> {
+    let out: Vec<gasho.proto.ScheduledMessage> = []
+    for i in 0..s.messages.len() { out.push(s.messages[i].clone()) }
+    out
+}
+
+pub fn Scheduled.add(mut s: Scheduled, move m: gasho.proto.ScheduledMessage) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    s.messages.push(move m)
+    scheduled_save(s)
+}
+
+priv fn Scheduled.position(s: Scheduled, id: str) -> Option<u64> {
+    for i in 0..s.messages.len() {
+        if s.messages[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Sends the message `id` at `send_at`; one that failed waits again. Whether it is kept.
+pub fn Scheduled.edit(mut s: Scheduled, id: str, send_at: i64) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let at = match s.position(id) { .Some(i) => i, .None => { return false } }
+    s.messages[at].send_at = send_at
+    s.messages[at].state = gasho.proto.ScheduledMessageState.Waiting
+    s.messages[at].error = .None
+    scheduled_save(s)
+    true
+}
+
+/// Takes the message `id` away. Whether it was kept.
+pub fn Scheduled.cancel(mut s: Scheduled, id: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let found = false
+    while s.position(id) is .Some(at) {
+        let _ = try s.messages.remove(at)
+        found = true
+    }
+    if found { scheduled_save(s) }
+    found
+}
+
+/// The session goes on under another id (/clear): its messages go to it there.
+pub fn Scheduled.rekey(mut s: Scheduled, from: str, to: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let moved = false
+    for i in 0..s.messages.len() {
+        if s.messages[i].session_id == from {
+            s.messages[i].session_id = to.clone()
+            moved = true
+        }
+    }
+    if moved { scheduled_save(s) }
+}
+
+/// Takes away the messages waiting whose time is not after `now`, to be sent.
+pub fn Scheduled.take_due(mut s: Scheduled, now: i64) -> Vec<gasho.proto.ScheduledMessage> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let due: Vec<gasho.proto.ScheduledMessage> = []
+    let rest: Vec<gasho.proto.ScheduledMessage> = []
+    for i in 0..s.messages.len() {
+        if is_waiting(s.messages[i]) && s.messages[i].send_at <= now {
+            due.push(s.messages[i].clone())
+        } else {
+            rest.push(s.messages[i].clone())
+        }
+    }
+    s.messages = move rest
+    if !due.is_empty() { scheduled_save(s) }
+    due
+}
+
+/// Keeps `m`, taken to be sent, as failed: `why`.
+pub fn Scheduled.failed(mut s: Scheduled, move m: gasho.proto.ScheduledMessage, why: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    scheduled_fail(mut m, why)
+    // Back in its place: after those made before it (or at the same time).
+    let out: Vec<gasho.proto.ScheduledMessage> = []
+    let placed = false
+    for i in 0..s.messages.len() {
+        if !placed && s.messages[i].created_at > m.created_at {
+            out.push(m.clone())
+            placed = true
+        }
+        out.push(s.messages[i].clone())
+    }
+    if !placed { out.push(m.clone()) }
+    let_go_of_failed(mut out)
+    s.messages = move out
+    scheduled_save(s)
+}
+
+/// When the next message waiting is due.
+pub fn Scheduled.next_at(s: Scheduled) -> Option<i64> {
+    let next: Option<i64> = .None
+    for i in 0..s.messages.len() {
+        if !is_waiting(s.messages[i]) { continue }
+        match next {
+            .Some(n) => {
+                if s.messages[i].send_at < n { next = .Some(s.messages[i].send_at) }
+            }
+            .None => next = .Some(s.messages[i].send_at),
+        }
+    }
+    next
+}
+
+/// How long the loop that sends them sleeps from `now`: until the next one is due, at most LOOK_AGAIN_MS.
+pub fn Scheduled.wait_ms(s: Scheduled, now: i64) -> i64 {
+    match s.next_at() {
+        .Some(at) => gasho.scheduled.clamp_wait(at - now)
+        .None => LOOK_AGAIN_MS
+    }
+}
+
+pub fn clamp_wait(ms: i64) -> i64 {
+    if ms < 0 { 0i64 } else if ms > LOOK_AGAIN_MS { LOOK_AGAIN_MS } else { ms }
+}
+
+/// The list to tell the Gasho server, when it changed since it was last told; None when it did not. The caller sends
+/// it only while connected.
+pub fn Scheduled.to_tell(mut s: Scheduled) -> Option<Vec<gasho.proto.ScheduledMessage>> {
+    let json = to_json(s.messages)
+    if s.sent is .Some(last) {
+        if last == json { return .None }
+    }
+    s.sent = .Some(move json)
+    .Some(s.list())
+}
+
+/// Connected again: the Gasho server is told the list again.
+pub fn Scheduled.tell_again(mut s: Scheduled) {
+    s.sent = .None
+}
+
+/// Why schedule.create refuses, before the session is looked at; None when it may go on.
+pub fn refusal(text: str, send_at: i64, now: i64) -> Option<str> {
+    if send_at <= now { return .Some(PAST.clone()) }
+    if gasho.js.trim(text).is_empty() { return .Some(EMPTY.clone()) }
+    if gasho.js.utf16_len(text) > MAX_TEXT { return .Some(TOO_LONG_TEXT.clone()) }
+    .None
+}

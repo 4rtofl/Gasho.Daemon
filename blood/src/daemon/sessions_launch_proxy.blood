@@ -1,0 +1,438 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The flows of launch.rs that wait (starting Claude Code, typing, closing panels, removing) run on threads of their own,
+// written as in the Rust version. They touch the daemon's state only by asking the main thread (service `Main`), and the
+// terminals only through the service `Tty`; tests provide both.
+
+namespace gasho.daemon.sessions
+
+/// What the daemon keeps of the sessions Gasho starts (Launched of launch.rs), besides managed.json.
+pub struct Launch {
+    /// The PIDs of the Claude Codes Gasho is starting or has started in this run, and of one it is removing.
+    pub own_pids: Set<i64>
+    /// The terminals that something types into now.
+    pub flushing: Set<str>
+    /// Until when input must wait, per session (ms of the monotonic clock).
+    pub settle_until: Map<str, u64>
+    /// The terminals whose last input typed from Gasho was a slash command, and when.
+    pub command_typed: Map<str, u64>
+    /// The terminals whose waiting input is held back by the question about resuming.
+    pub resume_blocked: Set<str>
+    /// The answers to worktree.name, by request id; .None while waited for.
+    pub namings: Map<str, Option<gasho.proto.CommandResult>>
+    pub default_effort: Option<gasho.proto.EffortLevel>
+    pub default_model: Option<str>
+    pub agent_defaults: Option<gasho.proto.AgentDefaults>
+    /// The conversations being opened again, and until when that may take (ms).
+    pub claude_tmp_opening: Map<str, u64>
+    pub sweeping: bool
+    pub sessions_read: bool
+    pub following_new_ids: bool
+    /// Following new ids since the last send (take_following_new_ids).
+    pub session_commands: Option<gasho.session_args.SessionCommands>
+    pub enter_wait_ms: u64
+    pub end_wait_ms: u64
+    /// The sessions being opened again or given their tools (asleep.reopening).
+    pub reopening: Set<str>
+    pub starting: gasho.starting.Starting
+    /// The refreshes that a flow waits for, by ticket, once they have ended.
+    pub waited: Set<u64>
+    pub ticket: u64
+    /// `claude agents` read on the side while a Claude Code starts, by ticket.
+    pub listed: Map<str, Vec<gasho.sessions.sessions.AgentRow>>
+    pub listing: Set<u64>
+    pub list_failed: Set<u64>
+    /// The terminals' attempts of the program of Gasho's MCP server (main.rs lasting_program).
+    pub mcp_program: Option<str>
+    /// The plugin the sessions are started with.
+    pub plugin_dir: Option<str>
+    pub native_host: str
+    pub chat_folders: Option<gasho.sessions.chat.ChatFolders>
+    /// Asked for by what runs on the main thread, started after what is being handled (run_flushes).
+    pub flush_wanted: bool
+    pub flush_ids: Vec<str>
+    pub sweep_wanted: bool
+    pub forget_wanted: Vec<gasho.managed.ManagedSession>
+    pub screens_wanted: Option<Only>
+    /// A read of the screens runs: what is asked for meanwhile is read once it has ended.
+    pub screens_running: bool
+    /// Tests run the flows themselves, on their own thread, with their own Tty: they are queued instead of started.
+    pub manual: bool
+    pub queued: Vec<Flow>
+    pub probing: gasho.sessions.models.Probing
+    /// `fastMode` as it was before /fast, per session.
+    pub fast_before: Map<str, gasho.sessions.fast_setting.Remembered>
+    /// The sessions that sleep and come back (sessions_asleep.blood).
+    pub asleep: Asleep
+}
+
+pub fn new_launch() -> Launch {
+    Launch {
+        own_pids: std.Set.new(),
+        flushing: std.Set.new(),
+        settle_until: Map.new(),
+        command_typed: Map.new(),
+        resume_blocked: std.Set.new(),
+        namings: Map.new(),
+        default_effort: .None,
+        default_model: .None,
+        agent_defaults: .None,
+        claude_tmp_opening: Map.new(),
+        sweeping: false,
+        sessions_read: false,
+        following_new_ids: false,
+        session_commands: .None,
+        enter_wait_ms: ENTER_WAIT_MS,
+        end_wait_ms: REMOVE_WAIT_MS,
+        reopening: std.Set.new(),
+        starting: gasho.starting.Starting {},
+        waited: std.Set.new(),
+        ticket: 0u64,
+        listed: Map.new(),
+        listing: std.Set.new(),
+        list_failed: std.Set.new(),
+        mcp_program: .None,
+        plugin_dir: .None,
+        native_host: "".clone(),
+        chat_folders: .None,
+        flush_wanted: false,
+        flush_ids: Vec.new(),
+        sweep_wanted: false,
+        forget_wanted: Vec.new(),
+        screens_wanted: .None,
+        screens_running: false,
+        manual: false,
+        queued: Vec.new(),
+        probing: gasho.sessions.models.Probing.new(),
+        fast_before: Map.new(),
+        asleep: new_asleep(),
+    }
+}
+
+/// What a flow gets of the configuration and of the daemon, copied when it starts.
+pub struct Ctx {
+    pub claude_dir: str
+    pub claude_bin: str
+    pub claude_tmp_dir: str
+    pub attachments_dir: str
+    pub state_dir: str
+    pub hook_socket: str
+    pub hook_secret: Option<str>
+    pub plugin_dir: Option<str>
+    pub mcp_program: Option<str>
+    pub native_host: str
+    pub enter_wait_ms: u64
+    pub end_wait_ms: u64
+}
+
+pub fn ctx_of(d: gasho.daemon.Daemon) -> Ctx needs { std.sys.Fs } {
+    Ctx {
+        claude_dir: d.cfg.claude_dir.clone(),
+        claude_bin: d.cfg.claude_bin.clone(),
+        claude_tmp_dir: d.cfg.claude_tmp_dir.clone(),
+        attachments_dir: d.cfg.attachments_dir.clone(),
+        state_dir: d.cfg.state_dir.clone(),
+        hook_socket: gasho.hooks.socket_of(d.cfg.state_dir, d.cfg.hook_port),
+        hook_secret: d.cfg.hook_secret.clone(),
+        plugin_dir: d.sessions.launch.plugin_dir.clone(),
+        mcp_program: d.sessions.launch.mcp_program.clone(),
+        native_host: d.sessions.launch.native_host.clone(),
+        enter_wait_ms: d.sessions.launch.enter_wait_ms,
+        end_wait_ms: d.sessions.launch.end_wait_ms,
+    }
+}
+
+/// The session of a terminal now.
+pub struct SessionAt {
+    pub id: str
+    pub pid: i64
+    pub name: str
+    pub hibernated: bool
+    pub pending: u64
+}
+
+/// Where the answer to a request goes.
+pub enum ReplyTo {
+    Hub(str)
+    Control(u64)
+    /// A message sent at its time (sessions_scheduled.blood).
+    Scheduled { m: gasho.proto.ScheduledMessage, session_id: str }
+    /// The line that tells a session of a late answer about the screens (screen_tools.blood).
+    ScreenLate { session_id: str }
+    Nobody
+}
+
+/// What a flow asks of the main thread.
+pub enum Ask {
+    Log(str)
+    Emit
+    Save
+    Reply { to: ReplyTo, result: gasho.proto.CommandResult }
+    /// The session of a terminal.
+    SessionIn(str)
+    Flushing { terminal: str, on: bool }
+    /// Marks a session being given its tools (asleep.reopening); false when it is marked already.
+    Reopening { id: str, on: bool }
+    /// flush_next's end: the session in the terminal typed; saved when it was.
+    Typed(str)
+    ResumeBlocked(str)
+    SetResumeBlocked { terminal: str, on: bool }
+    /// How long the session's input still waits (ms; 0: none, and the wait is forgotten).
+    Settle(str)
+    SetSettle { id: str, ms: u64 }
+    ScheduleRefresh(u64)
+    SawWork(str)
+    /// Whether a panel that opens now can be a command's: one typed lately, with no work since.
+    Lately { terminal: str, id: str }
+    CommandTyped { terminal: str, on: bool }
+    /// Marks an input whose Enter came back unsure as seen busy.
+    SeenBusy(str)
+    HasNextWhileBusy(str)
+    HoldTools(str)
+    ReleaseTools { id: str, held: u64 }
+    /// The request id of the next input when it asks for the orchestration tools the session lacks.
+    WantsOrchestration(str)
+    NextId(str)
+    Next { id: str, busy: bool }
+    TitleSent(str)
+    TranscriptPath(str)
+    TypingAs { id: str, item: gasho.managed.QueuedInput }
+    Unshift { id: str, item: gasho.managed.QueuedInput }
+    Follows(str)
+    ReadTails
+    Taken { id: str, text: str, since: i64 }
+    Needed { id: str, item: gasho.managed.QueuedInput }
+    SetSimplify { id: str, on: bool }
+    SwitchContext(str)
+    SessionSwitches(str)
+    FastRecord(str)
+    RememberModels(str)
+    NotePlan { id: str, mode: str }
+    BeforePlan(str)
+    SetBeforePlan { id: str, mode: str }
+    SetTrackedFast { id: str, on: bool }
+    FastSetting { id: str, put_back: bool }
+    TakeStarting(str)
+    DoneStarting(u64)
+    PidOf(str)
+    Record(str)
+    /// screen_ready, make_screen_key and bind_screen_key (screen_tools.blood).
+    ScreenReady
+    ScreenKey
+    BindScreenKey { key: str, id: str }
+    Commands
+    SetCommands(gasho.session_args.SessionCommands)
+    Opening { id: str, ms: u64 }
+    OwnPid { pid: i64, on: bool }
+    ListStart { ticket: u64, account: str, rc: str }
+    ListTicket
+    Listed(u64)
+    Add(gasho.managed.ManagedSession)
+    ChatFolder(str)
+    RefreshStart
+    Waited(u64)
+    StartedWithEffort { id: str, effort: Option<gasho.proto.EffortLevel> }
+    ParentAt(str)
+    RefreshFolders
+    Has(str)
+    OwnPids
+    Label(str)
+    CountRemoved(str)
+    Remove(str)
+    TmpNeeded(str)
+    TmpShown(str)
+    IsChatFolder(str)
+    CanLaunch
+    SwitchOrchestration { id: str, on: bool }
+    Enqueue { id: str, input: gasho.managed.QueuedInput }
+    Wake(str)
+    IsQueued { id: str, request: str }
+    /// The record of a session by any id it has had.
+    Found(str)
+    TakeExpired(str)
+    RenameHibernated { id: str, name: str }
+    SetName { id: str, name: str }
+    Pending(str)
+    PluginDataDir
+    Unpin(str)
+    ScreenTargets { all: bool, ids: Set<str> }
+    ScreenSeen { id: str, terminal: str, screen: str, planned: Option<bool> }
+    ScreensDone
+    LatePicker { id: str, terminal: str, screen: str }
+    ProbeAt(Vec<str>)
+    ProbeDone { id: str, terminal: str, name: str, result: Result<gasho.sessions.models.Probe, str> }
+    SweepStart
+    SweepKeeps
+    SweepDone
+    WorktreeInUse { top: str, ms: u64 }
+    SessionsInside { top: str, outside: bool }
+    SessionNames
+    StartingInside(str)
+    WorktreeGone(str)
+    NamingStart { top: str, name: Option<str> }
+    NamingTake(str)
+    NamingDrop(str)
+    ControlLine { id: u64, line: str }
+    Asleep(AsleepAsk)
+}
+
+/// The answer to an Ask.
+pub enum Answer {
+    Unit
+    Yes(bool)
+    Num(i64)
+    Text(Option<str>)
+    Texts(Vec<str>)
+    At(Option<SessionAt>)
+    Item(Option<gasho.managed.QueuedInput>)
+    Needed(Needed)
+    Context(SwitchContext)
+    Fast(i64, Option<bool>, Option<str>)
+    Record(Option<gasho.managed.ManagedSession>)
+    Commands(Option<gasho.session_args.SessionCommands>)
+    Rows(Option<Vec<gasho.sessions.sessions.AgentRow>>)
+    Parent(Option<gasho.proto.SessionParent>)
+    Targets(Vec<ScreenTarget>)
+    Probe(Option<ProbeAt>)
+    Maybe(Option<Vec<str>>)
+    Pairs(Vec<(str, str)>)
+    Result(Option<gasho.proto.CommandResult>)
+    Asleep(AsleepAnswer)
+}
+
+/// The main thread, as a flow asks it.
+pub service Main {
+    fn ask(move a: Ask) -> Answer
+}
+
+/// The terminals of the sessions and the clock, as a flow drives them.
+pub service Tty {
+    fn screen(terminal: str) -> Option<gasho.screen.Screen>
+    /// The screens of several terminals, read all at once: each is waited for REFRESH_SCREEN_WAIT_MS at most.
+    fn screens(names: Vec<str>) -> Vec<Option<gasho.screen.Screen>>
+    fn keys(terminal: str, keys: Vec<str>) -> Result<(), str>
+    /// How many have the terminal open (`gasho-daemon attach`); None when its host does not answer.
+    fn viewers(terminal: str) -> Option<i64>
+    fn paste(terminal: str, text: str) -> Result<(), str>
+    fn start_terminal(o: gasho.terminals.TerminalStart) -> Result<i64, str>
+    fn kill(terminal: str)
+    fn sleep(ms: u64)
+    /// A monotonic clock (ms).
+    fn now() -> u64
+}
+
+pub layer Main.Thread(post: view gasho.rt.Post<gasho.daemon.Event>): Main needs { gasho.c.C } {
+    fn ask(move a: Ask) -> Answer {
+        let ch = std.sync.Channel.unbounded<Answer>()
+        let ev = gasho.daemon.Event.Sessions(Event.Ask { ask: move a, reply: ch.sink() })
+        let _ = gasho.rt.send(post, move ev, { move e => gasho.daemon.drop_event(move e) })
+        let answer = match try ch.recv() {
+            .Ok(x) => move x
+            .Err(_) => Answer.Unit
+        }
+        ch.close_drain({ move x => let _ = x })
+        answer
+    }
+}
+
+pub layer Tty.Real(terminals: gasho.terminals.SessionTerminals): Tty needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    fn screen(terminal: str) -> Option<gasho.screen.Screen> {
+        match try { terminals.screen(terminal)? } {
+            .Ok(s) => .Some(gasho.screen.read_screen(s))
+            .Err(_) => .None
+        }
+    }
+
+    fn screens(names: Vec<str>) -> Vec<Option<gasho.screen.Screen>> {
+        let out: Vec<Option<gasho.screen.Screen>> = []
+        for s in terminals.screens(names, REFRESH_SCREEN_WAIT_MS) {
+            out.push(match s { .Some(text) => .Some(gasho.screen.read_screen(text.clone())), .None => .None })
+        }
+        out
+    }
+
+    fn viewers(terminal: str) -> Option<i64> {
+        match terminals.hello(terminal) { .Some(h) => .Some(h.viewers ?? 0i64), .None => .None }
+    }
+
+    fn keys(terminal: str, keys: Vec<str>) -> Result<(), str> {
+        match try { terminals.keys(terminal, keys)? } {
+            .Ok(_) => .Ok(())
+            .Err(e) => .Err(e.message.clone())
+        }
+    }
+
+    fn paste(terminal: str, text: str) -> Result<(), str> {
+        match try { terminals.paste(terminal, text)? } {
+            .Ok(_) => .Ok(())
+            .Err(e) => .Err(e.message.clone())
+        }
+    }
+
+    fn start_terminal(o: gasho.terminals.TerminalStart) -> Result<i64, str> {
+        match try { terminals.start(o)? } {
+            .Ok(pid) => .Ok(pid)
+            .Err(e) => .Err(e.message.clone())
+        }
+    }
+
+    fn kill(terminal: str) {
+        terminals.kill(terminal)
+    }
+
+    fn sleep(ms: u64) {
+        std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+    }
+
+    fn now() -> u64 {
+        std.sys.Clock.now() / 1000000u64
+    }
+}
+
+// ---- small asks ------------------------------------------------------------------------------------------------
+
+pub fn say(line: str) needs { Main } { let _ = Main.ask(Ask.Log(line.clone())) }
+
+pub fn yes(move a: Ask) -> bool needs { Main } {
+    match Main.ask(move a) { .Yes(b) => b, _ => false }
+}
+
+pub fn num(move a: Ask) -> i64 needs { Main } {
+    match Main.ask(move a) { .Num(n) => n, _ => 0i64 }
+}
+
+pub fn text_of(move a: Ask) -> Option<str> needs { Main } {
+    match Main.ask(move a) { .Text(t) => move t, _ => .None }
+}
+
+pub fn ask_texts(move a: Ask) -> Vec<str> needs { Main } {
+    match Main.ask(move a) { .Texts(t) => move t, _ => Vec.new() }
+}
+
+pub fn done(move a: Ask) needs { Main } { let _ = Main.ask(move a) }
+
+pub fn session_at(terminal: str) -> Option<SessionAt> needs { Main } {
+    match Main.ask(Ask.SessionIn(terminal.clone())) { .At(s) => move s, _ => .None }
+}
+
+pub fn record_of(id: str) -> Option<gasho.managed.ManagedSession> needs { Main } {
+    match Main.ask(Ask.Record(id.clone())) { .Record(r) => move r, _ => .None }
+}
+
+/// Waits for a refresh of the sessions to end (refresh_wait).
+pub fn wait_refresh() needs { Main, Tty } {
+    let ticket = num(Ask.RefreshStart)
+    let waited: u64 = 0
+    while waited < 90000u64 {
+        if yes(Ask.Waited(ticket.to_u64())) { return }
+        Tty.sleep(20u64)
+        waited += 20u64
+    }
+}
+
+pub fn failed(e: str) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: false, error: .Some(e.clone()) }
+}
+

@@ -205,7 +205,7 @@ priv fn list_work(move job: ListJob) needs { std.sys.Process, std.sys.Clock, gas
             .Err(e) => error = .Some(e.message.clone())
         }
     }
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Listed { rows: move rows, error: move error }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Listed { rows: move rows, error: move error }), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 
@@ -282,7 +282,7 @@ priv fn refresh_from(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
         update_session(mut d, mut l, id, rows[r])
     }
     // A hibernated session's conversation can still be read.
-    let asleep = hibernated_ids(mut d)
+    let asleep = hibernated_ids(d)
     let kept = kept_unlisted(mut d, seen, asleep)
     let gone: Vec<str> = []
     let i: u64 = 0
@@ -402,7 +402,7 @@ pub fn repos_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<Vec<gasho.proto.
     found
 }
 
-priv fn worktree_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.SessionWorktree> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+pub fn worktree_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.SessionWorktree> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
     let now = std.sys.Clock.now()
     if d.sessions.worktrees.get_view(cwd) is .Some(c) {
         if now - c.at < REPOS_CACHE_NS { return match c.value { .Some(v) => Option.Some(v.clone()), .None => Option.None } }
@@ -633,7 +633,7 @@ pub fn detect_claude(bin: str) -> ClaudeInfo needs { std.sys.Process, std.sys.Cl
 priv fn claude_work(move job: ClaudeJob) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
     let ClaudeJob { post, read, bin } = move job
     let info = provide { std.mem.Arena } { detect_claude(bin) }
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Claude { read: read, info: move info }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Claude { read: read, info: move info }), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 

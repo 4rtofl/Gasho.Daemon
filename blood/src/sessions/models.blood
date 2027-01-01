@@ -331,3 +331,8 @@ pub fn Probing.finish(mut p: Probing, session_id: str, name: str, result: Result
         }
     }
 }
+
+/// Whether a /model picker may still open in the session.
+pub fn Probing.has_late_picker(p: Probing, session_id: str) -> bool {
+    p.late_picker.contains(session_id)
+}

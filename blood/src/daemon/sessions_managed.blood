@@ -1,0 +1,248 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the daemon does with managed.json (gasho.managed): reading it at the start, saving it, and the small places of
+// daemon.rs, asleep.rs and launch.rs that keep something in a record.
+
+namespace gasho.daemon.sessions
+
+/// Whether Gasho started the session `id`.
+pub fn managed_has(d: gasho.daemon.Daemon, id: str) -> bool {
+    d.sessions.managed.has(id)
+}
+
+/// The place of the session in `State.managed.list`.
+pub fn managed_index(d: gasho.daemon.Daemon, id: str) -> Option<u64> {
+    d.sessions.managed.index_of(id)
+}
+
+/// launch.rs save_managed: managed.json is written, the sessions as they are now. Only the main thread saves, so there
+/// is one write at a time.
+pub fn save_managed(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, gasho.c.C } {
+    match try try_save_managed(mut d) {
+        .Ok(_) => {}
+        .Err(e) => d.hub.notes.push("could not save ${d.sessions.managed.file} ${e.message}")
+    }
+}
+
+/// Saves managed.json as save_managed does, and tells whether that worked. Written next to the file and renamed over it.
+pub fn try_save_managed(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, gasho.c.C } fails { gasho.terminals.Failed } {
+    // unported: accounts.note_conversations (the accounts): which account each conversation ran with.
+    let file = d.sessions.managed.file.clone()
+    let text = d.sessions.managed.saved_text()
+    let dir = gasho.util.parent(file)
+    provide { std.mem.Arena } {
+        match try { gasho.fsx.make_dirs(dir, 0o700)? } {
+            .Ok(_) => {}
+            .Err(e) => { fail gasho.terminals.Failed { message: "${e}" } }
+        }
+    }
+    let tmp = "$file.${gasho.c.C.getpid()}.tmp"
+    gasho.terminals.write_private(tmp, text)?
+    match try { std.sys.Fs.rename(tmp, file)? } {
+        .Ok(_) => {}
+        .Err(e) => { fail gasho.terminals.Failed { message: "${e}" } }
+    }
+}
+
+/// launch.rs load_managed: the sessions started before this daemon: those whose Claude Code and terminal still run are
+/// kept, and those hibernated, which stay until they are used.
+pub fn load_managed(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let (saved, line) = gasho.managed.read_saved(d.sessions.managed.file.clone())
+    if line is .Some(l) { d.hub.notes.push(l.clone()) }
+    let saved = match move saved { .Some(s) => move s, .None => { return } }
+    let own = gasho.terminals.own_clean_env()
+    let zellij_env = own.clone()
+    let built_in = gasho.terminals.Terminals.new(d.cfg.state_dir, own, gasho.terminals.native_host(), true)
+    let terminals = gasho.terminals.SessionTerminals.new(move built_in, gasho.terminals.Zellij.new(zellij_env))
+    let live = terminals.live()
+    load_saved(mut d, saved, mut terminals, live)
+}
+
+/// load_managed with what the terminals answered.
+pub fn load_saved(mut d: gasho.daemon.Daemon, move saved: Vec<gasho.managed.ManagedSession>, mut terminals: gasho.terminals.SessionTerminals, live: Vec<(str, gasho.terminals.HostHello)>) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    // claude agents --json and zellij's sessions, read once and only when needed.
+    let listed: Option<Option<Vec<gasho.sessions.sessions.AgentRow>>> = .None
+    let in_zellij: Option<Vec<str>> = .None
+    for one in saved {
+        let m = one.clone()
+        // Also for a fork that ended meanwhile: it can be opened again. Under /clear, the id it was forked under is its
+        // first.
+        if m.forked_at() is .Some(at) {
+            let id: str = m.session_id.clone()
+            if m.previous_ids is .Some(p) {
+                if !p.is_empty() { id = p[0].clone() }
+            }
+            remember_fork(mut d, id, at)
+        }
+        let pid = m.pid
+        let runs = live_at(live, m.terminal, pid)
+        let keep = if m.hibernated.is_some() {
+            // Nothing of it runs: it stays until it is used.
+            true
+        } else if m.woken_from.is_some() && !(gasho.managed.is_alive(pid) && runs) {
+            // A terminal slow to answer is missing from `live`: its Claude Code still runs, and must not get a second
+            // one.
+            if listed.is_none() { listed = .Some(list_claude(mut d)) }
+            let has = match listed {
+                .Some(rows) => match rows {
+                    .Some(r) => any_pid(r, pid)
+                    .None => true
+                }
+                .None => true
+            }
+            if !(gasho.managed.is_alive(pid) && has) {
+                // It ended before the inputs kept for it were typed: they wait for it to come back once more.
+                m.hibernated = m.woken_from.clone()
+                m.woken_from = .None
+            }
+            true
+        } else if !gasho.managed.is_alive(pid) {
+            false
+        } else if !m.zellij {
+            runs
+        } else {
+            if in_zellij.is_none() { in_zellij = .Some(terminals.zellij_sessions()) }
+            let found = match in_zellij { .Some(z) => z.contains(m.terminal.clone()), .None => false }
+            if found { terminals.use_zellij(m.terminal) }
+            found
+        }
+        if keep {
+            if d.sessions.managed.add_loaded(move m) is .Some(l) { d.hub.notes.push(l.clone()) }
+        } else if m.inputs_read() > 0 {
+            // As when a session ends while gasho-daemon runs: what waited for it goes with it.
+            d.hub.notes.push("${m.name} (${m.session_id}) no longer runs; dropping the ${m.inputs_read()} input(s) that waited for it")
+        }
+    }
+    let hibernated_listed: Vec<Option<Vec<gasho.sessions.sessions.AgentRow>>> = []
+    for id in hibernated_list(d) { settle_hibernated(mut d, id, terminals, live, mut hibernated_listed) }
+    save_managed(mut d)
+    let old: u64 = 0
+    let kept: Vec<str> = []
+    for i in 0..d.sessions.managed.list.len() {
+        if d.sessions.managed.list[i].zellij { old += 1 }
+        match d.sessions.managed.list[i].hibernated {
+            .Some(h) => {
+                if h.resuming_in is .Some(t) { kept.push(t.clone()) }
+            }
+            .None => kept.push(d.sessions.managed.list[i].terminal.clone())
+        }
+    }
+    if old > 0 {
+        d.hub.notes.push("$old session(s) started by gasho-daemon 0.10 or before still run in zellij; they are used through zellij until they end")
+    }
+    // Not closed: a terminal that no record names may still be someone's work (`gasho-daemon attach` shows it).
+    for i in 0..live.len() {
+        if !kept.contains(live[i].0.clone()) {
+            d.hub.notes.push("terminal ${live[i].0} (pid ${live[i].1.pid}, ${live[i].1.cwd}) is not one of the sessions Gasho keeps; it is left as it is")
+        }
+    }
+    // One at a time: long conversations take memory to read.
+    for id in hibernated_list(d) { track_hibernated(mut d, id) }
+}
+
+/// Whether the terminal `name` answers and runs `pid`.
+priv fn live_at(live: Vec<(str, gasho.terminals.HostHello)>, name: str, pid: i64) -> bool {
+    for i in 0..live.len() {
+        if live[i].0 == name { return live[i].1.pid == pid }
+    }
+    false
+}
+
+priv fn any_pid(rows: Vec<gasho.sessions.sessions.AgentRow>, pid: i64) -> bool {
+    for r in 0..rows.len() {
+        if rows[r].pid == .Some(pid) { return true }
+    }
+    false
+}
+
+/// `claude agents --json`; None when it cannot be read.
+priv fn list_claude(mut d: gasho.daemon.Daemon) -> Option<Vec<gasho.sessions.sessions.AgentRow>> needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let env = claude_list_env(mut d)
+    match try gasho.sessions.sessions.list_agents(d.cfg.claude_bin, env) {
+        .Ok(r) => .Some(move r)
+        .Err(_) => .None
+    }
+}
+
+/// launch.rs hibernated_ids: the sessions started from Gasho that are hibernated, in order.
+priv fn hibernated_list(d: gasho.daemon.Daemon) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..d.sessions.managed.list.len() {
+        if d.sessions.managed.list[i].hibernated.is_some() { out.push(d.sessions.managed.list[i].session_id.clone()) }
+    }
+    out
+}
+
+/// As hibernated_list, to be looked up in.
+pub fn hibernated_ids(d: gasho.daemon.Daemon) -> Set<str> {
+    let out: Set<str> = std.Set.new()
+    for id in hibernated_list(d) { out.insert(id.clone()) }
+    out
+}
+
+/// asleep.rs sleeping: the hibernated sessions whose Claude Code has ended (not those opened outside Gasho and kept for
+/// the inputs waiting for them: that Claude Code writes their transcripts).
+pub fn sleeping(d: gasho.daemon.Daemon) -> Set<str> {
+    let out: Set<str> = std.Set.new()
+    for i in 0..d.sessions.managed.list.len() {
+        if d.sessions.managed.list[i].hibernated is .Some(h) {
+            let id = d.sessions.managed.list[i].session_id.clone()
+            let running = match tracked_index(d, id) { .Some(t) => d.sessions.tracked[t].pid.is_some(), .None => false }
+            if h.resume_error != .Some(gasho.managed.OPEN_OUTSIDE.clone()) && !is_hibernating(d, id) && !running { out.insert(id) }
+        }
+    }
+    out
+}
+
+/// daemon.rs note_plan: a session started from Gasho is in the permission mode `mode`, as a hook of its or its screen
+/// says, and was in `before` as far as its hooks said: whether that is plan mode shows (SessionInfo.plan), and the mode
+/// to go back to is kept while it is.
+pub fn note_plan(mut d: gasho.daemon.Daemon, id: str, mode: str, before: Option<str>) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let k = match managed_index(d, id) { .Some(k) => k, .None => { return } }
+    let on = mode == "plan"
+    let was = d.sessions.managed.list[k].before_plan.clone()
+    if !on {
+        d.sessions.managed.list[k].before_plan = .None
+    } else if was.is_none() {
+        // "default" is the hooks' name for manual mode.
+        if before is .Some(b) {
+            if b != "plan" { d.sessions.managed.list[k].before_plan = .Some(if b == "default" { "manual".clone() } else { b.clone() }) }
+        }
+    }
+    if d.sessions.managed.list[k].before_plan != was { save_managed(mut d) }
+    let shown: Option<bool> = if on { .Some(true) } else { .None }
+    if tracked_index(d, id) is .Some(t) {
+        if d.sessions.tracked[t].plan != shown {
+            d.sessions.tracked[t].plan = shown
+            emit_sessions(mut d)
+        }
+    }
+}
+
+/// asleep.rs remember: what a running session goes on with after /clear, which its new transcript does not say: its
+/// effort level, and when Claude last scheduled work in its process.
+pub fn remember(mut d: gasho.daemon.Daemon, session_id: str, effort: Option<gasho.proto.EffortLevel>, scheduled_at: Option<i64>) needs { std.sys.Fs, gasho.c.C } {
+    if effort is .Some(e) { remember_effort(mut d, session_id, e) }
+    let at = match scheduled_at { .Some(a) => a, .None => { return } }
+    let k = match managed_index(d, session_id) { .Some(k) => k, .None => { return } }
+    // From before this Claude Code started, its transcript can still say so: that work ended with the process then.
+    let last = d.sessions.managed.list[k].scheduled_at() ?? 0i64
+    if d.sessions.managed.list[k].hibernated.is_none() && at >= d.sessions.managed.list[k].launched_at && at > last {
+        d.sessions.managed.list[k].set_scheduled_at(.Some(at))
+        save_managed(mut d)
+    }
+}
+
+/// asleep.rs remember_effort: a running session's effort level, which it goes on with after /clear without anything
+/// saying so.
+pub fn remember_effort(mut d: gasho.daemon.Daemon, session_id: str, effort: gasho.proto.EffortLevel) needs { std.sys.Fs, gasho.c.C } {
+    if effort is .Unrecognized { return }
+    let word = match gasho.proto.EffortLevel.write(effort).as_str() { .Some(w) => w.clone(), .None => { return } }
+    let k = match managed_index(d, session_id) { .Some(k) => k, .None => { return } }
+    if d.sessions.managed.list[k].hibernated.is_none() && d.sessions.managed.list[k].effort() != .Some(word.clone()) {
+        d.sessions.managed.list[k].set_effort(word)
+        save_managed(mut d)
+    }
+}

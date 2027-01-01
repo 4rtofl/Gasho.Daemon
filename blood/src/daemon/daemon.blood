@@ -102,7 +102,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
         .Ok(h) => h
         .Err(why) => {
             gasho.util.log("cannot start: $why")
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
             return 1u8
         }
     }
@@ -114,11 +114,13 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
         .Err(_) => {
             gasho.util.log("cannot start: no connection to the Gasho server can be made")
             gasho.daemon.close_listeners(mut l, move hooks, move control)
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
             return 1u8
         }
     }
     let state = Running { daemon: new(move cfg), stop: .None }
+    state.daemon.accounts.hook_socket_error = hooks.socket_error.clone()
+    state.daemon.accounts.hook_port_error = hooks.port_error.clone()
     gasho.daemon.sessions.start(mut state.daemon, mut l)
     let code: u8 = 0
     loop {
@@ -162,7 +164,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
     std.sys.Process.exit(code)
     link.close()
     gasho.daemon.close_listeners(mut l, move hooks, move control)
-    gasho.rt.close(move l, { move e => let _ = e })
+    gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
     code
 }
 

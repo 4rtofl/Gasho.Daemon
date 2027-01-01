@@ -2,64 +2,36 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The pure parts of managed.rs that the answering of questions and the name from the first message need. The sessions
-// Gasho starts (managed.json) are for the part that launches them.
+// Sessions that Gasho starts itself (managed.rs): `claude --remote-control` running in a terminal of its own. They are
+// kept in managed.json in the state folder, in the form the TypeScript gasho-daemon reads and writes, with their waiting
+// inputs, so that a restart of either keeps them. What this version does not use of a record is kept as it was read.
+// (clean_env and scope_args are gasho.terminals.clean_env and scope_args.)
 
 namespace gasho.managed
 
+/// At most this many earlier ids are kept for a session.
+pub const MAX_PREVIOUS_IDS: u64 = 20
+
+/// Names of sessions started from Gasho: at most this many characters (as JavaScript counts them).
 pub const MAX_SESSION_NAME: u64 = 60
 
-/// Claude Code's name for a session, checked as a name given in Gasho is. Err is why not.
-pub fn session_name(name: str) -> Result<str, str> {
-    let trimmed = gasho.js.trim(name)
-    if trimmed.is_empty() { return .Err("名前を入れてください。".clone()) }
-    if gasho.js.utf16_len(trimmed) > MAX_SESSION_NAME { return .Err("名前は${MAX_SESSION_NAME}文字までです。") }
-    for ch in trimmed.chars() {
-        let u: u32 = ch
-        if u < 32 || (u >= 127 && u < 160) { return .Err("名前に改行や制御文字は使えません。".clone()) }
-    }
-    .Ok(trimmed)
-}
+/// The field the inputs waiting for a session are saved in.
+priv const INPUTS: str = "inputs"
 
-/// What renames a session in Claude Code.
-pub fn rename_command(name: str) -> str {
-    "/rename $name"
-}
+/// How long after it was saved an input that a session that runs had waiting may still be typed after a restart.
+pub const INPUT_EXPIRY_MS: i64 = 86400000i64
 
-/// Whether an input is a /rename (or its alias /name).
-pub fn is_rename(text: str) -> bool {
-    let t = gasho.js.trim_start(text)
-    for c in ["/rename", "/name"] {
-        if t.starts_with(c) {
-            if t.len() == c.len() { return true }
-            let d = std.text.decode_char(t, c.len())
-            let u: u32 = d.c
-            if gasho.js.is_space(u) { return true }
-        }
-    }
-    false
-}
+/// launch.rs TOO_LONG.
+pub const TOO_LONG: str = "入力が長すぎます。20,000 文字までにしてください。"
 
-/// A v4 UUID (`randomUUID`).
-pub fn random_uuid() -> str needs { std.sys.Random } {
-    let b: Vec<u8> = try { std.sys.Random.bytes(16u64)? } catch { _ => Vec.filled<u8>(16, 0) }
-    b[6] = (b[6] & 0x0f) | 0x40
-    b[8] = (b[8] & 0x3f) | 0x80
-    let hex = std.bytes.of_str("0123456789abcdef")
-    let out = ""
-    for i in 0..16u64 {
-        if i == 4 || i == 6 || i == 8 || i == 10 { out.push("-") }
-        out.push_byte(hex[(b[i] >> 4u8).to_u64()])
-        out.push_byte(hex[(b[i] & 0x0f).to_u64()])
-    }
-    out
-}
+/// asleep.rs OPEN_OUTSIDE.
+pub const OPEN_OUTSIDE: str = "この会話は Gasho の外の Claude Code で開かれています。そちらを終了してから、もう一度再開してください。"
 
-/// An input waiting to be typed into a session (managed.json keeps it).
+/// An input waiting to be typed into a session (QueuedInput of managed.rs).
 pub struct QueuedInput {
     /// The request that asked for it, so its outcome goes back to that request only.
     pub id: Option<str> = .None
-    pub text: str
+    pub text: str = ""
     /// The model, effort level, ultracode and fast mode to switch to first (kept as they were asked).
     pub model: Option<str> = .None
     pub effort: Option<str> = .None
@@ -92,4 +64,1324 @@ pub struct QueuedInput {
     pub typing_at: Option<i64> = .None
     /// It may have been typed without Gasho knowing: the transcript tells.
     pub recheck: bool = false
+}
+
+/// What a session is told of its orchestration tools with its next message (orchestration.rs Tell).
+pub enum Tell {
+    Rule
+    Again
+}
+
+/// How the person has switched the orchestration tools of a session that has them (orchestration.rs Switched).
+pub struct Switched {
+    pub off: bool = false
+    pub tell: Option<Tell> = .None
+}
+
+pub fn Switched.is_default(s: Switched) -> bool {
+    !s.off && s.tell.is_none()
+}
+
+/// How far a session goes without asking the person, the narrowest first (orchestration/access.rs Access).
+pub enum Access {
+    Read
+    Ask
+    Edit
+    Auto
+}
+
+/// How a subtask is kept apart from the session that gives it (orchestration.rs Isolation).
+pub enum Isolation {
+    Read
+    Worktree
+}
+
+/// What the session of a subtask is kept to (orchestration/access.rs Subtask).
+pub struct Subtask {
+    pub access: Access
+    pub isolation: Isolation
+    pub foreign: bool = false
+    pub elsewhere: bool = false
+    pub base: Option<str> = .None
+    pub commander: bool = false
+}
+
+/// What the start of a session asks for besides what every session is given (mcp.rs StartOptions).
+pub struct StartOptions {
+    pub no_screen: bool = false
+    pub tables: bool = false
+    pub g2rusl: bool = false
+    pub orchestration: bool = false
+    pub subtask: Option<Subtask> = .None
+}
+
+/// A hibernated session: what it goes on with once it is brought back (Hibernated of managed.ts).
+pub struct Hibernated {
+    pub at: i64 = 0
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub ultracode: Option<bool> = .None
+    pub fast: Option<bool> = .None
+    pub permission_mode: Option<str> = .None
+    /// Nothing was said in it.
+    pub unused: Option<bool> = .None
+    /// Renamed while hibernated: Claude Code is told with /rename once it runs again.
+    pub renamed: Option<bool> = .None
+    /// Why it could not be brought back the last time.
+    pub resume_error: Option<str> = .None
+    /// The id of Claude's question it was left with, once that was answered from Gasho while it slept.
+    pub answered_question: Option<str> = .None
+    /// The terminal it is being brought back in.
+    pub resuming_in: Option<str> = .None
+    /// What this version does not read, kept as it was.
+    pub rest: Map<str, gasho.json.Value> = Map.new()
+}
+
+/// A session Gasho started (ManagedSession of managed.ts).
+pub struct ManagedSession {
+    pub session_id: str
+    /// The session's terminal, by name. Saved as `terminal`, or as `zellijSession` for a session in zellij.
+    pub terminal: str = ""
+    /// The terminal is a zellij session: gasho-daemon 0.10 and before started it.
+    pub zellij: bool = false
+    /// Claude Code's PID.
+    pub pid: i64 = 0
+    pub cwd: str = ""
+    pub name: str = ""
+    pub launched_at: i64 = 0
+    pub launched_by: Option<gasho.proto.SessionParent> = .None
+    pub fork_of: Option<str> = .None
+    pub chrome: bool = false
+    /// Started without a name: it is to be named after its first message.
+    pub auto_name: bool = false
+    pub profile: Option<str> = .None
+    pub reads_attachments: bool = false
+    pub prompt_hook: bool = false
+    pub simplify: bool = false
+    pub account: Option<str> = .None
+    /// The ids the session had before, oldest first.
+    pub previous_ids: Option<Vec<str>> = .None
+    pub released_ids: Option<Vec<str>> = .None
+    pub hibernated: Option<Hibernated> = .None
+    pub woken_from: Option<Hibernated> = .None
+    pub no_screen: bool = false
+    pub tables: bool = false
+    pub g2rusl: bool = false
+    pub orchestration: bool = false
+    pub switched: Switched = Switched {}
+    /// The permission mode it was in before plan mode, while it is in plan mode and Gasho saw the one before.
+    pub before_plan: Option<str> = .None
+    pub subtask: Option<Subtask> = .None
+    pub reaction_id: Option<str> = .None
+    /// What this version does not read (forkedAt, effort, scheduledAt, …), kept as it was.
+    pub rest: Map<str, gasho.json.Value> = Map.new()
+}
+
+/// A session just started.
+pub fn ManagedSession.new(session_id: str, terminal: str, pid: i64, cwd: str, name: str) -> ManagedSession needs { std.sys.Clock } {
+    ManagedSession { session_id: session_id.clone(), terminal: terminal.clone(), pid: pid, cwd: cwd.clone(), name: name.clone(), launched_at: gasho.time.now_ms(), prompt_hook: true }
+}
+
+/// The profile it was started with.
+pub fn ManagedSession.profile_of(m: ManagedSession) -> Option<gasho.proto.SessionProfile> {
+    gasho.sessions.chat.profile_of(m.profile.clone())
+}
+
+pub fn ManagedSession.is_chat(m: ManagedSession) -> bool {
+    m.profile_of().is_some()
+}
+
+/// When it was forked (`forkedAt`).
+pub fn ManagedSession.forked_at(m: ManagedSession) -> Option<i64> {
+    match m.rest.get_cloned_str("forkedAt") { .Some(v) => int_of(v), .None => .None }
+}
+
+/// The effort level last known of it (`effort`).
+pub fn ManagedSession.effort(m: ManagedSession) -> Option<str> {
+    match m.rest.get_cloned_str("effort") { .Some(v) => v.as_str(), .None => .None }
+}
+
+pub fn ManagedSession.set_effort(mut m: ManagedSession, effort: str) {
+    let _ = m.rest.put("effort".clone(), gasho.json.text(effort))
+}
+
+/// When Claude last scheduled work in this Claude Code (`scheduledAt`).
+pub fn ManagedSession.scheduled_at(m: ManagedSession) -> Option<i64> {
+    match m.rest.get_cloned_str("scheduledAt") { .Some(v) => int_of(v), .None => .None }
+}
+
+pub fn ManagedSession.set_scheduled_at(mut m: ManagedSession, at: Option<i64>) {
+    match at {
+        .Some(at) => { let _ = m.rest.put("scheduledAt".clone(), gasho.json.num(at)) }
+        .None => { let _ = m.rest.shift_remove("scheduledAt".clone()) }
+    }
+}
+
+/// What its start asked for: it is started again with the same.
+pub fn ManagedSession.start_options(m: ManagedSession) -> StartOptions {
+    StartOptions { no_screen: m.no_screen, tables: m.tables, g2rusl: m.g2rusl, orchestration: m.orchestration, subtask: m.subtask.clone() }
+}
+
+/// Keeps what its start asked for.
+pub fn ManagedSession.set_start_options(mut m: ManagedSession, o: StartOptions) {
+    m.no_screen = o.no_screen
+    m.tables = o.tables
+    m.g2rusl = o.g2rusl
+    m.orchestration = o.orchestration
+    m.subtask = o.subtask.clone()
+}
+
+/// How many inputs were saved with the record as it was read (`inputs`).
+pub fn ManagedSession.inputs_read(m: ManagedSession) -> u64 {
+    match m.rest.get_cloned_str(INPUTS) {
+        .Some(v) => match v {
+            .Arr(a) => a.len()
+            _ => 0u64
+        }
+        .None => 0u64
+    }
+}
+
+// ---- reading ---------------------------------------------------------------------------------------------------
+
+/// Why managed.json or a record of it cannot be read.
+pub struct Unreadable {
+    pub message: str
+}
+
+/// Int::from_json: a finite number, rounded; anything else is none.
+pub fn int_of(v: gasho.json.Value) -> Option<i64> {
+    match v {
+        .Int(i) => .Some(i)
+        .UInt(u) => if u <= 9223372036854775807u64 { .Some(u.to_i64()) } else { .None }
+        .Float(f) => {
+            let r = std.f64.round(f)
+            if r >= -9223372036854775808.0 && r < 9223372036854775808.0 { .Some(r.to_i64()) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+priv fn wrong(key: str, what: str) -> Unreadable {
+    Unreadable { message: "invalid type for `$key`, expected $what" }
+}
+
+priv fn missing(key: str) -> Unreadable {
+    Unreadable { message: "missing field `$key`" }
+}
+
+priv fn need_str(o: Map<str, gasho.json.Value>, key: str) -> str fails { Unreadable } {
+    let v = match o.get_cloned_str(key) { .Some(v) => move v, .None => { fail missing(key) } }
+    match v.as_str() {
+        .Some(s) => s.clone()
+        .None => { fail wrong(key, "a string") }
+    }
+}
+
+priv fn need_int(o: Map<str, gasho.json.Value>, key: str) -> i64 fails { Unreadable } {
+    let v = match o.get_cloned_str(key) { .Some(v) => move v, .None => { fail missing(key) } }
+    match int_of(v) {
+        .Some(i) => i
+        .None => { fail wrong(key, "an integer") }
+    }
+}
+
+priv fn opt_str(o: Map<str, gasho.json.Value>, key: str) -> Option<str> fails { Unreadable } {
+    let v = match o.get_cloned_str(key) { .Some(v) => move v, .None => { return .None } }
+    if v.is_null() { return .None }
+    match v.as_str() {
+        .Some(s) => .Some(s.clone())
+        .None => { fail wrong(key, "a string") }
+    }
+}
+
+priv fn opt_int(o: Map<str, gasho.json.Value>, key: str) -> Option<i64> fails { Unreadable } {
+    let v = match o.get_cloned_str(key) { .Some(v) => move v, .None => { return .None } }
+    if v.is_null() { return .None }
+    match int_of(v) {
+        .Some(i) => .Some(i)
+        .None => { fail wrong(key, "an integer") }
+    }
+}
+
+priv fn opt_bool(o: Map<str, gasho.json.Value>, key: str) -> Option<bool> fails { Unreadable } {
+    let v = match o.get_cloned_str(key) { .Some(v) => move v, .None => { return .None } }
+    if v.is_null() { return .None }
+    match v.as_bool() {
+        .Some(b) => .Some(b)
+        .None => { fail wrong(key, "a boolean") }
+    }
+}
+
+/// A `#[serde(default)] bool`: absent is false; anything but a boolean, null too, does not read.
+priv fn flag(o: Map<str, gasho.json.Value>, key: str) -> bool fails { Unreadable } {
+    let v = match o.get_cloned_str(key) { .Some(v) => move v, .None => { return false } }
+    match v.as_bool() {
+        .Some(b) => b
+        .None => { fail wrong(key, "a boolean") }
+    }
+}
+
+priv fn opt_strings(o: Map<str, gasho.json.Value>, key: str) -> Option<Vec<str>> fails { Unreadable } {
+    let v = match o.get_cloned_str(key) { .Some(v) => move v, .None => { return .None } }
+    if v.is_null() { return .None }
+    let out: Vec<str> = []
+    match v {
+        .Arr(a) => {
+            for x in a {
+                match x.as_str() {
+                    .Some(s) => out.push(s.clone())
+                    .None => { fail wrong(key, "a string") }
+                }
+            }
+        }
+        _ => { fail wrong(key, "a list") }
+    }
+    .Some(move out)
+}
+
+priv fn object_of(move v: gasho.json.Value, key: str) -> Map<str, gasho.json.Value> fails { Unreadable } {
+    match move v {
+        .Obj(m) => move m
+        _ => { fail wrong(key, "an object") }
+    }
+}
+
+/// The members of `o` that are not named in `known`, in their order.
+priv fn others(o: Map<str, gasho.json.Value>, known: Vec<str>) -> Map<str, gasho.json.Value> {
+    let out: Map<str, gasho.json.Value> = Map.new()
+    let keys = o.keys_view()
+    let values = o.values_view()
+    for i in 0..keys.len() {
+        if !known.contains(keys[i].clone()) { let _ = out.put(keys[i].clone(), values[i].clone()) }
+    }
+    out
+}
+
+priv fn hibernated_of(o: Map<str, gasho.json.Value>, key: str) -> Option<Hibernated> fails { Unreadable } {
+    let v = match o.get_cloned_str(key) { .Some(v) => move v, .None => { return .None } }
+    if v.is_null() { return .None }
+    let h = object_of(move v, key)?
+    let at: i64 = match h.get_cloned_str("at") {
+        .Some(a) => match int_of(a) { .Some(i) => i, .None => { fail wrong("at", "an integer") } }
+        .None => 0i64
+    }
+    .Some(Hibernated {
+        at: at,
+        model: opt_str(h, "model")?,
+        effort: opt_str(h, "effort")?,
+        ultracode: opt_bool(h, "ultracode")?,
+        fast: opt_bool(h, "fast")?,
+        permission_mode: opt_str(h, "permissionMode")?,
+        unused: opt_bool(h, "unused")?,
+        renamed: opt_bool(h, "renamed")?,
+        resume_error: opt_str(h, "resumeError")?,
+        answered_question: opt_str(h, "answeredQuestion")?,
+        resuming_in: opt_str(h, "resumingIn")?,
+        rest: others(h, ["at", "model", "effort", "ultracode", "fast", "permissionMode", "unused", "renamed", "resumeError", "answeredQuestion", "resumingIn"]),
+    })
+}
+
+priv fn switched_of(o: Map<str, gasho.json.Value>) -> Switched fails { Unreadable } {
+    let v = match o.get_cloned_str("switched") { .Some(v) => move v, .None => { return Switched {} } }
+    let s = object_of(move v, "switched")?
+    let tell: Option<Tell> = match opt_str(s, "tell")? {
+        .Some(t) => if t == "rule" { .Some(.Rule) } else if t == "again" { .Some(.Again) } else { fail wrong("tell", "rule or again") }
+        .None => .None
+    }
+    Switched { off: flag(s, "off")?, tell: tell }
+}
+
+priv fn access_of(word: str) -> Access fails { Unreadable } {
+    if word == "read" { return .Read }
+    if word == "ask" { return .Ask }
+    if word == "edit" { return .Edit }
+    if word == "auto" { return .Auto }
+    fail wrong("access", "read, ask, edit or auto")
+}
+
+priv fn subtask_of(o: Map<str, gasho.json.Value>) -> Option<Subtask> fails { Unreadable } {
+    let v = match o.get_cloned_str("subtask") { .Some(v) => move v, .None => { return .None } }
+    if v.is_null() { return .None }
+    let s = object_of(move v, "subtask")?
+    let access = access_of(need_str(s, "access")?)?
+    let word = need_str(s, "isolation")?
+    let isolation: Isolation = if word == "read" { .Read } else if word == "worktree" { .Worktree } else { fail wrong("isolation", "read or worktree") }
+    .Some(Subtask { access: access, isolation: isolation, foreign: flag(s, "foreign")?, elsewhere: flag(s, "elsewhere")?, base: opt_str(s, "base")?, commander: flag(s, "commander")? })
+}
+
+priv fn parent_of(o: Map<str, gasho.json.Value>) -> Option<gasho.proto.SessionParent> fails { Unreadable } {
+    let v = match o.get_cloned_str("launchedBy") { .Some(v) => move v, .None => { return .None } }
+    if v.is_null() { return .None }
+    match try gasho.proto.SessionParent.read(move v) {
+        .Ok(p) => .Some(move p)
+        .Err(_) => { fail wrong("launchedBy", "a session") }
+    }
+}
+
+/// A saved record: `terminal`, or `zellijSession` for a session in zellij (saved by gasho-daemon 0.10 or before).
+priv fn session_of(move v: gasho.json.Value) -> ManagedSession fails { Unreadable } {
+    if !gasho.json.is_object(v) { fail Unreadable { message: "a session is not an object".clone() } }
+    // serde_json's remove: the last key takes the removed one's place (it shows in what is kept in `rest`).
+    let z = v.remove("zellijSession")
+    let t = v.remove("terminal")
+    let terminal = ""
+    let zellij = false
+    let z_text: Option<str> = match z { .Some(x) => x.as_str(), .None => .None }
+    let t_text: Option<str> = match t { .Some(x) => x.as_str(), .None => .None }
+    if z_text is .Some(s) {
+        terminal = s.clone()
+        zellij = true
+    } else if t_text is .Some(s) {
+        terminal = s.clone()
+    }
+    let o = object_of(move v, "session")?
+    let session_id = need_str(o, "sessionId")?
+    let pid = need_int(o, "pid")?
+    let cwd = need_str(o, "cwd")?
+    let name = need_str(o, "name")?
+    let launched_at = need_int(o, "launchedAt")?
+    ManagedSession {
+        session_id: session_id,
+        terminal: terminal,
+        zellij: zellij,
+        pid: pid,
+        cwd: cwd,
+        name: name,
+        launched_at: launched_at,
+        launched_by: parent_of(o)?,
+        fork_of: opt_str(o, "forkOf")?,
+        chrome: flag(o, "chrome")?,
+        auto_name: flag(o, "autoName")?,
+        profile: opt_str(o, "profile")?,
+        reads_attachments: flag(o, "readsAttachments")?,
+        prompt_hook: flag(o, "promptHook")?,
+        simplify: flag(o, "simplify")?,
+        account: opt_str(o, "account")?,
+        previous_ids: opt_strings(o, "previousIds")?,
+        released_ids: opt_strings(o, "releasedIds")?,
+        hibernated: hibernated_of(o, "hibernated")?,
+        woken_from: hibernated_of(o, "wokenFrom")?,
+        no_screen: flag(o, "noScreen")?,
+        tables: flag(o, "tables")?,
+        g2rusl: flag(o, "g2rusl")?,
+        orchestration: flag(o, "orchestration")?,
+        switched: switched_of(o)?,
+        before_plan: opt_str(o, "beforePlan")?,
+        subtask: subtask_of(o)?,
+        reaction_id: opt_str(o, "reactionId")?,
+        rest: others(o, ["sessionId", "pid", "cwd", "name", "launchedAt", "launchedBy", "forkOf", "chrome", "autoName", "profile", "readsAttachments", "promptHook", "simplify", "account", "previousIds", "releasedIds", "hibernated", "wokenFrom", "noScreen", "tables", "g2rusl", "orchestration", "switched", "beforePlan", "subtask", "reactionId"]),
+    }
+}
+
+priv fn queued_of(move v: gasho.json.Value) -> QueuedInput fails { Unreadable } {
+    let o = object_of(move v, "inputs")?
+    QueuedInput {
+        id: opt_str(o, "id")?,
+        text: need_str(o, "text")?,
+        model: opt_str(o, "model")?,
+        effort: opt_str(o, "effort")?,
+        ultracode: opt_bool(o, "ultracode")?,
+        fast: opt_bool(o, "fast")?,
+        simplify: opt_bool(o, "simplify")?,
+        plan: opt_bool(o, "plan")?,
+        orchestration: flag(o, "orchestration")?,
+        while_busy: flag(o, "whileBusy")?,
+        entered_while_busy: flag(o, "enteredWhileBusy")?,
+        entered: flag(o, "entered")?,
+        entered_at: opt_int(o, "enteredAt")?,
+        seen_busy: flag(o, "seenBusy")?,
+        auto: flag(o, "auto")?,
+        as_message: flag(o, "asMessage")?,
+        kept_at: opt_int(o, "keptAt")?,
+        saved_at: opt_int(o, "savedAt")?,
+        typing_at: opt_int(o, "typingAt")?,
+        recheck: flag(o, "recheck")?,
+    }
+}
+
+priv fn inputs_of(move v: gasho.json.Value) -> Vec<QueuedInput> fails { Unreadable } {
+    let out: Vec<QueuedInput> = []
+    match move v {
+        .Arr(a) => {
+            for x in a { out.push(queued_of(x.clone())?) }
+        }
+        _ => { fail wrong("inputs", "a list") }
+    }
+    out
+}
+
+/// The inputs saved in a part of a record (`inputs` of the record, of `hibernated` or of `wokenFrom`), taken out of it.
+priv fn take_inputs(mut rest: Map<str, gasho.json.Value>) -> Vec<QueuedInput> {
+    let v = match rest.shift_remove(INPUTS) { .Some(v) => move v, .None => { return Vec.new() } }
+    match try inputs_of(move v) {
+        .Ok(a) => move a
+        .Err(_) => Vec.new()
+    }
+}
+
+/// managed.json as read: none when there is none yet, or why it cannot be read.
+pub fn saved_of(file: str) -> Option<Vec<ManagedSession>> needs { std.sys.Fs } fails { Unreadable } {
+    let bytes: Vec<u8> = match try { std.sys.Fs.read(file)? } {
+        .Ok(b) => move b
+        .Err(io) => {
+            if gasho.fsx.not_found(io) { return .None }
+            fail Unreadable { message: "${io}" }
+        }
+    }
+    let text: str = match try std.text.from_utf8(bytes) {
+        .Ok(t) => move t
+        .Err(_) => { fail Unreadable { message: "stream did not contain valid UTF-8".clone() } }
+    }
+    let v: gasho.json.Value = match try gasho.json.parse(text) {
+        .Ok(v) => move v
+        .Err(e) => { fail Unreadable { message: e.message.clone() } }
+    }
+    let out: Vec<ManagedSession> = []
+    match move v {
+        .Arr(a) => {
+            for x in a { out.push(session_of(x.clone())?) }
+        }
+        _ => { fail Unreadable { message: "not a list".clone() } }
+    }
+    .Some(move out)
+}
+
+/// Reads managed.json, and the line to log when it cannot be read (the sessions it named are then taken as ones started
+/// outside Gasho). None when there is none yet (the first start), or when it cannot be read.
+pub fn read_saved(file: str) -> (Option<Vec<ManagedSession>>, Option<str>) needs { std.sys.Fs } {
+    match try saved_of(file) {
+        .Ok(s) => (move s, .None)
+        .Err(e) => (.None, .Some("cannot read $file; starting without the sessions it kept ${e.message}"))
+    }
+}
+
+// ---- writing ---------------------------------------------------------------------------------------------------
+
+priv fn put_str(mut o: gasho.json.Value, key: str, v: Option<str>) {
+    if v is .Some(s) { o.set(key, gasho.json.text(s)) }
+}
+
+priv fn put_bool(mut o: gasho.json.Value, key: str, v: Option<bool>) {
+    if v is .Some(b) { o.set(key, gasho.json.Value.Bool(b)) }
+}
+
+priv fn put_int(mut o: gasho.json.Value, key: str, v: Option<i64>) {
+    if v is .Some(i) { o.set(key, gasho.json.num(i)) }
+}
+
+priv fn put_flag(mut o: gasho.json.Value, key: str, v: bool) {
+    if v { o.set(key, gasho.json.Value.Bool(true)) }
+}
+
+priv fn put_strings(mut o: gasho.json.Value, key: str, v: Option<Vec<str>>) {
+    if v is .Some(a) {
+        let out: Vec<gasho.json.Value> = []
+        for x in a { out.push(gasho.json.text(x)) }
+        o.set(key, gasho.json.Value.Arr(move out))
+    }
+}
+
+priv fn put_rest(mut o: gasho.json.Value, rest: Map<str, gasho.json.Value>) {
+    let keys = rest.keys_view()
+    let values = rest.values_view()
+    for i in 0..keys.len() { o.set(keys[i], values[i].clone()) }
+}
+
+priv fn queued_value(q: QueuedInput) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    put_str(mut o, "id", q.id)
+    o.set("text", gasho.json.text(q.text))
+    put_str(mut o, "model", q.model)
+    put_str(mut o, "effort", q.effort)
+    put_bool(mut o, "ultracode", q.ultracode)
+    put_bool(mut o, "fast", q.fast)
+    put_bool(mut o, "simplify", q.simplify)
+    put_bool(mut o, "plan", q.plan)
+    put_flag(mut o, "orchestration", q.orchestration)
+    put_flag(mut o, "whileBusy", q.while_busy)
+    put_flag(mut o, "enteredWhileBusy", q.entered_while_busy)
+    put_flag(mut o, "entered", q.entered)
+    put_int(mut o, "enteredAt", q.entered_at)
+    put_flag(mut o, "seenBusy", q.seen_busy)
+    put_flag(mut o, "auto", q.auto)
+    put_flag(mut o, "asMessage", q.as_message)
+    put_int(mut o, "keptAt", q.kept_at)
+    put_int(mut o, "savedAt", q.saved_at)
+    put_int(mut o, "typingAt", q.typing_at)
+    put_flag(mut o, "recheck", q.recheck)
+    o
+}
+
+priv fn hibernated_value(h: Hibernated) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("at", gasho.json.num(h.at))
+    put_str(mut o, "model", h.model)
+    put_str(mut o, "effort", h.effort)
+    put_bool(mut o, "ultracode", h.ultracode)
+    put_bool(mut o, "fast", h.fast)
+    put_str(mut o, "permissionMode", h.permission_mode)
+    put_bool(mut o, "unused", h.unused)
+    put_bool(mut o, "renamed", h.renamed)
+    put_str(mut o, "resumeError", h.resume_error)
+    put_str(mut o, "answeredQuestion", h.answered_question)
+    put_str(mut o, "resumingIn", h.resuming_in)
+    put_rest(mut o, h.rest)
+    o
+}
+
+priv fn switched_value(s: Switched) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    put_flag(mut o, "off", s.off)
+    if s.tell is .Some(t) {
+        let word = match t {
+            .Rule => "rule"
+            .Again => "again"
+        }
+        o.set("tell", gasho.json.text(word))
+    }
+    o
+}
+
+priv fn access_word(a: Access) -> str {
+    match a {
+        .Read => "read".clone()
+        .Ask => "ask".clone()
+        .Edit => "edit".clone()
+        .Auto => "auto".clone()
+    }
+}
+
+priv fn subtask_value(s: Subtask) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("access", gasho.json.text(access_word(s.access)))
+    let isolation = match s.isolation {
+        .Read => "read"
+        .Worktree => "worktree"
+    }
+    o.set("isolation", gasho.json.text(isolation))
+    put_flag(mut o, "foreign", s.foreign)
+    put_flag(mut o, "elsewhere", s.elsewhere)
+    put_str(mut o, "base", s.base)
+    put_flag(mut o, "commander", s.commander)
+    o
+}
+
+/// The record without `terminal`, in the order of the Rust struct.
+priv fn record_value(m: ManagedSession) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("sessionId", gasho.json.text(m.session_id))
+    o.set("pid", gasho.json.num(m.pid))
+    o.set("cwd", gasho.json.text(m.cwd))
+    o.set("name", gasho.json.text(m.name))
+    o.set("launchedAt", gasho.json.num(m.launched_at))
+    if m.launched_by is .Some(p) { o.set("launchedBy", gasho.proto.SessionParent.write(p)) }
+    put_str(mut o, "forkOf", m.fork_of)
+    put_flag(mut o, "chrome", m.chrome)
+    put_flag(mut o, "autoName", m.auto_name)
+    put_str(mut o, "profile", m.profile)
+    put_flag(mut o, "readsAttachments", m.reads_attachments)
+    put_flag(mut o, "promptHook", m.prompt_hook)
+    put_flag(mut o, "simplify", m.simplify)
+    put_str(mut o, "account", m.account)
+    put_strings(mut o, "previousIds", m.previous_ids)
+    put_strings(mut o, "releasedIds", m.released_ids)
+    if m.hibernated is .Some(h) { o.set("hibernated", hibernated_value(h)) }
+    if m.woken_from is .Some(h) { o.set("wokenFrom", hibernated_value(h)) }
+    put_flag(mut o, "noScreen", m.no_screen)
+    put_flag(mut o, "tables", m.tables)
+    put_flag(mut o, "g2rusl", m.g2rusl)
+    put_flag(mut o, "orchestration", m.orchestration)
+    if !m.switched.is_default() { o.set("switched", switched_value(m.switched)) }
+    put_str(mut o, "beforePlan", m.before_plan)
+    if m.subtask is .Some(s) { o.set("subtask", subtask_value(s)) }
+    put_str(mut o, "reactionId", m.reaction_id)
+    put_rest(mut o, m.rest)
+    o
+}
+
+/// Where the inputs waiting for a session are saved in its record.
+priv enum InputsIn {
+    /// No inputs.
+    Nowhere
+    /// `hibernated.inputs`: typed once it is back.
+    Asleep
+    /// `wokenFrom.inputs`: it has come back, and an input kept for it is still to be typed.
+    Woken
+    /// `inputs`: it runs.
+    Record
+}
+
+/// The record as it is saved: `terminal` (or `zellijSession`) after the rest, as managed.ts writes it.
+priv fn saved_value(m: ManagedSession, within: InputsIn, inputs: Vec<QueuedInput>) -> gasho.json.Value {
+    let o = record_value(m)
+    // What it came back from is saved only with the inputs kept for it.
+    if !(within is .Woken) { o.remove("wokenFrom") }
+    let list: Vec<gasho.json.Value> = []
+    for q in inputs { list.push(queued_value(q)) }
+    let list = gasho.json.Value.Arr(move list)
+    match within {
+        .Nowhere => {}
+        .Record => o.set(INPUTS, move list)
+        .Asleep => set_within(mut o, "hibernated", move list)
+        .Woken => set_within(mut o, "wokenFrom", move list)
+    }
+    let key = if m.zellij { "zellijSession" } else { "terminal" }
+    o.set(key, gasho.json.text(m.terminal))
+    o
+}
+
+priv fn set_within(mut o: gasho.json.Value, key: str, move list: gasho.json.Value) {
+    let part = match o.get(key) { .Some(p) => move p, .None => { return } }
+    if !gasho.json.is_object(part) { return }
+    part.set(INPUTS, move list)
+    o.set(key, move part)
+}
+
+// ---- the sessions ------------------------------------------------------------------------------------------------
+
+/// The sessions Gasho started and the input waiting for each (ManagedSessions of managed.ts). Saving is the daemon's
+/// (save_managed), one write at a time, of the sessions as they are when it runs.
+pub struct ManagedSessions {
+    pub file: str
+    /// The sessions, in the order they were added.
+    pub list: Vec<ManagedSession> = []
+    pub queues: Map<str, Vec<QueuedInput>> = Map.new()
+    /// The input being typed into each session, if someone asked for it: off the queue, and still saved.
+    pub typing: Map<str, QueuedInput> = Map.new()
+    /// Inputs read from the file and dropped as too old, until the screen is told.
+    pub expired: Map<str, Vec<QueuedInput>> = Map.new()
+}
+
+pub fn ManagedSessions.new(file: str) -> ManagedSessions {
+    ManagedSessions { file: file.clone() }
+}
+
+/// The place in `list` of the session `session_id`.
+pub fn ManagedSessions.index_of(m: ManagedSessions, session_id: str) -> Option<u64> {
+    for i in 0..m.list.len() {
+        if m.list[i].session_id == session_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn ManagedSessions.has(m: ManagedSessions, session_id: str) -> bool {
+    m.index_of(session_id).is_some()
+}
+
+pub fn ManagedSessions.get_cloned(m: ManagedSessions, session_id: str) -> Option<ManagedSession> {
+    match m.index_of(session_id) { .Some(i) => .Some(m.list[i].clone()), .None => .None }
+}
+
+/// The session that runs in `terminal` (a session's id changes with /clear; its terminal does not).
+pub fn ManagedSessions.by_terminal(m: ManagedSessions, terminal: str) -> Option<u64> {
+    for i in 0..m.list.len() {
+        if m.list[i].terminal == terminal { return .Some(i) }
+    }
+    .None
+}
+
+/// The session that runs under `session_id`, or that had it before /clear.
+pub fn ManagedSessions.find(m: ManagedSessions, session_id: str) -> Option<u64> {
+    if m.index_of(session_id) is .Some(i) { return .Some(i) }
+    for i in 0..m.list.len() {
+        if m.list[i].previous_ids is .Some(p) {
+            if p.contains(session_id.clone()) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn put_session(mut m: ManagedSessions, move s: ManagedSession) {
+    match m.index_of(s.session_id) {
+        .Some(i) => m.list[i] = move s
+        .None => m.list.push(move s)
+    }
+}
+
+/// A session read from the file and kept: its saved inputs wait again. The line to log, when inputs saved more than a
+/// day ago are dropped.
+pub fn ManagedSessions.add_loaded(mut m: ManagedSessions, move s: ManagedSession) -> Option<str> needs { std.sys.Clock } {
+    let id = s.session_id.clone()
+    // A hibernated session's inputs wait for it however long; so do those kept for one that has come back.
+    let asleep: Vec<QueuedInput> = []
+    let woken: Vec<QueuedInput> = []
+    if s.hibernated is .Some(h) {
+        let rest = h.rest.clone()
+        asleep = take_inputs(mut rest)
+        let next = h.clone()
+        next.rest = move rest
+        s.hibernated = .Some(move next)
+    }
+    if s.woken_from is .Some(h) {
+        let rest = h.rest.clone()
+        woken = take_inputs(mut rest)
+        let next = h.clone()
+        next.rest = move rest
+        s.woken_from = .Some(move next)
+    }
+    let inputs = if !asleep.is_empty() { move asleep } else { move woken }
+    let running = take_inputs(mut s.rest)
+    let line: Option<str> = .None
+    if inputs.is_empty() {
+        let now = gasho.time.now_ms()
+        let old: Vec<QueuedInput> = []
+        for q in running {
+            let expired = match q.saved_at { .Some(at) => now - at > INPUT_EXPIRY_MS, .None => false }
+            if expired { old.push(q.clone()) } else { inputs.push(q.clone()) }
+        }
+        if !old.is_empty() {
+            line = .Some("${s.name} ($id): dropping ${old.len()} input(s) saved more than a day ago, not typed")
+            let _ = m.expired.put(id.clone(), move old)
+        }
+    }
+    put_session(mut m, move s)
+    if !inputs.is_empty() { let _ = m.queues.put(id.clone(), move inputs) }
+    m.recheck_typed(id)
+    line
+}
+
+/// The file's text: the sessions as they are now, with the inputs waiting for each until they are typed.
+pub fn ManagedSessions.saved_text(m: ManagedSessions) -> str {
+    let list: Vec<gasho.json.Value> = []
+    for i in 0..m.list.len() {
+        let inputs = m.inputs_to_save(m.list[i].session_id)
+        let kept = any_kept(inputs)
+        let within: InputsIn = if inputs.is_empty() {
+            .Nowhere
+        } else if m.list[i].hibernated.is_some() {
+            .Asleep
+        } else if m.list[i].woken_from.is_some() && kept {
+            .Woken
+        } else {
+            .Record
+        }
+        list.push(saved_value(m.list[i], within, inputs))
+    }
+    "${gasho.json.write_pretty(gasho.json.Value.Arr(move list))}\n"
+}
+
+/// The inputs waiting for a session that someone asked for, the one being typed first: those saved.
+priv fn ManagedSessions.inputs_to_save(m: ManagedSessions, session_id: str) -> Vec<QueuedInput> {
+    let out: Vec<QueuedInput> = []
+    if m.typing.get_cloned_str(session_id) is .Some(t) {
+        if !t.auto { out.push(t.clone()) }
+    }
+    if m.queues.get_cloned_str(session_id) is .Some(q) {
+        for x in q {
+            if !x.auto { out.push(x.clone()) }
+        }
+    }
+    out
+}
+
+priv fn any_kept(inputs: Vec<QueuedInput>) -> bool {
+    for x in inputs {
+        if x.kept_at.is_some() { return true }
+    }
+    false
+}
+
+/// Whether inputs kept for a session that has come back are still to be typed.
+pub fn ManagedSessions.has_kept(m: ManagedSessions, session_id: str) -> bool {
+    any_kept(m.inputs_to_save(session_id))
+}
+
+/// Gasho lost sight of the session: the inputs it had begun to type are looked for in the transcript first.
+pub fn ManagedSessions.recheck_typed(mut m: ManagedSessions, session_id: str) {
+    let q = match m.queues.remove(session_id.clone()) { .Some(q) => move q, .None => { return } }
+    for i in 0..q.len() {
+        if q[i].typing_at.is_some() { q[i].recheck = true }
+    }
+    let _ = m.queues.put(session_id.clone(), move q)
+}
+
+/// The session has come back: what waits for it stays saved until it is typed. Whether anything does.
+pub fn ManagedSessions.keep_waiting(mut m: ManagedSessions, session_id: str) -> bool needs { std.sys.Clock } {
+    let now = gasho.time.now_ms()
+    let any = false
+    let q = match m.queues.remove(session_id.clone()) { .Some(q) => move q, .None => { return false } }
+    for i in 0..q.len() {
+        if q[i].auto { continue }
+        if q[i].kept_at.is_none() { q[i].kept_at = .Some(now) }
+        any = true
+    }
+    let _ = m.queues.put(session_id.clone(), move q)
+    any
+}
+
+/// The input taken with `next` is dealt with. Whether it was one saved, so that the file changes.
+pub fn ManagedSessions.typed(mut m: ManagedSessions, session_id: str) -> bool {
+    m.typing.remove(session_id.clone()).is_some()
+}
+
+pub fn ManagedSessions.add(mut m: ManagedSessions, move s: ManagedSession) {
+    let id = s.session_id.clone()
+    put_session(mut m, move s)
+    claim(mut m, id)
+}
+
+/// `id` is a session's own now (an earlier conversation opened again): a session that had it before /clear lets it go.
+priv fn claim(mut m: ManagedSessions, id: str) {
+    for i in 0..m.list.len() {
+        if m.list[i].session_id == id { continue }
+        let prev: Vec<str> = match m.list[i].previous_ids { .Some(p) => p.clone(), .None => { continue } }
+        if !prev.contains(id.clone()) { continue }
+        let left = without(prev, id)
+        m.list[i].previous_ids = if left.is_empty() { .None } else { .Some(move left) }
+        let released: Vec<str> = []
+        if m.list[i].released_ids is .Some(r) { released = without(r, id) }
+        released.push(id.clone())
+        m.list[i].released_ids = .Some(latest(released))
+    }
+}
+
+priv fn without(ids: Vec<str>, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in ids {
+        if x != id { out.push(x.clone()) }
+    }
+    out
+}
+
+/// The latest MAX_PREVIOUS_IDS of `ids`.
+priv fn latest(ids: Vec<str>) -> Vec<str> {
+    let skip = if ids.len() > MAX_PREVIOUS_IDS { ids.len() - MAX_PREVIOUS_IDS } else { 0u64 }
+    let out: Vec<str> = []
+    for i in skip..ids.len() { out.push(ids[i].clone()) }
+    out
+}
+
+/// Whether a session kept here may still need the temporary folder of `id`: its own, an earlier one, or the one it was
+/// forked from.
+pub fn ManagedSessions.needs_tmp_of(m: ManagedSessions, id: str) -> bool {
+    if m.find(id).is_some() { return true }
+    for i in 0..m.list.len() {
+        if m.list[i].fork_of is .Some(f) {
+            if f == id { return true }
+        }
+        if m.list[i].released_ids is .Some(r) {
+            if r.contains(id.clone()) { return true }
+        }
+    }
+    false
+}
+
+/// Whether the name changed.
+pub fn ManagedSessions.set_name(mut m: ManagedSessions, session_id: str, name: str) -> bool {
+    let i = match m.index_of(session_id) { .Some(i) => i, .None => { return false } }
+    if m.list[i].name == name { return false }
+    m.list[i].name = name.clone()
+    true
+}
+
+/// The session is named now, so it no longer takes a name from its first message. Whether it was still to.
+pub fn ManagedSessions.named(mut m: ManagedSessions, session_id: str) -> bool {
+    let i = match m.index_of(session_id) { .Some(i) => i, .None => { return false } }
+    if !m.list[i].auto_name { return false }
+    m.list[i].auto_name = false
+    true
+}
+
+/// Takes waiting inputs off the queue that `matches`, except one whose Enter was pressed already. Returns how many were
+/// taken off.
+pub fn ManagedSessions.drop_where(mut m: ManagedSessions, session_id: str, matches: |QueuedInput| -> bool) -> u64 {
+    let q = match m.queues.remove(session_id.clone()) { .Some(q) => move q, .None => { return 0u64 } }
+    let left: Vec<QueuedInput> = []
+    let dropped: u64 = 0
+    for x in q {
+        if x.entered || !matches(x) { left.push(x.clone()) } else { dropped += 1 }
+    }
+    let _ = m.queues.put(session_id.clone(), move left)
+    dropped
+}
+
+pub fn ManagedSessions.remove(mut m: ManagedSessions, session_id: str) {
+    if m.index_of(session_id) is .Some(i) {
+        let _ = try m.list.remove(i)
+    }
+    let _ = m.queues.remove(session_id.clone())
+    let _ = m.typing.remove(session_id.clone())
+    let _ = m.expired.remove(session_id.clone())
+}
+
+/// The session goes on under the id `to` (see `previous_ids`), with its waiting inputs.
+pub fn ManagedSessions.rekey(mut m: ManagedSessions, from: str, to: str) -> bool {
+    if m.has(to) { return false }
+    let at = match m.index_of(from) { .Some(i) => i, .None => { return false } }
+    let s = m.list[at].clone()
+    let _ = try m.list.remove(at)
+    // Back to an earlier conversation (/resume): that id is the session's again, not an earlier one.
+    let prev: Vec<str> = []
+    if s.previous_ids is .Some(p) { prev = without(p, to) }
+    prev.push(from.clone())
+    s.previous_ids = .Some(latest(prev))
+    s.session_id = to.clone()
+    m.list.push(move s)
+    claim(mut m, to)
+    if m.queues.remove(from.clone()) is .Some(q) { let _ = m.queues.put(to.clone(), q.clone()) }
+    if m.typing.remove(from.clone()) is .Some(t) { let _ = m.typing.put(to.clone(), t.clone()) }
+    if m.expired.remove(from.clone()) is .Some(e) { let _ = m.expired.put(to.clone(), e.clone()) }
+    true
+}
+
+/// The inputs dropped as too old when the session was read from the file, taken to tell the screen once.
+pub fn ManagedSessions.take_expired(mut m: ManagedSessions, session_id: str) -> Vec<QueuedInput> {
+    match m.expired.remove(session_id.clone()) {
+        .Some(e) => move e
+        .None => Vec.new()
+    }
+}
+
+/// Puts an input on the queue; how many wait then.
+pub fn ManagedSessions.enqueue(mut m: ManagedSessions, session_id: str, move input: QueuedInput) -> u64 needs { std.sys.Clock } {
+    if !input.auto && input.saved_at.is_none() { input.saved_at = .Some(gasho.time.now_ms()) }
+    let q: Vec<QueuedInput> = match m.queues.remove(session_id.clone()) { .Some(q) => move q, .None => Vec.new() }
+    q.push(move input)
+    let n = q.len()
+    let _ = m.queues.put(session_id.clone(), move q)
+    n
+}
+
+/// Where the input to type next waits (None: none). While Claude works (`busy`), it is the first one not gasho-daemon's
+/// own, and only if it may be typed then and is not to be looked for in the transcript first.
+pub fn ManagedSessions.next_at(m: ManagedSessions, session_id: str, busy: bool) -> Option<u64> {
+    let q = match m.queues.get_cloned_str(session_id) { .Some(q) => move q, .None => { return .None } }
+    if !busy { return if q.is_empty() { .None } else { .Some(0u64) } }
+    for i in 0..q.len() {
+        if !q[i].auto {
+            return if q[i].while_busy && !q[i].recheck { .Some(i) } else { .None }
+        }
+    }
+    .None
+}
+
+/// Takes the input to type next off the queue (see `next_at`).
+pub fn ManagedSessions.next(mut m: ManagedSessions, session_id: str, busy: bool) -> Option<QueuedInput> {
+    let at = m.next_at(session_id, busy)?
+    let q = match m.queues.remove(session_id.clone()) { .Some(q) => move q, .None => { return .None } }
+    let item = q[at].clone()
+    let _ = try q.remove(at)
+    let _ = m.queues.put(session_id.clone(), move q)
+    if !item.auto { let _ = m.typing.put(session_id.clone(), item.clone()) }
+    .Some(move item)
+}
+
+/// The input being typed has changed (marked as begun, or to be typed from the start): it is saved so.
+pub fn ManagedSessions.typing_as(mut m: ManagedSessions, session_id: str, input: QueuedInput) {
+    if m.typing.contains(session_id.clone()) { let _ = m.typing.put(session_id.clone(), input.clone()) }
+}
+
+/// Puts an input back at the front, e.g. when sending it failed.
+pub fn ManagedSessions.unshift(mut m: ManagedSessions, session_id: str, move input: QueuedInput) {
+    let _ = m.typing.remove(session_id.clone())
+    let q: Vec<QueuedInput> = [move input]
+    if m.queues.remove(session_id.clone()) is .Some(old) {
+        for x in old { q.push(x.clone()) }
+    }
+    let _ = m.queues.put(session_id.clone(), move q)
+}
+
+pub fn ManagedSessions.pending(m: ManagedSessions, session_id: str) -> u64 {
+    match m.queues.get_cloned_str(session_id) { .Some(q) => q.len(), .None => 0u64 }
+}
+
+/// The input that is sent next, without taking it off the queue (peek_mut: change it and give it to `replace_head`).
+pub fn ManagedSessions.head(m: ManagedSessions, session_id: str) -> Option<QueuedInput> {
+    let q = match m.queues.get_cloned_str(session_id) { .Some(q) => move q, .None => { return .None } }
+    if q.is_empty() { return .None }
+    .Some(q[0].clone())
+}
+
+pub fn ManagedSessions.replace_head(mut m: ManagedSessions, session_id: str, move input: QueuedInput) {
+    let q = match m.queues.remove(session_id.clone()) { .Some(q) => move q, .None => { return } }
+    if !q.is_empty() { q[0] = move input }
+    let _ = m.queues.put(session_id.clone(), move q)
+}
+
+/// None of the inputs waiting asks for the orchestration tools any more.
+pub fn ManagedSessions.ask_no_orchestration(mut m: ManagedSessions, session_id: str) {
+    let q = match m.queues.remove(session_id.clone()) { .Some(q) => move q, .None => { return } }
+    for i in 0..q.len() { q[i].orchestration = false }
+    let _ = m.queues.put(session_id.clone(), move q)
+}
+
+/// The inputs waiting, the next first.
+pub fn ManagedSessions.waiting(m: ManagedSessions, session_id: str) -> Vec<QueuedInput> {
+    match m.queues.get_cloned_str(session_id) { .Some(q) => move q, .None => Vec.new() }
+}
+
+/// The inputs waiting that someone asked for (not gasho-daemon's own).
+pub fn ManagedSessions.pending_inputs(m: ManagedSessions, session_id: str) -> u64 {
+    let n: u64 = 0
+    for x in m.waiting(session_id) {
+        if !x.auto { n += 1 }
+    }
+    n
+}
+
+/// The session that started another, with the id it has now (launch.rs parent_now).
+pub fn parent_now(m: ManagedSessions, lb: gasho.proto.SessionParent) -> gasho.proto.SessionParent {
+    let id = match m.find(lb.session_id) { .Some(i) => m.list[i].session_id.clone(), .None => lb.session_id.clone() }
+    gasho.proto.SessionParent { cwd: lb.cwd.clone(), session_id: id }
+}
+
+// ---- commands, names and files ---------------------------------------------------------------------------------
+
+/// Claude Code's commands that open a panel in its terminal and wait there for the person, whatever follows them.
+/// /resume and /usage, refused too, have reasons of their own.
+pub const PANEL_COMMANDS: [str; 19] = ["help", "status", "permissions", "allowed-tools", "theme", "memory", "hooks", "rewind", "checkpoint", "undo", "skills", "release-notes", "privacy-settings", "feedback", "ide", "mobile", "ios", "android", "workflows"]
+
+/// …and those that open one only when nothing follows them.
+pub const BARE_PANEL_COMMANDS: [str; 8] = ["config", "settings", "mcp", "plugin", "plugins", "marketplace", "export", "add-dir"]
+
+/// Rust's char::is_whitespace (not JavaScript's: U+0085 is one, U+FEFF is not).
+priv fn rust_space(u: u32) -> bool {
+    if u == 0xFEFFu32 { return false }
+    u == 0x85u32 || gasho.js.is_space(u)
+}
+
+priv fn rust_trim_start(s: str) -> str {
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let u: u32 = d.c
+        if !rust_space(u) { break }
+        at = at + d.len
+    }
+    s[at..s.len()].clone()
+}
+
+priv fn rust_trim_end(s: str) -> str {
+    let end: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let u: u32 = d.c
+        if !rust_space(u) { end = at + d.len }
+        at = at + d.len
+    }
+    s[0..end].clone()
+}
+
+priv fn rust_trim(s: str) -> str {
+    rust_trim_end(rust_trim_start(s))
+}
+
+/// The pieces of `s` between white space (split_whitespace).
+priv fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let u: u32 = d.c
+        if rust_space(u) {
+            if at > start { out.push(s[start..at].clone()) }
+            start = at + d.len
+        }
+        at = at + d.len
+    }
+    if s.len() > start { out.push(s[start..s.len()].clone()) }
+    out
+}
+
+/// to_lowercase, as far as it can make the ASCII names compared with here: A to Z, the Kelvin sign and the dotted I.
+priv fn lower_name(s: str) -> str {
+    std.text.ascii_lower_str(s.replace("\u{212A}", "k").replace("\u{130}", "i\u{307}"))
+}
+
+priv fn one_of(word: str, list: [str]) -> bool {
+    for x in list {
+        if x == word { return true }
+    }
+    false
+}
+
+/// Why Gasho does not type a command, or None when the text can be sent.
+pub fn refused_command(text: str) -> Option<str> {
+    let t = rust_trim_start(text)
+    if !t.starts_with("/") { return .None }
+    let rest: str = t[1..t.len()].clone()
+    let cut = rest.len()
+    let after = rest.len()
+    let at: u64 = 0
+    while at < rest.len() {
+        let d = std.text.decode_char(rest, at)
+        let u: u32 = d.c
+        if rust_space(u) {
+            cut = at
+            after = at + d.len
+            break
+        }
+        at = at + d.len
+    }
+    let name = lower_name(rest[0..cut].clone())
+    let args: Vec<str> = []
+    for w in words(rest[after..rest.len()].clone()) { args.push(lower_name(w)) }
+    let ultracode = args.len() == 2 && args[0] == "ultracode" && (args[1] == "on" || args[1] == "off")
+    let instead = ""
+    if name == "model" {
+        instead = "入力欄のモデルの選択で切り替えてください。"
+    } else if name == "effort" && !ultracode {
+        instead = "入力欄の Effort のボタンで切り替えてください。"
+    } else if name == "fast" {
+        instead = "入力欄のツールのボタンで切り替えてください。"
+    } else if name == "resume" || name == "continue" {
+        // With an id, too: Gasho has not been checked to follow the session through a conversation opened in it.
+        instead = "Gasho の過去の会話から開いてください。"
+    } else if name == "usage" || name == "cost" || name == "stats" {
+        instead = "使用量は、セッションの画面のいちばん下の行で見てください。"
+    } else if one_of(name, PANEL_COMMANDS) {
+        instead = "ターミナルで送ってください。"
+    } else if args.is_empty() && one_of(name, BARE_PANEL_COMMANDS) {
+        return .Some("引数の無い /$name は Gasho から送れません。引数を付けるか、ターミナルで送ってください。")
+    } else {
+        return .None
+    }
+    .Some("/$name は Gasho から送れません。$instead")
+}
+
+/// Why an input in Claude Code's shell mode ("!" and a command, `body` trimmed) cannot be typed, or None.
+pub fn shell_input_problem(body: str, files: u64) -> Option<str> {
+    if !body.starts_with("!") { return .None }
+    if rust_trim(body[1..body.len()].clone()).is_empty() { return .Some("「!」のあとに、実行するコマンドを入れてください。".clone()) }
+    if files > 0 { return .Some("シェルのコマンド（「!」で始まる入力）には、ファイルを添付できません。".clone()) }
+    .None
+}
+
+/// A file name that is safe on disk and in an `@path` mention: letters (any script), digits, dot, dash and underscore;
+/// everything else becomes "_". The end of the name (with its extension) is kept when it is long.
+pub fn safe_file_name(name: str) -> str needs { gasho.c.C } {
+    let b = std.bytes.of_str(name)
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '\\' || b[i] == '/' { from = i + 1 }
+    }
+    let len = gasho.c.C.nfc(std.bytes.of_str(name[from..name.len()].clone()))
+    let out = Vec.filled<u8>(len, 0)
+    let _ = gasho.c.C.result_copy(mut out)
+    let nfc = std.text.from_utf8_lossy(out)
+    let cleaned = gasho.re.replace_all("[^\\p{L}\\p{N}._-]+", nfc, "_")
+    let start: u64 = 0
+    let c = std.bytes.of_str(cleaned)
+    while start < c.len() && (c[start] == '.' || c[start] == '_') { start += 1 }
+    // The last 100 UTF-16 units, as `slice(-100)` takes them.
+    let kept: str = cleaned[start..cleaned.len()].clone()
+    let drop: u64 = 0
+    while gasho.js.utf16_len(kept[drop..kept.len()].clone()) > 100 {
+        let d = std.text.decode_char(kept, drop)
+        drop = drop + d.len
+    }
+    if drop >= kept.len() { return "file".clone() }
+    kept[drop..kept.len()].clone()
+}
+
+/// Checks a session's name for Gasho and for Claude Code's /rename, which takes the rest of its line. Returns the name
+/// without spaces around it, or an error message.
+pub fn session_name(name: str) -> Result<str, str> {
+    let trimmed = rust_trim(name)
+    if trimmed.is_empty() { return .Err("名前を入れてください。".clone()) }
+    if gasho.js.utf16_len(trimmed) > MAX_SESSION_NAME { return .Err("名前は${MAX_SESSION_NAME}文字までです。") }
+    for ch in trimmed.chars() {
+        let u: u32 = ch
+        if u < 32 || (u >= 127 && u < 160) { return .Err("名前に改行や制御文字は使えません。".clone()) }
+    }
+    .Ok(trimmed)
+}
+
+/// The name of a fork, when none is given.
+pub fn fork_name(of: str) -> str {
+    name_with(of, " のフォーク")
+}
+
+/// The name of the session that goes on with the work of `of`: once, however often it is handed on.
+pub fn handoff_name(of: str) -> str {
+    let suffix = " の引き継ぎ"
+    let base: str = if of.ends_with(suffix) { of[0..(of.len() - suffix.len())].clone() } else { of.clone() }
+    name_with(base, suffix)
+}
+
+priv fn name_with(of: str, suffix: str) -> str {
+    let head = gasho.js.utf16_take(of, MAX_SESSION_NAME - gasho.js.utf16_len(suffix))
+    "${rust_trim_end(head)}$suffix"
+}
+
+/// What renames a session in Claude Code.
+pub fn rename_command(name: str) -> str {
+    "/rename $name"
+}
+
+/// Whether an input is a /rename (or its alias /name).
+pub fn is_rename(text: str) -> bool {
+    let t = rust_trim_start(text)
+    for c in ["/rename", "/name"] {
+        if t.starts_with(c) {
+            if t.len() == c.len() { return true }
+            let d = std.text.decode_char(t, c.len())
+            let u: u32 = d.c
+            if rust_space(u) { return true }
+        }
+    }
+    false
+}
+
+/// A few random bytes, as hex.
+pub fn random_hex(bytes: u64) -> str needs { std.sys.Random } {
+    let b: Vec<u8> = try { std.sys.Random.bytes(bytes)? } catch { _ => Vec.filled<u8>(bytes, 0) }
+    let hex = std.bytes.of_str("0123456789abcdef")
+    let out = ""
+    for i in 0..b.len() {
+        out.push_byte(hex[(b[i] >> 4u8).to_u64()])
+        out.push_byte(hex[(b[i] & 0x0f).to_u64()])
+    }
+    out
+}
+
+/// A v4 UUID (`randomUUID`).
+pub fn random_uuid() -> str needs { std.sys.Random } {
+    let h = random_hex(16u64)
+    let variants = ["8", "9", "a", "b"]
+    // The ASCII code of the digit, modulo 4.
+    let c = std.bytes.of_str(h)[16]
+    let variant = variants[c.to_u64() % 4u64]
+    "${h[0..8]}-${h[8..12]}-4${h[13..16]}-$variant${h[17..20]}-${h[20..32]}"
+}
+
+/// The name of a new session's terminal: "gasho-", the start of `label` in lowercase letters and digits, and a random
+/// suffix.
+pub fn terminal_name(label: str, suffix: Option<str>) -> str needs { std.sys.Random } {
+    let lowered = lower_name(label)
+    let slug = ""
+    let dash = false
+    for ch in lowered.chars() {
+        let u: u32 = ch
+        if (u >= 97 && u <= 122) || (u >= 48 && u <= 57) {
+            slug.push_byte(u.to_u8())
+            dash = false
+        } else if !dash {
+            slug.push("-")
+            dash = true
+        }
+    }
+    let b = std.bytes.of_str(slug)
+    let from: u64 = 0
+    let to = b.len()
+    while from < to && b[from] == '-' { from += 1 }
+    while to > from && b[to - 1] == '-' { to -= 1 }
+    if to - from > 24 { to = from + 24 }
+    let cut: str = if from < to { slug[from..to].clone() } else { "session".clone() }
+    let end: str = match suffix { .Some(s) => s.clone(), .None => random_hex(2u64) }
+    "gasho-$cut-$end"
+}
+
+/// Whether a process runs (`process.kill(pid, 0)`).
+pub fn is_alive(pid: i64) -> bool needs { gasho.c.C } {
+    if pid <= 0 || pid > 2147483647 { return false }
+    gasho.c.C.kill(pid.to_i32(), 0i32) == 0
+}
+
+/// Sends a signal to a process; nothing happens if it has ended.
+pub fn signal(pid: i64, sig: i32) needs { gasho.c.C } {
+    if pid > 0 && pid <= 2147483647 { let _ = gasho.c.C.kill(pid.to_i32(), sig) }
 }

@@ -83,10 +83,15 @@ pub fn on_control(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u
         .Ok(v) => v
         .Err(e) => { return .Some(gasho.control.failure(e.message)) }
     }
+    // Checked first, and only the fields of its op are kept (control.rs serve).
+    let request: gasho.json.Value = match try gasho.control.parse_request(request) {
+        .Ok(v) => v
+        .Err(e) => { return .Some(gasho.control.failure(e.message)) }
+    }
     let op = request.str_at("op") ?? "".clone()
-    if op.starts_with("worktree.") {
-        gasho.daemon.files.on_control(mut d, mut l, id, op, request)
-    } else if op.starts_with("session.") {
+    if op == gasho.control.SCREEN_CALL_OP {
+        gasho.daemon.screen.on_control(mut d, mut l, id, request)
+    } else if op.starts_with("session.") || op.starts_with("worktree.") || op.starts_with("schedule.") {
         gasho.daemon.sessions.on_control(mut d, mut l, id, op, request)
     } else {
         gasho.daemon.accounts.on_control(mut d, mut l, id, op, request)

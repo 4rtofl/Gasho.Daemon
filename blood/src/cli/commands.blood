@@ -93,11 +93,11 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
         if args.len() < 3 { fail usage_error() }
         relay(args[2].clone())
     } else if name == "session" {
-        for known in ["launch", "fork", "send", "answer", "wait", "list", "scheduled", "unschedule", "remove", "interrupt", "rename", "handoff", "pin", "delegate", "report"] {
-            // unported: session subcommands (control.rs's session_command)
-            if second == known { fail Failed { message: "unported: session $second" } }
+        let rest: Vec<str> = Vec.new()
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        try { gasho.control.session_main(state_dir(), rest)? } catch {
+            gasho.control.Failed { message } => { fail Failed { message: message.clone() } }
         }
-        fail Failed { message: "usage: gasho-daemon\n$SESSION_USAGE" }
     } else if name == "worktree" {
         let rest: Vec<str> = Vec.new()
         for i in 1..args.len() { rest.push(args[i].clone()) }

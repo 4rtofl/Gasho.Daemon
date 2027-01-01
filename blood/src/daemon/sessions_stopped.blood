@@ -1,0 +1,302 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The sessions that stopped, as the events that start an automation (daemon/stopped.rs, `--on session`;
+// 4rtofl/Gasho.Epic#1251): one that asks a question that can be answered from Gasho, and one whose turn ended. The
+// question is read, at each look, from what the screens show of it; the end of a turn is noted as its Stop hook comes,
+// for only that has the reply. Both are kept with the events done with (gasho.automations.Events), so that a restart of
+// gasho-daemon neither loses one nor starts a session on it again. Without an enabled automation of such a trigger,
+// nothing is noted nor read.
+//
+// Left out: the sessions Gasho did not start, those an automation started and those of an automation's conversation
+// (else one answering another could go on forever), a turn that ended with `gasho-daemon session wait`, and a permission
+// or a plan to approve, which only the person answers.
+
+namespace gasho.daemon.sessions
+
+/// A Stop this soon after another is the same end of a turn: the person's own hooks bring it to Gasho as well as the one
+/// its sessions have.
+const SAME_STOP_MS: i64 = 10000
+
+/// An event and the automation it starts (daemon/automations.rs Due).
+pub struct Due {
+    pub automation: str
+    pub event: gasho.automations.Event
+}
+
+/// The automations, read from the state folder at the first use.
+pub fn load_automations(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if d.sessions.run.automations_loaded { return }
+    d.sessions.run.automations_loaded = true
+    let dir = d.sessions.run.automations.dir.clone()
+    d.sessions.run.automations = gasho.automations.load_store(dir)
+}
+
+/// What `--body` is looked for in, and what tells a question from the next one: the words of all it asks.
+priv fn asked_text(questions: Vec<gasho.proto.AskedQuestion>) -> str {
+    let texts: Vec<str> = []
+    for q in questions { texts.push(q.question.clone()) }
+    std.text.join(texts, "\n")
+}
+
+/// The ids of the enabled automations that start on a session that stopped so.
+priv fn automations_of_stops(mut d: gasho.daemon.Daemon, how: gasho.proto.AutomationSessionState) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    load_automations(mut d)
+    let out: Vec<str> = []
+    for a in d.sessions.run.automations.automations {
+        if !a.enabled { continue }
+        let t = match gasho.automations.definition(a) { .Some(t) => t, .None => { continue } }
+        match t {
+            .Session(s) => {
+                let right = match s.state { .Some(x) => x == how, .None => true }
+                if right { out.push(a.id.clone()) }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn automation_of(d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.Automation> {
+    for a in d.sessions.run.automations.automations {
+        if a.id == id { return .Some(a.clone()) }
+    }
+    .None
+}
+
+priv fn starts_on(d: gasho.daemon.Daemon, id: str, e: gasho.automations.Event) -> bool needs { std.sys.Fs } {
+    match automation_of(d, id) {
+        .Some(a) => match a.trigger {
+            .Some(t) => gasho.automations.matches(t, e)
+            .None => false
+        }
+        .None => false
+    }
+}
+
+priv fn kept_at(d: gasho.daemon.Daemon, session_id: str) -> Option<u64> {
+    for i in 0..d.sessions.managed.list.len() {
+        if d.sessions.managed.list[i].session_id == session_id { return .Some(i) }
+    }
+    .None
+}
+
+/// daemon/automations.rs reaction_that_started: the automation that started the conversation `session_id` when it ran,
+/// that of the session Gasho keeps of it, else that of a run kept that started it.
+pub fn reaction_that_started(mut d: gasho.daemon.Daemon, session_id: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    load_automations(mut d)
+    if d.sessions.managed.find(session_id) is .Some(k) {
+        if d.sessions.managed.list[k].reaction_id is .Some(id) { return .Some(id.clone()) }
+    }
+    d.sessions.run.automations.started_by(session_id)
+}
+
+/// The session `session_id` that stopped so at `at`, as an event; `body` is its question or its reply. None for a
+/// session whose stops start nothing.
+priv fn stop_event(mut d: gasho.daemon.Daemon, session_id: str, how: gasho.proto.AutomationSessionState, at: i64, body: str) -> Option<gasho.automations.Event> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let k = match kept_at(d, session_id) { .Some(k) => k, .None => { return .None } }
+    let cwd = d.sessions.managed.list[k].cwd.clone()
+    let name = d.sessions.managed.list[k].name.clone()
+    if gasho.automations.reaction_of_folder(d.cfg, cwd).is_some() || reaction_that_started(mut d, session_id).is_some() { return .None }
+    let state = gasho.automations.session_state_word(how)
+    .Some(gasho.automations.Event {
+        key: "session:$session_id:$state:$at",
+        kind: .Session,
+        at: at,
+        title: .Some(move name),
+        state: .Some(move state),
+        body: .Some(body.clone()),
+        session_id: .Some(session_id.clone()),
+        cwd: .Some(move cwd),
+    })
+}
+
+priv fn same_turn(a: Option<gasho.automations.EndedTurn>, b: Option<gasho.automations.EndedTurn>) -> bool {
+    match a {
+        .Some(x) => match b {
+            .Some(y) => x.at == y.at && x.automations == y.automations
+            .None => false
+        }
+        .None => b.is_none()
+    }
+}
+
+priv fn turn_of(d: gasho.daemon.Daemon, session_id: str) -> Option<gasho.automations.EndedTurn> {
+    d.sessions.run.automations.events.ended.get_cloned_str(session_id)
+}
+
+/// A turn of a session ended (its Stop hook, with Claude's reply): noted with the automations that start on it. A turn
+/// that a Stop hook has go on ends once more: the last reply is what counts, and it is still the one turn.
+pub fn note_stop(mut d: gasho.daemon.Daemon, session_id: str, payload: gasho.json.Value) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let automations = automations_of_stops(mut d, .Ended)
+    if automations.is_empty() { return }
+    let now = gasho.time.now_ms()
+    let before = turn_of(d, session_id)
+    let goes_on = match payload.get("stop_hook_active") { .Some(v) => v.as_bool() == .Some(true), .None => false }
+    let at = match before {
+        .Some(t) => if goes_on || now - t.at < SAME_STOP_MS { t.at } else { now }
+        .None => now
+    }
+    let reply = payload.str_at("last_assistant_message") ?? "".clone()
+    let turn: Option<gasho.automations.EndedTurn> = .None
+    if awaiting_of(d, session_id).is_none() {
+        if stop_event(mut d, session_id, .Ended, at, reply) is .Some(e) {
+            let starting: Vec<str> = []
+            for a in automations {
+                if starts_on(d, a, e) { starting.push(a.clone()) }
+            }
+            turn = .Some(gasho.automations.EndedTurn { at: at, automations: move starting })
+        }
+    }
+    if same_turn(turn, before) { return }
+    match move turn {
+        .Some(t) => { let _ = d.sessions.run.automations.events.ended.put(session_id.clone(), move t) }
+        .None => { let _ = d.sessions.run.automations.events.ended.remove(session_id) }
+    }
+    d.sessions.run.automations.save_events()
+}
+
+/// A turn of the session started: how it stopped before is over.
+pub fn forget_turn(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    load_automations(mut d)
+    let ended = d.sessions.run.automations.events.ended.remove(session_id).is_some()
+    let asked = d.sessions.run.automations.events.asked.remove(session_id).is_some()
+    if ended || asked { d.sessions.run.automations.save_events() }
+}
+
+/// The question a session asks now, while it can be answered from Gasho.
+priv fn open_question_now(mut d: gasho.daemon.Daemon, session_id: str) -> Option<gasho.automations.OpenQuestion> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let r = match question_of(mut d, session_id) { .Some(r) => r, .None => { return .None } }
+    if r.unanswerable.is_some() { return .None }
+    let text = match r.questions { .Some(q) => asked_text(q), .None => { return .None } }
+    let call: Option<str> = .None
+    if d.sessions.busy.asked.get_view(session_id) is .Some(a) {
+        if a.question is .Some(q) {
+            if gasho.sessions.permissions.asked_questions(q.input) is .Some(x) {
+                if asked_text(x) == text { call = .Some(q.tool_use_id.clone()) }
+            }
+        }
+    }
+    let request: Option<str> = if r.id.starts_with(gasho.sessions.permissions.OPEN_QUESTION) { .None } else { .Some(r.id.clone()) }
+    // The transcript may not tell when.
+    let at = if r.at > 0i64 { r.at } else { gasho.time.now_ms() }
+    .Some(gasho.automations.OpenQuestion { at: at, text: move text, request: move request, call: move call })
+}
+
+priv fn same_seen(a: gasho.automations.OpenQuestion, b: gasho.automations.OpenQuestion) -> bool {
+    a.at == b.at && a.text == b.text && a.request == b.request && a.call == b.call
+}
+
+/// The question as it was first seen, with what is known of it now; kept so.
+priv fn known_question(mut d: gasho.daemon.Daemon, session_id: str, move q: gasho.automations.OpenQuestion) -> gasho.automations.OpenQuestion needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    let before: Option<gasho.automations.OpenQuestion> = d.sessions.run.automations.events.asked.get_cloned_str(session_id)
+    let known = match before {
+        .Some(b) => if b.same(q) {
+            gasho.automations.OpenQuestion {
+                at: b.at,
+                text: q.text.clone(),
+                request: if q.request.is_some() { q.request.clone() } else { b.request.clone() },
+                call: if q.call.is_some() { q.call.clone() } else { b.call.clone() },
+            }
+        } else {
+            q.clone()
+        }
+        .None => q.clone()
+    }
+    let kept = match before { .Some(b) => same_seen(b, known), .None => false }
+    if !kept {
+        let _ = d.sessions.run.automations.events.asked.put(session_id.clone(), known.clone())
+        d.sessions.run.automations.save_events()
+    }
+    known
+}
+
+priv fn done_key(mut d: gasho.daemon.Daemon, automation: str, event: str) -> bool {
+    d.sessions.run.automations.events.done.contains_str(gasho.automations.Events.key(automation, event))
+}
+
+/// The sessions that stopped and start an enabled automation not done with that yet, the oldest first.
+pub fn stopped_sessions(mut d: gasho.daemon.Daemon, now: i64) -> Vec<Due> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let found: Vec<Due> = Vec.new()
+    let on_question = automations_of_stops(mut d, .Question)
+    if !on_question.is_empty() {
+        let ids: Vec<str> = []
+        for i in 0..d.sessions.managed.list.len() { ids.push(d.sessions.managed.list[i].session_id.clone()) }
+        for id in ids {
+            let q = match open_question_now(mut d, id) { .Some(q) => move q, .None => { continue } }
+            let q = known_question(mut d, id, move q)
+            let e = match stop_event(mut d, id, .Question, q.at, q.text) { .Some(e) => move e, .None => { continue } }
+            for a in on_question {
+                if starts_on(d, a, e) { found.push(Due { automation: a.clone(), event: e.clone() }) }
+            }
+        }
+    }
+    let on_ended = automations_of_stops(mut d, .Ended)
+    if !on_ended.is_empty() {
+        let ids: Vec<str> = []
+        for k in d.sessions.run.automations.events.ended.keys_view() { ids.push(k.clone()) }
+        ids.sort()
+        for id in ids {
+            let turn = match turn_of(d, id) { .Some(t) => move t, .None => { continue } }
+            let e = match stop_event(mut d, id, .Ended, turn.at, "") { .Some(e) => move e, .None => { continue } }
+            for a in on_ended {
+                if turn.automations.contains(a) { found.push(Due { automation: a.clone(), event: e.clone() }) }
+            }
+        }
+    }
+    // The oldest first (stable).
+    let due: Vec<Due> = Vec.new()
+    for f in move found {
+        let since = match automation_of(d, f.automation) { .Some(a) => a.active_since, .None => { continue } }
+        // What is done with is forgotten after KEPT_MS.
+        let floor = if since > now - gasho.automations.KEPT_MS { since } else { now - gasho.automations.KEPT_MS }
+        if f.event.at < floor || done_key(mut d, f.automation, f.event.key) { continue }
+        let k: u64 = 0u64
+        while k < due.len() && due[k].event.at <= f.event.at { k += 1u64 }
+        let _ = try due.insert(k, move f)
+    }
+    due
+}
+
+/// What still_stopped can tell without reading Claude Code's status.
+pub enum Still {
+    Told(bool)
+    /// It stands if the Claude Code of `pid` is idle (still_stopped_idle).
+    Check(i64)
+}
+
+/// Whether the session of `e` (one of stopped_sessions) still stands as it stopped: the same question is open, or no
+/// turn has started since and Claude is done. One that a Stop hook has go on is not done yet, and is looked at again.
+pub fn still_stopped(mut d: gasho.daemon.Daemon, e: gasho.automations.Event) -> Still needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let id = match e.session_id { .Some(i) => i.clone(), .None => { return .Told(false) } }
+    if e.state == .Some(gasho.automations.session_state_word(.Question)) {
+        let q = match open_question_now(mut d, id) { .Some(q) => move q, .None => { return .Told(false) } }
+        return match d.sessions.run.automations.events.asked.get_view(id) {
+            .Some(known) => .Told(known.at == e.at && known.same(q))
+            .None => .Told(false)
+        }
+    }
+    let k = match kept_at(d, id) { .Some(k) => k, .None => { return .Told(false) } }
+    // A message from Gasho waits to be typed: the person has answered.
+    if d.sessions.managed.pending(id) > 0u64 { return .Told(false) }
+    // None for a hibernated session: it has no Claude Code, and has not gone on.
+    if d.sessions.managed.list[k].hibernated.is_none() { return .Check(d.sessions.managed.list[k].pid) }
+    .Told(still_noted(d, id, e.at))
+}
+
+priv fn still_noted(d: gasho.daemon.Daemon, id: str, at: i64) -> bool {
+    match turn_of(d, id) {
+        .Some(t) => t.at == at
+        .None => false
+    }
+}
+
+/// The rest of still_stopped, once the status of the pid it asked for is read.
+pub fn still_stopped_idle(d: gasho.daemon.Daemon, e: gasho.automations.Event, status: Option<gasho.proto.SessionStatus>) -> bool {
+    if status != .Some(.Idle) { return false }
+    match e.session_id {
+        .Some(id) => still_noted(d, id, e.at)
+        .None => false
+    }
+}

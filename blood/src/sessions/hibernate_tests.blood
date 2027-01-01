@@ -1,0 +1,187 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of hibernate.rs (its permission-mode test is in screen_tests.blood).
+
+namespace gasho.hibernate
+
+const HOUR: i64 = 3600000
+const NOW: i64 = 1800000000000
+
+priv fn facts() -> HibernateFacts {
+    HibernateFacts {
+        zellij: false,
+        resumable: true,
+        status: "idle".clone(),
+        claude_status: .Some("idle".clone()),
+        background: 0u64,
+        pending_inputs: 0u64,
+        permission_requests: 0u64,
+        question: false,
+        operating: false,
+        scheduled: false,
+        typed: .Some("".clone()),
+        attached: false,
+        permission_mode: .Some("auto".clone()),
+        activity: [.Some(NOW - 2 * HOUR)],
+    }
+}
+
+/// Used a moment ago, with its terminal open and something typed in its prompt box.
+priv fn idle_used() -> HibernateFacts {
+    let f = facts()
+    f.activity = [.Some(NOW - 1000)]
+    f.attached = true
+    f.typed = .Some("打ちかけ".clone())
+    f
+}
+
+priv fn refused(f: HibernateFacts, why: str) -> bool {
+    switch_refused(f) == .Some(why.clone())
+}
+
+// Rust: hibernate::tests::a_switch_of_account_is_refused_while_a_turn_runs_or_work_waits_but_not_for_being_used_lately
+test "a switch of account is refused while a turn runs or work waits but not for being used lately" {
+    let idle = idle_used()
+    assert switch_refused(idle).is_none()
+    assert !may_hibernate(idle, NOW, HOUR)
+    // A turn: working, asking for a permission or a question, or Gasho typing into it.
+    for status in ["busy".clone(), "waiting".clone(), "unknown".clone()] {
+        let f = idle_used()
+        f.status = status.clone()
+        assert refused(f, SWITCH_IN_TURN)
+    }
+    let a = idle_used()
+    a.claude_status = .Some("busy".clone())
+    assert refused(a, SWITCH_IN_TURN)
+    let b = idle_used()
+    b.permission_requests = 1u64
+    assert refused(b, SWITCH_IN_TURN)
+    let c = idle_used()
+    c.question = true
+    assert refused(c, SWITCH_IN_TURN)
+    let d = idle_used()
+    d.operating = true
+    assert refused(d, SWITCH_IN_TURN)
+    // What would be lost with its Claude Code.
+    let e = idle_used()
+    e.pending_inputs = 1u64
+    assert refused(e, SWITCH_INPUT_WAITS)
+    let f = idle_used()
+    f.background = 1u64
+    assert refused(f, SWITCH_BACKGROUND)
+    let g = idle_used()
+    g.claude_status = .Some("shell".clone())
+    assert refused(g, SWITCH_BACKGROUND)
+    let h = idle_used()
+    h.scheduled = true
+    assert refused(h, SWITCH_SCHEDULED)
+    // What cannot come back as it was.
+    let i = idle_used()
+    i.resumable = false
+    assert refused(i, SWITCH_NO_CONVERSATION)
+    let j = idle_used()
+    j.permission_mode = .None
+    assert refused(j, SWITCH_NO_MODE)
+    let k = idle_used()
+    k.zellij = true
+    assert refused(k, SWITCH_OLD_TERMINAL)
+}
+
+// Rust: hibernate::tests::the_time_before_hibernating_is_90_minutes_can_be_changed_down_to_an_hour_and_hibernating_can_be_turned_off
+test "the time before hibernating is 90 minutes can be changed down to an hour and hibernating can be turned off" {
+    assert DEFAULT_HIBERNATE_MINUTES == 90.0
+    assert MIN_HIBERNATE_MINUTES == 60.0
+    assert gasho.config.hibernate_after_ms(.None, .None) == .Some(90i64 * 60000)
+    assert gasho.config.hibernate_after_ms(.None, .Some("120".clone())) == .Some(120i64 * 60000)
+    assert gasho.config.hibernate_after_ms(.None, .Some("5".clone())) == .Some(60i64 * 60000)
+    assert gasho.config.hibernate_after_ms(.None, .Some("soon".clone())) == .Some(90i64 * 60000)
+    assert gasho.config.hibernate_after_ms(.Some("off".clone()), .None).is_none()
+    assert gasho.config.hibernate_after_ms(.Some("OFF".clone()), .Some("120".clone())).is_none()
+}
+
+priv fn with_activity(activity: Vec<Option<i64>>) -> HibernateFacts {
+    let f = facts()
+    f.activity = activity.clone()
+    f
+}
+
+// Rust: hibernate::tests::a_session_left_alone_long_enough_is_hibernated_and_the_latest_activity_of_any_source_counts
+test "a session left alone long enough is hibernated and the latest activity of any source counts" {
+    assert may_hibernate(facts(), NOW, HOUR)
+    assert may_hibernate(with_activity([.Some(NOW - HOUR)]), NOW, HOUR)
+    assert !may_hibernate(with_activity([.Some(NOW - HOUR + 1)]), NOW, HOUR)
+    assert !may_hibernate(with_activity([.Some(NOW - 5 * HOUR), .None, .Some(NOW - 60000)]), NOW, HOUR)
+    assert !may_hibernate(with_activity([.None]), NOW, HOUR)
+}
+
+priv fn kept_for(what: u64) -> HibernateFacts {
+    let f = facts()
+    if what == 0 { f.zellij = true }
+    if what == 1 { f.resumable = false }
+    if what == 2 { f.status = "busy".clone() }
+    if what == 3 { f.status = "waiting".clone() }
+    if what == 4 { f.status = "unknown".clone() }
+    if what == 5 { f.claude_status = .Some("shell".clone()) }
+    if what == 6 { f.background = 1u64 }
+    if what == 7 { f.pending_inputs = 1u64 }
+    if what == 8 { f.permission_requests = 1u64 }
+    if what == 9 { f.question = true }
+    if what == 10 { f.operating = true }
+    if what == 11 { f.scheduled = true }
+    if what == 12 { f.typed = .Some("書きかけ".clone()) }
+    if what == 13 { f.typed = .None }
+    if what == 14 { f.attached = true }
+    if what == 15 { f.permission_mode = .None }
+    f
+}
+
+// Rust: hibernate::tests::a_session_that_is_used_or_cannot_come_back_as_it_was_is_not_hibernated
+test "a session that is used or cannot come back as it was is not hibernated" {
+    for i in 0..16u64 {
+        assert !may_hibernate(kept_for(i), NOW, HOUR)
+    }
+}
+
+priv fn flag_is(name: str, want: str) -> bool needs { gasho.c.C } {
+    model_flag(.Some(name.clone())) == .Some(want.clone())
+}
+
+priv fn args_of(model: Option<str>, effort: Option<str>, mode: Option<str>) -> str needs { gasho.c.C } {
+    std.text.join(resume_args("id", ResumeState { model: model.clone(), effort: effort.clone(), permission_mode: mode.clone() }), " ")
+}
+
+// Rust: hibernate::tests::a_resume_names_the_model_and_effort_level_the_session_had_for_claude_code_does_not_keep_them
+test "a resume names the model and effort level the session had for claude code does not keep them" {
+    provide { gasho.c.C } {
+        assert flag_is("Opus 5.5", "claude-opus-5-5")
+        assert flag_is("Haiku 5.5", "claude-haiku-5-5")
+        assert flag_is("Sonnet 4", "claude-sonnet-4")
+        assert flag_is("Opus 4.6 (1M context)", "claude-opus-4-6[1m]")
+        assert flag_is("Sonnet 5.5 (default)", "claude-sonnet-5-5")
+        assert model_flag(.Some("<synthetic>".clone())).is_none()
+        assert model_flag(.None).is_none()
+        assert args_of(.Some("Sonnet 5.5".clone()), .Some("xhigh".clone()), .None) == "--resume id --model claude-sonnet-5-5 --effort xhigh"
+        assert args_of(.None, .None, .None) == "--resume id"
+        assert args_of(.None, .None, .Some("plan".clone())) == "--resume id --permission-mode plan"
+    }
+}
+
+priv fn resumed_flag(current: str, named: Vec<Option<str>>) -> str needs { gasho.c.C } {
+    model_flag(resume_model(.Some(current.clone()), named)) ?? "none".clone()
+}
+
+// Rust: hibernate::tests::a_resume_keeps_the_1m_context_window_that_a_replys_record_does_not_mention
+test "a resume keeps the 1m context window that a replys record does not mention" {
+    provide { gasho.c.C } {
+        let full = "Opus 4.6 (1M context)"
+        assert resumed_flag("Opus 4.6", [.Some(full.clone())]) == "claude-opus-4-6[1m]"
+        assert resumed_flag("Opus 4.6", [.None, .Some(full.clone())]) == "claude-opus-4-6[1m]"
+        // The latest full name wins over the banner from when it started.
+        assert resumed_flag("Opus 4.6", [.Some("Opus 4.6".clone()), .Some(full.clone())]) == "claude-opus-4-6"
+        // Named for another model: nothing to go by.
+        assert resumed_flag("Sonnet 5.5", [.Some(full.clone())]) == "claude-sonnet-5-5"
+        assert resume_model(.None, [.Some(full.clone())]).is_none()
+    }
+}

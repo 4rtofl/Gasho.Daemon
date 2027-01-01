@@ -30,6 +30,7 @@ pub fn serve(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         .Page { request_id, session_id, before, limit, turns } => answer_page(mut d, mut l, request_id, session_id, before, limit, turns)
         .Skills { request_id, session_id } => answer_skills(mut d, request_id, session_id)
         .List { id, fresh } => answer_list(mut d, mut l, id, fresh)
+        .Ticket(t) => { let _ = d.sessions.launch.waited.insert(t) }
         .Nothing => {}
     }
 }
@@ -130,16 +131,20 @@ priv fn answer_skills(mut d: gasho.daemon.Daemon, request_id: str, session_id: s
         }
     }
     let worktree: Option<gasho.proto.SessionWorktree> = match d.sessions.tracked[t].worktree { .Some(w) => .Some(w.clone()), .None => .None }
-    // unported: the claude.ai account of the session's account, and the plugin dir of the sessions Gasho starts.
+    // unported: the claude.ai account of the session's account.
+    // The sessions Gasho starts load its plugin (session_args.rs).
+    let plugin_dirs: Vec<str> = []
+    if managed_has(d, session_id) {
+        if d.sessions.launch.plugin_dir is .Some(p) { plugin_dirs.push(p.clone()) }
+    }
     let claude_json = gasho.util.join(gasho.util.home_dir(), ".claude.json")
     let places = gasho.sessions.skills.SkillPlaces {
         claude_dir: d.cfg.claude_dir.clone(),
         claude_json: move claude_json,
         cwd: d.sessions.tracked[t].cwd.clone(),
         worktree: move worktree,
-        plugin_dirs: Vec.new(),
+        plugin_dirs: move plugin_dirs,
     }
-    if managed_has(d, session_id) { note_unported(mut d, "the plugin folder of a session Gasho started, in session.skills") }
     let skills = gasho.sessions.skills.list_skills(places)
     let result = ok_result()
     result.skills = .Some(move skills)
@@ -160,7 +165,7 @@ struct HistoryJob {
 priv fn history_work(move job: HistoryJob) needs { std.sys.Fs, gasho.c.C } {
     let HistoryJob { post, request_id, claude_dir, folder, subfolders, open } = move job
     let found = gasho.sessions.history.past_conversations(claude_dir, folder, subfolders, open, gasho.sessions.history.HISTORY_LIMIT)
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.History { request_id: request_id, conversations: move found }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.History { request_id: request_id, conversations: move found }), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 
@@ -208,7 +213,7 @@ priv fn usage_work(move job: UsageJob) needs { std.sys.Fs, std.sys.Process, std.
         .Ok(a) => (Option.Some(move a), "".clone())
         .Err(e) => (Option.None, move e)
     }
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Usage { account: account, run: run, asked: move asked, error: move error }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Usage { account: account, run: run, asked: move asked, error: move error }), { move e => gasho.daemon.drop_event(move e) })
     gasho.sessions.plan_usage.reap(move reaper)
     gasho.rt.done(move post)
 }
@@ -345,8 +350,8 @@ pub fn files_now(mut d: gasho.daemon.Daemon) -> Option<Map<str, FileSays>> needs
     let files: Map<str, FileSays> = Map.new()
     let ids: Vec<str> = []
     let pids: Vec<i64> = []
-    for m in d.sessions.managed {
-        if !m.hibernated {
+    for m in d.sessions.managed.list {
+        if m.hibernated.is_none() {
             ids.push(m.session_id.clone())
             pids.push(m.pid)
         }
@@ -404,9 +409,8 @@ priv fn sessions_line(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> 
 
 /// The sessions Gasho started, under the names `claude agents` (and so ListAgents) shows.
 pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSays>) -> Vec<gasho.json.Value> needs { std.sys.Fs } {
-    // unported: the parents of subtasks (parent_now), chrome, profile, reactionId, and the sessions of Codex and the
-    // agents over ACP.
-    note_unported(mut d, "chrome, profile, reactionId, launchedBy and the other agents in session.list")
+    // unported: the sessions of Codex and the agents over ACP.
+    note_unported(mut d, "the other agents in session.list")
     let copy = d.sessions.tracked.clone()
     // What the files say now is what the sessions wait on now.
     for i in 0..copy.len() {
@@ -416,8 +420,8 @@ pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSay
     }
     let asked = requests_in(mut d, move copy)
     let out: Vec<gasho.json.Value> = []
-    for k in 0..d.sessions.managed.len() {
-        let id = d.sessions.managed[k].session_id.clone()
+    for k in 0..d.sessions.managed.list.len() {
+        let id = d.sessions.managed.list[k].session_id.clone()
         let t = tracked_index(d, id)
         let file_name: Option<str> = .None
         let file_status: Option<gasho.proto.SessionStatus> = .None
@@ -431,31 +435,34 @@ pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSay
         }
         let listed: Option<str> = match move file_name { .Some(n) => .Some(move n), .None => move tracked_name }
         let listed: Option<str> = match move listed { .Some(n) => if n.is_empty() { .None } else { .Some(move n) }, .None => .None }
-        let name = match move listed { .Some(n) => move n, .None => d.sessions.managed[k].name.clone() }
+        let name = match move listed { .Some(n) => move n, .None => d.sessions.managed.list[k].name.clone() }
         let o = gasho.json.object_new()
         o.set("sessionId", gasho.json.text(id))
-        if !d.sessions.managed[k].previous_ids.is_empty() {
-            let ids: Vec<gasho.json.Value> = []
-            for p in d.sessions.managed[k].previous_ids { ids.push(gasho.json.text(p)) }
-            o.set("previousSessionIds", gasho.json.Value.Arr(move ids))
+        if d.sessions.managed.list[k].previous_ids is .Some(previous) {
+            if !previous.is_empty() {
+                let ids: Vec<gasho.json.Value> = []
+                for p in previous { ids.push(gasho.json.text(p)) }
+                o.set("previousSessionIds", gasho.json.Value.Arr(move ids))
+            }
         }
         o.set("name", gasho.json.text(name))
-        if name != d.sessions.managed[k].name { o.set("gashoName", gasho.json.text(d.sessions.managed[k].name)) }
-        o.set("cwd", gasho.json.text(d.sessions.managed[k].cwd))
+        if name != d.sessions.managed.list[k].name { o.set("gashoName", gasho.json.text(d.sessions.managed.list[k].name)) }
+        o.set("cwd", gasho.json.text(d.sessions.managed.list[k].cwd))
         o.set("agent", gasho.json.text("claude"))
-        o.set("terminal", gasho.json.text(d.sessions.managed[k].terminal))
-        if d.sessions.managed[k].account is .Some(a) { o.set("account", gasho.json.text(a)) }
+        o.set("terminal", gasho.json.text(d.sessions.managed.list[k].terminal))
+        if d.sessions.managed.list[k].chrome { o.set("chrome", gasho.json.Value.Bool(true)) }
+        if d.sessions.managed.list[k].profile_of() is .Some(p) { o.set("profile", gasho.json.text(gasho.sessions.chat.word_of(p))) }
+        if d.sessions.managed.list[k].account is .Some(a) { o.set("account", gasho.json.text(a)) }
+        if d.sessions.managed.list[k].reaction_id is .Some(r) { o.set("reactionId", gasho.json.text(r)) }
         let status: gasho.proto.SessionStatus = match file_status {
             .Some(s) => s
             .None => match t { .Some(i) => d.sessions.tracked[i].status, .None => .Unknown }
         }
         o.set("status", gasho.proto.SessionStatus.write(status))
-        let pending: u64 = 0
-        for q in d.sessions.managed[k].queue {
-            if !q.auto { pending += 1 }
-        }
+        let pending = d.sessions.managed.pending_inputs(id)
         if pending > 0 { o.set("pendingInputs", gasho.json.num(pending.to_i64())) }
-        if !gasho.fsx.exists(d.sessions.managed[k].cwd) { o.set("cwdMissing", gasho.json.Value.Bool(true)) }
+        if !gasho.fsx.exists(d.sessions.managed.list[k].cwd) { o.set("cwdMissing", gasho.json.Value.Bool(true)) }
+        if d.sessions.managed.list[k].launched_by is .Some(lb) { o.set("launchedBy", gasho.json.text(gasho.managed.parent_now(d.sessions.managed, lb).session_id)) }
         if d.sessions.awaiting.get_view(id) is .Some(a) { o.set("awaiting", gasho.proto.SessionAwaiting.write(a)) }
         let requests = match asked.remove(id.clone()) { .Some(r) => move r, .None => Vec.new() }
         if listed_asks(mut d, id, requests) is .Some(a) { o.set("asks", gasho.json.Value.Arr(a.clone())) }

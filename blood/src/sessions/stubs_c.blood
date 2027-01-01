@@ -8,8 +8,7 @@ namespace gasho.sessions.stubs_c
 
 /// Whether a process with this id exists and may be signalled (managed.rs).
 pub fn is_alive(pid: i64) -> bool needs { gasho.c.C } {
-    if pid <= 0 || pid > 2147483647 { return false }
-    gasho.c.C.kill(pid.to_i32(), 0i32) == 0
+    gasho.managed.is_alive(pid)
 }
 
 /// An API connection's environment (accounts/api.rs).

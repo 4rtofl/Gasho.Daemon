@@ -12,6 +12,9 @@ pub linear struct HookListeners {
     ways: Vec<gasho.hooks.Via>
     /// When the last rejected request was logged (std.sys.Clock.now).
     rejected_at: u64
+    /// Why the socket or the port could not be listened on (daemon.status).
+    socket_error: Option<str>
+    port_error: Option<str>
 }
 
 /// Err: another gasho-daemon runs with this state folder. Without the socket or the port the daemon goes on.
@@ -29,7 +32,10 @@ pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.confi
     }
     let listeners: Vec<gasho.listen.Listener> = Vec.new()
     let ways: Vec<gasho.hooks.Via> = Vec.new()
+    let socket_error: Option<str> = .None
+    let port_error: Option<str> = .None
     if !fits {
+        socket_error = .Some("the path is too long")
         gasho.util.log("no hook will arrive: cannot listen on $path: its path is too long (${path.len()} bytes, ${gasho.hooks.MAX_SOCKET_PATH} at most)")
     } else {
         // Only this user may enter the folder of the socket.
@@ -41,7 +47,10 @@ pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.confi
                 listeners.push(gasho.listen.serve(mut l, move fd))
                 ways.push(.Socket)
             }
-            .Err(_) => gasho.util.log("no hook will arrive: cannot listen on $path"),
+            .Err(e) => {
+                socket_error = .Some("$e")
+                gasho.util.log("no hook will arrive: cannot listen on $path: $e")
+            }
         }
     }
     match try std.sys.Net.listen(std.sys.SocketAddr.localhost(cfg.hook_port), std.sys.ListenOptions {}) {
@@ -50,9 +59,12 @@ pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.confi
             listeners.push(gasho.listen.serve(mut l, move fd))
             ways.push(.Port)
         }
-        .Err(_) => gasho.util.log("cannot listen on 127.0.0.1:${cfg.hook_port}; the questions and the status lines of the sessions an older gasho-daemon started do not arrive, the other hooks do"),
+        .Err(e) => {
+            port_error = .Some("$e")
+            gasho.util.log("cannot listen on 127.0.0.1:${cfg.hook_port}: $e; the questions and the status lines of the sessions an older gasho-daemon started do not arrive, the other hooks do")
+        }
     }
-    .Ok(HookListeners { listeners: listeners, ways: ways, rejected_at: 0u64 })
+    .Ok(HookListeners { listeners: listeners, ways: ways, rejected_at: 0u64, socket_error: socket_error, port_error: port_error })
 }
 
 pub fn on_hook_socket(mut h: HookListeners, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, token: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {

@@ -48,7 +48,7 @@ priv fn busy_daemon(dir: str, status: gasho.proto.SessionStatus) -> gasho.daemon
     let d = gasho.daemon.new(move cfg)
     d.hub.on_event(.Ready, std.sys.Clock.now())
     d.hub.flush_queued()
-    d.sessions.managed.push(Managed { session_id: SID.clone(), name: "fake".clone(), cwd: dir.clone(), terminal: "z".clone(), pid: 1i64 })
+    d.sessions.managed.add(gasho.managed.ManagedSession { session_id: SID.clone(), name: "fake".clone(), cwd: dir.clone(), terminal: "z".clone(), pid: 1i64 })
     let info = new_session(SID, dir)
     info.status = status
     d.sessions.tracked.push(move info)
@@ -61,7 +61,7 @@ priv fn loop_of() -> gasho.rt.Loop<gasho.daemon.Event> needs { std.sys.Signals, 
 }
 
 priv fn end_loop(move l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Signals, std.sys.Poll, std.sys.Net } {
-    gasho.rt.close(move l, { move e => let _ = e })
+    gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
 }
 
 priv fn value(text: str) -> gasho.json.Value {
@@ -107,7 +107,7 @@ priv fn card(mut d: gasho.daemon.Daemon) -> gasho.proto.PermissionRequestInfo {
 
 priv fn waiting_texts(d: gasho.daemon.Daemon) -> Vec<str> {
     let out: Vec<str> = Vec.new()
-    for q in d.sessions.managed[0].queue { out.push(q.text.clone()) }
+    for q in d.sessions.managed.waiting(SID) { out.push(q.text.clone()) }
     out
 }
 
@@ -310,7 +310,7 @@ test "a question without a hook is shown while the session waits only for a sess
         d.sessions.tracked[0].status = .Idle
         assert cards(mut d).is_empty()
         d.sessions.tracked[0].status = .Waiting
-        d.sessions.managed.clear()
+        d.sessions.managed.list.clear()
         assert cards(mut d).is_empty()
     }
 }
@@ -329,7 +329,7 @@ test "answering closes the dialog with esc then sends the answers as one message
         assert keys_of_asking(state) == "Esc"
         state.with { mut s => assert !s.question }
         // It waits for Claude Code to settle after the Esc, as after a stop.
-        assert d.sessions.busy.settle_until.contains_str(SID)
+        assert d.sessions.launch.settle_until.contains_str(SID)
         assert waiting_texts(d) == ["さきほどの質問への答えです（Gasho から答えたため、質問の画面は閉じました）。\n- 「$QUESTION」→ PR #9 を 0.11.0 で出す (Recommended)".clone()]
         end_loop(move l)
         let _ = std.sync.Mutex.into_inner(move state)
@@ -362,7 +362,7 @@ test "declining only closes the dialog, and a wrong answer, another question or 
         assert ok_of(r)
         assert !queued_of(r)
         assert keys_of_asking(state) == "Esc"
-        assert d.sessions.managed[0].queue.is_empty()
+        assert d.sessions.managed.waiting(SID).is_empty()
         end_loop(move l)
         let _ = std.sync.Mutex.into_inner(move state)
     }
@@ -417,7 +417,7 @@ test "a question whose hook expired is answered on its dialog in the terminal" {
         assert ok_of(res)
         assert queued_of(res)
         assert keys_of_asking(state) == "Esc"
-        assert d.sessions.managed[0].queue.len() == 1
+        assert d.sessions.managed.pending(SID) == 1
         assert d.sessions.busy.permissions.of(SID).is_none()
         end_loop(move l)
         let _ = std.sync.Mutex.into_inner(move state)
@@ -443,7 +443,7 @@ test "a question whose hook expired is answered on the dialog of 2 1 353 in the 
         assert ok_of(res)
         assert queued_of(res)
         assert keys_of_asking(state) == "Esc"
-        assert d.sessions.managed[0].queue.len() == 1
+        assert d.sessions.managed.pending(SID) == 1
         assert d.sessions.busy.permissions.of(SID).is_none()
         for r in cards(mut d) { assert r.unanswerable.is_none() }
         end_loop(move l)
@@ -486,15 +486,19 @@ test "a question a session was hibernated with is answered as a message kept for
         let l = loop_of()?
         let state = asking_state()
         asked_from_transcript(mut d)
-        d.sessions.managed[0].hibernated = true
+        d.sessions.managed.list[0].hibernated = .Some(gasho.managed.Hibernated {})
         assert !cards(mut d).is_empty()
         let res = answer_asking(mut d, mut l, state, given_answer("question:toolu_1", .Allow, .Some(picks([1i64])), .None, .None))
         assert queued_of(res)
         assert keys_of_asking(state) == ""
-        assert d.sessions.managed[0].answered_question == .Some("toolu_1".clone())
+        assert (d.sessions.managed.list[0].hibernated ?? gasho.managed.Hibernated {}).answered_question == .Some("toolu_1".clone())
         assert waiting_texts(d)[0].contains("再開してから送っています")
-        assert d.sessions.managed[0].queue[0].id == .Some("r1".clone())
+        assert d.sessions.managed.waiting(SID)[0].id == .Some("r1".clone())
         assert cards(mut d).is_empty()
+        // Kept for a restart: the answered question and the answers.
+        let saved = gasho.fsx.read_text("${dir.path()}/managed.json") ?? "".clone()
+        assert saved.contains("\"answeredQuestion\": \"toolu_1\"")
+        assert saved.contains("\"inputs\"") && saved.contains("再開してから送っています")
         end_loop(move l)
         let _ = std.sync.Mutex.into_inner(move state)
     }
@@ -628,7 +632,7 @@ test "session answer answers neither a permission nor a plan" {
         assert replied(d, 2u64).is_none()
         assert cards(mut d).len() == 2
         // One Gasho did not start.
-        d.sessions.managed.clear()
+        d.sessions.managed.list.clear()
         assert !ok_of(session_answer(mut d, mut l, state, .None, .None))
         end_loop(move l)
         let _ = std.sync.Mutex.into_inner(move state)
@@ -826,7 +830,7 @@ test "the open call is shown while the session waits on a permission prompt only
         d.sessions.tracked[0].waiting_for = .Some("input needed".clone())
         assert cards(mut d).is_empty()
         d.sessions.tracked[0].waiting_for = .Some("permission prompt".clone())
-        d.sessions.managed.clear()
+        d.sessions.managed.list.clear()
         assert cards(mut d).is_empty()
     }
 }
@@ -884,7 +888,7 @@ test "denying presses esc and sends a message given as the next message, other a
         assert queued_of(r)
         assert keys_of_dialog(state) == "Esc"
         assert answered_of_dialog(state) == "no"
-        assert d.sessions.managed[0].queue.len() == 1
+        assert d.sessions.managed.pending(SID) == 1
         end_loop(move l)
         let _ = std.sync.Mutex.into_inner(move state)
     }
@@ -1010,16 +1014,18 @@ test "plan mode that claude code leaves or takes by itself shows by its hooks" {
         let d = busy_daemon(dir.path(), .Idle)
         note_permission_mode(mut d, payload("PreToolUse", "{\"tool_name\":\"Read\",\"permission_mode\":\"acceptEdits\"}"))
         assert plan_of(d).is_none()
-        assert d.sessions.managed[0].before_plan.is_none()
+        assert d.sessions.managed.list[0].before_plan.is_none()
         note_permission_mode(mut d, payload("PreToolUse", "{\"tool_name\":\"Read\",\"permission_mode\":\"plan\"}"))
         assert plan_of(d) == .Some(true)
-        assert d.sessions.managed[0].before_plan == .Some("acceptEdits".clone())
+        assert d.sessions.managed.list[0].before_plan == .Some("acceptEdits".clone())
+        assert (gasho.fsx.read_text("${dir.path()}/managed.json") ?? "".clone()).contains("\"beforePlan\": \"acceptEdits\"")
         // A subagent's mode is not the session's.
         note_permission_mode(mut d, payload("PreToolUse", "{\"tool_name\":\"Read\",\"permission_mode\":\"default\",\"agent_id\":\"a1\"}"))
         assert plan_of(d) == .Some(true)
         note_permission_mode(mut d, payload("PreToolUse", "{\"tool_name\":\"Read\",\"permission_mode\":\"default\"}"))
         assert plan_of(d).is_none()
-        assert d.sessions.managed[0].before_plan.is_none()
+        assert d.sessions.managed.list[0].before_plan.is_none()
+        assert !(gasho.fsx.read_text("${dir.path()}/managed.json") ?? "".clone()).contains("beforePlan")
     }
 }
 
@@ -1059,7 +1065,7 @@ priv fn spin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         match gasho.rt.next(mut l) {
             .Event(e) => match move e {
                 .Sessions(x) => on_event(mut d, mut l, move x)
-                other => { let _ = other }
+                other => gasho.daemon.drop_event(move other)
             },
             .Timer { name, arg } => {
                 if name == "test.until" { break }
@@ -1081,8 +1087,8 @@ const TITLE: str = "{\"type\":\"ai-title\",\"aiTitle\":\"セッション名の�
 const CUSTOM_TITLE: str = "{\"type\":\"custom-title\",\"customTitle\":\"セッション名の自動設定\"}"
 
 priv fn without_name(mut d: gasho.daemon.Daemon) {
-    d.sessions.managed[0].name = "repo-gasho".clone()
-    d.sessions.managed[0].auto_name = true
+    d.sessions.managed.list[0].name = "repo-gasho".clone()
+    d.sessions.managed.list[0].auto_name = true
 }
 
 test "a session started without a name is named after its first message in gasho at once, and the rename waits" {
@@ -1095,24 +1101,24 @@ test "a session started without a name is named after its first message in gasho
         let file = followed_file(mut d, mut l, dir.path())
         add_records(file, [FIRST_MESSAGE.clone()])
         poll(mut d, mut l)
-        assert d.sessions.managed[0].name == "repo-gasho"
+        assert d.sessions.managed.list[0].name == "repo-gasho"
         add_records(file, [TITLE.clone()])
         poll(mut d, mut l)
-        assert d.sessions.managed[0].name == "セッション名の自動設定"
+        assert d.sessions.managed.list[0].name == "セッション名の自動設定"
         // The /rename waits, and is no input of anyone's waiting.
         assert waiting_texts(d) == ["/rename セッション名の自動設定".clone()]
-        assert d.sessions.managed[0].queue[0].auto
+        assert d.sessions.managed.waiting(SID)[0].auto
         let listed = control_sessions_with(mut d, Map.new())
         assert listed[0].get("pendingInputs").is_none()
         // Claude Code records the name: nothing is left to send.
         add_records(file, [CUSTOM_TITLE.clone()])
         poll(mut d, mut l)
-        assert !d.sessions.managed[0].auto_name
-        assert d.sessions.managed[0].queue.is_empty()
+        assert !d.sessions.managed.list[0].auto_name
+        assert d.sessions.managed.waiting(SID).is_empty()
         add_records(file, ["{\"type\":\"ai-title\",\"aiTitle\":\"別のタイトル\"}".clone()])
         poll(mut d, mut l)
-        assert d.sessions.managed[0].name == "セッション名の自動設定"
-        assert d.sessions.managed[0].queue.is_empty()
+        assert d.sessions.managed.list[0].name == "セッション名の自動設定"
+        assert d.sessions.managed.waiting(SID).is_empty()
         end_loop(move l)
     }
 }
@@ -1127,12 +1133,12 @@ test "the name from the first message gives way to a name given in the terminal"
         let file = followed_file(mut d, mut l, dir.path())
         add_records(file, [FIRST_MESSAGE.clone(), TITLE.clone()])
         poll(mut d, mut l)
-        assert d.sessions.managed[0].queue[0].auto
+        assert d.sessions.managed.waiting(SID)[0].auto
         add_records(file, ["{\"type\":\"custom-title\",\"customTitle\":\"端末で付けた名前\"}".clone()])
         poll(mut d, mut l)
-        assert d.sessions.managed[0].name == "端末で付けた名前"
-        assert d.sessions.managed[0].queue.is_empty()
-        assert !d.sessions.managed[0].auto_name
+        assert d.sessions.managed.list[0].name == "端末で付けた名前"
+        assert d.sessions.managed.waiting(SID).is_empty()
+        assert !d.sessions.managed.list[0].auto_name
         end_loop(move l)
     }
 }
@@ -1146,14 +1152,14 @@ test "after a restart a rename lost with the queue is sent again and a recorded 
         without_name(mut d)
         let file = followed_file(mut d, mut l, dir.path())
         // Named in Gasho before the restart, but the /rename waiting was lost with it.
-        d.sessions.managed[0].name = "セッション名の自動設定".clone()
+        d.sessions.managed.list[0].name = "セッション名の自動設定".clone()
         add_records(file, [FIRST_MESSAGE.clone(), TITLE.clone()])
         poll(mut d, mut l)
         assert waiting_texts(d) == ["/rename セッション名の自動設定".clone()]
         add_records(file, [CUSTOM_TITLE.clone()])
         poll(mut d, mut l)
-        assert !d.sessions.managed[0].auto_name
-        assert d.sessions.managed[0].queue.is_empty()
+        assert !d.sessions.managed.list[0].auto_name
+        assert d.sessions.managed.waiting(SID).is_empty()
         end_loop(move l)
     }
 }

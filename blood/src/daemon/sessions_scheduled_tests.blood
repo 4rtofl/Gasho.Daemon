@@ -1,0 +1,231 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/scheduled.rs's tests of the daemon, the launch tests of messages sent at a time, and daemon/session_run/tests.rs.
+
+namespace gasho.daemon.sessions
+
+const SM_REQUEST: str = "r"
+
+/// The last message of a kind sent since `from`, Null if none.
+priv fn sm_last(d: gasho.daemon.Daemon, from: u64, kind: str) -> gasho.json.Value {
+    let all = lt_since(d, from, kind)
+    if all.is_empty() { return gasho.json.Value.Null }
+    all[all.len() - 1u64].clone()
+}
+
+struct SmAnswer {
+    result: gasho.json.Value
+    /// The last list of scheduled messages sent before the result ("null" if none).
+    list: gasho.json.Value
+}
+
+/// The result of a command from a screen.
+priv fn sm_command(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) -> SmAnswer needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let from = lt_mark(d)
+    lt_message(mut d, mut l, json)
+    let list = sm_last(d, from, "scheduledMessages").get("messages") ?? gasho.json.Value.Null
+    SmAnswer { result: lt_result(d, from, SM_REQUEST), list: move list }
+}
+
+priv fn sm_create(session: str, at: i64) -> str {
+    "{\"type\":\"schedule.create\",\"requestId\":\"r\",\"sessionId\":\"$session\",\"text\":\"続けて\",\"sendAt\":$at}"
+}
+
+priv fn sm_edit(id: str, at: i64) -> str {
+    "{\"type\":\"schedule.edit\",\"requestId\":\"r\",\"id\":\"$id\",\"sendAt\":$at}"
+}
+
+priv fn sm_cancel(id: str) -> str {
+    "{\"type\":\"schedule.cancel\",\"requestId\":\"r\",\"id\":\"$id\"}"
+}
+
+test "a screen makes changes and cancels a message and is told the list at each change" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        lt_add(mut d, "s1", "z", 1i64, "/x", "n")
+        // Said once connected, with no Beta feature to enable (4rtofl/Gasho.Daemon#343).
+        let from = lt_mark(d)
+        on_ready(mut d, mut l)
+        assert lt_at(sm_last(d, from, "capabilities"), "canScheduleMessages") == "true"
+        assert lt_at(sm_last(d, from, "scheduledMessages"), "messages") == "[]"
+
+        // A time not after gasho-daemon's clock is refused, and so is a session it cannot type into.
+        let past = sm_command(mut d, mut l, sm_create("s1", gasho.time.now_ms() - 1i64))
+        assert past.result.str_at("error") == .Some(gasho.scheduled.PAST.clone())
+        let unknown = sm_command(mut d, mut l, sm_create("nope", gasho.time.now_ms() + 60000i64))
+        assert !lt_ok(unknown.result)
+
+        let at = gasho.time.now_ms() + 60000i64
+        let made = sm_command(mut d, mut l, sm_create("s1", at))
+        assert lt_ok(made.result)
+        let id = made.result.str_at("scheduledId") ?? "".clone()
+        assert id != ""
+        assert lt_at(made.list, "0.id") == "\"$id\""
+        assert lt_at(made.list, "0.sessionId") == "\"s1\""
+        assert lt_at(made.list, "0.text") == "\"続けて\""
+        assert lt_at(made.list, "0.sendAt") == "$at"
+        assert lt_at(made.list, "0.state") == "\"waiting\""
+
+        let past = sm_command(mut d, mut l, sm_edit(id, gasho.time.now_ms() - 1i64))
+        assert past.result.str_at("error") == .Some(gasho.scheduled.PAST.clone())
+        let later = at + 900000i64
+        let edited = sm_command(mut d, mut l, sm_edit(id, later))
+        assert lt_ok(edited.result)
+        assert lt_at(edited.list, "0.sendAt") == "$later"
+
+        let cancelled = sm_command(mut d, mut l, sm_cancel(id))
+        assert lt_ok(cancelled.result)
+        assert gasho.json.write(cancelled.list) == "[]"
+        let again = sm_command(mut d, mut l, sm_cancel(id))
+        assert again.result.str_at("error") == .Some(gasho.scheduled.UNKNOWN.clone())
+
+        // What an older Gasho server sends of the Beta features changes nothing.
+        let _ = sm_command(mut d, mut l, sm_create("s1", at))
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"beta\",\"enabled\":[]}")
+        assert lt_since(d, from, "scheduledMessages").is_empty()
+        assert scheduled_messages(d).len() == 1u64
+        let r = sm_command(mut d, mut l, sm_create("s1", at))
+        assert lt_ok(r.result)
+    }
+}
+
+test "a message whose session is not there at its time fails with why and is kept after a restart" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        let screens = std.sync.Shared.new_mutex(lt_screens())
+        let fake = LtFake.Screens(std.sync.Shared.share(screens))
+        lt_add(mut d, "s1", "z", 1i64, "/x", "n")
+        assert schedule_create(mut d, mut l, "s1", "続けて", gasho.time.now_ms() + 100i64).ok
+        let _ = d.sessions.managed.remove("s1")
+        start_scheduled(mut d, mut l)
+        let failed = gasho.json.Value.Null
+        for _ in 0..1000u64 {
+            lt_pump(mut d, mut l, fake, 5u64)
+            let m = sm_last(d, 0u64, "scheduledMessages")
+            if lt_at(m, "messages.0.state") == "\"failed\"" {
+                failed = m.get("messages") ?? gasho.json.Value.Null
+                break
+            }
+        }
+        assert lt_at(failed, "0.error") == "\"${gasho.scheduled.NO_SESSION}\""
+
+        // Started again, it lists it as it was, and says it once connected.
+        let d = lt_daemon(f)
+        start_scheduled(mut d, mut l)
+        let from = lt_mark(d)
+        on_ready(mut d, mut l)
+        assert gasho.json.write(sm_last(d, from, "scheduledMessages").get("messages") ?? gasho.json.Value.Null) == gasho.json.write(failed)
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move screens)
+    }
+}
+
+test "a scheduled message is typed into its session at its time as session send types one and nothing before" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        let claude = lt_claude()
+        let st = std.sync.Shared.new_mutex(move claude)
+        let fake = LtFake.Typing(std.sync.Shared.share(st))
+        lt_typing_setup(mut d, f)
+        start_scheduled(mut d, mut l)
+        let r = schedule_create(mut d, mut l, LT_SID, "続けて", gasho.time.now_ms() + 400i64)
+        assert r.ok
+        // Kept, it types nothing and starts nothing until its time.
+        lt_pump(mut d, mut l, fake, 100u64)
+        assert lt_submitted(st) == ""
+        assert scheduled_messages(d).len() == 1u64
+        // At its time it goes the way of `gasho-daemon session send`, and leaves the list.
+        for _ in 0..1000u64 {
+            if lt_submitted(st) == "続けて" { break }
+            lt_pump(mut d, mut l, fake, 5u64)
+        }
+        assert lt_submitted(st) == "続けて"
+        assert scheduled_messages(d).is_empty()
+        assert d.sessions.managed.pending(LT_SID) == 0u64
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+test "a scheduled message whose time was changed is typed then and a cancelled one never" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        let claude = lt_claude()
+        let st = std.sync.Shared.new_mutex(move claude)
+        let fake = LtFake.Typing(std.sync.Shared.share(st))
+        lt_typing_setup(mut d, f)
+        start_scheduled(mut d, mut l)
+        let now = gasho.time.now_ms()
+        let moved = schedule_create(mut d, mut l, LT_SID, "あとで", now + 300i64).scheduled_id ?? "".clone()
+        let cancelled = schedule_create(mut d, mut l, LT_SID, "取り消し", now + 300i64).scheduled_id ?? "".clone()
+        assert schedule_edit(mut d, mut l, moved, now + 900i64).ok
+        assert schedule_cancel(mut d, mut l, cancelled).ok
+        lt_pump(mut d, mut l, fake, 500u64)
+        assert lt_submitted(st) == ""
+        for _ in 0..1000u64 {
+            if lt_submitted(st) == "あとで" { break }
+            lt_pump(mut d, mut l, fake, 5u64)
+        }
+        assert lt_submitted(st) == "あとで"
+        assert scheduled_messages(d).is_empty()
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+test "a session of home runs claude code with gasho daemons environment cleaned" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        d.sessions.tracked.push(new_session("s1", "/w"))
+        lt_add(mut d, "s1", "t", 1i64, "/w", "s1")
+        let wire = plugin_run_wire(mut d, "s1")
+        assert wire.ok && wire.reason.is_none()
+        assert match plugin_run(mut d, "s1") {
+            .Spec(spec) => {
+                assert spec.program == f.claude
+                let no_color = false
+                for e in spec.env {
+                    if e == "NO_COLOR=1" { no_color = true }
+                    // Home's: no folder of an account of its own, and no login gasho-daemon itself may have.
+                    for k in ["CLAUDE_CONFIG_DIR=", "ANTHROPIC_API_KEY=", "CLAUDE_CODE_OAUTH_TOKEN=", "ANTHROPIC_BASE_URL="] {
+                        assert !e.starts_with(k)
+                    }
+                }
+                no_color
+            }
+            .Not(_) => false
+        }
+        assert match plugin_run(mut d, "gone") {
+            .Not(why) => why == NO_SESSION
+            .Spec(_) => false
+        }
+        let gone = plugin_run_wire(mut d, "gone")
+        assert !gone.ok && gone.reason == .Some(NO_SESSION.clone())
+    }
+}

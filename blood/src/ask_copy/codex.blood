@@ -1,0 +1,150 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Codex's copy (ask_copy/codex.rs): `codex exec fork <id>` finds the session by its id from any folder, and --ephemeral
+// keeps the copy out of ~/.codex. The question may be a plugin's own, so the copy gets no tool that reads files, runs
+// commands or reaches a server: each is turned off (tools_off), and so is each MCP server of the person's by its name.
+
+namespace gasho.ask_copy
+
+const CODEX_MISSING: str = "Codex が見つかりません（gasho-daemon の GASHO_CODEX_BIN）。"
+const CODEX_NO_LOGIN: str = "このマシンの Codex にログインしてから、もう一度覗いてください（codex login）。"
+const CODEX_NOTHING: str = "Codex が何も答えませんでした。"
+
+/// What gives the copy tools, turned off in its config, along with the person's hooks, as Claude Code's are.
+priv fn tools_off_words() -> Vec<str> {
+    [
+        "features.shell_tool=false",
+        "features.unified_exec=false",
+        "features.view_image=false",
+        "features.apps=false",
+        "features.browser_use=false",
+        "features.browser_use_external=false",
+        "features.computer_use=false",
+        "features.in_app_browser=false",
+        "features.image_generation=false",
+        "features.multi_agent=false",
+        "features.multi_agent_v2=false",
+        "features.plugins=false",
+        "features.remote_plugin=false",
+        "features.tool_suggest=false",
+        "features.skill_search=false",
+        "features.goals=false",
+        "features.sleep_tool=false",
+        "features.code_mode_host=false",
+        "features.hooks=false",
+        "agents.enabled=false",
+        "tools.experimental_request_user_input.enabled=false",
+        "web_search=\"disabled\"",
+    ]
+}
+
+priv fn push_tools_off(mut args: Vec<str>) {
+    for c in tools_off_words() {
+        args.push("-c".clone())
+        args.push(c.clone())
+    }
+}
+
+priv fn toml_string(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    gasho.json.push_string(mut out, s)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The names of the MCP servers Codex would start.
+priv fn codex_mcp_servers(j: Job) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Failed } {
+    let args: Vec<str> = ["mcp", "list", "--json"]
+    push_tools_off(mut args)
+    let ended = collect(j.spec, args, j.dir, j.halt, CODEX_MISSING)?
+    if ended.code != .Some(0i64) { fail codex_failed(ended.stderr) }
+    // Not known: the copy would have their tools, so it does not run.
+    let parsed: Option<gasho.json.Value> = match try gasho.json.parse(ended.stdout) {
+        .Ok(v) => .Some(move v)
+        .Err(_) => .None
+    }
+    let rows: Vec<gasho.json.Value> = match move parsed {
+        .Some(v) => match move v {
+            .Arr(list) => move list
+            _ => { fail Failed.Log("could not read Codex's MCP servers: not a list".clone()) }
+        }
+        .None => { fail Failed.Log("could not read Codex's MCP servers: not JSON".clone()) }
+    }
+    let names: Vec<str> = []
+    for r in rows {
+        match r.str_at("name") {
+            .Some(n) => names.push(n.clone())
+            .None => { fail Failed.Log("could not read Codex's MCP servers: missing field `name`".clone()) }
+        }
+    }
+    names
+}
+
+pub fn codex_copy_args(prompt: str, session_id: str, model: Option<str>, mcp_servers: Vec<str>) -> Vec<str> {
+    let args: Vec<str> = ["exec", "fork"]
+    args.push(session_id.clone())
+    args.push(as_argument(prompt))
+    for a in ["--ephemeral", "--skip-git-repo-check", "-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\""] { args.push(a.clone()) }
+    push_tools_off(mut args)
+    if !mcp_servers.is_empty() {
+        // One table, which is merged into the person's: a name may have dots. A string of TOML, which JSON's is too.
+        let off: Vec<str> = []
+        for name in mcp_servers { off.push("${toml_string(name)}={enabled=false}") }
+        args.push("-c".clone())
+        args.push("mcp_servers={${std.text.join(off, ",")}}")
+    }
+    if model is .Some(m) {
+        args.push("-c".clone())
+        args.push("model=${toml_string(m)}")
+    }
+    args
+}
+
+priv fn lower_of(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32u8 } else { b })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The line of Codex's stderr that says why it failed: the last that says it is an error, else the last.
+pub fn codex_why_of(stderr: str) -> Option<str> {
+    let last: Option<str> = .None
+    let said: Option<str> = .None
+    for l in stderr.split("\n") {
+        let t = "${l.trim()}"
+        if t == "" { continue }
+        if lower_of(t).contains("error") { said = .Some(t.clone()) }
+        last = .Some(move t)
+    }
+    match move said {
+        .Some(s) => .Some(first_chars(s, 200u64))
+        .None => match move last {
+            .Some(s) => .Some(first_chars(s, 200u64))
+            .None => .None
+        }
+    }
+}
+
+/// What the person is told when Codex ended with an error.
+priv fn codex_failed(stderr: str) -> Failed {
+    let why = codex_why_of(stderr)
+    let said = match why { .Some(w) => lower_of(w), .None => "".clone() }
+    if said.contains("not logged in") || said.contains("401") || said.contains("unauthorized") { return .Say(CODEX_NO_LOGIN.clone()) }
+    not_answered(why)
+}
+
+/// Asks a copy of the session in the copy's folder, and gives its answer (its last message, on stdout).
+pub fn ask_codex(j: Job) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Failed } {
+    let servers = codex_mcp_servers(j)?
+    let args = codex_copy_args(j.prompt, j.session_id, j.model.clone(), servers)
+    // Its stdin is empty: Codex waits for more of the prompt on an open one.
+    let ended = collect(j.spec, args, j.dir, j.halt, CODEX_MISSING)?
+    if ended.code != .Some(0i64) { fail codex_failed(ended.stderr) }
+    let text = "${ended.stdout.trim()}"
+    if text == "" { fail Failed.Say(CODEX_NOTHING.clone()) }
+    text
+}

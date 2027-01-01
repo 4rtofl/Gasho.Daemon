@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The screen tools of Gasho's MCP server (senju/tools.rs), as gasho-daemon answers them: how a call becomes a
+// ScreenCommand, and how a ScreenResult becomes the tool's answer. unported: the tools' listing and `gasho-daemon mcp`'s
+// side of a call (list, call_daemon), which belong to the MCP server.
+
+namespace gasho.senju
+
+/// How long a call waits for the person's answer to a question before it says it waits.
+pub const ANSWER_WAIT_MS: u64 = 60000u64
+/// How long gasho-daemon waits for screen.result: the Gasho server answers within 30 s.
+pub const RESULT_WAIT_MS: u64 = 35000u64
+/// wait waits at most this long.
+pub const MAX_WAIT_SECONDS: f64 = 30.0
+
+pub const DEVICES: str = "screen_devices"
+pub const WAIT: str = "screen_wait"
+
+/// The names of the tools that send a command.
+priv fn command_names() -> Vec<str> {
+    ["screen_screenshot", "screen_zoom", "screen_click", "screen_type_text", "screen_key", "screen_scroll", "screen_move", "screen_drag"]
+}
+
+pub enum Parsed {
+    /// The Senju the call names, and the command.
+    Command { device: Option<str>, command: gasho.proto.ScreenCommand }
+    /// What is wrong with the arguments, for the agent.
+    Wrong(str)
+}
+
+priv fn not_a_command(name: str) -> Parsed {
+    .Wrong("画面の命令ではありません：$name")
+}
+
+/// The command of a call of the tool `name`, and the Senju it names.
+pub fn command_of(name: str, move args: gasho.json.Value) -> Parsed {
+    if !command_names().contains(name) { return not_a_command(name) }
+    let action = name.strip_prefix("screen_") ?? ""
+    if action == "" { return not_a_command(name) }
+    let o: Map<str, gasho.json.Value> = match move args {
+        .Obj(m) => move m
+        .Null => Map.new()
+        _ => { return .Wrong("引数はオブジェクトで渡します。".clone()) }
+    }
+    let device: Option<str> = match o.remove("device") {
+        .Some(v) => match move v {
+            .Null => .None
+            .Str(s) => .Some(move s)
+            _ => { return .Wrong("device は文字列で渡します。".clone()) }
+        }
+        .None => .None
+    }
+    let _ = o.insert("type".clone(), gasho.json.Value.Str(action.clone()))
+    let read = try { gasho.proto.ScreenCommand.read(gasho.json.Value.Obj(move o))? }
+    match move read {
+        .Ok(c) => {
+            if c is .Unrecognized { return not_a_command(name) }
+            .Command { device: move device, command: move c }
+        }
+        .Err(e) => .Wrong("引数が違います：${e.message}")
+    }
+}
+
+/// A tool's answer: text, an error.
+pub fn text_answer(text: str, is_error: bool) -> gasho.json.Value {
+    let part = gasho.json.object_new()
+    part.set_str("type", "text")
+    part.set_str("text", text)
+    answer_with([move part], is_error)
+}
+
+priv fn answer_with(move content: Vec<gasho.json.Value>, is_error: bool) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("content", gasho.json.Value.Arr(move content))
+    o.set("isError", gasho.json.Value.Bool(is_error))
+    o
+}
+
+/// The answer to a command that went: its image, with what its pixels are, and Senju's text; or why it was refused.
+pub fn answer_of(command: gasho.proto.ScreenCommand, device_name: str, r: gasho.proto.ScreenResult) -> gasho.json.Value {
+    if r.refused is .Some(refused) { return text_answer(refused.reason, true) }
+    let content: Vec<gasho.json.Value> = Vec.new()
+    let text: Vec<str> = []
+    if r.image is .Some(i) {
+        let part = gasho.json.object_new()
+        part.set_str("type", "image")
+        part.set_str("data", i.data)
+        part.set_str("mimeType", i.mime)
+        content.push(move part)
+        let on = match i.screen { .Some(s) => "（画面 $s）", .None => "".clone() }
+        match command {
+            .Zoom(z) => text.push("${device_name}の画面の x=${z.x}〜${z.x + z.width}、y=${z.y}〜${z.y + z.height} を拡大した ${i.width}x${i.height} の画像${on}。この画像の画素は画面の画素ではない。押すときは、画面の座標（この画像の (px, py) は (${z.x} + px×${z.width}/${i.width}, ${z.y} + py×${z.height}/${i.height})）で渡す。")
+            _ => text.push("${device_name}の画面 ${i.width}x${i.height} 画素${on}。座標は、この画像の画素のまま渡す（左上が原点）。")
+        }
+    }
+    if r.text is .Some(t) {
+        if t != "" { text.push(t.clone()) }
+    }
+    if text.is_empty() { text.push("済みました。".clone()) }
+    let part = gasho.json.object_new()
+    part.set_str("type", "text")
+    part.set_str("text", std.text.join(text, "\n"))
+    content.push(move part)
+    answer_with(move content, false)
+}

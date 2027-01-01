@@ -1,0 +1,1623 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of asleep/tests.rs.
+
+namespace gasho.daemon.sessions
+
+// Rust: a_session_left_alone_ends_with_its_terminal_stays_listed_as_it_was_and_can_still_be_read
+test "a session left alone ends with its terminal stays listed as it was and can still be read" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        as_until_ended(x.first)
+        assert as_killed(x.term) == "t1"
+        lt_write_agents(f, "[]")
+        as_refresh(mut d, mut l, fake)
+        assert d.sessions.managed.index_of(AS_SID).is_some()
+        let shown = as_shown(d)
+        assert lt_at(shown, "hibernation") == "\"hibernated\""
+        assert lt_at(shown, "status") == "\"idle\""
+        assert lt_at(shown, "name") == "\"眠るセッション\""
+        assert lt_at(shown, "model") == "\"Haiku 5.5\""
+        assert lt_at(shown, "pid") == "null"
+        assert conversation_state(d, AS_SID) is .Some(c) && c.has_transcript
+        // What it goes on with is saved with it.
+        let saved = lt_value(as_saved(f))
+        assert lt_at(saved, "0.hibernated.model") == "\"Haiku 5.5\""
+        assert lt_at(saved, "0.hibernated.effort") == "\"low\""
+        assert lt_at(saved, "0.hibernated.permissionMode") == "\"auto\""
+        // Not offered as a past conversation too.
+        let r = as_ask_history(mut d, mut l, fake, f.folder)
+        assert lt_at(r, "history") == "[]"
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: text_in_the_prompt_box_an_open_terminal_or_a_waiting_input_keep_a_session_running
+test "text in the prompt box an open terminal or a waiting input keep a session running" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_with(x.term, { mut s => s.typed = "書きかけ".clone() })
+        as_idle(mut d, mut l, fake)
+        as_with(x.term, { mut s =>
+            s.typed = "".clone()
+            s.viewers = 1i64
+        })
+        as_idle(mut d, mut l, fake)
+        as_with(x.term, { mut s =>
+            s.viewers = 0i64
+            s.footer = "  ⏵⏵ bypass permissions on (shift+tab to cycle)".clone()
+        })
+        as_idle(mut d, mut l, fake)
+        as_with(x.term, { mut s => s.footer = "  ⏵⏵ auto mode on (shift+tab to cycle)".clone() })
+        d.sessions.managed.enqueue(AS_SID, gasho.managed.QueuedInput { text: "待っている".clone() })
+        as_idle(mut d, mut l, fake)
+        assert as_alive(x.first)
+        assert !as_hibernated(d)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: an_input_brings_the_session_back_as_it_was_and_is_typed_once_it_runs
+test "an input brings the session back as it was and is typed once it runs" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        if tracked_index(d, AS_SID) is .Some(k) { d.sessions.tracked[k].ultracode = .Some(true) }
+        as_idle(mut d, mut l, fake)
+        assert as_hibernated(d)
+        lt_write_agents(f, "[]")
+        as_refresh(mut d, mut l, fake)
+        let r = as_input(mut d, mut l, fake, "続きをお願いします")
+        assert lt_ok(r)
+        assert lt_at(r, "queued") == "true"
+        as_waked(mut d, mut l, fake)
+        as_wait_entered(mut d, mut l, x, "続きをお願いします")
+        let args = as_args(x.term, 0u64)
+        let want: Vec<str> = ["--remote-control=眠るセッション".clone(), "--resume".clone(), AS_SID.clone(), "--model".clone(), "claude-haiku-5-5".clone(), "--effort".clone(), "low".clone()]
+        for i in 0..want.len() { assert args[i] == want[i] }
+        assert std.text.join(args, " ").contains("--permission-mode auto")
+        // Ultracode first: the input goes out with the session as it was.
+        assert as_entered(x.term) == "/effort ultracode on|続きをお願いします"
+        let m = lt_record(d, AS_SID)
+        assert m.hibernated.is_none()
+        assert m.terminal == as_terminal_of_start(x.term, 0u64)
+        as_refresh(mut d, mut l, fake)
+        assert lt_at(as_shown(d), "hibernation") == "null"
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_session_that_slept_with_fast_mode_on_comes_back_with_it_on_before_the_input
+test "a session that slept with fast mode on comes back with it on before the input" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let file = as_transcript(f)
+        let old = gasho.time.iso(as_now() - 5i64 * AS_HOUR)
+        lt_records(file, ["{\"type\":\"assistant\",\"uuid\":\"a2\",\"timestamp\":\"$old\",\"cwd\":\"${f.folder}\",\"effort\":\"low\",\"message\":{\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"はい\"}]}}".clone()])
+        lt_poll(mut d, mut l, fake)
+        as_with(x.term, { mut s => s.transcript = .Some(file.clone()) })
+        if tracked_index(d, AS_SID) is .Some(k) { d.sessions.tracked[k].fast = .Some(true) }
+        as_idle(mut d, mut l, fake)
+        assert as_h(d).fast == .Some(true)
+        assert lt_at(as_shown(d), "fast") == "true"
+        lt_write_agents(f, "[]")
+        as_refresh(mut d, mut l, fake)
+        assert lt_ok(as_input(mut d, mut l, fake, "続きをお願いします"))
+        as_waked(mut d, mut l, fake)
+        as_wait_entered(mut d, mut l, x, "続きをお願いします")
+        assert std.text.join(as_args(x.term, 0u64), " ").contains("--model claude-opus-5-5")
+        // Fast mode first (Gasho's sessions start with it off).
+        assert as_entered(x.term) == "/fast on|続きをお願いします"
+        assert as_tracked_info(d, AS_SID).fast == .Some(true)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_session_that_cannot_come_back_says_why_keeps_the_input_and_comes_back_when_asked_again
+test "a session that cannot come back says why keeps the input and comes back when asked again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        lt_write_agents(f, "[]")
+        as_with(x.term, { mut s => s.fail_start = true })
+        assert lt_ok(as_input(mut d, mut l, fake, "失いたくない発言"))
+        as_waked(mut d, mut l, fake)
+        let shown = as_shown(d)
+        assert lt_at(shown, "hibernation") == "\"hibernated\""
+        assert lt_at(shown, "resumeError").contains("起動できませんでした")
+        assert lt_at(shown, "pendingInputs") == "1"
+        // Kept over a restart of gasho-daemon too.
+        let again = as_restart(f, as_no_live(), 500u64)
+        assert again.sessions.managed.waiting(AS_SID)[0].text == "失いたくない発言"
+        assert (as_h(again).resume_error ?? "".clone()).contains("起動できませんでした")
+        as_with(x.term, { mut s => s.fail_start = false })
+        assert lt_ok(as_ask(mut d, mut l, fake, "session.wake", AS_SID, "", "w1"))
+        as_waked(mut d, mut l, fake)
+        as_wait_entered(mut d, mut l, x, "失いたくない発言")
+        assert !as_hibernated(d)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_restart_of_gasho_daemon_keeps_a_hibernated_session_and_its_conversation_can_still_be_read
+test "a restart of gasho daemon keeps a hibernated session and its conversation can still be read" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        lt_write_agents(f, "[]")
+        let again = as_restart(f, as_no_live(), 500u64)
+        as_refresh(mut again, mut l, fake)
+        let shown = as_shown(again)
+        assert lt_at(shown, "hibernation") == "\"hibernated\""
+        assert lt_at(shown, "name") == "\"眠るセッション\""
+        assert lt_at(shown, "model") == "\"Haiku 5.5\""
+        assert lt_at(shown, "effort") == "\"low\""
+        assert conversation_state(again, AS_SID) is .Some(c) && c.has_transcript
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_chat_comes_back_from_hibernation_and_from_a_restart_still_a_chat_with_web_tools_only
+test "a chat comes back from hibernation and from a restart still a chat with web tools only" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_set_chat(mut d)
+        as_idle(mut d, mut l, fake)
+        assert as_hibernated(d)
+        lt_write_agents(f, "[]")
+        as_refresh(mut d, mut l, fake)
+        assert lt_at(as_shown(d), "profile") == "\"chat\""
+        assert lt_at(lt_value(as_saved(f)), "0.profile") == "\"chat\""
+        let again = as_restart(f, as_no_live(), 500u64)
+        as_refresh(mut again, mut l, fake)
+        assert lt_at(as_shown(again), "profile") == "\"chat\""
+        assert lt_at(lt_listed_row(mut again, AS_SID), "profile") == "\"chat\""
+        assert lt_ok(as_input(mut again, mut l, fake, "続きを調べて"))
+        as_waked(mut again, mut l, fake)
+        as_wait_entered(mut again, mut l, x, "続きを調べて")
+        let args = as_args(x.term, 0u64)
+        assert args[0] == "--remote-control=眠るセッション" && args[1] == "--resume" && args[2] == AS_SID
+        assert as_as_chat(args, true)
+        as_refresh(mut again, mut l, fake)
+        assert lt_at(as_shown(again), "profile") == "\"chat\""
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_hibernated_chat_takes_files_where_it_comes_back_with_read_and_so_does_a_fork
+test "a hibernated chat takes files where it comes back with read and so does a fork" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_set_chat(mut d)
+        as_idle(mut d, mut l, fake)
+        assert as_hibernated(d)
+        lt_write_agents(f, "[]")
+        as_refresh(mut d, mut l, fake)
+        let files: Vec<gasho.proto.InputFile> = [gasho.proto.InputFile { name: "a.pdf".clone(), data: "YQ==".clone() }]
+        let r = lt_input(mut d, mut l, fake, "r2", AS_SID, "読んで", Switches {}, move files, .Screen)
+        assert lt_ok(r)
+        as_waked(mut d, mut l, fake)
+        as_wait_entered(mut d, mut l, x, "-1-a.pdf")
+        assert as_entered(x.term).starts_with("読んで")
+        assert as_as_chat(as_args(x.term, 0u64), true)
+        assert lt_record(d, AS_SID).reads_attachments
+        as_with(x.term, { mut s => s.listed_as = AS_FORK.clone() })
+        let r = as_ask(mut d, mut l, fake, "session.fork", AS_SID, "", "f1")
+        assert lt_ok(r)
+        assert as_as_chat(as_args(x.term, 1u64), true)
+        assert lt_record(d, AS_FORK).reads_attachments
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: an_ordinary_session_comes_back_as_it_was_started_not_as_a_chat
+test "an ordinary session comes back as it was started not as a chat" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        assert as_hibernated(d)
+        lt_write_agents(f, "[]")
+        as_refresh(mut d, mut l, fake)
+
+        assert lt_at(as_shown(d), "profile") == "null"
+        assert lt_at(lt_listed_row(mut d, AS_SID), "profile") == "null"
+        assert lt_ok(as_input(mut d, mut l, fake, "続き"))
+        as_waked(mut d, mut l, fake)
+        as_wait_entered(mut d, mut l, x, "続き")
+        let args = as_args(x.term, 0u64)
+        for a in args { assert !a.starts_with("--tools") && a != "--strict-mcp-config" }
+        assert args.contains("--append-system-prompt".clone())
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: renaming_a_hibernated_session_does_not_wake_it_claude_code_is_told_once_it_is_back
+test "renaming a hibernated session does not wake it claude code is told once it is back" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        lt_write_agents(f, "[]")
+        assert lt_ok(as_ask(mut d, mut l, fake, "session.rename", AS_SID, ",\"name\":\"新しい名前\"", "n1"))
+        assert as_started(x.term) == 0u64
+        assert lt_record(d, AS_SID).name == "新しい名前"
+        assert lt_ok(as_ask(mut d, mut l, fake, "session.wake", AS_SID, "", "w1"))
+        as_wait_entered(mut d, mut l, x, "/rename 新しい名前")
+        assert as_args(x.term, 0u64)[0] == "--remote-control=新しい名前"
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_hibernated_session_opened_outside_gasho_is_no_longer_gashos
+test "a hibernated session opened outside gasho is no longer gashos" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        // The Claude Code that was ended, still in a list read before it ended, changes nothing.
+        lt_write_agents(f, "[${as_row(x.first, AS_SID, f.folder)}]")
+        as_refresh(mut d, mut l, fake)
+        assert d.sessions.managed.index_of(AS_SID).is_some()
+        let outside = lt_child(f.dir, false)
+        lt_write_agents(f, "[${as_row(outside, AS_SID, f.folder)}]")
+        as_refresh(mut d, mut l, fake)
+        assert d.sessions.managed.index_of(AS_SID).is_none()
+        let shown = as_shown(d)
+        assert lt_at(shown, "managed") == "null"
+        assert lt_at(shown, "hibernation") == "null"
+        assert lt_at(shown, "pid") == "$outside"
+        lt_kill(outside)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: inputs_waiting_for_a_session_opened_outside_gasho_are_kept_and_it_comes_back_only_once_that_has_ended
+test "inputs waiting for a session opened outside gasho are kept and it comes back only once that has ended" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        lt_write_agents(f, "[]")
+        as_with(x.term, { mut s => s.fail_start = true })
+        let _ = as_input(mut d, mut l, fake, "預けた発言")
+        as_waked(mut d, mut l, fake)
+        as_with(x.term, { mut s => s.fail_start = false })
+        let outside = lt_child(f.dir, false)
+        lt_write_agents(f, "[${as_row(outside, AS_SID, f.folder)}]")
+        as_refresh(mut d, mut l, fake)
+        assert d.sessions.managed.index_of(AS_SID).is_some()
+        assert d.sessions.managed.pending(AS_SID) == 1u64
+        let shown = as_shown(d)
+        assert lt_at(shown, "hibernation") == "\"hibernated\""
+        assert lt_at(shown, "resumeError").contains("Gasho の外")
+        // Asked to come back meanwhile: no second Claude Code on the conversation.
+        let _ = as_ask(mut d, mut l, fake, "session.wake", AS_SID, "", "w1")
+        as_waked(mut d, mut l, fake)
+        assert as_started(x.term) == 0u64
+        assert (as_h(d).resume_error ?? "".clone()).contains("Gasho の外")
+        lt_kill(outside)
+        as_until_ended(outside)
+        lt_write_agents(f, "[]")
+        let _ = as_ask(mut d, mut l, fake, "session.wake", AS_SID, "", "w2")
+        as_wait_entered(mut d, mut l, x, "預けた発言")
+        assert as_started(x.term) == 1u64
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: removing_a_hibernated_session_signals_nothing_and_forgets_it
+test "removing a hibernated session signals nothing and forgets it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        assert as_hibernated(d)
+        lt_write_agents(f, "[]")
+        as_refresh(mut d, mut l, fake)
+
+        let before = as_killed(x.term)
+        assert lt_ok(as_ask(mut d, mut l, fake, "session.remove", AS_SID, "", "x1"))
+        assert as_killed(x.term) == before
+        assert d.sessions.managed.index_of(AS_SID).is_none()
+        assert tracked_index(d, AS_SID).is_none()
+        assert lt_at(as_shown(d), "sessionId") == "null"
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: the_effort_level_and_the_work_claude_scheduled_are_kept_for_after_clear
+test "the effort level and the work claude scheduled are kept for after clear" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        assert (lt_record(d, AS_SID).effort() ?? "".clone()) == "low"
+        // Scheduled from before this Claude Code started: that work ended with the process then.
+        remember(mut d, AS_SID, .None, .Some(as_now() - 6i64 * AS_HOUR))
+        assert lt_record(d, AS_SID).scheduled_at().is_none()
+        let at = as_now() - 60000i64
+        remember(mut d, AS_SID, .Some(.High), .Some(at))
+        let saved = lt_value(as_saved(f))
+        assert lt_at(saved, "0.effort") == "\"high\""
+        assert lt_at(saved, "0.scheduledAt") == "$at"
+        // Work scheduled in its process keeps it running.
+        as_idle(mut d, mut l, fake)
+        assert !as_hibernated(d)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where_it_came_from
+test "a fork starts a copy of the conversation names it with rename and keeps where it came from" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_with(x.term, { mut s => s.listed_as = AS_FORK.clone() })
+        let r = as_ask(mut d, mut l, fake, "session.fork", AS_SID, "", "f1")
+        assert lt_ok(r)
+        assert lt_at(r, "sessionId") == "\"$AS_FORK\""
+        let args = as_args(x.term, 0u64)
+        assert args[0] == "--remote-control=眠るセッション のフォーク" && args[1] == "--resume" && args[2] == AS_SID && args[3] == "--fork-session"
+        assert !args.contains("--chrome".clone())
+        assert as_entered(x.term) == "/rename 眠るセッション のフォーク"
+        let saved = lt_value(as_saved(f))
+        let row = if lt_at(saved, "0.sessionId") == "\"$AS_FORK\"" { "0" } else { "1" }
+        assert lt_at(saved, "$row.sessionId") == "\"$AS_FORK\""
+        assert lt_at(saved, "$row.forkOf") == "\"$AS_SID\""
+        assert lt_at(saved, "$row.forkedAt") != "null"
+        let forks = lt_value(lt_read("${f.dir}/token-forks.json"))
+        assert lt_at(forks, AS_FORK) == lt_at(saved, "$row.forkedAt")
+        // Asked for from a session, it gets Claude in Chrome; a name can be given.
+        as_with(x.term, { mut s => s.listed_as = "44444444-2222-3333-4444-777777777777".clone() })
+        let r = lt_control(mut d, mut l, fake, "{\"op\":\"session.fork\",\"sessionId\":\"$AS_SID\",\"name\":\"確かめる\",\"chrome\":true}")
+        assert lt_ok(r)
+        assert as_args(x.term, 1u64).contains("--chrome".clone())
+        assert as_args(x.term, 1u64)[0] == "--remote-control=確かめる"
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_fork_of_a_chat_is_a_chat_and_cannot_have_claude_in_chrome
+test "a fork of a chat is a chat and cannot have claude in chrome" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_set_chat(mut d)
+        let r = lt_control(mut d, mut l, fake, "{\"op\":\"session.fork\",\"sessionId\":\"$AS_SID\",\"chrome\":true}")
+        assert lt_error(r).contains("Claude in Chrome")
+        as_with(x.term, { mut s => s.listed_as = AS_FORK.clone() })
+        assert lt_ok(as_ask(mut d, mut l, fake, "session.fork", AS_SID, "", "f1"))
+        assert as_as_chat(as_args(x.term, 0u64), true)
+        assert lt_record(d, AS_FORK).is_chat()
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_fork_never_takes_the_session_it_was_forked_from_and_needs_a_conversation_and_gashos_session
+test "a fork never takes the session it was forked from and needs a conversation and gashos session" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let r = as_ask(mut d, mut l, fake, "session.fork", "99999999-2222-3333-4444-777777777777", "", "f0")
+        assert lt_error(r).contains("Gasho が起動したセッションだけ")
+        // Listed under the source's id only: the copy is never taken for it, and the fork goes on waiting.
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"session.fork\",\"requestId\":\"f1\",\"sessionId\":\"$AS_SID\"}")
+        run_flushes(mut d, mut l)
+        lt_pump(mut d, mut l, fake, 1500u64)
+        assert lt_result(d, from, "f1") is .Null
+        as_kill_started(x.term)
+        let ended = lt_answered(mut d, mut l, fake, from, "f1")
+        assert !lt_ok(ended)
+        let m = gasho.managed.ManagedSession.new("new", "t2", x.first, f.folder, "まだ話していない")
+        m.launched_at = as_now()
+        d.sessions.managed.add(m)
+        let r = as_ask(mut d, mut l, fake, "session.fork", "new", "", "f2")
+        assert lt_error(r).contains("まだ会話がありません")
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: past_conversations_are_listed_and_opened_again_under_their_title
+test "past conversations are listed and opened again under their title" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let old = "55555555-2222-3333-4444-777777777777"
+        as_conversation(f, old, "前の作業")
+        lt_records(as_conversation_file(f, old), ["{\"type\":\"ai-title\",\"aiTitle\":\"前の作業の題\"}".clone()])
+        let r = as_ask_history(mut d, mut l, fake, f.folder)
+        assert lt_at(r, "history.0.sessionId") == "\"$old\""
+        assert lt_at(r, "history.0.title") == "\"前の作業の題\""
+        assert lt_at(r, "history.1") == "null"
+        // Open in a Claude Code now: not opened a second time.
+        assert lt_error(as_ask(mut d, mut l, fake, "session.resume", AS_SID, "", "o1")).contains("別の Claude Code")
+        assert lt_error(as_ask(mut d, mut l, fake, "session.resume", "66666666-2222-3333-4444-777777777777", "", "o2")).contains("見つかりません")
+        as_with(x.term, { mut s => s.listed_as = old.clone() })
+        assert lt_ok(as_ask(mut d, mut l, fake, "session.resume", old, "", "o3"))
+        let args = as_args(x.term, 0u64)
+        assert args[0] == "--remote-control=前の作業の題" && args[1] == "--resume" && args[2] == old
+        let m = lt_record(d, old)
+        assert m.name == "前の作業の題" && !m.auto_name
+        assert lt_at(as_ask_history(mut d, mut l, fake, f.folder), "history") == "[]"
+        let opened = as_shown_of(d, old)
+        assert lt_at(opened, "managed") == "true"
+        assert lt_at(opened, "name") == "\"前の作業の題\""
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_past_conversation_in_a_chats_folder_is_opened_again_as_a_chat
+test "a past conversation in a chats folder is opened again as a chat" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let old = "55555555-2222-3333-4444-777777777777"
+        as_conversation(f, old, "天気を調べて")
+        // Its record is gone (its Claude Code ended), but its folder is a chat's.
+        as_chat_folder(mut d, f.folder)
+        as_with(x.term, { mut s => s.listed_as = old.clone() })
+        assert lt_ok(as_ask(mut d, mut l, fake, "session.resume", old, "", "o1"))
+        let args = as_args(x.term, 0u64)
+        assert args[1] == "--resume" && args[2] == old
+        assert as_as_chat(args, true)
+        assert lt_record(d, old).is_chat()
+        as_refresh(mut d, mut l, fake)
+        assert lt_at(as_shown_of(d, old), "profile") == "\"chat\""
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_session_a_reaction_started_stays_its_hibernated_after_a_restart_and_woken
+test "a session a reaction started stays its hibernated after a restart and woken" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_set_reaction(mut d, "a1b2c3d4")
+        as_idle(mut d, mut l, fake)
+        assert as_hibernated(d)
+        lt_write_agents(f, "[]")
+        as_refresh(mut d, mut l, fake)
+        assert lt_at(as_shown(d), "reactionId") == "\"a1b2c3d4\""
+        assert lt_at(lt_value(as_saved(f)), "0.reactionId") == "\"a1b2c3d4\""
+        let again = as_restart(f, as_no_live(), 500u64)
+        as_refresh(mut again, mut l, fake)
+        assert lt_at(as_shown(again), "reactionId") == "\"a1b2c3d4\""
+        assert lt_at(lt_listed_row(mut again, AS_SID), "reactionId") == "\"a1b2c3d4\""
+        // Woken, it is still the Reaction's.
+        assert lt_ok(as_input(mut again, mut l, fake, "続き"))
+        as_waked(mut again, mut l, fake)
+        as_wait_entered(mut again, mut l, x, "続き")
+        as_refresh(mut again, mut l, fake)
+        assert lt_at(as_shown(again), "reactionId") == "\"a1b2c3d4\""
+        assert lt_record(again, AS_SID).reaction_id == .Some("a1b2c3d4".clone())
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_fork_of_a_session_a_reaction_started_is_not_the_reactions
+test "a fork of a session a reaction started is not the reactions" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_set_reaction(mut d, "a1b2c3d4")
+        as_with(x.term, { mut s => s.listed_as = AS_FORK.clone() })
+        assert lt_ok(as_ask(mut d, mut l, fake, "session.fork", AS_SID, "", "f1"))
+        assert lt_record(d, AS_FORK).reaction_id.is_none()
+        assert lt_record(d, AS_SID).reaction_id == .Some("a1b2c3d4".clone())
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: the_model_names_read_from_the_picker_are_kept_in_models_json_and_a_shorter_list_is_not_taken
+test "the model names read from the picker are kept in models json and a shorter list is not taken" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        d.sessions.models = .None
+        let full = as_picker([" ❯ 1. Default (recommended) ✔  Sonnet 5.5 · Best for everyday tasks".clone(), "   2. Opus 5.5                 Most capable".clone(), "   3. Haiku 5.5                Fastest".clone()])
+        remember_models(mut d, full)
+        let saved = lt_value(lt_read("${f.dir}/models.json"))
+        assert lt_at(saved, "options.0.id") == "\"default\"" && lt_at(saved, "options.0.name") == "\"Sonnet 5.5\""
+        assert lt_at(saved, "options.1.id") == "\"opus\"" && lt_at(saved, "options.1.name") == "\"Opus 5.5\""
+        assert lt_at(saved, "options.2.id") == "\"haiku\"" && lt_at(saved, "options.3") == "null"
+        assert lt_at(saved, "at") != "null"
+        // Part of the picker cut off.
+        let before = lt_read("${f.dir}/models.json")
+        remember_models(mut d, as_picker(["   2. Opus 5.5".clone()]))
+        remember_models(mut d, "no picker")
+        assert lt_read("${f.dir}/models.json") == before
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_session_whose_question_has_no_answer_in_its_transcript_is_not_hibernated_even_when_its_state_and_screen_miss_it
+test "a session whose question has no answer in its transcript is not hibernated even when its state and screen miss it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        lt_records(as_transcript(f), [as_ask_line(as_now() - 4i64 * AS_HOUR)])
+        lt_poll(mut d, mut l, fake)
+        assert conversation_state(d, AS_SID) is .Some(c) && c.question
+        as_idle(mut d, mut l, fake)
+        assert as_alive(x.first)
+        assert !as_hibernated(d)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_hibernated_sessions_transcript_is_read_once_after_its_end_and_not_opened_again_until_it_comes_back
+test "a hibernated sessions transcript is read once after its end and not opened again until it comes back" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        assert as_hibernated(d)
+        lt_write_agents(f, "[]")
+        as_refresh(mut d, mut l, fake)
+
+        // What its Claude Code wrote last before it ended is sent by the read after the end.
+        let from = lt_mark(d)
+        lt_records(as_transcript(f), [as_said("終わる前の行", as_now() - 2i64 * AS_HOUR)])
+        lt_poll(mut d, mut l, fake)
+        assert as_appended(d, from).contains("終わる前の行")
+        // From then on, neither the read every second nor another session's hook opens it.
+        let from = lt_mark(d)
+        lt_records(as_transcript(f), [as_said("眠っている間の行", as_now() - AS_HOUR)])
+        for _ in 0..3u64 { lt_poll(mut d, mut l, fake) }
+        assert !as_appended(d, from).contains("眠っている間の行")
+        // Brought back, it is read on from where it was.
+        let from = lt_mark(d)
+        assert lt_ok(as_input(mut d, mut l, fake, "続きをお願いします"))
+        as_waked(mut d, mut l, fake)
+        assert !as_hibernated(d)
+        lt_records(as_transcript(f), [as_said("起こしたあとの行", as_now())])
+        lt_poll(mut d, mut l, fake)
+        let sent = as_appended(d, from)
+        assert sent.contains("眠っている間の行")
+        assert sent.contains("起こしたあとの行")
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_hibernated_session_opened_outside_gasho_and_kept_for_its_inputs_has_its_transcript_read_on
+test "a hibernated session opened outside gasho and kept for its inputs has its transcript read on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        lt_write_agents(f, "[]")
+        as_with(x.term, { mut s => s.fail_start = true })
+        let _ = as_input(mut d, mut l, fake, "預けた発言")
+        as_waked(mut d, mut l, fake)
+        as_with(x.term, { mut s => s.fail_start = false })
+        lt_poll(mut d, mut l, fake)
+        lt_poll(mut d, mut l, fake)
+        let outside = lt_child(f.dir, false)
+        lt_write_agents(f, "[${as_row(outside, AS_SID, f.folder)}]")
+        as_refresh(mut d, mut l, fake)
+        assert lt_at(as_shown(d), "resumeError").contains("Gasho の外")
+        // That Claude Code writes the conversation: what it appends is sent.
+        let from = lt_mark(d)
+        lt_records(as_transcript(f), [as_said("外で書いた行", as_now())])
+        lt_poll(mut d, mut l, fake)
+        assert as_appended(d, from).contains("外で書いた行")
+        let from = lt_mark(d)
+        lt_records(as_transcript(f), [as_said("外で書いた次の行", as_now() + 1i64)])
+        lt_poll(mut d, mut l, fake)
+        assert as_appended(d, from).contains("外で書いた次の行")
+        lt_kill(outside)
+        as_until_ended(outside)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_session_stopped_from_gasho_and_left_alone_is_hibernated_once_the_stop_has_settled
+test "a session stopped from gasho and left alone is hibernated once the stop has settled" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let busy = "[${as_row(x.first, AS_SID, f.folder).replace("\"idle\"", "\"busy\"")}]"
+        lt_write_agents(f, busy)
+        as_refresh(mut d, mut l, fake)
+        assert lt_ok(as_ask(mut d, mut l, fake, "session.interrupt", AS_SID, "", "i1"))
+        lt_write_agents(f, "[${as_row(x.first, AS_SID, f.folder)}]")
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        assert as_alive(x.first)
+        assert !as_hibernated(d)
+        as_until_settled(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        as_until_ended(x.first)
+        assert as_hibernated(d)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: the_effort_level_known_before_clear_is_the_one_a_session_comes_back_with
+test "the effort level known before clear is the one a session comes back with" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        assert (lt_record(d, AS_SID).effort() ?? "".clone()) == "low"
+        // /clear: the same process goes on under a new id, with a transcript that records no effort level.
+        let next = "22222222-2222-3333-4444-777777777777"
+        lt_write("${f.claude_dir}/projects/p/$next.jsonl", "${as_reply("b1", as_now() - 5i64 * AS_HOUR, f.folder)}\n")
+        let launched_at = lt_record(d, AS_SID).launched_at
+        as_set_launched(mut d, AS_SID, as_now())
+        lt_write_agents(f, "[${as_row(x.first, next, f.folder)}]")
+        as_refresh(mut d, mut l, fake)
+        as_set_launched(mut d, next, launched_at)
+        assert as_tracked_info(d, next).effort.is_none()
+        as_idle(mut d, mut l, fake)
+        let h = lt_record(d, next).hibernated
+        assert h is .Some(h) && h.effort == .Some("low".clone())
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_session_brought_back_after_clear_shows_the_effort_level_it_was_brought_back_with
+test "a session brought back after clear shows the effort level it was brought back with" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let next = "22222222-2222-3333-4444-777777777777"
+        lt_write("${f.claude_dir}/projects/p/$next.jsonl", "${as_reply("b1", as_now() - 5i64 * AS_HOUR, f.folder)}\n")
+        let launched_at = lt_record(d, AS_SID).launched_at
+        as_set_launched(mut d, AS_SID, as_now())
+        lt_write_agents(f, "[${as_row(x.first, next, f.folder)}]")
+        as_refresh(mut d, mut l, fake)
+        as_set_launched(mut d, next, launched_at)
+        as_idle(mut d, mut l, fake)
+        assert lt_record(d, next).hibernated is .Some(h) && h.effort == .Some("low".clone())
+        as_with(x.term, { mut s => s.listed_as = next.clone() })
+        lt_write_agents(f, "[]")
+        as_refresh(mut d, mut l, fake)
+        assert lt_ok(lt_input(mut d, mut l, fake, "r1", next, "続きをお願いします", Switches {}, Vec.new(), .Screen))
+        as_wait_entered(mut d, mut l, x, "続きをお願いします")
+        assert std.text.join(as_args(x.term, 0u64), " ").contains("--effort low")
+        // Neither its transcript nor its screen says it: the one it was brought back with does.
+        as_waked(mut d, mut l, fake)
+        as_refresh(mut d, mut l, fake)
+        let info = as_tracked_info(d, next)
+        assert info.hibernation.is_none()
+        assert info.effort is .Some(e) && asleep_effort_word(e) == .Some("low".clone())
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: work_scheduled_before_clear_keeps_the_session_running_for_it_stays_in_the_process
+test "work scheduled before clear keeps the session running for it stays in the process" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let next = "33333333-2222-3333-4444-777777777777"
+        let at = as_scheduled_then_cleared(mut d, f)
+        lt_poll(mut d, mut l, fake)
+        assert lt_record(d, AS_SID).scheduled_at() == .Some(at)
+        lt_write_agents(f, "[${as_row(x.first, next, f.folder)}]")
+        as_refresh(mut d, mut l, fake)
+        assert conversation_state(d, next) is .Some(c) && c.scheduled_at.is_none()
+        as_idle(mut d, mut l, fake)
+        assert as_alive(x.first)
+        assert lt_record(d, next).hibernated.is_none()
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: work_scheduled_before_a_clear_that_gasho_daemon_did_not_see_keeps_the_session_running_too
+test "work scheduled before a clear that gasho daemon did not see keeps the session running too" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let next = "33333333-2222-3333-4444-777777777777"
+        let at = as_scheduled_then_cleared(mut d, f)
+        save_managed(mut d)
+        lt_write_agents(f, "[${as_row(x.first, next, f.folder)}]")
+        let again = as_restart(f, as_live("t1", x.first), 500u64)
+        as_refresh(mut again, mut l, fake)
+        assert lt_record(again, next).scheduled_at() == .Some(at)
+        as_idle(mut again, mut l, fake)
+        assert as_alive(x.first)
+        assert lt_record(again, next).hibernated.is_none()
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: what_was_scheduled_is_forgotten_when_the_session_comes_back_for_its_process_has_ended
+test "what was scheduled is forgotten when the session comes back for its process has ended" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let at = as_now() - 4i64 * AS_HOUR
+        as_set_hibernated_scheduled(mut d, at)
+        lt_write_agents(f, "[]")
+        let _ = as_ask(mut d, mut l, fake, "session.wake", AS_SID, "", "w1")
+        as_waked(mut d, mut l, fake)
+        assert !as_hibernated(d)
+        assert lt_record(d, AS_SID).scheduled_at().is_none()
+        // The old transcript still says so, about a process that is gone.
+        remember(mut d, AS_SID, .None, .Some(at))
+        assert lt_record(d, AS_SID).scheduled_at().is_none()
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_session_whose_permission_mode_cannot_be_told_or_gone_back_to_keeps_running
+test "a session whose permission mode cannot be told or gone back to keeps running" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        for footer in ["  ⏵⏵ bypass permissions on (shift+tab to cycle)".clone(), "  ? for shortcuts".clone()] {
+            as_with(x.term, { mut s => s.footer = footer.clone() })
+            as_idle(mut d, mut l, fake)
+            assert as_alive(x.first)
+            assert !as_hibernated(d)
+        }
+        // Shown again, it is.
+        as_with(x.term, { mut s => s.footer = "  ⏸ manual mode on · ? for shortcuts".clone() })
+        as_idle(mut d, mut l, fake)
+        assert as_h(d).permission_mode == .Some("manual".clone())
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_session_that_something_is_typing_into_is_not_hibernated
+test "a session that something is typing into is not hibernated" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let _ = d.sessions.launch.flushing.insert("t1".clone())
+        as_idle(mut d, mut l, fake)
+        assert as_alive(x.first)
+        assert !as_hibernated(d)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_session_whose_hibernation_cannot_be_saved_goes_on_running_and_takes_what_is_sent_to_it
+test "a session whose hibernation cannot be saved goes on running and takes what is sent to it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        // managed.json cannot be replaced.
+        let file = "${f.dir}/managed.json"
+        as_block_file(file)
+        as_idle(mut d, mut l, fake)
+        as_waked(mut d, mut l, fake)
+        as_unblock_file(file)
+        assert as_alive(x.first)
+        assert !as_hibernated(d)
+        assert as_started(x.term) == 0u64
+        as_refresh(mut d, mut l, fake)
+        assert lt_at(as_shown(d), "hibernation") == "null"
+        assert lt_ok(as_input(mut d, mut l, fake, "保存できなかったときの発言"))
+        as_wait_entered(mut d, mut l, x, "保存できなかったときの発言")
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: an_input_being_typed_at_a_restart_is_compared_from_when_typing_began
+test "an input being typed at a restart is compared from when typing began" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let live = as_back_not_typed(mut d, mut l, x, f, ["続けて".clone(), "続けて".clone()])
+        let _ = d.sessions.managed.next(AS_SID, false)
+        d.sessions.managed.typed(AS_SID)
+        lt_records(as_transcript(f), [as_said("続けて", as_now())])
+        std.sys.Clock.sleep(std.time.millis(5i64))
+        as_typing_begins(mut d)
+        save_managed(mut d)
+        let again = as_restart(f, live, 500u64)
+        as_refresh(mut again, mut l, fake)
+        wake_interrupted(mut again)
+        as_wait_entered(mut again, mut l, x, "続けて")
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: an_input_being_typed_at_a_restart_is_compared_whole
+test "an input being typed at a restart is compared whole" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let live = as_back_not_typed(mut d, mut l, x, f, ["はい".clone()])
+        as_typing_begins(mut d)
+        save_managed(mut d)
+        std.sys.Clock.sleep(std.time.millis(5i64))
+        lt_records(as_transcript(f), [as_said("はい、この方針で進めてください", as_now())])
+        let again = as_restart(f, live, 500u64)
+        as_refresh(mut again, mut l, fake)
+        wake_interrupted(mut again)
+        as_wait_entered(mut again, mut l, x, "はい")
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_terminal_slow_to_answer_at_a_restart_does_not_start_a_second_claude_code
+test "a terminal slow to answer at a restart does not start a second claude code" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let live = as_back_not_typed(mut d, mut l, x, f, ["預けた発言".clone()])
+        let last = live[0].1.pid
+        let again = as_restart(f, as_no_live(), 500u64)
+        assert !as_hibernated(again)
+        assert again.sessions.managed.pending(AS_SID) == 1u64
+        wake_interrupted(mut again)
+        as_refresh(mut again, mut l, fake)
+        as_wait_entered(mut again, mut l, x, "預けた発言")
+        assert as_started(x.term) == 1u64
+        assert as_alive(last)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_pid_that_another_process_has_taken_at_a_restart_counts_as_ended
+test "a pid that another process has taken at a restart counts as ended" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let _ = as_back_not_typed(mut d, mut l, x, f, ["預けた発言".clone()])
+        lt_write_agents(f, "[]")
+        let again = as_restart(f, as_no_live(), 500u64)
+        assert as_hibernated(again)
+        assert again.sessions.managed.pending(AS_SID) == 1u64
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: the_terminal_a_session_comes_back_in_is_saved_before_it_starts
+test "the terminal a session comes back in is saved before it starts" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        lt_write_agents(f, "[]")
+        as_with(x.term, { mut s => s.read_at_start = .Some("${s.dir}/managed.json") })
+        let _ = as_ask(mut d, mut l, fake, "session.wake", AS_SID, "", "w1")
+        as_waked(mut d, mut l, fake)
+        let read = as_first_read(x.term)
+        assert lt_at(lt_value(read), "0.hibernated.resumingIn") == "\"${as_terminal_of_start(x.term, 0u64)}\""
+        assert !as_hibernated(d)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_restart_while_a_session_is_being_ended_one_that_goes_on_running_is_not_hibernated_and_nothing_starts_a_second
+test "a restart while a session is being ended one that goes on running is not hibernated and nothing starts a second" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_set_hibernated_now(mut d)
+        d.sessions.managed.enqueue(AS_SID, gasho.managed.QueuedInput { id: .Some("r1".clone()), text: "止まらなかった発言".clone() })
+        save_managed(mut d)
+        let again = as_restart(f, as_live("t1", x.first), 500u64)
+        wake_interrupted(mut again)
+        assert !as_hibernated(again)
+        as_refresh(mut again, mut l, fake)
+        as_wait_entered(mut again, mut l, x, "止まらなかった発言")
+        assert as_started(x.term) == 0u64
+        assert as_alive(x.first)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_restart_while_a_session_is_being_ended_with_its_terminal_slow_to_answer_it_goes_on_and_nothing_starts_a_second
+test "a restart while a session is being ended with its terminal slow to answer it goes on and nothing starts a second" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_set_hibernated_now(mut d)
+        d.sessions.managed.enqueue(AS_SID, gasho.managed.QueuedInput { id: .Some("r1".clone()), text: "遅い端末への発言".clone() })
+        save_managed(mut d)
+        let again = as_restart(f, as_no_live(), 500u64)
+        wake_interrupted(mut again)
+        assert !as_hibernated(again)
+        as_refresh(mut again, mut l, fake)
+        as_wait_entered(mut again, mut l, x, "遅い端末への発言")
+        assert as_started(x.term) == 0u64
+        assert as_alive(x.first)
+        assert lt_at(as_shown(again), "hibernation") == "null"
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_restart_while_a_session_is_being_ended_with_its_terminal_slow_to_answer_one_that_ends_in_time_stays_hibernated
+test "a restart while a session is being ended with its terminal slow to answer one that ends in time stays hibernated" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        // It ends after it has been found still running, within the time an end takes.
+        let ending = lt_child_running(f.dir, "sleep 1", false)
+        lt_write_agents(f, "[${as_row(ending, AS_SID, f.folder)}]")
+        as_set_pid(mut d, ending)
+        as_set_hibernated_now(mut d)
+        save_managed(mut d)
+        let again = as_restart(f, as_no_live(), 5000u64)
+        assert !as_alive(ending)
+        assert as_hibernated(again)
+        assert as_started(x.term) == 0u64
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_claude_code_not_listed_at_the_restart_is_still_found_before_a_second_is_started
+test "a claude code not listed at the restart is still found before a second is started" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_set_hibernated_now(mut d)
+        save_managed(mut d)
+        lt_write_agents(f, "[]")
+        let again = as_restart(f, as_no_live(), 500u64)
+        assert as_hibernated(again)
+        lt_write_agents(f, "[${as_row(x.first, AS_SID, f.folder)}]")
+        assert lt_ok(as_input(mut again, mut l, fake, "あとから届いた発言"))
+        as_waked(mut again, mut l, fake)
+        as_wait_entered(mut again, mut l, x, "あとから届いた発言")
+        assert !as_hibernated(again)
+        assert as_started(x.term) == 0u64
+        assert as_alive(x.first)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_restart_keeps_the_tokens_counted_per_day_and_when_each_fork_was_made
+test "a restart keeps the tokens counted per day and when each fork was made" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let today = gasho.sessions.token_days.token_day_of(as_now())
+        lt_write("${f.dir}/token-days.json", "{\"removed-session\":{\"$today\":1234}}")
+        lt_write("${f.dir}/token-forks.json", "{\"removed-fork\":${as_now() - AS_HOUR}}")
+        let forked_at = as_now() - 2i64 * AS_HOUR
+        as_set_forked(mut d, forked_at)
+        save_managed(mut d)
+        let again = as_restart(f, as_no_live(), 500u64)
+        let all = again.sessions.token_days.all(as_now())
+        assert all.len() == 1u64 && all[0].0 == today && all[0].1 == 1234i64
+        assert again.sessions.token_days.forked_at("removed-fork").is_some()
+        assert again.sessions.token_days.forked_at(AS_SID) == .Some(forked_at)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_restart_while_a_session_is_being_ended_one_that_has_ended_stays_hibernated_and_its_terminal_is_closed
+test "a restart while a session is being ended one that has ended stays hibernated and its terminal is closed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_set_hibernated_now(mut d)
+        save_managed(mut d)
+        lt_kill(x.first)
+        as_until_ended(x.first)
+        lt_write_agents(f, "[]")
+        let again = as_restart(f, as_live("t1", x.first), 500u64)
+        assert as_hibernated(again)
+        assert as_started(x.term) == 0u64
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_restart_while_a_session_is_coming_back_takes_its_terminal_over_and_keeps_what_waits_for_it
+test "a restart while a session is coming back takes its terminal over and keeps what waits for it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        lt_kill(x.first)
+        as_until_ended(x.first)
+        let resumed = lt_child(f.dir, false)
+        as_with(x.term, { mut s => s.procs.push(resumed) })
+        lt_write_agents(f, "[${as_row(resumed, AS_SID, f.folder)}]")
+        as_set_resuming_in(mut d, "t2")
+        d.sessions.managed.enqueue(AS_SID, gasho.managed.QueuedInput { id: .Some("r1".clone()), text: "再開を待つ発言".clone() })
+        save_managed(mut d)
+        let again = as_restart(f, as_live("t2", resumed), 500u64)
+        // Listed before it is gone on with: it is Gasho's own, not a conversation opened outside.
+        as_refresh(mut again, mut l, fake)
+        assert again.sessions.managed.index_of(AS_SID).is_some()
+        assert again.sessions.managed.pending(AS_SID) == 1u64
+        wake_interrupted(mut again)
+        as_waked(mut again, mut l, fake)
+        as_wait_entered(mut again, mut l, x, "再開を待つ発言")
+        assert as_started(x.term) == 0u64
+        assert as_killed(x.term) == ""
+        let m = lt_record(again, AS_SID)
+        assert m.terminal == "t2" && m.pid == resumed
+        assert m.hibernated.is_none()
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: a_switch_is_told_always_and_answered_only_for_gashos_sessions
+test "a switch is told always and answered only for gashos sessions" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        let r = as_ask(mut d, mut l, fake, "session.switchAccount", "55555555-2222-3333-4444-777777777777", ",\"account\":\"home\"", "s1")
+        assert lt_error(r) == NOT_GASHOS
+        assert as_alive(x.first)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: the_conversation_from_before_clear_opened_again_while_a_refresh_runs_is_no_longer_sent_among_the_sessions_earlier_ids
+test "the conversation from before clear opened again while a refresh runs is no longer sent among the sessions earlier ids" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = lt_daemon(f)
+        // The conversation opened again is the one the fake terminal's Claude Code says it has (in its file).
+        let old = LT_SID.clone()
+        let new_id = "aaaaaaaa-0000-4000-8000-000000000022".clone()
+        let start = lt_start_new(f)
+        start.trusted = true
+        start.id_first = true
+        start.registry = .Some("${f.claude_dir}/sessions/${lt_own_pid()}.json")
+        let st = std.sync.Shared.new_mutex(move start)
+        let fake = LtFake.Starting(std.sync.Shared.share(st))
+        let claude = lt_child(f.dir, false)
+        let launched_at = gasho.time.now_ms()
+        let rows = "[{\"pid\":$claude,\"sessionId\":\"$new_id\",\"cwd\":\"${f.folder}\",\"status\":\"idle\",\"startedAt\":${launched_at - 1000i64}}]"
+        lt_write_agents(f, rows)
+        d.sessions.managed.add(gasho.managed.ManagedSession { session_id: old.clone(), terminal: "t-old".clone(), pid: claude, cwd: f.folder.clone(), name: "-wip".clone(), launched_at: launched_at })
+        let from = lt_mark(d)
+        lt_refresh(mut d, mut l, fake)
+        let sent = lt_since(d, from, "sessions")
+        assert !sent.is_empty()
+        assert lt_at(sent[sent.len() - 1u64], "sessions.0.previousSessionIds") == "[\"$old\"]"
+        lt_mkdirs("${f.claude_dir}/projects/p")
+        lt_write("${f.claude_dir}/projects/p/$old.jsonl", "{\"type\":\"user\",\"cwd\":\"${f.folder}\",\"message\":{\"role\":\"user\",\"content\":\"前の会話\"}}\n")
+        // `claude agents` takes a while, as on a busy machine: a refresh reads it before the conversation is opened.
+        lt_program(f.claude, "#!/bin/sh\nsleep 0.6\ncat '${f.agents}'\n")
+        schedule_refresh(mut d, mut l, 0u64)
+        lt_pump(mut d, mut l, fake, 100u64)
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"session.resume\",\"requestId\":\"o1\",\"sessionId\":\"$old\"}")
+        run_flushes(mut d, mut l)
+        let r = lt_answered(mut d, mut l, fake, from, "o1")
+        assert lt_ok(r)
+        let sent = lt_since(d, from, "sessions")
+        assert !sent.is_empty()
+        let last = sent[sent.len() - 1u64]
+        assert lt_at(last, "sessions.0.sessionId") == "\"$new_id\""
+        assert lt_at(last, "sessions.0.previousSessionIds") == "null"
+        assert lt_at(last, "sessions.1") == "null"
+        lt_kill(claude)
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed_again
+test "when the model names are unknown an idle sessions picker is opened and closed again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        d.sessions.models = .None
+        read_managed_screens(mut d, Only { all: true, ids: Set.new() })
+        run_flushes(mut d, mut l)
+        as_wait_entered(mut d, mut l, x, "/model")
+        // The fake does not open a picker: it was typed, nothing was read, and the next look waits a day.
+        for _ in 0..2000u64 {
+            if !d.sessions.launch.flushing.contains("t1") { break }
+            lt_pump(mut d, mut l, fake, 5u64)
+        }
+        assert as_entered(x.term) == "/model"
+        assert d.sessions.launch.probing.next_models_probe > as_now() + AS_HOUR
+        read_managed_screens(mut d, Only { all: true, ids: Set.new() })
+        run_flushes(mut d, mut l)
+        lt_pump(mut d, mut l, fake, 200u64)
+        assert as_entered(x.term) == "/model"
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: the_question_a_session_was_hibernated_with_is_shown_and_its_answer_brings_the_session_back_and_is_typed
+test "the question a session was hibernated with is shown and its answer brings the session back and is typed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let first = as_daemon(f)
+        let x = as_setup(mut first, f)
+        let fake = as_fake(x)
+        as_refresh(mut first, mut l, fake)
+        as_idle(mut first, mut l, fake)
+        assert as_hibernated(first)
+        lt_write_agents(f, "[]")
+        // Hibernated with the question open, and gasho-daemon restarted since.
+        lt_records(as_transcript(f), [as_ask_line(as_now() - 4i64 * AS_HOUR)])
+        let d = as_restart(f, as_no_live(), 500u64)
+        as_refresh(mut d, mut l, fake)
+        let card = lt_value(lt_at(as_shown(d), "permissionRequests.0"))
+        assert lt_at(card, "id") == "\"question:toolu_q\""
+        assert lt_at(card, "answerAsMessage") == "true"
+
+        let r = as_ask(mut d, mut l, fake, "permission.answer", AS_SID, ",\"permissionId\":\"question:toolu_q\",\"decision\":\"allow\",\"answers\":[{\"picked\":[1]}]", "r1")
+        assert lt_ok(r)
+        assert lt_at(r, "queued") == "true"
+        // Not answerable twice, and not forgotten over a restart before it is back.
+        assert lt_at(as_shown(d), "permissionRequests") == "null"
+        let saved = lt_value(as_saved(f))
+        assert lt_at(saved, "0.hibernated.answeredQuestion") == "\"toolu_q\""
+        assert lt_at(saved, "0.hibernated.inputs.0.text").contains("「どちらの案で進めますか？」→ B 案")
+
+        as_waked(mut d, mut l, fake)
+        as_wait_entered(mut d, mut l, x, "→ B 案")
+        assert as_entered(x.term).contains("休止したため、再開してから送っています")
+        assert !as_hibernated(d)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: declining_the_question_a_session_was_hibernated_with_only_stops_showing_it_and_does_not_wake_the_session
+test "declining the question a session was hibernated with only stops showing it and does not wake the session" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        lt_write_agents(f, "[]")
+        lt_records(as_transcript(f), [as_ask_line(as_now() - 4i64 * AS_HOUR)])
+        lt_poll(mut d, mut l, fake)
+        emit_sessions(mut d)
+        assert lt_at(as_shown(d), "permissionRequests.0.id") == "\"question:toolu_q\""
+        let r = as_ask(mut d, mut l, fake, "permission.answer", AS_SID, ",\"permissionId\":\"question:toolu_q\",\"decision\":\"deny\"", "r1")
+        assert lt_ok(r)
+        assert lt_at(r, "queued") == "null"
+        assert lt_at(as_shown(d), "permissionRequests") == "null"
+        assert d.sessions.launch.asleep.waking.is_empty()
+        assert as_started(x.term) == 0u64
+        assert d.sessions.managed.pending(AS_SID) == 0
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: the_effort_level_shown_above_the_prompt_box_stays_once_it_is_gone_while_the_transcript_records_none_before_the_first_message
+test "the effort level shown above the prompt box stays once it is gone while the transcript records none before the first message" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let first = as_daemon(f)
+        let x = as_setup(mut first, f)
+        let fake = as_fake(x)
+        // Known already; the transcript, read anew by a restart, records none.
+        if first.sessions.managed.index_of(AS_SID) is .Some(k) { first.sessions.managed.list[k].set_effort("high") }
+        save_managed(mut first)
+        lt_write(as_transcript(f), "${as_reply("a1", as_now() - 5i64 * AS_HOUR, f.folder)}\n")
+        let d = as_restart(f, as_live("t1", x.first), 500u64)
+        as_refresh(mut d, mut l, fake)
+        assert as_tracked_info(d, AS_SID).effort.is_none()
+
+        let rule = "─".repeat(50u64)
+        let shown = std.text.join(["● high · /effort".clone(), rule.clone(), "❯ ".clone(), rule, "  ⏵⏵ auto mode on (shift+tab to cycle)".clone(), "".clone()], "\n")
+        as_with(x.term, { mut s => s.screen = .Some(shown.clone()) })
+        read_managed_screens(mut d, Only { all: true, ids: Set.new() })
+        run_flushes(mut d, mut l)
+        lt_pump(mut d, mut l, fake, 100u64)
+        assert as_tracked_info(d, AS_SID).effort == .Some(gasho.proto.EffortLevel.High)
+        // A /model picker opened and closed again takes the line away; the transcript is read again.
+        as_with(x.term, { mut s => s.screen = .None })
+        read_managed_screens(mut d, Only { all: true, ids: Set.new() })
+        run_flushes(mut d, mut l)
+        lt_pump(mut d, mut l, fake, 100u64)
+        lt_records(as_transcript(f), [as_said("続けて", as_now() - 5i64 * AS_HOUR)])
+        lt_poll(mut d, mut l, fake)
+        assert as_tracked_info(d, AS_SID).effort == .Some(gasho.proto.EffortLevel.High)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}

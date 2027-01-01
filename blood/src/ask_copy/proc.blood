@@ -1,0 +1,187 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The agents' processes of the copies (ask_copy/proc.rs): each runs as plugin_runs.rs runs an agent for a daemon part
+// (the session's account's environment and nothing of gasho-daemon's own, a process group of its own, stopped as a
+// whole: SIGTERM, then SIGKILL after STOP).
+
+namespace gasho.ask_copy
+
+/// Output kept per stream, in bytes: a longer answer is of no use.
+pub const MAX_OUTPUT: u64 = 4194304u64
+/// Between SIGTERM and SIGKILL.
+pub const STOP_NS: u64 = 5000000000u64
+
+/// An I/O error in words.
+pub fn io_words(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "No such file or directory (os error 2)".clone()
+        .Denied => "Permission denied (os error 13)".clone()
+        _ => "${e.path}: I/O error".clone()
+    }
+}
+
+/// What a process said before it ended.
+pub struct Ended {
+    /// None when a signal ended it.
+    pub code: Option<i64>
+    pub stdout: str
+    pub stderr: str
+}
+
+priv fn signal_group(pid: u32, sig: i32) -> i32 needs { gasho.c.C } {
+    gasho.c.C.kill(-pid.to_i32(), sig)
+}
+
+priv fn code_of(e: std.sys.Exit) -> Option<i64> {
+    match e {
+        .Code { code } => .Some(code.to_i64())
+        _ => .None
+    }
+}
+
+priv fn would_wait(e: std.sys.IoError) -> bool {
+    match e.kind {
+        .TimedOut => true
+        .WouldBlock => true
+        _ => false
+    }
+}
+
+/// Adds to what is kept of a stream, up to MAX_OUTPUT.
+priv fn keep_bytes(mut to: std.bytes.Bytes, more: [u8]) {
+    if to.len() < MAX_OUTPUT { to.push_bytes(more) }
+}
+
+/// A running agent.
+pub struct Proc {
+    child: std.sys.IoChild
+    pub pid: u32
+    out_done: bool
+    err_done: bool
+    exit: Option<std.sys.Exit>
+    /// When SIGTERM went to it (0: not sent).
+    told: u64
+    /// When it ended (0: it runs).
+    ended_at: u64
+}
+
+pub enum Started {
+    Running(Proc)
+    NotFound
+    NotStarted(str)
+}
+
+/// Starts the agent of `spec` with `args` in `dir`. Without `stdin`, its input is empty.
+pub fn start(spec: gasho.session_run.RunSpec, args: Vec<str>, dir: str, stdin: bool) -> Started needs { std.sys.Process } {
+    let command = std.sys.command(spec.program)
+    for a in args { std.sys.arg(mut command, a) }
+    std.sys.in_dir(mut command, dir)
+    command.env = .Some(spec.env.clone())
+    let mode: std.sys.StdinMode = if stdin { .Pipe } else { .Null }
+    let options = std.sys.SpawnOptions { stdin: mode, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    match try { std.sys.spawn_io(command, options)? } {
+        .Ok(child) => {
+            let pid = child.pid()
+            .Running(Proc { child: move child, pid: pid, out_done: false, err_done: false, exit: .None, told: 0u64, ended_at: 0u64 })
+        }
+        .Err(e) => if e.kind == .NotFound { .NotFound } else { .NotStarted("${spec.program} could not be started: ${io_words(e)}") }
+    }
+}
+
+/// Writes to its stdin (what cannot be written is lost: the process has ended).
+pub fn Proc.write(mut p: Proc, text: str) {
+    p.child.write_all(std.bytes.of_str(text)) catch { _ => {} }
+}
+
+/// Stops it: SIGTERM to its group, then SIGKILL (by `step`).
+pub fn Proc.stop(mut p: Proc) needs { gasho.c.C, std.sys.Clock } {
+    if p.told != 0u64 || p.exit.is_some() { return }
+    let _ = signal_group(p.pid, 15)
+    p.told = std.sys.Clock.now()
+}
+
+/// Reads what it says now (waiting a little for it) into `out` and `err`; true once it has ended and said all.
+pub fn Proc.step(mut p: Proc, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes) -> bool needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    if !p.out_done {
+        let part = std.bytes.Bytes.new()
+        match try { p.child.read_stdout_within(mut part, 5000000u64)? } {
+            .Ok(n) => { if n == 0u64 { p.out_done = true } }
+            .Err(e) => { if !would_wait(e) { p.out_done = true } }
+        }
+        keep_bytes(mut out, part.view_of())
+    }
+    if !p.err_done {
+        let part = std.bytes.Bytes.new()
+        match try { p.child.read_stderr_within(mut part, 5000000u64)? } {
+            .Ok(n) => { if n == 0u64 { p.err_done = true } }
+            .Err(e) => { if !would_wait(e) { p.err_done = true } }
+        }
+        keep_bytes(mut err, part.view_of())
+    }
+    if p.exit.is_none() {
+        let wait: u64 = if p.out_done && p.err_done { 5000000u64 } else { 0u64 }
+        match try { p.child.wait_within(wait)? } {
+            .Ok(e) => { p.exit = move e }
+            .Err(_) => { p.exit = .Some(.Unknown) }
+        }
+        if p.exit.is_some() { p.ended_at = std.sys.Clock.now() }
+    }
+    let now = std.sys.Clock.now()
+    if p.exit.is_none() && p.told != 0u64 && now - p.told > STOP_NS { let _ = signal_group(p.pid, 9) }
+    if p.exit.is_none() { return false }
+    // What is left of its group once it has ended is stopped, and its pipes are not waited for longer than STOP.
+    (p.out_done && p.err_done) || now - p.ended_at > STOP_NS
+}
+
+/// The exit code of a process that has ended.
+pub fn Proc.exit_code(p: Proc) -> Option<i64> {
+    match p.exit {
+        .Some(e) => code_of(e)
+        .None => .None
+    }
+}
+
+/// The end of a process that step said has ended: what is left of its group is stopped; its exit code.
+pub fn Proc.close(move p: Proc) -> Option<i64> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    if signal_group(p.pid, 0) == 0 {
+        let _ = signal_group(p.pid, 15)
+        let until = std.sys.Clock.now() + STOP_NS
+        while signal_group(p.pid, 0) == 0 && std.sys.Clock.now() < until {
+            std.sys.Clock.sleep(std.time.millis(10i64))
+        }
+        let _ = signal_group(p.pid, 9)
+    }
+    let code = match p.exit {
+        .Some(e) => code_of(e)
+        .None => Option<i64>.None
+    }
+    let _ = try { p.child.close_exit()? }
+    code
+}
+
+/// Runs an agent to its end with its stdin empty, stopping it when `halt` says. `missing`: what the person is told when
+/// its program is not there.
+pub fn collect(spec: gasho.session_run.RunSpec, args: Vec<str>, dir: str, halt: Halt, missing: str) -> Ended needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Failed } {
+    let p = match start(spec, args, dir, false) {
+        .Running(p) => move p
+        .NotFound => { fail Failed.Say(missing.clone()) }
+        .NotStarted(e) => { fail Failed.Log(move e) }
+    }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let halted: Option<Why> = .None
+    loop {
+        if halted.is_none() {
+            if halt.why() is .Some(why) {
+                halted = .Some(move why)
+                p.stop()
+            }
+        }
+        if p.step(mut out, mut err) { break }
+    }
+    let code = p.close()
+    if halted is .Some(why) { fail Failed.Halted(why.clone()) }
+    Ended { code: code, stdout: std.text.from_utf8_lossy(out.view_of()), stderr: std.text.from_utf8_lossy(err.view_of()) }
+}

@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// launch/tests.rs: what is about reading and saving managed.json.
+
+namespace gasho.daemon.sessions
+
+priv fn md_config(dir: str) -> gasho.config.DaemonConfig {
+    gasho.config.DaemonConfig {
+        hub_url: "ws://127.0.0.1:1".clone(),
+        server: .None,
+        machine_id: "m".clone(),
+        token: "t".clone(),
+        hook_port: 0u16,
+        hook_secret: .None,
+        claude_dir: "$dir/claude",
+        claude_bin: "/bin/false".clone(),
+        codex_bin: "$dir/no-codex",
+        agy_bin: "/nonexistent/gasho-test-agy".clone(),
+        qwen_bin: "/nonexistent/gasho-test-qwen".clone(),
+        codex_acp_bin: "/nonexistent/gasho-test-codex-acp".clone(),
+        agy_hooks_file: "$dir/agy-hooks.json",
+        agy_home: "$dir/agy-home",
+        codex_home: .None,
+        accounts_dir: .None,
+        automations_dir: .None,
+        reactions_dir: "$dir/reactions",
+        poll_interval_ms: 60000u64,
+        state_dir: "$dir/state",
+        plugin_data_dir: "$dir/plugin-data",
+        plugin_cache_dir: "$dir/plugin-cache",
+        run_plugins: false,
+        gh_bin: "gh".clone(),
+        attachments_dir: "$dir/attachments",
+        claude_tmp_dir: "$dir/claude-tmp",
+        hibernate_after_ms: .None,
+        mock_home: .None,
+    }
+}
+
+// Rust: tests::the_forks_kept_in_managed_json_are_remembered_for_the_tokens_also_one_that_has_ended
+test "the forks kept in managed json are remembered for the tokens also one that has ended" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        std.sys.Fs.make_dir_all("${dir.path()}/state")?
+        std.sys.write_text("${dir.path()}/state/managed.json", "[{\"sessionId\":\"fork-now\",\"previousIds\":[\"fork-first\"],\"pid\":999999999,\"cwd\":\"/x\",\"name\":\"x\",\"launchedAt\":1,\"forkOf\":\"s0\",\"forkedAt\":1795000000000,\"terminal\":\"t\"},{\"sessionId\":\"plain\",\"pid\":999999999,\"cwd\":\"/x\",\"name\":\"y\",\"launchedAt\":1,\"terminal\":\"u\"}]")?
+        let d = gasho.daemon.new(md_config(dir.path()))
+        load_managed(mut d)
+        // Its Claude Code has ended: it is no longer kept, and its fork stays known under the id it was forked under.
+        assert !managed_has(d, "fork-now")
+        assert d.sessions.token_days.forked_at("fork-first") == .Some(1795000000000i64)
+        assert d.sessions.token_days.forked_at("fork-now").is_none()
+        // A session kept is counted, with when it was forked.
+        let m = gasho.managed.ManagedSession.new("counted", "t", gasho.c.C.getpid().to_i64(), "/x", "z")
+        let _ = m.rest.put("forkedAt".clone(), gasho.json.num(5))
+        d.sessions.managed.add(move m)
+        assert d.sessions.managed.list.len() == 1
+        assert d.sessions.managed.list[0].forked_at() == .Some(5i64)
+    }
+}
+
+// Rust: tests::saves_close_together_are_written_one_at_a_time_and_the_last_state_is_kept
+test "saves close together are written one at a time and the last state is kept" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let d = gasho.daemon.new(md_config(dir.path()))
+        d.sessions.managed.add(gasho.managed.ManagedSession.new("s1", "z1", 1, "/x", "x"))
+        save_managed(mut d)
+        let _ = d.sessions.managed.set_name("s1", "renamed")
+        d.sessions.managed.add(gasho.managed.ManagedSession.new("s2", "z2", 2, "/y", "y"))
+        save_managed(mut d)
+        let text = gasho.fsx.read_text("${dir.path()}/state/managed.json") ?? "".clone()
+        assert text.contains("\"name\": \"renamed\"")
+        assert text.contains("\"name\": \"y\"")
+        let left = std.sys.Fs.list("${dir.path()}/state")?
+        for e in left { assert e.name == "managed.json" || e.name == "token-days.json" }
+    }
+}
+
+// managed.json read at the start (launch.rs load_managed).
+test "the sessions whose claude code has ended are dropped and hibernated ones stay when managed json is read" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        std.sys.Fs.make_dir_all("${dir.path()}/state")?
+        std.sys.write_text("${dir.path()}/state/managed.json", "[{\"sessionId\":\"gone\",\"pid\":999999999,\"cwd\":\"/x\",\"name\":\"x\",\"launchedAt\":1,\"inputs\":[{\"text\":\"a\"}],\"terminal\":\"t\"},{\"sessionId\":\"asleep\",\"pid\":999999999,\"cwd\":\"/x\",\"name\":\"y\",\"launchedAt\":1,\"hibernated\":{\"at\":1},\"terminal\":\"u\"}]")?
+        let d = gasho.daemon.new(md_config(dir.path()))
+        load_managed(mut d)
+        assert !managed_has(d, "gone")
+        assert managed_has(d, "asleep")
+        assert sleeping(d).contains("asleep")
+        assert d.hub.notes.contains("x (gone) no longer runs; dropping the 1 input(s) that waited for it".clone())
+        let text = gasho.fsx.read_text("${dir.path()}/state/managed.json") ?? "".clone()
+        assert !text.contains("\"gone\"")
+        assert text.contains("\"asleep\"")
+    }
+}
+
+// asleep.rs remember and remember_effort.
+test "the effort and the scheduled work of a running session are kept in managed json" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let d = gasho.daemon.new(md_config(dir.path()))
+        let m = gasho.managed.ManagedSession.new("s1", "z1", 1, "/x", "x")
+        m.launched_at = 100
+        d.sessions.managed.add(move m)
+        remember(mut d, "s1", .Some(.High), .Some(50i64))
+        assert d.sessions.managed.list[0].effort() == .Some("high".clone())
+        // From before this Claude Code started: it ended with the process then.
+        assert d.sessions.managed.list[0].scheduled_at().is_none()
+        remember(mut d, "s1", .None, .Some(200i64))
+        remember(mut d, "s1", .None, .Some(150i64))
+        assert d.sessions.managed.list[0].scheduled_at() == .Some(200i64)
+        let text = gasho.fsx.read_text("${dir.path()}/state/managed.json") ?? "".clone()
+        assert text.contains("\"effort\": \"high\"")
+        assert text.contains("\"scheduledAt\": 200")
+    }
+}

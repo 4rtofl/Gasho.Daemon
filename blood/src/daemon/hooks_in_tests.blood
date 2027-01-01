@@ -48,7 +48,7 @@ priv fn serve_for(mut h: HookListeners, mut none: Vec<gasho.listen.Listener>, mu
         match gasho.rt.next(mut l) {
             .Event(e) => match move e {
                 .Sessions(x) => gasho.daemon.sessions.on_event(mut d, mut l, move x)
-                other => { let _ = other }
+                other => gasho.daemon.drop_event(move other)
             },
             .Timer { name, arg } => {
                 if name == "test.until" { break }
@@ -145,7 +145,7 @@ test "the hook server holds a hook until it is answered and answers others at on
             }
             .Err(_) => assert false
         }
-        gasho.rt.close(move l, { move e => let _ = e })
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
     }
 }
 
@@ -188,6 +188,37 @@ test "the hook server answers a pre tool use only when claude code may go on wit
             }
             .Err(_) => assert false
         }
-        gasho.rt.close(move l, { move e => let _ = e })
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+test "the prompt hook is answered at once with what is told with the message" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-hook-")?
+        defer dir.close() catch { _ => {} }
+        let d = held_daemon(dir.path())
+        d.sessions.managed.add(gasho.managed.ManagedSession { session_id: "s1".clone(), terminal: "z".clone(), pid: 1i64, cwd: "/x".clone(), name: "x".clone(), prompt_hook: true, simplify: true })
+        let l: gasho.rt.Loop<Event> = gasho.rt.open(Vec.new())?
+        match hook_listeners(mut l, d.cfg) {
+            .Ok(h) => {
+                let none: Vec<gasho.listen.Listener> = Vec.new()
+                let path = gasho.hooks.socket_of(d.cfg.state_dir, d.cfg.hook_port)
+                for row in [("/prompt".clone(), "s1".clone(), true), ("/prompt".clone(), "s2".clone(), false), ("/hooks".clone(), "s1".clone(), false)] {
+                    let body = "{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"${row.1}\"}"
+                    if post(path, row.0, body) is .Some(sent) {
+                        serve_for(mut h, mut none, mut d, mut l, 200u64)
+                        let answer = answer_of(sent)
+                        assert answer.starts_with("HTTP/1.1 200 OK\r\n")
+                        if row.2 { assert body_of(answer).contains("additionalContext") } else { assert body_of(answer) == "" }
+                        std.sys.Net.close_quiet(move sent)
+                    } else {
+                        assert false
+                    }
+                }
+                close_listeners(mut l, move h, move none)
+            }
+            .Err(_) => assert false
+        }
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
     }
 }

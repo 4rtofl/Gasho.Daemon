@@ -1,0 +1,614 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// managed/tests.rs.
+
+namespace gasho.managed
+
+priv fn mt_session(id: str, terminal: str, pid: i64, cwd: str, name: str, launched_at: i64) -> ManagedSession needs { std.sys.Clock } {
+    let m = ManagedSession.new(id, terminal, pid, cwd, name)
+    m.launched_at = launched_at
+    m
+}
+
+priv fn mt_input(text: str) -> QueuedInput {
+    QueuedInput { text: text.clone() }
+}
+
+priv fn mt_texts(inputs: Vec<QueuedInput>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in inputs { out.push(i.text.clone()) }
+    out
+}
+
+priv fn mt_json(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => move v
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+/// A saved record without the times its inputs were saved (`savedAt`), which the clock gives.
+priv fn mt_unstamped(v: gasho.json.Value) -> gasho.json.Value {
+    match v {
+        .Obj(o) => {
+            let out = gasho.json.object_new()
+            let keys = o.keys_view()
+            let values = o.values_view()
+            for i in 0..keys.len() {
+                if keys[i] != "savedAt" { out.set(keys[i], mt_unstamped(values[i])) }
+            }
+            out
+        }
+        .Arr(a) => {
+            let out: Vec<gasho.json.Value> = []
+            for x in a { out.push(mt_unstamped(x)) }
+            gasho.json.Value.Arr(move out)
+        }
+        other => other.clone()
+    }
+}
+
+/// What the daemon does on a save (save_managed).
+priv fn mt_save(a: ManagedSessions) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(a.file, a.saved_text())?
+}
+
+priv fn mt_saved(file: str) -> gasho.json.Value needs { std.sys.Fs } {
+    mt_json(gasho.fsx.read_text(file) ?? "".clone())
+}
+
+priv fn mt_at(v: gasho.json.Value, i: u64) -> gasho.json.Value {
+    match v {
+        .Arr(a) => if i < a.len() { a[i].clone() } else { gasho.json.Value.Null }
+        _ => gasho.json.Value.Null
+    }
+}
+
+priv fn mt_field(v: gasho.json.Value, key: str) -> gasho.json.Value {
+    v.get(key) ?? gasho.json.Value.Null
+}
+
+priv fn mt_len(v: gasho.json.Value) -> u64 {
+    match v {
+        .Arr(a) => a.len()
+        _ => 0u64
+    }
+}
+
+priv fn mt_saved_sessions(file: str) -> Vec<ManagedSession> needs { std.sys.Fs } {
+    let (s, _) = read_saved(file)
+    match move s {
+        .Some(v) => move v
+        .None => Vec.new()
+    }
+}
+
+/// Reads the file and keeps the sessions `only` names (all of them when empty).
+priv fn mt_load(file: str, only: str) -> ManagedSessions needs { std.sys.Fs, std.sys.Clock } {
+    let b = ManagedSessions.new(file)
+    for m in mt_saved_sessions(file) {
+        if only.is_empty() || m.session_id == only { let _ = b.add_loaded(m.clone()) }
+    }
+    b
+}
+
+priv fn mt_ids(a: ManagedSessions) -> str {
+    let out = ""
+    for m in a.list {
+        out.push(m.session_id)
+        if m.previous_ids is .Some(p) { out.push("<${std.text.join(p, ",")}>") }
+        out.push(" ")
+    }
+    out
+}
+
+priv fn mt_joined(v: Option<Vec<str>>) -> str {
+    match v {
+        .Some(p) => std.text.join(p, ",")
+        .None => "none".clone()
+    }
+}
+
+// Rust: tests::clean_env_keeps_only_what_claude_code_and_zellij_need
+test "clean env keeps only what claude code and zellij need" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let env = gasho.terminals.clean_env(["HOME=/home/rg", "PATH=/usr/bin", "USER=rg", "CLAUDECODE=1", "CLAUDE_CODE_SESSION_ID=x", "ZELLIJ_SESSION_NAME=main", "ZELLIJ=0", "GASHO_HOOK_SECRET=secret"])
+        assert env.contains("HOME=/home/rg".clone())
+        assert env.contains("TERM=xterm-256color".clone())
+        for k in ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "ZELLIJ_SESSION_NAME", "ZELLIJ", "GASHO_HOOK_SECRET"] {
+            for e in env { assert !e.starts_with("$k=") }
+        }
+    }
+}
+
+// Rust: tests::terminal_names_are_safe_and_unique_per_launch
+test "terminal names are safe and unique per launch" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        assert terminal_name("Bobert の作業", .Some("ab12".clone())) == "gasho-bobert-ab12"
+        assert terminal_name("!!!", .Some("ab12".clone())) == "gasho-session-ab12"
+        assert terminal_name("x", .None) != terminal_name("x", .None)
+        assert terminal_name("x", .None).len() == "gasho-x-".len() + 4
+    }
+}
+
+// Rust: tests::sessions_in_zellij_are_read_and_saved_the_way_those_daemons_save_them
+test "sessions in zellij are read and saved the way those daemons save them" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/managed.json"
+        let old = "{\"sessionId\":\"s1\",\"zellijSession\":\"gasho-old-ab12\",\"pid\":1,\"cwd\":\"/x\",\"name\":\"x\",\"launchedAt\":1}"
+        let now = "{\"sessionId\":\"s2\",\"terminal\":\"gasho-new-cd34\",\"pid\":2,\"cwd\":\"/y\",\"name\":\"y\",\"launchedAt\":2}"
+        std.sys.write_text(file, "[$old,$now]")?
+        let a = mt_load(file, "")
+        assert a.list.len() == 2
+        assert a.list[0].session_id == "s1" && a.list[0].terminal == "gasho-old-ab12" && a.list[0].zellij
+        assert a.list[1].session_id == "s2" && a.list[1].terminal == "gasho-new-cd34" && !a.list[1].zellij
+        // Saved again, each in its own form: an older daemon still finds the session in zellij.
+        mt_save(a)?
+        assert gasho.json.Value.same(mt_saved(file), mt_json("[$old,$now]"))
+    }
+}
+
+// Rust: tests::managed_sessions_keep_their_input_queue_in_order_and_survive_a_reload
+test "managed sessions keep their input queue in order and survive a reload" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/managed.json"
+        let a = ManagedSessions.new(file)
+        a.add(mt_session("s1", "z1", 1, "/x", "x", 1))
+        a.add(mt_session("s2", "z2", 2, "/y", "y", 2))
+        mt_save(a)?
+        let one = QueuedInput { text: "one".clone(), model: .Some("sonnet".clone()) }
+        assert a.enqueue("s1", one.clone()) == 1
+        assert a.enqueue("s1", mt_input("two")) == 2
+        let first = a.next("s1", false) ?? mt_input("")
+        // Stamped with when it was put on the queue.
+        assert first.saved_at.is_some()
+        assert first.text == "one" && first.model == .Some("sonnet".clone())
+        a.unshift("s1", first.clone())
+        let again = a.next("s1", false) ?? mt_input("")
+        assert again.text == "one" && again.saved_at == first.saved_at
+        assert (a.next("s1", false) ?? mt_input("")).text == "two"
+        assert a.next("s1", false).is_none()
+        // s1's process is gone.
+        let b = mt_load(file, "s2")
+        assert mt_ids(b) == "s2 "
+    }
+}
+
+// Rust: tests::a_session_goes_on_under_its_new_id_an_id_it_had_is_let_go_once_a_session_runs_under_it_again
+test "a session goes on under its new id an id it had is let go once a session runs under it again" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let a = ManagedSessions.new("/nonexistent/managed.json")
+        a.add(mt_session("A", "A", 1, "/x", "A", 1))
+        assert a.rekey("A", "B")
+        assert a.rekey("B", "C")
+        assert mt_ids(a) == "C<A,B> "
+        // /resume back to an earlier conversation: that id is the session's own again.
+        assert a.rekey("C", "A")
+        assert mt_ids(a) == "A<B,C> "
+        // Another session that opens a conversation from before /clear runs under its id.
+        a.add(mt_session("B", "B", 2, "/x", "B", 1))
+        assert mt_ids(a) == "A<C> B "
+        a.add(mt_session("D", "D", 3, "/x", "D", 1))
+        assert a.rekey("D", "C")
+        assert mt_ids(a) == "A B C<D> "
+        assert a.needs_tmp_of("B") && a.needs_tmp_of("D")
+        // An id let go stays among the released ones: work started under it may still write to its folder.
+        assert mt_joined((a.get_cloned("A") ?? mt_session("", "", 0, "", "", 0)).released_ids) == "B,C"
+        assert a.needs_tmp_of("C")
+        // The latest MAX_PREVIOUS_IDS ids are kept.
+        let had: Vec<str> = []
+        let id = "B".clone()
+        for i in 0..(MAX_PREVIOUS_IDS + 5) {
+            had.push(id.clone())
+            let to = "b$i"
+            assert a.rekey(id, to)
+            id = to
+        }
+        let want: Vec<str> = []
+        for i in (had.len() - MAX_PREVIOUS_IDS)..had.len() { want.push(had[i].clone()) }
+        assert mt_joined((a.get_cloned(id) ?? mt_session("", "", 0, "", "", 0)).previous_ids) == std.text.join(want, ",")
+        let found = a.find("b10") ?? 999u64
+        assert a.list[found].session_id == id
+    }
+}
+
+// Rust: tests::the_saved_file_keeps_the_last_state_and_an_unreadable_one_is_none
+test "the saved file keeps the last state and an unreadable one is none" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/managed.json"
+        let a = ManagedSessions.new(file)
+        a.add(mt_session("s1", "z1", 1, "/x", "x", 1))
+        let _ = a.set_name("s1", "renamed")
+        a.add(mt_session("s2", "z2", 2, "/y", "y", 2))
+        mt_save(a)?
+        let saved = mt_saved(file)
+        assert mt_len(saved) == 2
+        assert mt_field(mt_at(saved, 0), "name").as_str() == .Some("renamed")
+        assert mt_field(mt_at(saved, 1), "name").as_str() == .Some("y")
+        // A file that cannot be read is logged (saved_of tells why); none yet is the first start, and nothing is logged.
+        for broken in ["[{\"sessionId\": \"s1\", \"termi", "{}"] {
+            std.sys.write_text(file, broken)?
+            let (s, line) = read_saved(file)
+            assert s.is_none()
+            assert line.is_some()
+            assert !(try saved_of(file)).is_ok()
+        }
+        std.sys.Fs.remove(file)?
+        let (s, line) = read_saved(file)
+        assert s.is_none() && line.is_none()
+    }
+}
+
+// Rust: tests::commands_that_would_change_the_defaults_of_every_new_session_are_refused
+test "commands that would change the defaults of every new session are refused" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        for text in ["/model", "/model sonnet", "  /model\nopus", "/MODEL haiku", "/effort", "/effort high", "/effort ultracode", "/effort ultracode on please"] {
+            assert refused_command(text).is_some()
+        }
+        for text in ["/effort ultracode on", "/effort ultracode off", " /effort ultracode on ", "/exit", "/models の説明をして", "model を変えて", "please /model", "/model-review を実行して", "/effort-estimate この課題", "/model:fast", "/faster", "fast にして"] {
+            assert refused_command(text).is_none()
+        }
+    }
+}
+
+// Rust: tests::fast_is_refused_with_or_without_on_and_off_and_pointed_to_the_tools_button
+test "fast is refused with or without on and off and pointed to the tools button" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        for text in ["/fast", "/fast on", "/fast off", " /FAST On ", "/fast\non"] {
+            assert refused_command(text) == .Some("/fast は Gasho から送れません。入力欄のツールのボタンで切り替えてください。".clone())
+        }
+    }
+}
+
+// Rust: tests::commands_that_open_a_panel_and_do_nothing_until_it_is_answered_are_refused_with_what_to_do_instead
+test "commands that open a panel and do nothing until it is answered are refused with what to do instead" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        for name in PANEL_COMMANDS {
+            let want: Option<str> = .Some("/$name は Gasho から送れません。ターミナルで送ってください。")
+            assert refused_command("/$name") == want
+            assert refused_command("  /${std.text.ascii_upper_str(name)} foo") == want
+        }
+        for name in BARE_PANEL_COMMANDS {
+            assert refused_command("/$name") == .Some("引数の無い /$name は Gasho から送れません。引数を付けるか、ターミナルで送ってください。")
+            // With arguments, they act without a panel.
+            assert refused_command("/$name x").is_none()
+        }
+        for text in ["/resume", "/resume 1f2e3d4c", "/continue"] {
+            assert (refused_command(text) ?? "".clone()).contains("過去の会話")
+        }
+        for text in ["/usage", "/cost", "/stats"] {
+            assert (refused_command(text) ?? "".clone()).contains("いちばん下の行")
+        }
+        // These open no panel, or one that is closed once typed.
+        for text in ["/context", "/clear", "/tasks", "/bashes", "/diff", "/copy", "/export out.md", "/add-dir ../other", "/mcp disable github", "/plugin install x@y", "/my-plugin:help", "/helpful-skill", "/resumes", "/status-report を書いて"] {
+            assert refused_command(text).is_none()
+        }
+    }
+}
+
+// Rust: tests::every_reason_an_input_is_refused_for_is_two_sentences_at_most_and_does_not_call_the_terminal_a_device
+test "every reason an input is refused for is two sentences at most and does not call the terminal a device" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let reasons: Vec<str> = []
+        for name in PANEL_COMMANDS { reasons.push(refused_command("/$name") ?? "".clone()) }
+        for name in BARE_PANEL_COMMANDS { reasons.push(refused_command("/$name") ?? "".clone()) }
+        for name in ["model", "effort", "fast", "resume", "continue", "usage", "cost", "stats"] { reasons.push(refused_command("/$name") ?? "".clone()) }
+        reasons.push(shell_input_problem("!", 0) ?? "".clone())
+        reasons.push(shell_input_problem("!ls", 1) ?? "".clone())
+        reasons.push(TOO_LONG.clone())
+        reasons.push(gasho.sessions.chat.CANNOT_READ_FILES.clone())
+        for reason in reasons {
+            assert reason.ends_with("。")
+            assert reason.split("。").len() <= 3
+            assert !reason.contains("端末")
+            // How Claude Code works is not said.
+            assert !reason.contains("操作を待つ") && !reason.contains("既定")
+        }
+    }
+}
+
+// Rust: tests::safe_file_name_keeps_letters_of_any_script_and_the_extension_and_nothing_that_could_leave_the_folder
+test "safe file name keeps letters of any script and the extension and nothing that could leave the folder" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        assert safe_file_name("画面 1.png") == "画面_1.png"
+        assert safe_file_name("../../etc/passwd") == "passwd"
+        assert safe_file_name("..\\secret.txt") == "secret.txt"
+        assert safe_file_name(".env") == "env"
+        assert safe_file_name("a;b|c$$(d).sh") == "a_b_c_d_.sh"
+        assert safe_file_name("") == "file"
+        let long = safe_file_name("${"x".repeat(150)}.pdf")
+        assert long.len() == 100
+        assert long.ends_with(".pdf")
+        // Written in decomposed form (as macOS names files), it is saved composed.
+        assert safe_file_name("か\u{3099}.txt") == "が.txt"
+    }
+}
+
+// Rust: tests::session_names_are_one_line_of_at_most_60_characters
+test "session names are one line of at most 60 characters" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        assert session_name("  Bobert の調査  ") == .Ok("Bobert の調査".clone())
+        assert !session_name("   ").is_ok()
+        assert !session_name("x".repeat(MAX_SESSION_NAME + 1)).is_ok()
+        assert session_name("x".repeat(MAX_SESSION_NAME)) == .Ok("x".repeat(MAX_SESSION_NAME))
+        // /rename takes the rest of its line: a second line would be typed as a message of its own.
+        assert !session_name("一行目\n/model opus").is_ok()
+        assert !session_name("tab\there").is_ok()
+        assert rename_command("調査 その2") == "/rename 調査 その2"
+        assert is_rename("/rename 調査") && is_rename("/name x") && is_rename("/rename")
+        assert !is_rename("/renamed") && !is_rename("rename this") && !is_rename("/model")
+    }
+}
+
+// Rust: tests::the_session_that_goes_on_with_a_work_is_named_after_it_once
+test "the session that goes on with a work is named after it once" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        assert handoff_name("調査") == "調査 の引き継ぎ"
+        assert handoff_name(handoff_name("調査")) == "調査 の引き継ぎ"
+        let long = handoff_name("長".repeat(MAX_SESSION_NAME))
+        assert long.ends_with(" の引き継ぎ")
+        assert session_name(long) == .Ok(long.clone())
+    }
+}
+
+// Rust: tests::a_rename_still_waiting_is_replaced_but_not_one_whose_enter_was_pressed_names_are_kept_on_save
+test "a rename still waiting is replaced but not one whose enter was pressed names are kept on save" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/managed.json"
+        let a = ManagedSessions.new(file)
+        let m = mt_session("s1", "z1", 1, "/x", "x", 1)
+        m.fork_of = .Some("s0".clone())
+        let _ = m.rest.put("forkedAt".clone(), gasho.json.num(1))
+        a.add(move m)
+        let _ = a.enqueue("s1", mt_input("最初の指示"))
+        let _ = a.enqueue("s1", mt_input(rename_command("a")))
+        let _ = a.enqueue("s1", QueuedInput { text: rename_command("b"), entered: true, entered_at: .Some(5i64) })
+        assert a.drop_where("s1", { i => is_rename(i.text) }) == 1
+        assert std.text.join(mt_texts(a.waiting("s1")), ",") == "最初の指示,/rename b"
+        assert a.drop_where("nobody", { _ => true }) == 0
+        assert a.set_name("s1", "新しい名前")
+        assert !a.set_name("s1", "新しい名前")
+        assert !a.set_name("nobody", "x")
+        mt_save(a)?
+        let want = "[{\"sessionId\":\"s1\",\"terminal\":\"z1\",\"pid\":1,\"cwd\":\"/x\",\"name\":\"新しい名前\",\"launchedAt\":1,\"forkOf\":\"s0\",\"promptHook\":true,\"forkedAt\":1,\"inputs\":[{\"text\":\"最初の指示\"},{\"text\":\"/rename b\",\"entered\":true,\"enteredAt\":5}]}]"
+        assert gasho.json.Value.same(mt_unstamped(mt_saved(file)), mt_json(want))
+    }
+}
+
+// Rust: tests::what_waits_for_a_session_is_saved_with_it_but_not_what_gasho_daemon_sends_on_its_own
+test "what waits for a session is saved with it but not what gasho daemon sends on its own" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/managed.json"
+        let a = ManagedSessions.new(file)
+        let asleep = mt_session("asleep", "t1", 1, "/a", "a", 1)
+        asleep.hibernated = .Some(Hibernated { at: 2, effort: .Some("low".clone()) })
+        a.add(move asleep)
+        a.add(mt_session("awake", "t2", 2, "/b", "b", 1))
+        let _ = a.enqueue("asleep", QueuedInput { id: .Some("r1".clone()), text: "続きを".clone() })
+        let _ = a.enqueue("asleep", QueuedInput { auto: true, text: "/rename a".clone() })
+        let _ = a.enqueue("awake", mt_input("残る"))
+        let _ = a.enqueue("awake", QueuedInput { auto: true, text: "/rename b".clone() })
+        mt_save(a)?
+        let saved = mt_saved(file)
+        assert gasho.json.Value.same(mt_unstamped(mt_field(mt_at(saved, 1), "inputs")), mt_json("[{\"text\":\"残る\"}]"))
+        assert mt_at(saved, 0).get("inputs").is_none()
+
+        let b = mt_load(file, "")
+        let h = (b.get_cloned("asleep") ?? mt_session("", "", 0, "", "", 0)).hibernated ?? Hibernated {}
+        assert h.at == 2 && h.effort == .Some("low".clone()) && h.rest.is_empty()
+        let w = b.waiting("asleep")
+        assert w.len() == 1 && w[0].id == .Some("r1".clone()) && w[0].text == "続きを"
+        assert std.text.join(mt_texts(b.waiting("awake")), ",") == "残る"
+        assert !(b.get_cloned("awake") ?? mt_session("", "", 0, "", "", 0)).rest.contains("inputs".clone())
+    }
+}
+
+// Rust: tests::a_hibernated_sessions_inputs_are_kept_with_it_and_what_this_version_does_not_read_stays
+test "a hibernated sessions inputs are kept with it and what this version does not read stays" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/managed.json"
+        let saved = "[{\"sessionId\":\"s1\",\"pid\":1,\"cwd\":\"/x\",\"name\":\"x\",\"launchedAt\":1,\"effort\":\"high\",\"scheduledAt\":7,\"hibernated\":{\"at\":5,\"model\":\"Opus 5.5\",\"inputs\":[{\"id\":\"r1\",\"text\":\"続けて\",\"keptAt\":9,\"typingAt\":10}]},\"terminal\":\"z1\"}]"
+        std.sys.write_text(file, saved)?
+        let a = mt_load(file, "")
+        // Begun to be typed before the restart: the transcript tells whether it was.
+        assert a.waiting("s1")[0].recheck
+        assert !((a.get_cloned("s1") ?? mt_session("", "", 0, "", "", 0)).hibernated ?? Hibernated {}).rest.contains("inputs".clone())
+        // gasho-daemon's own inputs are not saved.
+        let _ = a.enqueue("s1", QueuedInput { auto: true, text: "/rename x".clone() })
+        mt_save(a)?
+        let want = saved.replace("\"typingAt\":10}", "\"typingAt\":10,\"recheck\":true}")
+        assert gasho.json.Value.same(mt_saved(file), mt_json(want))
+    }
+}
+
+// Rust: tests::an_input_kept_for_a_session_stays_saved_while_it_is_typed_and_no_longer
+test "an input kept for a session stays saved while it is typed and no longer" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/managed.json"
+        let a = ManagedSessions.new(file)
+        let m = mt_session("s", "t", 1, "/a", "a", 1)
+        m.woken_from = .Some(Hibernated { at: 2, effort: .Some("low".clone()) })
+        a.add(move m)
+        let _ = a.enqueue("s", QueuedInput { id: .Some("r1".clone()), text: "預けた発言".clone() })
+        let _ = a.enqueue("s", QueuedInput { id: .Some("r2".clone()), text: "次の発言".clone() })
+        assert a.keep_waiting("s")
+        let first = a.next("s", false) ?? mt_input("")
+        first.typing_at = .Some(gasho.time.now_ms())
+        a.typing_as("s", first)
+        mt_save(a)?
+
+        let b = mt_load(file, "")
+        let w = b.waiting("s")
+        assert w[0].text == "預けた発言" && w[0].recheck
+        assert w[1].text == "次の発言" && !w[1].recheck
+
+        assert a.typed("s")
+        assert (a.next("s", false) ?? mt_input("")).text == "次の発言"
+        assert a.typed("s")
+        mt_save(a)?
+        let c = mt_load(file, "")
+        assert c.pending("s") == 0
+        assert (c.get_cloned("s") ?? mt_session("", "", 0, "", "", 0)).woken_from.is_none()
+    }
+}
+
+// Rust: tests::an_input_stays_saved_while_it_is_typed_and_one_begun_is_looked_for_after_a_restart
+test "an input stays saved while it is typed and one begun is looked for after a restart" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/managed.json"
+        let a = ManagedSessions.new(file)
+        a.add(mt_session("s", "t", 1, "/a", "a", 1))
+        let _ = a.enqueue("s", QueuedInput { id: .Some("r1".clone()), text: "/compact".clone() })
+        let _ = a.enqueue("s", mt_input("次の発言"))
+        let first = a.next("s", false) ?? mt_input("")
+        first.typing_at = .Some(gasho.time.now_ms())
+        a.typing_as("s", first)
+        mt_save(a)?
+
+        assert mt_saved_sessions(file)[0].inputs_read() == 2
+        let b = mt_load(file, "")
+        let w = b.waiting("s")
+        assert w.len() == 2 && w[0].text == "/compact" && w[0].recheck && w[1].text == "次の発言" && !w[1].recheck
+
+        assert a.typed("s")
+        mt_save(a)?
+        assert std.text.join(mt_texts(mt_load(file, "").waiting("s")), ",") == "次の発言"
+        // gasho-daemon's own input is not saved while it is typed either.
+        a.unshift("s", QueuedInput { auto: true, text: "/rename a".clone() })
+        assert (a.next("s", false) ?? mt_input("")).auto
+        mt_save(a)?
+        assert std.text.join(mt_texts(mt_load(file, "").waiting("s")), ",") == "次の発言"
+        assert !a.typed("s")
+    }
+}
+
+// Rust: tests::inputs_sent_after_a_session_came_back_are_saved_with_the_one_kept_for_it_and_alone_once_that_is_typed
+test "inputs sent after a session came back are saved with the one kept for it and alone once that is typed" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/managed.json"
+        let a = ManagedSessions.new(file)
+        let m = mt_session("s", "t", 1, "/a", "a", 1)
+        m.woken_from = .Some(Hibernated { at: 2 })
+        a.add(move m)
+        let _ = a.enqueue("s", mt_input("預けた発言"))
+        assert a.keep_waiting("s")
+        let _ = a.enqueue("s", mt_input("戻ってからの発言"))
+        mt_save(a)?
+        let saved = mt_saved(file)
+        assert mt_len(mt_field(mt_field(mt_at(saved, 0), "wokenFrom"), "inputs")) == 2
+        assert mt_at(saved, 0).get("inputs").is_none()
+        assert mt_load(file, "").pending("s") == 2
+
+        assert (a.next("s", false) ?? mt_input("")).text == "預けた発言"
+        assert a.typed("s")
+        assert !a.has_kept("s")
+        mt_save(a)?
+        let saved = mt_saved(file)
+        assert mt_at(saved, 0).get("wokenFrom").is_none()
+        assert gasho.json.Value.same(mt_unstamped(mt_field(mt_at(saved, 0), "inputs")), mt_json("[{\"text\":\"戻ってからの発言\"}]"))
+    }
+}
+
+// Rust: tests::the_next_input_while_claude_works_is_only_one_that_may_be_typed_then
+test "the next input while claude works is only one that may be typed then" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let a = ManagedSessions.new("/nonexistent/managed.json")
+        a.add(mt_session("s1", "z1", 1, "/x", "x", 1))
+        let _ = a.enqueue("s1", QueuedInput { auto: true, text: "/rename x".clone() })
+        let _ = a.enqueue("s1", mt_input("/compact"))
+        assert a.next_at("s1", false) == .Some(0u64)
+        assert a.next_at("s1", true).is_none()
+        assert a.pending_inputs("s1") == 1
+        let _ = a.drop_where("s1", { i => i.text == "/compact" })
+        let _ = a.enqueue("s1", QueuedInput { while_busy: true, text: "続けて".clone() })
+        assert a.next_at("s1", true) == .Some(1u64)
+        // Begun before a restart, it may sit in Claude Code's own queue: it is looked for once Claude has ended its
+        // work, whether its Enter was seen to be pressed or not.
+        for entered in [false, true] {
+            let q = a.waiting("s1")
+            q[1].recheck = true
+            q[1].entered = entered
+            let _ = a.queues.put("s1".clone(), q.clone())
+            assert a.next_at("s1", true).is_none()
+            assert a.next_at("s1", false) == .Some(0u64)
+        }
+    }
+}
+
+// Rust: tests::an_input_a_running_session_had_waiting_is_dropped_a_day_after_it_was_saved_but_not_one_for_a_hibernated_session
+test "an input a running session had waiting is dropped a day after it was saved but not one for a hibernated session" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/managed.json"
+        let a = ManagedSessions.new(file)
+        a.add(mt_session("s", "t", 1, "/a", "a", 1))
+        let _ = a.enqueue("s", mt_input("新しい指示"))
+        assert a.waiting("s")[0].saved_at.is_some()
+        // gasho-daemon's own are not saved, and need no time.
+        let _ = a.enqueue("s", QueuedInput { auto: true, text: "/rename a".clone() })
+        assert a.waiting("s")[1].saved_at.is_none()
+        mt_save(a)?
+        assert mt_field(mt_at(mt_field(mt_at(mt_saved(file), 0), "inputs"), 0), "savedAt").as_i64().is_some()
+
+        // A version that does not read `inputs` kept them for a day and more.
+        let day = INPUT_EXPIRY_MS
+        let now = gasho.time.now_ms()
+        let old = "[{\"sessionId\":\"s\",\"pid\":1,\"cwd\":\"/a\",\"name\":\"a\",\"launchedAt\":1,\"inputs\":[{\"id\":\"r1\",\"text\":\"!git push\",\"savedAt\":${now - day - 60000},\"typingAt\":${now - day}},{\"id\":\"r2\",\"text\":\"まだ間に合う指示\",\"savedAt\":${now - day + 60000}},{\"id\":\"r3\",\"text\":\"時刻の無い指示\"}],\"terminal\":\"t\"},{\"sessionId\":\"h\",\"pid\":2,\"cwd\":\"/b\",\"name\":\"b\",\"launchedAt\":1,\"hibernated\":{\"at\":5,\"inputs\":[{\"id\":\"r4\",\"text\":\"戻ったら続けて\",\"savedAt\":${now - 7 * day}}]},\"terminal\":\"u\"}]"
+        std.sys.write_text(file, old)?
+        let b = mt_load(file, "")
+        assert std.text.join(mt_texts(b.waiting("s")), ",") == "まだ間に合う指示,時刻の無い指示"
+        // Told once.
+        assert std.text.join(mt_texts(b.take_expired("s")), ",") == "!git push"
+        assert b.take_expired("s").is_empty()
+        // A hibernated session's inputs wait for it however long.
+        assert b.waiting("h")[0].text == "戻ったら続けて"
+        assert b.take_expired("h").is_empty()
+        // Gone from the file once it is saved again.
+        mt_save(b)?
+        assert mt_len(mt_field(mt_at(mt_saved(file), 0), "inputs")) == 2
+    }
+}
+
+// Rust: tests::shell_inputs_need_a_command_and_take_no_files
+test "shell inputs need a command and take no files" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        assert shell_input_problem("!", 0).is_some()
+        assert shell_input_problem("!  ", 0).is_some()
+        assert shell_input_problem("!ls", 1).is_some()
+        assert shell_input_problem("!ls", 0).is_none()
+        assert shell_input_problem("ls", 3).is_none()
+    }
+}
+
+// Rust: tests::uuids_are_version_4
+test "uuids are version 4" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let id = random_uuid()
+        assert gasho.re.is_match("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$$", id)
+        assert id != random_uuid()
+    }
+}

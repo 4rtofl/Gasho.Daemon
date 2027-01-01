@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What a plugin's daemon part runs with ctx.session.run (daemon/session_run.rs): the agent of a session, with the
+// account the session runs with and its connection, as a session of it starts. Here is what does not depend on the
+// daemon's state: which session's agent and account, and why one cannot be run, are decided by the caller.
+
+namespace gasho.session_run
+
+pub const NOT_THIS_AGENT: str = "このエージェントのセッションでは、プラグインからエージェントを動かせません。"
+
+/// How to run an agent: its program and its whole environment ("NAME=value").
+pub struct RunSpec {
+    pub program: str
+    pub env: Vec<str>
+}
+
+priv fn session_run_name(entry: str) -> str {
+    match try entry.find("=") {
+        .Ok(at) => entry[0..at].clone()
+        .Err(_) => entry.clone()
+    }
+}
+
+/// Sets "NAME=value": one already there is replaced (getenv reads the first of two).
+priv fn session_run_set(mut env: Vec<str>, entry: str) {
+    let name = session_run_name(entry)
+    for i in 0..env.len() {
+        if session_run_name(env[i]) == name {
+            env[i] = entry.clone()
+            return
+        }
+    }
+    env.push(entry.clone())
+}
+
+/// `program` with gasho-daemon's own environment cleaned (`own`, as its sessions start) and the account's (`account`,
+/// which wins).
+pub fn run_spec(program: str, own: Vec<str>, account: Vec<str>) -> RunSpec {
+    let env: Vec<str> = []
+    for e in own { session_run_set(mut env, e) }
+    // Not a terminal: no colors in what the daemon part reads.
+    session_run_set(mut env, "NO_COLOR=1")
+    for e in account { session_run_set(mut env, e) }
+    RunSpec { program: program.clone(), env: env }
+}
+
+/// SessionWire.run, from whether the session's agent can be run.
+pub fn run_wire(reason: Option<str>) -> gasho.proto.SessionRunWire {
+    match reason {
+        .None => gasho.proto.SessionRunWire { ok: true, reason: .None }
+        .Some(r) => gasho.proto.SessionRunWire { ok: false, reason: .Some(r.clone()) }
+    }
+}

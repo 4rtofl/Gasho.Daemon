@@ -42,7 +42,7 @@ priv fn pump(mut f: Fixture, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) 
                     f.events += 1
                     on_ensured(mut f.s, mut l, mut f.sent, move x)
                 }
-                other => { let _ = other }
+                other => gasho.daemon.drop_event(move other)
             },
             .Timer { name, arg } => {
                 if name == "test.until" { break }
@@ -181,7 +181,7 @@ priv fn sockets(f: Fixture) -> u64 needs { std.sys.Fs } {
 }
 
 priv fn close_loop(move l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Signals, std.sys.Poll, std.sys.Net } {
-    gasho.rt.close(move l, { move e => let _ = e })
+    gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
 }
 
 priv fn signal_to(pid: i64, name: str) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {

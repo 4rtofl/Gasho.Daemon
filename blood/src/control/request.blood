@@ -1,0 +1,293 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The requests of the control socket (control.rs's parse_request): a request comes from another process, so its
+// fields are checked and only those of its op are kept.
+
+namespace gasho.control
+
+/// What session.launch takes that a daemon before it would leave out, starting the session without it. daemon.status
+/// names them, and `session launch` asks for it before it sends one.
+pub fn launch_options() -> Vec<str> {
+    // "agentModel": `model` for Codex, Antigravity and Qwen Code too ("model" alone: Claude Code only).
+    ["effort", "antigravity", "account", "qwen", "model", "noScreen", "tables", "g2rusl", "agentModel"]
+}
+
+/// The control socket's op that calls a screen tool (senju/tools.rs).
+pub const SCREEN_CALL_OP: str = "screen.call"
+/// The control socket's op that calls an orchestration tool (orchestration.rs).
+pub const ORCHESTRATION_CALL_OP: str = "orchestration.call"
+
+priv fn screen_tool_names() -> Vec<str> {
+    ["screen_screenshot", "screen_zoom", "screen_click", "screen_type_text", "screen_key", "screen_scroll", "screen_move", "screen_drag", "screen_devices", "screen_wait"]
+}
+
+priv fn orchestration_tool_names() -> Vec<str> {
+    ["orchestration_roster", "orchestration_delegate", "orchestration_collect"]
+}
+
+/// The agent an option names.
+pub fn agent_of(value: Option<str>) -> Option<str> fails { Failed } {
+    match value {
+        .None => .None
+        .Some(v) => {
+            if v == "claude" || v == "codex" || v == "antigravity" || v == "qwen" {
+                .Some(v.clone())
+            } else {
+                fail Failed { message: "unknown agent: $v (claude, codex, antigravity or qwen)" }
+            }
+        }
+    }
+}
+
+priv fn known_effort(effort: str) -> bool {
+    match gasho.proto.EffortLevel.from_name(effort) {
+        .Unrecognized => false
+        _ => true
+    }
+}
+
+/// An effort level for `agent`: Claude Code's (Antigravity takes the same, Qwen Code also "none") are known here;
+/// Codex's depend on its model, which it checks against.
+priv fn effort_for(agent: str, effort: str) fails { Failed } {
+    if effort.is_empty() { fail Failed { message: "effort must not be empty".clone() } }
+    if agent == "qwen" {
+        if effort != "none" && !known_effort(effort) {
+            fail Failed { message: "unknown effort level for Qwen Code: $effort (none, low, medium, high, xhigh or max)" }
+        }
+        return
+    }
+    if agent != "codex" && !known_effort(effort) {
+        let name = if agent == "antigravity" { "Antigravity" } else { "Claude Code" }
+        fail Failed { message: "unknown effort level for $name: $effort (low, medium, high, xhigh or max)" }
+    }
+}
+
+priv fn required(r: gasho.json.Value, key: str) -> str fails { Failed } {
+    match r.get(key) {
+        .Some(v) => match v {
+            .Str(s) => s.clone()
+            _ => { fail Failed { message: "$key must be a string" } }
+        }
+        .None => { fail Failed { message: "$key must be a string" } }
+    }
+}
+
+priv fn optional(r: gasho.json.Value, key: str) -> Option<str> fails { Failed } {
+    match r.get(key) {
+        .None => .None
+        .Some(v) => match v {
+            .Str(s) => .Some(s.clone())
+            _ => { fail Failed { message: "$key must be a string" } }
+        }
+    }
+}
+
+priv fn flag(r: gasho.json.Value, key: str) -> bool {
+    r.bool_at(key) ?? false
+}
+
+priv fn put_flag(r: gasho.json.Value, mut out: gasho.json.Value, key: str) {
+    if flag(r, key) { out.set(key, gasho.json.Value.Bool(true)) }
+}
+
+priv fn put_optional(mut out: gasho.json.Value, key: str, value: Option<str>) {
+    if value is .Some(v) { out.set_str(key, v) }
+}
+
+/// A whole number that is not negative, when the request has one.
+priv fn put_count(r: gasho.json.Value, mut out: gasho.json.Value, key: str) fails { Failed } {
+    match r.get(key) {
+        .None => {}
+        .Some(n) => match n.as_u64() {
+            .Some(u) => out.set(key, gasho.json.Value.UInt(u))
+            .None => { fail Failed { message: "$key must be a whole number" } }
+        }
+    }
+}
+
+/// Checks a request's fields, and keeps only those of its op.
+pub fn parse_request(r: gasho.json.Value) -> gasho.json.Value fails { Failed } {
+    let op = r.str_at("op") ?? "".clone()
+    let out = gasho.json.object_new()
+    out.set_str("op", op)
+    if op == "session.launch" {
+        let cwd = required(r, "cwd")?
+        let name = optional(r, "name")?
+        let agent = optional(r, "agent")?
+        let _ = agent_of(agent.clone())?
+        let effort = optional(r, "effort")?
+        if effort is .Some(e) { effort_for(agent.clone() ?? "claude".clone(), e)? }
+        let model = optional(r, "model")?
+        // Claude Code checks its model itself; the launch checks one of the others against what the agent offers.
+        if model is .Some(m) {
+            if m.is_empty() { fail Failed { message: "model must not be empty".clone() } }
+        }
+        let launched_by = optional(r, "launchedBy")?
+        let account = optional(r, "account")?
+        if account is .Some(a) {
+            if a.is_empty() { fail Failed { message: "account must not be empty".clone() } }
+        }
+        out.set_str("cwd", cwd)
+        put_optional(mut out, "name", name)
+        put_flag(r, mut out, "trust")
+        put_optional(mut out, "agent", agent)
+        put_optional(mut out, "effort", effort)
+        put_optional(mut out, "model", model)
+        put_flag(r, mut out, "chrome")
+        put_flag(r, mut out, "noScreen")
+        put_flag(r, mut out, "tables")
+        put_flag(r, mut out, "g2rusl")
+        if launched_by is .Some(l) {
+            if !l.is_empty() { out.set_str("launchedBy", l) }
+        }
+        put_optional(mut out, "account", account)
+    } else if op == "session.fork" {
+        let session_id = required(r, "sessionId")?
+        let name = optional(r, "name")?
+        out.set_str("sessionId", session_id)
+        put_optional(mut out, "name", name)
+        put_flag(r, mut out, "chrome")
+    } else if op == "session.input" {
+        let session_id = required(r, "sessionId")?
+        let text = required(r, "text")?
+        out.set_str("sessionId", session_id)
+        out.set_str("text", text)
+    } else if op == "session.rename" {
+        let session_id = required(r, "sessionId")?
+        let name = required(r, "name")?
+        out.set_str("sessionId", session_id)
+        out.set_str("name", name)
+    } else if op == "session.wait" {
+        let session_id = required(r, "sessionId")?
+        let waits_for = required(r, "for")?
+        let then = required(r, "then")?
+        out.set_str("sessionId", session_id)
+        out.set_str("for", waits_for)
+        out.set_str("then", then)
+    } else if op == "session.answer" {
+        let session_id = required(r, "sessionId")?
+        let id = optional(r, "id")?
+        let answers: Option<gasho.json.Value> = r.get("answers")
+        if answers is .Some(a) {
+            if !strings(a) { fail Failed { message: "answers must be a list of strings, one for each question".clone() } }
+        }
+        out.set_str("sessionId", session_id)
+        put_optional(mut out, "id", id)
+        if move answers is .Some(a) { out.set("answers", move a) }
+    } else if op == "session.list" {
+        // After a refresh that has what the caller has just changed; an older daemon drops it and always waits.
+        put_flag(r, mut out, "fresh")
+    } else if op == "session.remove" {
+        out.set_str("sessionId", required(r, "sessionId")?)
+    } else if op == "schedule.create" {
+        let session_id = required(r, "sessionId")?
+        let text = required(r, "text")?
+        let send_at = match r.i64_at("sendAt") {
+            .Some(n) => n
+            .None => { fail Failed { message: "sendAt must be a whole number (ms since the epoch)".clone() } }
+        }
+        out.set_str("sessionId", session_id)
+        out.set_str("text", text)
+        out.set("sendAt", gasho.json.num(send_at))
+    } else if op == "schedule.list" || op == "daemon.status" || op == "account.list" || op == "automation.list" {
+        // Only the op.
+    } else if op == "schedule.cancel" || op == "account.remove" || op == "automation.remove" {
+        out.set_str("id", required(r, "id")?)
+    } else if op == "worktree.remove" {
+        out.set_str("path", required(r, "path")?)
+        put_flag(r, mut out, "force")
+    } else if op == SCREEN_CALL_OP || op == ORCHESTRATION_CALL_OP {
+        // A call of a screen tool (`gasho-daemon mcp`): it only calls; no op here makes a grant or sets a policy.
+        return parse_call(op, r)?
+    } else if op == "daemon.update" {
+        out.set_str("version", required(r, "version")?)
+    } else if op == "worktree.name" {
+        let path = required(r, "path")?
+        let name = optional(r, "name")?
+        out.set_str("path", path)
+        put_optional(mut out, "name", name)
+    } else if op == "account.add-api" {
+        for k in ["name", "url", "model", "key"] {
+            out.set_str(k, required(r, k)?)
+        }
+        put_count(r, mut out, "contextTokens")?
+    } else if op == "automation.add" || op == "automation.update" {
+        let id: Option<str> = if op == "automation.add" { optional(r, "id")? } else { .Some(required(r, "id")?) }
+        let automation = match r.get("automation") {
+            .Some(a) => {
+                if !gasho.json.is_object(a) { fail Failed { message: "automation must be an object".clone() } }
+                a
+            }
+            .None => { fail Failed { message: "automation must be an object".clone() } }
+        }
+        put_optional(mut out, "id", id)
+        out.set("automation", move automation)
+    } else if op == "automation.set" {
+        let id = required(r, "id")?
+        let enabled = match r.bool_at("enabled") {
+            .Some(b) => b
+            .None => { fail Failed { message: "enabled must be true or false".clone() } }
+        }
+        out.set_str("id", id)
+        out.set("enabled", gasho.json.Value.Bool(enabled))
+    } else if op == "automation.runs" {
+        put_optional(mut out, "id", optional(r, "id")?)
+        put_count(r, mut out, "limit")?
+    } else {
+        let shown = match r.get("op") {
+            .Some(o) => match o {
+                .Str(s) => s.clone()
+                _ => gasho.json.write(o)
+            }
+            .None => "undefined".clone()
+        }
+        fail Failed { message: "unknown op: $shown" }
+    }
+    out
+}
+
+priv fn strings(v: gasho.json.Value) -> bool {
+    match v {
+        .Arr(items) => {
+            if items.is_empty() { return false }
+            for i in 0..items.len() {
+                if items[i].as_str() is .None { return false }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+/// daemon/screen.rs's parse_call.
+priv fn parse_call(op: str, r: gasho.json.Value) -> gasho.json.Value fails { Failed } {
+    let key = match r.str_at("key") {
+        .Some(k) => k
+        .None => { fail Failed { message: "key must be a string".clone() } }
+    }
+    let tool = match r.str_at("tool") {
+        .Some(t) => t
+        .None => { fail Failed { message: "tool must be a string".clone() } }
+    }
+    let names = if op == SCREEN_CALL_OP { screen_tool_names() } else { orchestration_tool_names() }
+    if !names.contains(tool) { fail Failed { message: "unknown tool of $op: $tool" } }
+    let arguments = match r.get("arguments") {
+        .None => gasho.json.object_new()
+        .Some(a) => {
+            if a.is_null() {
+                gasho.json.object_new()
+            } else {
+                if !gasho.json.is_object(a) { fail Failed { message: "arguments must be an object".clone() } }
+                a
+            }
+        }
+    }
+    let out = gasho.json.object_new()
+    out.set_str("op", op)
+    out.set_str("key", key)
+    out.set_str("tool", tool)
+    out.set("arguments", move arguments)
+    out
+}

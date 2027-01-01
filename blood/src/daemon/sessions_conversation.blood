@@ -226,7 +226,7 @@ pub fn note_transcript_path(mut d: gasho.daemon.Daemon, payload: gasho.json.Valu
 }
 
 /// A hook names the session's permission mode. One that fires in a subagent (`agent_id`) names that of the subagent.
-pub fn note_permission_mode(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) needs { std.sys.Clock } {
+pub fn note_permission_mode(mut d: gasho.daemon.Daemon, payload: gasho.json.Value) needs { std.sys.Fs, gasho.c.C, std.sys.Clock } {
     if gasho.util.non_empty(payload, "agent_id").is_some() { return }
     let id = match gasho.util.non_empty(payload, "session_id") { .Some(x) => x, .None => { return } }
     let mode = match gasho.util.non_empty(payload, "permission_mode") { .Some(x) => x, .None => { return } }
@@ -290,7 +290,7 @@ struct ReadJob {
 priv fn read_work(move job: ReadJob) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
     let ReadJob { post, session_id, file } = move job
     let followed = gasho.sessions.transcript.follow_transcript(file)
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.FirstRead { session_id: session_id, file: file, followed: move followed }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.FirstRead { session_id: session_id, file: file, followed: move followed }), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 
@@ -346,7 +346,9 @@ pub fn first_read_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.da
     let _ = d.sessions.named.shift_remove(id.clone())
     let waiting = std.mem.replace(mut d.sessions.convs[i].waiting, [])
     apply_conversation(mut d, mut l, i)
-    // A session first seen is sent once it is read (emit_sessions).
+    // A session first seen is sent once it is read (emit_sessions). Its tokens are counted first: the Rust refresh
+    // waits for the first read and counts them in the same list, and a list that only adds tokens waits a while.
+    count_tokens(mut d, .Some(one_of(id)))
     emit_sessions(mut d)
     for w in move waiting { serve(mut d, mut l, move w) }
 }
@@ -435,7 +437,7 @@ pub fn read_due_now(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
 /// Sends what was appended to the transcripts of `only`'s sessions (None: all of them), and what that says of the
 /// sessions. A hibernated session's transcript is read once its Claude Code has ended, and not again until it comes back.
 pub fn poll_tails_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, only: Option<Only>) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-    let sleeping = sleeping(mut d)
+    let sleeping = sleeping(d)
     let changed = false
     let ids: Vec<str> = []
     for i in 0..d.sessions.convs.len() {
@@ -579,7 +581,7 @@ priv fn title_work(move job: TitleJob) needs { std.sys.Fs, std.sys.Process, std.
     let TitleJob { post, session_id, turn, run, cell, claude, cwd, env, reply, stopped } = move job
     let (asked, reaper) = gasho.sessions.turn_titles.haiku(claude, cwd, env, turn.prompt, reply, gasho.sessions.turn_titles.RUN_MS, stopped, cell)
     let gasho.sessions.turn_titles.Asked { title, log } = move asked
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Titled { session_id: session_id, turn: move turn, run: run, title: move title, log: move log }), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Titled { session_id: session_id, turn: move turn, run: run, title: move title, log: move log }), { move e => gasho.daemon.drop_event(move e) })
     gasho.sessions.plan_usage.reap(move reaper)
     gasho.rt.done(move post)
 }
@@ -776,9 +778,9 @@ pub fn count_removed(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sy
 /// one's are counted to the end once its Claude Code has ended, and not read again until it comes back.
 pub fn count_tokens(mut d: gasho.daemon.Daemon, only: Option<Only>) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let now = gasho.time.now_ms()
-    let sleeping = sleeping(mut d)
+    let sleeping = sleeping(d)
     let counted_sessions: Vec<(str, Option<i64>)> = []
-    for m in d.sessions.managed { counted_sessions.push((m.session_id.clone(), m.forked_at)) }
+    for m in d.sessions.managed.list { counted_sessions.push((m.session_id.clone(), m.forked_at())) }
     for c in counted_sessions {
         let id = c.0.clone()
         // One read for the first time is counted the next time, once it is read.

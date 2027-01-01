@@ -1,0 +1,324 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/automations/tests.rs's tests of the sessions that stopped (daemon/stopped.rs). The run of an automation is
+// its runner's: here a stop that still stands is marked done with, as run_automation marks it.
+
+namespace gasho.daemon.sessions
+
+/// A session Gasho started in the folder `cwd`, which is made. Its Claude Code is this process.
+priv fn sp_session(mut d: gasho.daemon.Daemon, id: str, cwd: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    lt_mkdirs(cwd)
+    lt_add(mut d, id, "t-$id", lt_own_pid(), cwd, "$id の題")
+    d.sessions.tracked.push(new_session(id, cwd))
+}
+
+priv fn sp_claude(f: LtFix, status: str) needs { std.sys.Fs, gasho.c.C } {
+    lt_registry(f, lt_own_pid(), "{\"pid\":${lt_own_pid()},\"status\":\"$status\"}")
+}
+
+/// An automation of the sessions in `root` that stop so ("": either way), written where gasho-daemon keeps them.
+priv fn sp_automation(d: gasho.daemon.Daemon, root: str, state: str, body: str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let dir = d.sessions.run.automations.dir.clone()
+    lt_mkdirs(dir)
+    let s = if state == "" { "".clone() } else { ",\"state\":\"$state\"" }
+    let b = if body == "" { "".clone() } else { ",\"body\":\"$body\"" }
+    let at = gasho.time.now_ms() - 1000i64
+    lt_write("$dir/automations.json", "{\"automations\":[{\"id\":\"a1\",\"name\":\"answer\",\"enabled\":true,\"activeSince\":$at,\"createdAt\":$at,\"trigger\":{\"type\":\"session\",\"in\":\"$root\"$s$b},\"folder\":{\"type\":\"worktree\"},\"prompt\":\"p\"}]}")
+}
+
+priv fn sp_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, event: str, more: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let _ = on_hook(mut d, mut l, 1u64, lt_value("{\"hook_event_name\":\"$event\",\"session_id\":\"$id\",\"cwd\":\"/w\"$more}"))
+}
+
+/// The next stop is told from the last one by its time (ms).
+priv fn sp_moment() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(2i64)) }
+
+priv fn sp_goes_on(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    sp_moment()
+    sp_hook(mut d, mut l, id, "UserPromptSubmit", ",\"prompt\":\"続けて\"")
+}
+
+priv fn sp_ends(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, reply: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    sp_hook(mut d, mut l, id, "Stop", ",\"last_assistant_message\":\"$reply\"")
+}
+
+priv fn sp_question(text: str) -> str {
+    "{\"questions\":[{\"question\":\"$text\",\"header\":\"進め方\",\"options\":[{\"label\":\"A 案\"},{\"label\":\"B 案\"}],\"multiSelect\":false}]}"
+}
+
+/// The hook of a dialog of Claude Code's, held until it is answered.
+priv fn sp_asks_with(mut d: gasho.daemon.Daemon, hook_id: u64, id: str, tool: str, input: str) needs { std.sys.Clock, std.sys.Random, gasho.c.C } {
+    assert hold_hook(mut d, hook_id, lt_value("{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"$id\",\"tool_name\":\"$tool\",\"tool_input\":$input}"))
+}
+
+priv fn sp_asks(mut d: gasho.daemon.Daemon, hook_id: u64, id: str, text: str) needs { std.sys.Clock, std.sys.Random, gasho.c.C } {
+    sp_asks_with(mut d, hook_id, id, "AskUserQuestion", sp_question(text))
+}
+
+/// The person answers the question in the terminal.
+priv fn sp_answered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, text: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    sp_moment()
+    sp_hook(mut d, mut l, id, "PostToolUse", ",\"tool_name\":\"AskUserQuestion\",\"tool_input\":${sp_question(text)}")
+}
+
+/// Claude's question as the session's transcript has it, with no hook held: as after a restart of gasho-daemon.
+priv fn sp_asks_in_transcript(mut d: gasho.daemon.Daemon, id: str, call: str, text: str) needs { std.sys.Clock } {
+    sp_moment()
+    let asked = Asked { question: .Some(gasho.sessions.transcript.Question { tool_use_id: call.clone(), input: lt_value(sp_question(text)), at: .Some(gasho.time.now_ms()) }) }
+    let _ = d.sessions.busy.asked.put(id.clone(), move asked)
+    let i = tracked_index(d, id) ?? 0u64
+    d.sessions.tracked[i].status = gasho.proto.SessionStatus.Waiting
+}
+
+/// The stops of `due` that still stand (Claude Code idle or not by `status`) are marked done with: how many.
+priv fn sp_run(mut d: gasho.daemon.Daemon, move due: Vec<Due>, status: gasho.proto.SessionStatus) -> u64 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let started = 0u64
+    for x in due {
+        let stands = match still_stopped(mut d, x.event) {
+            .Told(t) => t
+            .Check(_) => still_stopped_idle(d, x.event, .Some(status))
+        }
+        if !stands { continue }
+        let _ = d.sessions.run.automations.events.done.put(gasho.automations.Events.key(x.automation, x.event.key), x.event.at)
+        d.sessions.run.automations.save_events()
+        started += 1u64
+    }
+    started
+}
+
+/// look_at_stops: how many sessions were started.
+priv fn sp_look(mut d: gasho.daemon.Daemon, status: gasho.proto.SessionStatus) -> u64 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let due = stopped_sessions(mut d, gasho.time.now_ms())
+    sp_run(mut d, move due, status)
+}
+
+test "a session that asks a question starts a session in its folder once for each question" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        let work = "${f.dir}/work"
+        let folder = "$work/issue-1"
+        sp_session(mut d, "w1", folder)
+        sp_automation(d, work, "question", "")
+        assert sp_look(mut d, .Waiting) == 0u64
+
+        sp_asks(mut d, 1u64, "w1", "どちらの案で進めますか？")
+        let due = stopped_sessions(mut d, gasho.time.now_ms())
+        assert due.len() == 1u64
+        let e = due[0].event.clone()
+        assert e.kind == .Session && e.state == .Some("question".clone()) && e.title == .Some("w1 の題".clone())
+        assert e.session_id == .Some("w1".clone()) && e.cwd == .Some(folder.clone())
+        assert sp_run(mut d, move due, .Waiting) == 1u64
+
+        // The same question seen again: nothing more. The next one, though it asks the same: once more.
+        assert sp_look(mut d, .Waiting) == 0u64
+        sp_answered(mut d, mut l, "w1", "どちらの案で進めますか？")
+        sp_asks(mut d, 2u64, "w1", "どちらの案で進めますか？")
+        assert sp_look(mut d, .Waiting) == 1u64
+        assert sp_look(mut d, .Waiting) == 0u64
+
+        // gasho-daemon starts again while it is asked: its hook is gone, and the transcript has it.
+        let d = lt_daemon(f)
+        sp_session(mut d, "w1", folder)
+        assert sp_look(mut d, .Waiting) == 0u64
+        sp_asks_in_transcript(mut d, "w1", "toolu_2", "どちらの案で進めますか？")
+        assert sp_look(mut d, .Waiting) == 0u64
+        sp_asks_in_transcript(mut d, "w1", "toolu_3", "どちらの案で進めますか？")
+        assert sp_look(mut d, .Waiting) == 1u64
+    }
+}
+
+test "a turn whose last reply has the words starts a session once and one without them none" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        let work = "${f.dir}/work"
+        sp_session(mut d, "w1", "$work/issue-1")
+        sp_claude(f, "idle")
+        sp_automation(d, work, "ended", "❓")
+
+        sp_ends(mut d, mut l, "w1", "✅ 完了: 直した")
+        assert sp_look(mut d, .Idle) == 0u64
+
+        sp_goes_on(mut d, mut l, "w1")
+        sp_ends(mut d, mut l, "w1", "❓ 確認: どちらにしますか\\n\\nA 案と B 案があります。")
+        let due = stopped_sessions(mut d, gasho.time.now_ms())
+        assert due.len() == 1u64 && due[0].event.state == .Some("ended".clone())
+        assert sp_run(mut d, move due, .Idle) == 1u64
+        assert sp_look(mut d, .Idle) == 0u64
+
+        // The next turn: nothing while it runs, once more when it ends so.
+        sp_goes_on(mut d, mut l, "w1")
+        assert sp_look(mut d, .Idle) == 0u64
+        sp_ends(mut d, mut l, "w1", "❓ 確認: いつ出しますか")
+        assert sp_look(mut d, .Idle) == 1u64
+
+        // gasho-daemon starts again: the turn is done with.
+        let d = lt_daemon(f)
+        sp_session(mut d, "w1", "$work/issue-1")
+        assert sp_look(mut d, .Idle) == 0u64
+    }
+}
+
+test "a turn that a hook has go on starts a session once when claude is done" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        sp_session(mut d, "w1", "${f.dir}/work")
+        sp_automation(d, f.dir, "ended", "❓")
+        // A Stop hook of the person's sends Claude back to work.
+        sp_claude(f, "busy")
+        sp_ends(mut d, mut l, "w1", "❓ Which one?")
+        assert sp_look(mut d, .Busy) == 0u64
+        let last = ",\"last_assistant_message\":\"❓ 確認: どちらにしますか\",\"stop_hook_active\":true"
+        sp_hook(mut d, mut l, "w1", "Stop", last)
+        sp_claude(f, "idle")
+        assert sp_look(mut d, .Idle) == 1u64
+        // The same end told again, by the person's own hooks.
+        sp_hook(mut d, mut l, "w1", "Stop", last)
+        assert sp_look(mut d, .Idle) == 0u64
+    }
+}
+
+test "a turn that ended to go on later by itself starts nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        sp_session(mut d, "w1", "${f.dir}/work")
+        sp_claude(f, "idle")
+        sp_automation(d, f.dir, "ended", "")
+        let screens = std.sync.Shared.new_mutex(lt_screens())
+        let fake = LtFake.Screens(std.sync.Shared.share(screens))
+        let r = lt_control(mut d, mut l, fake, "{\"op\":\"session.wait\",\"sessionId\":\"w1\",\"for\":\"CI の結果\",\"then\":\"落ちたら直す\"}")
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move screens)
+        assert lt_ok(r)
+        sp_ends(mut d, mut l, "w1", "⏳ 途中: CI を待っています")
+        assert sp_look(mut d, .Idle) == 0u64
+        // What it waited for has come, and it is done.
+        sp_goes_on(mut d, mut l, "w1")
+        sp_ends(mut d, mut l, "w1", "✅ 完了: 直した")
+        assert sp_look(mut d, .Idle) == 1u64
+    }
+}
+
+test "a session that stops outside the automations folder starts nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        let work = "${f.dir}/work"
+        sp_session(mut d, "in", work)
+        sp_session(mut d, "beside", "${f.dir}/work-2")
+        sp_session(mut d, "above", f.dir)
+        sp_claude(f, "idle")
+        sp_automation(d, work, "", "")
+        sp_asks(mut d, 1u64, "beside", "どちら？")
+        sp_asks(mut d, 2u64, "above", "どちら？")
+        assert sp_look(mut d, .Idle) == 0u64
+        for id in ["beside", "above"] {
+            sp_answered(mut d, mut l, id, "どちら？")
+            sp_ends(mut d, mut l, id, "❓ 確認")
+        }
+        assert sp_look(mut d, .Idle) == 0u64
+        sp_ends(mut d, mut l, "in", "❓ 確認")
+        assert sp_look(mut d, .Idle) == 1u64
+    }
+}
+
+test "a session answered or gone on before the start starts nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        sp_session(mut d, "w1", "${f.dir}/work")
+        sp_claude(f, "idle")
+        sp_automation(d, f.dir, "", "")
+        // Before the look.
+        sp_asks(mut d, 1u64, "w1", "どちら？")
+        sp_answered(mut d, mut l, "w1", "どちら？")
+        assert sp_look(mut d, .Idle) == 0u64
+        sp_ends(mut d, mut l, "w1", "❓ 確認")
+        sp_goes_on(mut d, mut l, "w1")
+        assert sp_look(mut d, .Idle) == 0u64
+
+        // Between the look and the start.
+        sp_asks(mut d, 2u64, "w1", "いつ？")
+        let due = stopped_sessions(mut d, gasho.time.now_ms())
+        assert due.len() == 1u64
+        sp_answered(mut d, mut l, "w1", "いつ？")
+        assert sp_run(mut d, move due, .Idle) == 0u64
+        sp_ends(mut d, mut l, "w1", "❓ 確認")
+        let due = stopped_sessions(mut d, gasho.time.now_ms())
+        assert due.len() == 1u64
+        sp_goes_on(mut d, mut l, "w1")
+        assert sp_run(mut d, move due, .Idle) == 0u64
+    }
+}
+
+test "the sessions of the automations start nothing when they stop" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        sp_automation(d, f.dir, "", "")
+        // One an automation started, and the one of an automation's conversation.
+        sp_session(mut d, "ran", "${f.dir}/work")
+        d.sessions.managed.list[0].reaction_id = .Some("a1".clone())
+        sp_session(mut d, "chat", "${d.cfg.reactions_dir}/a1")
+        sp_claude(f, "idle")
+        sp_asks(mut d, 1u64, "ran", "どちら？")
+        sp_asks(mut d, 2u64, "chat", "どちら？")
+        assert sp_look(mut d, .Idle) == 0u64
+        for id in ["ran", "chat"] {
+            sp_answered(mut d, mut l, id, "どちら？")
+            sp_ends(mut d, mut l, id, "❓ 確認")
+        }
+        assert sp_look(mut d, .Idle) == 0u64
+    }
+}
+
+test "a permission and a plan to approve start nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        sp_session(mut d, "w1", "${f.dir}/work")
+        sp_claude(f, "waiting")
+        d.sessions.tracked[0].status = gasho.proto.SessionStatus.Waiting
+        sp_automation(d, f.dir, "question", "")
+        sp_asks_with(mut d, 1u64, "w1", "Bash", "{\"command\":\"rm -rf x\"}")
+        sp_asks_with(mut d, 2u64, "w1", "ExitPlanMode", "{\"plan\":\"# 計画\\n1. 直す\"}")
+        assert sp_look(mut d, .Waiting) == 0u64
+    }
+}

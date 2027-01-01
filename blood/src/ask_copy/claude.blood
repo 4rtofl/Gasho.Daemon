@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Claude Code's copy (ask_copy/claude.rs): `claude -p --resume <id> --fork-session` looks for the transcript among those
+// of the folder it runs in, so a link to the session's transcript is put in the copy's folder of ~/.claude/projects/.
+// --no-session-persistence keeps the copy's own transcript from being written, and `--tools ""` takes its tools away: it
+// carries on the session's conversation, and could otherwise go on with its work.
+
+namespace gasho.ask_copy
+
+const CLAUDE_MISSING: str = "Claude Code が見つかりません（gasho-daemon の GASHO_CLAUDE_BIN）。"
+const NO_TRANSCRIPT: str = "このセッションの会話の記録が見つかりません。"
+const CLAUDE_NO_LOGIN: str = "このマシンの Claude Code にログインしてから、もう一度覗いてください（claude を開いて /login）。"
+const CLAUDE_NOTHING: str = "Claude Code が何も答えませんでした。"
+
+/// How much of the end of the transcript is read for its model: it can be hundreds of MB.
+const TAIL_BYTES: u64 = 262144u64
+
+/// The transcript of the session: where the folder's name says, else in any folder of projects/.
+priv fn transcript_of(j: Job) -> Option<str> needs { std.sys.Fs } {
+    let usual = gasho.util.join(project_of(j.cwd, j.claude_dir), "${j.session_id}.jsonl")
+    match try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(usual))? } {
+        .Ok(st) => { if st.kind == .File { return .Some(move usual) } }
+        .Err(_) => {}
+    }
+    gasho.sessions.transcript.find_transcript(j.claude_dir, j.session_id)
+}
+
+/// The model of the transcript's last reply (`message.model`), None when its end has none.
+priv fn last_model(file: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))?.len
+    let start: u64 = if size > TAIL_BYTES { size - TAIL_BYTES } else { 0u64 }
+    let tail = gasho.sessions.history.read_range(file, start, size - start)?
+    let text = std.text.from_utf8_lossy(tail.view_of())
+    let lines: Vec<str> = []
+    for l in text.split("\n") {
+        if l.contains("\"assistant\"") && l.contains("\"model\"") { lines.push(l.clone()) }
+    }
+    let i = lines.len()
+    while i > 0u64 {
+        i -= 1u64
+        match try gasho.json.parse(lines[i]) {
+            .Ok(m) => {
+                if m.str_at("type") != .Some("assistant".clone()) { continue }
+                // "<synthetic>": a message Claude Code wrote itself, not a model's.
+                if m.get("message") is .Some(msg) {
+                    if msg.str_at("model") is .Some(model) {
+                        if is_model(model) { return .Some(move model) }
+                    }
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+    .None
+}
+
+/// Claude Code's arguments: the copy of the session, without tools, hooks, MCP servers, skills or a saved session, so
+/// that it only answers.
+pub fn claude_copy_args(prompt: str, session_id: str, model: Option<str>, effort: str) -> Vec<str> {
+    let args: Vec<str> = ["-p"]
+    args.push(as_argument(prompt))
+    for a in ["--resume".clone(), session_id.clone(), "--fork-session".clone(), "--no-session-persistence".clone(), "--tools".clone(), "".clone()] { args.push(a.clone()) }
+    if model is .Some(m) {
+        args.push("--model".clone())
+        args.push(m.clone())
+    }
+    for a in ["--effort".clone(), effort.clone(), "--output-format".clone(), "json".clone(), "--strict-mcp-config".clone(), "--disable-slash-commands".clone(), "--settings".clone(), "{\"disableAllHooks\":true}".clone()] { args.push(a.clone()) }
+    args
+}
+
+/// Whether Claude Code says to log in ("Not logged in · Please run /login"): asking again does not help.
+pub fn asks_for_login(why: str) -> bool {
+    let rest = why.clone()
+    loop {
+        let at = match try rest.find("/login") { .Ok(at) => at, .Err(_) => { return false } }
+        let after = at + 6u64
+        if after >= rest.len() { return true }
+        let c = rest.byte(after)
+        if !(is_word(c) || c == '_') { return true }
+        rest = rest[after..rest.len()].clone()
+    }
+}
+
+priv fn claude_failed(why: Option<str>) -> Failed {
+    if why is .Some(w) {
+        if asks_for_login(w) { return .Say(CLAUDE_NO_LOGIN.clone()) }
+    }
+    not_answered(why)
+}
+
+priv fn either(move a: Option<str>, move b: Option<str>) -> Option<str> {
+    match move a {
+        .Some(x) => .Some(move x)
+        .None => move b
+    }
+}
+
+/// Asks a copy of the session in the copy's folder, and gives its answer.
+pub fn ask_claude(mut j: Job) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } fails { Failed } {
+    let transcript = match transcript_of(j) { .Some(t) => t, .None => { fail Failed.Say(NO_TRANSCRIPT.clone()) } }
+    let model: Option<str> = match j.model {
+        .Some(m) => .Some(m.clone())
+        .None => match try { last_model(transcript)? } {
+            .Ok(m) => move m
+            .Err(e) => { fail Failed.Log("could not read the transcript of a session: ${io_words(e)}") }
+        }
+    }
+    let project = project_of(j.dir, j.claude_dir)
+    j.left.claude_project = .Some(project.clone())
+    j.mark()?
+    let link = gasho.util.join(project, "${j.session_id}.jsonl")
+    let linked = try {
+        std.sys.Fs.create_dir(project)?
+        std.sys.Fs.symlink(transcript, link)?
+    }
+    match linked {
+        .Ok(_) => {}
+        .Err(e) => { fail Failed.Log("could not link the transcript of a session: ${io_words(e)}") }
+    }
+    let args = claude_copy_args(j.prompt, j.session_id, model, j.effort)
+    let ended = collect(j.spec, args, j.dir, j.halt, CLAUDE_MISSING)?
+    // A Claude Code that fails (not logged in, a usage limit) exits with 1 and says why in its JSON on stdout.
+    let out: Option<gasho.json.Value> = match try gasho.json.parse(ended.stdout) {
+        .Ok(v) => if gasho.json.is_object(v) { .Some(move v) } else { .None }
+        .Err(_) => .None
+    }
+    let out = match move out {
+        .Some(v) => v
+        .None => { fail claude_failed(either(first_line(ended.stderr), first_line(ended.stdout))) }
+    }
+    let said = out.str_at("result") ?? "".clone()
+    let text = "${said.trim()}"
+    let is_error = match out.get("is_error") { .Some(v) => v.as_bool() == .Some(true), .None => false }
+    if is_error || ended.code != .Some(0i64) { fail claude_failed(either(first_line(text), first_line(ended.stderr))) }
+    if text == "" { fail Failed.Say(CLAUDE_NOTHING.clone()) }
+    text
+}
