@@ -107,6 +107,12 @@ pub const Kept = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.Invalid,
         };
+        // One with a value this version does not know is not read: it could not be written again either, as
+        // `toJson` writes it.
+        _ = codec.toJson(a, w.handoff) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unrecognized => return error.Invalid,
+        };
         return .{ .handoff = w.handoff, .until = w.until };
     }
 
@@ -691,6 +697,7 @@ fn handOn(d: *Daemon, a: Allocator, id: []const u8, asked: p.SessionHandoff, to:
 
 /// The subtasks that the session `me` gave, as the one that goes on with its work is told of them.
 fn toldSubtasks(d: *Daemon, a: Allocator, me: []const u8) ![]const story.Given {
+    const CUT = "途中で中断している（作業は終わっていない）。利用者が止めた場合もあるので、やり直す前に、利用者に確かめてください";
     const REFUSED = "利用者が許可（または質問への答え）を断り、そのあとの返答がないまま止まっている（作業は終わっていない）。やり直す前に、利用者に確かめてください";
     const o = state.of(d).?;
     var all: std.ArrayList(story.Given) = .empty;
@@ -704,8 +711,9 @@ fn toldSubtasks(d: *Daemon, a: Allocator, me: []const u8) ![]const story.Given {
                 .waiting => |x| break :how try std.fmt.allocPrint(a, "利用者の答えを待っている（{s}）", .{x}),
                 .failed => |x| break :how try std.fmt.allocPrint(a, "止まっている（{s}）", .{x}),
                 .done, .cut => {},
-            } else if (try collect.wasRefused(d, a, i.session_id)) break :how REFUSED;
-            // A turn that is marked as cut is Codex's or an agent's over ACP, whose areas those are.
+            } else if (try collect.wasRefused(d, a, i.session_id)) break :how REFUSED
+            // The sessions over ACP are the agents' area's: only Codex's can be marked as cut here.
+            else if (try said.wasTurnCut(o.central(), a, i.session_id)) break :how CUT;
             if (try said.turnError(o.central(), a, i.session_id)) |err| {
                 break :how try std.fmt.allocPrint(a, "エラーで止まっている（作業は終わっていない。エラー：{s}）", .{try util.clip(a, err, collect.MAX_ERROR)});
             }

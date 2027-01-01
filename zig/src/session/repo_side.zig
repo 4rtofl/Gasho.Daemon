@@ -123,7 +123,7 @@ pub fn usedBy(
         try std.fmt.allocPrint(arena, "が待っています（{s}）", .{a.for_})
     else if (scheduled)
         "に、予約した送信があります"
-    else if (last != null and @max(now - last.?, 0) < unused_ms)
+    else if (last != null and @max(now -% last.?, 0) < unused_ms)
         "は、使ったばかりです"
     else
         return null;

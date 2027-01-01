@@ -206,10 +206,15 @@ pub fn onReady(d: *Daemon) void {
             l.agent_defaults = .{};
         }
         scheduled_run.onReady(l);
-        var arena: std.heap.ArenaAllocator = .init(d.gpa);
-        defer arena.deinit();
-        scheduled_run.emitScheduled(l, arena.allocator()) catch |e| log("could not send the scheduled messages: {t}", .{e});
     }
+}
+
+/// What on_ready tells after the capabilities and the automations.
+pub fn emitScheduledOnReady(d: *Daemon) void {
+    const l = d.session.launched orelse return;
+    var arena: std.heap.ArenaAllocator = .init(d.gpa);
+    defer arena.deinit();
+    scheduled_run.emitScheduled(l, arena.allocator()) catch |e| log("could not send the scheduled messages: {t}", .{e});
 }
 
 /// launch.defaults, agent.defaults, orchestration.settings and worktree.nameResult, taken at once. Takes `in`.

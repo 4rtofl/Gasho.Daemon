@@ -8,7 +8,7 @@
 //! hibernate.zig decides. (The folder and repository messages are the repo area's.)
 //!
 //! What starting, typing and the other areas do is asked through `Host`, which launch.zig gives (`Asleep.host`).
-//! Codex's, Antigravity's and Qwen Code's areas have no session yet, so those branches of asleep.rs are not here.
+//! Antigravity's and Qwen Code's areas have no session yet, so those branches of asleep.rs are not here.
 
 const std = @import("std");
 const accounts_area = @import("../system/accounts_area.zig");

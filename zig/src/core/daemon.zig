@@ -223,11 +223,24 @@ pub const Daemon = struct {
                 p.* = null;
             };
         }
-        inline for (areas) |area| area.onReady(d);
+        // The order of daemon.rs's on_ready: what the connection before had is given up first, then the lists are told
+        // one after another.
+        system.onReady(d);
+        session.onReady(d);
+        codex.onReady(d);
+        agents.onReady(d);
+        visual.onReady(d);
+        if (d.session.central) |c| c.emitSessions();
         d.emitCapabilities();
         automations_area.afterCapabilities(d);
+        session.emitScheduledOnReady(d);
+        repo.onReady(d);
+        if (d.session.central) |c| c.emitTokenDaysOnReady();
+        // Hook events kept while disconnected go after the sessions they are of.
         d.hub.flushQueued();
         d.emitMemory();
+        // Also tells the Gasho server that this gasho-daemon runs plugins.
+        plugins.onReady(d);
     }
 
     /// Routes a message to the area it is of. The switch names every type: a new one does not compile until it has an

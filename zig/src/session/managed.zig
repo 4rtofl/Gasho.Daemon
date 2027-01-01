@@ -669,7 +669,7 @@ pub const ManagedSessions = struct {
             const now = util.nowMs();
             var fresh: std.ArrayList(QueuedInput) = .empty;
             for (running) |i| {
-                if (i.saved_at != null and now - i.saved_at.? > INPUT_EXPIRY_MS) try expired.append(a, i) else try fresh.append(a, i);
+                if (i.saved_at != null and now -% i.saved_at.? > INPUT_EXPIRY_MS) try expired.append(a, i) else try fresh.append(a, i);
             }
             if (expired.items.len > 0) log("{s} ({s}): dropping {d} input(s) saved more than a day ago, not typed", .{ m.name, m.session_id, expired.items.len });
             inputs = fresh.items;

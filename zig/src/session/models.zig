@@ -162,7 +162,7 @@ pub const Candidate = struct {
 pub fn probeCandidate(now: i64, all: []const Candidate) ?Candidate {
     var best: ?Candidate = null;
     for (all) |m| {
-        if (m.hibernated or now - m.launched_at <= PROBE_MIN_AGE_MS or !m.idle or m.pending != 0 or m.flushing or
+        if (m.hibernated or now -% m.launched_at <= PROBE_MIN_AGE_MS or !m.idle or m.pending != 0 or m.flushing or
             m.unanswered or m.api) continue;
         if (best == null or m.launched_at > best.?.launched_at) best = m;
     }

@@ -39,6 +39,8 @@ const REPLY_AT_LEAST: usize = 1_500;
 /// about to start.
 pub const SILENT_MS: i64 = 30_000;
 /// Whether the person stopped it is not told: Codex marks a turn that stopped with its app-server alike.
+/// Whether the person stopped it is not told: Codex marks a turn that stopped with its app-server alike.
+const CUT = "ターンが途中で中断され、作業は終わっていません。利用者が止めた場合もあるので、やり直す前に、利用者に確かめてください。reply があれば、中断するまでの途中の返答です。";
 const REFUSED = "利用者が許可（または質問への答え）を断り、そのあとの返答がないまま止まりました。作業は終わっていません。やり直す前に、利用者に確かめてください。reply があれば、断られるまでの途中の返答です。";
 /// How much of the error that a turn ended with is told: it may be a whole page that a server answered with.
 pub const MAX_ERROR: usize = 500;
@@ -103,7 +105,7 @@ pub fn stateBy(messages_said: []const Message, last_activity_at: i64, now: i64) 
         if (std.mem.eql(u8, messages_said[i].role, "assistant")) return .{ .done = text };
         break;
     }
-    if (now - last_activity_at < SILENT_MS) return .working;
+    if (now -% last_activity_at < SILENT_MS) return .working;
     return .{ .failed = "返答がないまま止まっています。Gasho の画面で、このセッションの様子を確かめてください。" };
 }
 
@@ -268,7 +270,8 @@ pub fn stateAtEnd(d: *Daemon, a: Allocator, info: p.SessionInfo) !State {
         break :until if (std.mem.eql(u8, last.role, "assistant")) last.text else null;
     };
     if (try wasRefused(d, a, id)) return .{ .cut = .{ .why = REFUSED, .until_then = until_then } };
-    // A turn that is marked as cut is Codex's or an agent's over ACP, whose areas those are.
+    // The sessions over ACP are the agents' area's: only Codex's can be marked as cut here.
+    if (try said.wasTurnCut(d.session.central.?, a, id)) return .{ .cut = .{ .why = CUT, .until_then = until_then } };
     if (try said.turnError(d.session.central.?, a, id)) |err| {
         const text = try std.fmt.allocPrint(a, "ターンがエラーで終わり、作業は終わっていません（エラー：{s}）。reply があれば、エラーになるまでの途中の返答です。", .{try util.clip(a, err, MAX_ERROR)});
         // Claude Code has the error as the last of what it said.

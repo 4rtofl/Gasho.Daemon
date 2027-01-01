@@ -109,6 +109,12 @@ pub const Given = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.Invalid,
         };
+        // One with a value this version does not know is not read: it could not be written again either, as
+        // `toJson` writes it.
+        _ = codec.toJson(a, s) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unrecognized => return error.Invalid,
+        };
         var why: Why = .{};
         const task = tools.Task.read(a, s.task, &why) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -744,7 +750,7 @@ fn giveOn(d: *Daemon, a: Allocator, id: []const u8, turn: u64, hit: limits.Hit, 
     const why = try limits.reasonOf(a, limit);
     const given = (if (given_now) |g| (if (g.task.byRole() != null) g else null) else null) orelse
         return why_not.fail(a, "{s}。モデルを指定して任せた作業なので、ほかのモデルには替えていません。", .{why});
-    if (util.nowMs() - at > LATE_MS) {
+    if (util.nowMs() -% at > LATE_MS) {
         return why_not.fail(a, "{s}。止まってから時間がたっているので、ほかのモデルには替えていません。", .{why});
     }
     const by = if (info.launched_by) |x| x.session_id else "";

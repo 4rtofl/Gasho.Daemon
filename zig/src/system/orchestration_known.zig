@@ -155,7 +155,7 @@ pub const Known = struct {
         if (of_it) |r| return (try r.window.dupe(a)).told(agent, account, .reached);
         for (k.read.items) |r| {
             if (!r.plan.eql(plan)) continue;
-            if (now - r.at >= FRESH_MS) return null;
+            if (now -% r.at >= FRESH_MS) return null;
             const w = limits.near(r.windows, id, name, @floatFromInt(from), now) orelse return null;
             return (try w.dupe(a)).told(agent, account, if (w.usedUp()) .reached else .near);
         }
@@ -169,7 +169,7 @@ pub const Known = struct {
         var out: std.ArrayList(Plan) = .empty;
         for (plans) |plan| {
             const r = try k.entry(plan);
-            if (now - r.asked_at < FRESH_MS) continue;
+            if (now -% r.asked_at < FRESH_MS) continue;
             r.asked_at = now;
             try out.append(a, plan);
         }

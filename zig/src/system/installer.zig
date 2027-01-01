@@ -443,7 +443,7 @@ pub fn waitForTrial(arena: Allocator, io: Io, layout: Layout, from: []const u8, 
 /// How long to wait for the trial: the trial itself, and time for the service manager to start each version and for the
 /// version before to start again when it goes back.
 pub fn trialWait(trial_ms: i64) Io.Duration {
-    return .fromMilliseconds(@max(trial_ms, 0) + 120_000);
+    return .fromMilliseconds(@max(trial_ms, 0) +| 120_000);
 }
 
 /// What is installed, as `gasho-daemon install` finds it.

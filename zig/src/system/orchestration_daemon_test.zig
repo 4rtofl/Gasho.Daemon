@@ -1448,3 +1448,26 @@ test "the gasho server is told the models and the roles gasho has whatever the p
         }
     }
 }
+
+// A newer Gasho server may send an effort level this version does not know: the Rust keeps it, and the daemon does not
+// end (it was copied by writing it, which cannot be done).
+test "settings with an effort this version does not know are gone by" {
+    var w: World = undefined;
+    try w.init("/nonexistent/claude");
+    defer w.deinit();
+    const a = w.al();
+    try w.t.fromHub(try parse(a, "{\"type\":\"orchestration.settings\",\"settings\":{\"roles\":[{\"name\":\"実装\",\"effort\":\"beyond\",\"candidates\":[]}]}}"));
+    _ = try state.guide(w.t.d, a);
+}
+
+test "a kept handoff or reroute with a value this version cannot write is not read" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const limit = "{\"agent\":\"claude\",\"kind\":\"beyond\",\"window\":{}}";
+    const kept = try std.fmt.allocPrint(a, "{{\"asked\":{{\"s\":{{\"handoff\":{{\"candidates\":[],\"id\":\"h\",\"limit\":{s}}},\"until\":1}}}}}}", .{limit});
+    try testing.expectError(error.Invalid, @import("orchestration_handoff.zig").Kept.fromJson(a, try parse(a, kept)));
+    const given = try std.fmt.allocPrint(a, "{{\"task\":{{\"prompt\":\"x\",\"isolation\":\"read\"}},\"name\":\"n\",\"cwd\":\"/\",\"branch\":null,\"base\":null," ++
+        "\"on\":{{\"agent\":\"claude\",\"model\":\"m\"}},\"tried\":[],\"rerouted\":[{{\"from\":{{\"agent\":\"claude\",\"model\":\"m\"}},\"limit\":{s}}}],\"before\":[],\"refusedAt\":null,\"outcome\":null}}", .{limit});
+    try testing.expectError(error.Invalid, @import("orchestration_reroute.zig").Given.fromJson(a, try parse(a, given)));
+}

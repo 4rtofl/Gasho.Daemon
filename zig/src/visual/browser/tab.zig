@@ -505,7 +505,7 @@ pub const Tab = struct {
             fn f(al: Allocator, v: json.Value) Allocator.Error!?[]const u8 {
                 const url = json.Value.asString(v.get("url")) orelse return null;
                 if (url.len == 0) return null;
-                if (json.Value.asInt(v.get("lineNumber"))) |n| return try std.fmt.allocPrint(al, "{s}:{d}", .{ url, n + 1 });
+                if (json.Value.asInt(v.get("lineNumber"))) |n| return try std.fmt.allocPrint(al, "{s}:{d}", .{ url, n +| 1 });
                 return url;
             }
         }.f;

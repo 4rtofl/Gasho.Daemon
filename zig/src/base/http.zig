@@ -373,7 +373,8 @@ fn proxyFor(arena: Allocator, given: ?[]const u8, host: []const u8) !?Proxy {
     const uri = Uri.parse(text) catch Uri.parseAfterScheme("http", text) catch return null;
     // "host:port" without a scheme parses with the host as its scheme.
     const whole = if (uri.host == null) Uri.parseAfterScheme("http", text) catch return null else uri;
-    if (!named(whole.scheme, "http")) @panic("unported: a proxy that is itself https or socks");
+    // unported: a proxy that is itself https or socks. The request fails; the daemon goes on.
+    if (!named(whole.scheme, "http")) return error.UnsupportedProxy;
     const raw = whole.host orelse return null;
     var proxy: Proxy = .{ .host = try raw.toRawMaybeAlloc(arena), .port = whole.port orelse 80 };
     if (whole.user != null or whole.password != null) {
@@ -736,4 +737,10 @@ test "no_proxy and roots" {
     try testing.expect(noProxy("*", "x"));
     var bundle = try bundleFromPem(testing.allocator, testing.io, "");
     bundle.deinit(testing.allocator);
+}
+
+test "a proxy that is not plain http fails the request, not the process" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.UnsupportedProxy, send(arena.allocator(), std.testing.io, .{ .url = "http://localhost:9/", .proxy = "socks5://localhost:1" }));
 }

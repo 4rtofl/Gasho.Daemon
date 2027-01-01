@@ -653,7 +653,10 @@ pub const Central = struct {
             defer c.unlock();
             c.sent.forget();
         }
-        c.emitSessions();
+    }
+
+    /// The days of tokens, told after the other lists of on_ready.
+    pub fn emitTokenDaysOnReady(c: *Central) void {
         reading_zig.emitAllTokenDays(c);
     }
 

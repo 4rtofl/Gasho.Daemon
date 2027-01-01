@@ -34,7 +34,7 @@ pub fn hibernateAfterMs(hibernate: ?[]const u8, after_minutes: ?[]const u8) ?i64
         }
     }
     const minutes = if (asked) |a| @max(a, MIN_HIBERNATE_MINUTES) else DEFAULT_HIBERNATE_MINUTES;
-    return @intFromFloat(@round(minutes * 60_000.0));
+    return std.math.lossyCast(i64, @round(minutes * 60_000.0));
 }
 
 /// What Rust's f64::from_str reads: no underscores and no hex, which Zig's parser would take.
@@ -89,7 +89,7 @@ pub fn mayHibernate(f: *const HibernateFacts, now: i64, after_ms: i64) bool {
     var last: i64 = 0;
     for (f.activity) |a| last = @max(last, a orelse 0);
     // Never used, as far as anything says: not known to be left alone.
-    return last > 0 and now - last >= after_ms;
+    return last > 0 and now -% last >= after_ms;
 }
 
 /// Why session.switchAccount refuses a session started from Gasho now: what it would lose if it were hibernated
