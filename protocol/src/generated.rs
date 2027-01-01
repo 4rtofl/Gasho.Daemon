@@ -7626,6 +7626,120 @@ impl ::std::convert::From<&DirListing> for DirListing {
         value.clone()
     }
 }
+///POST /api/direct/register, answered by gasho-daemon on its direct way alone (daemon/src/direct): a screen connected directly has this working server registered with a Gasho server, by a code it made there for a working server, and what gasho-daemon kept handed to it.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "POST /api/direct/register, answered by gasho-daemon on its direct way alone (daemon/src/direct): a screen connected directly has this working server registered with a Gasho server, by a code it made there for a working server, and what gasho-daemon kept handed to it.",
+///  "type": "object",
+///  "required": [
+///    "server"
+///  ],
+///  "properties": {
+///    "allowHttp": {
+///      "description": "As `register --allow-http`: also over http to a public IP address.",
+///      "type": "boolean"
+///    },
+///    "code": {
+///      "description": "Not needed when this working server is registered with `server` already: what is kept is handed over again.",
+///      "type": "string"
+///    },
+///    "name": {
+///      "description": "The working server's name; its host name without one.",
+///      "type": "string"
+///    },
+///    "server": {
+///      "description": "The Gasho server's URL (http(s)://host:port).",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DirectRegisterRequest {
+    ///As `register --allow-http`: also over http to a public IP address.
+    #[serde(
+        rename = "allowHttp",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub allow_http: ::std::option::Option<bool>,
+    ///Not needed when this working server is registered with `server` already: what is kept is handed over again.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub code: ::std::option::Option<::std::string::String>,
+    ///The working server's name; its host name without one.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+    ///The Gasho server's URL (http(s)://host:port).
+    pub server: ::std::string::String,
+}
+impl ::std::convert::From<&DirectRegisterRequest> for DirectRegisterRequest {
+    fn from(value: &DirectRegisterRequest) -> Self {
+        value.clone()
+    }
+}
+///Response of POST /api/direct/register. Once `handedOver`, gasho-daemon closes its direct way and connects to the Gasho server. Otherwise `error` says why, the direct way stays open, and it may be asked again.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Response of POST /api/direct/register. Once `handedOver`, gasho-daemon closes its direct way and connects to the Gasho server. Otherwise `error` says why, the direct way stays open, and it may be asked again.",
+///  "type": "object",
+///  "required": [
+///    "handedOver",
+///    "registered"
+///  ],
+///  "properties": {
+///    "error": {
+///      "type": "string"
+///    },
+///    "handedOver": {
+///      "type": "boolean"
+///    },
+///    "machine": {
+///      "description": "Once `handedOver`: the working server's ID at the Gasho server, and the one it had on the direct way, for a screen to find again what it keeps by it.",
+///      "type": "string"
+///    },
+///    "machineBefore": {
+///      "type": "string"
+///    },
+///    "registered": {
+///      "type": "boolean"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DirectRegisterResponse {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "handedOver")]
+    pub handed_over: bool,
+    ///Once `handedOver`: the working server's ID at the Gasho server, and the one it had on the direct way, for a screen to find again what it keeps by it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub machine: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "machineBefore",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub machine_before: ::std::option::Option<::std::string::String>,
+    pub registered: bool,
+}
+impl ::std::convert::From<&DirectRegisterResponse> for DirectRegisterResponse {
+    fn from(value: &DirectRegisterResponse) -> Self {
+        value.clone()
+    }
+}
 ///Claude Code's effort levels, lowest first.
 ///
 /// <details><summary>JSON schema</summary>
@@ -9682,6 +9796,84 @@ impl ::std::convert::TryFrom<::std::string::String> for GitRefKind {
     type Error = self::error::ConversionError;
     fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///POST /api/handover, with the registration of the working server as `Authorization: Bearer <machineId>.<token>`: what gasho-daemon kept while the screens were connected to it directly, without a Gasho server (4rtofl/Gasho.Epic#2164), handed to the Gasho server it was registered with. The Gasho server keeps all of it or none, what it has already stays as it is, and the same one taken twice changes nothing more (Gasho.Hub's docs/direct-handover.md). A Gasho server without it answers 404, and gasho-daemon keeps what it has.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "POST /api/handover, with the registration of the working server as `Authorization: Bearer <machineId>.<token>`: what gasho-daemon kept while the screens were connected to it directly, without a Gasho server (4rtofl/Gasho.Epic#2164), handed to the Gasho server it was registered with. The Gasho server keeps all of it or none, what it has already stays as it is, and the same one taken twice changes nothing more (Gasho.Hub's docs/direct-handover.md). A Gasho server without it answers 404, and gasho-daemon keeps what it has.",
+///  "type": "object",
+///  "required": [
+///    "headings",
+///    "meta",
+///    "worktreeHeadings",
+///    "worktreeNames"
+///  ],
+///  "properties": {
+///    "headings": {
+///      "description": "The headings of the sidebar's worktrees, in their order (ServerInfo.headings).",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/WorktreeHeading"
+///      }
+///    },
+///    "meta": {
+///      "description": "The settings, by the keys the Gasho server keeps them under (its table meta), as it writes them: a key it does not take is left out.",
+///      "type": "object",
+///      "additionalProperties": {
+///        "type": "string"
+///      }
+///    },
+///    "sidebarItems": {
+///      "description": "Absent while nobody has changed them.",
+///      "$ref": "#/definitions/SidebarItemsPrefs"
+///    },
+///    "worktreeHeadings": {
+///      "description": "The heading each worktree of this working server was put under, by its folder (MachineInfo.worktreeHeadings).",
+///      "type": "object",
+///      "additionalProperties": {
+///        "type": "string"
+///      }
+///    },
+///    "worktreeNames": {
+///      "description": "The names of its worktrees, by their folder (MachineInfo.worktreeNames).",
+///      "type": "object",
+///      "additionalProperties": {
+///        "type": "string"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HandoverRequest {
+    ///The headings of the sidebar's worktrees, in their order (ServerInfo.headings).
+    pub headings: ::std::vec::Vec<WorktreeHeading>,
+    ///The settings, by the keys the Gasho server keeps them under (its table meta), as it writes them: a key it does not take is left out.
+    pub meta: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    ///Absent while nobody has changed them.
+    #[serde(
+        rename = "sidebarItems",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub sidebar_items: ::std::option::Option<SidebarItemsPrefs>,
+    ///The heading each worktree of this working server was put under, by its folder (MachineInfo.worktreeHeadings).
+    #[serde(rename = "worktreeHeadings")]
+    pub worktree_headings: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    ///The names of its worktrees, by their folder (MachineInfo.worktreeNames).
+    #[serde(rename = "worktreeNames")]
+    pub worktree_names: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+}
+impl ::std::convert::From<&HandoverRequest> for HandoverRequest {
+    fn from(value: &HandoverRequest) -> Self {
+        value.clone()
     }
 }
 ///A Claude Code hook event, reduced to what the dashboard shows.
@@ -26644,7 +26836,10 @@ impl ::std::convert::From<&ResolvedGitHubRef> for ResolvedGitHubRef {
 ///  "type": "object",
 ///  "required": [
 ///    "daemonToHub",
+///    "directRegisterRequest",
+///    "directRegisterResponse",
 ///    "fromHost",
+///    "handoverRequest",
 ///    "hubToDaemon",
 ///    "hubToPluginHost",
 ///    "hubToSenju",
@@ -26658,8 +26853,17 @@ impl ::std::convert::From<&ResolvedGitHubRef> for ResolvedGitHubRef {
 ///    "daemonToHub": {
 ///      "$ref": "#/definitions/DaemonToHub"
 ///    },
+///    "directRegisterRequest": {
+///      "$ref": "#/definitions/DirectRegisterRequest"
+///    },
+///    "directRegisterResponse": {
+///      "$ref": "#/definitions/DirectRegisterResponse"
+///    },
 ///    "fromHost": {
 ///      "$ref": "#/definitions/FromHost"
+///    },
+///    "handoverRequest": {
+///      "$ref": "#/definitions/HandoverRequest"
 ///    },
 ///    "hubToDaemon": {
 ///      "$ref": "#/definitions/HubToDaemon"
@@ -26695,8 +26899,14 @@ impl ::std::convert::From<&ResolvedGitHubRef> for ResolvedGitHubRef {
 pub struct Root {
     #[serde(rename = "daemonToHub")]
     pub daemon_to_hub: DaemonToHub,
+    #[serde(rename = "directRegisterRequest")]
+    pub direct_register_request: DirectRegisterRequest,
+    #[serde(rename = "directRegisterResponse")]
+    pub direct_register_response: DirectRegisterResponse,
     #[serde(rename = "fromHost")]
     pub from_host: FromHost,
+    #[serde(rename = "handoverRequest")]
+    pub handover_request: HandoverRequest,
     #[serde(rename = "hubToDaemon")]
     pub hub_to_daemon: HubToDaemon,
     #[serde(rename = "hubToPluginHost")]
@@ -30393,6 +30603,49 @@ impl ::std::convert::TryFrom<::std::string::String> for SetupToolId {
         value.parse()
     }
 }
+///The order of the items at the top of the sidebar and the ones put away in 「その他のツール」 (ServerInfo.sidebarItems, 4rtofl/Gasho.Epic#768), the same for every browser and screen. The items' ids are "home", "devices", "plugins", "automations", and a plugin's "plugin:<plugin id>:<item id>"; 「設定」 (and a phone's 「アカウント」) is never in them and stays last. An item not in `order` (a plugin installed since) goes right after the item before it in the default order; an id in `order` that no screen shows now (a plugin removed, an item of one screen only) is kept. Both empty: the default order, every item shown.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The order of the items at the top of the sidebar and the ones put away in 「その他のツール」 (ServerInfo.sidebarItems, 4rtofl/Gasho.Epic#768), the same for every browser and screen. The items' ids are \"home\", \"devices\", \"plugins\", \"automations\", and a plugin's \"plugin:<plugin id>:<item id>\"; 「設定」 (and a phone's 「アカウント」) is never in them and stays last. An item not in `order` (a plugin installed since) goes right after the item before it in the default order; an id in `order` that no screen shows now (a plugin removed, an item of one screen only) is kept. Both empty: the default order, every item shown.",
+///  "type": "object",
+///  "required": [
+///    "hidden",
+///    "order"
+///  ],
+///  "properties": {
+///    "hidden": {
+///      "description": "Only plugins' items (\"plugin:\" first): Gasho's own are always shown.",
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    },
+///    "order": {
+///      "type": "array",
+///      "items": {
+///        "type": "string"
+///      }
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SidebarItemsPrefs {
+    ///Only plugins' items ("plugin:" first): Gasho's own are always shown.
+    pub hidden: ::std::vec::Vec<::std::string::String>,
+    pub order: ::std::vec::Vec<::std::string::String>,
+}
+impl ::std::convert::From<&SidebarItemsPrefs> for SidebarItemsPrefs {
+    fn from(value: &SidebarItemsPrefs) -> Self {
+        value.clone()
+    }
+}
 ///A skill or custom command that a session's Claude Code takes after "/".
 ///
 /// <details><summary>JSON schema</summary>
@@ -31887,6 +32140,45 @@ pub struct WorktreeChanges {
 }
 impl ::std::convert::From<&WorktreeChanges> for WorktreeChanges {
     fn from(value: &WorktreeChanges) -> Self {
+        value.clone()
+    }
+}
+///A heading of the sidebar's worktrees, grouped by hand (ServerInfo.headings).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A heading of the sidebar's worktrees, grouped by hand (ServerInfo.headings).",
+///  "type": "object",
+///  "required": [
+///    "id",
+///    "title"
+///  ],
+///  "properties": {
+///    "id": {
+///      "description": "Stays the same when it is renamed: the screen remembers its order and whether it is folded by it.",
+///      "type": "string"
+///    },
+///    "title": {
+///      "description": "1 to 80 characters, without spaces before and after.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeHeading {
+    ///Stays the same when it is renamed: the screen remembers its order and whether it is folded by it.
+    pub id: ::std::string::String,
+    ///1 to 80 characters, without spaces before and after.
+    pub title: ::std::string::String,
+}
+impl ::std::convert::From<&WorktreeHeading> for WorktreeHeading {
+    fn from(value: &WorktreeHeading) -> Self {
         value.clone()
     }
 }

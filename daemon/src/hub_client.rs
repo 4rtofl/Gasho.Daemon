@@ -163,6 +163,26 @@ impl Hub {
     }
 }
 
+/// What the direct way (direct.rs) does in place of a connection to the Gasho server.
+impl Hub {
+    /// What is sent from now on goes out, as once the Gasho server welcomed gasho-daemon.
+    pub fn opened(&self) {
+        *self.since.lock().unwrap() = Some(Instant::now());
+        self.ready.store(true, Ordering::SeqCst);
+    }
+
+    pub fn closed(&self) {
+        self.ready.store(false, Ordering::SeqCst);
+    }
+
+    /// A message of this many bytes was taken.
+    pub fn taken(&self, len: usize) {
+        let _ = self
+            .pending
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| Some(n.saturating_sub(len)));
+    }
+}
+
 /// The type of a message, from its JSON (which starts with it).
 fn kind_of(text: &str) -> &str {
     text.strip_prefix(r#"{"type":""#)
@@ -284,6 +304,13 @@ impl Hub {
 pub struct Connector {
     hub: Hub,
     out: mpsc::UnboundedReceiver<String>,
+}
+
+impl Connector {
+    /// What is sent, for who takes it in place of the Gasho server (direct.rs).
+    pub fn into_parts(self) -> (Hub, mpsc::UnboundedReceiver<String>) {
+        (self.hub, self.out)
+    }
 }
 
 pub fn new() -> (Hub, Connector) {
