@@ -1,0 +1,17 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.codex.sessions
+
+pub linear struct Ears {
+    unused: u64
+}
+
+pub fn Ears.release(move e: Ears) {
+    let Ears { unused: _ } = move e
+}
+
+pub fn Ears.hear(e: Ears, me: gasho.codex.rpc.Rpc, move what: gasho.codex.rpc.Incoming) {
+    let _ = move what
+}

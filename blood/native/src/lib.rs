@@ -481,3 +481,41 @@ pub unsafe extern "C" fn gn_birth_ms(p: *const u8, n: usize) -> i64 {
                 .map_or(0, |d| d.as_millis() as i64)
         })
 }
+
+/// The process on the other end of the connected Unix socket `fd` (SO_PEERCRED), or -1.
+///
+/// # Safety
+/// `fd` is an open descriptor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_peer_pid(fd: i32) -> i64 {
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let r = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut cred).cast(),
+            &raw mut len,
+        )
+    };
+    if r == 0 && cred.pid > 0 {
+        i64::from(cred.pid)
+    } else {
+        -1
+    }
+}
+
+/// What tells the file at a path from one made there later: "inode-seconds.nanoseconds" of its modification, as the
+/// result; 0 when it cannot be read.
+///
+/// # Safety
+/// `p` readable for `n`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gn_file_mark(p: *const u8, n: usize) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let mark = std::fs::metadata(unsafe { text(p, n) })
+        .map(|m| format!("{}-{}.{:09}", m.ino(), m.mtime(), m.mtime_nsec()))
+        .unwrap_or_default();
+    set_result(mark.into_bytes())
+}

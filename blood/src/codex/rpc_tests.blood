@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of codex_rpc/tests.rs.
+namespace gasho.codex.rpc
+
+priv fn connected(socket: str, heard: std.sync.Sink<Incoming>) -> Option<Connected> needs { std.sys.Fs, std.sys.Unix, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.native.Native, gasho.c.C } {
+    match try connect(socket, "0.0.0", Hear.Channel(heard.share())) {
+        .Ok(c) => .Some(move c)
+        .Err(_) => .None
+    }
+}
+
+priv fn end(move c: Connected) needs { gasho.c.C } {
+    let Connected { rpc, thread } = move c
+    rpc.close()
+    rpc.release()
+    std.sys.Thread.join(move thread)
+}
+
+priv fn text_of(r: Option<gasho.json.Value>) -> str {
+    match r { .Some(v) => gasho.json.write(v), .None => "error".clone() }
+}
+
+priv fn asked(r: Rpc, method: str, params: str) -> str needs { gasho.c.C } {
+    match try r.request(method, gasho.codex.fake.parsed(params)) {
+        .Ok(v) => gasho.json.write(v)
+        .Err(e) => "${kind_name(e.kind)} ${e.message} ${e.code ?? 0}"
+    }
+}
+
+priv fn kind_name(k: RpcKind) -> str {
+    match k { .Closed => "Closed".clone(), .Failed => "Failed".clone(), .Other => "Other".clone() }
+}
+
+priv fn described(i: Incoming) -> str {
+    match i {
+        .Notification { method, .. } => "notification $method"
+        .Request { id, method, .. } => "request ${gasho.json.write(id)} $method"
+        .Closed => "closed".clone()
+    }
+}
+
+/// What was heard, until there are `n` of them.
+priv fn heard_until(ch: std.sync.Channel<Incoming>, mut got: Vec<str>, n: u64) needs { std.sys.Clock, gasho.c.C } {
+    let end = gasho.testhost.now_ms() + 2000
+    while got.len() < n && gasho.testhost.now_ms() < end {
+        match ch.try_recv() {
+            .Ok(i) => got.push(described(i))
+            .Err(_) => gasho.testhost.sleep_ms(5)
+        }
+    }
+}
+
+// Rust: it_introduces_itself_then_asks_and_gets_the_answer_or_the_error
+test "it introduces itself then asks and gets the answer or the error" {
+    provide { std.sys.SystemFs, std.sys.Unix.Live, std.sys.Threads.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, gasho.native.Native, gasho.c.C } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-rpc-")?
+        let fake = gasho.codex.fake.Fake.start("${dir.path()}/s.sock")
+        let ch = std.sync.Channel.unbounded<Incoming>()
+        let sink = ch.sink()
+        match connected(fake.socket, sink) {
+            .Some(c) => {
+                let hello = fake.called("initialize")
+                assert hello.len() == 1
+                assert gasho.json.write(hello[0]) == "{\"clientInfo\":{\"name\":\"gasho_daemon\",\"title\":\"Gasho\",\"version\":\"0.0.0\"},\"capabilities\":{\"experimentalApi\":true}}"
+                gasho.codex.fake.until(mut fake, 2000, { mut f: gasho.codex.fake.Fake => f.called("initialized").len() == 1 })
+                assert asked(c.rpc, "thread/start", "{\"cwd\":\"/w\"}").contains("\"model\":\"gpt-test\"")
+                fake.handle("thread/resume", .Error("no rollout found for thread id x".clone()))
+                assert asked(c.rpc, "thread/resume", "{}") == "Failed no rollout found for thread id x -32600"
+                end(move c)
+            }
+            .None => { assert false }
+        }
+        sink.release()
+        ch.close_drain({ move i => let _ = i })
+        fake.stop()
+        dir.close()?
+    }
+}
+
+// Rust: what_the_app_server_says_and_asks_is_heard_and_an_ended_connection_fails_what_waits
+test "what the app-server says and asks is heard and an ended connection fails what waits" {
+    provide { std.sys.SystemFs, std.sys.Unix.Live, std.sys.Threads.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, gasho.native.Native, gasho.c.C } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-rpc-")?
+        let fake = gasho.codex.fake.Fake.start("${dir.path()}/s.sock")
+        let ch = std.sync.Channel.unbounded<Incoming>()
+        let sink = ch.sink()
+        match connected(fake.socket, sink) {
+            .Some(c) => {
+                fake.notify("thread/status/changed", "{\"status\":{\"type\":\"idle\"}}")
+                fake.ask("\"r1\"", "item/tool/requestUserInput", "{}")
+                let got: Vec<str> = Vec.new()
+                heard_until(ch, mut got, 2)
+                assert got.len() == 2
+                assert got[0] == "notification thread/status/changed"
+                assert got[1] == "request \"r1\" item/tool/requestUserInput"
+                c.rpc.respond(gasho.json.text("r1"), gasho.codex.fake.parsed("{\"answers\":{}}"))
+                gasho.codex.fake.until(mut fake, 2000, { mut f: gasho.codex.fake.Fake =>
+                    let found = false
+                    for a in f.answers() { if a.str_at("id") == .Some("r1".clone()) { found = true } }
+                    found
+                })
+                // An answer that never comes: the connection ends meanwhile.
+                fake.handle("turn/start", .DropClients)
+                assert asked(c.rpc, "turn/start", "{}").starts_with("Closed ")
+                heard_until(ch, mut got, 3)
+                assert got.len() == 3
+                assert got[2] == "closed"
+                assert !c.rpc.open()
+                assert asked(c.rpc, "x", "{}").starts_with("Closed ")
+                end(move c)
+            }
+            .None => { assert false }
+        }
+        sink.release()
+        ch.close_drain({ move i => let _ = i })
+        fake.stop()
+        dir.close()?
+    }
+}
+
+// Rust: a_socket_path_too_long_to_connect_to_is_followed_to_the_link_codex_left
+test "a socket path too long to connect to is followed to the link codex left" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-rpc-")?
+        let deep = "${dir.path()}/${"a".repeat(60)}/${"b".repeat(60)}"
+        match try gasho.fsx.make_dirs(deep, 448) { .Ok(_) => {}, .Err(_) => { assert false } }
+        let link = "$deep/app-server-control.sock"
+        match try std.sys.Fs.symlink("/tmp/codex-daemon-1000/abc", link) { .Ok(_) => {}, .Err(_) => { assert false } }
+        assert link.len() > 107
+        assert reachable(link) == "/tmp/codex-daemon-1000/abc"
+        let missing = "$deep/none.sock"
+        assert reachable(missing) == missing
+        assert reachable("/h/.codex/s.sock") == "/h/.codex/s.sock"
+        dir.close()?
+    }
+}

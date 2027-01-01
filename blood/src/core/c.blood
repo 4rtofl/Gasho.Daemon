@@ -16,6 +16,8 @@ pub shareable extern service C {
     fn nfc(data: [u8]) -> u64 = "gn_nfc"
     fn getuid() -> u32 = "getuid"
     fn birth_ms(path: [u8]) -> i64 = "gn_birth_ms"
+    fn peer_pid(fd: i32) -> i64 = "gn_peer_pid"
+    fn file_mark(path: [u8]) -> u64 = "gn_file_mark"
     fn detect_tld(src: [u8], tld: [u8]) -> u64 = "gn_detect_tld"
     fn decode_checked(label: [u8], src: [u8]) -> u64 = "gn_decode_checked"
     fn char_lower(c: u32) -> u32 = "gn_char_lower"
@@ -126,4 +128,13 @@ pub fn environment() -> Vec<str> needs { gasho.c.C } {
         }
     }
     out
+}
+
+/// What tells the file at `path` from one made there later (its inode and when it was made); None when there is none.
+pub fn mark_of_file(path: str) -> Option<str> needs { gasho.c.C } {
+    let n = C.file_mark(std.bytes.of_str(path))
+    if n == 0 { return .None }
+    let out = Vec.filled<u8>(n, 0)
+    let _ = C.result_copy(mut out)
+    .Some(std.text.from_utf8_lossy(out))
 }
