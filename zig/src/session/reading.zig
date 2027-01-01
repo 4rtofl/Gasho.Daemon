@@ -522,12 +522,29 @@ pub fn forgetConversations(c: *Central) !void {
     defer arena.deinit();
     const a = arena.allocator();
     const tracked = try c.trackedIds(a);
+    // `claude agents` may leave out one that runs on. Without its hooks' mode, only what its transcript noted would tell
+    // how far a subtask of it may go, which may be further.
+    var with_mode: std.ArrayList([]const u8) = .empty;
+    try with_mode.appendSlice(a, tracked);
+    {
+        var noted: std.ArrayList([]const u8) = .empty;
+        {
+            c.reading.mutex.lockUncancelable(io);
+            defer c.reading.mutex.unlock(io);
+            for (c.reading.modes.keys()) |id| try noted.append(a, try a.dupe(u8, id));
+        }
+        if (c.launched) |l| {
+            l.lock();
+            defer l.unlock();
+            for (noted.items) |id| if (l.managed.has(id)) try with_mode.append(a, id);
+        }
+    }
     var gone: std.ArrayList(struct { id: []const u8, conv: *Conv }) = .empty;
     {
         c.reading.mutex.lockUncancelable(io);
         defer c.reading.mutex.unlock(io);
         const r = &c.reading;
-        dropNot(r.gpa, &r.modes, tracked);
+        dropNot(r.gpa, &r.modes, with_mode.items);
         var i: usize = 0;
         while (i < r.conversations.count()) {
             const id = r.conversations.keys()[i];

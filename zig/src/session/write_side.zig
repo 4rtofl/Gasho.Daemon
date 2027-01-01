@@ -116,11 +116,11 @@ pub fn forgetStoppedTurn(c: *Central, id: []const u8) void {
 
 /// The next two are the orchestration's (system area).
 pub fn subtaskStopped(c: *Central, id: []const u8) void {
-    _ = .{ c, id };
+    @import("../system/orchestration_reroute.zig").subtaskStopped(c.d, id);
 }
 
 pub fn commanderEnded(c: *Central, id: []const u8, failed_: bool) void {
-    _ = .{ c, id, failed_ };
+    @import("../system/orchestration_handoff.zig").commanderEnded(c.d, id, failed_);
 }
 
 pub fn automationTurnEnded(c: *Central, id: []const u8, payload: json.Value) void {

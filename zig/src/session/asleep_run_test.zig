@@ -31,6 +31,11 @@ const stopping = @import("stopping.zig");
 const terminal = @import("terminal.zig");
 const wiring = @import("wiring.zig");
 const write_side = @import("write_side.zig");
+const orchestration_area = @import("../system/orchestration_area.zig");
+const orchestration_call = @import("../system/orchestration_call.zig");
+const orchestration_handoff = @import("../system/orchestration_handoff.zig");
+const orchestration_state = @import("../system/orchestration_state.zig");
+const model_catalog = @import("model_catalog.zig");
 const Test = @import("daemon_test.zig").Test;
 
 const io = testing.io;
@@ -116,6 +121,12 @@ const Fake = struct {
     transcript: ?[]const u8 = null,
     viewers: u32 = 0,
     footer: []const u8 = AUTO,
+    /// The footer once a Claude Code has been started, in place of `footer`.
+    footer_started: ?[]const u8 = null,
+    /// Esc does not reach the Claude Code, or changes nothing.
+    esc: enum { taken, ignored, fails } = .taken,
+    /// The next Enter is taken, but not known to be until this is set.
+    hold_enter: ?*Io.Event = null,
     killed: std.ArrayList([]const u8) = .empty,
     started: std.ArrayList(terminal.TerminalStart) = .empty,
     fail_start: bool = false,
@@ -204,6 +215,7 @@ const Fake = struct {
         for (o.args, copy) |x, *y| y.* = f.dupe(x);
         var kept = o;
         kept.name = f.dupe(o.name);
+        kept.cwd = f.dupe(o.cwd);
         kept.args = copy;
         const env = try f.a().alloc(util.EnvVar, o.env.len);
         for (o.env, env) |x, *y| y.* = .{ f.dupe(x[0]), f.dupe(x[1]) };
@@ -249,16 +261,22 @@ const Fake = struct {
             if (f.ultracode) " ultracode ─" else "",
             box.items,
             RULE,
-            if (f.fast) "  ↯ ? for shortcuts" else f.footer,
+            if (f.fast) "  ↯ ? for shortcuts" else if (f.started.items.len > 0) f.footer_started orelse f.footer else f.footer,
         });
         return .{ .plain = text, .typed = text };
     }
 
-    fn keys(ctx: *anyopaque, _: Allocator, _: []const u8, list: []const []const u8, _: *Why) terminal.Error!void {
+    fn keys(ctx: *anyopaque, al: Allocator, _: []const u8, list: []const []const u8, why: *Why) terminal.Error!void {
         const f = of(ctx);
+        var held: ?*Io.Event = null;
+        defer if (held) |e| e.waitUncancelable(io);
         f.lock();
         defer f.unlock();
         for (list) |k| {
+            if (std.mem.eql(u8, k, "Esc")) {
+                if (f.esc == .fails) return why.fail(al, "no terminal", .{});
+                if (f.esc == .taken and std.mem.eql(u8, f.footer, AT_LIMIT)) f.footer = "  ? for shortcuts";
+            }
             if (std.mem.eql(u8, k, "Ctrl u") or std.mem.eql(u8, k, "Backspace")) {
                 f.typed = "";
             } else if (std.mem.eql(u8, k, "Enter")) {
@@ -270,6 +288,8 @@ const Fake = struct {
                     if (f.transcript) |file| f.recordFast(file);
                 }
                 try f.entered.append(f.a(), typed);
+                held = f.hold_enter;
+                f.hold_enter = null;
             }
         }
     }
@@ -559,6 +579,8 @@ const World = struct {
     }
 
     fn append(w: *World, id: []const u8, line: []const u8) !void {
+        const file = try w.transcript(id);
+        _ = Io.Dir.cwd().statFile(io, file, .{}) catch try w.t.write(file, "");
         try w.t.append(try w.transcript(id), line);
     }
 
@@ -2044,4 +2066,926 @@ test "the folder of a session is told to have one starting while it goes to anot
     try testing.expect(try toldAsStarting(&w, Waiting{ .w = &w }));
     try testing.expect((try w.hibernatedOf(SID)) == null);
     try testing.expect((try inUse(&w)) == null);
+}
+
+// The subtasks and the handoffs of the orchestration, and the switch of its tools (asleep/tests.rs).
+
+const NEXT = "44444444-2222-3333-4444-777777777777";
+const HAIKU = "claude-haiku-4-5-20251001";
+const EDITS = "  ⏵⏵ accept edits on (shift+tab to cycle)";
+/// Under the prompt box of a Claude Code that waits for its usage limit to be reset, without its mode.
+const AT_LIMIT = "  Usage limit reached · limit resets 3:45pm\n  Continuing automatically at 3:45pm · esc to cancel";
+
+/// What Daemon.start sets up for the accounts and the orchestration, and the screens of the keys.
+fn parts(w: *World) !void {
+    const d = w.t.d;
+    if (accounts_area.of(d) == null) try accounts_area.init(d);
+    if (orchestration_state.of(d) == null) try orchestration_area.init(d);
+    if (w.l.screens == null) try d.session.wiring.?.startScreens();
+}
+
+/// A Claude Code on the "max" plan with the models of 2.1.353.
+fn withClaude(w: *World) !void {
+    try parts(w);
+    w.t.d.claude = .{ .status = .available, .subscription_type = "max", .version = "2.1.358" };
+    try accounts_area.of(w.t.d).?.setCatalogForTests(accounts.HOME, try model_catalog.catalog_2_1_353(w.al()));
+}
+
+/// SID has the orchestration tools and its calls carry the key "k".
+fn commands(w: *World) !void {
+    try withClaude(w);
+    w.edit(SID).orchestration = true;
+    w.done();
+    try w.l.screens.?.bindKey("k", SID);
+}
+
+fn callOf(w: *World, key: []const u8, tool: []const u8, arguments: []const u8) !json.Value {
+    const text = try std.fmt.allocPrint(w.al(), "{{\"op\":\"orchestration.call\",\"key\":\"{s}\",\"tool\":\"{s}\",\"arguments\":{s}}}", .{ key, tool, arguments });
+    return orchestration_call.orchestrationCall(w.t.d, w.al(), try json.parse(w.al(), text));
+}
+
+/// What the call answered, as JSON.
+fn answerOf(w: *World, r: json.Value) !json.Value {
+    const text = r.get("result").?.get("content").?.array.items[0].get("text").?.string;
+    return json.parse(w.al(), text);
+}
+
+fn delegate(w: *World, tasks: []const u8) !json.Value {
+    return callOf(w, "k", "orchestration_delegate", try std.fmt.allocPrint(w.al(), "{{\"tasks\":{s}}}", .{tasks}));
+}
+
+const READ_HAIKU = "[{\"prompt\":\"a を作る\",\"isolation\":\"read\",\"agent\":\"claude\",\"model\":\"" ++ HAIKU ++ "\"}]";
+
+fn waitFor(w: *World, what: []const u8, ctx: anytype, cond: fn (*World, @TypeOf(ctx)) anyerror!bool) !void {
+    const end = util.nowMs() + 20_000;
+    while (!try cond(w, ctx)) {
+        if (util.nowMs() > end) {
+            std.debug.print("timed out waiting for {s}\n", .{what});
+            return error.TestTimedOut;
+        }
+        try sleep(20);
+    }
+}
+
+fn startedAtLeast(w: *World, n: usize) anyerror!bool {
+    return w.f.startedCount() >= n;
+}
+
+fn enteredAtLeast(w: *World, n: usize) anyerror!bool {
+    return w.f.enteredNow().len >= n;
+}
+
+fn isHibernating(w: *World, _: void) anyerror!bool {
+    return (try w.hibernatedOf(SID)) != null;
+}
+
+fn isAsked(w: *World, _: void) anyerror!bool {
+    return (try askedOf(w)) != null;
+}
+
+fn git(w: *World, dir: []const u8, args: []const []const u8) ![]const u8 {
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(w.al(), &.{ "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com" });
+    try argv.appendSlice(w.al(), args);
+    const out = try std.process.run(w.al(), io, .{ .argv = argv.items });
+    if (out.term != .exited or out.term.exited != 0) {
+        std.debug.print("{s}\n", .{out.stderr});
+        return error.TestGitFailed;
+    }
+    return out.stdout;
+}
+
+fn repository(w: *World, dir: []const u8) !void {
+    _ = try git(w, dir, &.{ "init", "--quiet", "--initial-branch=main" });
+    _ = try git(w, dir, &.{ "commit", "--quiet", "--allow-empty", "-m", "first" });
+}
+
+/// A line of a transcript.
+fn jsonLine(w: *World, role: []const u8, content: []const u8, at: i64) ![]const u8 {
+    return std.fmt.allocPrint(w.al(), "{{\"type\":\"{s}\",\"uuid\":\"{s}-{d}\",\"timestamp\":\"{s}\",\"message\":{{\"role\":\"{s}\",\"content\":{s}}}}}", .{ role, role, at, try w.iso(at), role, content });
+}
+
+/// What a Claude Code notes when it stops at the week's limit of Opus.
+fn stoppedAtOpus(w: *World) ![]const u8 {
+    const now = util.nowMs();
+    return std.fmt.allocPrint(w.al(), "{{\"type\":\"assistant\",\"uuid\":\"limit\",\"timestamp\":\"{s}\",\"message\":{{\"role\":\"assistant\",\"model\":\"<synthetic>\",\"content\":[{{\"type\":\"text\",\"text\":\"You've hit your Opus limit\"}}]}},\"isApiErrorMessage\":true,\"error\":\"rate_limit\",\"apiError\":\"usage_limit_reached\",\"apiErrorParams\":{{\"rate_limit_info\":{{\"status\":\"rejected\",\"resetsAt\":{d},\"rateLimitType\":\"seven_day_opus\"}}}}}}", .{ try w.iso(now), @divTrunc(now, 1000) + 3600 });
+}
+
+/// A hook of the session SID, or of a subagent of it, that names a permission mode.
+fn hookIn(w: *World, mode: []const u8, agent: ?[]const u8) !void {
+    try w.t.onHook(.{ .hook_event_name = "UserPromptSubmit", .session_id = SID, .cwd = w.folder, .prompt = "直して", .permission_mode = mode, .agent_id = agent });
+}
+
+fn agentsTwo(w: *World, pid: i64, id: []const u8, status: []const u8) !void {
+    w.f.lock();
+    defer w.f.unlock();
+    try w.f.writeAgents(&.{ .{ w.first.pid, SID }, .{ pid, id } }, status);
+}
+
+fn lastPid(w: *World) i64 {
+    w.f.lock();
+    defer w.f.unlock();
+    return w.f.procs.items[w.f.procs.items.len - 1].pid;
+}
+
+/// Has the session SID give a subtask to a Claude Code, which is the session FORK: its process.
+fn givenToClaude(w: *World) !i64 {
+    try commands(w);
+    w.f.listed_as = FORK;
+    const r = try delegate(w, READ_HAIKU);
+    errdefer std.debug.print("{s}\n", .{json.stringifyAlloc(w.al(), r) catch ""});
+    try testing.expectEqual(1, w.f.startedCount());
+    const pid = lastPid(w);
+    try agentsTwo(w, pid, FORK, "idle");
+    try w.refresh();
+    return pid;
+}
+
+test "a subtask of claude code starts in the mode of the session that gives it and is sent its instructions" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    try commands(&w);
+    w.f.footer = EDITS;
+    w.f.listed_as = FORK;
+    const r = try delegate(&w, "[{\"prompt\":\"入口を調べる\",\"isolation\":\"read\",\"name\":\"調査\",\"agent\":\"claude\",\"model\":\"" ++ HAIKU ++ "\",\"effort\":\"high\"}]");
+    const reply_ = try answerOf(&w, r);
+    // Haiku 4.5 has no effort levels: none is set.
+    const want = try json.parse(w.al(), "{\"name\":\"調査\",\"status\":\"started\",\"session\":\"" ++ FORK ++ "\",\"agent\":\"claude\",\"model\":\"" ++ HAIKU ++ "\",\"isolation\":\"read\"}");
+    const got = reply_.get("tasks").?.array.items[0];
+    try testing.expectEqual(want.object.count(), got.object.count());
+    for (want.object.keys()) |k| try testing.expectEqualStrings(str(want, k), str(got, k));
+    const start = w.f.started.items[0];
+    try testing.expectEqualStrings(w.folder, start.cwd);
+    try testing.expect(pair(start.args, "--permission-mode", "acceptEdits"));
+    try testing.expect(pair(start.args, "--model", HAIKU));
+    try testing.expect(has(start.args, "--disallowedTools=Edit,Write,NotebookEdit"));
+    // It is Claude Code's session that gives it: the settings of both are the same.
+    for (start.args) |a| try testing.expect(!std.mem.eql(u8, a, "--restricted") and !std.mem.eql(u8, a, "--effort") and std.mem.indexOf(u8, a, "orchestration") == null);
+    const entered = w.f.enteredNow();
+    try testing.expect(entered.len == 1 and std.mem.endsWith(u8, entered[0], "入口を調べる"));
+    const m = (try w.record(FORK)).?;
+    try testing.expectEqualStrings(SID, m.launched_by.?.session_id);
+    try testing.expectEqual(.read, m.subtask.?.isolation);
+}
+
+// A commit is asked for only where the person is not asked about it: the subtasks would all stop at their ends.
+test "a subtask of claude code is told to commit only while it is in auto mode" {
+    const MANUAL = "  ⏸ manual mode on · ? for shortcuts";
+    for ([_][3][]const u8{
+        .{ AUTO, AUTO, "終わったらコミットしてください" },
+        .{ EDITS, EDITS, "コミットはしないでください" },
+        // Claude Code starts in its manual mode with a model that auto mode does not take.
+        .{ AUTO, MANUAL, "コミットはしないでください" },
+    }) |case| {
+        var w: World = undefined;
+        try w.init();
+        defer w.deinit();
+        try repository(&w, w.folder);
+        try commands(&w);
+        w.f.footer = case[0];
+        w.f.footer_started = case[1];
+        w.f.listed_as = FORK;
+        const r = try delegate(&w, "[{\"prompt\":\"直す\",\"isolation\":\"worktree\",\"agent\":\"claude\",\"model\":\"" ++ HAIKU ++ "\"}]");
+        errdefer std.debug.print("{s}: {s}\n", .{ case[1], json.stringifyAlloc(w.al(), r) catch "" });
+        const entered = w.f.enteredNow();
+        try testing.expect(entered.len == 1);
+        try expectContains(entered[0], case[2]);
+    }
+}
+
+// 4rtofl/Gasho.Daemon#542: its transcript marks a call that the person refused as one they stopped.
+test "a subtask of claude code is told as refused only when the person refused what it asked for and it said no more" {
+    const STOPPED = "返答がないまま止まっています。Gasho の画面で、このセッションの様子を確かめてください。";
+    const Case = struct { refused: bool, message: ?[]const u8, status: []const u8, told: []const u8 };
+    for ([_]Case{
+        .{ .refused = true, .message = null, .status = "failed", .told = "断り" },
+        // Told why, Claude goes on.
+        .{ .refused = true, .message = "作らずに答えて", .status = "done", .told = "作らずに答えます" },
+        .{ .refused = false, .message = null, .status = "failed", .told = STOPPED },
+    }) |case| {
+        var w: World = undefined;
+        try w.init();
+        defer w.deinit();
+        const at = util.nowMs() - HOUR;
+        try w.append(FORK, try jsonLine(&w, "user", "\"a を作る\"", at));
+        _ = try givenToClaude(&w);
+
+        try w.append(FORK, try jsonLine(&w, "assistant", "[{\"type\":\"text\",\"text\":\"作ります\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"touch a\"}}]", at + 1));
+        if (case.refused) {
+            const hook = try json.parse(w.al(), try std.fmt.allocPrint(w.al(), "{{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"{s}\",\"cwd\":\"{s}\",\"tool_name\":\"Bash\",\"tool_input\":{{\"command\":\"touch a\"}}}}", .{ FORK, w.folder }));
+            const hold = w.t.c.busy.holdHook(w.t.c, w.al(), "PermissionRequest", hook).?;
+            const permission = (try w.shownOf(FORK)).?.get("permissionRequests").?.array.items[0].get("id").?.string;
+            try w.t.fromHub(.{ .type = "permission.answer", .requestId = "r1", .sessionId = FORK, .decision = "deny", .permissionId = permission, .message = case.message });
+            hold.reply.event.waitUncancelable(io);
+            try testing.expect(hold.reply.body != null);
+            // The connection's end of the reply.
+            const reply_ = hold.reply;
+            reply_.abandoned.store(true, .release);
+            if (reply_.refs.fetchSub(1, .acq_rel) == 1) {
+                if (reply_.body) |b| reply_.gpa.free(b);
+                reply_.gpa.destroy(reply_);
+            }
+            if (hold.done) |done| done.call(done.ctx, io, false);
+        }
+        try w.append(FORK, try jsonLine(&w, "user", "[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"denied\",\"is_error\":true}]", at + 2));
+        try w.append(FORK, if (std.mem.eql(u8, case.status, "done"))
+            try jsonLine(&w, "assistant", "[{\"type\":\"text\",\"text\":\"作らずに答えます\"}]", util.nowMs())
+        else
+            try jsonLine(&w, "user", "\"[Request interrupted by user for tool use]\"", at + 3));
+        try w.refresh();
+
+        const r = try answerOf(&w, try callOf(&w, "k", "orchestration_collect", "{\"waitSeconds\":0}"));
+        const t = r.get("subtasks").?.array.items[0];
+        errdefer std.debug.print("{s}\n", .{json.stringifyAlloc(w.al(), t) catch ""});
+        try testing.expectEqualStrings(case.status, str(t, "status"));
+        try expectContains(if (t.get("error") != null) str(t, "error") else str(t, "reply"), case.told);
+    }
+}
+
+// 4rtofl/Gasho.Daemon#554: a turn that the person stops ends without a hook, and its transcript with their side.
+test "a subtask of claude code is marked as failed once it was stopped and as done once the next turn ended" {
+    // Stopped with a part of its answer written, and before any of it was; and ended with an error (#563).
+    for ([_][2]bool{ .{ true, false }, .{ false, false }, .{ true, true } }) |case| {
+        const begun, const errored = case;
+        var w: World = undefined;
+        try w.init();
+        defer w.deinit();
+        // Long ago: one that is silent is taken to have stopped only after a while.
+        const at = util.nowMs() - HOUR;
+        try w.append(FORK, try jsonLine(&w, "user", "\"a を作る\"", at));
+        const pid = try givenToClaude(&w);
+        const turn = struct {
+            fn go(x: *World, child: i64, status: []const u8) !void {
+                x.f.lock();
+                x.f.writeAgents(&.{ .{ x.first.pid, SID }, .{ child, FORK } }, status) catch {};
+                x.f.unlock();
+                try x.refresh();
+            }
+        }.go;
+        const marked = struct {
+            fn of(x: *World) !json.Value {
+                return (try x.shownOf(FORK)).?.get("subtask").?;
+            }
+        }.of;
+        const works = "{\"firstSessionId\":\"" ++ FORK ++ "\"}";
+        try turn(&w, pid, "busy");
+        try testing.expectEqualStrings(works, try json.stringifyAlloc(w.al(), try marked(&w)));
+        if (begun) try w.append(FORK, try jsonLine(&w, "assistant", "[{\"type\":\"text\",\"text\":\"作ります\"}]", at + 1));
+        var end: []const u8 = try jsonLine(&w, "user", "\"[Request interrupted by user]\"", at + 2);
+        if (errored) {
+            const said = try jsonLine(&w, "assistant", "[{\"type\":\"text\",\"text\":\"API Error: 529 Overloaded\"}]", at + 2);
+            end = try std.fmt.allocPrint(w.al(), "{s},\"isApiErrorMessage\":true}}", .{said[0 .. said.len - 1]});
+        }
+        try w.append(FORK, end);
+        errdefer std.debug.print("case {any} {any}\n", .{ begun, errored });
+        const Told = struct {
+            fn is(x: *World, want: []const u8) anyerror!bool {
+                const sub = (try x.shownOf(FORK)).?.get("subtask").?;
+                return std.mem.eql(u8, util.strOf(sub.get("outcome")) orelse "", want);
+            }
+        };
+        try turn(&w, pid, "idle");
+        try waitFor(&w, "the stop is told", @as([]const u8, "failed"), Told.is);
+
+        try turn(&w, pid, "busy");
+        try w.t.onHook(.{ .hook_event_name = "UserPromptSubmit", .session_id = FORK, .cwd = w.folder, .prompt = "続けて" });
+        try testing.expectEqualStrings(works, try json.stringifyAlloc(w.al(), try marked(&w)));
+        try w.append(FORK, try jsonLine(&w, "user", "\"続けて\"", at + 3));
+        try w.append(FORK, try jsonLine(&w, "assistant", "[{\"type\":\"text\",\"text\":\"作りました\"}]", at + 4));
+        try turn(&w, pid, "idle");
+        try waitFor(&w, "the end is told", @as([]const u8, "done"), Told.is);
+    }
+}
+
+// 4rtofl/Gasho.Daemon#511: the session that gives the work and its subtask are under the same limit.
+test "a subtask goes on in the mode its giver noted last when the screen of that tells of a limit instead" {
+    // What it noted is auto mode; its hooks may tell of a narrower one.
+    for ([_]struct { ?[]const u8, []const u8 }{ .{ null, "auto" }, .{ "auto", "auto" }, .{ "default", "manual" } }) |case| {
+        const hooked, const mode = case;
+        var w: World = undefined;
+        try w.init();
+        defer w.deinit();
+        try repository(&w, w.folder);
+        try commands(&w);
+        w.f.listed_as = FORK;
+        try w.append(FORK, try stoppedAtOpus(&w));
+        _ = try delegate(&w, "[{\"prompt\":\"直す\",\"isolation\":\"worktree\",\"role\":\"実装\"}]");
+        try testing.expectEqual(1, w.f.startedCount());
+
+        try w.append(SID, "{\"type\":\"permission-mode\",\"permissionMode\":\"auto\",\"sessionId\":\"" ++ SID ++ "\"}");
+        if (hooked) |m| try hookIn(&w, m, null);
+        // A subagent has a mode of its own.
+        try hookIn(&w, "plan", "a1");
+        try w.refresh();
+        w.f.footer_started = AT_LIMIT;
+        w.f.listed_as = NEXT;
+        write_side.subtaskStopped(w.t.c, FORK);
+        try waitFor(&w, "the next model", @as(usize, 2), startedAtLeast);
+        const args = w.f.args(1);
+        errdefer for (args) |x| std.debug.print("arg: {s}\n", .{x});
+        try testing.expect(pair(args, "--permission-mode", mode));
+        try testing.expect(pair(args, "--model", "sonnet"));
+    }
+}
+
+// 4rtofl/Gasho.Daemon#551
+test "a subtask in another folder that stops at a usage limit goes on there on the next model of its role" {
+    for ([_][]const u8{ "read", "worktree" }) |isolation| {
+        var w: World = undefined;
+        try w.init();
+        defer w.deinit();
+        const repo = try w.t.path("other/repo", .{});
+        try fs.makeDirs(io, repo, 0o700);
+        try repository(&w, repo);
+        try commands(&w);
+        w.f.listed_as = FORK;
+        try w.append(FORK, try stoppedAtOpus(&w));
+        _ = try delegate(&w, try std.fmt.allocPrint(w.al(), "[{{\"prompt\":\"進める\",\"isolation\":\"{s}\",\"role\":\"実装\",\"folder\":\"{s}\"}}]", .{ isolation, repo }));
+        try testing.expectEqual(1, w.f.startedCount());
+        const folder = w.f.started.items[0].cwd;
+        if (std.mem.eql(u8, isolation, "read")) {
+            try testing.expectEqualStrings(repo, folder);
+        } else try testing.expect(std.mem.startsWith(u8, folder, try std.fmt.allocPrint(w.al(), "{s}-worktrees/", .{repo})));
+        const worktrees = try git(&w, repo, &.{ "worktree", "list" });
+
+        try w.refresh();
+        w.f.listed_as = NEXT;
+        write_side.subtaskStopped(w.t.c, FORK);
+        try waitFor(&w, "the next model", @as(usize, 2), startedAtLeast);
+        const next = w.f.started.items[1];
+        try testing.expectEqualStrings(folder, next.cwd);
+        try testing.expect(pair(next.args, "--model", "sonnet"));
+        // The settings of that folder are not the first one's to go by, nor the next one's.
+        for ([_]usize{ 0, 1 }) |i| try testing.expect(has(w.f.args(i), "--restricted"));
+        try testing.expectEqualStrings(worktrees, try git(&w, repo, &.{ "worktree", "list" }));
+    }
+}
+
+fn modesOf(args: []const []const u8) usize {
+    var n: usize = 0;
+    for (args) |x| if (std.mem.eql(u8, x, "--permission-mode")) {
+        n += 1;
+    };
+    return n;
+}
+
+test "a subtask of claude code comes back in the mode it is kept to whatever it was last in" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    // It is in auto mode when it hibernates.
+    w.edit(SID).subtask = .{ .access = .ask, .isolation = .worktree, .foreign = true };
+    w.done();
+    try w.hibernate();
+    try w.agents(null, SID);
+    try w.reload();
+    try testing.expect((try w.input_(SID, "続き")).ok);
+    try w.waking(SID);
+    const args = w.f.args(0);
+    try testing.expect(pair(args, "--permission-mode", "manual"));
+    try testing.expectEqual(1, modesOf(args));
+    try testing.expect(has(args, "--restricted"));
+    try testing.expect(has(args, "--resume"));
+}
+
+fn askedOf(w: *World) !?protocol.SessionHandoff {
+    const s = try w.shownOf(SID) orelse return null;
+    const h = s.get("handoff") orelse return null;
+    return try protocol.SessionHandoff.parse(w.al(), h);
+}
+
+/// SID has the orchestration tools and stopped at the week's limit of Opus: what the person is asked about it then.
+fn askedAtOpus(w: *World) !protocol.SessionHandoff {
+    try withClaude(w);
+    w.edit(SID).orchestration = true;
+    w.done();
+    const a = w.al();
+    try w.append(SID, try std.fmt.allocPrint(a, "{{\"type\":\"user\",\"uuid\":\"u1\",\"cwd\":\"{s}\",\"message\":{{\"role\":\"user\",\"content\":\"入口を直してほしい\"}}}}", .{w.folder}));
+    try w.append(SID, try std.fmt.allocPrint(a, "{{\"type\":\"assistant\",\"uuid\":\"a2\",\"cwd\":\"{s}\",\"message\":{{\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"直しています\"}}]}}}}", .{w.folder}));
+    try w.append(SID, try stoppedAtOpus(w));
+    try w.refresh();
+    write_side.commanderEnded(w.t.c, SID, true);
+    try waitFor(w, "the question", {}, isAsked);
+    return (try askedOf(w)).?;
+}
+
+fn answerHandoff(w: *World, h: protocol.SessionHandoff) !protocol.CommandResult {
+    return orchestration_handoff.answerHandoff(w.t.d, w.al(), SID, h.id, h.candidates[0]);
+}
+
+// 4rtofl/Gasho.Daemon#512
+test "the work of a claude code at its limit goes on in a new one in the mode it was in" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    w.f.footer = EDITS;
+    const h = try askedAtOpus(&w);
+    try testing.expectEqual(.reached, h.limit.kind);
+    try testing.expectEqual(2, h.candidates.len);
+    try testing.expectEqualStrings("fable", h.candidates[0].model);
+    try testing.expectEqualStrings("sonnet", h.candidates[1].model);
+    try testing.expectEqual(0, w.f.startedCount());
+
+    w.f.listed_as = FORK;
+    const r = try answerHandoff(&w, h);
+    errdefer std.debug.print("{?s}\n", .{r.@"error"});
+    try testing.expect(r.ok);
+    try testing.expectEqualStrings(FORK, r.session_id.?);
+    const start = w.f.started.items[0];
+    try testing.expectEqualStrings(w.folder, start.cwd);
+    try testing.expect(pair(start.args, "--permission-mode", "acceptEdits"));
+    try testing.expect(pair(start.args, "--model", "fable"));
+    // It is the person's as any other: it may go on by itself once a limit of its own is reset.
+    for (start.args) |a| for ([_][]const u8{ "--restricted", "--disallowedTools", "autoContinueAtUsageLimit" }) |not| {
+        try testing.expect(std.mem.indexOf(u8, a, not) == null);
+    };
+    const entered = w.f.enteredNow();
+    try testing.expectEqual(1, entered.len);
+    for ([_][]const u8{ "Opus の週の利用枠の上限に達しています", "\n\n入口を直してほしい\n\n", "### 前のセッション\n\n" }) |part| try expectContains(entered[0], part);
+
+    const m = (try w.record(FORK)).?;
+    try testing.expect(m.orchestration and m.subtask.?.commander);
+    try testing.expectEqualStrings("眠るセッション の引き継ぎ", m.name);
+    try testing.expect(m.launched_by == null);
+    // The one before is left as it is.
+    try testing.expect((try w.record(SID)) != null and w.f.killed.items.len == 0);
+    try testing.expect((try askedOf(&w)) == null);
+}
+
+// 4rtofl/Gasho.Daemon#543
+test "what the person pasted is handed on without the tags claude code puts around it and a reply as it is" {
+    const TAGGED = "<pasted_content id=\"7f3a\">\n1. 調べる\n2. 直す\n</pasted_content id=\"7f3a\">";
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    const quoted = "記録には " ++ TAGGED ++ " とあります。";
+    const first = try json.stringifyAlloc(w.al(), json.Value{ .string = "入口を直して。\n" ++ TAGGED });
+    const said = try json.stringifyAlloc(w.al(), json.Value{ .string = quoted });
+    try w.append(SID, try std.fmt.allocPrint(w.al(), "{{\"type\":\"user\",\"uuid\":\"u0\",\"cwd\":\"{s}\",\"message\":{{\"role\":\"user\",\"content\":{s}}}}}", .{ w.folder, first }));
+    try w.append(SID, try std.fmt.allocPrint(w.al(), "{{\"type\":\"assistant\",\"uuid\":\"a0\",\"cwd\":\"{s}\",\"message\":{{\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[{{\"type\":\"text\",\"text\":{s}}}]}}}}", .{ w.folder, said }));
+    const h = try askedAtOpus(&w);
+    w.f.listed_as = FORK;
+    try testing.expect((try answerHandoff(&w, h)).ok);
+    const entered = w.f.enteredNow()[0];
+    const at = std.mem.indexOf(u8, entered, "## 直近のやりとり").?;
+    const goal, const last = .{ entered[0..at], entered[at..] };
+    for ([_][]const u8{ goal, last }) |part| try expectContains(part, "\n\n入口を直して。\n1. 調べる\n2. 直す\n\n");
+    try testing.expect(std.mem.indexOf(u8, goal, "pasted_content") == null);
+    try expectContains(last, quoted);
+    try testing.expectEqual(1, std.mem.count(u8, last, "<pasted_content"));
+}
+
+test "the work goes on in the mode noted last when the screen tells of the limit instead" {
+    for ([_]struct { ?[]const u8, ?[]const u8, []const u8 }{
+        .{ "auto", null, "auto" },
+        .{ "default", null, "manual" },
+        .{ "auto", "default", "manual" },
+        .{ null, "auto", "auto" },
+        .{ "auto", "a new mode", "plan" },
+        .{ null, null, "plan" },
+    }) |case| {
+        const noted, const hooked, const mode = case;
+        var w: World = undefined;
+        try w.init();
+        defer w.deinit();
+        w.f.footer = AT_LIMIT;
+        if (noted) |m| try w.append(SID, try std.fmt.allocPrint(w.al(), "{{\"type\":\"permission-mode\",\"permissionMode\":\"{s}\",\"sessionId\":\"{s}\"}}", .{ m, SID }));
+        if (hooked) |m| try hookIn(&w, m, null);
+        const h = try askedAtOpus(&w);
+        w.f.listed_as = FORK;
+        try testing.expect((try answerHandoff(&w, h)).ok);
+        errdefer std.debug.print("{?s}, {?s}\n", .{ noted, hooked });
+        try testing.expect(pair(w.f.args(0), "--permission-mode", mode));
+    }
+}
+
+// Both would change the same folder once the limit is reset.
+test "the work of a claude code that cannot be kept from going on by itself is not handed on" {
+    for ([_]bool{ true, false }) |fails| {
+        var w: World = undefined;
+        try w.init();
+        defer w.deinit();
+        w.f.footer = AT_LIMIT;
+        const h = try askedAtOpus(&w);
+        w.f.listed_as = FORK;
+        w.f.esc = if (fails) .fails else .ignored;
+        const r = try answerHandoff(&w, h);
+        try testing.expect(!r.ok);
+        try expectContains(r.@"error" orelse "", "止められなかった");
+        try testing.expectEqual(0, w.f.enteredNow().len);
+        try testing.expect((try w.record(SID)) != null and (try w.record(FORK)) == null);
+        // The stand-in's list has only the one started last.
+        try w.agents(w.first.pid, SID);
+        try w.refresh();
+        try testing.expectEqualStrings(h.id, (try askedOf(&w)).?.id);
+
+        // Once it can be, it is: the same question is still there to answer.
+        w.f.esc = .taken;
+        const again = try answerHandoff(&w, h);
+        errdefer std.debug.print("{?s}\n", .{again.@"error"});
+        try testing.expect(again.ok);
+        try testing.expectEqual(1, w.f.enteredNow().len);
+    }
+}
+
+const Held = struct {
+    r: anyerror!protocol.CommandResult = error.NotRun,
+    v: anyerror!json.Value = error.NotRun,
+    done: std.atomic.Value(bool) = .init(false),
+
+    fn hand(x: *Held, w: *World, h: protocol.SessionHandoff) void {
+        x.r = answerHandoff(w, h);
+        x.done.store(true, .seq_cst);
+    }
+
+    fn start(x: *Held, w: *World) void {
+        x.v = delegate(w, "[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"name\":\"起動中\",\"agent\":\"claude\",\"model\":\"" ++ HAIKU ++ "\"}]");
+        x.done.store(true, .seq_cst);
+    }
+
+    fn input_(x: *Held, w: *World, text: []const u8, switches: input.Switches) void {
+        x.r = input.input(w.l, w.al(), "r1", SID, text, switches, &.{});
+        x.done.store(true, .seq_cst);
+    }
+};
+
+/// [name, status, reply] of each subtask collected, as JSON.
+fn subtasksOf(w: *World, arguments: []const u8) ![]const []const u8 {
+    const r = try answerOf(w, try callOf(w, "next", "orchestration_collect", arguments));
+    var out: std.ArrayList([]const u8) = .empty;
+    for (r.get("subtasks").?.array.items) |t| {
+        const reply_: ?[]const u8 = util.strOf(t.get("reply"));
+        try out.append(w.al(), try std.fmt.allocPrint(w.al(), "{s}/{s}/{s}", .{ str(t, "name"), str(t, "status"), reply_ orelse "-" }));
+    }
+    return out.items;
+}
+
+// It can ask for them as soon as it reads that message: told that there are none, it would do their work again.
+test "the new session has the subtasks by the time it reads its first message" {
+    const ENDED = "44444444-2222-3333-4444-777777777777";
+    const STARTING_ = "55555555-2222-3333-4444-777777777777";
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    var m = managed.ManagedSession.init(ENDED, "t2", 0, w.folder, "調査");
+    m.launched_by = .{ .session_id = SID, .cwd = w.folder };
+    m.subtask = .{ .access = .ask, .isolation = .read };
+    m.hibernated = .{ .at = util.nowMs() };
+    try w.addRecord(m);
+    try w.append(ENDED, try std.fmt.allocPrint(w.al(), "{{\"type\":\"user\",\"uuid\":\"u1\",\"cwd\":\"{s}\",\"message\":{{\"role\":\"user\",\"content\":\"調べて\"}}}}", .{w.folder}));
+    try w.append(ENDED, try std.fmt.allocPrint(w.al(), "{{\"type\":\"assistant\",\"uuid\":\"a1\",\"cwd\":\"{s}\",\"message\":{{\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"調べました\"}}]}}}}", .{w.folder}));
+    try withClaude(&w);
+    try asleep.trackHibernated(w.l, ENDED);
+    const h = try askedAtOpus(&w);
+
+    // Another is still being started: it is being sent its instructions.
+    try w.l.screens.?.bindKey("k", SID);
+    var told_start: Io.Event = .unset;
+    var told_take: Io.Event = .unset;
+    w.f.listed_as = STARTING_;
+    w.f.hold_enter = &told_start;
+    var starting: Held = .{};
+    var starting_task = try io.concurrent(Held.start, .{ &starting, &w });
+    defer {
+        told_start.set(io);
+        starting_task.await(io);
+    }
+    try waitFor(&w, "the instructions", @as(usize, 1), enteredAtLeast);
+    // The stand-in's list has only the one started last.
+    try agentsTwo(&w, lastPid(&w), STARTING_, "idle");
+    try w.refresh();
+
+    w.f.listed_as = FORK;
+    w.f.hold_enter = &told_take;
+    var handing: Held = .{};
+    var handing_task = try io.concurrent(Held.hand, .{ &handing, &w, h });
+    defer {
+        told_take.set(io);
+        handing_task.await(io);
+    }
+    try waitFor(&w, "the first message", @as(usize, 2), enteredAtLeast);
+    try w.l.screens.?.bindKey("next", FORK);
+    const both = [_][]const u8{ "調査/done/調べました", "起動中/working/-" };
+    const now = try subtasksOf(&w, "{\"waitSeconds\":0}");
+    for (both) |t| try testing.expect(has(now, t));
+    // Asked for by its id, it is not refused as another's.
+    const one = try subtasksOf(&w, "{\"sessions\":[\"" ++ ENDED ++ "\"]}");
+    try testing.expectEqual(1, one.len);
+    try testing.expectEqualStrings(both[0], one[0]);
+    try testing.expect(!handing.done.load(.seq_cst));
+
+    // They are its own from then on, the one that has started since too.
+    told_take.set(io);
+    handing_task.await(io);
+    try testing.expect((try handing.r).ok);
+    const then = try subtasksOf(&w, "{\"waitSeconds\":0}");
+    for (both) |t| try testing.expect(has(then, t));
+    told_start.set(io);
+    starting_task.await(io);
+    for ([_][]const u8{ ENDED, STARTING_ }) |id| try testing.expectEqualStrings(FORK, (try w.record(id)).?.launched_by.?.session_id);
+}
+
+// The settings are the same for every working server, and the API connections are not.
+test "an account that is not on this machine is not taken for the usual one" {
+    for ([_]struct { ?[]const u8, []const []const u8 }{
+        .{ "api-elsewhere", &.{ "fable", "sonnet" } },
+        .{ "home", &.{ HAIKU, "fable", "sonnet" } },
+        .{ null, &.{ HAIKU, "fable", "sonnet" } },
+    }) |case| {
+        const account, const models = case;
+        var w: World = undefined;
+        try w.init();
+        defer w.deinit();
+        try withClaude(&w);
+        try w.t.fromHub(.{ .type = "orchestration.settings", .settings = .{ .commander = .{ .agent = "claude", .model = HAIKU, .account = account } } });
+        const h = try askedAtOpus(&w);
+        errdefer std.debug.print("{?s}\n", .{account});
+        try testing.expectEqual(models.len, h.candidates.len);
+        for (models, h.candidates) |x, y| try testing.expectEqualStrings(x, y.model);
+    }
+}
+
+test "when claude code does not start the work stays where it was" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    const h = try askedAtOpus(&w);
+    w.f.fail_start = true;
+    const r = try answerHandoff(&w, h);
+    try testing.expect(!r.ok);
+    try expectContains(r.@"error" orelse "", "起動できませんでした");
+    try testing.expectEqualStrings(h.id, (try askedOf(&w)).?.id);
+    try testing.expect((try w.record(SID)) != null);
+    try testing.expect((try w.record(FORK)) == null);
+}
+
+// It is the person's to let go further, as a session they started.
+test "a claude code that went on with anothers work comes back in the mode it was left in" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    w.edit(SID).subtask = .{ .access = .ask, .isolation = .worktree, .foreign = true, .commander = true };
+    w.done();
+    try w.hibernate();
+    try w.agents(null, SID);
+    try w.reload();
+    try testing.expect((try w.input_(SID, "続き")).ok);
+    try w.waking(SID);
+    const args = w.f.args(0);
+    try testing.expect(pair(args, "--permission-mode", "auto"));
+    try testing.expectEqual(1, modesOf(args));
+    // What it is given besides its mode stays.
+    try testing.expect(has(args, "--restricted"));
+}
+
+// 4rtofl/Gasho.Daemon#554
+test "a subtask stays marked as one hibernated after a restart and woken and a fork of it is none" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    try w.hibernate();
+    // As orchestration_delegate keeps it: it went on with what another session was given.
+    const given = try std.fmt.allocPrint(w.al(), "{{\"{s}\":{{\"task\":{{\"prompt\":\"調べる\",\"isolation\":\"read\"}},\"name\":\"調査\",\"cwd\":\"{s}\",\"outcome\":\"done\",\"on\":{{\"agent\":\"claude\",\"model\":\"claude-haiku-5-5\"}},\"tried\":[],\"rerouted\":[],\"before\":[\"first\"]}}}}", .{ SID, w.folder });
+    try w.t.write(try w.t.path("subtasks.json", .{}), given);
+    try w.agents(null, SID);
+    try w.restart();
+    try parts(&w);
+    try w.l.loadManaged();
+    try w.refresh();
+    try testing.expect((try w.hibernatedOf(SID)) != null);
+    const marked = "{\"firstSessionId\":\"first\",\"outcome\":\"done\"}";
+    try testing.expectEqualStrings(marked, try json.stringifyAlloc(w.al(), (try w.shown()).get("subtask").?));
+    try testing.expect((try w.input_(SID, "続き")).ok);
+    try w.waking(SID);
+    try w.untilEntered("続き");
+    try w.refresh();
+    try testing.expectEqualStrings("first", str((try w.shown()).get("subtask").?, "firstSessionId"));
+
+    w.f.listed_as = FORK;
+    const r = try asleep.fork(w.l, w.al(), SID, null, null, null);
+    try testing.expect(r.ok);
+    const fork_ = (try w.shownOf(FORK)).?;
+    try testing.expect(fork_.get("subtask") == null);
+}
+
+const MCP = "/opt/gasho/current/gasho-daemon";
+
+fn went(r: protocol.CommandResult) !void {
+    errdefer std.debug.print("{?s} {?s}\n", .{ r.@"error", r.warning });
+    try testing.expect(r.ok and r.unapplied == null and r.warning == null);
+}
+
+fn wentWithout(r: protocol.CommandResult, why: []const u8) !void {
+    errdefer std.debug.print("{?s} {?s}\n", .{ r.@"error", r.warning });
+    try testing.expect(r.ok);
+    try testing.expectEqual(1, r.unapplied.?.len);
+    try testing.expectEqual(.orchestration, r.unapplied.?[0]);
+    try expectContains(r.warning orelse "", why);
+}
+
+fn nothingTyped(w: *World, _: void) anyerror!bool {
+    w.l.lock();
+    defer w.l.unlock();
+    return w.l.flushing.map.count() == 0;
+}
+
+/// Sends `text` with `switches`, and waits until it is typed.
+fn typedWith(w: *World, text: []const u8, switches: input.Switches) !protocol.CommandResult {
+    const r = try input.input(w.l, w.al(), "r1", SID, text, switches, &.{});
+    try w.untilEntered(text);
+    try waitFor(w, "nothing is typed", {}, nothingTyped);
+    return r;
+}
+
+/// What Claude is told with a message now.
+fn toldNow(w: *World) !?[]const u8 {
+    const payload = try json.parse(w.al(), "{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"" ++ SID ++ "\"}");
+    const t = write_side.toldWithPrompt(w.t.c, w.al(), payload) orelse return null;
+    return util.strOf(t.get("hookSpecificOutput").?.get("additionalContext"));
+}
+
+/// Whether the `n`th Claude Code started has the orchestration tools.
+fn hasTools(w: *World, n: usize) bool {
+    for (w.f.args(n)) |a| if (std.mem.startsWith(u8, a, "--mcp-config=")) return std.mem.indexOf(u8, a, "\"visuals,steps,orchestration\"") != null;
+    unreachable;
+}
+
+fn orchestrationOf(w: *World) !?bool {
+    return orchestration_call.orchestration(w.t.d, SID);
+}
+
+fn withMcp(w: *World) !void {
+    try parts(w);
+    w.l.mcp_program = MCP;
+    try w.refresh();
+}
+
+const RULE_TEXT = @import("../visual/mcp.zig").ORCHESTRATION_RULE_TEXT;
+const SIMPLIFY = input.SIMPLIFY_TOLD;
+
+test "a session started without the orchestration tools comes back with them before the message that asks" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    try withMcp(&w);
+    try went(try typedWith(&w, "任せて", .{ .simplify = true, .orchestration = true }));
+    // The same conversation, in the mode it was in.
+    try testing.expect(w.first.signalled());
+    const args = w.f.args(0);
+    try testing.expectEqualStrings("--resume", args[1]);
+    try testing.expectEqualStrings(SID, args[2]);
+    try testing.expect(pair(args, "--permission-mode", "auto"));
+    try testing.expect(hasTools(&w, 0));
+    try testing.expectEqual(1, w.f.enteredNow().len);
+    try testing.expect((try w.hibernatedOf(SID)) == null);
+    try testing.expect((try w.shown()).get("orchestration").?.bool);
+    // A conversation gone on with keeps the instructions of its start: the rule goes with the message, once.
+    const first = (try toldNow(&w)).?;
+    try expectContains(first, RULE_TEXT);
+    try expectContains(first, SIMPLIFY);
+    try testing.expectEqualStrings(SIMPLIFY, (try toldNow(&w)).?);
+
+    try went(try typedWith(&w, "続けて", .{ .orchestration = true }));
+    try testing.expectEqual(1, w.f.startedCount());
+    try testing.expectEqualStrings(SIMPLIFY, (try toldNow(&w)).?);
+    const saved = (try w.saved()).array.items[0];
+    try testing.expect(saved.get("orchestration").?.bool and saved.get("switched") == null);
+}
+
+// Claude Code has no conversation to go on with before the first message.
+test "a session nothing was said in is started again under its id with the orchestration tools and the rule" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    try Io.Dir.cwd().deleteFile(io, try w.transcript(SID));
+    // A daemon that has not read it, given the record again, as Rust makes one with the MCP server's program here.
+    const m = (try w.record(SID)).?;
+    try w.restart();
+    try parts(&w);
+    try w.addRecord(m);
+    try withMcp(&w);
+    try went(try typedWith(&w, "任せて", .{ .orchestration = true }));
+    const args = w.f.args(0);
+    try testing.expectEqualStrings("--session-id", args[1]);
+    try testing.expectEqualStrings(SID, args[2]);
+    try testing.expect(hasTools(&w, 0));
+    var ends = false;
+    for (args) |a| ends = ends or std.mem.endsWith(u8, a, RULE_TEXT);
+    try testing.expect(ends);
+    try testing.expect((try toldNow(&w)) == null);
+}
+
+test "a hibernated session wakes with the orchestration tools an input asks for" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    try withMcp(&w);
+    try w.hibernate();
+    try w.agents(null, SID);
+    try w.refresh();
+    const r = try typedWith(&w, "任せて", .{ .orchestration = true });
+    try testing.expect(r.ok and r.queued.? and r.unapplied == null);
+    try testing.expectEqual(1, w.f.startedCount());
+    try testing.expect(hasTools(&w, 0));
+    try expectContains((try toldNow(&w)).?, RULE_TEXT);
+}
+
+// Claude Code takes a while to end, and an input to a session that sleeps wakes it.
+test "an input sent while the session ends to be given the orchestration tools does not bring it back without them" {
+    for ([_]struct { ?bool, bool }{ .{ null, true }, .{ false, false } }) |case| {
+        const switched, const on = case;
+        var w: World = undefined;
+        try w.init();
+        defer w.deinit();
+        try withMcp(&w);
+        var first: Held = .{};
+        var task = try io.concurrent(Held.input_, .{ &first, &w, @as([]const u8, "任せて"), input.Switches{ .orchestration = true } });
+        defer task.await(io);
+        try waitFor(&w, "it is being ended", {}, isHibernating);
+        const r = try input.input(w.l, w.al(), "r2", SID, "続けて", .{ .orchestration = switched }, &.{});
+        try testing.expect(r.ok and r.queued.? and r.unapplied == null);
+        task.await(io);
+        try went(try first.r);
+        try w.untilEntered("任せて");
+        try testing.expectEqualStrings("任せて", w.f.enteredNow()[0]);
+        try testing.expectEqual(1, w.f.startedCount());
+        try testing.expect(hasTools(&w, 0));
+        try testing.expectEqual(@as(?bool, on), try orchestrationOf(&w));
+    }
+}
+
+test "orchestration switched off stays so when the session wakes after a restart and on again is told once" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    w.edit(SID).orchestration = true;
+    w.done();
+    try withMcp(&w);
+    try testing.expectEqual(@as(?bool, true), try orchestrationOf(&w));
+    try went(try typedWith(&w, "やめて", .{ .orchestration = false }));
+    try testing.expectEqual(@as(?bool, false), try orchestrationOf(&w));
+    try testing.expect((try w.shown()).get("orchestration") == null);
+    // Only its calls are refused: nothing is started again, nor told.
+    try testing.expect(w.f.startedCount() == 0 and !w.first.ended.load(.seq_cst));
+    try testing.expect((try toldNow(&w)) == null);
+
+    try asleep.hibernate(w.l, SID, "auto");
+    try w.agents(null, SID);
+    try w.restart();
+    try parts(&w);
+    w.l.mcp_program = MCP;
+    try w.l.loadManaged();
+    try w.refresh();
+    try testing.expectEqual(@as(?bool, false), try orchestrationOf(&w));
+    _ = try typedWith(&w, "続き", .{});
+    try testing.expect(hasTools(&w, 0));
+    try testing.expectEqual(@as(?bool, false), try orchestrationOf(&w));
+    try testing.expect((try toldNow(&w)) == null);
+
+    try went(try typedWith(&w, "また任せて", .{ .orchestration = true }));
+    try testing.expectEqual(@as(?bool, true), try orchestrationOf(&w));
+    try testing.expectEqual(1, w.f.startedCount());
+    try testing.expect(std.mem.indexOf(u8, (try toldNow(&w)).?, RULE_TEXT) == null);
+    try testing.expect((try toldNow(&w)) == null);
+}
+
+fn setBackground(w: *World, tasks: ?[]const protocol.BackgroundTask) void {
+    w.t.c.mutex.lockUncancelable(io);
+    defer w.t.c.mutex.unlock(io);
+    w.t.c.tracked.get(SID).?.info.background = tasks;
+}
+
+test "a session that cannot come back with the orchestration tools goes on without them and the text goes" {
+    var w: World = undefined;
+    try w.init();
+    defer w.deinit();
+    try withMcp(&w);
+    // Its work in the background would end with its Claude Code: it is left as it is.
+    setBackground(&w, &.{.{ .id = "b1", .kind = .shell, .title = "npm run dev" }});
+    var r = try typedWith(&w, "一つめ", .{ .orchestration = true });
+    try wentWithout(r, "バックグラウンド");
+    try testing.expect(w.f.startedCount() == 0 and !w.first.ended.load(.seq_cst));
+    setBackground(&w, null);
+
+    w.f.fail_once = true;
+    r = try typedWith(&w, "二つめ", .{ .orchestration = true });
+    try wentWithout(r, "端末を用意できませんでした");
+    try testing.expectEqual(1, w.f.startedCount());
+    try testing.expect(!hasTools(&w, 0));
+    try testing.expectEqual(@as(?bool, null), try orchestrationOf(&w));
+    try testing.expect((try toldNow(&w)) == null);
+
+    // Not even without them: the text waits, and the session says why.
+    w.f.fail_start = true;
+    r = try input.input(w.l, w.al(), "r3", SID, "三つめ", .{ .orchestration = true }, &.{});
+    try wentWithout(r, "端末を用意できませんでした");
+    try testing.expect(r.queued.?);
+    const shown = try w.shown();
+    try testing.expectEqualStrings("hibernated", str(shown, "hibernation"));
+    try expectContains(str(shown, "resumeError"), "端末を用意できませんでした");
+    w.f.fail_start = false;
+    try testing.expect((try asleep.wakeAsked(w.l, w.al(), SID)).ok);
+    try w.untilEntered("三つめ");
+    try testing.expect(!hasTools(&w, 1));
 }

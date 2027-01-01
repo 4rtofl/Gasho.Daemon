@@ -84,8 +84,8 @@ update_cli::tests::a_new_version_that_goes_back_by_itself_ends_with_1_and_one_no
 daemon::trial::tests::gasho_daemon_says_no_beta_feature_and_what_was_beta_is_there_for_all	unported	trial.rs の試験の置き場にあるが、確かめるのは core・accounts・session・repo の capabilities（導入・更新の部の外。各部の担当）
 daemon::trial::tests::the_models_the_default_account_offers_are_told_once_read_and_not_while_none_could_be	unported	trial.rs の試験の置き場にあるが、確かめるのは core・accounts・session・repo の capabilities（導入・更新の部の外。各部の担当）
 daemon::trial::tests::the_gasho_server_is_told_that_a_launch_takes_a_model_of_every_agent	unported	trial.rs の試験の置き場にあるが、確かめるのは core・accounts・session・repo の capabilities（導入・更新の部の外。各部の担当）
-daemon::trial::tests::the_gasho_server_is_told_that_a_launch_takes_orchestration_and_no_session_has_it_by_itself	unported	trial.rs の試験の置き場にあるが、確かめるのは core・accounts・session・repo の capabilities（導入・更新の部の外。各部の担当）
-daemon::trial::tests::the_gasho_server_is_told_the_models_and_the_roles_gasho_has_whatever_the_person_changed	unported	trial.rs の試験の置き場にあるが、確かめるのは core・accounts・session・repo の capabilities（導入・更新の部の外。各部の担当）
+daemon::trial::tests::the_gasho_server_is_told_that_a_launch_takes_orchestration_and_no_session_has_it_by_itself	ported	zig/src/system/orchestration_daemon_test.zig: "the gasho server is told that a launch takes orchestration and no session has it by itself"
+daemon::trial::tests::the_gasho_server_is_told_the_models_and_the_roles_gasho_has_whatever_the_person_changed	ported	zig/src/system/orchestration_daemon_test.zig: "the gasho server is told the models and the roles gasho has whatever the person changed"
 daemon::trial::tests::the_tables_of_a_reply_are_given_only_to_a_session_whose_start_asked_for_them	unported	trial.rs の試験の置き場にあるが、確かめるのは core・accounts・session・repo の capabilities（導入・更新の部の外。各部の担当）
 daemon::trial::tests::the_cards_of_a_reply_are_given_only_to_a_session_whose_start_asked_for_them	unported	trial.rs の試験の置き場にあるが、確かめるのは core・accounts・session・repo の capabilities（導入・更新の部の外。各部の担当）
 daemon::trial::tests::the_repositories_gh_can_clone_are_listed	unported	trial.rs の試験の置き場にあるが、確かめるのは core・accounts・session・repo の capabilities（導入・更新の部の外。各部の担当）

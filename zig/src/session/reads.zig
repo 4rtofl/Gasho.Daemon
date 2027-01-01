@@ -92,6 +92,7 @@ fn sendUsage(c: *Central, agent: ?protocol.UsageAgent, account: ?[]const u8) !vo
                     break :u null;
                 },
             };
+            if (usage) |u| @import("../system/orchestration_known.zig").claudeUsageRead(c.d, id, u) catch |e| log("a task failed: {t}", .{e});
         }
     }
     if (failed) |f| log("could not read the plan's usage limits {s}", .{f});

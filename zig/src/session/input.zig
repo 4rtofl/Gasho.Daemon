@@ -9,7 +9,7 @@
 //! The screen texts that decide, and the order they are looked at, are the Rust version's.
 //!
 //! Codex's, Antigravity's and Qwen's conversations are none yet, so the branches for them are not there; handoffs
-//! (orchestration) are not ported, so no session was handed on.
+//! (orchestration) keep from any input but the screen's.
 
 const std = @import("std");
 const accounts_area = @import("../system/accounts_area.zig");
@@ -27,6 +27,7 @@ const machine = @import("../core/machine.zig");
 const sc = @import("../visual/screen.zig");
 const mcp = @import("../visual/mcp.zig");
 const orchestration = @import("../system/orchestration.zig");
+const orchestration_reroute = @import("../system/orchestration_reroute.zig");
 const launched = @import("launched.zig");
 const Launched = launched.Launched;
 const CommandResult = launched.CommandResult;
@@ -51,6 +52,8 @@ const Screen = sc.Screen;
 pub const TypeResult = switching.TypeResult;
 
 pub const MAX_INPUT: usize = 20_000;
+/// What an input from elsewhere than the screen is answered once the session's work went on in another.
+pub const HANDED_ON = "このセッションの作業は、利用枠の上限のため、ほかのセッションに引き継いでいます。続きは、引き継いだセッションに送ってください。";
 /// Why an input longer than MAX_INPUT is refused.
 pub const TOO_LONG = "入力が長すぎます。20,000 文字までにしてください。";
 /// When the box did not let go of a text after Enter, how long to wait before looking at it again.
@@ -1002,7 +1005,8 @@ pub fn inputFrom(
     files: []const protocol.InputFile,
     from: InputFrom,
 ) error{ OutOfMemory, Canceled }!CommandResult {
-    // Handoffs are the orchestration's (not ported), so no session has been handed on.
+    // It would work beside the one that went on with its work, in the same folder: only the person has it do so.
+    if (from != .screen and try orchestration_reroute.handedTo(l.d, a, session_id) != null) return .{ .ok = false, .@"error" = HANDED_ON };
     var switches = switches_in;
     var left: std.ArrayList(launched.Left) = .empty;
     if (switches.goal) if (noGoal(js.trim(text))) |why| {

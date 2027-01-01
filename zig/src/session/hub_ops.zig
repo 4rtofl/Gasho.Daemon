@@ -6,6 +6,8 @@
 //! on_asleep_message): each runs in a task of its own and answers with command.result.
 
 const std = @import("std");
+const orchestration_state = @import("../system/orchestration_state.zig");
+const util = @import("../base/util.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const log = @import("../base/log.zig").log;
@@ -48,10 +50,6 @@ fn work(w: *Wiring, a: Allocator, m: protocol.HubToDaemon) !?struct { request_id
             });
             return .{ .request_id = x.request_id, .result = r };
         },
-        .@"session.handoff" => |x| {
-            _ = x;
-            @panic("unported: hub message session.handoff (orchestration)");
-        },
         .@"session.input" => |x| {
             const r = try input.input(l, a, x.request_id, x.session_id, x.text, .{
                 .model = x.model,
@@ -75,7 +73,11 @@ fn work(w: *Wiring, a: Allocator, m: protocol.HubToDaemon) !?struct { request_id
         .@"session.stopTask" => |x| return .{ .request_id = x.request_id, .result = try stopping.stopTasks(l, a, x.session_id, x.task_id, null) },
         .@"permission.answer" => |x| {
             if (l.screens) |s| if (try s.onHubMessage(m)) return null;
-            return .{ .request_id = x.request_id, .result = try answering.answerPermission(l, a, x.request_id, x.session_id, x.permission_id, x.decision, x.answers, x.mode, x.message) };
+            const at = util.nowMs();
+            const r = try answering.answerPermission(l, a, x.request_id, x.session_id, x.permission_id, x.decision, x.answers, x.mode, x.message);
+            // A subtask that was refused has not finished its work.
+            if (r.ok and x.decision == .deny) if (orchestration_state.of(l.d)) |o| o.reroutes.refused(x.session_id, at);
+            return .{ .request_id = x.request_id, .result = r };
         },
         .@"session.fork" => |x| return .{ .request_id = x.request_id, .result = try asleep.fork(l, a, x.session_id, x.name, null, x.account) },
         .@"session.history" => |x| return .{ .request_id = x.request_id, .result = try asleep.history(l, a, x.cwd, x.subfolders == true) },

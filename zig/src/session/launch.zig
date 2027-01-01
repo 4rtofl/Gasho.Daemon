@@ -598,6 +598,10 @@ pub fn launch(l: *Launched, a: Allocator, q: Launch) !CommandResult {
                 if (kind == .codex) return failed(CODEX_NO_CHROME);
                 return failed(try std.fmt.allocPrint(a, "{s} のセッションは、Claude in Chrome つきでは起動できません。", .{if (kind == .qwen) "Qwen Code" else "Antigravity"}));
             }
+            if (q.options.orchestration) {
+                if (try isChatStart(l, a, q.profile, q.cwd)) return failed(CHAT_NO_ORCHESTRATION);
+                if (kind == .qwen) return failed("Qwen Code のセッションでは、オーケストレーションを使えません。Claude Code・Codex・Antigravity のどれかで始めてください。");
+            }
             @panic("unported: launching a session of another agent");
         },
         else => {},

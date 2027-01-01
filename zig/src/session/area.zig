@@ -179,11 +179,10 @@ pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonTo
     c.can_launch_g2rusl = true;
     c.can_launch_agent_model = true;
     c.profiles = try arena.dupe(protocol.SessionProfile, &.{.chat});
-    // Not the orchestration switch: the orchestration is the system area's, which is not ported.
-    c.features = try arena.dupe(protocol.InputFeature, &.{ .model, .effort, .ultracode, .fast, .files, .simplify, .plan, .goal });
+    c.features = try arena.dupe(protocol.InputFeature, &.{ .model, .effort, .ultracode, .fast, .files, .simplify, .plan, .goal, .orchestration });
     if (c.agents) |*agents| if (agents.claude) |*claude| {
         claude.can_launch = true;
-        claude.operations = try arena.dupe(protocol.AgentOperation, &.{ .model, .effort, .ultracode, .fast, .files, .fork, .background, .skills, .shell, .simplify, .plan, .goal });
+        claude.operations = try arena.dupe(protocol.AgentOperation, &.{ .model, .effort, .ultracode, .fast, .files, .fork, .background, .skills, .shell, .simplify, .plan, .goal, .orchestration });
     };
 }
 
@@ -277,7 +276,6 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
             return true;
         },
         .@"session.launch",
-        .@"session.handoff",
         .@"session.input",
         .@"session.cancelInput",
         .@"session.rename",

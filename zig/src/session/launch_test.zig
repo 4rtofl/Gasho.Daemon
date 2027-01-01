@@ -30,6 +30,8 @@ const asleep = @import("asleep.zig");
 const history = @import("history.zig");
 const repo_side = @import("repo_side.zig");
 const control_session = @import("control_session.zig");
+const orchestration_area = @import("../system/orchestration_area.zig");
+const orchestration_call = @import("../system/orchestration_call.zig");
 const wiring = @import("wiring.zig");
 const claude_tmp = @import("claude_tmp.zig");
 const Test = @import("daemon_test.zig").Test;
@@ -79,6 +81,8 @@ const Fake = struct {
     started: std.ArrayList(terminal.TerminalStart) = .empty,
     killed: std.ArrayList([]const u8) = .empty,
     trusted: bool = false,
+    /// Starts at the trust question, whatever is on the screen before.
+    asks: bool = false,
     quiet: bool = false,
     id_first: bool = false,
     no_status: bool = false,
@@ -131,6 +135,7 @@ const Fake = struct {
             f.w.t.write(r, text) catch unreachable;
         };
         if (f.trusted) f.to(.repl);
+        if (f.asks) f.to(.trust);
         return f.pid;
     }
 
@@ -2625,4 +2630,210 @@ test "where claude codes name for the folder is not sure no memory folder is giv
     try fs.makeDirs(io, try w.t.path("linked", .{}), 0o700);
     try Io.Dir.cwd().symLink(io, w.fmt("{s}/.git", .{repo}), try w.t.path("linked/.git", .{}), .{});
     try testing.expect((try memoryGiven(&w, try w.t.path("linked", .{}), ACCOUNT, .{})) == null);
+}
+
+// The orchestration tools of a launch and the subtasks of it (launch/tests.rs).
+
+const HAIKU_45 = "claude-haiku-4-5-20251001";
+
+/// What Daemon.start sets up for the accounts and the orchestration, and the screens of the keys.
+fn orchestrated(w: *World) !void {
+    try accounts_area.init(w.t.d);
+    try orchestration_area.init(w.t.d);
+    try w.t.d.session.wiring.?.startScreens();
+}
+
+fn callWith(w: *World, key: []const u8, tool: []const u8, arguments: []const u8) !json.Value {
+    const text = w.fmt("{{\"op\":\"orchestration.call\",\"key\":\"{s}\",\"tool\":\"{s}\",\"arguments\":{s}}}", .{ key, tool, arguments });
+    return orchestration_call.orchestrationCall(w.t.d, w.al(), try json.parse(w.al(), text));
+}
+
+/// A session that gives work, at its prompt, with the key "k".
+fn giver(w: *World) !void {
+    var m = managed.ManagedSession.init("giver", "t-g", ownPid(), w.folder, "作業");
+    m.orchestration = true;
+    try w.add(m);
+    try w.l.screens.?.bindKey("k", "giver");
+    w.f.shown = .repl;
+}
+
+fn delegateOne(w: *World, task: []const u8) !json.Value {
+    return callWith(w, "k", "orchestration_delegate", w.fmt("{{\"tasks\":[{s}]}}", .{task}));
+}
+
+fn firstTask(w: *World, r: json.Value) !json.Value {
+    const text = r.get("result").?.get("content").?.array.items[0].get("text").?.string;
+    return (try json.parse(w.al(), text)).get("tasks").?.array.items[0];
+}
+
+// 4rtofl/Gasho.Daemon#500: the orchestration tools and the paragraph on them are given only when session.launch asks for
+// them; without it the session is started with the same arguments as before. Its server's key names it to gasho-daemon.
+test "a session of claude code has the orchestration tools only when its launch asks and its key names it" {
+    for ([_]bool{ false, true }) |on| {
+        {
+            var w: World = undefined;
+            try w.init(.{ .mcp = true });
+            defer w.deinit();
+            try orchestrated(&w);
+            const r = try w.fromScreen(if (on) "\"orchestration\":true" else "\"name\":\"x\"");
+            try testing.expect(r.get("ok").?.bool);
+            const args = w.started(0).args;
+            const saved = (try w.readJson("managed.json")).array.items[0];
+            var config: ?[]const u8 = null;
+            for (args) |a| if (std.mem.startsWith(u8, a, "--mcp-config=")) {
+                config = a["--mcp-config=".len..];
+            };
+            const server = (try json.parse(w.al(), config.?)).get("mcpServers").?.get("gasho").?;
+            const prompt = promptOf(args);
+            if (!on) {
+                try jsonEql(&w, try json.parse(w.al(), "{\"command\":\"" ++ MCP_PROGRAM ++ "\",\"args\":[\"mcp\",\"--tools\",\"visuals,steps\"]}"), server);
+                try testing.expect(!anyHas(args, "orchestration"));
+                try testing.expect(saved.get("orchestration") == null);
+                continue;
+            }
+            try testing.expectEqualStrings("[\"mcp\",\"--tools\",\"visuals,steps,orchestration\"]", try json.stringifyAlloc(w.al(), server.get("args").?));
+            try testing.expect(std.mem.endsWith(u8, prompt, visual_mcp.ORCHESTRATION_RULE_TEXT));
+            var allowed: []const u8 = "";
+            for (args) |a| if (std.mem.startsWith(u8, a, "--allowedTools=")) {
+                allowed = a["--allowedTools=".len..];
+            };
+            for (@import("../system/orchestration_tools.zig").NAMES) |t| {
+                var it = std.mem.splitScalar(u8, allowed, ',');
+                const want = w.fmt("mcp__gasho__{s}", .{t});
+                while (it.next()) |x| {
+                    if (std.mem.eql(u8, x, want)) break;
+                } else return error.ToolNotAllowed;
+            }
+            try testing.expect(saved.get("orchestration").?.bool);
+            const key = server.get("env").?.get("GASHO_SCREEN_KEY").?.string;
+            try testing.expect(!(try callWith(&w, key, "orchestration_roster", "{}")).get("result").?.get("isError").?.bool);
+            try testing.expect((try callWith(&w, "another", "orchestration_roster", "{}")).get("result").?.get("isError").?.bool);
+        }
+
+        // One it starts with `gasho-daemon session launch` has them not, also when the request says so.
+        var w: World = undefined;
+        try w.init(.{ .mcp = true });
+        defer w.deinit();
+        try orchestrated(&w);
+        w.f.trusted = true;
+        var parent = managed.ManagedSession.init("parent", "t-p", ownPid(), w.folder, "親");
+        parent.orchestration = true;
+        try w.add(parent);
+        const r = try w.control(w.fmt("{{\"op\":\"session.launch\",\"cwd\":\"{s}\",\"trust\":true,\"launchedBy\":\"parent\",\"orchestration\":true}}", .{w.folder}));
+        try testing.expect(r.get("ok").?.bool);
+        try testing.expect(!anyHas(w.started(0).args, "orchestration"));
+    }
+}
+
+test "a chat and a session of qwen code are not started with the orchestration tools" {
+    for ([_][2][]const u8{
+        .{ "\"profile\":\"chat\",\"orchestration\":true", "チャットのセッションでは" },
+        .{ "\"agent\":\"qwen\",\"orchestration\":true", "Qwen Code のセッションでは" },
+    }) |case| {
+        var w: World = undefined;
+        try w.init(.{ .mcp = true });
+        defer w.deinit();
+        const r = try w.fromScreen(case[0]);
+        try testing.expect(!r.get("ok").?.bool);
+        try has(str(r, "error"), case[1]);
+        try testing.expectEqual(0, w.f.started.items.len);
+    }
+}
+
+// 4rtofl/Gasho.Daemon#507: without `--effort`, Claude Code would take the level the person saved for their own sessions.
+test "a subtask on claude code without an effort level starts at its models own" {
+    var w: World = undefined;
+    try w.init(.{ .mcp = true });
+    defer w.deinit();
+    try orchestrated(&w);
+    w.f.trusted = true;
+    const catalog = (try model_catalog.catalogOf(w.al(), try model_catalog.reply(w.al(), "[{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-5-6\",\"displayName\":\"Opus 5.6\",\"supportsEffort\":true,\"supportedEffortLevels\":[\"low\",\"medium\",\"high\",\"xhigh\",\"max\"]}]"))).?;
+    try accounts_area.of(w.t.d).?.setCatalogForTests(accounts.HOME, catalog);
+    w.t.d.claude = .{ .status = .available };
+    try giver(&w);
+    const r = try delegateOne(&w, "{\"prompt\":\"調べる\",\"isolation\":\"read\",\"agent\":\"claude\",\"model\":\"opus\"}");
+    errdefer std.debug.print("{s}\n", .{json.stringifyAlloc(w.al(), r) catch ""});
+    const args = w.started(0).args;
+    try testing.expectEqualStrings("medium", after(args, "--effort").?);
+    // 4rtofl/Gasho.Daemon#550: it is neither given the tools nor told to give work on.
+    try testing.expect(!anyHas(args, "orchestration"));
+    // 4rtofl/Gasho.Daemon#511: stopped at a usage limit, it does not go on by itself beside the one that took over.
+    try testing.expect(!(try settingsOf(&w, args)).get("autoContinueAtUsageLimit").?.bool);
+}
+
+// 4rtofl/Gasho.Daemon#551: the person trusted the folder of the session that gives the work, and not this one.
+test "a subtask of claude code does not start in another folder that the person has not trusted" {
+    for ([_][]const u8{ "read", "worktree" }) |isolation| {
+        var w: World = undefined;
+        try w.init(.{ .mcp = true });
+        defer w.deinit();
+        try orchestrated(&w);
+        w.f.asks = true;
+        try accounts_area.of(w.t.d).?.setCatalogForTests(accounts.HOME, try model_catalog.catalog_2_1_353(w.al()));
+        w.t.d.claude = .{ .status = .available };
+        try giver(&w);
+
+        const repo = try w.t.path("other/repo", .{});
+        try fs.makeDirs(io, repo, 0o700);
+        _ = try gitOut(&w, repo, &.{ "init", "--quiet", "--initial-branch=main" });
+        _ = try gitOut(&w, repo, &.{ "commit", "--quiet", "--allow-empty", "-m", "first" });
+        const branches = try gitOut(&w, repo, &.{ "branch", "--list" });
+        const trees = try gitOut(&w, repo, &.{ "worktree", "list" });
+        const r = try delegateOne(&w, w.fmt("{{\"prompt\":\"進める\",\"isolation\":\"{s}\",\"folder\":\"{s}\",\"agent\":\"claude\",\"model\":\"" ++ HAIKU_45 ++ "\"}}", .{ isolation, repo }));
+        const t = try firstTask(&w, r);
+        errdefer std.debug.print("{s}\n", .{json.stringifyAlloc(w.al(), t) catch ""});
+        try testing.expectEqualStrings("failed", str(t, "status"));
+        try has(str(t, "error"), "まだ Claude Code に信頼されていません");
+        try has(str(t, "error"), "利用者");
+
+        const first = w.started(0);
+        try testing.expect(std.mem.startsWith(u8, first.cwd, try w.t.path("other/", .{})));
+        // Nor would it go by the settings of that folder.
+        try testing.expect(contains(first.args, "--restricted"));
+        try testing.expectEqual(0, w.f.keys.items.len);
+        try testing.expectEqual(1, w.f.killed.items.len);
+        // The worktree made for it is gone, with its branch.
+        try testing.expectEqualStrings(branches, try gitOut(&w, repo, &.{ "branch", "--list" }));
+        try testing.expectEqualStrings(trees, try gitOut(&w, repo, &.{ "worktree", "list" }));
+    }
+}
+
+fn gitOut(w: *World, dir: []const u8, args: []const []const u8) ![]const u8 {
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(w.al(), &.{ "git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com" });
+    try argv.appendSlice(w.al(), args);
+    const out = try std.process.run(w.al(), io, .{ .argv = argv.items });
+    if (out.term != .exited or out.term.exited != 0) {
+        std.debug.print("{s}\n", .{out.stderr});
+        return error.TestGitFailed;
+    }
+    return out.stdout;
+}
+
+// 4rtofl/Gasho.Daemon#507
+test "a subtask of a role whose first model here is an api connection runs with its account" {
+    const URL = "https://api.example.com/anthropic";
+    var w: World = undefined;
+    try w.init(.{ .mcp = true });
+    defer w.deinit();
+    try orchestrated(&w);
+    w.f.trusted = true;
+    // Logged out of its own account: an API connection needs none.
+    w.t.d.claude = .{ .status = .loginRequired };
+    var why: Why = .{};
+    const conn = try accounts.ApiConn.checked(w.al(), "Local", URL, "qwen", null, &why);
+    const account = try accounts_area.of(w.t.d).?.addApi(w.al(), conn, "sk-gasho-test-key-not-real", &why);
+    try giver(&w);
+    try w.t.fromHub(.{ .type = "orchestration.settings", .settings = .{ .roles = &[_]struct { name: []const u8, candidates: []const struct { agent: []const u8, account: ?[]const u8 = null, model: []const u8 } }{
+        .{ .name = "翻訳", .candidates = &.{ .{ .agent = "claude", .model = "opus" }, .{ .agent = "claude", .account = account, .model = "qwen" } } },
+    } } });
+    const r = try delegateOne(&w, "{\"prompt\":\"訳す\",\"isolation\":\"read\",\"role\":\"翻訳\",\"effort\":\"high\"}");
+    const t = try firstTask(&w, r);
+    errdefer std.debug.print("{s}\n", .{json.stringifyAlloc(w.al(), t) catch ""});
+    try testing.expectEqualStrings("started", str(t, "status"));
+    try testing.expectEqualStrings(SID, str(t, "session"));
+    try testing.expectEqualStrings("qwen", str(t, "model"));
+    try testing.expectEqualStrings(account, str(t, "account"));
+    try testing.expectEqualStrings(URL, envOf(w.started(0), "ANTHROPIC_BASE_URL").?);
+    try testing.expectEqualStrings(account, try accounts_area.claudeAccountOf(w.t.d, w.al(), SID));
 }

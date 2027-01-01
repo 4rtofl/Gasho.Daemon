@@ -85,6 +85,6 @@ pub fn onControl(d: *Daemon, arena: Allocator, op: []const u8, req: json.Value) 
     _ = d;
     _ = arena;
     _ = req;
-    if (std.mem.eql(u8, op, "orchestration.call")) @panic("unported: control orchestration.call");
+    _ = op;
     return null;
 }
