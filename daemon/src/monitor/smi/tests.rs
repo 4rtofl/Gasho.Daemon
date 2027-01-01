@@ -166,6 +166,32 @@ async fn closed_while_it_is_looked_for_it_is_not_started() {
     assert!(pids(dir.path()).is_empty());
 }
 
+// Off and on while it is looked for: it is not taken for one that is not there, and waited for 30 s.
+#[tokio::test]
+async fn off_and_on_while_it_is_looked_for_it_runs_once_it_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = program(dir.path(), ROWS);
+    let (looks, mut looked) = tokio::sync::mpsc::unbounded_channel();
+    let (found, held) = mpsc::channel::<()>();
+    let smi = Smi::new(move || {
+        looks.send(()).ok();
+        held.recv().ok();
+        Some(bin.clone())
+    });
+    smi.run_for(1);
+    looked.recv().await.unwrap();
+    smi.stop();
+    let mut second = smi.run_for(2);
+    // It is still looked for as it is wanted again.
+    sleep(Duration::from_millis(100)).await;
+    drop(found);
+    assert!(matches!(told(&mut second).await, Told::Rows(_)));
+    assert_eq!(pids(dir.path()).len(), 1);
+    assert_eq!(looked.try_recv().ok(), None, "looked for once");
+    smi.stop();
+    smi.ended().await;
+}
+
 // As when gasho-daemon is killed: nothing in it ends nvidia-smi then.
 #[cfg(target_os = "linux")]
 #[test]
