@@ -123,6 +123,18 @@ mod with_tokio {
     use crate::{ipc, unix_socket};
 
     #[tokio::test]
+    async fn a_pair_carries_lines_both_ways() {
+        let (a, b) = ipc::LocalStream::pair().unwrap();
+        let ((a_read, mut a_write), (b_read, mut b_write)) = (a.into_split(), b.into_split());
+        a_write.write_all(b"to b\n").await.unwrap();
+        b_write.write_all(b"to a\n").await.unwrap();
+        let (mut a_lines, mut b_lines) = (BufReader::new(a_read).lines(), BufReader::new(b_read).lines());
+        let heard = async { (a_lines.next_line().await.unwrap(), b_lines.next_line().await.unwrap()) };
+        let heard = tokio::time::timeout(Duration::from_secs(10), heard).await.unwrap();
+        assert_eq!(heard, (Some("to a".into()), Some("to b".into())));
+    }
+
+    #[tokio::test]
     async fn a_connection_carries_lines_both_ways_and_ends_when_one_side_closes() {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("a.sock");

@@ -547,9 +547,14 @@ mod with_tokio {
         /// Two ends of a connection that no file names.
         pub fn pair() -> io::Result<(LocalStream, LocalStream)> {
             let name = super::new_name();
-            let ours = server(instance(&name, true)?)?;
+            let ours = instance(&name, true)?;
             let theirs = open(&name)?.ok_or(io::ErrorKind::ConnectionRefused)?;
-            Ok((LocalStream::over(Pipe::Server(ours)), LocalStream::client(theirs)?))
+            // Only now: tokio takes a listener's end that nobody has connected to for one that nothing can be read from
+            // or written to, until it is waited for with `connect`.
+            Ok((
+                LocalStream::over(Pipe::Server(server(ours)?)),
+                LocalStream::client(theirs)?,
+            ))
         }
 
         pub fn into_split(self) -> (OwnedReadHalf, OwnedWriteHalf) {
