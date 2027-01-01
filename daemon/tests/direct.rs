@@ -284,7 +284,8 @@ impl Screen {
             Ok(Message::Close(f)) => Some(f.map_or((1005, String::new()), |f| (f.code.into(), f.reason.to_string()))),
             Ok(_) => None,
             Err(tungstenite::Error::Io(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => None,
-            Err(_) => Some((1006, String::new())),
+            // No close: it broke off, and why.
+            Err(e) => Some((1006, e.to_string())),
         }
     }
 
@@ -316,8 +317,16 @@ impl Screen {
         }
     }
 
+    /// The close. What came before it is read without a pause, as a screen does: a Unix socket of macOS holds 8 KB, and
+    /// gasho-daemon does not wait long for the rest to be read before it goes on.
     fn closed(&mut self) -> (u16, String) {
-        until("the direct way to close", || self.read())
+        let end = Instant::now() + WAIT;
+        loop {
+            if let Some(close) = self.read() {
+                return close;
+            }
+            assert!(Instant::now() < end, "timed out waiting for the direct way to close");
+        }
     }
 
     /// The result of what is asked with a requestId.

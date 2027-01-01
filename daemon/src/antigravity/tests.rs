@@ -3518,10 +3518,12 @@ async fn a_session_that_cannot_be_opened_with_the_orchestration_tools_goes_on_wi
 
 // ---- why agy does not switch (4rtofl/Gasho.Daemon#637) ----
 
-/// What the log has once agy has refused to switch what each of `lines` tells of, as it says `why`.
+/// What the log has once agy has refused to switch what each of `lines` tells of, as it says `why`: in words of this
+/// test's own, as the sessions of the tests that run meanwhile have the same id.
 async fn refusals_logged(why: &str, lines: [String; 3]) {
     // The mode's is the last.
-    until(|| !shown_with(&lines[2]).is_empty()).await;
+    let last = format!("{} {why}", lines[2]);
+    until(|| !shown_with(&last).is_empty()).await;
     for line in lines {
         assert_logged(
             &format!("{line} {why}"),
@@ -3600,6 +3602,7 @@ async fn a_model_agy_has_no_longer_is_not_named_in_the_files_of_the_log_as_its_s
     let line = format!(
         "could not set the model of Antigravity's session {id} again このモデルは、この Antigravity にありません"
     );
-    until(|| !shown_with(&line).is_empty()).await;
-    assert_logged(&format!("{line}：wingtip-1"), &format!("{line}：…"));
+    let shown = format!("{line}：wingtip-1");
+    until(|| !shown_with(&shown).is_empty()).await;
+    assert_logged(&shown, &format!("{line}：…"));
 }
