@@ -49,9 +49,25 @@ pub fn stdout_is_file() -> bool {
 }
 
 /// Whether what is written to `out` goes to a plain file.
-#[cfg(any(unix, windows))]
+#[cfg(unix)]
 fn is_plain(out: &File) -> bool {
     out.metadata().is_ok_and(|m| m.is_file())
+}
+
+/// Whether what is written to `out` goes to a plain file. Windows gives a pipe the information of a file, so it is asked
+/// what the handle is of.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn is_plain(out: &File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+
+    const FILE_TYPE_DISK: u32 = 1;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileType(file: *mut std::ffi::c_void) -> u32;
+    }
+    // SAFETY: the handle is open while `out` is borrowed, and is only asked about.
+    unsafe { GetFileType(out.as_raw_handle()) == FILE_TYPE_DISK }
 }
 
 #[cfg(test)]
