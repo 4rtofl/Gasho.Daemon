@@ -378,7 +378,11 @@ pub fn on_hub_asleep(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
 /// session.fork: of the sessions of the other agents, the others' parts answer.
 pub fn fork_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, session_id: str, move name: Option<str>, chrome: Option<bool>, move account: Option<str>, move to: ReplyTo) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C } {
     if codex_has(d, session_id) || acp_has(d, session_id) {
-        answer_request(mut d, mut l, move to, failed("unported: the sessions of Codex and the agents over ACP cannot be forked"))
+        if codex_has(d, session_id) {
+            d.codex.asked.push(.Fork { id: session_id.clone(), name: move name, chrome: chrome == .Some(true), account: move account, to: move to })
+        } else {
+            answer_request(mut d, mut l, move to, failed("unported: the sessions of the agents over ACP cannot be forked"))
+        }
         return
     }
     spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.Fork { id: session_id.clone(), name: move name, chrome: chrome, account: move account, to: move to }))
@@ -406,7 +410,11 @@ pub fn resume_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
         }
     }
     if codex_has(d, session_id) || acp_has(d, session_id) {
-        answer_request(mut d, mut l, move to, failed("unported: the sessions of Codex and the agents over ACP cannot be resumed"))
+        if codex_has(d, session_id) {
+            d.codex.asked.push(.Resume { id: session_id.clone(), account: move account, to: move to })
+        } else {
+            answer_request(mut d, mut l, move to, failed("unported: the sessions of the agents over ACP cannot be resumed"))
+        }
         return
     }
     let open = tracked_index(d, session_id).is_some()

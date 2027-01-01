@@ -75,7 +75,8 @@ pub fn start(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Stdio, std.
 
 /// The accounts of the agents in the capabilities: Codex's and Antigravity's while they are installed.
 pub fn capability_accounts(d: gasho.daemon.Daemon, claude: bool) -> gasho.proto.MachineAccounts {
-    d.accounts.book.machine(claude, d.accounts.waiting.codex_here, d.accounts.waiting.agy_here)
+    // Codex's accounts go with Codex as it was found, whether or not it runs.
+    d.accounts.book.machine(claude, d.accounts.waiting.codex_here || d.codex.info.is_some(), d.accounts.waiting.agy_here)
 }
 
 /// The models Claude Code offers the default account, for new sessions (each account's are in `accounts`).

@@ -11,6 +11,8 @@ namespace gasho.codex.rpc
 
 /// How long a request may take; starting a thread loads its settings and plugins.
 pub const REQUEST_TIMEOUT_MS: u64 = 60000
+/// How long a request asked for later waits for an ordinary one to follow.
+const LATER_MS: u64 = 100
 /// How long the app-server may take to answer our close.
 const CLOSE_WAIT_MS: u64 = 5000
 const CONNECT_WITHIN_MS: u64 = 60000
@@ -64,6 +66,8 @@ priv struct Answer {
 
 priv linear enum Cmd {
     Request { method: str, params: gasho.json.Value, reply: std.sync.Sink<Answer> }
+    /// A request written right after the next ordinary one (or LATER_MS from now, if none comes).
+    Later { method: str, params: gasho.json.Value, reply: std.sync.Sink<Answer> }
     /// A message to send as it is.
     Send(str)
     Close
@@ -108,6 +112,9 @@ pub fn Rpc.same(a: Rpc, b: Rpc) -> bool { a.state == b.state }
 priv fn release_cmd(move c: Cmd) needs { gasho.c.C } {
     match move c {
         .Request { method: _, params: _, reply } => {
+            answer(move reply, Answer { result: .None, error: .Some(closed(LOST)) })
+        }
+        .Later { method: _, params: _, reply } => {
             answer(move reply, Answer { result: .None, error: .Some(closed(LOST)) })
         }
         .Send(_) => {}
@@ -165,6 +172,55 @@ pub fn Rpc.request(r: Rpc, method: str, move params: gasho.json.Value) -> gasho.
         .Ok(a) => {
             if a.error is .Some(e) { fail e.clone() }
             match a.result { .Some(v) => v.clone(), .None => gasho.json.Value.Null }
+        }
+        .Err(_) => { fail closed(LOST) }
+    }
+}
+
+/// A request that waits for the caller's next one: what Codex is asked in the background once connected goes out after
+/// what the one who connected asks first, as in the Rust version (a task spawned there runs when its spawner waits).
+/// `answer_of` gives its answer.
+pub fn Rpc.request_later(r: Rpc, method: str, move params: gasho.json.Value) -> Asked needs { gasho.c.C } {
+    let ch = std.sync.Channel.unbounded<Answer>()
+    let sink = ch.sink()
+    if r.open() {
+        let _ = r.put(Cmd.Later { method: method.clone(), params: move params, reply: move sink })
+    } else {
+        sink.release()
+    }
+    Asked { ch: move ch }
+}
+
+/// A request written at once, whose answer is taken later (`answer_of`).
+pub fn Rpc.request_now(r: Rpc, method: str, move params: gasho.json.Value) -> Asked needs { gasho.c.C } {
+    let ch = std.sync.Channel.unbounded<Answer>()
+    let sink = ch.sink()
+    if r.open() {
+        let _ = r.put(Cmd.Request { method: method.clone(), params: move params, reply: move sink })
+    } else {
+        sink.release()
+    }
+    Asked { ch: move ch }
+}
+
+pub linear struct Asked {
+    ch: std.sync.Channel<Answer>
+}
+
+/// Gives up the answer.
+pub fn Asked.forget(move a: Asked) {
+    let Asked { ch } = move a
+    ch.close_drain({ move x => let _ = x })
+}
+
+pub fn Asked.answer_of(move a: Asked) -> gasho.json.Value needs { gasho.c.C } fails { RpcError } {
+    let Asked { ch } = move a
+    let got = try ch.recv()
+    ch.close_drain({ move x => let _ = x })
+    match got {
+        .Ok(x) => {
+            if x.error is .Some(e) { fail e.clone() }
+            match x.result { .Some(v) => v.clone(), .None => gasho.json.Value.Null }
         }
         .Err(_) => { fail closed(LOST) }
     }
@@ -402,21 +458,69 @@ priv fn drop_pending(move v: Vec<Pending>) {
 
 priv fn talk(mut ws: gasho.ws.Socket, hear: Hear, cmd: std.sync.Channel<Cmd>, wake: std.os.Fd, me: Rpc, mut waiting: Vec<Pending>, mut next_id: u64, mut closing_by: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
     ws.watch(wake.borrow())?
+    let later: Vec<Cmd> = Vec.new()
+    let later_due: u64 = 0
+    // What waits is dropped with the connection, which answers each that it was lost.
+    match try run(mut ws, hear, cmd, wake, me, mut waiting, mut next_id, mut closing_by, mut later, mut later_due) {
+        .Ok(_) => { drop_later(move later) }
+        .Err(e) => {
+            drop_later(move later)
+            fail e
+        }
+    }
+}
+
+priv fn drop_later(move v: Vec<Cmd>) needs { gasho.c.C } {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move c => release_cmd(move c) })
+    }
+}
+
+priv fn write_request(mut ws: gasho.ws.Socket, mut waiting: Vec<Pending>, mut next_id: u64, move method: str, move params: gasho.json.Value, move reply: std.sync.Sink<Answer>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+    let id = next_id
+    next_id += 1
+    let o = gasho.json.object_new()
+    o.set("id", gasho.json.num(id.to_i64()))
+    o.set_str("method", method)
+    o.set("params", move params)
+    let text = gasho.json.write(o)
+    waiting.push(Pending { id: id, method: move method, due: gasho.net.after_ms(REQUEST_TIMEOUT_MS), reply: move reply })
+    ws.send_text(text)?
+}
+
+priv fn write_later(mut ws: gasho.ws.Socket, mut waiting: Vec<Pending>, mut next_id: u64, mut later: Vec<Cmd>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+    let first: Vec<Cmd> = Vec.new()
+    while later.try_pop() is .Some(c) { first.push(move c) }
+    let failed: Option<gasho.net.Bad> = .None
+    while first.try_pop() is .Some(c) {
+        match move c {
+            .Later { method, params, reply } => {
+                match try { write_request(mut ws, mut waiting, mut next_id, move method, move params, move reply)? } {
+                    .Ok(_) => {}
+                    .Err(e) => { failed = .Some(e) }
+                }
+            }
+            other => release_cmd(move other)
+        }
+    }
+    drop_later(move first)
+    if failed is .Some(e) { fail e }
+}
+
+priv fn run(mut ws: gasho.ws.Socket, hear: Hear, cmd: std.sync.Channel<Cmd>, wake: std.os.Fd, me: Rpc, mut waiting: Vec<Pending>, mut next_id: u64, mut closing_by: u64, mut later: Vec<Cmd>, mut later_due: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
     loop {
         // What is asked of us first, so that an answer given while hearing goes out before more is heard.
         loop {
             let c = match cmd.try_recv() { .Ok(c) => c, .Err(_) => break }
             match move c {
                 .Request { method, params, reply } => {
-                    let id = next_id
-                    next_id += 1
-                    let o = gasho.json.object_new()
-                    o.set("id", gasho.json.num(id.to_i64()))
-                    o.set_str("method", method)
-                    o.set("params", move params)
-                    let text = gasho.json.write(o)
-                    waiting.push(Pending { id: id, method: move method, due: gasho.net.after_ms(REQUEST_TIMEOUT_MS), reply: move reply })
-                    ws.send_text(text)?
+                    write_request(mut ws, mut waiting, mut next_id, move method, move params, move reply)?
+                    write_later(mut ws, mut waiting, mut next_id, mut later)?
+                }
+                .Later { method, params, reply } => {
+                    if later.is_empty() { later_due = gasho.net.after_ms(LATER_MS) }
+                    later.push(Cmd.Later { method: move method, params: move params, reply: move reply })
                 }
                 .Send(text) => { ws.send_text(text)? }
                 .Close => {
@@ -437,6 +541,7 @@ priv fn talk(mut ws: gasho.ws.Socket, hear: Hear, cmd: std.sync.Channel<Cmd>, wa
         }
         let until = if closing_by != 0 { closing_by } else { gasho.net.after_ms(3600000) }
         let deadline = until
+        if !later.is_empty() && later_due < deadline { deadline = later_due }
         for p in waiting {
             if p.due < deadline { deadline = p.due }
         }
@@ -446,6 +551,7 @@ priv fn talk(mut ws: gasho.ws.Socket, hear: Hear, cmd: std.sync.Channel<Cmd>, wa
             .Timeout => {
                 if closing_by != 0 && std.sys.Clock.now() >= closing_by { return }
                 time_out(mut waiting)
+                if !later.is_empty() && std.sys.Clock.now() >= later_due { write_later(mut ws, mut waiting, mut next_id, mut later)? }
             }
         }
     }

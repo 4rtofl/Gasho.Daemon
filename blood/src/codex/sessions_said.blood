@@ -524,9 +524,9 @@ pub fn Sessions.take_read_limits(s: Sessions, connection: u64, answer: Option<ga
 
 /// Reads the plan's usage limits on the connection. Codex may tell none (a login with an API key) or fail to read
 /// them: the sessions then go on without them.
-pub fn Sessions.read_limits(s: Sessions, rpc: gasho.codex.rpc.Rpc, connection: u64) needs { std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+pub fn Sessions.read_limits(s: Sessions, connection: u64, move asked: gasho.codex.rpc.Asked) needs { std.sys.Clock, std.sys.Stdio, gasho.c.C } {
     let answer: Option<gasho.json.Value> = .None
-    match try rpc.request("account/rateLimits/read", gasho.json.Value.Null) {
+    match try { asked.answer_of()? } {
         .Ok(v) => { answer = .Some(move v) }
         .Err(e) => gasho.util.log("Codex did not tell the usage limits of its plan ${e.message}")
     }
