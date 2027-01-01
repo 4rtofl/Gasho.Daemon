@@ -36,8 +36,27 @@ SPDX-License-Identifier: MPL-2.0
 
 - `register --server` の URL の読み取りに失敗したときの文は、知らない scheme の他は `http: invalid format` にまとめています
   （`http://[::1` は、Rust 版は `http: invalid authority`）
-- `codex-sessions/348`（つなぎ直しの直後の `model/list` と `turn/start` の順）は、`zig-codex.md` に書いた違いのままです
-- 突き合わせの全部の場面は、この結合のあとには流していません（後の統合で流します）
+- macOS はコンパイルまでです。本物の Antigravity・Qwen Code・Codex は動かしていません
+
+## 突き合わせと試験（最後に流した結果）
+
+- `zig build test`：2343 件中 2223 件が通り、120 件は skip、失敗と漏れの報告はありません
+- `--release=safe`、`check -Dtarget=aarch64-macos`：成功
+- 突き合わせの全 331 場面（Zig の daemon ＋ Rust の代役）：326 件が 1 回目で、5 件（`browser/input`、`codex-sessions/222`、
+  `codex-sessions/312`、`managed/595`、`tokens/26`）が流し直しで通り、不合格は 0 件
+
+## 突き合わせで直した差
+
+- `/model` の一覧から読んだモデル名が、`capabilities` に出ていませんでした（起動時の models.json のままだった）
+- モデル名を読みに行くとき、API 接続のセッションを除いていませんでした
+- 保留していた hook を判断なしで離す返事が、きっかけの hook の返事より先に届くことがありました。離される側は 5 ms 待ってから
+  書きます（`core/hooks.zig`）
+- `codex-sessions/348`：つなぎ直しで溜まっていた入力は、接続直後の読み込みを積んだあとに送ります（`Rpc.reads_queued`）
+
+## unported の残りと持ち主
+
+ありません（`grep -rn unported zig/src` は 0 件、`status/tests-*.tsv` の `unported` の行も 0 件。表の合計は ported 2268・
+skipped 70・conformance 2）。
 
 ## 気をつけること
 

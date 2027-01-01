@@ -40,7 +40,7 @@ core は各作業の `area.zig` だけを呼びます。
 | `onControl(d, arena, op, req) ?json.Value` | 制御ソケット（`gasho-daemon <command>`） |
 | `onHook(d, arena, received) ?hooks.Hold` | hook（`session` だけ） |
 
-どの `type` がどの作業のものかは `core/daemon.zig` の `onHubMessage` の switch にあります。全部の型を並べてあるので、プロトコルに型が増えるとコンパイルが落ちます。`codex` と `agents` は、自分のセッション宛ての `session.*` を先に受けます（今は何も受けません）。
+どの `type` がどの作業のものかは `core/daemon.zig` の `onHubMessage` の switch にあります。全部の型を並べてあるので、プロトコルに型が増えるとコンパイルが落ちます。`codex` と `agents` は、自分のセッション宛ての `session.*` を先に受けます。
 
 状態は `area.State` に持たせ、`Daemon` のフィールドから使います。
 
