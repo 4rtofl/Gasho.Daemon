@@ -1,0 +1,925 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// plugin-host/tests/host.rs: the tests themselves (what they use is in host_tests.blood). Where the Rust test keeps a
+// part starting with a pipe for its component, these take the turn to compile (Rig.hold), as a part is starting until
+// it is compiled; the host reads the component's file at once here.
+
+namespace gasho.pluginhost
+
+const TIMED_OUT_ERR: str = "{\"err\":\"時間がかかりすぎたので止めました。\"}"
+const TRAPPED_SAID: str = "プラグインの中でエラーが起きたので、止まりました（wasm trap: wasm `unreachable` instruction executed）。"
+
+test "a hub part is started with init and run and said running" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            assert eq(r.call("inits", "{}"), "1")
+            // run is a task of its own beside the calls: it has begun, once, soon after.
+            let until = std.sys.Clock.now() + 20000000000
+            loop {
+                let runs = r.call("runs", "{}")
+                if eq(runs, "1") { break }
+                assert eq(runs, "0")
+                assert std.sys.Clock.now() < until
+                r.sleep(50)
+            }
+            // The compiled code it loads is in a folder only this user can enter.
+            assert dir_mode("${tmp.path()}/cache") == 448
+            let info = r.call("info", "{}")
+            assert eq(at(info, "id"), "\"probe\"")
+            assert eq(at(info, "version"), "\"1.0.0\"")
+            assert eq(at(info, "api"), "\"2.3\"")
+            assert eq(at(info, "settings"), "{\"mode\":\"a\"}")
+            let data = r.data_dir("probe")
+            assert eq(at(info, "dataDir"), qs(data))
+            assert dir_mode(data) == 448
+
+            r.send("{\"type\":\"plugin.settings\",\"plugin\":\"probe\",\"settings\":{\"mode\":\"b\"}}")
+            r.send("{\"type\":\"plugin.shared\",\"plugin\":\"probe\",\"key\":\"k\",\"value\":2}")
+            r.sleep(300)
+            assert eq(at(r.call("info", "{}"), "settings"), "{\"mode\":\"b\"}")
+            assert eq(at(r.call("shared-get", "{\"key\":\"k\"}"), "value"), "2")
+            let changed = r.call("changed", "{}")
+            assert has_item(changed, "{\"what\":\"settings\",\"key\":null}")
+            assert has_item(changed, "{\"what\":\"shared\",\"key\":\"k\"}")
+
+            // A component whose bytes are not those of its SHA-256 does not run: failed, with why.
+            let path = r.file("bad.wasm", bytes_of("not this one"))
+            let line = r.start_line("2.0", "bad", path, gasho.wasm.sha256_hex(bytes), "\"version\":\"1.0.0\",\"settings\":{},\"shared\":{}")
+            r.send(line)
+            let st = r.state("bad", "failed")
+            assert !(st.str_at("error") ?? "".clone()).is_empty()
+            // So does one for a plugin API it does not serve.
+            let path = r.file("new.wasm", bytes)
+            let line = r.start_line("2.99", "new", path, gasho.wasm.sha256_hex(bytes), "\"version\":\"1.0.0\",\"settings\":{},\"shared\":{}")
+            r.send(line)
+            let _ = r.state("new", "failed")
+
+            // plugin.stop ends it; it is no longer listed.
+            r.send("{\"type\":\"plugin.stop\",\"plugin\":\"probe\"}")
+            let until = std.sys.Clock.now() + 10000000000
+            loop {
+                let m = r.take("type", "plugin.status", 10000)
+                if state_in(arr(at(m, "plugins")), "probe") is .None { break }
+                assert std.sys.Clock.now() < until
+            }
+            let a = r.call_of("probe", "info", "{}")
+            assert a.get("err") is .Some(_)
+            r.close()
+        }
+    }
+}
+
+test "hub parts for 2 2 and 2 3 run and one for 2 4 does not" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            for api in ["2.2", "2.3"] {
+                let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+                defer tmp.close() catch { _ => {} }
+                let r = rig(tmp.path())
+                r.send(DAEMONS)
+                let _ = r.start_for(api.clone(), "probe", "1.0.0", bytes, "{}")
+                let _ = r.state("probe", "running")
+                let info = r.call("info", "{}")
+                assert eq(at(info, "api"), "\"2.3\"")
+                let t = r.draw("v", page("ok", 2))
+                assert eq(at(t, "revision"), "2") && t.get("error") is .None
+                r.close()
+            }
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path())
+            let _ = r.start_for("2.4", "probe", "1.0.0", bytes, "{}")
+            let st = r.state("probe", "failed")
+            assert st.str_at("error") == .Some("この gasho-plugin-host は plugin API 2.4 の hub part を動かせません（2.3 まで）。".clone())
+            r.close()
+        }
+    }
+}
+
+test "methods are called with the caller and answered within their time" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let id = r.ask("probe", "echo", "{\"a\":1}", 15000, "\"caller\":\"app\",\"write\":true")
+            let echo = at(r.answer(id, 20000), "ok")
+            assert eq(at(echo, "params"), "{\"a\":1}")
+            assert eq(at(echo, "caller"), "\"app\"") && eq(at(echo, "kind"), "\"write\"")
+            assert at(echo, "machine").is_null()
+            assert eq(at(r.call("echo", "{}"), "kind"), "\"read\"")
+            assert eq(r.call_of("probe", "fail", "{}"), "{\"err\":\"probe: failed\"}")
+
+            // Past timeoutMs: an error, at once, while the call goes on in the part.
+            let started = std.sys.Clock.now()
+            let id = r.ask("probe", "sleep", "{\"ms\":5000}", 1000, "")
+            assert eq(r.answer(id, 4000), TIMED_OUT_ERR)
+            assert std.sys.Clock.now() - started < 3000000000
+            // Code that runs past it is stopped, and the part starts again.
+            let id = r.ask("probe", "spin", "{}", 5000, "")
+            assert eq(r.answer(id, 15000), TIMED_OUT_ERR)
+            let _ = r.state("probe", "failed")
+            let _ = r.state("probe", "running")
+            assert eq(r.call("inits", "{}"), "1")
+            r.close()
+        }
+    }
+}
+
+test "daemons call goes to gasho hub and its answer back" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let id = r.ask("probe", "daemons-call", "{\"machine\":\"m1\",\"method\":\"meaning\",\"params\":{\"w\":1}}", 15000, "")
+            let call = r.take("type", "daemons.call", 10000)
+            assert eq(at(call, "plugin"), "\"probe\"") && eq(at(call, "machine"), "\"m1\"") && eq(at(call, "method"), "\"meaning\"") && eq(at(call, "params"), "{\"w\":1}")
+            r.send("{\"type\":\"daemons.result\",\"requestId\":${jt(at(call, "requestId"))},\"result\":{\"ok\":true}}")
+            assert eq(r.answer(id, 10000), "{\"ok\":{\"result\":{\"ok\":true}}}")
+
+            // An error of gasho-hub is the part's user error.
+            let id = r.ask("probe", "daemons-call", "{\"machine\":\"m2\",\"method\":\"meaning\"}", 15000, "")
+            let call = r.take("type", "daemons.call", 10000)
+            r.send("{\"type\":\"daemons.result\",\"requestId\":${jt(at(call, "requestId"))},\"error\":\"つながっていません。\"}")
+            assert eq(r.answer(id, 10000), "{\"ok\":{\"user\":\"つながっていません。\"}}")
+
+            // daemons.all, sessions and worktrees are what gasho-hub told, each for this plugin.
+            let d = r.call("daemons", "{}")
+            assert eq(at(d, "all"), "[{\"id\":\"m1\",\"name\":\"one\",\"online\":true,\"pluginVersion\":\"1.0.0\"},{\"id\":\"m2\",\"name\":\"two\",\"online\":false,\"pluginVersion\":null}]")
+            assert eq(at(d, "sessions"), "[{\"id\":\"s1\",\"machine\":\"m1\",\"cwd\":\"/w/a\",\"status\":\"idle\",\"agent\":\"claude\",\"profile\":null},{\"id\":\"s2\",\"machine\":\"m2\",\"cwd\":\"/w/b\",\"status\":\"busy\",\"agent\":\"codex\",\"profile\":null}]")
+            assert eq(at(d, "worktrees"), "[{\"machine\":\"m1\",\"path\":\"/w/a\",\"branch\":\"main\",\"sessions\":[\"s1\"]}]")
+            r.send("{\"type\":\"daemons\",\"machines\":[],\"sessions\":[],\"worktrees\":[]}")
+            r.sleep(300)
+            let changed = r.call("changed", "{}")
+            for what in ["machines", "sessions", "worktrees"] {
+                assert has_item(changed, "{\"what\":\"$what\",\"key\":null}")
+            }
+            assert eq(at(r.call("daemons", "{}"), "all"), "[]")
+            r.close()
+        }
+    }
+}
+
+fn newer_daemons(agent: str) -> str {
+    "{\"type\":\"daemons\",\"machines\":[{\"id\":\"m1\",\"name\":\"one\",\"online\":true,\"plugins\":{\"probe\":\"1.0.0\"},\"agents\":[{\"id\":\"$agent\",\"status\":\"resting\",\"canLaunch\":true,\"operations\":[\"model\",\"juggle\"],\"models\":[]}],\"profiles\":[\"chat\",\"poem\"]}],\"sessions\":[{\"machine\":\"m1\",\"sessionId\":\"s1\",\"agent\":\"$agent\",\"cwd\":\"/w/a\",\"status\":\"dreaming\",\"profile\":\"poem\"}],\"worktrees\":[{\"machine\":\"m1\",\"path\":\"/w/a\",\"sessions\":[\"s1\"]}]}"
+}
+
+fn told_counts(v: gasho.json.Value) -> (u64, u64) {
+    let m: u64 = 0
+    let s: u64 = 0
+    for c in arr(v) {
+        if c.str_at("what") == .Some("machines".clone()) { m += 1 }
+        if c.str_at("what") == .Some("sessions".clone()) { s += 1 }
+    }
+    (m, s)
+}
+
+test "values of a newer working server reach the part as they came" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            r.send(newer_daemons("newer"))
+            // A status the WIT does not name is "unknown" there.
+            let want = "[{\"id\":\"s1\",\"machine\":\"m1\",\"cwd\":\"/w/a\",\"status\":\"unknown\",\"agent\":\"newer\",\"profile\":\"poem\"}]"
+            let said = gasho.json.Value.Null
+            for i in 0..200 {
+                said = r.call("daemons", "{}")
+                if eq(at(said, "sessions"), want) { break }
+                r.sleep(50)
+            }
+            assert eq(at(said, "sessions"), want)
+            assert eq(at(nth(at(said, "all"), 0), "id"), "\"m1\"")
+            assert eq(at(nth(at(said, "worktrees"), 0), "path"), "\"/w/a\"")
+
+            let (bm, bs) = told_counts(r.call("changed", "{}"))
+            r.send(newer_daemons("newest"))
+            let told = false
+            for i in 0..200 {
+                let (m, s) = told_counts(r.call("changed", "{}"))
+                if m > bm && s > bs {
+                    told = true
+                    break
+                }
+                r.sleep(50)
+            }
+            assert told
+            r.close()
+        }
+    }
+}
+
+test "a hub part reads what 2 2 added to sessions and working servers" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            r.send("{\"type\":\"daemons\",\"machines\":[{\"id\":\"m1\",\"name\":\"one\",\"online\":true,\"plugins\":{},\"agents\":[{\"id\":\"codex\",\"status\":\"available\",\"canLaunch\":true,\"operations\":[\"model\",\"juggle\"],\"models\":[{\"id\":\"gpt-a\",\"name\":\"GPT A\",\"efforts\":[\"low\",\"high\"],\"defaultEffort\":\"low\"},{\"id\":\"gpt-b\",\"name\":\"GPT B\",\"efforts\":[]}]},{\"id\":\"newer\",\"status\":\"resting\",\"canLaunch\":false,\"operations\":[],\"models\":[]}],\"profiles\":[\"chat\",\"poem\"]},{\"id\":\"m2\",\"name\":\"two\",\"online\":true,\"plugins\":{}}],\"sessions\":[{\"machine\":\"m1\",\"sessionId\":\"s1\",\"cwd\":\"/w\",\"status\":\"busy\",\"title\":\"表を直す\",\"startedAt\":1000,\"lastActivityAt\":2000,\"pendingInputs\":3,\"background\":2,\"awaiting\":\"CI の結果\",\"previousSessionIds\":[\"s-old\"],\"model\":\"Opus 5.5\"},{\"machine\":\"m2\",\"sessionId\":\"s2\",\"cwd\":\"/w\",\"status\":\"idle\"}],\"worktrees\":[]}")
+            let machines = r.call("machines", "{}")
+            assert eq(machines, "[{\"id\":\"m1\",\"agents\":[{\"id\":\"codex\",\"status\":\"available\",\"canLaunch\":true,\"operations\":[\"model\",\"juggle\"],\"models\":[{\"id\":\"gpt-a\",\"name\":\"GPT A\",\"efforts\":[\"low\",\"high\"],\"defaultEffort\":\"low\"},{\"id\":\"gpt-b\",\"name\":\"GPT B\",\"efforts\":[],\"defaultEffort\":null}]},{\"id\":\"newer\",\"status\":\"resting\",\"canLaunch\":false,\"operations\":[],\"models\":[]}],\"profiles\":[\"chat\",\"poem\"]},{\"id\":\"m2\",\"agents\":[],\"profiles\":[]}]")
+            let sessions = r.call("sessions-more", "{}")
+            assert eq(sessions, "[{\"id\":\"s1\",\"status\":\"busy\",\"title\":\"表を直す\",\"startedAt\":1000,\"lastActivityAt\":2000,\"pendingInputs\":3,\"background\":2,\"awaiting\":\"CI の結果\",\"previousIds\":[\"s-old\"],\"model\":\"Opus 5.5\"},{\"id\":\"s2\",\"status\":\"idle\",\"title\":null,\"startedAt\":null,\"lastActivityAt\":null,\"pendingInputs\":0,\"background\":0,\"awaiting\":null,\"previousIds\":[],\"model\":null}]")
+            r.close()
+        }
+    }
+}
+
+test "a call of a daemon part has its summary and its own time" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let call = "{\"machine\":\"m1\",\"method\":\"relabel\",\"params\":{\"n\":17},\"summary\":\"#17 のラベルを変える\",\"timeoutMs\":700}"
+            let id = r.ask("probe", "daemons-call-with", call, 15000, "")
+            let asked = r.take("type", "daemons.call", 10000)
+            assert eq(at(asked, "method"), "\"relabel\"") && eq(at(asked, "params"), "{\"n\":17}") && eq(at(asked, "summary"), "\"#17 のラベルを変える\"") && eq(at(asked, "timeoutMs"), "700")
+            r.send("{\"type\":\"daemons.result\",\"requestId\":${jt(at(asked, "requestId"))},\"result\":1}")
+            assert eq(r.answer(id, 10000), "{\"ok\":{\"result\":1}}")
+
+            // Not answered.
+            let began = std.sys.Clock.now()
+            let a = r.call("daemons-call-with", call)
+            assert a.str_at("user") is .Some(_)
+            assert std.sys.Clock.now() - began >= 700000000
+
+            // With no options set, as daemons.call.
+            let _ = r.sent("daemons.call")
+            let _ = r.ask("probe", "daemons-call-with", "{\"machine\":\"m1\",\"method\":\"relabel\"}", 15000, "")
+            let asked = r.take("type", "daemons.call", 10000)
+            assert at(asked, "params").is_null()
+            assert asked.get("summary") is .None && asked.get("timeoutMs") is .None
+            r.close()
+        }
+    }
+}
+
+test "a hub part sets its settings through gasho hub" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let p = "{\"key\":\"words\",\"value\":[\"a\",\"b\"]}"
+            let id = r.ask("probe", "set-setting", p, 15000, "")
+            let m = r.take("type", "plugin.setting.set", 10000)
+            assert eq(at(m, "plugin"), "\"probe\"") && eq(at(m, "key"), "\"words\"") && eq(at(m, "value"), "[\"a\",\"b\"]")
+            r.send("{\"type\":\"plugin.setting.result\",\"requestId\":${jt(at(m, "requestId"))}}")
+            assert eq(r.answer(id, 10000), "{\"ok\":{}}")
+
+            let id = r.ask("probe", "set-setting", p, 15000, "")
+            let m = r.take("type", "plugin.setting.set", 10000)
+            r.send("{\"type\":\"plugin.setting.result\",\"requestId\":${jt(at(m, "requestId"))},\"error\":\"長すぎます。\"}")
+            assert eq(r.answer(id, 10000), "{\"ok\":{\"user\":\"長すぎます。\"}}")
+            r.close()
+        }
+    }
+}
+
+test "a hub part has only its data dir and no environment network or commands" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let inside = "${r.data_dir("probe")}/note.txt"
+            let w = r.call("write", "{\"path\":${qs(inside)},\"text\":\"hi\"}")
+            assert eq(at(w, "text"), "\"hi\"")
+            let outside = r.file("secret.txt", bytes_of("secret"))
+            let a = r.call("read", "{\"path\":${qs(outside)}}")
+            assert a.str_at("error") is .Some(_)
+            let a = r.call("read", "{\"path\":\"/etc/passwd\"}")
+            assert a.str_at("error") is .Some(_)
+            let up = "${r.data_dir("probe")}/../x.txt"
+            let a = r.call("write", "{\"path\":${qs(up)},\"text\":\"x\"}")
+            assert a.str_at("error") is .Some(_)
+            assert !gasho.fsx.exists("${tmp.path()}/data/x.txt")
+
+            assert eq(at(r.call("env", "{}"), "vars"), "[]")
+
+            let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+            let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+            defer std.sys.Net.close_quiet(move listener)
+            assert port != 0u16
+            let c = r.call("connect", "{\"addr\":\"127.0.0.1:$port\"}")
+            assert c.str_at("error") is .Some(_)
+            let l = r.call("lookup", "{\"host\":\"localhost\"}")
+            assert l.str_at("error") is .Some(_)
+
+            // Commands and gh are not given at all: a component that imports them (a daemon part) does not start.
+            if component_of("GASHO_WASM_PROBE") is .Some(daemon) {
+                let _ = r.start_plugin("daemon-part", "1.0.0", daemon, "{}")
+                let st = r.state("daemon-part", "failed")
+                assert !(st.str_at("error") ?? "".clone()).is_empty()
+            }
+            r.close()
+        }
+    }
+}
+
+test "a part that fails or never ends leaves the others running" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let _ = r.start_plugin("other", "1.0.0", bytes, "{}")
+            let _ = r.state("other", "running")
+
+            let spin = r.ask("probe", "spin", "{}", 5000, "")
+            r.sleep(500)
+            // The other answers while the probe spins.
+            let echo = r.ask("other", "echo", "{\"b\":1}", 15000, "")
+            assert eq(at(at(r.answer(echo, 3000), "ok"), "params"), "{\"b\":1}")
+            assert eq(r.answer(spin, 15000), TIMED_OUT_ERR)
+            let _ = r.state("probe", "failed")
+            let _ = r.state("probe", "running")
+
+            // A part that traps fails with why, starts again later; the other goes on.
+            assert r.call_of("probe", "panic", "{}").get("err") is .Some(_)
+            assert eq(at(at(r.call_of("other", "echo", "{}"), "ok"), "caller"), "\"app\"")
+            let _ = r.state("probe", "failed")
+            let _ = r.state("probe", "running")
+            assert eq(r.call("inits", "{}"), "1")
+            r.close()
+        }
+    }
+}
+
+test "a call from a daemon part reaches the methods with its working server" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let id = r.ask("probe", "echo", "{\"x\":1}", 15000, "\"caller\":\"daemon\",\"machine\":\"m1\",\"sessionId\":\"s1\"")
+            let echo = at(r.answer(id, 20000), "ok")
+            assert eq(at(echo, "caller"), "\"daemon\"")
+            assert eq(at(echo, "machine"), "\"m1\"")
+            assert eq(at(at(echo, "session"), "id"), "\"s1\"")
+            assert eq(at(at(echo, "session"), "cwd"), "\"/w/a\"")
+            r.close()
+        }
+    }
+}
+
+test "a new version takes the calls and the old one answers its own" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let slow = r.ask("probe", "sleep", "{\"ms\":4000}", 30000, "")
+            r.sleep(300)
+            let v2 = other_version(bytes, "2")
+            let sha2 = r.start_plugin("probe", "2.0.0", v2, "{}")
+            let until = std.sys.Clock.now() + 120000000000
+            loop {
+                let m = r.take("type", "plugin.status", 120000)
+                if state_in(arr(at(m, "plugins")), "probe") is .Some(s) {
+                    if s.str_at("state") == .Some("running".clone()) && s.str_at("sha256") == .Some(sha2.clone()) { break }
+                }
+                assert std.sys.Clock.now() < until
+            }
+            assert eq(at(r.call("info", "{}"), "version"), "\"2.0.0\"")
+            assert eq(r.answer(slow, 10000), "{\"ok\":{\"slept\":4000}}")
+            r.close()
+        }
+    }
+}
+
+test "a version taken back while it started does not run" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let sha = gasho.wasm.sha256_hex(bytes)
+            let v2 = other_version(bytes, "2")
+            // Compiled before: one that is not is not even compiled (the next test).
+            let _ = r.start_plugin("other", "2.0.0", v2, "{}")
+            let _ = r.state("other", "running")
+            r.send_held(v2, "\"version\":\"2.0.0\",\"settings\":{\"mode\":\"b\"},\"shared\":{\"k\":2}")
+            let _ = r.start_plugin("probe", "1.0.1", bytes, "{\"mode\":\"b\"}")
+            // Messages are taken in the order they came: the answer says that plugin.start was.
+            assert eq(at(r.call("info", "{}"), "version"), "\"1.0.1\"")
+            // The one of the two that is stopped leaves its file.
+            let data = r.data_dir("probe")
+            let until = std.sys.Clock.now() + 120000000000
+            while !gasho.fsx.exists("$data/stopped-1.0.1") && !gasho.fsx.exists("$data/stopped-2.0.0") {
+                assert std.sys.Clock.now() < until
+                r.sleep(50)
+            }
+            assert gasho.fsx.exists("$data/stopped-2.0.0")
+            let info = r.call("info", "{}")
+            assert eq(at(info, "version"), "\"1.0.1\"") && eq(at(info, "settings"), "{\"mode\":\"b\"}")
+            assert r.state("probe", "running").str_at("sha256") == .Some(sha.clone())
+            r.close()
+        }
+    }
+}
+
+test "a version taken back before it was compiled is not compiled" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let v2 = other_version(bytes, "2")
+            r.hold()
+            r.send_held(v2, "\"version\":\"2.0.0\",\"settings\":{},\"shared\":{}")
+            let _ = r.start_plugin("probe", "1.0.0", bytes, "{\"mode\":\"a\"}")
+            assert eq(at(r.call("info", "{}"), "version"), "\"1.0.0\"")
+            r.let_go()
+            r.sleep(500)
+            // An empty component, which has none of the exports: it fails once it is compiled, after the one before.
+            let empty: Vec<u8> = [0u8, 'a', 's', 'm', 13u8, 0u8, 1u8, 0u8]
+            let _ = r.start_plugin("empty", "1.0.0", empty, "{}")
+            let _ = r.state("empty", "failed")
+            let cache = gasho.wasm.ComponentCache.new("${tmp.path()}/cache")
+            let key = if r.h.engine is .Some(e) { e.compat_key() } else { "".clone() }
+            assert cache.has_compiled(key, gasho.wasm.sha256_hex(bytes))
+            assert !cache.has_compiled(key, gasho.wasm.sha256_hex(v2))
+            assert r.state_of("probe").str_at("state") == .Some("running".clone())
+            r.close()
+        }
+    }
+}
+
+test "what changes while a hub part starts reaches it" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path())
+            let rest = "\"settings\":{\"mode\":\"a\"},\"shared\":{\"kept\":1,\"changed\":1,\"removed\":1}"
+            r.hold()
+            r.send_held(bytes, "\"version\":\"1.0.0\",$rest")
+            // The same component, named by another version.
+            r.send_held(bytes, "\"version\":\"1.0.1\",$rest")
+            r.send("{\"type\":\"plugin.settings\",\"plugin\":\"probe\",\"settings\":{\"mode\":\"b\"}}")
+            r.send("{\"type\":\"plugin.shared\",\"plugin\":\"probe\",\"key\":\"changed\",\"value\":2}")
+            r.send("{\"type\":\"plugin.shared\",\"plugin\":\"probe\",\"key\":\"added\",\"value\":3}")
+            r.send("{\"type\":\"plugin.shared\",\"plugin\":\"probe\",\"key\":\"removed\"}")
+            assert r.call_of("probe", "info", "{}").get("err") is .Some(_)
+            r.let_go()
+            let _ = r.state("probe", "running")
+            let info = r.call("info", "{}")
+            assert eq(at(info, "version"), "\"1.0.1\"")
+            assert eq(at(info, "settings"), "{\"mode\":\"b\"}")
+            assert eq(at(r.call("shared-get", "{\"key\":\"kept\"}"), "value"), "1")
+            assert eq(at(r.call("shared-get", "{\"key\":\"changed\"}"), "value"), "2")
+            assert eq(at(r.call("shared-get", "{\"key\":\"added\"}"), "value"), "3")
+            assert at(r.call("shared-get", "{\"key\":\"removed\"}"), "value").is_null()
+            let told: Vec<str> = Vec.new()
+            for t in r.told() {
+                let what = t.str_at("what") ?? "".clone()
+                let key = t.str_at("key") ?? "".clone()
+                told.push("$what $key")
+            }
+            told.sort()
+            let all = "".clone()
+            for t in told { all = "$all$t;" }
+            assert all == "settings ;shared added;shared changed;shared removed;"
+            r.close()
+        }
+    }
+}
+
+test "a hub part is told nothing when nothing changed while it started" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path())
+            let more = "\"version\":\"1.0.0\",\"settings\":{\"mode\":\"a\"},\"shared\":{\"k\":1}"
+            r.hold()
+            r.send_held(bytes, more)
+            r.send_held(bytes, more)
+            r.send("{\"type\":\"plugin.settings\",\"plugin\":\"probe\",\"settings\":{\"mode\":\"a\"}}")
+            r.send("{\"type\":\"plugin.shared\",\"plugin\":\"probe\",\"key\":\"k\",\"value\":1}")
+            assert r.call_of("probe", "info", "{}").get("err") is .Some(_)
+            r.let_go()
+            let _ = r.state("probe", "running")
+            assert r.told().len() == 0
+            r.close()
+        }
+    }
+}
+
+test "views contributions and shared values go over the socket" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE_2_1") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let app = "{\"kind\":\"web\",\"revision\":1,\"narrow\":false,\"settings\":{}}"
+            r.send("{\"type\":\"plugin.view.render\",\"requestId\":\"v1\",\"plugin\":\"probe\",\"instance\":\"i1\",\"view\":{\"slot\":\"page\",\"id\":\"ok\",\"app\":$app}}")
+            let t = r.take("requestId", "v1", 10000)
+            assert eq(at(t, "type"), "\"plugin.view.tree\"")
+            assert eq(at(t, "revision"), "1")
+            let nodes = at(at(t, "tree"), "nodes")
+            assert eq(at(at(at(nth(nodes, 0), "part"), "val"), "text"), "\"instance i1\"")
+            assert eq(at(at(at(nth(nodes, 1), "part"), "val"), "text"), "\"slot page\"")
+
+            r.send("{\"type\":\"plugin.view.event\",\"requestId\":\"e1\",\"plugin\":\"probe\",\"instance\":\"i1\",\"event\":{\"action\":\"toast\",\"key\":\"k1\",\"value\":{\"tag\":\"none\"}}}")
+            let res = r.take("requestId", "e1", 10000)
+            assert eq(at(res, "type"), "\"plugin.view.result\"")
+            assert eq(at(res, "screen"), "[{\"type\":\"toast\",\"message\":\"probe: k1\"}]")
+
+            r.send("{\"type\":\"plugin.view.render\",\"requestId\":\"v2\",\"plugin\":\"probe\",\"instance\":\"i2\",\"view\":{\"slot\":\"page\",\"id\":\"ahead\",\"app\":$app}}")
+            let t = r.take("requestId", "v2", 10000)
+            assert t.str_at("error") is .Some(_) && t.get("tree") is .None
+
+            r.send("{\"type\":\"plugin.view.contributions\",\"requestId\":\"c1\",\"plugin\":\"probe\",\"place\":\"session-categories\",\"app\":$app}")
+            let t = r.take("requestId", "c1", 10000)
+            let nodes = at(at(t, "tree"), "nodes")
+            assert arr(nodes).len() == 3
+            // As before 2.2, which added to the group of revision 2 only.
+            assert eq(at(nth(nodes, 2), "part"), "{\"tag\":\"group\",\"val\":{\"id\":\"all\",\"title\":\"all\",\"collapsed\":false,\"children\":[0,1]}}")
+            assert eq(at(at(nth(nodes, 0), "part"), "val"), "{\"machine\":\"m1\",\"sessionId\":\"s1\"}")
+
+            let _ = r.call("invalidate", "{\"instance\":\"i1\"}")
+            let m = r.take("type", "plugin.view.invalidate", 5000)
+            assert eq(at(m, "plugin"), "\"probe\"") && eq(at(m, "instance"), "\"i1\"")
+            let _ = r.call("refresh", "{}")
+            let m = r.take("type", "plugin.view.refresh", 5000)
+            assert eq(at(m, "plugin"), "\"probe\"")
+            r.close_view("i1")
+
+            let id = r.ask("probe", "shared-set", "{\"key\":\"k\",\"value\":3}", 15000, "")
+            let set = r.take("type", "plugin.shared.set", 5000)
+            assert eq(at(set, "plugin"), "\"probe\"") && eq(at(set, "key"), "\"k\"") && eq(at(set, "value"), "3")
+            r.send("{\"type\":\"plugin.shared.result\",\"requestId\":${jt(at(set, "requestId"))}}")
+            assert eq(r.answer(id, 10000), "{\"ok\":{}}")
+            assert eq(at(r.call("shared-get", "{\"key\":\"k\"}"), "value"), "3")
+            r.close()
+        }
+    }
+}
+
+test "a view closed while its handler waits is dropped once the handler ends" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        for variable in ["GASHO_HUB_PROBE_2_1", "GASHO_HUB_PROBE"] {
+            if component_of(variable.clone()) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+                defer tmp.close() catch { _ => {} }
+                let r = running_probe(tmp.path(), bytes)
+                for v in ["v1", "v2"] {
+                    let t = r.draw(v.clone(), page("ok", 2))
+                    assert t.get("tree") is .Some(_)
+                }
+                let waiting = r.event("v1", "wait")
+                r.answers("waiting", "1")
+                r.close_view("v1")
+                // For the screen it is closed at once.
+                let toast = r.event("v1", "toast")
+                assert r.view_answer(toast).str_at("error") == .Some(NO_VIEW.clone())
+                let toast = r.event("v2", "toast")
+                assert eq(at(r.view_answer(toast), "screen"), "[{\"type\":\"toast\",\"message\":\"probe: k\"}]")
+                r.answers("dropped", "[]")
+
+                let _ = r.call("go", "{}")
+                assert eq(at(r.view_answer(waiting), "screen"), "[{\"type\":\"toast\",\"message\":\"waited: v1\"}]")
+                r.answers("dropped", "[\"v1\"]")
+                // With no call under way, it is dropped at once.
+                r.close_view("v2")
+                r.answers("dropped", "[\"v1\",\"v2\"]")
+                r.close()
+            }
+        }
+    }
+}
+
+test "a close that comes right after a render leaves no view" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        for variable in ["GASHO_HUB_PROBE_2_1", "GASHO_HUB_PROBE"] {
+            if component_of(variable.clone()) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+                defer tmp.close() catch { _ => {} }
+                let r = running_probe(tmp.path(), bytes)
+                let drawing: Vec<str> = Vec.new()
+                for i in 0..50 {
+                    let id = r.render("v$i", page("ok", 2))
+                    r.close_view("v$i")
+                    drawing.push(id)
+                }
+                // Each was drawn before its close, and dropped then, or never.
+                let made: u64 = 0
+                for i in 0..50 {
+                    let a = r.view_answer(drawing[i])
+                    if a.get("tree") is .Some(_) {
+                        made += 1
+                    } else {
+                        assert a.str_at("error") == .Some(gasho.wasm.CLOSED.clone())
+                    }
+                    let toast = r.event("v$i", "toast")
+                    assert r.view_answer(toast).str_at("error") == .Some(NO_VIEW.clone())
+                }
+                let dropped: u64 = 0
+                for n in 0..200 {
+                    dropped = arr(r.call("dropped", "{}")).len()
+                    if dropped == made { break }
+                    r.sleep(50)
+                }
+                assert dropped == made
+                // Asked for after the close, it is made.
+                assert r.draw("v0", page("ok", 2)).get("tree") is .Some(_)
+                let toast = r.event("v0", "toast")
+                assert at(r.view_answer(toast), "error").is_null()
+                r.close()
+            }
+        }
+    }
+}
+
+const OLD_APP_SAID: str = "このプラグインの画面を出すには、Gasho を新しいバージョンに更新してください。"
+
+test "hub parts draw with the parts they were built with" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        for revision in [1u64, 2u64] {
+            if component_of(if revision == 1 { "GASHO_HUB_PROBE_2_1" } else { "GASHO_HUB_PROBE" }) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+                defer tmp.close() catch { _ => {} }
+                let r = running_probe(tmp.path(), bytes)
+                let t = r.draw("v", page("ok", 2))
+                assert eq(at(t, "revision"), "$revision") && t.get("error") is .None
+                let old = r.draw("old", page_in("gpui", "ok", 1))
+                if revision == 1 {
+                    assert old.get("tree") is .Some(_)
+                    r.close()
+                    continue
+                }
+                assert old.str_at("error") == .Some(OLD_APP_SAID.clone()) && old.get("tree") is .None
+                for app_revision in [1u64, 2u64] {
+                    let id = r.new_id()
+                    r.send("{\"type\":\"plugin.view.contributions\",\"requestId\":\"$id\",\"plugin\":\"probe\",\"place\":\"sidebar-badges\",\"app\":{\"kind\":\"gpui\",\"revision\":$app_revision,\"narrow\":false,\"settings\":{}}}")
+                    let t = r.view_answer(id)
+                    if app_revision == 1 {
+                        assert t.str_at("error") == .Some(OLD_APP_SAID.clone())
+                    } else {
+                        assert t.str_at("error") is .None
+                    }
+                }
+                let bad = r.draw("bad", page("header-twice", 2))
+                assert bad.str_at("error") is .Some(_) && bad.get("tree") is .None
+                let none = r.draw("none", page("none", 2))
+                assert eq(at(none, "tree"), "{\"nodes\":[],\"fill\":false}")
+                r.close()
+            }
+        }
+    }
+}
+
+test "gasho web is told to open gasho canary for the second parts only" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        let not_on_web = "このプラグインの画面は、Gasho.Web では出せません。Gasho Canary で開いてください。"
+        for drawn in [true, false] {
+            if component_of(if drawn { "GASHO_HUB_PROBE_2_1" } else { "GASHO_HUB_PROBE" }) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+                defer tmp.close() catch { _ => {} }
+                let r = running_probe(tmp.path(), bytes)
+                let answers: Vec<str> = Vec.new()
+                for kind in ["web", "gpui"] {
+                    let revision: u64 = if kind == "web" { 1u64 } else { 2u64 }
+                    let id = r.new_id()
+                    r.send("{\"type\":\"plugin.view.contributions\",\"requestId\":\"$id\",\"plugin\":\"probe\",\"place\":\"session-categories\",\"app\":{\"kind\":\"$kind\",\"revision\":$revision,\"narrow\":false,\"settings\":{}}}")
+                    let added = r.view_answer(id)
+                    let view = r.draw("v", page_in(kind.clone(), "ok", revision))
+                    for t in [added, view] {
+                        if drawn {
+                            assert t.get("tree") is .Some(_)
+                        } else if kind == "web" {
+                            assert at(t, "revision").is_null() && at(t, "tree").is_null() && t.str_at("error") == .Some(not_on_web.clone())
+                        }
+                        answers.push("${jt(at(t, "revision"))} ${jt(at(t, "tree"))} ${jt(at(t, "error"))}")
+                    }
+                }
+                if drawn {
+                    assert answers[0] == answers[2] && answers[1] == answers[3]
+                }
+                r.close()
+            }
+        }
+    }
+}
+
+test "a view of the second parts is told what changed and asks its screen" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = rig(tmp.path())
+            r.send(DAEMONS)
+            let path = r.file("probe.wasm", bytes)
+            let sha = gasho.wasm.sha256_hex(bytes)
+            let line = r.start_line("2.2", "probe", path, sha, "\"version\":\"1.0.0\",\"settings\":{},\"shared\":{},\"permissions\":[\"session.input\"]")
+            r.send(line)
+            let _ = r.state("probe", "running")
+            let _ = r.draw("v1", page("ok", 2))
+            let _ = r.draw("v1", page("ok", 2))
+            let changed_view = "{\"slot\":\"page\",\"id\":\"ok\",\"params\":{\"a\":\"b\"},\"app\":{\"kind\":\"web\",\"revision\":2,\"narrow\":false,\"settings\":{},\"kept\":{\"sort\":\"new\"}},\"drafts\":[\"k\"]}"
+            let _ = r.draw("v1", changed_view)
+            let _ = r.draw("v1", changed_view)
+            let seen = r.call("seen", "{}")
+            let kinds = "".clone()
+            for s in arr(seen) {
+                match s {
+                    .Obj(m) => kinds = "$kinds${m.keys_view()[0]};"
+                    _ => {}
+                }
+            }
+            assert kinds == "new;render;render;update;render;render;"
+            let update = at(nth(seen, 3), "update")
+            assert eq(at(update, "params"), "{\"a\":\"b\"}") && eq(at(update, "kept"), "\"new\"") && eq(at(update, "drafts"), "[\"k\"]")
+
+            let a = r.act("v1", "echo", "{\"tag\":\"texts\",\"val\":[\"a\",\"b\"]}")
+            assert at(nth(at(a, "screen"), 0), "message").as_str() == .Some("{\"texts\":[\"a\",\"b\"]}".clone())
+            let a = r.act("v1", "send-input", "{\"tag\":\"none\"}")
+            assert eq(at(a, "screen"), "[{\"type\":\"send-input\",\"machine\":\"m1\",\"sessionId\":\"s1\",\"text\":\"text\"}]")
+            let a = r.act("v1", "end-terminal", "{\"tag\":\"none\"}")
+            assert (a.str_at("error") ?? "".clone()).ends_with("terminal")
+            // The same component with other permissions: taken as it runs.
+            let line = r.start_line("2.2", "probe", path, sha, "\"version\":\"1.0.0\",\"settings\":{},\"shared\":{},\"permissions\":[\"terminal\"]")
+            r.send(line)
+            let a = r.act("v1", "end-terminal", "{\"tag\":\"none\"}")
+            assert eq(at(nth(at(a, "screen"), 0), "type"), "\"end-terminal\"")
+            let a = r.act("v1", "send-input", "{\"tag\":\"none\"}")
+            assert (a.str_at("error") ?? "".clone()).ends_with("session.input")
+
+            let a = r.act("v1", "later", "{\"tag\":\"none\"}")
+            assert eq(at(a, "screen"), "[]")
+            let _ = r.call("go", "{}")
+            let m = r.take("type", "plugin.view.screen", 5000)
+            assert eq(m, "{\"type\":\"plugin.view.screen\",\"plugin\":\"probe\",\"instance\":\"v1\",\"actions\":[{\"type\":\"toast\",\"message\":\"later: v1\"}]}")
+            r.close_view("v1")
+            r.answers("dropped", "[\"v1\"]")
+            let there = r.call("screen-of", "{\"instance\":\"v1\"}")
+            assert eq(there, "false")
+            for k in r.kept {
+                assert k.str_at("type") != .Some("plugin.view.screen".clone())
+            }
+            r.close()
+        }
+    }
+}
+
+test "an answer too large for gasho hub is an error and the other parts go on" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let _ = r.start_plugin("other", "1.0.0", bytes, "{}")
+            let _ = r.state("other", "running")
+            assert eq(r.call_of("probe", "big", "{\"mb\":9}"), "{\"err\":\"答えが大きすぎます（JSON にして 8MB まで）。\"}")
+            let echo = at(r.call_of("other", "echo", "{\"n\":1}"), "ok")
+            assert eq(at(echo, "params"), "{\"n\":1}")
+            // The part that answered it goes on too, and what fits goes whole.
+            let big = r.call("big", "{\"mb\":7}")
+            assert (big.as_str() ?? "".clone()).len() == 7340032
+            r.close()
+        }
+    }
+}
+
+test "a long error of a part that does not start is cut in plugin status" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            let _ = r.start_plugin("bad", "1.0.0", bytes, "{\"initErrorMb\":9}")
+            let st = r.state("bad", "failed")
+            assert st.str_at("error") == .Some("x".repeat(2000))
+            assert r.state_of("probe").str_at("state") == .Some("running".clone())
+            r.close()
+        }
+    }
+}
+
+test "a part that panics is told of in one line" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        for variable in ["GASHO_HUB_PROBE_2_1", "GASHO_HUB_PROBE"] {
+            if component_of(variable.clone()) is .Some(bytes) {
+                let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+                defer tmp.close() catch { _ => {} }
+                let r = rig(tmp.path())
+                r.send(DAEMONS)
+                let _ = r.start_plugin("probe", "1.0.0", bytes, "{}")
+                // In a view's handler: beside the button that was pressed.
+                let _ = r.state("probe", "running")
+                assert r.draw("i1", page("ok", 2)).get("tree") is .Some(_)
+                let a = r.act("i1", "panic", "{\"tag\":\"none\"}")
+                assert a.str_at("error") == .Some(TRAPPED_SAID.clone())
+                assert r.state("probe", "failed").str_at("error") == .Some(TRAPPED_SAID.clone())
+                // In a method.
+                let _ = r.state("probe", "running")
+                assert eq(r.call_of("probe", "panic", "{}"), "{\"err\":${qs(TRAPPED_SAID)}}")
+                assert r.state("probe", "failed").str_at("error") == .Some(TRAPPED_SAID.clone())
+                // In init.
+                let _ = r.start_plugin("bad", "1.0.0", bytes, "{\"initPanic\":true}")
+                assert r.state("bad", "failed").str_at("error") == .Some(TRAPPED_SAID.clone())
+
+                for said in ["probe: its hub part stopped", "bad: its hub part does not run"] {
+                    assert r.log.contains("plugin $said: error while executing at wasm backtrace:\n")
+                }
+                r.close()
+            }
+        }
+    }
+}
+
+test "a shared value of more than 64 kb is an error and is not sent" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            // As JSON, with its quotes: 64 KB and a byte.
+            let over = "x".repeat(65535)
+            let a = r.call("shared-set", "{\"key\":\"k\",\"value\":\"$over\"}")
+            assert eq(a, "{\"user\":\"値が大きすぎます（64KB まで）。\"}")
+            assert r.sent("plugin.shared.set").len() == 0
+
+            let most = "x".repeat(65534)
+            let id = r.ask("probe", "shared-set", "{\"key\":\"k\",\"value\":\"$most\"}", 15000, "")
+            let set = r.take("type", "plugin.shared.set", 5000)
+            r.send("{\"type\":\"plugin.shared.result\",\"requestId\":${jt(at(set, "requestId"))}}")
+            assert eq(r.answer(id, 10000), "{\"ok\":{}}")
+            r.close()
+        }
+    }
+}
+
+test "too much given to daemons call is an error and is not sent" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            // Numbers that are longer once read and written again: 3 MB as the part gives them, more than 8 MiB as sent.
+            let grows = "[1e15${",1e15".repeat(600000)}]"
+            let huge = "x".repeat(5242880)
+            for p in ["{\"machine\":\"m1\",\"method\":\"m\",\"params\":\"$huge\"}", "{\"machine\":\"m1\",\"method\":\"$huge\",\"params\":null}", "{\"machine\":\"m1\",\"method\":\"m\",\"raw\":${qs(grows)}}"] {
+                let a = r.call("daemons-call", p.clone())
+                assert eq(a, "{\"user\":\"渡す値が大きすぎます（1 回の呼び出しで 4MB まで）。\"}")
+            }
+            assert r.sent("daemons.call").len() == 0
+
+            // What gasho-hub itself refuses, in its own words, still goes to it.
+            let mib = "x".repeat(1048576)
+            let id = r.ask("probe", "daemons-call", "{\"machine\":\"m1\",\"method\":\"m\",\"params\":\"$mib\"}", 15000, "")
+            let call = r.take("type", "daemons.call", 10000)
+            r.send("{\"type\":\"daemons.result\",\"requestId\":${jt(at(call, "requestId"))},\"result\":1}")
+            assert eq(r.answer(id, 10000), "{\"ok\":{\"result\":1}}")
+            r.close()
+        }
+    }
+}
+
+test "views invalidated again and again are told of once each at a time" {
+    provide { std.sys.Host, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+        if component_of("GASHO_HUB_PROBE") is .Some(bytes) {
+            let tmp = std.test.TempDir.new_in("/tmp", "gph")?
+            defer tmp.close() catch { _ => {} }
+            let r = running_probe(tmp.path(), bytes)
+            assert r.draw("i1", page("ok", 2)).get("tree") is .Some(_)
+            assert r.draw("i2", page("ok", 2)).get("tree") is .Some(_)
+            let began = std.sys.Clock.now()
+            let _ = r.call("redraw", "{\"instances\":[\"i1\",\"i2\",\"none\"],\"times\":5000}")
+            r.sleep(gasho.wasm.REDRAW_GATHER_MS * 10)
+            let told = r.sent("plugin.view.invalidate")
+            let refreshed = r.sent("plugin.view.refresh").len()
+            let most = 1 + (std.sys.Clock.now() - began) / 1000000 / gasho.wasm.REDRAW_GATHER_MS
+            let one: u64 = 0
+            let two: u64 = 0
+            for m in told {
+                if m.str_at("instance") == .Some("i1".clone()) { one += 1 }
+                if m.str_at("instance") == .Some("i2".clone()) { two += 1 }
+            }
+            for n in [one, two, refreshed] {
+                assert n >= 1 && n <= most
+            }
+            assert one + two == told.len()
+
+            // One that was closed is not told of, and one more asked later is.
+            r.close_view("i1")
+            r.answers("dropped", "[\"i1\"]")
+            let _ = r.call("redraw", "{\"instances\":[\"i1\",\"i2\"],\"times\":1}")
+            r.sleep(gasho.wasm.REDRAW_GATHER_MS * 10)
+            let told = r.sent("plugin.view.invalidate")
+            assert told.len() == 1
+            assert eq(told[0], "{\"type\":\"plugin.view.invalidate\",\"plugin\":\"probe\",\"instance\":\"i2\"}")
+            r.close()
+        }
+    }
+}

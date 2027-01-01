@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// redraws.rs's tests. The wait is the host's timer: started when the ask says so.
+
+namespace gasho.wasm
+
+priv fn told_as_text(mut r: Redraws) -> str {
+    let out = "".clone()
+    for x in r.tell() {
+        match x {
+            .Contributions => out = "${out}c;"
+            .View { instance } => out = "$out$instance;"
+        }
+    }
+    out
+}
+
+test "what is asked again and again is told once and the last one always is" {
+    let r = Redraws.new()
+    let timers: u64 = 0
+    for i in 0..10000 {
+        if r.view("v1") { timers += 1 }
+        if r.contributions() { timers += 1 }
+        if r.view("v2") { timers += 1 }
+    }
+    assert timers == 1
+    assert told_as_text(mut r) == "c;v1;v2;"
+    // Once more after they were told: told again, and nothing more comes.
+    assert r.view("v2")
+    assert told_as_text(mut r) == "v2;"
+    assert told_as_text(mut r) == ""
+}
+
+test "what is asked without a pause is told all along" {
+    let r = Redraws.new()
+    let step = REDRAW_GATHER_MS / 3
+    let due: u64 = 0
+    let told: u64 = 0
+    let waiting = false
+    for i in 0..100 {
+        let now = i * step
+        if waiting && now >= due {
+            told += r.tell().len()
+            waiting = false
+        }
+        if r.view("v1") {
+            due = now + REDRAW_GATHER_MS
+            waiting = true
+        }
+    }
+    assert told >= 20 && told <= 34
+}

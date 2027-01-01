@@ -112,6 +112,8 @@ struct Compile {
     serial: u64
     sha: str
     bytes: Vec<u8>
+    /// What it was started with: what changes while it is compiled is told to it once it runs.
+    start: Start
 }
 
 /// A plugin.view.render, made after the messages that came with it (a close that follows holds).
@@ -767,13 +769,13 @@ fn Host.begin(mut h: Host, start: Start, serial: u64) needs { gasho.wasm.Shim, g
     let cache = gasho.wasm.ComponentCache.new(h.cache_dir)
     let compiled = cache.load_compiled(engine, start.sha256)
     if compiled != 0 {
-        h.instantiate(start.plugin, serial, compiled)
+        h.instantiate(start.plugin, serial, compiled, start.clone())
         return
     }
     h.next_tag += 1
     let tag = h.next_tag
     let size = bytes.len()
-    let _ = h.compiles.put(tag, Compile { plugin: start.plugin.clone(), serial: serial, sha: start.sha256.clone(), bytes: move bytes })
+    let _ = h.compiles.put(tag, Compile { plugin: start.plugin.clone(), serial: serial, sha: start.sha256.clone(), bytes: move bytes, start: start.clone() })
     if h.turns.ask(size, tag) { h.compile(tag) }
 }
 
@@ -826,7 +828,7 @@ fn Host.compiled(mut h: Host, tag: u64, component: u64, error: Option<str>) need
                 if h.engine is .Some(engine) {
                     gasho.wasm.ComponentCache.new(h.cache_dir).keep_compiled(engine, c.sha, component)
                     h.log("plugin ${c.plugin}: compiled its hub part")
-                    h.instantiate(c.plugin, c.serial, component)
+                    h.instantiate(c.plugin, c.serial, component, c.start.clone())
                 }
             } else if h.engine is .Some(engine) {
                 engine.component_free(component)
@@ -876,18 +878,16 @@ priv fn exports_iface(info: gasho.json.Value, prefix: str) -> bool {
     }
 }
 
-fn Host.instantiate(mut h: Host, plugin: str, serial: u64, component: u64) needs { gasho.wasm.Shim, std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+fn Host.instantiate(mut h: Host, plugin: str, serial: u64, component: u64, start: Start) needs { gasho.wasm.Shim, std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let engine = match h.engine {
         .Some(e) => e
         .None => { return }
     }
-    let start = match h.slot.get_view(plugin) {
-        .Some(s) => s.start.clone()
-        .None => {
-            engine.component_free(component)
-            return
-        }
+    if !h.slot.contains(plugin) {
+        engine.component_free(component)
+        return
     }
+    let start = start.clone()
     let info = engine.info(component)
     let revision = gasho.wasm.ui_revision(info)
     match try gasho.wasm.make_private_dir(start.data_dir) {

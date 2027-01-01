@@ -1,0 +1,93 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// lib.rs's and errors.rs's tests (and tests/errors.rs's words, on the facts the shim gives of a trap).
+
+namespace gasho.wasm
+
+test "the apis served" {
+    assert serves("2.0")
+    assert serves("2.1")
+    assert serves("2.2")
+    assert serves("2.3")
+    assert !serves("2.4")
+    assert !serves("1.31")
+    assert !serves("2")
+    assert !serves("x")
+}
+
+test "the wit is of its own version" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let wit = std.sys.Fs.read_text("../wasm-host/wit/plugin.wit")?
+        assert wit.contains("package gasho:plugin@$WIT;")
+    }
+}
+
+test "what a plugin knows" {
+    assert since("2.1", "2.1")
+    assert since("2.10", "2.9")
+    assert !since("2.0", "2.1")
+    assert !since("x", "2.1")
+}
+
+test "an error is cut only when it is long" {
+    assert cut("") == ""
+    assert cut("offline") == "offline"
+    let most = "長".repeat(MAX_ERROR)
+    assert cut(most) == most
+    assert cut("${most}い") == most
+}
+
+const TRAPPED_WORDS: str = "プラグインの中でエラーが起きたので、止まりました（wasm trap: wasm `unreachable` instruction executed）。"
+const BACKTRACE_WORDS: str = "error while executing at wasm backtrace:\n"
+
+priv fn guest_trap() -> Trap {
+    Trap { exceeded: false, cut: false, copied: false, guest: true, root_cause: "wasm trap: wasm `unreachable` instruction executed".clone(), message: "${BACKTRACE_WORDS}    0: trap: wasm trap: wasm `unreachable` instruction executed".clone(), args: false, closed: false }
+}
+
+test "a trap is told in one line and logged with where it was" {
+    let w = Why.ended(guest_trap())
+    assert w.said == TRAPPED_WORDS
+    assert w.logged.starts_with(BACKTRACE_WORDS)
+    assert w.logged.ends_with("wasm `unreachable` instruction executed")
+}
+
+test "a trap as the part starts is told the same" {
+    let w = Why.not_started(guest_trap())
+    assert w.said == TRAPPED_WORDS
+    assert w.logged.contains(BACKTRACE_WORDS)
+}
+
+test "a component that cannot be started says what it lacks" {
+    let e = Trap { exceeded: false, cut: false, copied: false, guest: false, root_cause: "x".clone(), message: "component imports instance `missing`, but a matching implementation was not found in the linker".clone(), args: false, closed: false }
+    let w = Why.not_started(e)
+    assert w.said.starts_with("component を始められませんでした：")
+    assert w.said.contains("missing")
+    assert w.logged == w.said
+}
+
+test "the limits keep their words" {
+    let e = guest_trap()
+    e.exceeded = true
+    assert Why.ended(e).said == MEMORY_EXCEEDED
+    assert Why.ended(e).logged == MEMORY_EXCEEDED
+    assert Why.not_started(e).said == MEMORY_EXCEEDED
+    let t = guest_trap()
+    t.cut = true
+    assert Why.ended(t).said == TIMED_OUT
+    assert Why.ended(t).logged == TIMED_OUT
+    let c = guest_trap()
+    c.copied = true
+    assert Why.ended(c).said == COPIED_TOO_MUCH
+    assert Why.ended(c).logged == COPIED_TOO_MUCH
+}
+
+test "a cause of several lines is told by its first" {
+    let e = guest_trap()
+    e.root_cause = "the cause\nmore of it".clone()
+    e.message = "around it: the cause\nmore of it".clone()
+    let w = Why.ended(e)
+    assert w.said == "プラグインの中でエラーが起きたので、止まりました（the cause）。"
+    assert w.logged == "around it: the cause\nmore of it"
+}

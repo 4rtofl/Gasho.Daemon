@@ -1,0 +1,461 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// plugin-host/tests/host.rs: the host, spoken to in lines of JSON (HubToPluginHost, PluginHostToHub) and run in this
+// process, with the Rust version's hub part (plugin-host/probe, built for wasm32-wasip3 and named by GASHO_HUB_PROBE).
+// Without it the tests pass, saying so; with CI set they fail.
+
+namespace gasho.pluginhost
+
+const HUB_MAX_LINE: u64 = 8388608
+const HELD: u64 = 4611686018427387904
+
+struct Rig {
+    h: Host
+    dir: str
+    /// Lines read and not looked at yet.
+    unread: Vec<str>
+    /// Messages looked at and not taken.
+    kept: Vec<gasho.json.Value>
+    /// The last plugin.status.
+    status: Vec<gasho.json.Value>
+    log: str
+    next: u64
+}
+
+fn component_of(name: str) -> Option<Vec<u8>> needs { std.sys.Fs, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    match gasho.c.env_non_empty(name) {
+        .Some(p) => match try std.sys.Fs.read(p) {
+            .Ok(b) => .Some(move b)
+            .Err(_) => {
+                assert false
+                .None
+            }
+        }
+        .None => {
+            assert gasho.c.env_non_empty("CI") is .None
+            std.sys.Stdio.eprintln("no $name: the component is not run (plugin-host/README.md)")
+            .None
+        }
+    }
+}
+
+/// The same component with other bytes (a custom section at its end), so another SHA-256: another version.
+fn other_version(bytes: Vec<u8>, tag: str) -> Vec<u8> {
+    let name = "gasho-test"
+    let out = bytes.clone()
+    out.push(0u8)
+    out.push((1 + name.len() + tag.len()).to_u8())
+    out.push(name.len().to_u8())
+    for i in 0..name.len() { out.push(name.byte(i)) }
+    for i in 0..tag.len() { out.push(tag.byte(i)) }
+    out
+}
+
+fn js(s: str) -> gasho.json.Value {
+    match try gasho.json.parse(s) {
+        .Ok(v) => v
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+fn jt(v: gasho.json.Value) -> str {
+    gasho.json.write(v)
+}
+
+fn qs(s: str) -> str {
+    gasho.json.write(gasho.json.text(s))
+}
+
+fn at(v: gasho.json.Value, key: str) -> gasho.json.Value {
+    v.get(key) ?? gasho.json.Value.Null
+}
+
+fn nth(v: gasho.json.Value, i: u64) -> gasho.json.Value {
+    match v {
+        .Arr(a) => if i < a.len() { a[i].clone() } else { gasho.json.Value.Null }
+        _ => gasho.json.Value.Null
+    }
+}
+
+fn arr(v: gasho.json.Value) -> Vec<gasho.json.Value> {
+    match v {
+        .Arr(a) => a.clone()
+        _ => Vec.new()
+    }
+}
+
+/// Whether the value is this JSON (objects whatever their order).
+fn eq(v: gasho.json.Value, json: str) -> bool {
+    v.same(js(json))
+}
+
+fn has_item(v: gasho.json.Value, json: str) -> bool {
+    let want = js(json)
+    for x in arr(v) {
+        if x.same(want) { return true }
+    }
+    false
+}
+
+/// A host as gasho-hub meets it: its first message (hello) is read already.
+fn rig(dir: str) -> Rig needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let r = Rig { h: Host.new("$dir/cache"), dir: dir.clone(), unread: Vec.new(), kept: Vec.new(), status: Vec.new(), log: "".clone(), next: 0 }
+    r.h.hello()
+    let hello = r.take("type", "hello", 10000)
+    assert eq(at(hello, "api"), "\"2.3\"")
+    assert !(hello.str_at("version") ?? "".clone()).is_empty()
+    r
+}
+
+/// One turn of the host's main loop, without waiting.
+fn Rig.pump(mut r: Rig) needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    r.h.events()
+    r.h.fire()
+    r.h.draw_deferred()
+    r.h.events()
+    for line in r.h.logs { r.log = "${r.log}$line\n" }
+    r.h.logs.clear()
+    for line in r.h.out { r.unread.push(line.clone()) }
+    r.h.out.clear()
+}
+
+fn Rig.idle(r: Rig) needs { std.sys.Clock, gasho.wasm.Shim, gasho.c.C } {
+    let wait = min_u64(r.h.wait_ms() ?? 5u64, 5u64)
+    let fds: Vec<i32> = [r.h.event_fd()]
+    let events: Vec<i32> = [1i32]
+    let _ = gasho.c.C.poll(fds, mut events, wait.to_i64())
+}
+
+/// Runs the host for `ms`.
+fn Rig.sleep(mut r: Rig, ms: u64) needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let until = std.sys.Clock.now() + ms * 1000000
+    while std.sys.Clock.now() < until {
+        r.pump()
+        r.idle()
+    }
+}
+
+/// The next message the host wrote; None after `until`.
+fn Rig.read(mut r: Rig, until: u64) -> Option<gasho.json.Value> needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    loop {
+        if r.unread.len() > 0 {
+            match try r.unread.remove(0) {
+                .Ok(line) => {
+                    assert line.len() < HUB_MAX_LINE
+                    let m = js(line.trim())
+                    if m.str_at("type") == .Some("plugin.status".clone()) { r.status = arr(at(m, "plugins")) }
+                    return .Some(move m)
+                }
+                .Err(_) => {}
+            }
+        }
+        r.pump()
+        if r.unread.len() == 0 {
+            if std.sys.Clock.now() >= until { return .None }
+            r.idle()
+        }
+    }
+    .None
+}
+
+fn Rig.keep(mut r: Rig, move m: gasho.json.Value) {
+    if m.str_at("type") != .Some("plugin.status".clone()) { r.kept.push(move m) }
+}
+
+/// The first message whose `key` is `value` (kept ones first), within `ms`.
+fn Rig.take(mut r: Rig, key: str, value: str, ms: u64) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    for i in 0..r.kept.len() {
+        if r.kept[i].str_at(key) == .Some(value.clone()) {
+            match try r.kept.remove(i) {
+                .Ok(m) => { return m }
+                .Err(_) => break,
+            }
+        }
+    }
+    let until = std.sys.Clock.now() + ms * 1000000
+    loop {
+        match r.read(until) {
+            .Some(m) => {
+                if m.str_at(key) == .Some(value.clone()) { return m.clone() }
+                r.keep(m.clone())
+            }
+            .None => {
+                assert false
+                break
+            }
+        }
+    }
+    gasho.json.Value.Null
+}
+
+fn state_in(list: Vec<gasho.json.Value>, id: str) -> Option<gasho.json.Value> {
+    for s in list {
+        if s.str_at("id") == .Some(id.clone()) { return .Some(s.clone()) }
+    }
+    .None
+}
+
+fn Rig.state_of(r: Rig, id: str) -> gasho.json.Value {
+    state_in(r.status, id) ?? gasho.json.Value.Null
+}
+
+/// Waits for plugin.status to say `id` is in `state`.
+fn Rig.state(mut r: Rig, id: str, state: str) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    if r.state_of(id).str_at("state") == .Some(state.clone()) { return r.state_of(id) }
+    let until = std.sys.Clock.now() + 120000000000
+    loop {
+        match r.read(until) {
+            .Some(m) => {
+                if m.str_at("type") == .Some("plugin.status".clone()) {
+                    if r.state_of(id).str_at("state") == .Some(state.clone()) { return r.state_of(id) }
+                } else {
+                    r.kept.push(m.clone())
+                }
+            }
+            .None => {
+                assert false
+                break
+            }
+        }
+    }
+    gasho.json.Value.Null
+}
+
+fn Rig.send(mut r: Rig, line: str) needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    r.h.line(line)
+}
+
+fn Rig.file(r: Rig, name: str, bytes: Vec<u8>) -> str needs { std.sys.Fs } {
+    let p = "${r.dir}/$name"
+    assert (try std.sys.Fs.write(p, bytes)) is .Ok(_)
+    p
+}
+
+fn Rig.data_dir(r: Rig, id: str) -> str {
+    "${r.dir}/data/$id"
+}
+
+/// The plugin.start of `bytes` kept in `path`, with `more` fields.
+fn Rig.start_line(r: Rig, api: str, id: str, path: str, sha: str, more: str) -> str {
+    "{\"type\":\"plugin.start\",\"plugin\":${qs(id)},\"api\":${qs(api)},\"sha256\":${qs(sha)},\"path\":${qs(path)},\"dataDir\":${qs(r.data_dir(id))},$more}"
+}
+
+fn Rig.start_for(mut r: Rig, api: str, id: str, version: str, bytes: Vec<u8>, settings: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let sha = gasho.wasm.sha256_hex(bytes)
+    let path = r.file("$id-${sha[0..12]}.wasm", bytes)
+    let line = r.start_line(api, id, path, sha, "\"version\":${qs(version)},\"settings\":$settings,\"shared\":{\"k\":1}")
+    r.send(line)
+    sha
+}
+
+fn Rig.start_plugin(mut r: Rig, id: str, version: str, bytes: Vec<u8>, settings: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    r.start_for("2.0", id, version, bytes, settings)
+}
+
+/// Takes the turn to compile, so that what is started waits.
+fn Rig.hold(mut r: Rig) {
+    assert r.h.turns.ask(0, HELD)
+}
+
+fn Rig.let_go(mut r: Rig) needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    if r.h.turns.done(HELD) is .Some(t) { r.h.compile(t) }
+}
+
+/// plugin.start of "probe" again or first, of the bytes kept as held.wasm; `more`: the version, settings, shared.
+fn Rig.send_held(mut r: Rig, bytes: Vec<u8>, more: str) needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let sha = gasho.wasm.sha256_hex(bytes)
+    let path = r.file("held.wasm", bytes)
+    let line = r.start_line("2.0", "probe", path, sha, more)
+    r.send(line)
+}
+
+fn Rig.ask(mut r: Rig, plugin: str, method: str, params: str, timeout_ms: u64, more: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    r.next += 1
+    let id = "r${r.next}"
+    let caller = if more.contains("\"caller\"") { "".clone() } else { ",\"caller\":\"app\"".clone() }
+    let rest = if more.is_empty() { "".clone() } else { ",$more" }
+    r.send("{\"type\":\"plugin.request\",\"requestId\":\"$id\",\"plugin\":\"$plugin\",\"method\":\"$method\",\"params\":$params,\"timeoutMs\":$timeout_ms$caller$rest}")
+    id
+}
+
+/// The answer to the request: {"ok": result} or {"err": message}.
+fn Rig.answer(mut r: Rig, id: str, ms: u64) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let until = std.sys.Clock.now() + ms * 1000000
+    let found: Option<gasho.json.Value> = .None
+    for i in 0..r.kept.len() {
+        if r.kept[i].str_at("type") == .Some("plugin.response".clone()) && r.kept[i].str_at("requestId") == .Some(id.clone()) {
+            match try r.kept.remove(i) {
+                .Ok(m) => found = .Some(move m)
+                .Err(_) => {}
+            }
+            break
+        }
+    }
+    while found is .None {
+        match r.read(until) {
+            .Some(m) => {
+                if m.str_at("type") == .Some("plugin.response".clone()) && m.str_at("requestId") == .Some(id.clone()) {
+                    found = .Some(m.clone())
+                } else {
+                    r.keep(m.clone())
+                }
+            }
+            .None => {
+                assert false
+                break
+            }
+        }
+    }
+    let m = match found {
+        .Some(m) => m.clone()
+        .None => gasho.json.Value.Null
+    }
+    let out = gasho.json.object_new()
+    match m.get("error") {
+        .Some(e) => out.set("err", e.clone())
+        .None => out.set("ok", at(m, "result"))
+    }
+    out
+}
+
+/// The result of a method of `plugin`, as `answer` gives it.
+fn Rig.call_of(mut r: Rig, plugin: str, method: str, params: str) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let id = r.ask(plugin, method, params, 15000, "")
+    r.answer(id, 20000)
+}
+
+/// The result of a method of "probe" that answers.
+fn Rig.call(mut r: Rig, method: str, params: str) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let a = r.call_of("probe", method, params)
+    assert a.get("ok") is .Some(_)
+    at(a, "ok")
+}
+
+/// Waits until the method `method` of "probe" answers `want`.
+fn Rig.answers(mut r: Rig, method: str, want: str) needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let last = gasho.json.Value.Null
+    for i in 0..200 {
+        last = r.call(method, "{}")
+        if eq(last, want) { return }
+        r.sleep(50)
+    }
+    assert false
+}
+
+/// What lifecycle.changed told "probe", in order, until now: a shared value set here is told after all of it.
+fn Rig.told(mut r: Rig) -> Vec<gasho.json.Value> needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    r.send("{\"type\":\"plugin.shared\",\"plugin\":\"probe\",\"key\":\"last\",\"value\":true}")
+    let last = js("{\"what\":\"shared\",\"key\":\"last\"}")
+    for n in 0..200 {
+        let told = arr(r.call("changed", "{}"))
+        for i in 0..told.len() {
+            if told[i].same(last) {
+                let out: Vec<gasho.json.Value> = Vec.new()
+                for j in 0..i { out.push(told[j].clone()) }
+                return out
+            }
+        }
+        r.sleep(50)
+    }
+    assert false
+    Vec.new()
+}
+
+const DAEMONS: str = "{\"type\":\"daemons\",\"machines\":[{\"id\":\"m1\",\"name\":\"one\",\"online\":true,\"plugins\":{\"probe\":\"1.0.0\"}},{\"id\":\"m2\",\"name\":\"two\",\"online\":false,\"plugins\":{}}],\"sessions\":[{\"machine\":\"m1\",\"sessionId\":\"s1\",\"cwd\":\"/w/a\",\"status\":\"idle\",\"managed\":true},{\"machine\":\"m2\",\"sessionId\":\"s2\",\"agent\":\"codex\",\"cwd\":\"/w/b\",\"status\":\"busy\"}],\"worktrees\":[{\"machine\":\"m1\",\"path\":\"/w/a\",\"branch\":\"main\",\"sessions\":[\"s1\"]}]}"
+
+/// A host with "probe" running as plugin "probe" (told `daemons` first).
+fn running_probe(dir: str, bytes: Vec<u8>) -> Rig needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let r = rig(dir)
+    r.send(DAEMONS)
+    let sha = r.start_plugin("probe", "1.0.0", bytes, "{\"mode\":\"a\"}")
+    let st = r.state("probe", "running")
+    assert st.str_at("sha256") == .Some(sha.clone())
+    r
+}
+
+/// Stops every part and ends the engine.
+fn Rig.close(mut r: Rig) needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    r.h.stop_all()
+    let until = std.sys.Clock.now() + 8000000000
+    while !r.h.stopped() && std.sys.Clock.now() < until {
+        r.pump()
+        r.idle()
+    }
+    if r.h.engine is .Some(e) { e.free() }
+}
+
+fn dir_mode(path: str) -> i64 needs { gasho.wasm.Sys } {
+    let m = gasho.wasm.Sys.owner_mode(std.bytes.of_str(path))
+    (m % 4294967296) % 512
+}
+
+/// The view of the page `id` in an app of `kind` that draws the parts up to `revision`.
+fn page_in(kind: str, id: str, revision: u64) -> str {
+    "{\"slot\":\"page\",\"id\":\"$id\",\"app\":{\"kind\":\"$kind\",\"revision\":$revision,\"narrow\":false,\"settings\":{}}}"
+}
+
+fn page(id: str, revision: u64) -> str {
+    page_in("web", id, revision)
+}
+
+fn Rig.new_id(mut r: Rig) -> str {
+    r.next += 1
+    "r${r.next}"
+}
+
+fn Rig.view_answer(mut r: Rig, id: str) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    r.take("requestId", id, 10000)
+}
+
+/// Sends plugin.view.render of the view `instance` of "probe", and gives its requestId.
+fn Rig.render(mut r: Rig, instance: str, view: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let id = r.new_id()
+    r.send("{\"type\":\"plugin.view.render\",\"requestId\":\"$id\",\"plugin\":\"probe\",\"instance\":\"$instance\",\"view\":$view}")
+    id
+}
+
+fn Rig.draw(mut r: Rig, instance: str, view: str) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let id = r.render(instance, view)
+    r.view_answer(id)
+}
+
+/// Sends plugin.view.event to the view `instance` of "probe", and gives its requestId.
+fn Rig.event(mut r: Rig, instance: str, action: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let id = r.new_id()
+    r.send("{\"type\":\"plugin.view.event\",\"requestId\":\"$id\",\"plugin\":\"probe\",\"instance\":\"$instance\",\"event\":{\"action\":\"$action\",\"key\":\"k\",\"value\":{\"tag\":\"none\"}}}")
+    id
+}
+
+/// plugin.view.event to it with this value, and its answer.
+fn Rig.act(mut r: Rig, instance: str, action: str, value: str) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let id = r.new_id()
+    r.send("{\"type\":\"plugin.view.event\",\"requestId\":\"$id\",\"plugin\":\"probe\",\"instance\":\"$instance\",\"event\":{\"action\":\"$action\",\"value\":$value}}")
+    r.view_answer(id)
+}
+
+fn Rig.close_view(mut r: Rig, instance: str) needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    r.send("{\"type\":\"plugin.view.close\",\"plugin\":\"probe\",\"instance\":\"$instance\"}")
+}
+
+/// What was sent of the type `kind` and not taken, up to now: read as the answer to a call that comes after it.
+fn Rig.sent(mut r: Rig, kind: str) -> Vec<gasho.json.Value> needs { std.sys.Fs, std.sys.Clock, gasho.wasm.Shim, gasho.wasm.Sys, gasho.c.C, std.mem.Arena } {
+    let _ = r.call("inits", "{}")
+    let sent: Vec<gasho.json.Value> = Vec.new()
+    let rest: Vec<gasho.json.Value> = Vec.new()
+    for m in r.kept {
+        if m.str_at("type") == .Some(kind.clone()) { sent.push(m.clone()) } else { rest.push(m.clone()) }
+    }
+    r.kept = rest
+    sent
+}
+
+fn bytes_of(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    for i in 0..s.len() { out.push(s.byte(i)) }
+    out
+}
