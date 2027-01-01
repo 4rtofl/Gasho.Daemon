@@ -147,7 +147,7 @@ test "a turn cut as gasho-daemon was killed is told as it starts again" {
         old.shutdown()
         let was = std.mem.replace(mut s.heard, move heard)
         was.close_drain({ move h => let _ = h })
-        std.sys.Fs.write(s.file, std.bytes.of_str(kept))?
+        let _ = try std.sys.Fs.write(s.file, std.bytes.of_str(kept))
         s.s.load()
         s.pump()
         assert fk_cuts(s, id) == "1 1"
