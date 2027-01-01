@@ -46,9 +46,12 @@ struct Told {
     asked: u64,
     /// How often what was set on the direct way was handed over.
     handed_over: usize,
+    /// How often the latest version of gasho-daemon was looked up.
+    looked_up: usize,
 }
 
-/// A Gasho server that pairs every machine, and welcomes every gasho-daemon.
+/// A Gasho server that pairs every machine, and welcomes every gasho-daemon. Its /daemon stands in for where
+/// gasho-daemon's releases are: the latest is 99.0.0.
 #[derive(Clone)]
 struct Hub {
     port: u16,
@@ -113,6 +116,9 @@ impl Hub {
         } else if head.starts_with("post /api/handover ") {
             self.lock().handed_over += 1;
             ("200 OK", "{}".into())
+        } else if head.starts_with("get /daemon/latest.json ") {
+            self.lock().looked_up += 1;
+            ("200 OK", json!({ "version": "99.0.0", "platforms": {} }).to_string())
         } else if head.starts_with("get / ") {
             ("200 OK", String::new())
         } else {
@@ -319,6 +325,7 @@ impl Machine {
             .env("GASHO_MOCK_AGENTS_DELAY_MS", "1")
             .env("GASHO_MOCK_AGENTS_FOLDER", self.work())
             .env("GASHO_GH_BIN", r"C:\nonexistent\gh.exe")
+            .env("GASHO_LATEST_CHECK", "off")
             .stdin(Stdio::null());
         // What a session of Gasho that runs these tests has.
         for v in [
@@ -347,9 +354,15 @@ impl Machine {
     }
 
     fn run(&self) -> Daemon {
+        self.run_with(&[])
+    }
+
+    /// `run`, with these variables besides.
+    fn run_with(&self, env: &[(&str, &str)]) -> Daemon {
         terminal_host_is_built();
         let mut child = self
             .command(&["run"])
+            .envs(env.iter().copied())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -365,6 +378,18 @@ impl Machine {
             });
         }
         Daemon { child, log }
+    }
+
+    /// `gasho-daemon direct <what>`: what it prints.
+    fn direct(&self, what: &str) -> String {
+        let o = self.command(&["direct", what]).output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+
+    /// The file that names the pipe of the direct way.
+    fn direct_socket(&self) -> PathBuf {
+        self.registration().with_file_name("direct.sock")
     }
 
     /// Registered with `hub`, and connected to it.
@@ -736,19 +761,14 @@ fn as_another_user<T>(f: impl FnOnce() -> T) -> Option<T> {
 #[test]
 fn the_direct_way_is_this_users_alone_and_gives_way_to_a_gasho_server() {
     let m = Machine::new("direct");
-    let direct = |what: &str| {
-        let o = m.command(&["direct", what]).output().unwrap();
-        assert!(o.status.success(), "{o:?}");
-        String::from_utf8_lossy(&o.stdout).into_owned()
-    };
-    direct("enable");
+    m.direct("enable");
     let mut d = m.run();
-    let socket = m.registration().with_file_name("direct.sock");
+    let socket = m.direct_socket();
     let mut c = until("the direct way", || LocalStream::connect(&socket).ok());
     assert!(
-        direct("status").starts_with("enabled: open at "),
+        m.direct("status").starts_with("enabled: open at "),
         "{}",
-        direct("status")
+        m.direct("status")
     );
     c.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     c.write_all(b"GET /api/health HTTP/1.1\r\nhost: gasho\r\nconnection: close\r\n\r\n")
@@ -784,4 +804,250 @@ fn the_direct_way_is_this_users_alone_and_gives_way_to_a_gasho_server() {
     assert!(LocalStream::connect(&socket).is_err());
     let _d = m.run();
     hub.connected(1);
+}
+
+// 9: without a registration, the first start makes the state folder, and lets nobody else in: not even where whoever may
+// enter the home folder is let into what is made there. Another gasho-daemon finds it taken.
+#[test]
+fn the_first_start_makes_the_state_folder_for_this_user_alone() {
+    let m = Machine::new("first");
+    let everyone = Command::new("icacls.exe")
+        .arg(&m.home)
+        .args(["/grant", "*S-1-1-0:(OI)(CI)F"])
+        .output()
+        .unwrap();
+    assert!(everyone.status.success(), "{everyone:?}");
+    let plain = m.home.join("plain");
+    std::fs::write(&plain, "").unwrap();
+    assert!(!fs::is_private(&plain).unwrap());
+
+    let d = m.run();
+    let state = m.registration().parent().unwrap().to_path_buf();
+    let lock = state.join("daemon.lock");
+    until("the lock of the state folder", || lock.is_file().then_some(()));
+    assert!(fs::is_private(&state).unwrap());
+    assert!(fs::is_private(&lock).unwrap());
+    let open = |file: &Path| std::fs::File::open(file).err().map(|e| e.kind());
+    if let Some((other, refused)) = as_another_user(|| (open(&plain), open(&lock))) {
+        assert_eq!(other, None, "the home folder lets everybody in");
+        assert_eq!(refused, Some(std::io::ErrorKind::PermissionDenied));
+    }
+    let second = until("the second to be refused", || {
+        let o = m.command(&["run"]).output().unwrap();
+        (!o.status.success()).then_some(o)
+    });
+    let said = String::from_utf8_lossy(&second.stdout).into_owned() + &String::from_utf8_lossy(&second.stderr);
+    assert!(
+        said.contains("another gasho-daemon runs with this state folder"),
+        "{said}"
+    );
+    assert!(!d.log.lock().unwrap().join("\n").contains("cannot lock"));
+}
+
+/// A screen connected directly: what it was told, and the machine as it knows it.
+struct Screen {
+    ws: WebSocket<LocalStream>,
+    machine: Value,
+    told: Vec<Value>,
+    asked: usize,
+}
+
+impl Screen {
+    fn open(m: &Machine) -> Screen {
+        let socket = m.direct_socket();
+        let pipe = until("the direct way", || LocalStream::connect(&socket).ok());
+        pipe.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let (ws, _) = tungstenite::client("ws://gasho/ws/client?operations=latest", pipe).unwrap();
+        ws.get_ref().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let mut screen = Screen {
+            ws,
+            machine: Value::Null,
+            told: Vec::new(),
+            asked: 0,
+        };
+        screen.wait("the snapshot", |m| m["type"] == "snapshot");
+        screen
+    }
+
+    fn say(&mut self, m: Value) {
+        self.ws.send(Message::text(m.to_string())).unwrap();
+    }
+
+    /// Reads what has come, if anything; whether the connection is still there.
+    fn read(&mut self) -> bool {
+        match self.ws.read() {
+            Ok(Message::Text(t)) => {
+                let m: Value = serde_json::from_str(&t).unwrap();
+                match m["type"].as_str().unwrap() {
+                    "snapshot" => self.machine = m["machines"][0].clone(),
+                    "machine" => self.machine = m["machine"].clone(),
+                    _ => {}
+                }
+                self.told.push(m);
+                true
+            }
+            Ok(Message::Close(_)) => false,
+            Ok(_) => true,
+            Err(tungstenite::Error::Io(e)) => {
+                matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Reads until `is` finds what it looks for.
+    fn until<T>(&mut self, what: &str, is: impl Fn(&Screen) -> Option<T>) -> T {
+        until(what, || {
+            let found = is(self);
+            if found.is_none() {
+                assert!(self.read(), "closed waiting for {what}");
+            }
+            found
+        })
+    }
+
+    fn wait(&mut self, what: &str, is: impl Fn(&Value) -> bool) -> Value {
+        let at = self.until(what, |s| s.told.iter().position(&is));
+        self.told.remove(at)
+    }
+
+    /// Asks with a request id for this machine: the answer that carries it.
+    fn ask(&mut self, mut m: Value) -> Value {
+        self.asked += 1;
+        let id = format!("r{}", self.asked);
+        m["requestId"] = json!(id);
+        m["machine"] = self.machine["id"].clone();
+        let what = format!("the answer to {m}");
+        self.say(m);
+        self.wait(&what, |m| m["requestId"] == id.as_str())
+    }
+
+    fn open_terminal(&mut self, session: &str, cols: u16, rows: u16) -> Value {
+        self.until("the terminals", |s| (s.machine["canTerminal"] == true).then_some(()));
+        self.ask(json!({
+            "type": "terminal.open", "plugin": "terminal", "sessionId": session, "cols": cols, "rows": rows,
+        }))
+    }
+
+    /// Opens a terminal: its id.
+    fn terminal(&mut self, session: &str, cols: u16, rows: u16) -> String {
+        let opened = self.open_terminal(session, cols, rows);
+        opened["terminal"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{opened}"))
+            .to_string()
+    }
+
+    /// What the terminal drew so far.
+    fn drawn(&self, terminal: &str) -> String {
+        let of = |m: &&Value| m["type"] == "terminal.output" && m["terminal"] == terminal;
+        self.told.iter().filter(of).filter_map(|m| m["data"].as_str()).collect()
+    }
+
+    fn shows(&mut self, terminal: &str, text: &str) {
+        self.until(text, |s| s.drawn(terminal).contains(text).then_some(()));
+    }
+
+    fn types(&mut self, terminal: &str, line: &str) {
+        self.say(json!({ "type": "terminal.input", "terminal": terminal, "data": format!("{line}\r") }));
+    }
+}
+
+/// Has PowerShell print the size of its window, as `size:80x24`.
+const SIZE: &str = "echo \"size:$($Host.UI.RawUI.WindowSize.Width)x$($Host.UI.RawUI.WindowSize.Height)\"";
+
+// 4 and 5 over the direct way (4rtofl/Gasho.Daemon#642, tests/direct.rs on the others): a terminal is opened, typed into
+// and changes its size over the named pipe, is its screen's alone, goes on without gasho-daemon, and is ended.
+#[test]
+fn a_screen_connected_directly_has_a_terminal_that_goes_on_while_gasho_daemon_is_started_again() {
+    let m = Machine::new("direct-terminal");
+    m.direct("enable");
+    let d = m.run();
+    let mut screen = Screen::open(&m);
+    let launched = screen.ask(json!({
+        "type": "session.launch", "agent": "claude", "cwd": m.work(), "name": "窓", "trust": true,
+    }));
+    assert_eq!(launched["result"]["ok"], true, "{launched}");
+    let id = screen.until("the session", |s| {
+        s.machine["sessions"][0]["sessionId"].as_str().map(str::to_string)
+    });
+    let refused = screen.open_terminal(&id, 1, 24);
+    assert!(refused["error"].is_string(), "{refused}");
+
+    let terminal = screen.terminal(&id, 80, 24);
+    screen.types(&terminal, "$kept = 42; echo \"was$kept\"");
+    screen.shows(&terminal, "was42");
+    screen.types(&terminal, SIZE);
+    screen.shows(&terminal, "size:80x24");
+    screen.say(json!({ "type": "terminal.resize", "terminal": terminal, "cols": 101, "rows": 31 }));
+    until("the new size", || {
+        screen.types(&terminal, SIZE);
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end {
+            assert!(screen.read());
+        }
+        screen.drawn(&terminal).contains("size:101x31").then_some(())
+    });
+
+    // Another screen neither types into it nor is told what it shows.
+    let mut other = Screen::open(&m);
+    other.types(&terminal, "echo \"other$kept\"");
+    other.say(json!({ "type": "ping" }));
+    other.wait("the pong", |m| m["type"] == "pong");
+    assert!(
+        other
+            .told
+            .iter()
+            .all(|m| !m["type"].as_str().unwrap().starts_with("terminal."))
+    );
+    screen.types(&terminal, "echo \"mine$kept\"");
+    screen.shows(&terminal, "mine42");
+    assert!(!screen.drawn(&terminal).contains("other42"));
+
+    d.kill();
+    until("the end of the connection", || (!screen.read()).then_some(()));
+    let _d = m.run();
+    let mut screen = Screen::open(&m);
+    let of = id.clone();
+    screen.until("the session again", move |s| {
+        let all = s.machine["sessions"].as_array()?;
+        all.iter().any(|s| s["sessionId"] == of.as_str()).then_some(())
+    });
+    let terminal = screen.terminal(&id, 90, 20);
+    // What it showed before, and the same shell.
+    screen.shows(&terminal, "mine42");
+    screen.types(&terminal, "echo \"is$kept\"");
+    screen.shows(&terminal, "is42");
+    screen.say(json!({ "type": "terminal.end", "terminal": terminal }));
+    screen.wait("the end of the shell", |m| {
+        m["type"] == "terminal.exit" && m["terminal"] == terminal.as_str()
+    });
+}
+
+// 8 over the direct way: a newer version is told to the screen, and what it asks for reaches gasho-daemon. This one is no
+// service, so that it says why it is not updated; the update itself is scripts/check-direct-update.ts.
+#[test]
+fn a_screen_connected_directly_is_told_the_newer_version_and_its_update_reaches_gasho_daemon() {
+    let releases = Hub::start();
+    let m = Machine::new("direct-latest");
+    m.direct("enable");
+    let base = format!("{}/daemon", releases.url());
+    let _d = m.run_with(&[("GASHO_LATEST_CHECK", "on"), ("GASHO_DAEMON_RELEASES", &base)]);
+    let mut screen = Screen::open(&m);
+    let latest = |m: &Value| m["type"] == "latest" && m["latest"]["daemon"] == "99.0.0";
+    screen.wait("the latest version", latest);
+    // Asked again at once, it tells what it knows.
+    screen.say(json!({ "type": "latest.check" }));
+    screen.wait("the latest version again", latest);
+    assert_eq!(releases.lock().looked_up, 1);
+
+    let why = screen.until("the update", |s| {
+        let update = &s.machine["update"];
+        (update["canUpdate"] == false).then(|| update["reason"].clone())
+    });
+    assert!(why.is_string(), "{why}");
+    let refused = screen.ask(json!({ "type": "daemon.update", "version": "99.0.0" }));
+    assert_eq!(refused["result"]["error"], why, "{refused}");
+    let refused = screen.ask(json!({ "type": "daemon.update", "version": "latest" }));
+    assert_eq!(refused["result"]["error"], "版の指定が正しくありません。", "{refused}");
 }

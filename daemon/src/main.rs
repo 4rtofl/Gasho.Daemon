@@ -513,10 +513,10 @@ fn run_from_service_copy(layout: &Layout) {
     }
 }
 
-/// Takes the state folder, made when it is not there (no registration made it), for this gasho-daemon until its process
-/// ends, however it ends: the lock of a file there,
-/// which stays when gasho-daemon ends (removed, two started at once could each lock a file of their own). What
-/// gasho-daemon starts does not get the file (std opens it close-on-exec). Err: another gasho-daemon has the folder.
+/// Takes the state folder, made for this user alone when it is not there (no registration made it), for this
+/// gasho-daemon until its process ends, however it ends: the lock of a file there, which stays when gasho-daemon ends
+/// (removed, two started at once could each lock a file of their own). What gasho-daemon starts does not get the file
+/// (std opens it close-on-exec). Err: another gasho-daemon has the folder.
 /// Where it cannot be locked, gasho-daemon goes on without, and says so in the log. A version before the lock is found
 /// by its sockets (Daemon::start_hooks).
 fn lock_state(state_dir: &Path) -> Result<(), String> {
