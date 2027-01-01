@@ -10,6 +10,17 @@
 # release's) and to check its tarball, install.sh and the update; on main, it runs the lints and the tests alone.
 # A draft pull request does not run it (4rtofl/Gasho.Epic#1435): it runs when the draft is made ready for review.
 #
+# A pull request that changes only files that neither the programs nor the builds and the tests here read (documents,
+# infra/install, the other workflows: the list is in scripts/light.ts) leaves the builds and the tests out
+# (4rtofl/Gasho.Epic#2221). The job changes judges it; fmt, install-worker, protocol and scripts/*.test.ts run all the
+# same. What to keep to, in a job that leaves something out (scripts/light.test.ts checks it):
+# - It needs changes, and its if: has !cancelled(): GitHub skips a job after one that failed, and counts a skipped
+#   required check as a success. Without `light` being 'true' (the judgement failed, or a run on main, which does not
+#   judge), it runs everything.
+# - A required check is never skipped as a job, only its steps: GitHub does not evaluate the name of a job it skips
+#   (`clippy (linux-x64)` is one of a matrix), and the check would be missing.
+# - On macOS, it moves to Linux's runner too: without steps, it would still wait for a macOS runner.
+#
 # The Rust jobs keep their target/ (the crates they depend on, not the workspace's own) with Swatinem/rust-cache, under
 # a key of each job: only a run on main saves it, and a pull request reads main's. A key is made again when Cargo.lock
 # or the toolchain changes, from the one before it.
@@ -31,6 +42,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Whether the pull request leaves the builds and the tests out: `light` is 'true', or empty. Judged by main's script, at
+  # the pull request's merge commit and against its first parent, main's side.
+  changes:
+    name: changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      light: ${{ steps.light.outcome == 'success' && steps.light.outputs.light || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: light
+        run: |
+          if git show HEAD^1:scripts/light.ts >"$RUNNER_TEMP/light.mts"; then
+            node "$RUNNER_TEMP/light.mts"
+          else
+            echo "Everything runs: main has no scripts/light.ts"
+          fi
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
   fmt:
     name: fmt
     runs-on: ubuntu-latest
@@ -81,6 +118,8 @@ jobs:
 
   check:
     name: ${{ matrix.command }} (linux-x64)
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -94,8 +133,10 @@ jobs:
               cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
               cargo test --workspace --locked browser::tests:: -- --test-threads=4
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
+      - if: needs.changes.outputs.light != 'true' || matrix.command == 'test'
+        uses: actions/checkout@v4
+      - if: needs.changes.outputs.light != 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.command }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -104,10 +145,19 @@ jobs:
             wasm-host/probe
             plugin-host/probe
       # The tests' components of the plugins of plugin API 2, for the tests that fail without them in CI.
-      - if: matrix.command == 'test'
+      - if: needs.changes.outputs.light != 'true' && matrix.command == 'test'
         name: the tests' components
         run: sh scripts/probes.sh >>"$GITHUB_ENV"
-      - run: ${{ matrix.run }}
+      - if: needs.changes.outputs.light != 'true'
+        run: ${{ matrix.run }}
+      # Light: the tests of the scripts and of the workflows, which the jobs darwin and install run otherwise. Here, as
+      # this check is required, and runs in a draft too.
+      - if: needs.changes.outputs.light == 'true' && matrix.command == 'test'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: needs.changes.outputs.light == 'true' && matrix.command == 'test'
+        run: node --test scripts/*.test.ts
 
   # Everything of macOS in one job, one after the other on one runner (see the top). Every run: the lints and the tests
   # (on main, only they: a run on main saves their cache, and its pull request checked the rest). A pull request then
@@ -123,44 +173,53 @@ jobs:
   # required check, so under its own name the pull request would merge as soon as it is no longer a draft, without macOS.
   # GitHub does not evaluate the name of a job it skips: the check's name is the expression's own text, which is not
   # darwin-arm64 either. So the name must stay an expression.
+  #
+  # Light (see the top), it is a check darwin-arm64 that does nothing, on Linux's runner: the steps without the
+  # judgement in their if: depend on one that has it.
   darwin:
     name: ${{ github.event.pull_request.draft && 'macOS (not in a draft)' || 'darwin-arm64' }}
-    if: ${{ !github.event.pull_request.draft }}
-    runs-on: macos-15
+    needs: changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    runs-on: ${{ needs.changes.outputs.light == 'true' && 'ubuntu-latest' || 'macos-15' }}
     env:
       PR: ${{ github.event_name == 'pull_request' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
+      - if: needs.changes.outputs.light != 'true'
+        uses: actions/checkout@v4
+      - if: needs.changes.outputs.light != 'true'
+        uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             .
             wasm-host/probe
             plugin-host/probe
-      - name: clippy
+      - if: needs.changes.outputs.light != 'true'
+        name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # The tests' components of the plugins of plugin API 2 (as the job test (linux-x64) builds them).
-      - name: the tests' components
+      - if: needs.changes.outputs.light != 'true'
+        name: the tests' components
         run: sh scripts/probes.sh >>"$GITHUB_ENV"
       # The tests mostly wait (for a fake Claude Code, a timeout), not compute: more of them at once than the runner has
       # cores. Those with a real Chromium do compute, and go after the others, which they would hold up.
-      - name: test
+      - if: needs.changes.outputs.light != 'true'
+        name: test
         run: |
           cargo test --workspace --locked -- --test-threads=16 --skip browser::tests::
           cargo test --workspace --locked browser::tests:: -- --test-threads=4
       # Node.js only for the scripts: native.ts, next-release.ts, sign.ts, pack.ts and the checks.
-      - if: env.PR == 'true'
+      - if: env.PR == 'true' && needs.changes.outputs.light != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 24
       # The tests of install.sh and of how a release fills it in (scripts/*.test.ts), with macOS's sh.
-      - if: env.PR == 'true'
+      - if: env.PR == 'true' && needs.changes.outputs.light != 'true'
         name: scripts
         run: node --test scripts/*.test.ts
       # One after the other into one target/: the crates they depend on are built once. The next version is not signed,
       # as it was not before (sign.ts changes the keychain search list while it signs).
-      - if: env.PR == 'true'
+      - if: env.PR == 'true' && needs.changes.outputs.light != 'true'
         id: build
         name: native and the next version
         run: |
@@ -293,6 +352,9 @@ jobs:
   # builds nothing, and in a draft pull request, which skips it, the release has Linux's alone.
   native:
     name: native (linux-x64)
+    needs: changes
+    # Not a required check, so that the whole job is skipped when light; the jobs below, which wait for its files, too.
+    if: ${{ !cancelled() && needs.changes.outputs.light != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
