@@ -517,3 +517,12 @@ test "the repositories gh can clone are listed by the command" {
         close_loop(move l)
     }
 }
+
+test "a version on trial whose hook server does not answer is told why, as the Rust version does" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-tr-")?
+        defer t.close() catch { _ => {} }
+        let socket = gasho.util.join(t.path().clone(), "hooks.sock")
+        assert trial_problem(socket) == .Some("hooks の待ち受け（$socket）が答えませんでした：No such file or directory (os error 2)")
+    }
+}

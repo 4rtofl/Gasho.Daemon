@@ -23,14 +23,24 @@ pub fn exists(path: str) -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists(path) catch { _ => { false } }
 }
 
-/// Makes a folder and its parents; those it makes get `mode`.
+/// Makes a folder and its parents; those it makes get `mode`. Fails as Rust's create_dir_all does: with a file in the
+/// way it is "File exists", with one above "Not a directory".
 pub fn make_dirs(dir: str, mode: u32) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
-    if dir.is_empty() || exists(dir) { return }
+    if dir.is_empty() || gasho.fsx.is_dir(dir) { return }
+    match try { std.sys.Fs.create_dir_mode(dir, mode)? } {
+        .Ok(_) => { return }
+        .Err(e) => {
+            if e.kind != .NotFound {
+                if gasho.fsx.is_dir(dir) { return }
+                fail e
+            }
+        }
+    }
     make_dirs(gasho.util.parent(dir), mode)?
     match try { std.sys.Fs.create_dir_mode(dir, mode)? } {
         .Ok(_) => {}
         .Err(e) => {
-            if e.kind != .Exists { fail e }
+            if !gasho.fsx.is_dir(dir) { fail e }
         }
     }
 }

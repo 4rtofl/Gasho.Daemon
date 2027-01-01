@@ -101,7 +101,7 @@ priv fn wait_for_url(mut term: Term, agent: Agent) -> Option<str> needs { std.sy
 
 priv fn open_codex_login(job: LoginJob) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { Refused } {
     note_codex_acp(job.o, job.env)
-    let rpc = match try { start_rpc(job.o.codex_bin, cli_env(job.env))? } {
+    let rpc = match try { start_rpc(job.o.codex_bin, cli_env(job.env), false)? } {
         .Ok(r) => r
         .Err(e) => {
             gasho.util.log("cannot start Codex's app-server to log in ${e.message}")

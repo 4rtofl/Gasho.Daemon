@@ -534,3 +534,13 @@ test "a run whose session ended before its reply is finished without one" {
         lt_release(move fake)
     }
 }
+
+test "a conversation's folder that cannot be made says why as the Rust version does" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-rx-")?
+        defer t.close() catch { _ => {} }
+        let file = gasho.util.join(t.path().clone(), "reactions")
+        gasho.testhost.write_program(file, "not a folder")
+        assert rx_make(file) == .Err("会話のフォルダーを作れませんでした（$file）：File exists (os error 17)")
+    }
+}
