@@ -1025,7 +1025,7 @@ const Parser = struct {
             }
             return true;
         }
-        for (open[0 .. open.len -| 1]) |n| {
+        for (open[0..open.len -| 1]) |n| {
             if (!std.mem.eql(u8, n, closed_)) continue;
             const message = try p.print("<{s}> が閉じないうちに </{s}> が来ました。", .{ name, closed_ });
             try p.report("S10", el.span, message, try p.print("先に </{s}> で閉じます", .{name}));

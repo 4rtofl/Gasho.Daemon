@@ -25,7 +25,7 @@ SPDX-License-Identifier: MPL-2.0
 
 ## 確かめたこと
 
-- `zig build test`：終わりの版の数は、下の「取り込み後の確かめ」
+- `zig build test`（`exp/rewrite-zig` を取り込んだあと）：1329 件中 1210 件が成功、失敗 0、スキップ 119（プラグインの probe が要る試験）
 - `zig build --release=safe`、`zig build check -Dtarget=aarch64-macos`：成功
 - Rust の試験：`tests-visual.tsv` の 194 件、全部 ported
 - `gasho-daemon mcp`：Rust 版と同じ入力（プロトコルの端の場合、各道具、`g2rusl/fixtures` の全部）を 4 通りの `--tools` で流して、出力の差 0 件
@@ -35,7 +35,7 @@ SPDX-License-Identifier: MPL-2.0
 
 ## unported
 
-1 つだけです。`area.zig` の `orchestration.call`（`@panic("unported: control orchestration.call")`）。オーケストレーションは `system` の作業の分で、`system/orchestration.zig` に本体ができたらつなぎます。
+`visual/` にはありません。MCP の orchestration の道具が呼ぶ制御ソケットの `orchestration.call` は、`system/orchestration_area.zig` の `@panic("unported: control orchestration.call")` に移しました（オーケストレーションは `system` の作業の分）。
 
 ## Rust 版と違う所
 

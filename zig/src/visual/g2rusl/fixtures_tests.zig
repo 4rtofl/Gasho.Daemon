@@ -226,10 +226,13 @@ test "broken texts do not panic" {
     };
     const next = Random.next;
     const PUT = [_][]const u8{
-        "{",    "}",       "<",     ">",     "/>",     "</",     "\"",        "`",            "${",
-        "(",    ")",       "[",     "]",     "=>",     "=",      ",",         ".",            "?",
-        ":",    "-",       "!",     "/*",    "//",     "1e308",  "0",         "null",         "\n",
-        "　",   "é",       "👨‍👩‍👧",    "\x00",  "state ", "data ",  "live ",     "<Each of={",   "bind={",
+        "{",    "}",      "<",     ">",     "/>",         "</",     "\"", "`",    "${",
+        "(",    ")",      "[",     "]",     "=>",         "=",      ",",  ".",    "?",
+        ":",    "-",      "!",     "/*",    "//",         "1e308",  "0",  "null", "\n",
+        "　",
+        "é",
+        "👨‍👩‍👧",
+        "\x00", "state ", "data ", "live ", "<Each of={", "bind={",
     };
     for (try texts(a, "good")) |stem| {
         const bytes = try read(a, FOLDER ++ "/good/{s}.g2", .{stem});

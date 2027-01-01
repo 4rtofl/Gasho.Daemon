@@ -257,8 +257,13 @@ pub fn formatNumber(a: Allocator, value: ?f64, f: Format) Allocator.Error![]cons
         .currency => {
             const code = f.currency orelse "JPY";
             const signs = std.StaticStringMap([]const u8).initComptime(.{
-                .{ "JPY", "￥" }, .{ "USD", "$" }, .{ "EUR", "€" },   .{ "GBP", "£" },
-                .{ "KRW", "₩" }, .{ "CNY", "元 " }, .{ "TWD", "NT$" },
+                .{ "JPY", "￥" },
+                .{ "USD", "$" },
+                .{ "EUR", "€" },
+                .{ "GBP", "£" },
+                .{ "KRW", "₩" },
+                .{ "CNY", "元 " },
+                .{ "TWD", "NT$" },
             });
             const sign = signs.get(code) orelse return a.dupe(Piece, &.{
                 .{ .text = try std.fmt.allocPrint(a, "{s} ", .{code}), .unit = true },

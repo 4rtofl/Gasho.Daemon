@@ -58,8 +58,8 @@ pub const Diagnostic = struct {
             try under.appendSlice(a, if (txt.wide(c)) "＾" else "^");
         }
         return std.fmt.allocPrint(a, "{s} {s} {d}:{d} {s}\n{d:>5} | {s}\n      | {s}{s}\n  直し方：{s}", .{
-            level,                                                         d.code,        d.line,    d.column,
-            d.message,                                                     d.line,        d.excerpt, space.items,
+            level,                                                           d.code, d.line,    d.column,
+            d.message,                                                       d.line, d.excerpt, space.items,
             if (under.items.len == 0) @as([]const u8, "^") else under.items, d.hint,
         });
     }
