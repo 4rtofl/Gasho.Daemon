@@ -21,7 +21,8 @@ SPDX-License-Identifier: MPL-2.0
 | `src/daemon/daemon.blood`・`dispatch.blood`・`event.blood`・`hooks_in.blood`・`control_in.blood` | 起動・ループ・振り分け | 土台 |
 | `src/daemon/sessions.blood`（と `src/sessions/`） | | セッションの中心 |
 | `src/daemon/codex.blood`（と `src/codex/`） | | Codex と ACP |
-| `src/daemon/antigravity.blood`（と `src/antigravity/`） | | Antigravity・Qwen・モック |
+| `src/daemon/antigravity.blood`（と `src/antigravity/`） | | Antigravity・Qwen |
+| `src/mock_agents/` | `mock-agent` の全部の代役。シナリオと見本は `gen-mock.sh` が `daemon/src/mock_agents/` から `data_gen.blood`（git に入れない）にする。サーバーの代役は 1 スレッドの状態の機械（`poll`）で、道具の呼び出しだけ別スレッド | モック |
 | `src/daemon/files.blood`（と `src/files/`） | | git・GitHub・ファイル |
 | `src/daemon/plugins.blood`（と `src/plugins/`・`src/plugin_host/`） | | プラグイン（wasm） |
 | `src/daemon/screen.blood`（と `src/screen/`） | | G2RUSL・図・MCP・ブラウザー・画面操作 |
@@ -170,6 +171,8 @@ test "a folder outside the session is refused" {
 
 | 落とし穴 | 避け方 |
 | --- | --- |
+| スレッドで起こす関数は `std.mem.Arena` を捕まえられない（`Shareable` でない） | 関数の中で `provide { std.mem.Arena } { .. }` する |
+| `gasho.rt.Loop` を自分で回す試験が `.Files` などの出来事を `drop_event` すると、返事が来ない | 試験の pump も、使う出来事をすべて配る。最初の refresh を待つ要求は `d.sessions.refreshed = true` |
 | `std.Unsafe` は試験で `provide` できず、`needs` が呼び手すべてに広がる | 生のポインターを読まない。C の文字列は `native/` の結果バッファーで受け取る（`gn_getenv`） |
 | `Env` は主スレッドだけ | `gasho.c.env`・`environment` を使う |
 | Unix の listen は主スレッドだけ | listen してから fd を渡す（accept はスレッドでもよい） |
