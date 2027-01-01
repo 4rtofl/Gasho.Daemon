@@ -95,8 +95,17 @@ fn the_file_is_under_the_home_folder_whatever_xdg_says() {
         mark_file_in(|k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.into()))
     };
     if cfg!(windows) {
-        let file = with(&[("LOCALAPPDATA", r"C:\Users\x\AppData\Local"), ("APPDATA", r"C:\Roaming")]).unwrap();
-        assert_eq!(file, Path::new(r"C:\Users\x\AppData\Local").join("gasho").join("machine-mark"));
+        let file = with(&[
+            ("LOCALAPPDATA", r"C:\Users\x\AppData\Local"),
+            ("APPDATA", r"C:\Roaming"),
+        ])
+        .unwrap();
+        assert_eq!(
+            file,
+            Path::new(r"C:\Users\x\AppData\Local")
+                .join("gasho")
+                .join("machine-mark")
+        );
     } else {
         let file = with(&[("HOME", "/home/x"), ("XDG_DATA_HOME", "/elsewhere")]).unwrap();
         assert_eq!(file, Path::new("/home/x/.local/share/gasho/machine-mark"));

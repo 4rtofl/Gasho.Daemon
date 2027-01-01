@@ -74,6 +74,20 @@ gasho-senju を Gasho から更新する通信（4rtofl/Gasho.Epic#1979）は、
 - Gasho サーバーは、`update` を、`status` に `update` を付けた gasho-senju にだけ送ります。それより前の gasho-senju は、知らない `type` として読み、答えません
 - アプリとのあいだの型（`ClientToHub`・`HubToClient`）の `senju.update` と `LatestVersions.senju` は、`gasho-client-protocol` にあります
 
+## マシンの印
+
+同じマシンの gasho-daemon・gasho-senju・gasho-hub を、画面が 1 台として見せるための項目です（4rtofl/Gasho.Epic#2165）。どれも `host`（`MachineHost`：`mark`・`os`・`osName`）で、省けます。
+
+| 向き | 通信 |
+|---|---|
+| gasho-daemon → Gasho サーバー | `capabilities` の `host` |
+| gasho-senju → Gasho サーバー | `hello` の `host` |
+| Gasho サーバー → アプリ | `MachineInfo`・`SenjuInfo`・`ServerInfo` の `host` |
+
+- 印は乱数で、マシンの中の 1 つのファイルに置きます（crate `gasho-machine`。`../machine/`）。ホスト名やハードウェアの番号からは作りません
+- Gasho サーバーは、gasho-daemon に送る `senju` の `devices` に `host` を付けません。`update` と同じわけです
+- 知らない Gasho サーバーは読みとばすので、対応を確かめずに送ります
+
 ## 作り直し方
 
 `schema/protocol.ts` を直したら、Node.js（24 以上）と Rust のある所で、次を流します。

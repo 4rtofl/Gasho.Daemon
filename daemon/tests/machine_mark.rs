@@ -65,7 +65,8 @@ impl Home {
     }
 
     fn register(&self, port: u16, machine: &str) {
-        let text = json!({"server": format!("http://127.0.0.1:{port}"), "machineId": machine, "token": "t", "name": "box"});
+        let text =
+            json!({"server": format!("http://127.0.0.1:{port}"), "machineId": machine, "token": "t", "name": "box"});
         std::fs::write(self.0.join("gasho/daemon.json"), text.to_string()).unwrap();
     }
 
@@ -123,12 +124,18 @@ fn a_gasho_server_is_told_the_mark_and_the_os_of_the_machine() {
     let os = if cfg!(target_os = "macos") { "macos" } else { "linux" };
     assert_eq!(host["os"], os, "{host}");
     let mark = host["mark"].as_str().expect("a mark");
-    assert!(mark.len() == 32 && mark.bytes().all(|b| b.is_ascii_hexdigit()), "{mark}");
+    assert!(
+        mark.len() == 32 && mark.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{mark}"
+    );
     // It is what the file holds, where gasho-senju and gasho-hub read it too.
     assert_eq!(std::fs::read_to_string(home.mark_file()).unwrap().trim(), mark);
     // Nothing else of the machine is told with it: neither its name, nor its address, nor a number of its hardware.
     let keys: Vec<&String> = host.as_object().unwrap().keys().collect();
-    assert!(keys.iter().all(|k| ["mark", "os", "osName"].contains(&k.as_str())), "{host}");
+    assert!(
+        keys.iter().all(|k| ["mark", "os", "osName"].contains(&k.as_str())),
+        "{host}"
+    );
 }
 
 // 2

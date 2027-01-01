@@ -4992,6 +4992,10 @@ impl ::std::convert::From<&DaemonPluginWasm> for DaemonPluginWasm {
 ///            "type": "string"
 ///          }
 ///        },
+///        "host": {
+///          "description": "The machine it runs on. A Gasho server that does not know it passes it by.",
+///          "$ref": "#/definitions/MachineHost"
+///        },
 ///        "modelCatalog": {
 ///          "description": "MachineInfo.modelCatalog.",
 ///          "type": "array",
@@ -6522,6 +6526,9 @@ pub enum DaemonToHub {
         )]
         folder_repos: ::std::option::Option<::std::vec::Vec<FolderRepo>>,
         folders: ::std::vec::Vec<::std::string::String>,
+        ///The machine it runs on. A Gasho server that does not know it passes it by.
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        host: ::std::option::Option<MachineHost>,
         ///MachineInfo.modelCatalog.
         #[serde(
             rename = "modelCatalog",
@@ -14856,6 +14863,57 @@ impl ::std::default::Default for MachineAgents {
         }
     }
 }
+///The machine a gasho-daemon, a gasho-senju or a gasho-hub runs on (4rtofl/Gasho.Epic#2165), so that a screen shows those of one machine as one. Each is told by what runs there (the capabilities, gasho-senju's hello), and passed on by the Gasho server to the browsers and the apps, never to a gasho-daemon.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The machine a gasho-daemon, a gasho-senju or a gasho-hub runs on (4rtofl/Gasho.Epic#2165), so that a screen shows those of one machine as one. Each is told by what runs there (the capabilities, gasho-senju's hello), and passed on by the Gasho server to the browsers and the apps, never to a gasho-daemon.",
+///  "type": "object",
+///  "properties": {
+///    "mark": {
+///      "description": "The same for what runs on the same machine as the same person, and no other's: 32 lowercase hexadecimal digits, random, kept in a file on the machine (the crate gasho-machine). Nothing of the machine can be read from it. Absent when it could not be kept.",
+///      "type": "string"
+///    },
+///    "os": {
+///      "$ref": "#/definitions/MachineOs"
+///    },
+///    "osName": {
+///      "description": "What a Linux calls itself (\"Ubuntu\": NAME of its os-release).",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MachineHost {
+    ///The same for what runs on the same machine as the same person, and no other's: 32 lowercase hexadecimal digits, random, kept in a file on the machine (the crate gasho-machine). Nothing of the machine can be read from it. Absent when it could not be kept.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub mark: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub os: ::std::option::Option<MachineOs>,
+    ///What a Linux calls itself ("Ubuntu": NAME of its os-release).
+    #[serde(rename = "osName", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub os_name: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&MachineHost> for MachineHost {
+    fn from(value: &MachineHost) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for MachineHost {
+    fn default() -> Self {
+        Self {
+            mark: Default::default(),
+            os: Default::default(),
+            os_name: Default::default(),
+        }
+    }
+}
 ///A working server's memory as a whole, in bytes. `used` leaves out what the system can take back at once (the page cache).
 ///
 /// <details><summary>JSON schema</summary>
@@ -14889,6 +14947,78 @@ pub struct MachineMemory {
 impl ::std::convert::From<&MachineMemory> for MachineMemory {
     fn from(value: &MachineMemory) -> Self {
         value.clone()
+    }
+}
+///The kind of a machine's OS.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "The kind of a machine's OS.",
+///  "type": "string",
+///  "enum": [
+///    "macos",
+///    "linux",
+///    "windows"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum MachineOs {
+    #[serde(rename = "macos")]
+    Macos,
+    #[serde(rename = "linux")]
+    Linux,
+    #[serde(rename = "windows")]
+    Windows,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for MachineOs {
+    fn from(value: &MachineOs) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for MachineOs {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Macos => f.write_str("macos"),
+            Self::Linux => f.write_str("linux"),
+            Self::Windows => f.write_str("windows"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for MachineOs {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "macos" => Ok(Self::Macos),
+            "linux" => Ok(Self::Linux),
+            "windows" => Ok(Self::Windows),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for MachineOs {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for MachineOs {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for MachineOs {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`MachineWire`
@@ -27762,6 +27892,10 @@ impl ::std::convert::From<&ScreenSession> for ScreenSession {
 ///    "connected": {
 ///      "type": "boolean"
 ///    },
+///    "host": {
+///      "description": "The machine it runs on, as it last told. Absent from an older gasho-senju or Gasho server. Only for the browsers and the apps, as `update`.",
+///      "$ref": "#/definitions/MachineHost"
+///    },
 ///    "id": {
 ///      "description": "The id of its registered device.",
 ///      "type": "string"
@@ -27817,6 +27951,9 @@ pub struct SenjuInfo {
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub commands: ::std::option::Option<::std::vec::Vec<ScreenAction>>,
     pub connected: bool,
+    ///The machine it runs on, as it last told. Absent from an older gasho-senju or Gasho server. Only for the browsers and the apps, as `update`.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub host: ::std::option::Option<MachineHost>,
     ///The id of its registered device.
     pub id: ::std::string::String,
     #[serde(rename = "lastSeen", default, skip_serializing_if = "::std::option::Option::is_none")]
@@ -28090,6 +28227,9 @@ impl ::std::convert::From<&SenjuScreen> for SenjuScreen {
 ///        "deviceId": {
 ///          "type": "string"
 ///        },
+///        "host": {
+///          "$ref": "#/definitions/MachineHost"
+///        },
 ///        "platform": {
 ///          "$ref": "#/definitions/SenjuPlatform"
 ///        },
@@ -28198,6 +28338,8 @@ pub enum SenjuToHub {
     Hello {
         #[serde(rename = "deviceId")]
         device_id: ::std::string::String,
+        #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+        host: ::std::option::Option<MachineHost>,
         platform: SenjuPlatform,
         #[serde(rename = "senjuVersion")]
         senju_version: ::std::string::String,
