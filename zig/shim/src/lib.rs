@@ -448,8 +448,10 @@ pub extern "C" fn gs_char_lower(c: u32) -> u32 {
     char::from_u32(c).map_or(c, |c| c.to_lowercase().next().unwrap_or(c) as u32)
 }
 
-/// Bit 0: alphabetic; bit 1: uppercase.
+/// Bit 0: alphabetic; bit 1: uppercase; bit 2: numeric.
 #[unsafe(no_mangle)]
 pub extern "C" fn gs_char_flags(c: u32) -> u8 {
-    char::from_u32(c).map_or(0, |c| u8::from(c.is_alphabetic()) | (u8::from(c.is_uppercase()) << 1))
+    char::from_u32(c).map_or(0, |c| {
+        u8::from(c.is_alphabetic()) | (u8::from(c.is_uppercase()) << 1) | (u8::from(c.is_numeric()) << 2)
+    })
 }
