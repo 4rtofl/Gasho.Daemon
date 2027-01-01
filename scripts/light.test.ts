@@ -107,7 +107,6 @@ const LISTED = [
   "infra/install/src/install.ts",
   "infra/install/package-lock.json",
   "LICENSES/MPL-2.0.txt",
-  ".github/CODEOWNERS",
   ".github/ISSUE_TEMPLATE/config.yml",
   ".github/chusai.json",
   ".github/workflows/chusai.yml",
@@ -220,6 +219,8 @@ test("the programs, the release and the Rust sources do not read a file of the l
 interface Run {
   event?: string;
   draft?: boolean;
+  /** The branch the pull request goes into. */
+  base?: string;
   /** The judgement: how the job changes ended, and its output. */
   changes?: { result: string; light: string };
 }
@@ -231,11 +232,11 @@ interface Ran {
 
 /** What of ci.yml runs: for each job that is not skipped (each of check's two), its check's name, its runner and its
  * steps, if every step that runs succeeds. */
-function simulate({ event = "pull_request", draft = false, changes = { result: "success", light: "" } }: Run): Record<string, Ran> {
+function simulate({ event = "pull_request", draft = false, base = "main", changes = { result: "success", light: "" } }: Run): Record<string, Ran> {
   const ran: Record<string, Ran> = {};
   const results: Record<string, string> = {};
   const values: Record<string, unknown> = { "github.event_name": event, "github.ref": event === "pull_request" ? "refs/pull/1/merge" : "refs/heads/main" };
-  if (event === "pull_request") values["github.event.pull_request.draft"] = draft;
+  if (event === "pull_request") Object.assign(values, { "github.event.pull_request.draft": draft, "github.base_ref": base });
   for (const name of jobNames(CI)) {
     const lines = job(CI, name);
     const needs = (value(lines, "needs", 4) ?? "").replace(/[[\]\s]/g, "").split(",").filter(Boolean);
@@ -245,6 +246,8 @@ function simulate({ event = "pull_request", draft = false, changes = { result: "
       context.values[`needs.${n}.result`] = results[n];
     }
     if (needs.includes("changes")) context.values["needs.changes.outputs.light"] = changes.light;
+    // A job that is skipped has no output.
+    if (results.changes === "skipped") context.values["needs.changes.outputs.light"] = "";
     results[name] = "skipped";
     if (!runs(value(lines, "if", 4), context)) continue;
     results[name] = name === "changes" ? changes.result : "success";
@@ -313,10 +316,20 @@ test("5. on main and started by hand, everything runs, whatever the judgement wo
   }
   // The judgement is of a pull request's merge commit, with its parent, by main's script.
   const lines = job(CI, "changes");
-  assert.equal(value(lines, "if", 4), "github.event_name == 'pull_request'");
   assert.equal(value(lines, "fetch-depth", 10), "2");
   assert.ok(lines.some((l) => l.includes("git show HEAD^1:scripts/light.ts")));
   assert.equal(value(lines, "HEAD_SHA", 10), "${{ github.event.pull_request.head.sha }}");
+});
+
+// The judgement of a stacked pull request is of what it adds to the one below. Were that one's branch replaced by main as
+// its base, before the one below is merged, the checks would stay (GitHub runs CI again for a push, not for a new base)
+// for what nothing built.
+test("a pull request into another branch than main is not judged, and everything runs", () => {
+  for (const base of ["feat/1-below", "main-2", "release/main"]) {
+    assert.ok(!("changes" in simulate({ base, changes: LIGHT_RUN })), base);
+    everything({ base, changes: LIGHT_RUN });
+  }
+  assert.ok("changes" in simulate({ base: "main", changes: LIGHT_RUN }));
 });
 
 test("6. light: every required check is there, under its name, and leaves out the builds and the tests", () => {
