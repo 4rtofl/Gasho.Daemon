@@ -40,12 +40,18 @@ pub fn stdout_is_file() -> bool {
     let out = std::os::windows::io::AsHandle::as_handle(&std::io::stdout()).try_clone_to_owned();
     #[cfg(any(unix, windows))]
     {
-        out.is_ok_and(|o| File::from(o).metadata().is_ok_and(|m| m.is_file()))
+        out.is_ok_and(|o| is_plain(&File::from(o)))
     }
     #[cfg(not(any(unix, windows)))]
     {
         false
     }
+}
+
+/// Whether what is written to `out` goes to a plain file.
+#[cfg(any(unix, windows))]
+fn is_plain(out: &File) -> bool {
+    out.metadata().is_ok_and(|m| m.is_file())
 }
 
 #[cfg(test)]
@@ -75,5 +81,18 @@ mod tests {
         );
         assert_eq!(dir("android", &[home]), None);
         assert_eq!(dir("linux", &[]), None);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_pipe_is_no_plain_file() {
+        let (_read, write) = std::io::pipe().unwrap();
+        #[cfg(unix)]
+        let pipe = File::from(std::os::fd::OwnedFd::from(write));
+        #[cfg(windows)]
+        let pipe = File::from(std::os::windows::io::OwnedHandle::from(write));
+        assert!(!is_plain(&pipe));
+        let dir = tempfile::tempdir().unwrap();
+        assert!(is_plain(&File::create(dir.path().join("out")).unwrap()));
     }
 }
