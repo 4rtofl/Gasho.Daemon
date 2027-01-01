@@ -159,8 +159,8 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         // The relays of the mock agents' sessions and the terminals go on without gasho-daemon: they are of this home, and
-        // end with it. So no name of a home is the start of another's.
-        let _ = Command::new("pkill").arg("-f").arg(&self.dir).status();
+        // end with it. To the `/`, so that they are not those of another home whose name starts with this one's.
+        let _ = Command::new("pkill").arg("-f").arg(self.dir.join("")).status();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
