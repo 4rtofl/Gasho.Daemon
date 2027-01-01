@@ -129,6 +129,8 @@ pub struct State {
     pub next_command: u64
     /// (the request id of a launch a component asked for, what is said of its model and effort)
     pub launch_said: Vec<(str, Vec<str>)>
+    /// What a launch's warning calls "既定の" that the plugin itself set: (the command, from, to).
+    pub launch_renamed: Vec<(str, str, str)>
     /// The worktrees removed for components (or why not): (the component's request, its result, why it is used).
     pub unused_done: Vec<(u64, gasho.json.Value, Option<str>)>
     pub driving: bool
@@ -137,7 +139,7 @@ pub struct State {
 }
 
 pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
-    State { wasm: component_host(cfg), sessions_seen: .None, attach: gasho.plugins.att_new(), attach_waits: Vec.new(), attach_tokens: Vec.new(), commands: Vec.new(), next_command: 0u64, launch_said: Vec.new(), unused_done: Vec.new(), driving: false, engine_token: 0u64, slots: Vec.new(), procs: Vec.new(), waiting: Vec.new(), stops: Vec.new(), topics: Vec.new(), fetches: Vec.new(), gh: gasho.github.proxy(), gh_waits: Vec.new(), last_status: "".clone(), closed: false, serial: 0u64, reaping: false, runs: Vec.new(), folders_dirty: false, said_due: Vec.new() }
+    State { wasm: component_host(cfg), sessions_seen: .None, attach: gasho.plugins.att_new(), attach_waits: Vec.new(), attach_tokens: Vec.new(), commands: Vec.new(), next_command: 0u64, launch_said: Vec.new(), launch_renamed: Vec.new(), unused_done: Vec.new(), driving: false, engine_token: 0u64, slots: Vec.new(), procs: Vec.new(), waiting: Vec.new(), stops: Vec.new(), topics: Vec.new(), fetches: Vec.new(), gh: gasho.github.proxy(), gh_waits: Vec.new(), last_status: "".clone(), closed: false, serial: 0u64, reaping: false, runs: Vec.new(), folders_dirty: false, said_due: Vec.new() }
 }
 
 fn next_serial(mut d: gasho.daemon.Daemon) -> u64 {

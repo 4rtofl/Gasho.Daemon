@@ -37,6 +37,8 @@ pub struct LaunchRequest {
     pub account: Option<str> = .None
     pub options: gasho.managed.StartOptions = gasho.managed.StartOptions {}
     pub reaction: Option<str> = .None
+    /// What a plugin set for another agent than Claude Code: it goes before the defaults picked in Gasho.
+    pub agent_defaults: Option<gasho.proto.AgentDefault> = .None
 }
 
 /// Where an input came from: Gasho's screen, the control socket, or a run of an automation.

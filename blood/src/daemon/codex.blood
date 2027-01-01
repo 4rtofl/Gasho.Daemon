@@ -57,6 +57,8 @@ pub struct LaunchSpec {
     pub chat: bool = false
     pub options: gasho.managed.StartOptions = gasho.managed.StartOptions {}
     pub account: Option<str> = .None
+    /// Instead of the defaults picked in Gasho (a plugin's).
+    pub defaults: Option<gasho.proto.AgentDefault> = .None
 }
 
 pub struct InputSpec {
@@ -590,7 +592,10 @@ priv fn prepare_launch(mut d: gasho.daemon.Daemon, key: str, move spec: LaunchSp
         name: move name,
         effort: spec.effort.clone(),
         model: spec.model.clone(),
-        defaults: gasho.daemon.sessions.agent_default(d, gasho.proto.AgentKind.Codex),
+        defaults: match spec.defaults {
+            .Some(set) => .Some(set.clone())
+            .None => gasho.daemon.sessions.agent_default(d, gasho.proto.AgentKind.Codex)
+        },
         launched_by: move parent,
         chat: chat,
         options: move options,

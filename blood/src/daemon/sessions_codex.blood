@@ -38,6 +38,7 @@ priv fn codex_launch(move r: LaunchRequest) -> gasho.proto.CommandResult needs {
         chat: r.profile is .Some(.Chat),
         options: r.options.clone(),
         account: r.account.clone(),
+        defaults: r.agent_defaults.clone(),
     }))
 }
 
