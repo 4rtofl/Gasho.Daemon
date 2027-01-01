@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const codex_daemon = @import("../codex/daemon.zig");
+const agents = @import("../agents/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const util = @import("../base/util.zig");
@@ -95,6 +96,7 @@ fn cwds(ctx: *anyopaque, arena: Allocator) repo.Error![]const []const u8 {
         for (c.tracked.values()) |t| try out.append(arena, try arena.dupe(u8, t.info.cwd));
     }
     for (codex_daemon.list(c.d, arena)) |s| try out.append(arena, s.cwd);
+    for (agents.list(c.d, arena)) |s| try out.append(arena, s.cwd);
     return out.items;
 }
 
@@ -209,6 +211,9 @@ fn inside(ctx: *anyopaque, arena: Allocator, top: []const u8) repo.Error!repo.In
     for (codex_daemon.list(c.d, arena)) |s| {
         if (try util.isInside(arena, s.cwd, top)) try own_list.append(arena, s.session_id);
     }
+    for (agents.list(c.d, arena)) |s| {
+        if (try util.isInside(arena, s.cwd, top)) try own_list.append(arena, s.session_id);
+    }
     const own = own_list.items;
     var list: std.ArrayList(protocol.SessionInfo) = .empty;
     {
@@ -248,10 +253,10 @@ fn names(ctx: *anyopaque, arena: Allocator) repo.Error![]const repo.Named {
             if (n.len > 0) try out.append(arena, .{ .id = try arena.dupe(u8, t.info.session_id), .name = try arena.dupe(u8, n) });
         }
     }
-    for (codex_daemon.list(c.d, arena)) |s| {
+    for ([_][]const protocol.SessionInfo{ codex_daemon.list(c.d, arena), agents.list(c.d, arena) }) |from| for (from) |s| {
         const n = s.name orelse continue;
         if (n.len > 0) try out.append(arena, .{ .id = s.session_id, .name = n });
-    }
+    };
     return out.items;
 }
 

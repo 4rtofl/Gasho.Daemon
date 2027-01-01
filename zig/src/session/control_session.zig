@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const codex_daemon = @import("../codex/daemon.zig");
+const agents = @import("../agents/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
@@ -313,13 +314,19 @@ fn sessionsWith(l: *Launched, a: Allocator, files: *std.array_hash_map.String(Fi
         }
         try out.append(a, o);
     }
-    // The sessions of Codex (those of the other agents join when ported).
-    for (codex_daemon.list(l.d, a)) |s| {
+    // The sessions of Codex, then Antigravity's, Qwen Code's and codex-acp's.
+    const others = try std.mem.concat(a, protocol.SessionInfo, &.{ codex_daemon.list(l.d, a), agents.list(l.d, a) });
+    for (others) |s| {
         var o = json.empty_object;
         try json.put(a, &o, "sessionId", .{ .string = s.session_id });
         try json.put(a, &o, "name", .{ .string = s.name orelse std.fs.path.basename(s.cwd) });
         try json.put(a, &o, "cwd", .{ .string = s.cwd });
-        try json.put(a, &o, "agent", .{ .string = "codex" });
+        const agent: []const u8 = switch (s.agent orelse .codex) {
+            .antigravity => "antigravity",
+            .qwen => "qwen",
+            else => "codex",
+        };
+        try json.put(a, &o, "agent", .{ .string = agent });
         try json.put(a, &o, "status", .{ .string = if (s.status == .unrecognized) "unknown" else @tagName(s.status) });
         if (s.pending_inputs) |n| try json.put(a, &o, "pendingInputs", .{ .int = @intCast(n) });
         if (!fs.exists(l.io, s.cwd)) try json.put(a, &o, "cwdMissing", .{ .bool = true });
@@ -338,7 +345,8 @@ fn sessionsWith(l: *Launched, a: Allocator, files: *std.array_hash_map.String(Fi
             if (copy) |w| try json.put(a, &o, "awaiting", protocol.toJson(a, w) catch return error.OutOfMemory);
         }
         const of_screens = if (l.screens) |x| try x.questions(a, s.session_id) else &.{};
-        if (try answering.listedAsks(a, s.permission_requests orelse &.{}, of_screens)) |asks| {
+        const requests = if (agents.of(l.d, s.session_id)) |acp| acp.asked(a, s.session_id) else s.permission_requests orelse &.{};
+        if (try answering.listedAsks(a, requests, of_screens)) |asks| {
             try json.put(a, &o, "asks", try json.from(a, asks));
         }
         try out.append(a, o);

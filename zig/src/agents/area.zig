@@ -7,43 +7,118 @@
 //! core はこのファイルだけを呼ぶ。この作業のセッションは、このフォルダーの中だけを書く（ARCHITECTURE.md）。
 
 const std = @import("std");
+const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
+const task = @import("../base/task.zig");
+const log = @import("../base/log.zig").log;
 const Daemon = @import("../core/daemon.zig").Daemon;
 const hub = @import("../core/hub.zig");
 const protocol = @import("../proto/protocol.zig");
 const AgySessions = @import("agy.zig").AgySessions;
+const agy = @import("agy.zig");
+const AgyUsageCache = @import("agy_usage.zig").AgyUsageCache;
+pub const daemon = @import("daemon.zig");
 
 /// This area's state, a field of Daemon. It has its own lock.
 pub const State = struct {
-    /// Codex's sessions over codex-acp (daemon.rs's codex_acp): made by this area's daemon side, null without it.
+    /// The sessions of each flavor (`init`).
+    antigravity: ?*AgySessions = null,
+    qwen: ?*AgySessions = null,
+    /// Codex's sessions over codex-acp (daemon.rs's codex_acp).
     codex_acp: ?*AgySessions = null,
+    mutex: Io.Mutex = .init,
+    /// What `agy` and `qwen` were found to be (under `mutex`).
+    antigravity_info: ?protocol.AgentInfo = null,
+    qwen_info: ?protocol.AgentInfo = null,
+    /// How many times each has been looked for: a read that a later one overtook is left.
+    agy_read: std.atomic.Value(u64) = .init(0),
+    qwen_read: std.atomic.Value(u64) = .init(0),
+    /// What `agy usage` last told (usage.get with agent antigravity).
+    agy_usage: AgyUsageCache = undefined,
+    /// The tests' stand-ins for the agents' CLIs.
+    stand: ?daemon.Stand = null,
 };
 
 pub fn init(d: *Daemon) !void {
-    _ = d;
+    try daemon.create(d);
 }
 
-/// Starts its background tasks (into d.tasks) before the Hub connects.
+/// Loads the sessions kept from before, looks for agy and Qwen Code, and reads the sessions' folders again now and
+/// then.
 pub fn start(d: *Daemon) !void {
-    _ = d;
+    if (d.agents.antigravity == null) return;
+    try daemon.load(d);
+    // The attachments of the sessions kept (Codex's are loaded before) are told apart from old ones only once they are
+    // loaded.
+    if (d.session.launched) |l| l.pruneAttachments() catch |e| log("could not remove old attachments: {t}", .{e});
+    try task.every(d.io, &d.tasks, daemon.DETAILS, daemon.refreshDetails, .{d});
+    try d.tasks.concurrent(d.io, refreshAgyTask, .{d});
+    try d.tasks.concurrent(d.io, refreshQwenTask, .{d});
+    try task.every(d.io, &d.tasks, daemon.REFRESH, refreshOnce, .{d});
+}
+
+fn refreshAgyTask(d: *Daemon) Io.Cancelable!void {
+    daemon.refreshAntigravity(d, false) catch |e| switch (e) {
+        error.Canceled => return error.Canceled,
+        error.OutOfMemory => log("a task failed: {t}", .{e}),
+    };
+}
+
+fn refreshQwenTask(d: *Daemon) Io.Cancelable!void {
+    daemon.refreshQwen(d) catch |e| switch (e) {
+        error.Canceled => return error.Canceled,
+        error.OutOfMemory => log("a task failed: {t}", .{e}),
+    };
+}
+
+fn refreshOnce(d: *Daemon) void {
+    refreshAgyTask(d) catch return;
+    refreshQwenTask(d) catch return;
 }
 
 /// Ends what it runs (daemon.rs's exit).
 pub fn stop(d: *Daemon) void {
-    _ = d;
+    daemon.detachAll(d);
+    for (daemon.all(d)) |s| if (s) |x| x.closeAll();
 }
 
 pub fn deinit(d: *Daemon) void {
-    _ = d;
+    for ([_]*?*AgySessions{ &d.agents.antigravity, &d.agents.qwen, &d.agents.codex_acp }) |s| {
+        if (s.*) |x| x.destroy();
+        s.* = null;
+    }
 }
 
 /// Adds what this area can do to `capabilities` before they are sent (daemon.rs's emit_capabilities). What it points
 /// to is in `arena`. Only what has been ported is claimed.
 pub fn contribute(d: *Daemon, arena: Allocator, c: *@FieldType(protocol.DaemonToHub, "capabilities")) !void {
-    _ = d;
-    _ = arena;
-    _ = c;
+    var agents = c.agents orelse return;
+    const agy_models = if (d.agents.antigravity) |s| s.models(arena) else null;
+    const qwen_models = if (d.agents.qwen) |s| s.models(arena) else null;
+    {
+        d.agents.mutex.lockUncancelable(d.io);
+        defer d.agents.mutex.unlock(d.io);
+        if (d.agents.antigravity_info) |x| {
+            agents.antigravity = .{
+                .status = x.status,
+                .version = if (x.version) |v| try arena.dupe(u8, v) else null,
+                .can_launch = true,
+                .operations = try daemon.agyOperations(arena, agy_models),
+                .models = agy_models,
+            };
+            c.can_read_antigravity_usage = true;
+        }
+        // Once found (refresh_qwen).
+        if (d.agents.qwen_info) |x| agents.qwen = .{
+            .status = x.status,
+            .version = if (x.version) |v| try arena.dupe(u8, v) else null,
+            .can_launch = true,
+            .operations = try daemon.qwenOperations(arena, qwen_models),
+            .models = qwen_models,
+        };
+    }
+    c.agents = agents;
 }
 
 /// After `welcome`: what this area tells the Gasho server again (daemon.rs's on_ready).
@@ -54,10 +129,7 @@ pub fn onReady(d: *Daemon) void {
 /// A message of the Gasho server's. True: it is taken, and `in` is this area's to `deinit` (at once, or when the
 /// task it starts ends). False: not this area's.
 pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
-    _ = d;
-    // No session of this area can exist yet, so no session.* message is its own.
-    _ = in;
-    return false;
+    return daemon.onMessage(d, in);
 }
 
 /// A request of the control socket (`gasho-daemon <command>`), after control.zig has read it. Null: not this

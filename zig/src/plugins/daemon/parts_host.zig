@@ -20,6 +20,7 @@ const hubs = @import("../../core/hub.zig");
 const Daemon = @import("../../core/daemon.zig").Daemon;
 const said = @import("../../session/said.zig");
 const codex_daemon = @import("../../codex/daemon.zig");
+const agents = @import("../../agents/daemon.zig");
 const session_run = @import("../../session/session_run.zig");
 const ask_copy = @import("../../session/ask_copy.zig");
 const launch = @import("../../session/launch.zig");
@@ -433,9 +434,8 @@ fn askCopy(ctx: *anyopaque, arena: Allocator, id: []const u8, prompt: []const u8
 }
 
 const run_vtable: session_run.Host.VTable = .{
-    // The ACP agents are not ported: gasho-daemon has no session of theirs.
     .codexSession = codexSession,
-    .acpSession = noAcp,
+    .acpSession = acpSession,
     .agyAccount = agyAccount,
     .isTracked = isTracked,
     .claudeAccountOf = claudeAccountOf,
@@ -451,8 +451,9 @@ fn codexSession(ctx: *anyopaque, arena: Allocator, id: []const u8) Allocator.Err
     return .{ .account = s.accountOf(arena, id) };
 }
 
-fn noAcp(_: *anyopaque, _: Allocator, _: []const u8) Allocator.Error!?session_run.AcpSession {
-    return null;
+fn acpSession(ctx: *anyopaque, arena: Allocator, id: []const u8) Allocator.Error!?session_run.AcpSession {
+    const s = agents.of(of(ctx).d, id) orelse return null;
+    return .{ .antigravity = s.flavor().kind == .antigravity, .saved = s.accountOf(arena, id) };
 }
 
 fn agyAccount(_: *anyopaque, _: Allocator, _: ?[]const u8) Allocator.Error![]const u8 {
@@ -485,23 +486,22 @@ const ask_vtable: ask_copy.Host.VTable = .{
 };
 
 fn copyModel(ctx: *anyopaque, arena: Allocator, agent: session_run.Agent, id: []const u8) Allocator.Error!?[]const u8 {
-    // Antigravity's sessions are the agents' area's: none exists.
-    if (agent != .codex) return null;
-    for (codex_daemon.list(of(ctx).d, arena)) |s| {
+    const sessions = if (agent == .codex) codex_daemon.list(of(ctx).d, arena) else agents.list(of(ctx).d, arena);
+    for (sessions) |s| {
         if (std.mem.eql(u8, s.session_id, id)) return if (s.model) |m| (if (m.len > 0) m else null) else null;
     }
     return null;
 }
 
 fn sessionCwd(ctx: *anyopaque, arena: Allocator, id: []const u8) Allocator.Error!?[]const u8 {
-    if (codex_daemon.cwdOf(of(ctx).d, arena, id)) |cwd| return cwd;
+    if (codex_daemon.cwdOf(of(ctx).d, arena, id) orelse agents.cwdOf(of(ctx).d, arena, id)) |cwd| return cwd;
     const c = of(ctx).d.session.central orelse return null;
     const info = try c.info(arena, id) orelse return null;
     return info.cwd;
 }
 
-fn acpHas(_: *anyopaque, _: []const u8) bool {
-    return false;
+fn acpHas(ctx: *anyopaque, id: []const u8) bool {
+    return agents.has(of(ctx).d, id);
 }
 
 fn runSpec(ctx: *anyopaque, arena: Allocator, _: Io, session_id: []const u8, why: *Why) error{ Failed, OutOfMemory, Canceled }!plugin_runs.RunSpec {
@@ -516,6 +516,9 @@ fn pluginSession(ctx: *anyopaque, arena: Allocator, id: []const u8) error{ OutOf
 fn pluginSessionOf(h: *Host, arena: Allocator, id: []const u8) error{ OutOfMemory, Canceled }!?protocol.SessionWire {
     if (codex_daemon.has(h.d, id)) {
         return codex_daemon.pluginSession(h.d, arena, id, try session_run.pluginRunWire(h.runHost(), arena, id));
+    }
+    if (agents.has(h.d, id)) {
+        return agents.pluginSession(h.d, arena, id, try session_run.pluginRunWire(h.runHost(), arena, id));
     }
     const c = h.d.session.central orelse return null;
     const info = try c.info(arena, id) orelse return null;

@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const codex_daemon = @import("../codex/daemon.zig");
+const agents = @import("../agents/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const json = @import("../base/json.zig");
@@ -956,6 +957,11 @@ pub fn cancelInput(l: *Launched, a: Allocator, session_id: []const u8, input_id:
         log("cancelled an input waiting for {s}", .{session_id});
         return launched.result(true);
     }
+    if (agents.of(l.d, session_id)) |acp| {
+        if (!try acp.cancelInput(session_id, input_id)) return launched.failed("この指示は、もう送ったため取り消せません。");
+        log("cancelled an input waiting for {s}", .{session_id});
+        return launched.result(true);
+    }
     const m = try l.found(a, session_id) orelse
         return launched.failed("このセッションは Gasho から起動したものではないため、指示を取り消せません。");
     const taken = taken: {
@@ -1031,6 +1037,9 @@ fn sendInput(
 ) error{ OutOfMemory, Canceled }!CommandResult {
     if (codex_daemon.has(l.d, session_id)) {
         return codex_daemon.input(l.d, a, request_id, session_id, text, switches, files, from);
+    }
+    if (agents.has(l.d, session_id)) {
+        return agents.input(l.d, a, request_id, session_id, text, switches, files, from);
     }
     // By the session's id from here on: `session_id` can be one the session had before /clear.
     const m = try l.found(a, session_id) orelse

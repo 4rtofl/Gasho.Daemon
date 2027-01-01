@@ -36,6 +36,7 @@ const transcript = @import("transcript.zig");
 const asleep = @import("asleep.zig");
 const input = @import("input.zig");
 const codex = @import("../codex/daemon.zig");
+const agents = @import("../agents/daemon.zig");
 
 const result = launched.result;
 const failed = launched.failed;
@@ -555,7 +556,7 @@ pub fn parentAt(l: *Launched, a: Allocator, id: []const u8) Allocator.Error!?pro
     if (try l.c.info(a, id)) |i| {
         if (i.cwd.len > 0) return .{ .session_id = try a.dupe(u8, id), .cwd = i.cwd };
     }
-    if (codex.cwdOf(l.d, a, id)) |cwd| return .{ .session_id = try a.dupe(u8, id), .cwd = cwd };
+    if (codex.cwdOf(l.d, a, id) orelse agents.cwdOf(l.d, a, id)) |cwd| return .{ .session_id = try a.dupe(u8, id), .cwd = cwd };
     log("a session was launched from {s}, which gasho-daemon does not know; it has no parent", .{id});
     return null;
 }
@@ -603,12 +604,60 @@ fn launchCodex(l: *Launched, a: Allocator, q: Launch) !CommandResult {
             options.tables = options.tables or s.hasTables(id);
             options.g2rusl = options.g2rusl or s.hasG2rusl(id);
         }
+        options.tables = options.tables or agents.hasTables(l.d, id);
+        options.g2rusl = options.g2rusl or agents.hasG2rusl(l.d, id);
     }
     var why: Why = .{};
     const account = try asleep.accountToStart(l, a, .codex, q.account, null, &why) orelse return failed(why.text);
     const is_chat = try isChatStart(l, a, q.profile, q.cwd);
     if (options.orchestration and is_chat) return failed(CHAT_NO_ORCHESTRATION);
     return codex.launch(l.d, a, .{
+        .cwd = q.cwd,
+        .name = q.name,
+        .effort = q.effort,
+        .model = q.model,
+        .defaults = defaults,
+        .launched_by = q.launched_by,
+        .chat = is_chat,
+        .options = options,
+        .account = account,
+    });
+}
+
+const NO_PICK_HERE = "このエージェントのセッションでは、アカウントを選べません。";
+const QWEN_NO_ORCHESTRATION = "Qwen Code のセッションでは、オーケストレーションを使えません。Claude Code・Codex・Antigravity のどれかで始めてください。";
+
+/// launch_agent, for Antigravity and Qwen Code.
+fn launchAcp(l: *Launched, a: Allocator, kind: protocol.AgentKind, q: Launch) !CommandResult {
+    const defaults: ?protocol.AgentDefault = defaults: {
+        if (q.defaults) |x| break :defaults x;
+        l.lock();
+        defer l.unlock();
+        const picked = if (kind == .qwen) l.agent_defaults.qwen else l.agent_defaults.antigravity;
+        break :defaults if (picked) |x| try @import("../base/clone.zig").clone(a, x) else null;
+    };
+    const here = l.starting.begin(l.io, q.cwd);
+    defer @import("starting.zig").finish(here);
+    var options = q.options;
+    if (q.launched_by) |id| {
+        if (try l.found(a, id)) |m| {
+            options.tables = options.tables or m.tables;
+            options.g2rusl = options.g2rusl or m.g2rusl;
+        }
+        if (l.d.codex.sessions) |s| {
+            options.tables = options.tables or s.hasTables(id);
+            options.g2rusl = options.g2rusl or s.hasG2rusl(id);
+        }
+        options.tables = options.tables or agents.hasTables(l.d, id);
+        options.g2rusl = options.g2rusl or agents.hasG2rusl(l.d, id);
+    }
+    var why: Why = .{};
+    // Qwen Code has no accounts.
+    if (kind == .qwen and q.account != null) return failed(NO_PICK_HERE);
+    const account: ?[]const u8 = if (kind == .qwen) null else (try asleep.accountToStart(l, a, .antigravity, q.account, null, &why) orelse return failed(why.text));
+    const is_chat = try isChatStart(l, a, q.profile, q.cwd);
+    if (options.orchestration and (is_chat or kind == .qwen)) return failed(if (is_chat) CHAT_NO_ORCHESTRATION else QWEN_NO_ORCHESTRATION);
+    return agents.launch(l.d, a, if (kind == .qwen) &@import("../agents/agy.zig").QWEN else &@import("../agents/agy.zig").ANTIGRAVITY, .{
         .cwd = q.cwd,
         .name = q.name,
         .effort = q.effort,
@@ -631,8 +680,7 @@ pub fn launch(l: *Launched, a: Allocator, q: Launch) !CommandResult {
                 if (kind == .codex) return failed(CODEX_NO_CHROME);
                 return failed(try std.fmt.allocPrint(a, "{s} のセッションは、Claude in Chrome つきでは起動できません。", .{if (kind == .qwen) "Qwen Code" else "Antigravity"}));
             }
-            // unported: Antigravity and Qwen Code (the agents' area).
-            if (kind != .codex) @panic("unported: launching a session of another agent");
+            if (kind != .codex) return launchAcp(l, a, kind, q);
             return launchCodex(l, a, q);
         },
         else => {},
@@ -649,6 +697,8 @@ pub fn launch(l: *Launched, a: Allocator, q: Launch) !CommandResult {
             options.tables = options.tables or s.hasTables(id);
             options.g2rusl = options.g2rusl or s.hasG2rusl(id);
         }
+        options.tables = options.tables or agents.hasTables(l.d, id);
+        options.g2rusl = options.g2rusl or agents.hasG2rusl(l.d, id);
     }
     const account = q.account orelse "home";
     if (!std.mem.eql(u8, account, "home")) @panic("unported: accounts (account_to_start)");
@@ -731,6 +781,7 @@ pub fn refreshFolders(l: *Launched) void {
 
 pub fn rename(l: *Launched, a: Allocator, session_id: []const u8, name: []const u8, request_id: []const u8) !CommandResult {
     if (codex.has(l.d, session_id)) return codex.rename(l.d, a, session_id, name);
+    if (agents.has(l.d, session_id)) return agents.rename(l.d, a, session_id, name);
     const found = try l.found(a, session_id) orelse
         return failed("このセッションの名前は変えられません。変えられるのは、Gasho が起動したセッションだけです。");
     var id = found.session_id;
@@ -912,6 +963,12 @@ fn removeSession(l: *Launched, a: Allocator, session_id: []const u8) !CommandRes
     if (codex.has(l.d, session_id)) {
         log("removing Codex's session {s}; its conversation stays with Codex", .{session_id});
         const r = try l.d.codex.sessions.?.remove(a, session_id);
+        Io.Dir.cwd().deleteTree(l.io, try l.attachmentsOf(a, session_id)) catch {};
+        return r;
+    }
+    if (agents.of(l.d, session_id)) |acp| {
+        log("removing {s}'s session {s}; its conversation stays with the agent", .{ acp.flavor().name, session_id });
+        const r = try acp.remove(a, session_id);
         Io.Dir.cwd().deleteTree(l.io, try l.attachmentsOf(a, session_id)) catch {};
         return r;
     }

@@ -25,4 +25,5 @@ comptime {
     _ = @import("agy_tests_3.zig");
     _ = @import("agy_tests_4.zig");
     _ = @import("codex_acp_tests.zig");
+    _ = @import("daemon_tests.zig");
 }

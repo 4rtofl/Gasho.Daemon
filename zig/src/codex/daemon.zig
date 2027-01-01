@@ -334,7 +334,7 @@ pub fn usageLimits(d: *Daemon, a: Allocator, account: []const u8, why: *Why) err
                 return why.fail(a, NOT_READ, .{});
             },
         };
-        return quota orelse why.fail(a, NO_LIMITS, .{});
+        if (quota) |q| return q.limits orelse why.fail(a, NO_LIMITS, .{});
     }
     var failure: Why = .{};
     const answer: ?json.Value = answer: {

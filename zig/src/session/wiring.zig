@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const codex_daemon = @import("../codex/daemon.zig");
+const agents = @import("../agents/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const log = @import("../base/log.zig").log;
@@ -149,7 +150,7 @@ fn managedSessionId(ctx: *anyopaque, a: Allocator, id: []const u8) Allocator.Err
 
 /// No session of an ACP agent exists until they are ported.
 fn codexOrAcpHas(ctx: *anyopaque, id: []const u8) bool {
-    return codex_daemon.has(of(ctx).l.d, id);
+    return codex_daemon.has(of(ctx).l.d, id) or agents.has(of(ctx).l.d, id);
 }
 
 fn emitSessions(ctx: *anyopaque) void {

@@ -460,12 +460,12 @@ pub const Launched = struct {
     }
 
     /// The attachment folders whose files a session's conversation may show (media.get): those of a session started
-    /// from Gasho, by any id it has had, and those of a session of Codex's. None for any other session. (The other
-    /// agents' join when ported.)
+    /// from Gasho, by any id it has had, and those of a session of Codex's, Antigravity's or Qwen Code's. None for any
+    /// other session.
     pub fn attachmentDirs(l: *Launched, a: Allocator, session_id: []const u8) Allocator.Error![]const []const u8 {
-        if (l.d.codex.sessions) |s| if (s.cwdOf(a, session_id) != null) {
-            return a.dupe([]const u8, &.{try l.attachmentsOf(a, session_id)});
-        };
+        const other = @import("../agents/daemon.zig").has(l.d, session_id) or
+            (if (l.d.codex.sessions) |s| s.cwdOf(a, session_id) != null else false);
+        if (other) return a.dupe([]const u8, &.{try l.attachmentsOf(a, session_id)});
         const m = try l.found(a, session_id) orelse return &.{};
         return l.attachmentsOfSession(a, &m);
     }
@@ -488,6 +488,7 @@ pub const Launched = struct {
             }
         }
         if (l.d.codex.sessions) |s| for (s.sessions(a)) |x| try kept.put(a, x.session_id, {});
+        for (@import("../agents/daemon.zig").list(l.d, a)) |x| try kept.put(a, x.session_id, {});
         var it = dir.iterate();
         var gone: std.ArrayList([]const u8) = .empty;
         while (it.next(l.io) catch null) |e| {

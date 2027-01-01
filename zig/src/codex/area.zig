@@ -47,8 +47,6 @@ pub fn init(d: *Daemon) !void {
 pub fn start(d: *Daemon) !void {
     const s = d.codex.sessions orelse return;
     try s.load();
-    // The attachments of the sessions kept are told apart from old ones only once they are loaded.
-    if (d.session.launched) |l| l.pruneAttachments() catch |e| log("could not remove old attachments: {t}", .{e});
     try task.every(d.io, &d.tasks, daemon.DETAILS, details, .{s});
 }
 

@@ -18,6 +18,7 @@ const orchestration = @import("../system/orchestration.zig");
 const reading = @import("reading.zig");
 const Central = @import("state.zig").Central;
 const codex_daemon = @import("../codex/daemon.zig");
+const agents = @import("../agents/daemon.zig");
 const codex_map = @import("../codex/map.zig");
 
 const Message = messages.Message;
@@ -94,6 +95,7 @@ pub fn endsWithError(arena: Allocator, entries: []const protocol.TranscriptEntry
 /// Whether the last turn of the session `id` of Codex was cut: the person stopped it, or its agent stopped with
 /// gasho-daemon. Not told of Claude Code's sessions.
 pub fn wasTurnCut(c: *Central, arena: Allocator, id: []const u8) !bool {
+    if (agents.of(c.d, id)) |acp| return endsCut(arena, (try acp.readPage(arena, id, null, page)).entries);
     const s = c.d.codex.sessions orelse return false;
     const p = try s.page(arena, id, null, page);
     return endsCut(arena, p.entries);
@@ -101,7 +103,7 @@ pub fn wasTurnCut(c: *Central, arena: Allocator, id: []const u8) !bool {
 
 /// The error that the last turn of a session ended with, in words.
 pub fn turnError(c: *Central, arena: Allocator, id: []const u8) !?[]const u8 {
-    if (codex_daemon.has(c.d, id)) {
+    if (codex_daemon.has(c.d, id) or agents.has(c.d, id)) {
         var why: Why = .{};
         const before = pageBefore(c, arena, id, null, &why) catch |e| switch (e) {
             error.Failed => return null,
@@ -132,7 +134,7 @@ pub fn saidIn(c: *Central, arena: Allocator, id: []const u8, max: usize, why: *W
 
 /// The same, with each message as it was said: not joined to what the same side said before it.
 pub fn eachSaidIn(c: *Central, arena: Allocator, id: []const u8, max: usize, why: *Why) ![]const Message {
-    if (codex_daemon.has(c.d, id)) return saidInPages(c, arena, id, max, why);
+    if (codex_daemon.has(c.d, id) or agents.has(c.d, id)) return saidInPages(c, arena, id, max, why);
     if (!c.isTracked(id)) return why.fail(arena, "{s}", .{orchestration.no_session});
     // Claude Code writes it on the first message.
     const file = try reading.transcriptFile(c, arena, id) orelse return &.{};
@@ -144,7 +146,7 @@ pub fn eachSaidIn(c: *Central, arena: Allocator, id: []const u8, max: usize, why
 
 /// The first message of the person's in a session.
 pub fn saidFirst(c: *Central, arena: Allocator, id: []const u8) !?[]const u8 {
-    if (codex_daemon.has(c.d, id)) {
+    if (codex_daemon.has(c.d, id) or agents.has(c.d, id)) {
         var why: Why = .{};
         const first = pageBefore(c, arena, id, page, &why) catch |e| switch (e) {
             error.Failed => return null,
@@ -201,6 +203,11 @@ fn notRead(arena: Allocator, why: *Why, e: []const u8) Error {
 /// The entries of a session's conversation just before the entry `before` (its last ones without it), and where they
 /// start.
 fn pageBefore(c: *Central, arena: Allocator, id: []const u8, before: ?i64, why: *Why) !Before {
+    if (agents.of(c.d, id)) |acp| {
+        const p = try acp.readPage(arena, id, before, page);
+        if (p.why) |e| return notRead(arena, why, e);
+        return .{ .entries = p.entries, .start = p.start };
+    }
     if (codex_daemon.has(c.d, id)) {
         const p = try c.d.codex.sessions.?.page(arena, id, before, page);
         if (p.why) |e| return notRead(arena, why, e);
@@ -226,7 +233,7 @@ fn saidInPages(c: *Central, arena: Allocator, id: []const u8, max: usize, why: *
     for (said.items) |m| {
         if (codex_map.wasCut(m.text)) if (m.id) |x| try cut.append(arena, x);
     }
-    if (cut.items.len > 0) {
+    if (cut.items.len > 0 and codex_daemon.has(c.d, id)) {
         var failure: Why = .{};
         const whole = c.d.codex.sessions.?.wholeTexts(arena, id, cut.items, &failure) catch |e| switch (e) {
             error.Failed => return notRead(arena, why, failure.text),

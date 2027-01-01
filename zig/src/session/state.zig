@@ -503,8 +503,7 @@ pub const Central = struct {
     pub fn setAwaiting(c: *Central, a: Allocator, session_id: []const u8, waits_for: []const u8, then: []const u8) !?[]const u8 {
         const js = @import("../base/js.zig");
         if (js.trim(waits_for).len == 0 or js.trim(then).len == 0) return "session wait needs --for and --then, neither empty";
-        // The sessions of the other agents (not Claude Code's and Codex's) are their area's.
-        if (!write_side.has(c, session_id) and !@import("../codex/daemon.zig").has(c.d, session_id)) return try std.fmt.allocPrint(a, "{s} is not a session that Gasho started", .{session_id});
+        if (!write_side.has(c, session_id) and !@import("../codex/daemon.zig").has(c.d, session_id) and !@import("../agents/daemon.zig").has(c.d, session_id)) return try std.fmt.allocPrint(a, "{s} is not a session that Gasho started", .{session_id});
         {
             c.lock();
             defer c.unlock();
@@ -527,7 +526,7 @@ pub const Central = struct {
 
     /// session.pin: the error text, or null.
     pub fn pin(c: *Central, session_id: []const u8, pinned: bool) ?[]const u8 {
-        if (!c.isTracked(session_id) and !@import("../codex/daemon.zig").has(c.d, session_id)) return "このセッションは一覧にありません。";
+        if (!c.isTracked(session_id) and !@import("../codex/daemon.zig").has(c.d, session_id) and !@import("../agents/daemon.zig").has(c.d, session_id)) return "このセッションは一覧にありません。";
         c.pins.set(session_id, pinned);
         c.emitSessions();
         return null;
@@ -545,6 +544,14 @@ pub const Central = struct {
             var all: std.ArrayList(protocol.SessionInfo) = .empty;
             all.appendSlice(a, viewed) catch break :joined;
             codex.view(c.d, a, &all) catch break :joined;
+            viewed = all.items;
+        }
+        // Then Antigravity's, Qwen Code's and codex-acp's (antigravity_view).
+        const agents = @import("../agents/daemon.zig");
+        if (agents.list(c.d, a).len > 0) joined: {
+            var all: std.ArrayList(protocol.SessionInfo) = .empty;
+            all.appendSlice(a, viewed) catch break :joined;
+            agents.view(c.d, a, &all) catch break :joined;
             viewed = all.items;
         }
         const shown = viewed;
