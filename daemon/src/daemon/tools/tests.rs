@@ -267,6 +267,12 @@ async fn each_tool_asked_for_is_installed_and_its_version_told() {
         assert_eq!(begun["ok"], json!(true), "{begun}");
         assert_eq!(begun["setupTools"][0]["id"], id, "{begun}");
         assert!(begun["setupTools"][0]["install"]["startedAt"].is_i64(), "{begun}");
+        for state in ["waiting", "downloading", "installing", "checking"] {
+            let told = s.next(state, |v| v["type"] == "setup.tool").await;
+            let install = &told["tool"]["install"];
+            assert_eq!((&told["tool"]["id"], &install["state"]), (&json!(id), &json!(state)));
+            assert_eq!(install["startedAt"], begun["setupTools"][0]["install"]["startedAt"]);
+        }
         let t = s.settled(id).await;
         assert_eq!((&t["installed"], &t["version"]), (&json!(true), &json!(version)), "{t}");
         assert!(t.get("install").is_none(), "{t}");

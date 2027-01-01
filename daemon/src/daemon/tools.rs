@@ -346,6 +346,8 @@ impl Daemon {
 
     /// Installs `id` once its turn comes, and tells how it went. `broken`: in place of a program that does not work.
     async fn install_tool(self: &Arc<Self>, id: SetupToolId, broken: bool) {
+        // The other screens hear of it while it waits, too.
+        self.install_goes_on(id, SetupInstallState::Waiting);
         let _turn = self.tools.turn.lock().await;
         let name = name_of(id);
         let (o, state_dir, program) = (self.tools.sources(), &self.cfg.state_dir, self.program_of(id));
@@ -442,9 +444,8 @@ impl Daemon {
         if !machine::found(gh) {
             return Err(NO_GH.into());
         }
-        let begun = tools::gh_login_start(self.tools.sources(), gh).await.map_err(|e| {
-            log!("GitHub CLI: no login could be started: {}", tools::for_log(&e));
-            e
+        let begun = tools::gh_login_start(self.tools.sources(), gh).await.inspect_err(|e| {
+            log!("GitHub CLI: no login could be started: {}", tools::for_log(e));
         })?;
         // The code is not logged.
         log!("GitHub CLI: a login has started");
