@@ -207,10 +207,15 @@ pub fn onReady(d: *Daemon) void {
             l.agent_defaults = .{};
         }
         scheduled_run.onReady(l);
-        var arena: std.heap.ArenaAllocator = .init(d.gpa);
-        defer arena.deinit();
-        scheduled_run.emitScheduled(l, arena.allocator()) catch |e| log("could not send the scheduled messages: {t}", .{e});
     }
+}
+
+/// What on_ready tells after the capabilities and the automations.
+pub fn emitScheduledOnReady(d: *Daemon) void {
+    const l = d.session.launched orelse return;
+    var arena: std.heap.ArenaAllocator = .init(d.gpa);
+    defer arena.deinit();
+    scheduled_run.emitScheduled(l, arena.allocator()) catch |e| log("could not send the scheduled messages: {t}", .{e});
 }
 
 /// launch.defaults, agent.defaults, orchestration.settings and worktree.nameResult, taken at once. Takes `in`.
@@ -250,6 +255,26 @@ fn onPin(d: *Daemon, in: *hub.Incoming) void {
 /// The check of a screen tool's call, for the control socket.
 pub const parseScreen = @import("screen_tools.zig").parseCall;
 
+/// schedule.*: kept as the messages come in, so that one made is there for the edit or the cancel after it
+/// (launch.rs's on_launch_message does it before it starts the answer's task). Takes `in`.
+fn onSchedule(d: *Daemon, in: *hub.Incoming) void {
+    defer in.deinit();
+    var arena: std.heap.ArenaAllocator = .init(d.gpa);
+    defer arena.deinit();
+    scheduleAnswer(d, arena.allocator(), in.msg) catch |e| log("a task failed: {t}", .{e});
+}
+
+fn scheduleAnswer(d: *Daemon, a: Allocator, msg: protocol.HubToDaemon) !void {
+    const l = d.session.launched.?;
+    const request_id: []const u8, const r: launched_mod.CommandResult = switch (msg) {
+        .@"schedule.create" => |x| .{ x.request_id, try scheduled_run.scheduleCreate(l, a, x.session_id, x.text, x.send_at) },
+        .@"schedule.edit" => |x| .{ x.request_id, try scheduled_run.scheduleEdit(l, a, x.id, x.send_at) },
+        .@"schedule.cancel" => |x| .{ x.request_id, try scheduled_run.scheduleCancel(l, a, x.id) },
+        else => return,
+    };
+    d.hub.send(.{ .@"command.result" = .{ .request_id = request_id, .result = r } });
+}
+
 /// A message of the Gasho server's. True: it is taken, and `in` is this area's to `deinit` (at once, or when the
 /// task it starts ends). False: not this area's.
 pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
@@ -275,6 +300,10 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
             onPin(d, in);
             return true;
         },
+        .@"schedule.create", .@"schedule.edit", .@"schedule.cancel" => {
+            onSchedule(d, in);
+            return true;
+        },
         .@"sessions.get" => {
             d.session.central.?.askWhole();
             in.deinit();
@@ -294,9 +323,6 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
         .@"session.resume",
         .@"session.switchAccount",
         .@"session.wake",
-        .@"schedule.create",
-        .@"schedule.edit",
-        .@"schedule.cancel",
         => {
             d.tasks.concurrent(d.io, hub_ops.run, .{ d.session.wiring.?, in }) catch |e| {
                 log("a task failed: {t}", .{e});

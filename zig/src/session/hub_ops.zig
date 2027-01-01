@@ -21,7 +21,6 @@ const input = @import("input.zig");
 const asleep = @import("asleep.zig");
 const answering = @import("answering.zig");
 const stopping = @import("stopping.zig");
-const scheduled_run = @import("scheduled_run.zig");
 const Wiring = @import("wiring.zig").Wiring;
 
 /// The work of one message; the answer is in `a`. Null: answered already.
@@ -84,9 +83,6 @@ fn work(w: *Wiring, a: Allocator, m: protocol.HubToDaemon) !?struct { request_id
         .@"session.resume" => |x| return .{ .request_id = x.request_id, .result = try asleep.@"resume"(l, a, x.session_id, x.account) },
         .@"session.switchAccount" => |x| return .{ .request_id = x.request_id, .result = try asleep.switchAccount(l, a, x.session_id, x.account) },
         .@"session.wake" => |x| return .{ .request_id = x.request_id, .result = try asleep.wakeAsked(l, a, x.session_id) },
-        .@"schedule.create" => |x| return .{ .request_id = x.request_id, .result = try scheduled_run.scheduleCreate(l, a, x.session_id, x.text, x.send_at) },
-        .@"schedule.edit" => |x| return .{ .request_id = x.request_id, .result = try scheduled_run.scheduleEdit(l, a, x.id, x.send_at) },
-        .@"schedule.cancel" => |x| return .{ .request_id = x.request_id, .result = try scheduled_run.scheduleCancel(l, a, x.id) },
         else => return null,
     }
 }

@@ -297,6 +297,15 @@ fn launchSession(ctx: *anyopaque, arena: Allocator, options: imports.LaunchOptio
     return protocol.toJson(arena, r);
 }
 
+/// Whether the default account's list of Claude Code's models has `model`, or may have it: an alias, or no list read.
+fn claudeLists(d: *Daemon, arena: Allocator, model: []const u8) Allocator.Error!bool {
+    if (model_catalog.alias(model) != null) return true;
+    const x = accounts_area.of(d) orelse return true;
+    const all = try x.catalog(arena, try x.defaultId(arena, .claude)) orelse return true;
+    for (all) |m| if (std.mem.eql(u8, m.value, model)) return true;
+    return false;
+}
+
 fn launchModel(model: ?[]const u8) ?[]const u8 {
     const m = model orelse return null;
     if (std.mem.eql(u8, m, "default") or !model_catalog.isValue(m)) return null;
@@ -381,15 +390,6 @@ pub fn launchForPlugin(h: *Host, arena: Allocator, o: imports.LaunchOptions) any
         r.warning = try std.mem.join(arena, "\n", warnings.items);
     }
     return r;
-}
-
-/// Whether the default account's list of Claude Code's models has `model`, or may have it: an alias, or no list read.
-fn claudeLists(d: *Daemon, arena: Allocator, model: []const u8) Allocator.Error!bool {
-    if (model_catalog.alias(model) != null) return true;
-    const x = accounts_area.of(d) orelse return true;
-    const all = try x.catalog(arena, try x.defaultId(arena, .claude)) orelse return true;
-    for (all) |m| if (std.mem.eql(u8, m.value, model)) return true;
-    return false;
 }
 
 const Removed = union(enum) { result: protocol.CommandResult, used: []const u8 };

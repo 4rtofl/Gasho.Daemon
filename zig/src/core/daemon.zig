@@ -68,6 +68,8 @@ pub const Daemon = struct {
     /// How many times Codex has been looked for: a read that a later one overtook is left.
     codex_read: std.atomic.Value(u64) = .init(0),
     models: ?machine.Models = null,
+    /// What `models` points to once it is read again (setModels): kept until the end, as it is read without the lock.
+    models_arena: std.heap.ArenaAllocator,
     hook_socket_error: ?[]const u8 = null,
     hook_port_error: ?[]const u8 = null,
     /// Why startHooks returned false.
@@ -97,6 +99,7 @@ pub const Daemon = struct {
             .claude_arena = .init(gpa),
             .codex_arena = .init(gpa),
             .arena = .init(gpa),
+            .models_arena = .init(gpa),
         };
         return d;
     }
@@ -108,6 +111,7 @@ pub const Daemon = struct {
         d.claude_arena.deinit();
         d.codex_arena.deinit();
         d.arena.deinit();
+        d.models_arena.deinit();
         d.gpa.destroy(d);
     }
 
@@ -219,11 +223,24 @@ pub const Daemon = struct {
                 p.* = null;
             };
         }
-        inline for (areas) |area| area.onReady(d);
+        // The order of daemon.rs's on_ready: what the connection before had is given up first, then the lists are told
+        // one after another.
+        system.onReady(d);
+        session.onReady(d);
+        codex.onReady(d);
+        agents.onReady(d);
+        visual.onReady(d);
+        if (d.session.central) |c| c.emitSessions();
         d.emitCapabilities();
         automations_area.afterCapabilities(d);
+        session.emitScheduledOnReady(d);
+        repo.onReady(d);
+        if (d.session.central) |c| c.emitTokenDaysOnReady();
+        // Hook events kept while disconnected go after the sessions they are of.
         d.hub.flushQueued();
         d.emitMemory();
+        // Also tells the Gasho server that this gasho-daemon runs plugins.
+        plugins.onReady(d);
     }
 
     /// Routes a message to the area it is of. The switch names every type: a new one does not compile until it has an
@@ -346,6 +363,13 @@ pub const Daemon = struct {
         d.hub.send(.{ .memory = .{ .memory = memory orelse return } });
     }
 
+    /// The model names read from a /model picker: the capabilities say them from now on.
+    pub fn setModels(d: *Daemon, models: machine.Models) Allocator.Error!void {
+        d.mutex.lockUncancelable(d.io);
+        defer d.mutex.unlock(d.io);
+        d.models = try @import("../base/clone.zig").clone(d.models_arena.allocator(), models);
+    }
+
     pub fn emitCapabilities(d: *Daemon) void {
         if (!d.hub.connected()) return;
         var arena: std.heap.ArenaAllocator = .init(d.gpa);
@@ -372,9 +396,7 @@ pub const Daemon = struct {
                 found.codex = .{ .status = x.status, .version = if (x.version) |v| try a.dupe(u8, v) else null };
             }
             c.agents = found;
-            // The names read from a /model picker since the start, else those of models.json at the start.
-            const read = if (d.session.launched) |l| try l.names.current(d.io, a) else null;
-            if (read orelse d.models) |models| {
+            if (d.models) |models| {
                 const pro = if (c.claude_subscription_type) |t| std.mem.eql(u8, t, "pro") else false;
                 var list: std.ArrayList(protocol.ModelOption) = .empty;
                 for (models.options) |o| if (!(pro and std.mem.eql(u8, o.id, "fable"))) try list.append(a, o);

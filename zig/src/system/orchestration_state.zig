@@ -13,6 +13,7 @@ const Daemon = @import("../core/daemon.zig").Daemon;
 const Central = @import("../session/state.zig").Central;
 const Launched = @import("../session/launched.zig").Launched;
 const protocol = @import("../proto/protocol.zig");
+const deepClone = @import("../base/clone.zig").clone;
 const profiles = @import("orchestration_profiles.zig");
 const Known = @import("orchestration_known.zig").Known;
 const Reroutes = @import("orchestration_reroute.zig").Reroutes;
@@ -84,18 +85,13 @@ pub fn infoOf(d: *Daemon, a: Allocator, id: []const u8) !?protocol.SessionInfo {
 /// does not connect again), over what Gasho has. In `a`.
 pub fn guide(d: *Daemon, a: Allocator) Allocator.Error!profiles.Guide {
     var settings: protocol.OrchestrationSettings = .{};
-    var told: ?json.Value = null;
     {
         d.mutex.lockUncancelable(d.io);
         defer d.mutex.unlock(d.io);
         if (d.pushedLocked(.orchestration_settings)) |m| {
-            told = try copy(a, try m.@"orchestration.settings".settings.toJson(a));
+            settings = try clone(protocol.OrchestrationSettings, a, m.@"orchestration.settings".settings);
         }
     }
-    if (told) |v| settings = protocol.OrchestrationSettings.parse(a, v) catch |e| switch (e) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.Invalid => settings,
-    };
     return profiles.Guide.init(a, settings);
 }
 
@@ -108,13 +104,9 @@ pub fn copy(a: Allocator, v: json.Value) Allocator.Error!json.Value {
     };
 }
 
-/// A copy of `x`, of the protocol, in `a`.
+/// A copy of `x`, of the protocol, in `a`. Not through JSON: a value this version does not know cannot be written.
 pub fn clone(comptime T: type, a: Allocator, x: T) Allocator.Error!T {
-    const v = try copy(a, try x.toJson(a));
-    return T.parse(a, v) catch |e| switch (e) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.Invalid => unreachable,
-    };
+    return deepClone(a, x);
 }
 
 /// What a task that goes on when it is no longer waited for gives: the one that waits and the task hold it, and the

@@ -365,8 +365,10 @@ pub const Central = struct {
     }
 
     /// Whether the Claude Code running `session_id` in `cwd` is one that a plugin's daemon part runs in its own folder:
-    /// no session of Gasho's. (The copies of sessions that are asked once, ask_copy.rs, are the plugins area's.)
+    /// no session of Gasho's; nor is the Claude Code of a copy of a session that is asked once (ask_copy.zig).
     pub fn runsForPlugin(c: *Central, a: Allocator, cwd: []const u8, session_id: []const u8) bool {
+        // A copy's folder by its real path too, where the plugins' data folder is behind a link.
+        if (c.d.plugins.live) |x| if (x.host.copies) |copies| if (copies.holds(a, cwd) catch false) return true;
         const inside = util.isInside(a, cwd, c.d.cfg.plugin_data_dir) catch false;
         return inside and !write_side.has(c, session_id);
     }
@@ -658,7 +660,10 @@ pub const Central = struct {
             defer c.unlock();
             c.sent.forget();
         }
-        c.emitSessions();
+    }
+
+    /// The days of tokens, told after the other lists of on_ready.
+    pub fn emitTokenDaysOnReady(c: *Central) void {
         reading_zig.emitAllTokenDays(c);
     }
 

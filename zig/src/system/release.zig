@@ -69,7 +69,7 @@ fn get(arena: Allocator, io: Io, request: http.Request) error{ OutOfMemory, Canc
 /// What GET `url` gave: the body, or null for 404.
 fn getText(arena: Allocator, io: Io, url: []const u8, why: *Why) Error!?[]const u8 {
     const res = switch (try get(arena, io, .{ .url = url, .timeout = json_timeout, .max_body = json_limit })) {
-        .err => |e| return why.fail(arena, "{s} を読めませんでした：{s}", .{ url, try http.errorText(arena, e) }),
+        .err => |e| return why.fail(arena, "{s} を読めませんでした：{s}", .{ url, try http.errorTextFor(arena, e, url) }),
         .response => |r| r,
     };
     if (res.status == 404) return null;
@@ -229,8 +229,8 @@ pub fn downloadTelling(arena: Allocator, io: Io, url: []const u8, asset: Asset, 
     if (sink.file_error) |e| return why.fail(arena, "{s}: {s}", .{ to, try osError(arena, e) });
     const res = switch (got) {
         .err => |e| {
-            if (sink.got > 0) return why.fail(arena, "{s} を取れませんでした：途中で切れました（{d} バイト）：{s}", .{ url, sink.got, try http.errorText(arena, e) });
-            return why.fail(arena, "{s} を取れませんでした：{s}", .{ url, try http.errorText(arena, e) });
+            if (sink.got > 0) return why.fail(arena, "{s} を取れませんでした：途中で切れました（{d} バイト）：{s}", .{ url, sink.got, try http.errorTextFor(arena, e, url) });
+            return why.fail(arena, "{s} を取れませんでした：{s}", .{ url, try http.errorTextFor(arena, e, url) });
         },
         .response => |r| r,
     };

@@ -297,6 +297,7 @@ pub const Launched = struct {
         defer l.commands_mutex.unlock(l.io);
         if (l.commands) |x| return x;
         const made = try session_args.sessionCommands(l.commands_arena.allocator(), l.io, l.native_host);
+        log("status lines and hooks run on {s}", .{made.status_line[0]});
         l.commands = made;
         return made;
     }
@@ -502,7 +503,8 @@ pub const Launched = struct {
         var it = dir.iterate();
         var gone: std.ArrayList([]const u8) = .empty;
         while (it.next(l.io) catch null) |e| {
-            if (claude_tmp.isSessionId(e.name) and !kept.contains(e.name)) try gone.append(a, try a.dupe(u8, e.name));
+            // A file is left as it is (remove_dir_all removes folders, and a link itself).
+            if (e.kind != .file and claude_tmp.isSessionId(e.name) and !kept.contains(e.name)) try gone.append(a, try a.dupe(u8, e.name));
         }
         for (gone.items) |name| dir.deleteTree(l.io, name) catch {};
     }

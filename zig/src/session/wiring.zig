@@ -71,10 +71,10 @@ fn endClaude(ctx: *anyopaque, a: Allocator, m: *const managed.ManagedSession, se
 }
 
 fn answerResumeQuestion(ctx: *anyopaque, a: Allocator, terminal: []const u8, why: *Why) anyerror!bool {
-    return switch (try launch.answerResumeQuestion(of(ctx).l, a, terminal)) {
+    return switch (try launch.answerResumeQuestion(of(ctx).l, a, terminal, why)) {
         .answered => true,
         .none => false,
-        .failed => why.fail(a, "the question about resuming did not take the answer", .{}),
+        .failed => error.Failed,
     };
 }
 

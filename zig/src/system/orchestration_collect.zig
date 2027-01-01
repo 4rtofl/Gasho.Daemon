@@ -105,7 +105,7 @@ pub fn stateBy(messages_said: []const Message, last_activity_at: i64, now: i64) 
         if (std.mem.eql(u8, messages_said[i].role, "assistant")) return .{ .done = text };
         break;
     }
-    if (now - last_activity_at < SILENT_MS) return .working;
+    if (now -% last_activity_at < SILENT_MS) return .working;
     return .{ .failed = "返答がないまま止まっています。Gasho の画面で、このセッションの様子を確かめてください。" };
 }
 

@@ -655,7 +655,7 @@ pub const Updater = struct {
         for (installed, kept) |v, *to| to.* = try keep.dupe(u8, v);
         s.installed = kept;
         s.rolled_back = null;
-        if (back) |b| if (std.mem.eql(u8, b.to, version) and at - b.at < rollback_shown_ms) {
+        if (back) |b| if (std.mem.eql(u8, b.to, version) and at -% b.at < rollback_shown_ms) {
             s.rolled_back = .{
                 .at = b.at,
                 .@"error" = if (b.@"error") |e| try keep.dupe(u8, e) else null,

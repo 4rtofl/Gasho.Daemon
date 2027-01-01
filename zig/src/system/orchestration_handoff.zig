@@ -108,6 +108,12 @@ pub const Kept = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => return error.Invalid,
         };
+        // One with a value this version does not know is not read: it could not be written again either, as
+        // `toJson` writes it.
+        _ = codec.toJson(a, w.handoff) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Unrecognized => return error.Invalid,
+        };
         return .{ .handoff = w.handoff, .until = w.until };
     }
 

@@ -645,6 +645,21 @@ pub const Received = union(enum) {
 };
 
 /// The answer a held hook waits for, sent once. It has two owners: who sends, and the connection that waits.
+/// The replies given up while a hook is being handled: they are woken once that hook is answered, as the Rust daemon's
+/// are (the task that sends on a oneshot goes on to write its own response first). Without this the thread that is woken
+/// can write the held request's response before the response of the hook that settled it.
+pub const Deferred = struct {
+    replies: std.ArrayList(*Reply) = .empty,
+
+    /// Set by a thread while it handles a hook.
+    pub threadlocal var current: ?*Deferred = null;
+
+    pub fn flush(d: *Deferred, io: Io, gpa: Allocator) void {
+        for (d.replies.items) |r| r.wake(io);
+        d.replies.clearAndFree(gpa);
+    }
+};
+
 pub const Reply = struct {
     gpa: Allocator,
     refs: std.atomic.Value(u8) = .init(2),
@@ -670,9 +685,16 @@ pub const Reply = struct {
             } else |_| {}
         }
         const delivered = !r.abandoned.load(.acquire);
+        if (Deferred.current) |d| {
+            if (d.replies.append(r.gpa, r)) |_| return delivered else |_| {}
+        }
+        r.wake(io);
+        return delivered;
+    }
+
+    fn wake(r: *Reply, io: Io) void {
         r.event.set(io);
         r.unref();
-        return delivered;
     }
 
     /// Whether the connection gave up waiting (for the sender, before it sends).
@@ -883,11 +905,21 @@ pub const Server = struct {
             return s.reject(arena, req, .forbidden, "on 127.0.0.1, where only the questions and the status line of the sessions " ++
                 "an older gasho-daemon started are taken (run \"hooks install\" again if the hooks are HTTP ones)", .{});
         }
-        const hold: ?Hold = if (payload) |p| s.on.call(s.on.ctx, io, arena, switch (kind) {
-            .hooks => .{ .hook = p },
-            .statusline => .{ .status_line = p },
-            .prompt => .{ .prompt = p },
-        }) else null;
+        var deferred: Deferred = .{};
+        // Also when the answer cannot be written.
+        defer deferred.flush(io, s.gpa);
+        const hold: ?Hold = hold: {
+            const p = payload orelse break :hold null;
+            Deferred.current = &deferred;
+            defer Deferred.current = null;
+            break :hold s.on.call(s.on.ctx, io, arena, switch (kind) {
+                .hooks => .{ .hook = p },
+                .statusline => .{ .status_line = p },
+                .prompt => .{ .prompt = p },
+            });
+        };
+        // A hook that is held itself has no answer of its own to go first (and may wait for one of these).
+        if (hold != null) deferred.flush(io, s.gpa);
         const h = hold orelse {
             try writeAnswer(req.server.out, io, .ok, true, "", !keep);
             return keep;
@@ -898,9 +930,6 @@ pub const Server = struct {
         h.reply.abandon();
         if (h.done) |d| d.call(d.ctx, io, !replied);
         if (!replied) return false;
-        // One let go with no decision was let go while another hook was taken: that one is answered first, as in the
-        // Rust version, where the task waiting here runs after the one that let it go.
-        if (said == null or said.?.len == 0) try io.sleep(.fromMilliseconds(5), .awake);
         try writeAnswer(req.server.out, io, .ok, true, said orelse "", !keep);
         return keep;
     }

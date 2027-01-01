@@ -192,7 +192,7 @@ fn noteEnded(l: *Launched, session_id: []const u8, payload: json.Value) Allocato
     const before = try au.vtable.ended(au.ctx, a, session_id);
     const goes_on = if (payload.get("stop_hook_active")) |v| v == .bool and v.bool else false;
     var at = now;
-    if (before) |t| if (goes_on or now - t.at < SAME_STOP_MS) {
+    if (before) |t| if (goes_on or now -% t.at < SAME_STOP_MS) {
         at = t.at;
     };
     const reply = util.strOf(payload.get("last_assistant_message")) orelse "";

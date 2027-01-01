@@ -265,6 +265,13 @@ pub const ManagedSession = struct {
     }
 };
 
+/// Whether two hibernations are the same in all that is kept of them.
+pub fn sameHibernated(a: Allocator, x: Hibernated, y: Hibernated) Allocator.Error!bool {
+    const xs = try json.prettyAlloc(a, try writeStruct(a, Hibernated, x));
+    const ys = try json.prettyAlloc(a, try writeStruct(a, Hibernated, y));
+    return std.mem.eql(u8, xs, ys);
+}
+
 /// The field the inputs waiting for a session are saved in.
 const inputs_key = "inputs";
 
@@ -662,7 +669,7 @@ pub const ManagedSessions = struct {
             const now = util.nowMs();
             var fresh: std.ArrayList(QueuedInput) = .empty;
             for (running) |i| {
-                if (i.saved_at != null and now - i.saved_at.? > INPUT_EXPIRY_MS) try expired.append(a, i) else try fresh.append(a, i);
+                if (i.saved_at != null and now -% i.saved_at.? > INPUT_EXPIRY_MS) try expired.append(a, i) else try fresh.append(a, i);
             }
             if (expired.items.len > 0) log("{s} ({s}): dropping {d} input(s) saved more than a day ago, not typed", .{ m.name, m.session_id, expired.items.len });
             inputs = fresh.items;

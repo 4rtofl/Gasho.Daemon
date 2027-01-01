@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const util = @import("../base/util.zig");
 
 /// A screen as text. `typed` leaves out dim text (and the reversed character before it, Claude Code's cursor); both keep
 /// every line break, so their lines match. `reversed` keeps only what is drawn in reverse video (the rest is spaces).
@@ -110,7 +111,9 @@ const Reader = struct {
 
 /// Reads the dump of a terminal's screen (the terminal host's `screen`, or zellij's `dump-screen --ansi`, which mark dim
 /// and reverse video the same way). What is returned is in `arena`.
-pub fn readScreen(arena: Allocator, ansi: []const u8) Allocator.Error!Screen {
+pub fn readScreen(arena: Allocator, bytes: []const u8) Allocator.Error!Screen {
+    // What zellij printed need not be UTF-8 (Rust reads it into a String, with U+FFFD for what is not).
+    const ansi = try util.utf8Lossy(arena, bytes);
     var r: Reader = .{ .arena = arena };
     var at: usize = 0;
     var look: usize = 0;
@@ -127,4 +130,11 @@ pub fn readScreen(arena: Allocator, ansi: []const u8) Allocator.Error!Screen {
     try r.text(ansi[at..]);
     try r.typed.appendSlice(arena, r.cursor);
     return .{ .plain = r.plain.items, .typed = r.typed.items, .reversed = r.reversed.items };
+}
+
+test "a screen that is not UTF-8 is read with replacement characters" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const s = try readScreen(arena.allocator(), "a\xff\x1b[2mb");
+    try std.testing.expectEqualStrings("a\u{fffd}b", s.plain);
 }

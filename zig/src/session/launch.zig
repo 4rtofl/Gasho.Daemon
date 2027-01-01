@@ -99,7 +99,11 @@ fn kill(l: *Launched, a: Allocator, terminal: []const u8) E!void {
 /// Sends a key to the terminal; false when that did not work.
 fn key(l: *Launched, a: Allocator, terminal: []const u8, name: []const u8) E!bool {
     var why: Why = .{};
-    l.terminals.keys(a, terminal, &.{name}, &why) catch |e| switch (e) {
+    return keyWhy(l, a, terminal, name, &why);
+}
+
+fn keyWhy(l: *Launched, a: Allocator, terminal: []const u8, name: []const u8, why: *Why) E!bool {
+    l.terminals.keys(a, terminal, &.{name}, why) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
         else => return false,
@@ -159,18 +163,20 @@ fn noIdleOrOnResume(a: Allocator, s: []const u8) screen.Error!bool {
     return if (try screen.idleResumeQuestion(a, s)) |q| q.on_resume else true;
 }
 
-/// `key` to what Claude Code shows while it starts until `closed`.
+/// `key` to what Claude Code shows while it starts until `closed`. False when it does not close (`why` says which).
 pub fn closeWith(
     l: *Launched,
     a: Allocator,
     terminal: []const u8,
     name: []const u8,
     comptime closed: fn (Allocator, []const u8) screen.Error!bool,
+    why: *Why,
 ) E!bool {
     for (0..3) |_| {
-        if (!try key(l, a, terminal, name)) return false;
+        if (!try keyWhy(l, a, terminal, name, why)) return false;
         if (try waitScreen(l, a, terminal, closed, 3000, 200) != null) return true;
     }
+    why.text = try std.fmt.allocPrint(a, "{s} did not close what Claude Code showed", .{name});
     return false;
 }
 
@@ -196,26 +202,28 @@ pub const Resume = enum { answered, none, failed };
 /// Answers Claude Code's question about resuming an old, long conversation so that the conversation goes on as it was.
 /// Asked as it is resumed, Esc does that ("Esc to resume"). Asked of a running session that has sat idle, the answer is
 /// "Resume", with Enter: the cursor is moved there first, reading the screen after each key, and Enter is pressed only
-/// with the cursor seen on it. `none` when no question it can answer is open.
-pub fn answerResumeQuestion(l: *Launched, a: Allocator, terminal: []const u8) E!Resume {
+/// with the cursor seen on it. `none` when no question it can answer is open; `why` says what failed.
+pub fn answerResumeQuestion(l: *Launched, a: Allocator, terminal: []const u8, why: *Why) E!Resume {
     for (0..4) |_| {
-        var why: Why = .{};
-        const s = l.terminals.screen(a, terminal, &why) catch |e| switch (e) {
+        const s = l.terminals.screen(a, terminal, why) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Canceled => return error.Canceled,
             else => return .failed,
         };
         if (try screen.resumeQuestionOpen(a, s.plain)) {
-            return if (try closeWith(l, a, terminal, "Esc", noResumeOpen)) .answered else .failed;
+            return if (try closeWith(l, a, terminal, "Esc", noResumeOpen, why)) .answered else .failed;
         }
         const q = try screen.idleResumeQuestion(a, s.plain) orelse return .none;
         if (q.on_resume) {
-            if (!try key(l, a, terminal, "Enter")) return .failed;
-            return if (try waitScreen(l, a, terminal, noResumeShown, 5000, 200) != null) .answered else .failed;
+            if (!try keyWhy(l, a, terminal, "Enter", why)) return .failed;
+            if (try waitScreen(l, a, terminal, noResumeShown, 5000, 200) != null) return .answered;
+            why.text = "the question about resuming did not close";
+            return .failed;
         }
-        if (!try key(l, a, terminal, "Up")) return .failed;
+        if (!try keyWhy(l, a, terminal, "Up", why)) return .failed;
         _ = try waitScreen(l, a, terminal, noIdleOrOnResume, 1500, 200);
     }
+    why.text = "the cursor did not reach \"Resume\"";
     return .failed;
 }
 
@@ -236,20 +244,24 @@ const Listing = struct {
         defer scratch.deinit();
         const a = scratch.allocator();
         defer s.busy.store(false, .seq_cst);
-        const listed = asleep.listClaude(l, a, s.account) catch |e| switch (e) {
+        var why: Why = .{};
+        const env = accounts_area.claudeListEnv(l.d, a, s.account) catch return;
+        const rows = sessions.listAgents(a, l.io, l.d.cfg.claude_bin, env, &why) catch |e| switch (e) {
             error.Canceled => return error.Canceled,
+            error.Failed => {
+                if (!s.failed_once) {
+                    s.failed_once = true;
+                    log("\"{s}\": could not read Claude Code's list of sessions, reading its file only {s}", .{ s.rc_name, why.text });
+                }
+                return;
+            },
             else => return,
         };
-        if (listed.rows) |rows| {
-            s.mutex.lockUncancelable(l.io);
-            defer s.mutex.unlock(l.io);
-            const clone = @import("../base/clone.zig").clone;
-            _ = s.arena.reset(.retain_capacity);
-            s.rows = clone(s.arena.allocator(), rows) catch &.{};
-        } else if (!s.failed_once) {
-            s.failed_once = true;
-            log("\"{s}\": could not read Claude Code's list of sessions, reading its file only", .{s.rc_name});
-        }
+        s.mutex.lockUncancelable(l.io);
+        defer s.mutex.unlock(l.io);
+        const clone = @import("../base/clone.zig").clone;
+        _ = s.arena.reset(.retain_capacity);
+        s.rows = clone(s.arena.allocator(), rows) catch &.{};
     }
 
     fn find(s: *Listing, pid: i64, accept: Accept, a: Allocator) Allocator.Error!?[]const u8 {
@@ -257,7 +269,8 @@ const Listing = struct {
         defer s.mutex.unlock(s.l.io);
         for (s.rows) |r| {
             const id = r.session_id orelse continue;
-            if (r.pid == pid and id.len > 0 and accept.takes(id)) return try a.dupe(u8, id);
+            // The first row of the process with an id: taken only if that one is accepted.
+            if (r.pid == pid and id.len > 0) return if (accept.takes(id)) try a.dupe(u8, id) else null;
         }
         return null;
     }
@@ -330,7 +343,8 @@ pub fn claudeListed(
             continue;
         }
         if (try screen.mcpQuestionOpen(t, s)) {
-            if (!try closeWith(l, t, terminal, "Esc", noMcpQuestion)) {
+            var why: Why = .{};
+            if (!try closeWith(l, t, terminal, "Esc", noMcpQuestion, &why)) {
                 try kill(l, t, terminal);
                 return startFailed("Claude Code が、このフォルダーの MCP サーバーを使うかを尋ねたまま、答えを受け付けませんでした。");
             }
@@ -339,7 +353,8 @@ pub fn claudeListed(
             continue;
         }
         if (o.chrome and try screen.chromeOnboardingOpen(t, s)) {
-            if (!try closeWith(l, t, terminal, "Enter", noChromeOnboarding)) {
+            var why: Why = .{};
+            if (!try closeWith(l, t, terminal, "Enter", noChromeOnboarding, &why)) {
                 try kill(l, t, terminal);
                 return startFailed("Claude Code が Claude in Chrome の説明を出したまま、Enter を受け付けませんでした。");
             }
@@ -347,7 +362,8 @@ pub fn claudeListed(
             continue;
         }
         if (o.resuming and try screen.resumeQuestionShown(t, s)) {
-            switch (try answerResumeQuestion(l, t, terminal)) {
+            var why: Why = .{};
+            switch (try answerResumeQuestion(l, t, terminal, &why)) {
                 .answered => {
                     resume_asked = true;
                     continue;
@@ -393,8 +409,13 @@ pub fn claudeListed(
             group.concurrent(io, Listing.run, .{&listing}) catch listing.busy.store(false, .seq_cst);
         }
     }
-    const last = try plainScreen(l, a, terminal);
-    if (last.len > 0) {
+    var last_why: Why = .{};
+    const shown: ?[]const u8 = if (l.terminals.screen(a, terminal, &last_why)) |s| s.plain else |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Canceled => return error.Canceled,
+        else => null,
+    };
+    if (shown) |last| {
         const lines = try screen.bottomLines(a, last, 8);
         log("\"{s}\" did not start; the end of its screen:\n{s}", .{ rc_name, try std.mem.join(a, "\n", lines) });
     }
@@ -690,7 +711,8 @@ pub fn launch(l: *Launched, a: Allocator, q: Launch) !CommandResult {
                 if (kind == .codex) return failed(CODEX_NO_CHROME);
                 return failed(try std.fmt.allocPrint(a, "{s} のセッションは、Claude in Chrome つきでは起動できません。", .{if (kind == .qwen) "Qwen Code" else "Antigravity"}));
             }
-            if (q.options.orchestration) {
+            // Codex's checks follow the account, as launch_agent makes them (launchCodex).
+            if (q.options.orchestration and kind != .codex) {
                 if (try isChatStart(l, a, q.profile, q.cwd)) return failed(CHAT_NO_ORCHESTRATION);
                 if (kind == .qwen) return failed("Qwen Code のセッションでは、オーケストレーションを使えません。Claude Code・Codex・Antigravity のどれかで始めてください。");
             }
@@ -857,14 +879,15 @@ pub fn rename(l: *Launched, a: Allocator, session_id: []const u8, name: []const 
     }
     var warnings: std.ArrayList([]const u8) = .empty;
     if (expired) |e| try warnings.append(a, e);
-    if (input.flushInput(l, a, id)) |maybe| {
+    var flush_why: Why = .{};
+    if (input.flushInputWhy(l, a, id, &flush_why)) |maybe| {
         // The queue may have held earlier inputs: what happened to those is not this request's to report.
         if (maybe) |o| if (o.id) |oid| if (std.mem.eql(u8, oid, request_id)) try warnings.appendSlice(a, o.warnings);
     } else |e| switch (e) {
         error.Canceled => return error.Canceled,
         error.OutOfMemory => return error.OutOfMemory,
         else => {
-            log("could not send /rename to {s} yet", .{id});
+            log("could not send /rename to {s} yet {s}", .{ id, flush_why.text });
             try warnings.append(a, "Claude Code の画面を操作できませんでした。名前の変更は待たせてあり、あとで送ります。");
         },
     }
@@ -885,8 +908,12 @@ fn isRenameInput(_: void, q: managed_zig.QueuedInput) bool {
 /// their conversations are kept.
 pub fn end(l: *Launched, a: Allocator, session_ids: []const []const u8) !CommandResult {
     // A Claude Code that a plugin runs in its own folder is no session, and is never signalled.
-    const listed = try asleep.listClaude(l, a, null);
-    const all = listed.rows orelse return failed("claude agents --json を読めませんでした。");
+    var why: Why = .{};
+    const env = try accounts_area.claudeListEnv(l.d, a, null);
+    const all = sessions.listAgents(a, l.io, l.d.cfg.claude_bin, env, &why) catch |e| switch (e) {
+        error.Failed => return failed(why.text),
+        else => return e,
+    };
     var rows: std.ArrayList(sessions.AgentRow) = .empty;
     for (all) |r| {
         if (r.cwd) |c| if (try util.isInside(a, c, l.d.cfg.plugin_data_dir)) continue;
