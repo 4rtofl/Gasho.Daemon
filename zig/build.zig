@@ -50,6 +50,9 @@ pub fn build(b: *std.Build) void {
     const tests = b.addTest(.{ .root_module = test_mod, .filters = b.option([]const []const u8, "test-filter", "run only tests whose name contains this") orelse &.{} });
     tests.step.dependOn(&shim.step.step);
     const run_tests = b.addRunArtifact(tests);
+    // The tests read the environment (the components of the plugins' tests, GASHO_TEST_HOST), which is not in the
+    // cache's key: never take a result from the cache.
+    run_tests.has_side_effects = true;
     b.step("test", "run the tests").dependOn(&run_tests.step);
 
     const protogen = b.addExecutable(.{
