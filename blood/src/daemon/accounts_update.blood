@@ -218,35 +218,59 @@ priv struct Ask {
 }
 
 /// Asks the hook server on its socket (any answer counts). Not on the port, where another program may answer.
-/// GET / on the hooks' socket, through the C calls: this thread may not reach std.sys.Unix. Whether an answer came.
-priv fn answers(socket: str) -> bool needs { gasho.c.C, std.sys.Clock } {
-    let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), 5000u64)
-    if fd < 0 { return false }
+/// GET / on the hooks' socket, through the C calls: this thread may not reach std.sys.Unix. Why no answer came, as the
+/// Rust version's error reads (hooks::request); None when one did.
+priv fn no_answer(socket: str) -> Option<str> needs { gasho.c.C, std.sys.Clock } {
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), TRIAL_ANSWER_MS)
+    if fd < 0 { return .Some(gasho.tn.os_error(fd)) }
     let fd32 = fd.to_i32()
     if !gasho.tn.write_all(fd32, std.bytes.of_str("GET / HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")) {
         gasho.c.C.fd_close(fd32)
-        return false
+        return .Some("Broken pipe (os error 32)".clone())
     }
-    let end = std.sys.Clock.now() + 10000000000u64
+    let end = std.sys.Clock.now() + TRIAL_ANSWER_MS * 1000000u64
     let buf = Vec.filled<u8>(4096, 0)
     let out = std.bytes.Bytes.new()
+    let timed_out = true
     while std.sys.Clock.now() < end {
         let fds: Vec<i32> = [fd32]
         let events: Vec<i32> = [gasho.tn.READ]
         let _ = gasho.c.C.poll(fds, mut events, 100i64)
         if events[0] == 0 { continue }
         let n = gasho.c.C.fd_read(fd32, mut buf)
-        if n <= 0 { break }
+        if n <= 0 {
+            timed_out = false
+            break
+        }
         out.push_bytes(buf[0..n.to_u64()])
-        if gasho.http.find_head_end(out.view_of()).is_some() { break }
+        if gasho.http.find_head_end(out.view_of()).is_some() {
+            timed_out = false
+            break
+        }
     }
     gasho.c.C.fd_close(fd32)
-    gasho.http.find_head_end(out.view_of()).is_some()
+    match gasho.http.find_head_end(out.view_of()) {
+        .Some(at) => {
+            let head = std.text.from_utf8_lossy(out.view_of()[0..at])
+            let parts = std.text.split(head, " ")
+            let status: Option<u64> = if parts.len() > 1u64 { try std.num.parse_u64(parts[1u64].clone()) } else { .None }
+            if status.is_none() { .Some("not an answer in HTTP".clone()) } else { .None }
+        }
+        .None => .Some(if timed_out { "deadline has elapsed".clone() } else { "no answer".clone() })
+    }
+}
+
+/// What keeps a version on trial from being confirmed: its hook server does not answer on its socket (trial_problem).
+pub fn trial_problem(socket: str) -> Option<str> needs { gasho.c.C, std.sys.Clock } {
+    match no_answer(socket) {
+        .Some(why) => .Some("hooks の待ち受け（$socket）が答えませんでした：$why")
+        .None => .None
+    }
 }
 
 priv fn ask_thread(move a: Ask) needs { gasho.c.C, std.sys.Clock } {
     let Ask { socket, post } = move a
-    let problem: Option<str> = if answers(socket) { .None } else { .Some("hooks の待ち受け（$socket）が答えませんでした：接続できないか、答えがありません") }
+    let problem = trial_problem(socket)
     let _ = gasho.rt.send(post, gasho.daemon.Event.Updates(Event.TrialAnswered { problem: problem }), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
@@ -310,6 +334,8 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
                     d.updates.updater.fail_update(version, why, gasho.time.now_ms())
                 }
                 .None => {
+                    // The new version is among those installed, told while the inputs are waited for.
+                    d.updates.updater.load(gasho.time.now_ms())
                     d.updates.waiting = .Some(Waiting { version: version.clone(), until: std.sys.Clock.now() + WAIT_INPUTS_MS * 1000000u64, said: false })
                 }
             }
@@ -328,21 +354,25 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
     }
 }
 
-priv fn confirm(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    if d.updates.updater.confirm(gasho.time.now_ms()) {
-        d.updates.updater.settle_service()
-        gasho.rt.after(mut l, "updates.prune", "", PRUNE_VERSIONS_MS, 0u64)
-    }
+priv fn confirm(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if !d.updates.updater.confirm(gasho.time.now_ms()) { return }
     changed(mut d)
+    d.updates.updater.settle_service()
+    // Confirmed already: a folder that cannot be removed is no reason to end this version.
+    prune(mut d)
+}
+
+/// Removes the folders of the versions no longer used (Updater::prune), telling the Gasho server when some were.
+priv fn prune(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    if gasho.selfupdate.list_processes() is .Some(ps) {
+        if !d.updates.updater.prune_with(ps, gasho.time.now_ms()).is_empty() { changed(mut d) }
+    }
 }
 
 /// A timer of this part ("updates.").
 pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str) needs { std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
     if name == "updates.prune" {
-        let processes = gasho.selfupdate.list_processes()
-        if processes is .Some(ps) {
-            if !d.updates.updater.prune_with(ps, gasho.time.now_ms()).is_empty() { changed(mut d) }
-        }
+        prune(mut d)
     } else if name == "updates.limit" {
         fail_trial(mut d, "起動が${TRIAL_START_LIMIT_MS / 60000}分のうちに終わりませんでした。")
     } else if name == "updates.confirm" {

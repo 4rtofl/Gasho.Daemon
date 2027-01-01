@@ -446,7 +446,7 @@ priv fn stops_write(dir: str, name: str, value: gasho.json.Value) needs { std.sy
     let tmp = "$file.${gasho.c.C.getpid()}.tmp"
     let text = "${gasho.json.write_pretty(value)}\n"
     match try { gasho.terminals.write_private(tmp, text)? } {
-        .Ok(_) => std.sys.Fs.rename(tmp, file) catch { _ => { gasho.util.log("could not save $file") } }
+        .Ok(_) => std.sys.Fs.rename(tmp, file) catch { std.sys.IoError { kind, .. } => { gasho.util.log("could not save $file ${gasho.fsx.rust_error(kind)}") } }
         .Err(e) => gasho.util.log("could not save $file ${e.message}")
     }
 }

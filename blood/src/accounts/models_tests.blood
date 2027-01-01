@@ -893,3 +893,29 @@ test "no process has a logins terminal besides the login as its stdin stdout and
         }
     }
 }
+
+test "codex's app server is told the experimental api only where it is asked for, and a missing one says why" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-rpc-")?
+        defer t.close() catch { _ => {} }
+        let bin = gasho.util.join(t.path().clone(), "codex")
+        let log = gasho.util.join(t.path().clone(), "said")
+        gasho.testhost.write_program(bin, "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$$line\" >>'$log'\necho '{\"id\":0,\"result\":{}}'\nwhile read -r line; do :; done\n")
+        let env: Vec<str> = ["PATH=/usr/bin:/bin".clone()]
+        for experimental in [false, true] {
+            match try { start_rpc(bin, env, experimental)? } {
+                .Ok(r) => r.close()
+                .Err(e) => { assert e.message == "" }
+            }
+        }
+        let said = gasho.fsx.read_text(log) ?? "".clone()
+        let lines = std.text.split(said, "\n")
+        assert lines[0u64].contains("\"capabilities\":null")
+        assert lines[1u64].contains("\"experimentalApi\":true")
+        match try { start_rpc("/nonexistent/gasho-test-codex", env, false)? } {
+            .Ok(r) => { r.close()
+                assert false }
+            .Err(e) => { assert e.message == "/nonexistent/gasho-test-codex app-server: No such file or directory (os error 2)" }
+        }
+    }
+}
