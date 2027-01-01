@@ -1,0 +1,415 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The cards of a reply, 「回答を簡略化」, cut turns, the orchestration tools, subtasks and Plan (antigravity/tests.rs).
+namespace gasho.antigravity
+
+priv fn fk_j(s: str) -> str { gasho.json.write(gasho.json.Value.Str(s.clone())) }
+
+priv fn fk_fixture(name: str) -> str needs { std.sys.Fs } {
+    gasho.fsx.read_text("../g2rusl/fixtures/good/$name.g2") ?? "".clone()
+}
+
+/// What agy 1.6.2 tells of a call of a tool of an MCP server.
+priv fn fk_agy_checks(server: str, call: str, source: str) -> Vec<str> {
+    let raw = "{\"ServerName\":${fk_j(server)},\"ToolName\":\"g2_check\",\"Arguments\":{\"source\":${fk_j(source)}}}"
+    let out: Vec<str> = Vec.new()
+    for (kind, status) in [("tool_call".clone(), "in_progress".clone()), ("tool_call_update".clone(), "completed".clone())] {
+        out.push("{\"sessionUpdate\":\"$kind\",\"toolCallId\":\"$call\",\"name\":\"call_mcp_tool\",\"title\":\"g2_check\",\"kind\":\"other\",\"status\":\"$status\",\"rawInput\":$raw}")
+    }
+    out
+}
+
+/// What Qwen Code 0.30.3 tells of one: the call being prepared, then its input, then its end.
+priv fn fk_qwen_checks(server: str, call: str, source: str) -> Vec<str> {
+    let tool = "mcp__${server}__g2_check"
+    let meta = "{\"toolName\":\"$tool\"}"
+    [
+        "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"$call\",\"status\":\"pending\",\"title\":\"g2_check\",\"kind\":\"other\",\"rawInput\":{},\"_meta\":{\"toolName\":\"$tool\",\"phase\":\"preparing\"}}",
+        "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"$call\",\"status\":\"in_progress\",\"title\":\"g2_check\",\"kind\":\"other\",\"rawInput\":{\"source\":${fk_j(source)}},\"_meta\":$meta}",
+        "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"$call\",\"status\":\"completed\",\"_meta\":$meta,\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"置けます。\"}}]}",
+    ]
+}
+
+/// The texts of the cards of all `entries`, in order.
+priv fn fk_sources(entries: Vec<gasho.proto.TranscriptEntry>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for e in entries {
+        for b in e.blocks {
+            if b is .Text(t) {
+                if t.cards is .Some(all) {
+                    for c in all { out.push(c.source.clone()) }
+                }
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn fk_page(t: FkSetup, id: str) -> Vec<gasho.proto.TranscriptEntry> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let p = t.s.page(id, .None, 100)
+    p.entries.clone()
+}
+
+priv fn fk_plan(on: bool) -> AgySwitch {
+    AgySwitch { model: .None, agent_effort: .None, effort: .None, plan: .Some(on), orchestration: .None }
+}
+
+/// Sends `text` with `switch`, and waits until its turn has ended.
+priv fn fk_sent(mut t: FkSetup, id: str, text: str, switch: AgySwitch) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let n = t.fk.count("session/prompt")
+    let r = t.s.input(id, fk_said(text), switch)
+    assert r.ok
+    assert t.until({ x => x.fk.count("session/prompt") == n + 1 })
+    assert t.idle(id)
+}
+
+/// The mode the agent has the session in, and whether Gasho shows it in Plan.
+priv fn fk_planning(t: FkSetup, id: str) -> str {
+    let mode = match t.fk.conv(id) { .Some(c) => c.mode.clone(), .None => "".clone() }
+    let shown = match t.info(id).plan { .Some(p) => "$p", .None => "-".clone() }
+    "$mode $shown"
+}
+
+// Rust: antigravity::tests::the_cards_of_a_conversation_are_read_from_the_calls_agy_and_qwen_code_tell_and_are_kept
+test "the cards of a conversation are read from the calls agy and Qwen Code tell, and are kept" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let bike = fk_fixture("bike")
+        let choose = fk_fixture("choose")
+        assert !bike.is_empty() && !choose.is_empty()
+        for qwen in [false, true] {
+            let s = match qwen { true => FkSetup.qwen()?, false => FkSetup.agy()? }
+            let id = s.launch()
+            let _ = s.send(id, "区切り")
+            assert s.until({ x => x.fk.count("session/prompt") == 1 })
+            let first = if qwen { fk_qwen_checks("gasho", "k1", bike) } else { fk_agy_checks("gasho", "k1", bike) }
+            let second = if qwen { fk_qwen_checks("other", "k2", choose) } else { fk_agy_checks("other", "k2", choose) }
+            for u in first { s.fk.tell(id, u) }
+            for u in second { s.fk.tell(id, u) }
+            s.fk.say(id, "\n${gasho.g2.line_of(bike)}\n${gasho.g2.line_of(choose)}\n[g2:zzzzzz]\n")
+            s.fk.let_go()
+            assert s.until({ x => x.event_names().contains("Stop") })
+            assert s.idle(id)
+            let told = fk_sources(s.appended)
+            assert told.len() == 1 && told[0] == bike
+            let kept = fk_sources(fk_page(s, id))
+            assert kept.len() == 1 && kept[0] == bike
+            assert s.until({ x => (gasho.fsx.read_text(x.file) ?? "".clone()).contains("書きおわり") })
+            s.start_again()
+            let again = fk_sources(fk_page(s, id))
+            assert again.len() == 1 && again[0] == bike
+            s.close()
+        }
+    }
+}
+
+// Rust: antigravity::tests::a_past_conversation_opened_again_has_its_cards_from_what_agy_plays_back
+test "a past conversation opened again has its cards from what agy plays back" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let bike = fk_fixture("bike")
+        let past = "11111111-1111-4111-8111-111111111111"
+        let s = FkSetup.agy()?
+        let _ = s.launch()
+        let calls = fk_agy_checks("gasho", "k1", bike)
+        let said: Vec<(str, str)> = [
+            ("user".clone(), "前の質問".clone()),
+            ("user".clone(), gasho.g2.note()),
+            ("update".clone(), calls[0].clone()),
+            ("update".clone(), calls[1].clone()),
+            ("agent".clone(), "結論です。\n\n${gasho.g2.line_of(bike)}\n\n以上です。"),
+        ]
+        s.fk.keep(past, s.cwd, "前の会話", said)
+        let _ = s.s.history(s.cwd, false)
+        let none = gasho.sessions.chat.load("${s.dir.path()}/none.json")
+        let gasho.sessions.chat.Loaded { folders, warning: _ } = move none
+        let _ = s.s.reopen(past, folders, .None)
+        assert s.until({ x => x.joined(past).contains("Assistant:") })
+        let kept = fk_sources(fk_page(s, past))
+        assert kept.len() == 1 && kept[0] == bike
+        let by_person: u64 = 0
+        for e in fk_page(s, past) {
+            if e.role is .User {
+                for b in e.blocks {
+                    if b is .Text(t) {
+                        assert t.text == "前の質問"
+                        by_person += 1
+                    }
+                }
+            }
+        }
+        assert by_person == 1
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_conversation_whose_start_asked_for_the_cards_has_their_tools_and_keeps_them
+test "a conversation whose start asked for the cards has their tools and keeps them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        s.s.set_tools(gasho.mcp.Tools { visuals: true })
+        let id = match s.s.start(StartRequest { cwd: s.cwd.clone(), options: gasho.managed.StartOptions { g2rusl: true } }) {
+            .Ok(x) => x.id.clone()
+            .Err(e) => e.clone()
+        }
+        let args = "\"--tools\",\"visuals,g2rusl\"]"
+        assert s.fk.params("session/new", 0).contains(args)
+        assert s.s.has_g2rusl(id) && !s.s.has_tables(id)
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        s.s.wake(id)
+        assert s.until({ x => x.info(id).hibernation.is_none() })
+        assert s.fk.params("session/load", 0).contains(args)
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::while_replies_are_to_be_simple_a_note_goes_after_each_message_and_is_not_shown
+test "while replies are to be simple a note goes after each message and is not shown" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let note = gasho.g2.note()
+        let steps: Vec<(str, Option<bool>, u64)> = [
+            ("一つめ".clone(), .Some(true), 2),
+            ("二つめ".clone(), .None, 2),
+            ("/compact".clone(), .None, 1),
+            ("三つめ".clone(), .Some(false), 1),
+        ]
+        for (text, on, blocks) in steps {
+            let n = s.fk.count("session/prompt")
+            let input = fk_said(text)
+            input.simplify = on
+            assert s.s.input(id, input, AgySwitch.none()).ok
+            assert s.until({ x => x.fk.count("session/prompt") == n + 1 })
+            assert s.idle(id)
+            let sent = s.fk.params("session/prompt", n)
+            assert sent.contains(fk_j(text))
+            assert sent.contains(fk_j(note)) == (blocks == 2)
+        }
+        assert s.info(id).simplify.is_none()
+        let by_person: u64 = 0
+        for e in fk_page(s, id) {
+            if e.role is .User {
+                for b in e.blocks {
+                    if b is .Text(t) {
+                        assert !t.text.contains(note)
+                        by_person += 1
+                    }
+                }
+            }
+        }
+        assert by_person == 4
+        s.close()
+    }
+}
+
+/// How many times the conversation says that a turn was cut, and how many failures were told.
+priv fn fk_cuts(t: FkSetup, id: str) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let why = t.flavor.turn_cut()
+    let kept: u64 = 0
+    for e in fk_page(t, id) {
+        if e.role is .System && e.interrupted == .Some(true) {
+            for b in e.blocks {
+                if b is .Text(x) {
+                    if x.text == why { kept += 1 }
+                }
+            }
+        }
+    }
+    let failures: u64 = 0
+    for e in t.events { if e.event == "StopFailure" { failures += 1 } }
+    "$kept $failures"
+}
+
+priv fn fk_cut_once(mut s: FkSetup) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let id = s.launch()
+    let _ = s.send(id, "区切りて")
+    assert s.until({ x => x.fk.count("session/prompt") == 1 })
+    s.start_again()
+    s.pump()
+    assert fk_cuts(s, id) == "1 1"
+    assert s.info(id).status is .Idle
+    for _ in 0..2 {
+        s.start_again()
+        assert fk_cuts(s, id).starts_with("1 ")
+    }
+    assert s.fk.count("session/prompt") == 1
+}
+
+// Rust: antigravity::tests::a_turn_of_antigravity_cut_with_gasho_daemon_is_told_once_however_often_it_starts_again
+test "a turn of Antigravity cut with gasho-daemon is told once however often it starts again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        fk_cut_once(mut s)
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_turn_of_qwen_code_cut_with_gasho_daemon_is_told_once_however_often_it_starts_again
+test "a turn of Qwen Code cut with gasho-daemon is told once however often it starts again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.qwen()?
+        fk_cut_once(mut s)
+        s.close()
+    }
+}
+
+/// Gives the sessions a key for the tools gasho-daemon answers, and where to answer them.
+priv fn fk_keyed(t: FkSetup) {
+    t.s.host.with_mutex { mut h =>
+        h.screen_keys = true
+        h.control_socket = .Some("/state/control.sock".clone())
+    }
+}
+
+// Rust: antigravity::tests::a_conversation_has_the_orchestration_tools_when_its_start_asks_and_again_when_opened_again
+test "a conversation has the orchestration tools when its start asks, and again when opened again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        fk_keyed(s)
+        let off = s.launch()
+        let on = match s.s.start(StartRequest { cwd: s.cwd.clone(), options: gasho.managed.StartOptions { orchestration: true } }) {
+            .Ok(x) => x.id.clone()
+            .Err(e) => e.clone()
+        }
+        let server = "\"args\":[\"mcp\",\"--tools\",\"orchestration\"]"
+        assert s.fk.params("session/new", 0).contains("\"mcpServers\":[]")
+        assert s.fk.params("session/new", 1).contains(server)
+        assert s.fk.params("session/new", 1).contains("\"append\":\"worktree のルール＋委譲\"")
+        assert s.s.orchestration(on) == .Some(true)
+        assert s.s.orchestration(off).is_none()
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        s.start_again()
+        fk_keyed(s)
+        assert s.s.orchestration(on) == .Some(true)
+        assert s.s.orchestration(off).is_none()
+        s.s.wake(on)
+        assert s.until({ x => x.info(on).hibernation.is_none() })
+        assert s.fk.params("session/load", 0).contains(server)
+        s.s.wake(off)
+        assert s.until({ x => x.info(off).hibernation.is_none() })
+        assert s.fk.params("session/load", 1).contains("\"mcpServers\":[]")
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_subtask_is_put_in_the_mode_it_is_kept_to_when_it_starts_and_when_it_is_opened_again
+test "a subtask is put in the mode it is kept to when it starts and when opened again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let kept = gasho.managed.Subtask { access: .Edit, isolation: .Worktree, base: .Some("c0ffee".clone()) }
+        let id = match s.s.start(StartRequest { cwd: s.cwd.clone(), options: gasho.managed.StartOptions { subtask: .Some(kept) } }) {
+            .Ok(x) => "${x.id}${x.warning ?? "".clone()}"
+            .Err(e) => e.clone()
+        }
+        assert match s.fk.conv(id) { .Some(c) => c.mode == "accept-edits", .None => false }
+        assert s.s.access(id) is .Edit
+        let _ = s.send(id, "最初")
+        assert s.idle(id)
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        s.fk.set({ mut w =>
+            for c in 0..w.convs.len() { w.convs[c].mode = "auto".clone() }
+        })
+        s.start_again()
+        assert match s.s.subtask(id) { .Some(t) => (t.access is .Edit) && t.base == .Some("c0ffee".clone()), .None => false }
+        s.s.wake(id)
+        assert s.until({ x => x.info(id).hibernation.is_none() })
+        assert s.until({ x => match x.fk.conv(id) { .Some(c) => c.mode == "accept-edits", .None => false } })
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_subtask_whose_mode_cannot_be_set_works_only_in_one_that_asks
+test "a subtask whose mode cannot be set works only in one that asks" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        s.fk.set({ mut w => w.refuse_auto = true })
+        let kept = gasho.managed.Subtask { access: .Auto, isolation: .Worktree }
+        let (id, warning) = match s.s.start(StartRequest { cwd: s.cwd.clone(), options: gasho.managed.StartOptions { subtask: .Some(kept) } }) {
+            .Ok(x) => (x.id.clone(), x.warning ?? "".clone())
+            .Err(e) => (e.clone(), "".clone())
+        }
+        assert match s.fk.conv(id) { .Some(c) => c.mode == "default", .None => false }
+        assert warning.contains("既定のモードのまま")
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::an_input_puts_a_session_in_plan_and_back_in_the_mode_it_was_in
+test "an input puts a session in Plan and back in the mode it was in" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        for qwen in [false, true] {
+            let s = match qwen { true => FkSetup.qwen()?, false => FkSetup.agy()? }
+            let id = s.launch()
+            s.fk.switch_mode(id, "accept-edits")
+            assert s.until({ x => x.s.access(id) is .Edit })
+            fk_sent(mut s, id, "計画して", fk_plan(true))
+            assert fk_planning(s, id) == "plan true"
+            fk_sent(mut s, id, "続けて", AgySwitch.none())
+            assert fk_planning(s, id) == "plan true"
+            fk_sent(mut s, id, "進めて", fk_plan(false))
+            assert fk_planning(s, id) == "accept-edits -"
+            s.close()
+        }
+    }
+}
+
+// Rust: antigravity::tests::plan_that_the_agent_leaves_or_takes_by_itself_shows_and_is_left_for_the_mode_before_it
+test "Plan that the agent leaves or takes by itself shows" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        fk_sent(mut s, id, "計画して", fk_plan(true))
+        s.fk.switch_mode(id, "accept-edits")
+        assert s.until({ x => x.info(id).plan.is_none() })
+        s.fk.tell(id, "{\"sessionUpdate\":\"current_mode_update\",\"currentModeId\":\"plan\"}")
+        assert s.until({ x => x.info(id).plan == .Some(true) })
+        fk_sent(mut s, id, "進めて", fk_plan(false))
+        assert fk_planning(s, id) == "accept-edits -"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_session_in_plan_is_put_in_it_again_after_hibernating_and_a_restart_and_left_for_the_mode_before_it
+test "a session in Plan is put in it again after hibernating and a restart" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        fk_sent(mut s, id, "計画して", fk_plan(true))
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        assert s.info(id).plan == .Some(true)
+        s.start_again()
+        assert s.info(id).plan == .Some(true)
+        s.s.wake(id)
+        assert s.until({ x => x.info(id).hibernation.is_none() })
+        assert fk_planning(s, id) == "plan true"
+        fk_sent(mut s, id, "進めて", fk_plan(false))
+        assert fk_planning(s, id) == "auto -"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::allowing_the_plan_qwen_code_asks_to_go_ahead_with_leaves_plan
+test "allowing the plan Qwen Code asks to go ahead with leaves Plan" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.qwen()?
+        let id = s.launch()
+        fk_sent(mut s, id, "計画して", fk_plan(true))
+        s.fk.ask("p1", "session/request_permission", "{\"sessionId\":\"$id\",\"toolCall\":{\"toolCallId\":\"p1\",\"status\":\"pending\",\"title\":\"Would you like to proceed?\",\"kind\":\"switch_mode\",\"content\":[],\"locations\":[],\"rawInput\":{\"plan\":\"1. 入口を直す\"},\"_meta\":{\"toolName\":\"exit_plan_mode\"}},\"options\":[{\"optionId\":\"restore_previous\",\"name\":\"Yes, restore previous mode\",\"kind\":\"allow_once\"},{\"optionId\":\"proceed_always\",\"name\":\"Yes, and auto-accept edits\",\"kind\":\"allow_always\"},{\"optionId\":\"proceed_once\",\"name\":\"Yes, and manually approve edits\",\"kind\":\"allow_once\"},{\"optionId\":\"cancel\",\"name\":\"No, keep planning (esc)\",\"kind\":\"reject_once\"}]}")
+        let p = s.waiting(id)
+        let cards: Vec<gasho.proto.PermissionRequestInfo> = match s.info(id).permission_requests { .Some(r) => r.clone(), .None => Vec.new() }
+        assert cards.len() == 1
+        assert cards[0].plan.is_none() && cards[0].input.contains("1. 入口を直す")
+        assert s.s.answer(id, p, .Allow, .None).is_none()
+        assert s.until({ x => !fk_answer_to(x, "p1").is_empty() })
+        assert fk_answer_to(s, "p1") == "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"restore_previous\"}}"
+        s.fk.tell(id, "{\"sessionUpdate\":\"current_mode_update\",\"currentModeId\":\"default\"}")
+        assert s.until({ x => x.info(id).plan.is_none() })
+        s.close()
+    }
+}

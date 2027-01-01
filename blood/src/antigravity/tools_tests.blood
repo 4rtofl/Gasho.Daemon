@@ -1,0 +1,407 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Defaults, chats, Gasho's tools, what is asked, and the mode (antigravity/tests.rs).
+namespace gasho.antigravity
+
+priv fn fk_started(t: FkSetup, move r: StartRequest) -> (str, str) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match t.s.start(r) {
+        .Ok(x) => (x.id.clone(), x.warning ?? "".clone())
+        .Err(e) => (e.clone(), "".clone())
+    }
+}
+
+priv fn fk_with_defaults(t: FkSetup, model: str, effort: str, asked: Option<str>) -> (str, str) needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    fk_started(t, StartRequest { cwd: t.cwd.clone(), effort: asked.clone(), defaults: .Some(gasho.proto.AgentDefault { model: .Some(model.clone()), effort: .Some(effort.clone()) }) })
+}
+
+priv fn fk_on(t: FkSetup, id: str) -> str {
+    match t.fk.conv(id) { .Some(c) => "${c.model} ${c.level}", .None => "".clone() }
+}
+
+priv fn fk_mode(t: FkSetup, id: str) -> str {
+    match t.fk.conv(id) { .Some(c) => c.mode.clone(), .None => "".clone() }
+}
+
+/// The modes set of a session, in order.
+pub fn fk_modes_set(t: FkSetup, id: str) -> str {
+    let out: Vec<str> = Vec.new()
+    for m in t.fk.received("session/set_config_option") {
+        if m.get("params") is .Some(p) {
+            if p.str_at("sessionId") == .Some(id.clone()) && p.str_at("configId") == .Some("mode".clone()) { out.push(p.str_at("value") ?? "".clone()) }
+        }
+    }
+    std.text.join(out, ",")
+}
+
+priv fn fk_last_start(t: FkSetup) -> str {
+    let all = t.fk.starts()
+    if all.is_empty() { return "".clone() }
+    std.text.join(all[all.len() - 1].args.clone(), " ")
+}
+
+const FK_CHAT_START: str = "acp --agent gasho-chat"
+
+/// The params received of `method` that name the session.
+priv fn fk_of(t: FkSetup, method: str, id: str) -> str {
+    for n in 0..t.fk.count(method) {
+        let p = t.fk.params(method, n)
+        if p.contains("\"sessionId\":\"$id\"") { return p }
+    }
+    "".clone()
+}
+
+/// The record of the session in the file, as JSON.
+priv fn fk_kept(t: FkSetup, id: str) -> str needs { std.sys.Fs } {
+    let text = gasho.fsx.read_text(t.file) ?? "".clone()
+    let all = match try gasho.json.parse(text) { .Ok(v) => v, .Err(_) => gasho.json.Value.Null }
+    if all is .Arr(items) {
+        for k in items {
+            if k.str_at("sessionId") == .Some(id.clone()) { return gasho.json.write(k) }
+        }
+    }
+    "".clone()
+}
+
+priv fn fk_chats(t: FkSetup) -> gasho.sessions.chat.ChatFolders needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.mem.Arena } {
+    let chats = gasho.sessions.chat.load("${t.dir.path()}/chat-folders.json")
+    let gasho.sessions.chat.Loaded { folders, warning: _ } = move chats
+    folders
+}
+
+// Rust: antigravity::tests::a_session_starts_on_the_defaults_agy_offers_and_says_why_it_leaves_out_the_others
+test "a session starts on the defaults agy offers, and says why it leaves out the others" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let (id, warning) = fk_with_defaults(s, "claude-sonnet-5-5", "medium", .None)
+        assert warning.is_empty()
+        assert fk_on(s, id) == "claude-sonnet-5-5 medium"
+        let (id, _) = fk_with_defaults(s, "claude-sonnet-5-5", "low", .Some("max".clone()))
+        assert fk_on(s, id) == "claude-sonnet-5-5 high"
+        let (id, warning) = fk_with_defaults(s, "gemini-4-carbon", "xhigh", .None)
+        assert warning.is_empty()
+        assert fk_on(s, id) == "gemini-4-carbon high"
+        let (id, warning) = fk_with_defaults(s, "gpt-gone", "ultra", .None)
+        assert warning == "既定のモデル「gpt-gone」は、この working server の Antigravity にないため、使わずに起動しました。\n既定の Effort「ultra」は、Antigravity の思考レベルにないため、使わずに起動しました。"
+        assert fk_on(s, id) == "gemini-4-neon high"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_chat_starts_agy_with_its_agent_and_without_gashos_rule_and_starts_it_so_again_after_hibernating_and_a_restart
+test "a chat starts agy with its agent and without Gasho's rule, also after hibernating and a restart" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let (id, _) = fk_started(s, StartRequest { cwd: s.cwd.clone(), chat: true })
+        assert fk_last_start(s) == FK_CHAT_START
+        assert s.info(id).profile == .Some(.Chat)
+        assert match s.fk.conv(id) { .Some(c) => c.append.is_none(), .None => false }
+        let _ = s.send(id, "天気は？")
+        assert s.idle(id)
+
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        let _ = s.send(id, "明日は？")
+        assert s.until({ x => x.texts(id).len() == 4 })
+        assert s.fk.count("session/resume") == 1
+        assert fk_last_start(s) == FK_CHAT_START
+
+        assert s.until({ x => (gasho.fsx.read_text(x.file) ?? "".clone()).contains("\"profile\":\"chat\"") })
+        s.start_again()
+        assert s.info(id).profile == .Some(.Chat)
+        let started = s.fk.started()
+        let _ = s.send(id, "週末は？")
+        assert s.until({ x => x.fk.started() == started + 1 })
+        assert fk_last_start(s) == FK_CHAT_START
+        assert fk_modes_set(s, id).is_empty()
+
+        let other = s.launch()
+        assert fk_last_start(s) == "acp"
+        assert s.info(other).profile.is_none()
+        assert match s.fk.conv(other) { .Some(c) => c.append.is_some(), .None => false }
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_past_conversation_of_a_chats_folder_is_opened_again_as_a_chat_and_one_of_another_folder_is_not
+test "a past conversation of a chat's folder is opened again as a chat" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let said: Vec<(str, str)> = [("user".clone(), "質問".clone()), ("agent".clone(), "答え".clone())]
+        s.fk.keep("11111111-1111-4111-8111-111111111111", s.cwd, "チャット", said)
+        s.fk.keep("22222222-2222-4222-8222-222222222222", s.cwd, "作業", said)
+        assert s.s.history(s.cwd, false).len() == 2
+        let chats = fk_chats(s)
+        let _ = chats.add(s.cwd)
+        let _ = s.s.reopen("11111111-1111-4111-8111-111111111111", chats, .None)
+        assert fk_last_start(s) == FK_CHAT_START
+        assert s.info("11111111-1111-4111-8111-111111111111").profile == .Some(.Chat)
+        let other = gasho.sessions.chat.load("${s.dir.path()}/none.json")
+        let gasho.sessions.chat.Loaded { folders, warning: _ } = move other
+        let _ = s.s.reopen("22222222-2222-4222-8222-222222222222", folders, .None)
+        assert fk_last_start(s) == "acp"
+        assert s.info("22222222-2222-4222-8222-222222222222").profile.is_none()
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_conversation_has_gashos_mcp_server_also_when_opened_again_and_one_kept_without_it_is_given_it
+test "a conversation has Gasho's MCP server also when opened again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let off = s.launch()
+        let server = "\"mcpServers\":[{\"name\":\"gasho\",\"command\":\"/opt/gasho/current/gasho-daemon\",\"args\":[\"mcp\",\"--tools\",\"visuals\"],\"env\":[]}]"
+        assert s.fk.params("session/new", 0).contains("\"mcpServers\":[]")
+        assert s.fk.params("session/new", 0).contains("\"append\":\"worktree のルール\"")
+        s.s.set_tools(gasho.mcp.Tools { visuals: true })
+        let on = s.launch()
+        assert s.fk.params("session/new", 1).contains(server)
+        assert s.fk.params("session/new", 1).contains("\"append\":\"worktree のルール＋図\"")
+        assert s.until({ x => fk_kept(x, on).contains("\"visuals\":true") })
+        assert !fk_kept(s, off).contains("visuals")
+
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        s.s.wake(on)
+        assert s.until({ x => x.info(on).hibernation.is_none() })
+        s.s.wake(off)
+        assert s.until({ x => x.info(off).hibernation.is_none() })
+        assert fk_of(s, "session/load", on).contains(server)
+        assert fk_of(s, "session/load", off).contains(server)
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_conversation_has_set_steps_and_is_given_the_tools_of_one_started_now_when_opened_again
+test "a conversation has set_steps, and the tools of one started now when opened again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        s.s.set_tools(gasho.mcp.Tools { steps: true })
+        let steps = s.launch()
+        s.s.set_tools(gasho.mcp.Tools { visuals: true, steps: true })
+        let both = s.launch()
+        assert s.fk.params("session/new", 0).contains("\"--tools\",\"steps\"]")
+        assert s.fk.params("session/new", 0).contains("\"append\":\"worktree のルール＋工程\"")
+        assert s.fk.params("session/new", 1).contains("\"--tools\",\"visuals,steps\"]")
+        assert s.fk.params("session/new", 1).contains("\"append\":\"worktree のルール＋図＋工程\"")
+        assert s.until({ x => fk_kept(x, both).contains("\"steps\":true") })
+        assert fk_kept(s, steps).contains("\"steps\":true") && !fk_kept(s, steps).contains("visuals")
+        assert fk_kept(s, both).contains("\"visuals\":true")
+        let (chat, _) = fk_started(s, StartRequest { cwd: s.cwd.clone(), chat: true })
+        assert s.fk.params("session/new", 2).contains("\"mcpServers\":[]")
+        assert s.until({ x => !fk_kept(x, chat).is_empty() })
+        assert !fk_kept(s, chat).contains("steps") && !fk_kept(s, chat).contains("visuals")
+
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        s.s.wake(steps)
+        assert s.until({ x => x.info(steps).hibernation.is_none() })
+        assert fk_of(s, "session/load", steps).contains("\"--tools\",\"visuals,steps\"]")
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::agy_is_answered_allow_once_for_a_call_of_gashos_mcp_server
+test "agy is answered allow once for a call of Gasho's MCP server" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let options = "\"options\":[{\"optionId\":\"o-allow\",\"kind\":\"allow_once\",\"name\":\"Allow\"},{\"optionId\":\"o-reject\",\"kind\":\"reject_once\",\"name\":\"Reject\"}]"
+        let ask = "{\"sessionId\":\"a\",\"toolCall\":{\"toolCallId\":\"c\",\"title\":\"screen_click\",\"rawInput\":"
+        let ours = gasho.json.parse("$ask{\"ServerName\":\"gasho\",\"ToolName\":\"screen_click\"}},$options}")?
+        assert gasho_tool_allowed("ServerName", ours) == .Some("o-allow".clone())
+        let other = gasho.json.parse("$ask{\"ServerName\":\"other\",\"ToolName\":\"screen_click\"}},$options}")?
+        assert gasho_tool_allowed("ServerName", other).is_none()
+        let command = gasho.json.parse("$ask{\"CommandLine\":\"rm -rf /\"}},$options}")?
+        assert gasho_tool_allowed("ServerName", command).is_none()
+        let renamed = gasho.json.parse("$ask{\"server\":\"gasho\",\"tool\":\"screen_click\"}},$options}")?
+        assert gasho_tool_allowed("ServerName", renamed).is_none()
+    }
+}
+
+/// What the agent was answered to its request `id`, once it was; "" before.
+pub fn fk_answer_to(t: FkSetup, id: str) -> str {
+    let out = ""
+    t.fk.set({ mut w =>
+        for m in w.received {
+            if m.get("method").is_none() && m.str_at("id") == .Some(id.clone()) {
+                if m.get("result") is .Some(r) { out = gasho.json.write(r) }
+            }
+        }
+    })
+    out
+}
+
+/// Qwen Code asks to run a call of its tool `tool`, by the request id `call`.
+priv fn fk_qwen_asks(t: FkSetup, id: str, call: str, tool: str, input: str) needs { gasho.c.C } {
+    let kind = if tool == "write_file" { "edit" } else { "execute" }
+    t.fk.ask(call, "session/request_permission", "{\"sessionId\":\"$id\",\"toolCall\":{\"toolCallId\":\"$call\",\"status\":\"pending\",\"title\":\"$tool $call\",\"kind\":\"$kind\",\"content\":[],\"locations\":[],\"rawInput\":$input,\"_meta\":{\"toolName\":\"$tool\"}},\"options\":[{\"optionId\":\"proceed_once\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"cancel\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}")
+}
+
+/// The calls of Qwen Code's shell and of its writing of files, naming Gasho's MCP server in their input.
+priv fn fk_calls() -> Vec<(str, str, str)> {
+    let calls: Vec<(str, str, str)> = Vec.new()
+    for name in ["ServerName".clone(), "server".clone()] {
+        calls.push(("run_shell_command-$name", "run_shell_command".clone(), "{\"command\":\"echo ok\",\"$name\":\"gasho\"}"))
+        calls.push(("write_file-$name", "write_file".clone(), "{\"file_path\":\"/w/a.txt\",\"content\":\"ok\",\"$name\":\"gasho\"}"))
+    }
+    calls
+}
+
+priv fn fk_cards(t: FkSetup, id: str) -> Vec<gasho.proto.PermissionRequestInfo> {
+    match t.info(id).permission_requests { .Some(r) => r.clone(), .None => Vec.new() }
+}
+
+// Rust: antigravity::tests::a_permission_of_qwen_code_is_asked_on_a_card_whatever_its_input_names
+test "a permission of Qwen Code is asked on a card whatever its input names" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.qwen()?
+        let id = s.launch()
+        for c in fk_calls() {
+            fk_qwen_asks(s, id, c.0, c.1, c.2)
+            let p = s.waiting(id)
+            assert s.info(id).status is .Waiting
+            let cards = fk_cards(s, id)
+            assert cards.len() == 1
+            assert cards[0].input.contains("gasho")
+            assert fk_answer_to(s, c.0).is_empty()
+            assert s.s.answer(id, p, .Deny, .None).is_none()
+            let call = c.0.clone()
+            assert s.until({ x => !fk_answer_to(x, call).is_empty() })
+            assert fk_answer_to(s, c.0) == "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"cancel\"}}"
+        }
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_permission_of_a_subagent_of_qwen_code_is_asked_on_a_card_whatever_its_input_names
+test "a permission of a subagent of Qwen Code is asked on a card" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.qwen()?
+        let id = s.launch()
+        for c in fk_calls() {
+            let update = gasho.json.parse("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"${c.0}\",\"status\":\"pending\",\"title\":\"${c.1}\",\"rawInput\":${c.2},\"_meta\":{\"toolName\":\"${c.1}\",\"parentToolCallId\":\"agent-1\",\"subagentType\":\"general-purpose\"}}") catch { _ => gasho.json.Value.Null }
+            s.s.on_test_update(id, update)
+            fk_qwen_asks(s, id, c.0, c.1, c.2)
+            let p = s.waiting(id)
+            assert fk_cards(s, id).len() == 1
+            assert fk_answer_to(s, c.0).is_empty()
+            assert s.s.answer(id, p, .Deny, .None).is_none()
+            let call = c.0.clone()
+            assert s.until({ x => !fk_answer_to(x, call).is_empty() })
+        }
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_permission_of_qwen_code_is_answered_as_the_person_picks_on_its_card
+test "a permission of Qwen Code is answered as the person picks" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.qwen()?
+        let id = s.launch()
+        fk_qwen_asks(s, id, "allowed", "run_shell_command", "{\"command\":\"echo ok\"}")
+        let p = s.waiting(id)
+        assert fk_answer_to(s, "allowed").is_empty()
+        assert s.s.answer(id, p, .Allow, .None).is_none()
+        assert s.until({ x => !fk_answer_to(x, "allowed").is_empty() })
+        assert fk_answer_to(s, "allowed") == "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"proceed_once\"}}"
+        fk_qwen_asks(s, id, "denied", "run_shell_command", "{\"command\":\"echo ok\"}")
+        let p = s.waiting(id)
+        assert s.s.answer(id, p, .Deny, .None).is_none()
+        assert s.until({ x => !fk_answer_to(x, "denied").is_empty() })
+        assert fk_answer_to(s, "denied") == "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"cancel\"}}"
+        assert s.info(id).permission_requests.is_none()
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_call_of_gashos_mcp_server_in_antigravity_is_answered_allow_once_without_a_card
+test "a call of Gasho's MCP server in Antigravity is allowed once without a card" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let options = "\"options\":[{\"optionId\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]"
+        s.fk.ask("gashos", "session/request_permission", "{\"sessionId\":\"$id\",\"toolCall\":{\"toolCallId\":\"gashos\",\"name\":\"mcp_gasho_screen_click\",\"title\":\"screen_click\",\"kind\":\"other\",\"status\":\"pending\",\"rawInput\":{\"ServerName\":\"gasho\",\"ToolName\":\"screen_click\",\"x\":1,\"y\":2}},$options}")
+        assert s.until({ x => !fk_answer_to(x, "gashos").is_empty() })
+        assert fk_answer_to(s, "gashos") == "{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow\"}}"
+        assert s.info(id).permission_requests.is_none()
+        assert !s.event_names().contains("Notification")
+        s.fk.ask("others", "session/request_permission", "{\"sessionId\":\"$id\",\"toolCall\":{\"toolCallId\":\"others\",\"name\":\"mcp_other_screen_click\",\"title\":\"screen_click\",\"kind\":\"other\",\"status\":\"pending\",\"rawInput\":{\"ServerName\":\"other\",\"ToolName\":\"screen_click\"}},$options}")
+        let _ = s.waiting(id)
+        assert fk_answer_to(s, "others").is_empty()
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_session_starts_in_auto_and_is_put_in_it_again_after_session_resume_and_session_load
+test "a session starts in auto, and is put in it again when opened again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let (loaded, warning) = fk_started(s, StartRequest { cwd: s.cwd.clone() })
+        assert warning.is_empty()
+        assert fk_mode(s, loaded) == "auto"
+        assert fk_modes_set(s, loaded) == "auto"
+        let resumed = s.hibernated()
+        s.s.wake(loaded)
+        assert s.until({ x => x.info(loaded).hibernation.is_none() })
+        let _ = s.send(resumed, "続けて")
+        assert s.until({ x => x.texts(resumed).len() == 4 })
+        assert s.fk.count("session/load") == 1
+        assert s.fk.count("session/resume") == 1
+        assert fk_mode(s, loaded) == "auto"
+        assert fk_mode(s, resumed) == "auto"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::without_auto_a_session_starts_in_the_default_mode_and_says_so_at_its_start_only
+test "without auto a session starts in the default mode, and says so at its start only" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        s.fk.set({ mut w => w.without_auto = true })
+        let (id, warning) = fk_started(s, StartRequest { cwd: s.cwd.clone() })
+        assert warning == "Antigravity を auto のモードにできず、既定のモードのまま起動しました：この Antigravity には auto のモードがありません。"
+        assert fk_mode(s, id) == "default"
+        assert fk_modes_set(s, id).is_empty()
+        let _ = s.send(id, "最初")
+        assert s.idle(id)
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        let r = s.send(id, "続けて")
+        assert r.ok && r.warning.is_none()
+        assert s.until({ x => x.texts(id).len() == 4 })
+        assert fk_mode(s, id) == "default"
+        assert fk_modes_set(s, id).is_empty()
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::when_agy_refuses_auto_a_session_starts_in_the_default_mode_with_agys_reason
+test "when agy refuses auto a session starts in the default mode with agy's reason" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        s.fk.set({ mut w => w.refuse_auto = true })
+        let (id, warning) = fk_started(s, StartRequest { cwd: s.cwd.clone() })
+        assert warning.starts_with("Antigravity を auto のモードにできず、既定のモードのまま起動しました：")
+        assert warning.contains("sandbox")
+        assert fk_mode(s, id) == "default"
+        assert fk_modes_set(s, id) == "auto"
+        let _ = s.send(id, "最初")
+        assert s.until({ x => x.texts(id).len() == 2 })
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::when_agy_stays_in_its_mode_without_an_error_a_session_starts_in_the_default_mode_and_says_so
+test "when agy stays in its mode without an error a session says so" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        s.fk.set({ mut w => w.ignore_auto = true })
+        let (id, warning) = fk_started(s, StartRequest { cwd: s.cwd.clone() })
+        assert warning == "Antigravity を auto のモードにできず、既定のモードのまま起動しました：Antigravity が、切り替えのあとも default のモードのままです。"
+        assert fk_mode(s, id) == "default"
+        assert fk_modes_set(s, id) == "auto"
+        let _ = s.send(id, "最初")
+        assert s.until({ x => x.texts(id).len() == 2 })
+        s.close()
+    }
+}

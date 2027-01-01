@@ -458,7 +458,7 @@ priv struct Sending {
 }
 
 /// Sends an input taken from the queue; false (and it goes back to the queue) when the agent no longer runs.
-priv fn Sessions.send_prompt(s: Sessions, id: str, serial: u64, conn: u64, input: AgyInput, prompt: u64) -> bool needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+pub fn Sessions.send_prompt(s: Sessions, id: str, serial: u64, conn: u64, input: AgyInput, prompt: u64) -> bool needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
     let blocks: Vec<gasho.json.Value> = Vec.new()
     let shown: Vec<gasho.proto.TranscriptBlock> = Vec.new()
     let mentions: Vec<str> = Vec.new()

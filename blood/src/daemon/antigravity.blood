@@ -71,6 +71,13 @@ priv fn among(list: Vec<gasho.proto.SessionInfo>, id: str) -> bool {
     false
 }
 
+/// Whether agy or qwen can be used: without one, a conversation is none of theirs.
+pub fn available(s: State) -> bool {
+    let agy = match s.agy_info { .Some(i) => i.status == .Available, .None => false }
+    let qwen = match s.qwen_info { .Some(i) => i.status == .Available, .None => false }
+    agy || qwen
+}
+
 /// Whether the session is one of Antigravity's or Qwen Code's.
 pub fn has(s: State, id: str) -> bool {
     among(s.agy, id) || among(s.qwen, id)
@@ -331,7 +338,7 @@ pub fn intercept(mut d: gasho.daemon.Daemon, move flow: gasho.daemon.sessions.Fl
             .StopTasks { id, task_id: _, to: _ } => has(d.antigravity, id)
             .Fork { id, name: _, chrome: _, account: _, to: _ } => has(d.antigravity, id)
             // A conversation Claude Code has no transcript for may be theirs.
-            .Resume { id, account: _, open, to: _ } => !open && gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, id).is_none()
+            .Resume { id, account: _, open, to: _ } => !open && available(d.antigravity) && gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, id).is_none()
             .HibernateIdle { after_ms } => {
                 d.antigravity.requests.push(Request.Hibernate { after_ms: after_ms })
                 false

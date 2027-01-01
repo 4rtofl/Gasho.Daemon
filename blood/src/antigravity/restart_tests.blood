@@ -1,0 +1,271 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Hibernating, restarting, and what waits meanwhile (antigravity/tests.rs).
+namespace gasho.antigravity
+
+/// A session that has said something and is hibernated, its process ended.
+pub fn FkSetup.hibernated(mut t: FkSetup) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let id = t.launch()
+    let _ = t.send(id, "最初")
+    let _ = t.idle(id)
+    t.s.hibernate_idle(0)
+    let _ = t.until({ x => x.fk.running() == 0 })
+    id
+}
+
+pub fn fk_hibernated(t: FkSetup, id: str) -> bool {
+    t.info(id).hibernation == .Some(.Hibernated)
+}
+
+priv fn fk_file(path: str) -> str needs { std.sys.Fs } {
+    gasho.fsx.read_text(path) ?? "".clone()
+}
+
+priv fn fk_listed(t: FkSetup, id: str) -> str {
+    let out: Vec<str> = Vec.new()
+    if t.info(id).queued_inputs is .Some(q) {
+        for w in q {
+            let files = match w.files { .Some(f) => std.text.join(f.clone(), ","), .None => "".clone() }
+            out.push("${w.id}/${w.text}/$files/${w.next}")
+        }
+    }
+    std.text.join(out, " ")
+}
+
+// Rust: antigravity::tests::the_inputs_waiting_while_a_session_comes_back_are_listed_and_may_be_cancelled_until_they_are_sent
+test "the inputs waiting while a session comes back are listed, and may be cancelled until they are sent" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.hibernated()
+        s.fk.hold("session/resume")
+        s.s.wake(id)
+        assert s.until({ x => x.fk.count("session/resume") == 1 })
+        for (r, text) in [("r1".clone(), "戻ったら".clone()), ("r2".clone(), "これも".clone())] {
+            let input = fk_said(text)
+            input.id = .Some(r.clone())
+            input.files.push("/att/1765000000000-0-notes.txt".clone())
+            let sent = s.s.input(id, input, AgySwitch.none())
+            assert sent.queued == .Some(true)
+        }
+        assert fk_listed(s, id) == "r1/戻ったら/notes.txt/true r2/これも/notes.txt/false"
+        assert s.s.cancel_input(id, "r2")
+        assert !s.s.cancel_input(id, "r9")
+        assert fk_listed(s, id) == "r1/戻ったら/notes.txt/true"
+        s.fk.release_held("session/resume")
+        assert s.until({ x => match x.info(id).queued_inputs { .Some(q) => q.is_empty(), .None => false } })
+        assert !s.s.cancel_input(id, "r1")
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::renaming_is_kept_by_gasho_and_removing_closes_the_conversation_which_stays_with_agy
+test "renaming is kept by Gasho, and removing closes the conversation" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        assert s.s.rename(id, "調べもの").ok
+        assert s.info(id).name == .Some("調べもの".clone())
+        let _ = s.send(id, "最初の発言")
+        assert s.idle(id)
+        assert s.info(id).name == .Some("調べもの".clone())
+        assert s.until({ x => gasho.fsx.read_text(x.file) is .Some(_) })
+        assert fk_file(s.file).contains("\"name\":\"調べもの\"")
+
+        assert s.s.remove(id).ok
+        assert !s.s.has(id)
+        assert s.fk.params("session/close", 0) == "{\"sessionId\":\"$id\"}"
+        assert s.fk.count("session/delete") == 0
+        assert s.fk.conv(id).is_some()
+        assert s.until({ x => x.fk.running() == 0 })
+        assert s.event_names().ends_with("SessionEnd")
+        assert fk_file(s.file) == "[]"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::after_gasho_daemon_restarts_a_session_goes_on_with_session_resume_and_its_thinking_level_is_set_again
+test "after a restart a session goes on with session/resume, at its thinking level" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = match s.launch_with(.Some("続き".clone()), .Some("low".clone()), .None) { .Ok(x) => x.clone(), .Err(e) => e.clone() }
+        assert s.info(id).effort == .Some(.Low)
+        let _ = s.send(id, "覚えて")
+        assert s.idle(id)
+        assert s.until({ x => (gasho.fsx.read_text(x.file) ?? "".clone()).contains("応答：覚えて") })
+
+        s.start_again()
+        let info = s.info(id)
+        assert info.hibernation == .Some(.Hibernated)
+        assert info.name == .Some("続き".clone())
+        assert info.effort == .Some(.Low)
+        let page = s.s.page(id, .None, 10)
+        assert page.start == 0 && page.total == 2
+        let started = s.fk.started()
+
+        let r = s.send(id, "続けて")
+        assert r.ok && r.queued == .Some(true)
+        assert s.until({ x => fk_status(x, id) is .Idle && x.info(id).hibernation.is_none() })
+        assert s.until({ x => x.s.page(id, .None, 10).total == 4 })
+        assert s.fk.started() == started + 1
+        assert s.fk.count("session/resume") == 1
+        assert s.fk.count("session/load") == 0
+        assert match s.fk.conv(id) { .Some(c) => c.level == "low", .None => false }
+        assert s.info(id).effort == .Some(.Low)
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::an_idle_session_hibernates_its_agy_ends_and_an_input_brings_it_back_at_its_thinking_level
+test "an idle session hibernates, and an input brings it back at its thinking level" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = match s.launch_with(.None, .Some("medium".clone()), .None) { .Ok(x) => x.clone(), .Err(e) => e.clone() }
+        let _ = s.send(id, "最初")
+        assert s.idle(id)
+        s.s.hibernate_idle(0)
+        assert s.until({ x => x.fk.running() == 0 })
+        assert fk_hibernated(s, id)
+        let _ = s.send(id, "起きて")
+        assert s.until({ x => x.texts(id).len() == 4 })
+        assert s.fk.count("session/resume") == 1
+        assert s.info(id).hibernation.is_none()
+        assert match s.fk.conv(id) { .Some(c) => c.level == "medium", .None => false }
+        assert s.info(id).effort == .Some(.Medium)
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::when_agy_ends_during_a_turn_the_turn_fails_and_the_next_input_starts_it_again
+test "when agy ends during a turn the turn fails, and the next input starts it again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let _ = s.send(id, "長く書いて")
+        assert s.until({ x => x.fk.count("session/prompt") == 1 })
+        s.fk.end_latest()
+        assert s.until({ x => x.event_names().contains("StopFailure") })
+        let texts = s.texts(id)
+        assert texts[texts.len() - 1] == "System:Antigravity との接続が切れました。"
+        assert fk_hibernated(s, id)
+        let _ = s.send(id, "もう一度")
+        assert s.until({ x => x.joined(id).ends_with("Assistant:応答：もう一度（text）") })
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::without_a_login_the_launch_says_how_to_log_in_and_nothing_is_kept
+test "without a login the launch says how to log in, and nothing is kept" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        s.fk.set({ mut w => w.logged_in = false })
+        let e = s.launch()
+        assert e == "could not launch: $LOGIN"
+        assert e.contains("agy acp --login")
+        assert s.until({ x => x.logged_out == 1 })
+        assert s.s.sessions().is_empty()
+        assert s.until({ x => x.fk.running() == 0 })
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::qwen_code_without_its_api_key_says_where_the_key_goes_and_without_a_model_how_to_set_one
+test "Qwen Code without its API key says where the key goes, and without a model how to set one" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.qwen()?
+        s.fk.set({ mut w =>
+            w.logged_in = false
+            w.login_message = .Some("Authentication required: Authentication failed: Missing credentials for modelProviders model 'm'. Current configured envKey: 'M_KEY'. Set that environment variable, or update modelProviders.openai[].envKey.".clone())
+        })
+        let e = s.launch()
+        assert e == "could not launch: $QWEN_NO_KEY"
+        assert e.contains("~/.qwen/.env")
+        assert s.until({ x => x.logged_out == 1 })
+        s.fk.set({ mut w => w.login_message = .Some("Authentication required: Use /auth to sign in or configure a model first.".clone()) })
+        assert s.launch() == "could not launch: $QWEN_LOGIN"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::a_closed_conversation_says_so_when_it_is_sent_to
+test "a closed conversation says so when it is sent to" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        s.fk.set({ mut w => w.closed.push(id.clone()) })
+        let _ = s.send(id, "まだいる？")
+        assert s.until({ x => x.event_names().contains("StopFailure") })
+        let texts = s.texts(id)
+        assert texts[texts.len() - 1].contains("Antigravity にこの会話がありません")
+        assert s.info(id).status is .Idle
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::files_go_as_images_and_links_and_the_conversation_shows_them_as_paths
+test "files go as images and links, and the conversation shows them as paths" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let input = fk_said("これを見て")
+        input.images.push(AgyImage { mime_type: "image/png".clone(), path: "/a/shot.png".clone(), data: "iVBORw0KGgo=".clone() })
+        input.files.push("/a/notes.txt".clone())
+        input.files.push("/a/my notes #2 100%.txt".clone())
+        let _ = s.s.input(id, input, AgySwitch.none())
+        assert s.idle(id)
+        let params = s.fk.params("session/prompt", 0)
+        assert params.contains("\"prompt\":[{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgo=\"},{\"type\":\"resource_link\",\"uri\":\"file:///a/notes.txt\",\"name\":\"notes.txt\"},{\"type\":\"resource_link\",\"uri\":\"file:///a/my%20notes%20%232%20100%25.txt\",\"name\":\"my notes #2 100%.txt\"},{\"type\":\"text\",\"text\":\"これを見て\"}]")
+        let texts = s.texts(id)
+        assert texts[0] == "User:これを見て\n\n@/a/shot.png\n@/a/notes.txt\n@/a/my notes #2 100%.txt"
+        assert texts[1] == "User:image"
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::switching_the_effort_level_sets_the_nearest_thinking_level_the_model_has
+test "switching the effort level sets the nearest thinking level the model has" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let id = s.launch()
+        let _ = s.s.input(id, fk_said("上げて"), fk_effort("max"))
+        assert s.idle(id)
+        assert match s.fk.conv(id) { .Some(c) => c.level == "xhigh", .None => false }
+        assert s.info(id).effort == .Some(.Xhigh)
+        let set = s.fk.count("session/set_config_option")
+        assert s.fk.params("session/set_config_option", set - 1).contains("\"configId\":\"thought_level\"")
+        s.close()
+    }
+}
+
+// Rust: antigravity::tests::past_conversations_are_listed_by_agy_and_one_is_opened_again_with_what_was_said
+test "past conversations are listed by agy, and one is opened again with what was said" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let s = FkSetup.agy()?
+        let open = s.launch()
+        let said: Vec<(str, str)> = [("user".clone(), "前の質問".clone()), ("agent".clone(), "前の答え".clone())]
+        s.fk.keep("11111111-1111-4111-8111-111111111111", s.cwd, "前の会話", said)
+        s.fk.keep("22222222-2222-4222-8222-222222222222", "/elsewhere", "よそ", Vec.new())
+        let past = s.s.history(s.cwd, false)
+        assert past.len() == 1
+        assert past[0].session_id == "11111111-1111-4111-8111-111111111111"
+        assert past[0].title == .Some("前の会話".clone())
+        assert past[0].agent == .Some(.Antigravity)
+        assert past[0].session_id != open
+
+        s.pump()
+        s.appended = Vec.new()
+        let chats = gasho.sessions.chat.load("${s.dir.path()}/chat-folders.json")
+        let gasho.sessions.chat.Loaded { folders, warning: _ } = move chats
+        let id = match s.s.reopen("11111111-1111-4111-8111-111111111111", folders.clone(), .None) { .Ok(x) => x.clone(), .Err(e) => e.clone() }
+        assert id == "11111111-1111-4111-8111-111111111111"
+        assert s.fk.count("session/load") == 1
+        assert s.joined(id) == "User:前の質問|Assistant:前の答え"
+        assert s.until({ x => x.appended.len() == 2 })
+        assert s.appended[0].role is .User
+        assert s.appended[1].role is .Assistant
+        assert s.info(id).name == .Some("前の会話".clone())
+        assert s.s.reopen("33333333-3333-4333-8333-333333333333", folders.clone(), .None) is .Err(_)
+        s.close()
+    }
+}

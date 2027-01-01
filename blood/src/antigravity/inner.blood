@@ -347,7 +347,7 @@ pub fn level_for(levels: Vec<str>, effort: str, choices: Vec<str>) -> Option<str
         k -= 1
         if levels[k] != NO_THINKING && choices.contains(levels[k].clone()) { return .Some(levels[k].clone()) }
     }
-    for i in 0..(w + 1) {
+    for i in 0..levels.len() {
         if levels[i] != NO_THINKING && choices.contains(levels[i].clone()) { return .Some(levels[i].clone()) }
     }
     .None

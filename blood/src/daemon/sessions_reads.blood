@@ -189,7 +189,7 @@ pub fn history(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
     for t in d.sessions.tracked {
         let _ = open.insert(t.session_id.clone())
     }
-    let _ = d.antigravity.histories.put(request_id.clone(), (gasho.util.resolve(cwd), subfolders))
+    if gasho.daemon.antigravity.available(d.antigravity) { let _ = d.antigravity.histories.put(request_id.clone(), (gasho.util.resolve(cwd), subfolders)) }
     let job = HistoryJob { post: gasho.rt.post(l), request_id: request_id.clone(), claude_dir: d.cfg.claude_dir.clone(), folder: gasho.util.resolve(cwd), subfolders: subfolders, open: move open }
     let _ = gasho.rt.spawn(mut l, move job, history_work, history_lost)
 }
@@ -594,5 +594,40 @@ pub fn control_sessions_with(mut d: gasho.daemon.Daemon, files: Map<str, FileSay
         if listed_asks(mut d, id, requests) is .Some(a) { o.set("asks", gasho.json.Value.Arr(a.clone())) }
         out.push(move o)
     }
+    list_acp(mut d, mut out)
     out
+}
+
+priv fn folder_name(path: str) -> str {
+    let name = ""
+    let parts = path.clone()
+    for part in parts.split("/") {
+        if !part.is_empty() { name = part.clone() }
+    }
+    name
+}
+
+/// Antigravity's and Qwen Code's sessions in `session.list`. unported: those of Codex and codex-acp.
+priv fn list_acp(mut d: gasho.daemon.Daemon, mut out: Vec<gasho.json.Value>) needs { std.sys.Fs } {
+    let all: Vec<gasho.proto.SessionInfo> = d.antigravity.agy.clone()
+    for s in d.antigravity.qwen { all.push(s.clone()) }
+    for s in all {
+        let id = s.session_id.clone()
+        let name: str = match s.name { .Some(n) => n.clone(), .None => folder_name(s.cwd) }
+        let o = gasho.json.object_new()
+        o.set("sessionId", gasho.json.text(id))
+        o.set("name", gasho.json.text(name))
+        o.set("cwd", gasho.json.text(s.cwd))
+        let agent = match s.agent { .Some(a) => match a { .Antigravity => "antigravity", .Qwen => "qwen", _ => "codex" }, .None => "codex" }
+        o.set("agent", gasho.json.text(agent))
+        o.set("status", gasho.proto.SessionStatus.write(s.status))
+        if s.pending_inputs is .Some(p) { o.set("pendingInputs", gasho.json.num(p)) }
+        if !gasho.fsx.exists(s.cwd) { o.set("cwdMissing", gasho.json.Value.Bool(true)) }
+        if s.launched_by is .Some(lb) { o.set("launchedBy", gasho.json.text(gasho.managed.parent_now(d.sessions.managed, lb).session_id)) }
+        if s.profile is .Some(p) { o.set("profile", gasho.json.text(gasho.sessions.chat.word_of(p))) }
+        if d.sessions.awaiting.get_view(id) is .Some(a) { o.set("awaiting", gasho.proto.SessionAwaiting.write(a)) }
+        let requests: Vec<gasho.proto.PermissionRequestInfo> = match s.permission_requests { .Some(r) => r.clone(), .None => Vec.new() }
+        if listed_asks(mut d, id, requests) is .Some(a) { o.set("asks", gasho.json.Value.Arr(a.clone())) }
+        out.push(move o)
+    }
 }

@@ -1,0 +1,264 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Finding agy and qwen, and what they can do (daemon/antigravity/tests.rs).
+namespace gasho.daemon.antigravity
+
+priv fn ag_said(info: Option<gasho.proto.AgentInfo>) -> str {
+    match info {
+        .Some(i) => "${status_word(i.status)} ${i.version ?? "-".clone()}"
+        .None => "none".clone()
+    }
+}
+
+priv fn ag_runs(file: str) -> u64 needs { std.sys.Fs } {
+    let text = gasho.fsx.read_text(file) ?? "".clone()
+    let n: u64 = 0
+    for line in text.split("\n") {
+        if !line.is_empty() { n += 1 }
+    }
+    n
+}
+
+// Rust: daemon::antigravity::tests::agy_is_found_by_its_version_and_its_login_by_the_exit_code_of_agy_models
+test "agy is found by its version, and its login by the exit code of agy models" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-agy-")?
+        defer dir.close() catch { _ => {} }
+        let bin = "${dir.path()}/agy"
+        let logged_in = "${dir.path()}/logged-in"
+        let models = "${dir.path()}/models-runs"
+        let version = "${dir.path()}/version"
+        std.sys.Fs.write(version, std.bytes.of_str("1.5.25\n"))?
+        // agy updates itself while it runs agy models.
+        gasho.daemon.sessions.lt_program(bin, "#!/bin/sh\ncase \"$$1\" in\n--version) cat '$version';;\nmodels) echo 1.5.26 > '$version'; echo run >> '$models'; [ -e '$logged_in' ] || { echo 'Error: Please sign in to view available models.' >&2; exit 1; }; printf 'gemini-4-hydrogen\\tGemini 4 Hydrogen\\n';;\n*) exit 2;;\nesac\n")
+        let env = gasho.terminals.own_clean_env()
+        let found = detect_antigravity(bin, env.clone(), .None, false)
+        assert ag_said(found) == "loginRequired 1.5.26"
+        std.sys.Fs.write(logged_in, std.bytes.of_str(""))?
+        let found = detect_antigravity(bin, env.clone(), found, false)
+        assert ag_said(found) == "available 1.5.26"
+        assert ag_runs(models) == 2
+        // Logged in, the same version: agy models is not run again, unless asked.
+        let again = detect_antigravity(bin, env.clone(), found.clone(), false)
+        assert ag_said(again) == "available 1.5.26"
+        assert ag_runs(models) == 2
+        let _ = detect_antigravity(bin, env.clone(), found.clone(), true)
+        assert ag_runs(models) == 3
+        assert detect_antigravity("${dir.path()}/none", env.clone(), .None, false).is_none()
+    }
+}
+
+// Rust: daemon::antigravity::tests::qwen_codes_operations_have_plan_and_a_goal_but_no_orchestration
+test "Qwen Code's operations have Plan and a goal, but no orchestration" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let words: Vec<str> = Vec.new()
+        for o in qwen_operations(.None) { words.push(gasho.json.write(gasho.proto.AgentOperation.write(o))) }
+        assert std.text.join(words, ",") == "\"effort\",\"files\",\"skills\",\"simplify\",\"plan\",\"goal\""
+    }
+}
+
+// Rust: daemon::antigravity::tests::a_chat_of_antigravity_starts_which_its_operations_say
+test "a chat of Antigravity is among its operations" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let words: Vec<str> = Vec.new()
+        for o in agy_operations(.None) { words.push(gasho.json.write(gasho.proto.AgentOperation.write(o))) }
+        assert std.text.join(words, ",") == "\"effort\",\"files\",\"skills\",\"simplify\",\"plan\",\"goal\",\"orchestration\",\"chat\""
+    }
+}
+
+// ---- a daemon with the stand-in for agy -----------------------------------------------------------------------------
+
+priv linear struct AgForward {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    heard: std.sync.Channel<gasho.antigravity.Happened>
+    qwen: bool
+}
+
+priv fn ag_forward(move f: AgForward) needs { gasho.c.C } {
+    let AgForward { post, heard, qwen } = move f
+    loop {
+        match try heard.recv() {
+            .Ok(h) => {
+                let _ = gasho.rt.send(post, gasho.daemon.Event.Antigravity(Event.Heard { qwen: qwen, h: move h }), { move e => gasho.daemon.drop_event(move e) })
+            }
+            .Err(_) => break
+        }
+    }
+    heard.close_drain({ move h => let _ = h })
+    gasho.rt.done(move post)
+}
+
+priv fn ag_forward_lost(move f: AgForward) {
+    let AgForward { post, heard, qwen: _ } = move f
+    gasho.rt.done(move post)
+    heard.close_drain({ move h => let _ = h })
+}
+
+priv linear struct AgFix {
+    dir: std.test.TempDir
+    fk: gasho.antigravity.Fk
+    d: gasho.daemon.Daemon
+    l: gasho.rt.Loop<gasho.daemon.Event>
+    a: Acps
+    folder: str
+    next: u64
+}
+
+priv fn ag_sessions(mut l: gasho.rt.Loop<gasho.daemon.Event>, fk: gasho.antigravity.Fk, state: str, flavor: gasho.antigravity.Flavor, qwen: bool) -> gasho.antigravity.Sessions needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let rules: gasho.antigravity.Rules = .Marked
+    let host = gasho.antigravity.Host {
+        file: gasho.util.join(state, if qwen { "qwen-sessions.json" } else { "antigravity-sessions.json" }),
+        version: "9.9.9".clone(),
+        rules: rules,
+        mcp: .None,
+        mcp_tools: gasho.mcp.Tools {},
+        screen_keys: false,
+        control_socket: .None,
+        bin: "fake-agy".clone(),
+        env: Vec.new(),
+        account_envs: Map.new(),
+        hook_program: "/opt/gasho/current/gasho-daemon".clone(),
+        settings_dir: .Some(state.clone()),
+        describing: .Fixed(gasho.codex.sessions.Folder {}),
+    }
+    let relays: Vec<gasho.acp.relay.Relays> = Vec.new()
+    let heard = std.sync.Channel.unbounded<gasho.antigravity.Happened>()
+    let sink = heard.sink()
+    let sessions = gasho.antigravity.Sessions.new(flavor, move host, fk.launcher(), move sink, move relays)
+    let f = AgForward { post: gasho.rt.post(l), heard: move heard, qwen: qwen }
+    let _ = gasho.rt.spawn(mut l, move f, ag_forward, ag_forward_lost)
+    sessions
+}
+
+priv fn ag_info(agent: gasho.proto.AgentStatus) -> gasho.proto.AgentInfo {
+    gasho.proto.AgentInfo { status: agent, version: .Some("1.5.26".clone()) }
+}
+
+priv fn ag_fix(found: Option<gasho.proto.AgentStatus>) -> AgFix needs { std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena, std.sys.Poll, std.sys.Signals, std.sys.Net, std.sys.Dns, std.sys.Unix } fails { std.sys.IoError } {
+    let l = gasho.daemon.sessions.lt_loop()?
+    let dir = match try { std.test.TempDir.new_in("/tmp", "gasho-ag-")? } {
+        .Ok(t) => move t
+        .Err(e) => {
+            gasho.daemon.sessions.lt_close(move l)
+            fail e
+        }
+    }
+    let fix = gasho.daemon.sessions.lt_fix(dir.path())
+    let d = gasho.daemon.sessions.lt_daemon(fix)
+    let fk = gasho.antigravity.Fk.start()
+    let agy = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.antigravity(), false)
+    let qwen = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.qwen(), true)
+    if found is .Some(s) { d.antigravity.agy_info = .Some(ag_info(s)) }
+    let folder = fix.folder.clone()
+    AgFix { dir: move dir, fk: move fk, d: move d, l: move l, a: Acps { agy: move agy, qwen: move qwen }, folder: folder, next: 100 }
+}
+
+/// The main loop for `ms`, as daemon.blood runs it for what these sessions need.
+priv fn ag_pump(mut f: AgFix, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let fake = gasho.daemon.sessions.LtFake.Screens(std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_screens()))
+    gasho.rt.after(mut f.l, "test.until", "", ms, 0u64)
+    loop {
+        flush(mut f.d, mut f.l, f.a)
+        gasho.daemon.sessions.lt_queued(mut f.d, mut f.l, fake)
+        match gasho.rt.next(mut f.l) {
+            .Event(e) => match move e {
+                .Antigravity(x) => on_event(mut f.d, mut f.l, move x)
+                .Sessions(x) => gasho.daemon.sessions.on_event(mut f.d, mut f.l, move x)
+                .Accounts(x) => gasho.daemon.accounts.on_event(mut f.d, mut f.l, move x)
+                other => gasho.daemon.drop_event(move other)
+            },
+            .Timer { name, arg } => {
+                if name == "test.until" { break }
+                gasho.daemon.on_timer(mut f.d, mut f.l, name, arg)
+            }
+            .Ready(_) => {}
+            .Signal(_) => {}
+        }
+    }
+    gasho.daemon.sessions.lt_release(move fake)
+}
+
+/// A request of the control socket, and its answer as a line of JSON.
+priv fn ag_control(mut f: AgFix, json: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    f.next += 1
+    let conn = f.next
+    if gasho.daemon.on_control(mut f.d, mut f.l, conn, json) is .Some(line) { return line.clone() }
+    for _ in 0..2000u64 {
+        for r in f.d.control_replies {
+            if r.id == conn { return r.body.clone() }
+        }
+        ag_pump(mut f, 5u64)
+    }
+    "no answer".clone()
+}
+
+priv fn ag_launch(mut f: AgFix) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    ag_control(mut f, "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"antigravity\"}")
+}
+
+priv fn ag_id(reply: str) -> str {
+    let v = match try gasho.json.parse(reply) { .Ok(v) => v, .Err(_) => gasho.json.Value.Null }
+    v.str_at("sessionId") ?? "".clone()
+}
+
+priv fn ag_close(move f: AgFix) needs { std.sys.Signals, std.sys.Poll, std.sys.Net, std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let AgFix { dir, fk, d, l, a, folder: _, next: _ } = move f
+    close(move a)
+    fk.stop()
+    gasho.daemon.sessions.lt_close(move l)
+    let _ = d
+    let _ = try dir.close()
+}
+
+// Rust: daemon::antigravity::tests::a_launch_puts_gashos_hook_into_agys_hooks_file_once_unless_it_was_taken_out
+test "a launch puts Gasho's hook into agy's hooks file once, unless it was taken out" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.Some(.Available))?
+        let file = f.d.cfg.agy_hooks_file.clone()
+        gasho.daemon.sessions.lt_write(file, "{\"mine\":{\"PreToolUse\":[]}}")
+        let r = ag_launch(mut f)
+        assert r.contains("\"ok\":true")
+        assert r.contains("Antigravity の hook を")
+        let hooks = gasho.fsx.read_text(file) ?? "".clone()
+        assert hooks.contains("\"gasho\"") && hooks.contains("\"mine\"")
+        let r = ag_launch(mut f)
+        assert !r.contains("\"warning\"")
+        let _ = try gasho.agy.uninstall(file)
+        gasho.daemon.sessions.lt_write("${f.d.cfg.state_dir}/${gasho.setup.AGY_OFF_FILE}", "")
+        let r = ag_launch(mut f)
+        assert r.contains("\"ok\":true")
+        assert r.contains("hook を外している")
+        assert !(gasho.fsx.read_text(file) ?? "".clone()).contains("\"gasho\"")
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::without_agy_or_its_login_a_launch_says_why_and_how_to_mend_it_and_claude_code_is_not_started
+test "without agy or its login a launch says why" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.None)?
+        let r = ag_launch(mut f)
+        assert r.contains("agy）が入っていません")
+        // Found logged in, but agy says otherwise.
+        f.d.antigravity.agy_info = .Some(ag_info(.Available))
+        f.fk.set({ mut w => w.logged_in = false })
+        let r = ag_launch(mut f)
+        assert r.contains("agy acp --login")
+        assert match f.d.antigravity.agy_info { .Some(i) => i.status is .LoginRequired, .None => false }
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::qwen_code_says_when_it_is_missing
+test "Qwen Code says when it is missing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.None)?
+        let r = ag_control(mut f, "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"qwen\"}")
+        assert r.contains("\"ok\":false")
+        assert r.contains("Qwen")
+        assert f.d.antigravity.qwen_info.is_none()
+        ag_close(move f)
+    }
+}

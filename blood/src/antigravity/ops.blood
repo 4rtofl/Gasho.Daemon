@@ -477,7 +477,7 @@ pub fn Sessions.hibernate_idle(s: Sessions, after_ms: i64) needs { std.sys.Fs, s
     s.inner.with_mutex { mut i =>
         for k in 0..i.sessions.len() {
             let x = i.sessions[k].clone()
-            if x.conn == 0 || !open.contains(x.conn) || x.turn.is_some() || !x.pending.is_empty() || !x.saved.queue.is_empty() || x.sending || x.shell != 0 { continue }
+            if x.conn == 0 || x.hibernated || x.opening != 0 || !open.contains(x.conn) || x.turn.is_some() || !x.pending.is_empty() || !x.saved.queue.is_empty() || x.sending || x.shell != 0 { continue }
             let last = x.info.last_activity_at ?? 0i64
             let used = if last > x.saved.launched_at { last } else { x.saved.launched_at }
             if now - used < after_ms { continue }
