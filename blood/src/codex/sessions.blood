@@ -2,16 +2,891 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
+// The sessions of Codex that Gasho started (codex_sessions.rs). Each is a thread of Codex's own app-server, which runs
+// apart from gasho-daemon: gasho-daemon connects to it, keeps the ids of its threads in codex-threads.json (in the same
+// form as the Rust version), and loads them again each time it connects, so a turn goes on while gasho-daemon restarts.
+// What a thread uses is counted by tokens.blood and kept in the same file; the plan's usage limits (limits.blood) are
+// read on each connection.
+//
+// Each thread runs with an account of Codex, and each account in use has an app-server of its own (its CODEX_HOME's),
+// with its connection and its usage limits (4rtofl/Gasho.Epic#499). A thread started without one asked for runs with
+// the default.
+//
+// The state is behind a mutex, which is never held over a request: the calls that wait (a launch, a turn/start) are
+// made on the caller's thread, or on a thread of their own (`spawn_work`). What the Rust version calls back is sent as
+// `Happened` on a channel; what it asks for and gets an answer to is data in `Host`.
+
 namespace gasho.codex.sessions
 
-pub linear struct Ears {
-    unused: u64
+/// Reconnecting: the first wait, and the longest (ms).
+pub const RETRY_MIN: u64 = 1000
+pub const RETRY_MAX: u64 = 30000
+const TURNS_PAGE: i64 = 100
+const ITEMS_PAGE: i64 = 200
+/// A listing of the threads: how many one page asks for, and how many it reads at most (as history.rs's MAX_READ).
+const THREADS_PAGE: u64 = 50
+const MAX_THREADS_READ: u64 = 200
+/// How long a failure to start or reach the app-server for a folder's past threads keeps them from trying it again.
+const LIST_RETRY_AFTER: i64 = 300000
+/// JSON-RPC's "method not found", for a request of the app-server that Gasho cannot answer.
+const NOT_SUPPORTED: i64 = -32601
+pub const NO_SESSION: str = "このセッションは見つかりません。"
+pub const TASK_ENDED: str = "このタスクは、もう終わっています。"
+pub const NO_STOP_SHELL: str = "Codex のバックグラウンドのシェルは、Gasho からは止められません。"
+/// Why a session with no message yet cannot be forked: Claude Code has no transcript for it, Codex no rollout.
+pub const NOTHING_SAID: str = "このセッションには、まだ会話がありません。最初の発言のあとでフォークしてください。"
+/// model/list: the most pages read.
+const MODEL_PAGES: u64 = 10
+pub const NOT_WORKING: str = "作業中ではありません。"
+/// What is told of a command for the shell or a compaction that Codex may have taken without Gasho knowing.
+pub const MAY_HAVE_RUN: str = "Codex との接続が切れたため、実行されたかどうか分かりません。もう一度送るかは、会話を見て決めてください。"
+/// What a thread whose turn stopped as the app-server started again with another account is told.
+pub const STOPPED_BY_SWITCH: str = "Codex のアカウントを切り替えたため、作業中のターンが止まりました。続けるには、もう一度送ってください。"
+/// What a thread whose turn the app-server did not go on with is told, once it is loaded again.
+pub const TURN_CUT: str = "Codex が止まったため、作業中のターンが中断しました。続けるには、もう一度送ってください。"
+/// Sets what a thread runs with from its next turn on, without starting one.
+const SETTINGS_UPDATE: str = "thread/settings/update"
+
+/// What is known of a folder: its repository, the repositories inside it, its worktree and branch.
+pub struct Folder {
+    pub github: Option<gasho.proto.GitHubRepo> = .None
+    pub repos: Option<Vec<gasho.proto.SessionRepo>> = .None
+    pub worktree: Option<gasho.proto.SessionWorktree> = .None
+    pub git_branch: Option<str> = .None
 }
 
-pub fn Ears.release(move e: Ears) {
-    let Ears { unused: _ } = move e
+/// How the folder of a session is looked into.
+pub enum Describing {
+    /// With git, as the daemon does.
+    Git
+    /// The same for every folder (tests).
+    Fixed(Folder)
+    /// Not known.
+    Nothing
 }
 
-pub fn Ears.hear(e: Ears, me: gasho.codex.rpc.Rpc, move what: gasho.codex.rpc.Incoming) {
-    let _ = move what
+/// The app-server an account's connection goes to.
+pub enum Starter {
+    /// One that is there already (tests): it was started by this daemon when `started`.
+    Fixed { socket: str, started: bool, refuse: Option<str> }
+    /// Those the daemon starts, each account with its command and environment.
+    Commands(Vec<AccountCommand>)
+}
+
+pub struct AccountCommand {
+    pub account: str
+    pub start: Vec<str>
+    pub stop: Vec<str>
+    pub env: Vec<str>
+}
+
+/// What the Rust version asks its callbacks for, which the daemon keeps up to date.
+pub struct Host {
+    /// Where the threads are kept.
+    pub file: str
+    /// gasho-daemon's version, told to the app-server.
+    pub version: str
+    /// The default account of Codex now.
+    pub default_account: str
+    /// Gasho's MCP server (`gasho-daemon mcp`), when the program that runs it is known.
+    pub mcp: Option<gasho.session_args.GashoMcp> = .None
+    /// The tools of Gasho's MCP server that a thread started now is given.
+    pub mcp_tools: gasho.mcp.Tools = gasho.mcp.Tools {}
+    /// The control socket, for the keys of the screen tools; without it, no thread is given the screen tools.
+    pub control_socket: Option<str> = .None
+    pub plugin_dir: Option<str> = .None
+    pub starter: Starter
+    /// Where the app-servers started are kept (StartedServers).
+    pub kept_file: Option<str> = .None
+    /// The accounts whose app-server an earlier gasho-daemon started.
+    pub started_before: Vec<str> = Vec.new()
+    pub describing: Describing = .Git
+    /// What the days counted for a thread hold: a thread opened again adds to it.
+    pub counted: Vec<Counted> = Vec.new()
+    /// How long a command for the shell or a compaction that Codex took may go without its turn starting before the
+    /// thread's status is read again.
+    pub untold_ms: u64 = 10000
+    /// How long the app-server of an account other than the default runs on once no thread runs with it (ms).
+    pub idle_stop_ms: i64 = 300000
+    /// What was started and stopped, in order: "start <account>", "stop <account>".
+    pub calls: Vec<str> = Vec.new()
+}
+
+pub struct Counted {
+    pub thread: str
+    pub days: Vec<gasho.codex.tokens.Day>
+}
+
+/// What the sessions tell.
+pub enum Happened {
+    Changed
+    Event { event: gasho.proto.HookEvent }
+    Append { id: str, entries: Vec<gasho.proto.TranscriptEntry> }
+    /// A turn that the entries just appended began.
+    Turn { id: str, turn: gasho.proto.TranscriptTurn }
+    /// A turn that ended as completed, with the agent's last message.
+    TurnEnded { id: str, reply: str }
+    /// A command that a thread's agent began to run.
+    Command { id: str, command: str }
+    ModelsChanged
+    /// What a thread has used per day, for the home screen's heatmap.
+    Tokens { id: str, days: Vec<(str, i64)> }
+    /// A key of the screen tools made for a thread, to bind to it.
+    BindKey { key: str, id: str }
+}
+
+/// An input waiting for a thread, as codex-threads.json saves it.
+pub struct CodexInput {
+    /// The request that asked for it (session.input): what session.cancelInput takes.
+    pub id: Option<str> = .None
+    pub text: str = ""
+    pub images: Vec<str> = Vec.new()
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    /// When sending it began (ms), saved before turn/start: only such an input may have been taken by Codex.
+    pub typing_at: Option<i64> = .None
+    /// Codex may have taken it without Gasho knowing: the thread's turns tell (recheck_sent).
+    pub recheck: bool = false
+    /// Typed in Gasho's screen: a text that starts with "!" runs in the shell.
+    pub shell: bool = false
+    /// 「回答を簡略化」 from this input on.
+    pub simplify: Option<bool> = .None
+    pub fast: Option<bool> = .None
+    pub plan: Option<bool> = .None
+    /// It is the thread's goal from now on.
+    pub goal: bool = false
+    pub orchestration: Option<bool> = .None
+}
+
+pub fn CodexInput.to_json(q: CodexInput) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    if q.id is .Some(x) { o.set_str("id", x) }
+    o.set_str("text", q.text)
+    if !q.images.is_empty() {
+        let list: Vec<gasho.json.Value> = Vec.new()
+        for i in q.images { list.push(gasho.json.text(i)) }
+        o.set("images", gasho.json.Value.Arr(move list))
+    }
+    if q.model is .Some(x) { o.set_str("model", x) }
+    if q.effort is .Some(x) { o.set_str("effort", x) }
+    if q.typing_at is .Some(x) { o.set("typingAt", gasho.json.num(x)) }
+    if q.recheck { o.set("recheck", gasho.json.Value.Bool(true)) }
+    if q.shell { o.set("shell", gasho.json.Value.Bool(true)) }
+    if q.simplify is .Some(x) { o.set("simplify", gasho.json.Value.Bool(x)) }
+    if q.fast is .Some(x) { o.set("fast", gasho.json.Value.Bool(x)) }
+    if q.plan is .Some(x) { o.set("plan", gasho.json.Value.Bool(x)) }
+    if q.goal { o.set("goal", gasho.json.Value.Bool(true)) }
+    if q.orchestration is .Some(x) { o.set("orchestration", gasho.json.Value.Bool(x)) }
+    o
+}
+
+priv fn bool_field(v: gasho.json.Value, key: str) -> Option<Option<bool>> {
+    match v.get(key) {
+        .Some(x) => match x {
+            .Bool(b) => .Some(.Some(b))
+            .Null => .Some(.None)
+            _ => .None
+        }
+        .None => .Some(.None)
+    }
+}
+
+priv fn str_field(v: gasho.json.Value, key: str) -> Option<Option<str>> {
+    match v.get(key) {
+        .Some(x) => match x {
+            .Str(s) => .Some(.Some(s.clone()))
+            .Null => .Some(.None)
+            _ => .None
+        }
+        .None => .Some(.None)
+    }
+}
+
+/// A saved input; None when a field it has is not of its type (the whole list is then left out, as serde does).
+pub fn CodexInput.from_json(v: gasho.json.Value) -> Option<CodexInput> {
+    if !gasho.json.is_object(v) { return .None }
+    let text = match v.get("text") {
+        .Some(x) => match x { .Str(s) => s.clone(), _ => { return .None } }
+        .None => { return .None }
+    }
+    let images: Vec<str> = Vec.new()
+    match v.get("images") {
+        .Some(x) => match x {
+            .Arr(a) => {
+                for i in a {
+                    match i { .Str(s) => images.push(s.clone()), _ => { return .None } }
+                }
+            }
+            _ => { return .None }
+        }
+        .None => {}
+    }
+    let typing_at: Option<i64> = match v.get("typingAt") {
+        .Some(x) => match x {
+            .Null => .None
+            _ => match gasho.managed.int_of(x) { .Some(n) => .Some(n), .None => { return .None } }
+        }
+        .None => .None
+    }
+    let id = match str_field(v, "id") { .Some(x) => x.clone(), .None => { return .None } }
+    let model = match str_field(v, "model") { .Some(x) => x.clone(), .None => { return .None } }
+    let effort = match str_field(v, "effort") { .Some(x) => x.clone(), .None => { return .None } }
+    let recheck = match bool_field(v, "recheck") { .Some(x) => x ?? false, .None => { return .None } }
+    let shell = match bool_field(v, "shell") { .Some(x) => x ?? false, .None => { return .None } }
+    let simplify = match bool_field(v, "simplify") { .Some(x) => x.clone(), .None => { return .None } }
+    let fast = match bool_field(v, "fast") { .Some(x) => x.clone(), .None => { return .None } }
+    let plan = match bool_field(v, "plan") { .Some(x) => x.clone(), .None => { return .None } }
+    let goal = match bool_field(v, "goal") { .Some(x) => x ?? false, .None => { return .None } }
+    let orchestration = match bool_field(v, "orchestration") { .Some(x) => x.clone(), .None => { return .None } }
+    .Some(CodexInput { id: id, text: text, images: images, model: model, effort: effort, typing_at: typing_at, recheck: recheck, shell: shell, simplify: simplify, fast: fast, plan: plan, goal: goal, orchestration: orchestration })
+}
+
+/// A conversation read, and the ids of its entries.
+pub struct Known {
+    pub entries: Vec<gasho.proto.TranscriptEntry>
+    pub ids: Set<str>
+}
+
+pub fn Known.new(move entries: Vec<gasho.proto.TranscriptEntry>) -> Known {
+    let ids: Set<str> = Set.new()
+    for e in entries { let _ = ids.insert(e.uuid.clone()) }
+    Known { entries: move entries, ids: ids }
+}
+
+/// A tool under way, as its start was told; a command's input, to list it once it runs in the background.
+pub struct Called {
+    pub item: str
+    pub tool: str
+    pub summary: str
+    pub command: Option<str>
+    pub at: i64
+}
+
+/// A subagent that a thread started: Codex runs it as a thread of its own.
+pub struct Agent {
+    pub id: str
+    pub parent: str
+    pub title: str
+    pub at: i64
+    /// The turn it works in.
+    pub turn: Option<str>
+    pub calls: Vec<Called>
+}
+
+pub fn Agent.task(a: Agent, id: str) -> gasho.proto.BackgroundTask {
+    gasho.proto.BackgroundTask { id: id.clone(), kind: .Agent, started_at: .Some(a.at), title: a.title.clone() }
+}
+
+pub struct Item {
+    pub id: str
+    pub item: gasho.json.Value
+}
+
+pub struct Pending {
+    pub key: str
+    pub request: gasho.codex.map.CodexRequest
+}
+
+pub struct CThread {
+    /// Tells this thread from one added later under the same id.
+    pub serial: u64
+    pub info: gasho.proto.SessionInfo
+    pub launched_at: i64
+    /// The account of Codex it runs with.
+    pub account: str
+    pub usage: Option<gasho.codex.tokens.ThreadUsage>
+    /// Inputs waiting for the thread to become idle, the next one first.
+    pub queue: Vec<CodexInput>
+    pub sending: bool
+    /// Started without a name: it is named after its first message.
+    pub auto_name: bool
+    /// The tools of Gasho's MCP server it was started with.
+    pub tools: gasho.mcp.Tools
+    pub orchestration: gasho.managed.Switched
+    pub subtask: Option<gasho.managed.Subtask>
+    /// How far it goes without asking the person, as Codex last told.
+    pub access: gasho.managed.Access
+    /// Codex keeps a conversation for it.
+    pub materialized: bool
+    pub hibernated: Option<i64>
+    /// Leaving the thread to hibernate it, not answered yet.
+    pub leaving: bool
+    pub waking: bool
+    pub resume_error: Option<str>
+    pub turn_id: Option<str>
+    pub last_turn_ended: Option<str>
+    /// The last turn stopped at a usage limit.
+    pub spent: bool
+    pub turns_started: u64
+    /// The input that started the turn going on.
+    pub sent_text: Option<str>
+    pub said: Option<str>
+    pub pending: Vec<Pending>
+    /// The requests already notified.
+    pub notified: Set<str>
+    /// Commands and file changes under way.
+    pub items: Vec<Item>
+    pub calls: Vec<Called>
+    pub background: Vec<gasho.proto.BackgroundTask>
+    pub was_active: bool
+    /// The entries of this turn that the browsers were told, by uuid.
+    pub told: Set<str>
+    /// The number of the wait before it is loaded again (0: none).
+    pub resume_timer: u64
+    pub resume_retry_ms: u64
+    pub transcript: Option<Known>
+    pub cards: gasho.g2.Cards
+    /// The conversation is being read.
+    pub loading: bool
+    /// How many reads have ended, and why the last one failed.
+    pub loads: u64
+    pub load_error: Option<str>
+    /// What came in while the conversation was read.
+    pub buffered: Vec<gasho.proto.TranscriptEntry>
+}
+
+pub fn CThread.set_name(mut t: CThread, name: Option<str>) {
+    t.info.title = name.clone()
+    t.info.name = name.clone()
+}
+
+pub fn CThread.active(t: CThread) -> bool {
+    t.info.status == gasho.proto.SessionStatus.Busy || t.info.status == gasho.proto.SessionStatus.Waiting
+}
+
+/// Whether the connection has anything to do for it: a hibernated thread needs one only to come back.
+pub fn CThread.needs_connection(t: CThread) -> bool {
+    t.hibernated.is_none() || t.waking || !t.queue.is_empty()
+}
+
+/// Whether it has been left alone long enough, with nothing under way, to be hibernated.
+pub fn CThread.may_hibernate(t: CThread, now: i64, after_ms: i64) -> bool {
+    if t.hibernated.is_some() || !t.materialized || t.info.status != gasho.proto.SessionStatus.Idle { return false }
+    if !t.queue.is_empty() || t.sending || t.turn_id.is_some() { return false }
+    if !t.pending.is_empty() || !t.items.is_empty() { return false }
+    let last = t.info.last_activity_at ?? 0
+    now - (if last > t.launched_at { last } else { t.launched_at }) >= after_ms
+}
+
+/// Names a thread started without a name after its first message that says something; the name to tell Codex.
+pub fn CThread.name_after(mut t: CThread, text: str) -> Option<str> {
+    if !t.auto_name { return .None }
+    if t.info.name is .Some(n) {
+        if !n.is_empty() {
+            t.auto_name = false
+            return .None
+        }
+    }
+    let line = match name_line(text) { .Some(l) => l.clone(), .None => { return .None } }
+    let name = match gasho.dialogs.title_name(line) { .Some(n) => n.clone(), .None => { return .None } }
+    t.auto_name = false
+    t.set_name(.Some(name.clone()))
+    .Some(name)
+}
+
+/// Adds entries to the conversation read; returns those new to it, for the browsers.
+pub fn CThread.add_entries(mut t: CThread, move entries: Vec<gasho.proto.TranscriptEntry>) -> Vec<gasho.proto.TranscriptEntry> {
+    if entries.is_empty() { return move entries }
+    if t.loading {
+        for e in entries { t.buffered.push(e.clone()) }
+    }
+    let added: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    for e in entries {
+        let known = match t.transcript {
+            .Some(k) => k.ids.contains(e.uuid)
+            .None => t.told.contains(e.uuid)
+        }
+        if !known { added.push(e.clone()) }
+    }
+    for e in added { let _ = t.told.insert(e.uuid.clone()) }
+    if t.transcript.is_some() {
+        let k = std.mem.replace(mut t.transcript, Option<Known>.None)
+        if move k is .Some(known) {
+            let kn = move known
+            for e in added {
+                let _ = kn.ids.insert(e.uuid.clone())
+                kn.entries.push(e.clone())
+            }
+            t.transcript = .Some(move kn)
+        }
+    }
+    move added
+}
+
+/// Whether its orchestration tools answer; None without them.
+pub fn CThread.orchestration_on(t: CThread) -> Option<bool> {
+    if t.tools.orchestration { .Some(!t.orchestration.off) } else { .None }
+}
+
+/// Whether it runs with Fast and in Plan, where `settings` says so.
+pub fn CThread.note_switches(mut t: CThread, settings: gasho.json.Value) {
+    if settings.get("serviceTier") is .Some(tier) {
+        t.info.fast = if tier.same(gasho.json.text(gasho.codex.map.FAST_TIER)) { .Some(true) } else { .None }
+    }
+    if gasho.codex.map.at2(settings, "collaborationMode", "mode") is .Some(mode) {
+        if mode is .Str(m) { t.info.plan = if m == "plan" { .Some(true) } else { .None } }
+    }
+}
+
+priv fn ms_of_seconds(v: gasho.json.Value, key: str) -> Option<i64> {
+    match v.get(key) {
+        .Some(x) => match x.as_f64() { .Some(f) => gasho.managed.int_of(gasho.json.Value.Float(f * 1000.0)), .None => .None }
+        .None => .None
+    }
+}
+
+/// What thread/start and thread/resume say of the thread (`r`: their answer).
+pub fn CThread.apply_thread(mut t: CThread, thread: gasho.json.Value, r: gasho.json.Value) {
+    if thread.str_at("cwd") is .Some(cwd) { t.info.cwd = cwd.clone() }
+    if thread.str_at("name") is .Some(n) {
+        if !n.is_empty() { t.set_name(.Some(n.clone())) }
+    }
+    if thread.str_at("preview") is .Some(p) {
+        if !p.is_empty() { t.materialized = true }
+    }
+    if ms_of_seconds(thread, "createdAt") is .Some(at) { t.info.started_at = .Some(at) }
+    if ms_of_seconds(thread, "updatedAt") is .Some(at) {
+        let last = t.info.last_activity_at ?? 0
+        t.info.last_activity_at = .Some(if last > at { last } else { at })
+    }
+    if r.str_at("model") is .Some(m) {
+        if !m.is_empty() { t.info.model = .Some(m.clone()) }
+    }
+    if r.str_at("reasoningEffort") is .Some(e) {
+        if !e.is_empty() { t.info.agent_effort = .Some(e.clone()) }
+    }
+    t.note_switches(r)
+    t.access = access_of_codex(r)
+    t.info.status = gasho.codex.map.session_status_of(thread.get("status"))
+}
+
+pub struct Server {
+    pub account: str
+    pub opening: bool
+    /// How many openings have ended, and why the last one failed.
+    pub openings: u64
+    pub open_error: str
+    /// The number of the wait before it is reached again (0: none).
+    pub retry_timer: u64
+    pub retry_ms: u64
+    /// The app-server was started by gasho-daemon, this one or an earlier one.
+    pub started_here: bool
+    /// The app-server is being stopped: it is started again only after that.
+    pub stopping: bool
+    /// The plan's usage limits as Codex last told them on this connection.
+    pub limits: Option<gasho.proto.CodexLimits>
+    /// The number of this connection.
+    pub connection: u64
+    /// account/rateLimits/updated told the limits on this connection.
+    pub limits_updated: bool
+    /// Since when no thread has run with its account.
+    pub unused_since: Option<i64>
+}
+
+pub fn Server.new(account: str) -> Server {
+    Server { account: account.clone(), opening: false, openings: 0, open_error: "", retry_timer: 0, retry_ms: RETRY_MIN, started_here: false, stopping: false, limits: .None, connection: 0, limits_updated: false, unused_since: .None }
+}
+
+/// The connection to the app-server of an account.
+pub linear struct Link {
+    account: str
+    rpc: gasho.codex.rpc.Rpc
+}
+
+pub struct Listed {
+    pub folder: str
+    pub subfolders: bool
+    pub threads: Vec<gasho.json.Value>
+}
+
+pub struct Inner {
+    pub threads: Vec<CThread>
+    pub agents: Vec<Agent>
+    pub servers: Vec<Server>
+    pub serial: u64
+    /// The models Codex offers (model/list), once read.
+    pub models: Option<Vec<gasho.proto.AgentModel>>
+    /// Launches, forks and openings again under way, which need the connection.
+    pub holds: u64
+    pub listed: Vec<Listed>
+    /// The folders whose past threads are being read.
+    pub listing: Vec<(str, bool)>
+    pub list_failed_at: Option<i64>
+    /// Counts the connections opened.
+    pub connection: u64
+    /// The threads whose turn was under way when the app-server of their account was left.
+    pub switched: Set<str>
+    /// Counts the waits of timers.
+    pub timers: u64
+    pub words: gasho.g2.Words
+}
+
+pub fn Inner.new() -> Inner {
+    Inner { threads: Vec.new(), agents: Vec.new(), servers: Vec.new(), serial: 0, models: .None, holds: 0, listed: Vec.new(), listing: Vec.new(), list_failed_at: .None, connection: 0, switched: Set.new(), timers: 0, words: gasho.g2.Words.new() }
+}
+
+pub fn Inner.index_of(i: Inner, id: str) -> Option<u64> {
+    for k in 0..i.threads.len() {
+        if i.threads[k].info.session_id == id { return .Some(k) }
+    }
+    .None
+}
+
+/// The thread `id`, if it is still the one with `serial`.
+pub fn Inner.find(i: Inner, id: str, serial: u64) -> Option<u64> {
+    match i.index_of(id) {
+        .Some(k) => if i.threads[k].serial == serial { .Some(k) } else { .None }
+        .None => .None
+    }
+}
+
+pub fn Inner.server(mut i: Inner, account: str) -> u64 {
+    for k in 0..i.servers.len() {
+        if i.servers[k].account == account { return k }
+    }
+    i.servers.push(Server.new(account))
+    i.servers.len() - 1
+}
+
+/// Whether a thread runs with `account`, or needs its app-server.
+pub fn Inner.uses(i: Inner, account: str) -> bool {
+    for t in i.threads {
+        if t.account == account { return true }
+    }
+    false
+}
+
+pub struct Held {
+    pub links: Vec<Link>
+}
+
+pub linear struct Tasks {
+    running: Vec<std.sys.Thread<()>>
+}
+
+/// A handle of the sessions; `share` gives another, `release` gives one up.
+pub linear struct Sessions {
+    pub inner: std.sync.Shared<std.sync.Mutex<Inner>>
+    pub host: std.sync.Shared<std.sync.Mutex<Host>>
+    pub out: std.sync.Sink<Happened>
+    /// The connections, apart from the state, as a connection is not copied.
+    pub links: std.sync.Shared<std.sync.Mutex<Vec<Link>>>
+    pub tasks: std.sync.Shared<std.sync.Mutex<Tasks>>
+    /// One write of the file at a time.
+    pub saving: std.sync.Shared<std.sync.Mutex<u64>>
+    /// Set once the sessions end (gn_counter).
+    pub stop: u64
+}
+
+pub fn Sessions.new(move host: Host, move out: std.sync.Sink<Happened>) -> Sessions needs { gasho.c.C } {
+    let inner = Inner.new()
+    for a in host.started_before {
+        let k = inner.server(a)
+        inner.servers[k].started_here = true
+    }
+    let links: Vec<Link> = Vec.new()
+    let running: Vec<std.sys.Thread<()>> = Vec.new()
+    Sessions { inner: std.sync.Shared.new_mutex(move inner), host: std.sync.Shared.new_mutex(move host), out: move out, links: std.sync.Shared.new_mutex(move links), tasks: std.sync.Shared.new_mutex(Tasks { running: running }), saving: std.sync.Shared.new_mutex(0u64), stop: gasho.c.C.counter_new(0) }
+}
+
+pub fn Sessions.share(s: Sessions) -> Sessions {
+    Sessions { inner: s.inner.share(), host: s.host.share(), out: s.out.share(), links: s.links.share(), tasks: s.tasks.share(), saving: s.saving.share(), stop: s.stop }
+}
+
+pub fn Sessions.release(move s: Sessions) needs { std.sys.Threads } {
+    let Sessions { inner, host, out, links, tasks, saving, stop: _ } = move s
+    inner.release_mutex()
+    host.release_mutex()
+    out.release()
+    std.sync.Shared.release_mutex_with(move links, { move v => drop_links(move v) })
+    std.sync.Shared.release_mutex_with(move tasks, { move t => drop_tasks(move t) })
+    saving.release_mutex()
+}
+
+pub fn Sessions.say(s: Sessions, move h: Happened) {
+    match s.out.try_send(move h) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+}
+
+pub fn Sessions.changed(s: Sessions) {
+    s.say(Happened.Changed)
+}
+
+pub fn Sessions.default_account(s: Sessions) -> str {
+    s.host.with_mutex { mut h => h.default_account.clone() }
+}
+
+pub fn Sessions.stopped(s: Sessions) -> bool needs { gasho.c.C } {
+    gasho.c.C.counter_get(s.stop) != 0
+}
+
+/// The connection to the app-server of `account`, open or not.
+pub fn Sessions.rpc_of(s: Sessions, account: str) -> Option<gasho.codex.rpc.Rpc> {
+    let found: Vec<gasho.codex.rpc.Rpc> = Vec.new()
+    s.links.with_mutex { mut links =>
+        for k in 0..links.len() {
+            if links[k].account == account { found.push(links[k].rpc.share()) }
+        }
+    }
+    one_rpc(move found)
+}
+
+priv fn drop_links(move v: Vec<Link>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move l =>
+            let Link { account: _, rpc } = move l
+            rpc.release()
+        })
+    }
+}
+
+priv fn drop_tasks(move t: Tasks) needs { std.sys.Threads } {
+    let Tasks { running } = move t
+    join_all(move running)
+}
+
+priv fn one_rpc(move found: Vec<gasho.codex.rpc.Rpc>) -> Option<gasho.codex.rpc.Rpc> {
+    let rest = move found
+    let first: Option<gasho.codex.rpc.Rpc> = match rest.try_pop() {
+        .Some(r) => .Some(move r)
+        .None => .None
+    }
+    drop_rpcs(move rest)
+    move first
+}
+
+priv fn drop_rpcs(move v: Vec<gasho.codex.rpc.Rpc>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move r => r.release() })
+    }
+}
+
+/// Whether `rpc` is the connection to an app-server still (not one left since).
+pub fn Sessions.rpc_is(s: Sessions, rpc: gasho.codex.rpc.Rpc) -> bool {
+    let found = false
+    s.links.with_mutex { mut links =>
+        for k in 0..links.len() {
+            if links[k].rpc.same(rpc) { found = true }
+        }
+    }
+    found
+}
+
+/// The account whose connection `rpc` is.
+pub fn Sessions.account_of_rpc(s: Sessions, rpc: gasho.codex.rpc.Rpc) -> Option<str> {
+    let found: Option<str> = .None
+    s.links.with_mutex { mut links =>
+        for k in 0..links.len() {
+            if links[k].rpc.same(rpc) { found = .Some(links[k].account.clone()) }
+        }
+    }
+    move found
+}
+
+/// Takes the connection of `account` off the links.
+pub fn Sessions.take_link(s: Sessions, account: str) -> Option<gasho.codex.rpc.Rpc> {
+    let taken: Vec<gasho.codex.rpc.Rpc> = Vec.new()
+    s.links.with_mutex { mut links =>
+        let k: u64 = 0
+        while k < links.len() {
+            if links[k].account == account {
+                match try links.swap_remove(k) {
+                    .Ok(link) => {
+                        let Link { account: _, rpc } = move link
+                        taken.push(move rpc)
+                    }
+                    .Err(_) => {}
+                }
+            } else {
+                k += 1
+            }
+        }
+    }
+    one_rpc(move taken)
+}
+
+pub fn Sessions.put_link(s: Sessions, account: str, move rpc: gasho.codex.rpc.Rpc) {
+    match s.take_link(account) {
+        .Some(old) => old.release()
+        .None => {}
+    }
+    let kept: Vec<gasho.codex.rpc.Rpc> = Vec.new()
+    kept.push(move rpc)
+    s.links.with_mutex { mut links =>
+        while kept.try_pop() is .Some(r) {
+            links.push(Link { account: account.clone(), rpc: move r })
+        }
+    }
+    drop_rpcs(move kept)
+}
+
+// ---- threads of the daemon --------------------------------------------------------------------------------------
+
+/// What a thread of its own is given to do.
+pub linear enum Work {
+    Flush { id: str, serial: u64 }
+    Resume { rpc: gasho.codex.rpc.Rpc, id: str, serial: u64 }
+    Save
+    Connect { account: str }
+    Wake { id: str, serial: u64 }
+    RetryConnect { account: str, timer: u64, ms: u64 }
+    RetryResume { rpc: gasho.codex.rpc.Rpc, id: str, serial: u64, timer: u64, ms: u64 }
+    CheckUntold { rpc: gasho.codex.rpc.Rpc, id: str, serial: u64, started: u64, ms: u64 }
+    ReadModels { rpc: gasho.codex.rpc.Rpc }
+    ReadLimits { rpc: gasho.codex.rpc.Rpc, connection: u64 }
+    TellName { rpc: gasho.codex.rpc.Rpc, id: str, name: str }
+    List { folder: str, subfolders: bool, limit: u64 }
+}
+
+priv linear struct Job {
+    s: Sessions
+    work: Work
+}
+
+pub fn Sessions.spawn_work(s: Sessions, move work: Work) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let job = Job { s: s.share(), work: move work }
+    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, run_job) {
+        .Ok(t) => s.keep_thread(move t)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            drop_job(move arg)
+            gasho.util.log("codex: no thread")
+        }
+    }
+}
+
+/// Keeps a thread to join, and joins those that have ended.
+pub fn Sessions.keep_thread(s: Sessions, move t: std.sys.Thread<()>) needs { std.sys.Threads } {
+    let ended: Vec<std.sys.Thread<()>> = Vec.new()
+    let incoming: Vec<std.sys.Thread<()>> = Vec.new()
+    incoming.push(move t)
+    s.tasks.with_mutex { mut tasks =>
+        let k: u64 = 0
+        while k < tasks.running.len() {
+            if tasks.running[k].is_finished() {
+                match try tasks.running.swap_remove(k) {
+                    .Ok(done) => ended.push(move done)
+                    .Err(_) => {}
+                }
+            } else {
+                k += 1
+            }
+        }
+        while incoming.try_pop() is .Some(x) { tasks.running.push(move x) }
+    }
+    join_all(move incoming)
+    join_all(move ended)
+}
+
+priv fn join_all(move v: Vec<std.sys.Thread<()>>) needs { std.sys.Threads } {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
+}
+
+priv fn drop_job(move job: Job) needs { std.sys.Threads } {
+    let Job { s, work } = move job
+    s.release()
+    drop_work(move work)
+}
+
+priv fn drop_work(move work: Work) {
+    match move work {
+        .Flush { id: _, serial: _ } => {}
+        .Resume { rpc, id: _, serial: _ } => rpc.release()
+        .Save => {}
+        .Connect { account: _ } => {}
+        .Wake { id: _, serial: _ } => {}
+        .RetryConnect { account: _, timer: _, ms: _ } => {}
+        .RetryResume { rpc, id: _, serial: _, timer: _, ms: _ } => rpc.release()
+        .CheckUntold { rpc, id: _, serial: _, started: _, ms: _ } => rpc.release()
+        .ReadModels { rpc } => rpc.release()
+        .ReadLimits { rpc, connection: _ } => rpc.release()
+        .TellName { rpc, id: _, name: _ } => rpc.release()
+        .List { folder: _, subfolders: _, limit: _ } => {}
+    }
+}
+
+/// Sleeps `ms`; false when the sessions ended meanwhile.
+priv fn pause(s: Sessions, ms: u64) -> bool needs { std.sys.Clock, gasho.c.C } {
+    let end = gasho.time.now_ms() + ms.to_i64()
+    loop {
+        if s.stopped() { return false }
+        let left = end - gasho.time.now_ms()
+        if left <= 0 { break }
+        std.sys.Clock.sleep(std.time.millis(if left < 20 { left } else { 20i64 }))
+    }
+    true
+}
+
+priv fn run_job(move job: Job) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let Job { s, work } = move job
+    match move work {
+        .Flush { id, serial } => s.flush_telling(id, serial)
+        .Resume { rpc, id, serial } => {
+            s.resume(rpc, id, serial)
+            rpc.release()
+        }
+        .Save => s.save()
+        .Connect { account } => s.connect_now(account)
+        .Wake { id, serial } => s.wake_thread(id, serial)
+        .RetryConnect { account, timer, ms } => {
+            if pause(s, ms) { s.retry_now(account, timer) }
+        }
+        .RetryResume { rpc, id, serial, timer, ms } => {
+            if pause(s, ms) { s.resume_again(rpc, id, serial, timer) }
+            rpc.release()
+        }
+        .CheckUntold { rpc, id, serial, started, ms } => {
+            if pause(s, ms) { s.check_untold(rpc, id, serial, started) }
+            rpc.release()
+        }
+        .ReadModels { rpc } => {
+            s.read_models(rpc)
+            rpc.release()
+        }
+        .ReadLimits { rpc, connection } => {
+            s.read_limits(rpc, connection)
+            rpc.release()
+        }
+        .TellName { rpc, id, name } => {
+            match try rpc.request("thread/name/set", gasho.codex.sessions.name_params(id, name)) {
+                .Ok(_) => {}
+                .Err(e) => gasho.util.log("could not name the thread $id ${e.message}")
+            }
+            s.save()
+            s.changed()
+            rpc.release()
+        }
+        .List { folder, subfolders, limit } => s.list_job(folder, subfolders, limit)
+    }
+    s.release()
+}
+
+/// Ends the sessions: leaves the app-servers, ends the waits, and joins the threads.
+pub fn Sessions.shutdown(move s: Sessions) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    gasho.c.C.counter_set(s.stop, 1)
+    s.detach_all()
+    loop {
+        let next: Vec<std.sys.Thread<()>> = Vec.new()
+        s.tasks.with_mutex { mut tasks =>
+            while tasks.running.try_pop() is .Some(t) { next.push(move t) }
+        }
+        if next.is_empty() {
+            join_all(move next)
+            break
+        }
+        join_all(move next)
+    }
+    s.release()
 }

@@ -1,0 +1,757 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What is asked of a thread (codex_sessions.rs): stopping its work, renaming and removing it, answering its requests,
+// its conversation, and the models Codex offers.
+namespace gasho.codex.sessions
+
+/// A page of a conversation: its entries, where it starts, how many there are, and why it could not be read.
+pub struct Page {
+    pub entries: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    pub start: i64 = 0
+    pub total: i64 = 0
+    pub error: Option<str> = .None
+}
+
+pub fn Sessions.models(s: Sessions) -> Option<Vec<gasho.proto.AgentModel>> {
+    s.inner.with_mutex { mut i => i.models.clone() }
+}
+
+/// What "/" offers in a session (session.skills): compacting it, and Codex's skills for its folder.
+pub fn Sessions.skills(s: Sessions, session_id: str) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let cwd = ""
+    let account = ""
+    let known = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(session_id) is .Some(k) {
+            known = true
+            cwd = i.threads[k].info.cwd.clone()
+            account = i.threads[k].account.clone()
+        }
+    }
+    if !known { return error(NO_SESSION) }
+    match try s.listed_skills(account, cwd) {
+        .Ok(listed) => {
+            let r = result(true)
+            r.skills = .Some(gasho.codex.map.skills_of(listed))
+            r
+        }
+        .Err(e) => {
+            gasho.util.log("could not list Codex's skills for $session_id ${e.message}")
+            error(e.message)
+        }
+    }
+}
+
+priv fn Sessions.listed_skills(s: Sessions, account: str, cwd: str) -> gasho.json.Value needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let rpc = s.ensure(account)?
+    let r = try rpc.request("skills/list", cwds_params(cwd))
+    rpc.release()
+    match r {
+        .Ok(v) => v
+        .Err(e) => { fail e }
+    }
+}
+
+priv fn turn_params(id: str, turn: str) -> gasho.json.Value {
+    let p = gasho.json.object_new()
+    p.set_str("threadId", id)
+    p.set_str("turnId", turn)
+    p
+}
+
+pub fn Sessions.interrupt(s: Sessions, session_id: str) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let serial: u64 = 0
+    let account = ""
+    let turn: Option<str> = .None
+    let state: u64 = 0
+    s.inner.with_mutex { mut i =>
+        if i.index_of(session_id) is .Some(k) {
+            if i.threads[k].hibernated.is_some() {
+                state = 2
+            } else {
+                state = 1
+                serial = i.threads[k].serial
+                account = i.threads[k].account.clone()
+                turn = i.threads[k].turn_id.clone()
+            }
+        }
+    }
+    if state == 0 { return error(NO_SESSION) }
+    if state == 2 { return error(NOT_WORKING) }
+    let rpc = match s.rpc_of(account) { .Some(r) => move r, .None => { return error("Codex とつながっていません。") } }
+    let r = s.interrupt_on(rpc, session_id, serial, move turn)
+    rpc.release()
+    r
+}
+
+priv fn Sessions.interrupt_on(s: Sessions, rpc: gasho.codex.rpc.Rpc, session_id: str, serial: u64, move turn: Option<str>) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    if turn.is_none() {
+        match try active_turn(rpc, session_id) {
+            .Ok(found) => {
+                s.inner.with_mutex { mut i =>
+                    if i.find(session_id, serial) is .Some(k) { i.threads[k].turn_id = found.clone() }
+                }
+                turn = found.clone()
+            }
+            .Err(e) => {
+                gasho.util.log("session.interrupt failed ${e.message}")
+                return error(e.message)
+            }
+        }
+    }
+    let turn = match move turn {
+        .Some(t) => move t
+        .None => {
+            // Busy with no turn: a command for the shell or a compaction that Codex took without starting one.
+            s.read_status(rpc, session_id, serial)
+            return error(NOT_WORKING)
+        }
+    }
+    match try rpc.request("turn/interrupt", turn_params(session_id, turn)) {
+        .Ok(_) => result(true)
+        .Err(e) => {
+            gasho.util.log("session.interrupt failed ${e.message}")
+            error(e.message)
+        }
+    }
+}
+
+/// Stops work running in the background (session.stopTask): the task `task_id`, or else all of it. A subagent's turn is
+/// interrupted; a command running in the background is left running, and said to be.
+pub fn Sessions.stop_task(s: Sessions, session_id: str, task_id: Option<str>) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let tasks: Vec<gasho.proto.BackgroundTask> = Vec.new()
+    let account = ""
+    let state: u64 = 0
+    s.inner.with_mutex { mut i =>
+        if i.index_of(session_id) is .Some(k) {
+            state = 1
+            account = i.threads[k].account.clone()
+            match task_id {
+                .Some(id) => {
+                    for t in i.threads[k].background { if t.id == id { tasks.push(t.clone()) } }
+                    if tasks.is_empty() { state = 2 }
+                }
+                .None => { tasks = i.threads[k].background.clone() }
+            }
+        }
+    }
+    if state == 0 { return error(NO_SESSION) }
+    if state == 2 { return error(TASK_ENDED) }
+    let agents: Vec<gasho.proto.BackgroundTask> = Vec.new()
+    let shells: u64 = 0
+    for t in tasks {
+        match t.kind {
+            .Agent => agents.push(t.clone())
+            _ => { shells += 1 }
+        }
+    }
+    if agents.is_empty() {
+        return if shells == 0 { result(true) } else { error(NO_STOP_SHELL) }
+    }
+    let rpc = match s.rpc_of(account) { .Some(r) => move r, .None => { return error("Codex とつながっていません。") } }
+    let failed = s.stop_agents(rpc, session_id, agents)
+    rpc.release()
+    if failed is .Some(why) { return error(why) }
+    let r = result(true)
+    if shells > 0 { r.warning = .Some(NO_STOP_SHELL.clone()) }
+    r
+}
+
+priv fn Sessions.stop_agents(s: Sessions, rpc: gasho.codex.rpc.Rpc, session_id: str, agents: Vec<gasho.proto.BackgroundTask>) -> Option<str> needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    for agent in agents {
+        let known = s.inner.with_mutex { mut i =>
+            let found: Option<str> = .None
+            for a in i.agents { if a.id == agent.id { found = a.turn.clone() } }
+            found
+        }
+        let turn: Option<str> = match move known {
+            .Some(t) => .Some(move t)
+            .None => match try active_turn(rpc, agent.id) {
+                .Ok(t) => t.clone()
+                .Err(e) => { return .Some(e.message.clone()) }
+            }
+        }
+        match move turn {
+            .Some(t) => {
+                match try rpc.request("turn/interrupt", turn_params(agent.id, t)) {
+                    .Ok(_) => {}
+                    .Err(e) => {
+                        gasho.util.log("session.stopTask failed ${e.message}")
+                        return .Some(e.message.clone())
+                    }
+                }
+            }
+            .None => {
+                // It does not work: it ended while it was not heard.
+                s.inner.with_mutex { mut i =>
+                    if i.index_of(session_id) is .Some(k) { let _ = drop_background(mut i.threads[k].background, agent.id) }
+                }
+                s.changed()
+            }
+        }
+    }
+    .None
+}
+
+pub fn Sessions.rename(s: Sessions, session_id: str, name: str) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let serial: u64 = 0
+    let account = ""
+    let known = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(session_id) is .Some(k) {
+            known = true
+            serial = i.threads[k].serial
+            account = i.threads[k].account.clone()
+        }
+    }
+    if !known { return error(NO_SESSION) }
+    match try s.tell_renamed(account, session_id, name) {
+        .Ok(_) => {}
+        .Err(e) => {
+            gasho.util.log("session.rename failed ${e.message}")
+            return error(e.message)
+        }
+    }
+    s.inner.with_mutex { mut i =>
+        if i.find(session_id, serial) is .Some(k) {
+            i.threads[k].set_name(.Some(name.clone()))
+            i.threads[k].auto_name = false
+        }
+    }
+    s.save()
+    s.changed()
+    result(true)
+}
+
+priv fn Sessions.tell_renamed(s: Sessions, account: str, id: str, name: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let rpc = s.ensure(account)?
+    let r = try rpc.request("thread/name/set", name_params(id, name))
+    rpc.release()
+    match r {
+        .Ok(_) => {}
+        .Err(e) => { fail e }
+    }
+}
+
+/// Takes a session away from Gasho. Its conversation stays with Codex (`codex resume` opens it).
+pub fn Sessions.remove(s: Sessions, session_id: str) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let serial: u64 = 0
+    let account = ""
+    let turn: Option<str> = .None
+    let active = false
+    let known = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(session_id) is .Some(k) {
+            known = true
+            serial = i.threads[k].serial
+            account = i.threads[k].account.clone()
+            turn = i.threads[k].turn_id.clone()
+            active = i.threads[k].active()
+        }
+    }
+    if !known { return error(NO_SESSION) }
+    match s.rpc_of(account) {
+        .Some(rpc) => {
+            if turn.is_none() && active {
+                match try active_turn(rpc, session_id) {
+                    .Ok(t) => { turn = t.clone() }
+                    .Err(_) => {}
+                }
+            }
+            if turn is .Some(t) {
+                match try rpc.request("turn/interrupt", turn_params(session_id, t)) {
+                    .Ok(_) => {}
+                    .Err(e) => gasho.util.log("could not stop the turn of $session_id ${e.message}")
+                }
+            }
+            let p = gasho.json.object_new()
+            p.set_str("threadId", session_id)
+            match try rpc.request("thread/unsubscribe", move p) {
+                .Ok(_) => {}
+                .Err(e) => gasho.util.log("could not leave the thread $session_id ${e.message}")
+            }
+            rpc.release()
+        }
+        .None => {}
+    }
+    s.forget(session_id, serial, "removed")
+    result(true)
+}
+
+/// Answers a request of the session; why it cannot be answered.
+pub fn Sessions.answer(s: Sessions, session_id: str, permission_id: str, decision: gasho.proto.PermissionDecision, answers: Option<Vec<gasho.proto.QuestionAnswer>>) -> Option<str> needs { gasho.c.C } {
+    let account = s.account_of(session_id)
+    let rpc: Vec<gasho.codex.rpc.Rpc> = Vec.new()
+    if account is .Some(a) {
+        if s.rpc_of(a) is .Some(r) { rpc.push(r.share()) }
+    }
+    let why: Option<str> = .None
+    let request: Option<gasho.codex.map.CodexRequest> = .None
+    s.inner.with_mutex { mut i =>
+        match i.index_of(session_id) {
+            .Some(k) => {
+                for p in i.threads[k].pending { if p.key == permission_id { request = .Some(p.request.clone()) } }
+            }
+            .None => {}
+        }
+    }
+    let connected = !rpc.is_empty()
+    match move request {
+        .Some(r) => {
+            if !connected {
+                why = .Some("Codex とつながっていません。つながり直してから、もう一度答えてください。".clone())
+            } else {
+                match try gasho.codex.map.reply_of(r, decision.clone(), answers.clone()) {
+                    .Ok(reply) => {
+                        for c in rpc { c.respond(r.id, reply.clone()) }
+                        s.inner.with_mutex { mut i =>
+                            if i.index_of(session_id) is .Some(k) {
+                                for j in 0..i.threads[k].pending.len() {
+                                    if i.threads[k].pending[j].key == permission_id {
+                                        let _ = try i.threads[k].pending.remove(j)
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .Err(e) => { why = .Some(e.message.clone()) }
+                }
+            }
+        }
+        .None => { why = .Some("この確認は、すでに答えが出ています。".clone()) }
+    }
+    drop_found(move rpc)
+    if why.is_none() { s.changed() }
+    move why
+}
+
+/// A page of a session's conversation.
+pub fn Sessions.page(s: Sessions, session_id: str, before: Option<i64>, limit: i64) -> Page needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let serial: u64 = 0
+    let account = ""
+    let known = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(session_id) is .Some(k) {
+            known = true
+            serial = i.threads[k].serial
+            account = i.threads[k].account.clone()
+        }
+    }
+    if !known { return Page { error: .Some("session not found".clone()) } }
+    match try s.read_for_page(account, session_id, serial) {
+        .Ok(_) => {}
+        .Err(e) => { return Page { error: .Some(e.message.clone()) } }
+    }
+    let out = Page {}
+    s.inner.with_mutex { mut i =>
+        if i.find(session_id, serial) is .Some(k) {
+            let total: i64 = match i.threads[k].transcript { .Some(t) => t.entries.len().to_i64(), .None => 0i64 }
+            let end = before ?? total
+            if end < 0 { end = 0 }
+            if end > total { end = total }
+            let start = if end - limit > 0 { end - limit } else { 0i64 }
+            let page: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+            if i.threads[k].transcript is .Some(t) {
+                for j in start.to_u64()..end.to_u64() { page.push(t.entries[j].clone()) }
+            }
+            let words = std.mem.replace(mut i.words, gasho.g2.Words.new())
+            i.threads[k].cards.attach(mut words, mut page)
+            i.words = move words
+            out = Page { entries: move page, start: start, total: total }
+        }
+    }
+    move out
+}
+
+priv fn Sessions.read_for_page(s: Sessions, account: str, id: str, serial: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let rpc = s.ensure(account)?
+    rpc.release()
+    s.read_once(id, serial)?
+}
+
+/// The turns of a thread's conversation, read first if it has not been: none when it cannot be.
+pub fn Sessions.turns(s: Sessions, session_id: str) -> Option<Vec<gasho.proto.TranscriptTurn>> needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let serial: u64 = 0
+    let account = ""
+    let known = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(session_id) is .Some(k) {
+            known = true
+            serial = i.threads[k].serial
+            account = i.threads[k].account.clone()
+        }
+    }
+    if !known { return .None }
+    match try s.read_for_page(account, session_id, serial) {
+        .Ok(_) => {}
+        .Err(_) => { return .None }
+    }
+    s.known_turns(session_id)
+}
+
+/// The turns of a thread's conversation as read so far: none until it has been read.
+pub fn Sessions.known_turns(s: Sessions, session_id: str) -> Option<Vec<gasho.proto.TranscriptTurn>> {
+    s.inner.with_mutex { mut i =>
+        let out: Option<Vec<gasho.proto.TranscriptTurn>> = .None
+        if i.index_of(session_id) is .Some(k) {
+            if i.threads[k].transcript is .Some(t) { out = .Some(gasho.sessions.turns.turns_of(t.entries)) }
+        }
+        out
+    }
+}
+
+/// The inputs waiting for a thread that may still be cancelled, the next one first.
+pub fn Sessions.waiting(s: Sessions, session_id: str) -> Vec<CodexInput> {
+    s.inner.with_mutex { mut i =>
+        let out: Vec<CodexInput> = Vec.new()
+        if i.index_of(session_id) is .Some(k) {
+            for j in 0..i.threads[k].queue.len() {
+                let q = i.threads[k].queue[j].clone()
+                if !(j == 0 && i.threads[k].sending) && q.typing_at.is_none() && !q.recheck { out.push(move q) }
+            }
+        }
+        out
+    }
+}
+
+/// Takes an input waiting off a thread's queue (session.cancelInput); false when it is not waiting there, or no longer
+/// may be taken.
+pub fn Sessions.cancel_input(s: Sessions, session_id: str, input_id: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let taken = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(session_id) is .Some(k) {
+            let sending = i.threads[k].sending
+            for j in 0..i.threads[k].queue.len() {
+                let q = i.threads[k].queue[j].clone()
+                if q.id == .Some(input_id.clone()) && !(j == 0 && sending) && q.typing_at.is_none() && !q.recheck {
+                    let _ = try i.threads[k].queue.remove(j)
+                    taken = true
+                    break
+                }
+            }
+        }
+    }
+    if taken {
+        s.save()
+        s.changed()
+    }
+    taken
+}
+
+// ---- the conversation ---------------------------------------------------------------------------------------------
+
+pub fn Sessions.read_once(s: Sessions, id: str, serial: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let mine = false
+    let account = ""
+    let loads: u64 = 0
+    let done = false
+    s.inner.with_mutex { mut i =>
+        match i.find(id, serial) {
+            .Some(k) => {
+                if i.threads[k].transcript.is_some() {
+                    done = true
+                } else {
+                    loads = i.threads[k].loads
+                    if !i.threads[k].loading {
+                        i.threads[k].loading = true
+                        account = i.threads[k].account.clone()
+                        mine = true
+                    }
+                }
+            }
+            .None => { done = true }
+        }
+    }
+    if done { return }
+    if !mine {
+        loop {
+            let ended = false
+            let why: Option<str> = .None
+            s.inner.with_mutex { mut i =>
+                match i.find(id, serial) {
+                    .Some(k) => {
+                        if i.threads[k].loads > loads {
+                            ended = true
+                            why = i.threads[k].load_error.clone()
+                        }
+                    }
+                    .None => { ended = true }
+                }
+            }
+            if ended {
+                if why is .Some(e) { fail gasho.codex.rpc.other(e) }
+                return
+            }
+            if s.stopped() { fail gasho.codex.rpc.other("Codex との接続が切れました。") }
+            std.sys.Clock.sleep(std.time.millis(5i64))
+        }
+    }
+    let entries: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    let cards = gasho.g2.Cards.new()
+    let failed: Option<str> = .None
+    match try s.read_whole(account, id) {
+        .Ok(found) => {
+            entries = found.entries.clone()
+            cards = found.cards.clone()
+        }
+        .Err(e) => { failed = .Some(e.message.clone()) }
+    }
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            if failed.is_none() {
+                i.threads[k].cards.add_older(cards.clone())
+                let known = gasho.codex.sessions.Known.new(entries.clone())
+                for e in i.threads[k].buffered {
+                    if known.ids.insert(e.uuid.clone()) { known.entries.push(e.clone()) }
+                }
+                i.threads[k].transcript = .Some(move known)
+            }
+            i.threads[k].buffered.clear()
+            i.threads[k].loading = false
+            i.threads[k].loads += 1
+            i.threads[k].load_error = failed.clone()
+        }
+    }
+    if failed is .Some(e) { fail gasho.codex.rpc.other(e) }
+}
+
+pub struct Read {
+    pub entries: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    pub cards: gasho.g2.Cards
+}
+
+priv fn Sessions.read_whole(s: Sessions, account: str, id: str) -> Read needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let rpc = s.ensure(account)?
+    let r = try read_thread(rpc, id)
+    rpc.release()
+    match r {
+        .Ok(v) => v
+        .Err(e) => { fail e }
+    }
+}
+
+/// The whole conversation of a thread, page by page, and the G2RUSL texts it passed through g2_check.
+priv fn read_thread(rpc: gasho.codex.rpc.Rpc, id: str) -> Read needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let turns: Vec<gasho.json.Value> = Vec.new()
+    let cursor: Option<str> = .None
+    loop {
+        let params = gasho.json.object_new()
+        params.set_str("threadId", id)
+        params.set_str("sortDirection", "asc")
+        params.set("limit", gasho.json.num(TURNS_PAGE))
+        params.set_str("itemsView", "notLoaded")
+        if cursor is .Some(c) { params.set_str("cursor", c) }
+        let r: gasho.json.Value = match try rpc.request("thread/turns/list", move params) {
+            .Ok(r) => r.clone()
+            .Err(e) => {
+                // A thread has no conversation to list until its first message.
+                if is_rpc_failure(e, "not materialized") { return Read { cards: gasho.g2.Cards.new() } }
+                fail e
+            }
+        }
+        for t in gasho.codex.map.list_at(r, "data") { turns.push(t.clone()) }
+        cursor = next_cursor(r)
+        if cursor.is_none() { break }
+    }
+    if turns.is_empty() { return Read { cards: gasho.g2.Cards.new() } }
+    let items = read_items(rpc, id)?
+    let cards = cards_in(items)
+    Read { entries: gasho.codex.map.transcript_of(turns, items), cards: move cards }
+}
+
+/// The items of a thread, each with its turn, page by page.
+priv fn read_items(rpc: gasho.codex.rpc.Rpc, id: str) -> Vec<gasho.codex.map.TurnItem> needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let items: Vec<gasho.codex.map.TurnItem> = Vec.new()
+    let cursor: Option<str> = .None
+    loop {
+        let params = gasho.json.object_new()
+        params.set_str("threadId", id)
+        params.set("limit", gasho.json.num(ITEMS_PAGE))
+        if cursor is .Some(c) { params.set_str("cursor", c) }
+        let r = rpc.request("thread/items/list", move params)?
+        for d in gasho.codex.map.list_at(r, "data") {
+            items.push(gasho.codex.map.TurnItem { turn: gasho.codex.map.text_of(d.get("turnId")), item: gasho.codex.map.get_or_null(d, "item") })
+        }
+        cursor = next_cursor(r)
+        if cursor.is_none() { break }
+    }
+    move items
+}
+
+pub struct Whole {
+    pub id: str
+    pub text: str
+}
+
+/// The whole texts of the messages `ids` (their entries' uuids) of a thread, read again.
+pub fn Sessions.whole_texts(s: Sessions, session_id: str, ids: Vec<str>) -> Vec<Whole> needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let account = match s.account_of(session_id) { .Some(a) => a.clone(), .None => { fail gasho.codex.rpc.other("session not found") } }
+    let rpc = s.ensure(account)?
+    let r = try read_items(rpc, session_id)
+    rpc.release()
+    let items: Vec<gasho.codex.map.TurnItem> = match r {
+        .Ok(v) => v.clone()
+        .Err(e) => { fail e }
+    }
+    let out: Vec<Whole> = Vec.new()
+    for i in items {
+        if i.item.str_at("id") is .Some(id) {
+            if ids.contains(id) {
+                if gasho.codex.map.whole_text(i.item) is .Some(t) { out.push(Whole { id: id.clone(), text: t.clone() }) }
+            }
+        }
+    }
+    move out
+}
+
+/// After a reconnection: what the conversation gained while the connection was gone reaches the browsers. One that this
+/// gasho-daemon has not read may be open in a browser since before it started: it is looked for in `turn`.
+pub fn Sessions.catch_up(s: Sessions, rpc: gasho.codex.rpc.Rpc, id: str, serial: u64, turn: Option<gasho.json.Value>) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let read = s.inner.with_mutex { mut i =>
+        match i.find(id, serial) { .Some(k) => i.threads[k].transcript.is_some(), .None => false }
+    }
+    // On the connection being opened: asking for a connection here would wait for the opening, which waits for this.
+    let entries: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    let cards = gasho.g2.Cards.new()
+    if read {
+        let whole = read_thread(rpc, id)?
+        entries = whole.entries.clone()
+        cards = whole.cards.clone()
+    } else {
+        match turn {
+            .Some(t) => {
+                let items = read_items(rpc, id)?
+                let one: Vec<gasho.json.Value> = [t.clone()]
+                entries = gasho.codex.map.transcript_of(one, items)
+                cards = cards_in(items)
+            }
+            .None => { return }
+        }
+    }
+    if !s.rpc_is(rpc) { return }
+    let added: Vec<gasho.proto.TranscriptEntry> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            added = i.threads[k].add_entries(entries.clone())
+            let n = entries.len()
+            for back in 0..n {
+                let e = entries[n - 1 - back].clone()
+                if e.role != gasho.proto.TranscriptEntryRole.Assistant || e.blocks.is_empty() { continue }
+                match e.blocks[0] {
+                    .Text(t) => {
+                        i.threads[k].said = .Some(t.text.clone())
+                        break
+                    }
+                    _ => {}
+                }
+            }
+            if read { i.threads[k].transcript = .Some(gasho.codex.sessions.Known.new(entries.clone())) }
+            i.threads[k].cards.add_older(cards.clone())
+        }
+    }
+    s.appended(id, serial, move added)
+}
+
+// ---- models -------------------------------------------------------------------------------------------------------
+
+/// The models Codex offers (model/list, as its own picker lists them), up to MODEL_PAGES pages.
+pub fn list_models(rpc: gasho.codex.rpc.Rpc) -> Vec<gasho.codex.map.CodexModel> needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let models: Vec<gasho.codex.map.CodexModel> = Vec.new()
+    let cursor: Option<str> = .None
+    for _ in 0..MODEL_PAGES {
+        let p = gasho.json.object_new()
+        p.set("cursor", match cursor { .Some(c) => gasho.json.text(c), .None => gasho.json.Value.Null })
+        let r = rpc.request("model/list", move p)?
+        for m in gasho.codex.map.models_of(r) { models.push(m.clone()) }
+        cursor = next_cursor(r)
+        if cursor.is_none() { break }
+    }
+    move models
+}
+
+pub struct Offered {
+    pub shown: str
+    pub efforts: Vec<str>
+}
+
+/// The model a thread of `model` (none: Codex's default) runs on, for people, and the effort levels it offers.
+pub fn efforts_on(models: Vec<gasho.codex.map.CodexModel>, model: Option<str>) -> Offered {
+    let chosen: Option<u64> = .None
+    for k in 0..models.len() {
+        let is = match model { .Some(id) => models[k].id == id, .None => models[k].is_default }
+        if is && chosen.is_none() { chosen = .Some(k) }
+    }
+    let offered: Vec<str> = Vec.new()
+    match chosen {
+        .Some(k) => { offered = models[k].efforts.clone() }
+        .None => {
+            for m in models {
+                for e in m.efforts { if !offered.contains(e) { offered.push(e.clone()) } }
+            }
+        }
+    }
+    let shown: str = match model {
+        .Some(m) => m.clone()
+        .None => match chosen { .Some(k) => models[k].id.clone(), .None => "既定のモデル".clone() }
+    }
+    Offered { shown: shown, efforts: move offered }
+}
+
+/// Why a session of `agent` cannot start on `model`, given the ids of the models the agent `offered`.
+pub fn model_problem(agent: str, model: str, offered: Vec<str>) -> Option<str> {
+    if offered.contains(model) { return .None }
+    .Some(if offered.is_empty() {
+        "$agent がモデルの一覧を返さなかったので、モデル「$model」があるか分かりません。"
+    } else {
+        "モデル「$model」は、この working server の $agent にありません。あるのは ${std.text.join(offered, "・")} です。"
+    })
+}
+
+/// Why a thread of `model` (none: Codex's default) cannot start at `effort`.
+pub fn effort_problem(models: Vec<gasho.codex.map.CodexModel>, model: Option<str>, effort: str) -> Option<str> {
+    let o = efforts_on(models, model.clone())
+    if o.efforts.contains(effort) { return .None }
+    .Some(if o.efforts.is_empty() {
+        "Codex がモデルの一覧を返さなかったので、Effort「$effort」を使えるか分かりません。"
+    } else {
+        "Codex（${o.shown}）は Effort「$effort」を受け付けません。受け付けるのは ${std.text.join(o.efforts, "・")} です。"
+    })
+}
+
+pub struct Usable {
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub warning: Option<str> = .None
+}
+
+/// The `model` and `effort` of agent.defaults that Codex offers a thread in a folder whose config names `configured`,
+/// and why the others are left out. With no models listed nothing can be told, and they go as they are.
+pub fn usable(models: Vec<gasho.codex.map.CodexModel>, configured: Option<str>, model: Option<str>, effort: Option<str>) -> Usable {
+    if models.is_empty() { return Usable { model: model.clone(), effort: effort.clone() } }
+    let why = ""
+    let kept: Option<str> = .None
+    if model is .Some(m) {
+        let listed = false
+        for x in models { if x.id == m { listed = true } }
+        if listed {
+            kept = .Some(m.clone())
+        } else {
+            why = "既定のモデル「$m」は、この working server の Codex にないため、使わずに起動しました。"
+        }
+    }
+    let on: Option<str> = match kept { .Some(m) => .Some(m.clone()), .None => configured.clone() }
+    let o = efforts_on(models, on)
+    let level: Option<str> = .None
+    if effort is .Some(e) {
+        if o.efforts.contains(e) {
+            level = .Some(e.clone())
+        } else {
+            why = "${why}既定の Effort「$e」は、Codex（${o.shown}）では選べないため、使わずに起動しました。"
+        }
+    }
+    let warning: Option<str> = if why.is_empty() { .None } else { .Some(why.clone()) }
+    Usable { model: move kept, effort: move level, warning: move warning }
+}

@@ -54,7 +54,7 @@ pub linear enum Hear {
     /// A test's own.
     Channel(std.sync.Sink<Incoming>)
     /// The sessions of Codex.
-    Sessions(gasho.codex.sessions.Ears)
+    Loaded(gasho.codex.sessions.Ears)
 }
 
 priv struct Answer {
@@ -76,6 +76,17 @@ pub linear struct Rpc {
     wake: i32
     /// 0 open, 1 closing, 2 ended (gn_counter).
     state: u64
+}
+
+/// The connection and its thread, apart.
+pub fn Connected.split(move c: Connected) -> (Rpc, std.sys.Thread<()>) {
+    let Connected { rpc, thread } = move c
+    (move rpc, move thread)
+}
+
+/// What hears a connection of the sessions.
+pub fn Hear.threads(move e: gasho.codex.sessions.Ears) -> Hear {
+    Hear.Loaded(move e)
 }
 
 pub fn Rpc.share(r: Rpc) -> Rpc {
@@ -231,7 +242,7 @@ pub linear struct Connected {
 
 /// Connects to the app-server on `socket` and introduces this client. `hear` is given everything the app-server says on
 /// its own, and `Closed` when the connection ends.
-pub fn connect(socket: str, version: str, move hear: Hear) -> Connected needs { std.sys.Fs, std.sys.Unix, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.native.Native, gasho.c.C } fails { RpcError } {
+pub fn connect(socket: str, version: str, move hear: Hear) -> Connected needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { RpcError } {
     let pipe = gasho.c.C.pipe()
     if pipe < 0 {
         release_hear(move hear)
@@ -301,14 +312,14 @@ pub fn connect(socket: str, version: str, move hear: Hear) -> Connected needs { 
     Connected { rpc: move handle, thread: move thread }
 }
 
-priv fn release_hear(move h: Hear) {
+priv fn release_hear(move h: Hear) needs { std.sys.Threads } {
     match move h {
         .Channel(sink) => sink.release()
-        .Sessions(ears) => gasho.codex.sessions.Ears.release(move ears)
+        .Loaded(ears) => gasho.codex.sessions.Ears.release(move ears)
     }
 }
 
-priv fn lost_start(move s: Start) needs { std.sys.Net, gasho.c.C } {
+priv fn lost_start(move s: Start) needs { std.sys.Net, std.sys.Threads, gasho.c.C } {
     let Start { path: _, hear, cmd, wake, me, ready } = move s
     release_hear(move hear)
     cmd.close_drain({ move c => release_cmd(move c) })
@@ -329,7 +340,7 @@ priv fn say(ready: std.sync.Sink<str>, why: str) {
     }
 }
 
-priv fn run_connection(move s: Start) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.native.Native, gasho.c.C } {
+priv fn run_connection(move s: Start) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
     let Start { path, hear, cmd, wake, me, ready } = move s
     match try gasho.ws.open_unix(path, CONNECT_WITHIN_MS, gasho.net.after_ms(CONNECT_WITHIN_MS)) {
         .Ok(ws) => {
@@ -355,7 +366,7 @@ priv fn drain_wake(wake: std.os.Fd) needs { gasho.c.C } {
     while gasho.c.C.fd_read(wake.borrow().raw_fd(), mut buf) >= 256 {}
 }
 
-priv fn serve(move ws: gasho.ws.Socket, move hear: Hear, move cmd: std.sync.Channel<Cmd>, move wake: std.os.Fd, move me: Rpc) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.native.Native, gasho.c.C } {
+priv fn serve(move ws: gasho.ws.Socket, move hear: Hear, move cmd: std.sync.Channel<Cmd>, move wake: std.os.Fd, move me: Rpc) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
     let waiting: Vec<Pending> = Vec.new()
     let next_id: u64 = 1
     let closing_by: u64 = 0
@@ -389,7 +400,7 @@ priv fn drop_pending(move v: Vec<Pending>) {
     }
 }
 
-priv fn talk(mut ws: gasho.ws.Socket, hear: Hear, cmd: std.sync.Channel<Cmd>, wake: std.os.Fd, me: Rpc, mut waiting: Vec<Pending>, mut next_id: u64, mut closing_by: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
+priv fn talk(mut ws: gasho.ws.Socket, hear: Hear, cmd: std.sync.Channel<Cmd>, wake: std.os.Fd, me: Rpc, mut waiting: Vec<Pending>, mut next_id: u64, mut closing_by: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.net.Bad } {
     ws.watch(wake.borrow())?
     loop {
         // What is asked of us first, so that an answer given while hearing goes out before more is heard.
@@ -454,7 +465,7 @@ priv fn time_out(mut waiting: Vec<Pending>) needs { std.sys.Clock } {
     }
 }
 
-priv fn tell(hear: Hear, me: Rpc, move what: Incoming) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+priv fn tell(hear: Hear, me: Rpc, move what: Incoming) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
     match hear {
         .Channel(sink) => {
             match sink.try_send(move what) {
@@ -467,7 +478,7 @@ priv fn tell(hear: Hear, me: Rpc, move what: Incoming) needs { std.sys.Net, std.
                 }
             }
         }
-        .Sessions(ears) => gasho.codex.sessions.Ears.hear(ears, me, move what)
+        .Loaded(ears) => gasho.codex.sessions.Ears.hear(ears, me, move what)
     }
 }
 
@@ -483,7 +494,7 @@ priv fn truthy(v: gasho.json.Value) -> bool {
     }
 }
 
-priv fn on_message(text: str, hear: Hear, me: Rpc, mut waiting: Vec<Pending>) needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+priv fn on_message(text: str, hear: Hear, me: Rpc, mut waiting: Vec<Pending>) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
     let m = match try gasho.json.parse(text) { .Ok(v) => v, .Err(_) => { return } }
     if !gasho.json.is_object(m) { return }
     let params = match m.get("params") {

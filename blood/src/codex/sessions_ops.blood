@@ -1,0 +1,1365 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What is asked of the sessions (codex_sessions.rs): starting, copying, opening again, listing, answering, reading and
+// taking away; and the threads hibernated.
+namespace gasho.codex.sessions
+
+/// A thread just started, and why it does not start with a default of agent.defaults it was given.
+pub struct ThreadStarted {
+    pub thread_id: str
+    pub warning: Option<str>
+}
+
+/// What the start of a session asks for.
+pub struct Launch {
+    pub cwd: str
+    pub name: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub model: Option<str> = .None
+    pub defaults: Option<gasho.proto.AgentDefault> = .None
+    pub launched_by: Option<gasho.proto.SessionParent> = .None
+    pub chat: bool = false
+    pub options: gasho.managed.StartOptions = gasho.managed.StartOptions {}
+    pub account: Option<str> = .None
+}
+
+pub fn Sessions.load(s: Sessions) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let file = s.host.with_mutex { mut h => h.file.clone() }
+    let text: Option<str> = try std.sys.Fs.read_text(file)
+    let text = match move text {
+        .Some(t) => move t
+        .None => {
+            if gasho.fsx.exists(file) { gasho.util.log("cannot read $file; starting without the Codex sessions it kept") }
+            return
+        }
+    }
+    let list: Vec<gasho.json.Value> = match try gasho.json.parse(text) {
+        .Ok(v) => match v {
+            .Arr(a) => a.clone()
+            _ => {
+                gasho.util.log("cannot read $file; starting without the Codex sessions it kept (not a list)")
+                return
+            }
+        }
+        .Err(e) => {
+            gasho.util.log("cannot read $file; starting without the Codex sessions it kept")
+            return
+        }
+    }
+    let days: Vec<(str, Vec<(str, i64)>)> = Vec.new()
+    // One kept by a version without accounts ran with the default.
+    let fallback = s.default_account()
+    let accounts: Vec<str> = Vec.new()
+    let now = gasho.time.now_ms()
+    s.inner.with_mutex { mut i =>
+        for v in list {
+            let id = match v.str_at("threadId") { .Some(x) => x.clone(), .None => { continue } }
+            let cwd = match v.str_at("cwd") { .Some(x) => x.clone(), .None => { continue } }
+            let at: Option<i64> = match v.get("launchedAt") { .Some(x) => gasho.managed.int_of(x), .None => .None }
+            let account = v.str_at("account") ?? fallback.clone()
+            let k = add_thread(mut i, id, cwd, v.str_at("name"), at ?? now, account)
+            if restore(mut i.threads[k], v) is .Some(d) { days.push((id.clone(), d)) }
+        }
+        for t in i.threads {
+            if t.needs_connection() && !accounts.contains(t.account) { accounts.push(t.account.clone()) }
+        }
+    }
+    accounts.sort()
+    // Told again: they replace what was recorded, so nothing counts twice.
+    for d in days { s.say(Happened.Tokens { id: d.0.clone(), days: d.1.clone() }) }
+    for a in accounts { s.connect_in_background(a) }
+}
+
+priv fn true_at(v: gasho.json.Value, key: str) -> bool {
+    v.bool_at(key) == .Some(true)
+}
+
+/// Puts back what a saved thread had; the days it had counted.
+priv fn restore(mut t: CThread, v: gasho.json.Value) -> Option<Vec<(str, i64)>> {
+    if v.get("launchedBy") is .Some(p) {
+        match try gasho.proto.SessionParent.read(p.clone()) {
+            .Ok(x) => { t.info.launched_by = .Some(move x) }
+            .Err(_) => {}
+        }
+    }
+    t.info.profile = gasho.sessions.chat.profile_of(v.str_at("profile"))
+    t.info.simplify = if true_at(v, "simplify") { .Some(true) } else { .None }
+    t.info.fast = if true_at(v, "fast") { .Some(true) } else { .None }
+    t.info.plan = if true_at(v, "plan") { .Some(true) } else { .None }
+    t.auto_name = true_at(v, "autoName")
+    t.tools = gasho.mcp.Tools { visuals: true_at(v, "visuals"), steps: true_at(v, "steps"), no_screen: true_at(v, "noScreen"), table: true_at(v, "tables"), g2rusl: true_at(v, "g2rusl"), orchestration: true_at(v, "orchestration") }
+    if v.get("switched") is .Some(x) {
+        if switched_of(x) is .Some(sw) { t.orchestration = sw.clone() }
+    }
+    if v.get("subtask") is .Some(x) { t.subtask = subtask_of(x) }
+    t.hibernated = match v.get("hibernated") {
+        .Some(h) => match h.get("at") { .Some(x) => gasho.managed.int_of(x), .None => .None }
+        .None => .None
+    }
+    t.was_active = true_at(v, "turn")
+    for u in gasho.codex.map.list_at(v, "told") {
+        if u is .Str(x) { let _ = t.told.insert(x.clone()) }
+    }
+    // Only a thread with a conversation is hibernated.
+    t.materialized = t.hibernated.is_some()
+    let queue: Vec<CodexInput> = Vec.new()
+    let readable = true
+    for x in gasho.codex.map.list_at(v, "inputs") {
+        match CodexInput.from_json(x) {
+            .Some(q) => queue.push(q.clone())
+            .None => { readable = false }
+        }
+    }
+    if readable {
+        for k in 0..queue.len() { if queue[k].typing_at.is_some() { queue[k].recheck = true } }
+        t.queue = move queue
+    }
+    match v.get("usage") {
+        .Some(x) => match gasho.codex.tokens.ThreadUsage.from_json(x) {
+            .Some(u) => {
+                let d = u.days()
+                t.usage = .Some(u.clone())
+                .Some(move d)
+            }
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+priv fn switched_of(v: gasho.json.Value) -> Option<gasho.managed.Switched> {
+    if !gasho.json.is_object(v) { return .None }
+    let off = v.bool_at("off") ?? false
+    let tell: Option<gasho.managed.Tell> = match v.str_at("tell") {
+        .Some(x) => if x == "rule" { .Some(gasho.managed.Tell.Rule) } else if x == "again" { .Some(gasho.managed.Tell.Again) } else { return .None }
+        .None => .None
+    }
+    .Some(gasho.managed.Switched { off: off, tell: move tell })
+}
+
+priv fn switched_json(s: gasho.managed.Switched) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    if s.off { o.set("off", gasho.json.Value.Bool(true)) }
+    match s.tell {
+        .Some(t) => o.set_str("tell", match t { .Rule => "rule", .Again => "again" })
+        .None => {}
+    }
+    o
+}
+
+priv fn access_word(a: gasho.managed.Access) -> str {
+    match a { .Read => "read".clone(), .Ask => "ask".clone(), .Edit => "edit".clone(), .Auto => "auto".clone() }
+}
+
+priv fn subtask_of(v: gasho.json.Value) -> Option<gasho.managed.Subtask> {
+    let access = match v.str_at("access") {
+        .Some(a) => if a == "read" { gasho.managed.Access.Read } else if a == "ask" { gasho.managed.Access.Ask } else if a == "edit" { gasho.managed.Access.Edit } else if a == "auto" { gasho.managed.Access.Auto } else { return .None }
+        .None => { return .None }
+    }
+    let isolation = match v.str_at("isolation") {
+        .Some(a) => if a == "read" { gasho.managed.Isolation.Read } else if a == "worktree" { gasho.managed.Isolation.Worktree } else { return .None }
+        .None => { return .None }
+    }
+    .Some(gasho.managed.Subtask { access: move access, isolation: move isolation, foreign: v.bool_at("foreign") ?? false, elsewhere: v.bool_at("elsewhere") ?? false, base: v.str_at("base"), commander: v.bool_at("commander") ?? false })
+}
+
+priv fn subtask_json(s: gasho.managed.Subtask) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("access", access_word(s.access))
+    o.set_str("isolation", match s.isolation { .Read => "read", .Worktree => "worktree" })
+    if s.foreign { o.set("foreign", gasho.json.Value.Bool(true)) }
+    if s.elsewhere { o.set("elsewhere", gasho.json.Value.Bool(true)) }
+    if s.base is .Some(b) { o.set_str("base", b) }
+    if s.commander { o.set("commander", gasho.json.Value.Bool(true)) }
+    o
+}
+
+/// One write at a time, renamed over the file, so that an exit while writing leaves the last one.
+pub fn Sessions.save(s: Sessions) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let file = s.host.with_mutex { mut h => h.file.clone() }
+    s.saving.with_mutex { mut n =>
+        n += 1
+        let list: Vec<gasho.json.Value> = Vec.new()
+        s.inner.with_mutex { mut i =>
+            for t in i.threads { list.push(saved_thread(t)) }
+        }
+        let text = "${gasho.js.stringify_pretty(gasho.json.Value.Arr(move list))}\n"
+        match try gasho.terminals.replace_private(file, text) {
+            .Ok(_) => {}
+            .Err(e) => gasho.util.log("could not save $file ${e.message}")
+        }
+    }
+}
+
+priv fn flag_on(mut o: gasho.json.Value, key: str) {
+    o.set(key, gasho.json.Value.Bool(true))
+}
+
+priv fn saved_thread(t: CThread) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("threadId", t.info.session_id)
+    o.set_str("cwd", t.info.cwd)
+    if t.info.name is .Some(n) { if !n.is_empty() { o.set_str("name", n) } }
+    o.set("launchedAt", gasho.json.num(t.launched_at))
+    o.set_str("account", t.account)
+    if t.info.launched_by is .Some(p) { o.set("launchedBy", gasho.proto.SessionParent.write(p)) }
+    if t.auto_name { flag_on(mut o, "autoName") }
+    if t.tools.visuals { flag_on(mut o, "visuals") }
+    if t.tools.steps { flag_on(mut o, "steps") }
+    if t.tools.no_screen { flag_on(mut o, "noScreen") }
+    if t.tools.table { flag_on(mut o, "tables") }
+    if t.tools.g2rusl { flag_on(mut o, "g2rusl") }
+    if t.info.simplify == .Some(true) { flag_on(mut o, "simplify") }
+    if t.info.fast == .Some(true) { flag_on(mut o, "fast") }
+    if t.info.plan == .Some(true) { flag_on(mut o, "plan") }
+    if t.tools.orchestration { flag_on(mut o, "orchestration") }
+    if !t.orchestration.is_default() { o.set("switched", switched_json(t.orchestration)) }
+    if t.subtask is .Some(sub) { o.set("subtask", subtask_json(sub)) }
+    if t.info.profile is .Some(p) { o.set_str("profile", gasho.sessions.chat.word_of(p)) }
+    if t.hibernated is .Some(at) {
+        let h = gasho.json.object_new()
+        h.set("at", gasho.json.num(at))
+        o.set("hibernated", move h)
+    }
+    if t.active() || t.was_active {
+        flag_on(mut o, "turn")
+        if !t.told.is_empty() {
+            let told: Vec<gasho.json.Value> = Vec.new()
+            for u in t.told.items_view() { told.push(gasho.json.text(u)) }
+            o.set("told", gasho.json.Value.Arr(move told))
+        }
+    }
+    if !t.queue.is_empty() {
+        let inputs: Vec<gasho.json.Value> = Vec.new()
+        for q in t.queue { inputs.push(q.to_json()) }
+        o.set("inputs", gasho.json.Value.Arr(move inputs))
+    }
+    if t.usage is .Some(u) { o.set("usage", u.to_json()) }
+    o
+}
+
+/// Adds a thread (in place of one with the same id); returns where it is.
+pub fn add_thread(mut i: Inner, id: str, cwd: str, name: Option<str>, at: i64, account: str) -> u64 {
+    i.serial += 1
+    let info = gasho.proto.SessionInfo { agent: .Some(gasho.proto.AgentKind.Codex), cwd: cwd.clone(), session_id: id.clone(), status: .Unknown, rc_mode: .None, pr_links: Vec.new(), managed: .Some(true), started_at: .Some(at), last_activity_at: .Some(at) }
+    let t = CThread { serial: i.serial, info: move info, launched_at: at, account: account.clone(), usage: .None, queue: Vec.new(), sending: false, auto_name: false, tools: gasho.mcp.Tools {}, orchestration: gasho.managed.Switched {}, subtask: .None, access: .Read, materialized: false, hibernated: .None, leaving: false, waking: false, resume_error: .None, turn_id: .None, last_turn_ended: .None, spent: false, turns_started: 0, sent_text: .None, said: .None, pending: Vec.new(), notified: Set.new(), items: Vec.new(), calls: Vec.new(), background: Vec.new(), was_active: false, told: Set.new(), resume_timer: 0, resume_retry_ms: RETRY_MIN, transcript: .None, cards: gasho.g2.Cards.new(), loading: false, loads: 0, load_error: .None, buffered: Vec.new() }
+    t.set_name(name)
+    match i.index_of(id) {
+        .Some(k) => {
+            i.threads[k] = move t
+            k
+        }
+        .None => {
+            i.threads.push(move t)
+            i.threads.len() - 1
+        }
+    }
+}
+
+/// The inputs still to be typed into the threads: an update waits for them. A hibernated thread's are saved with it,
+/// unless it is coming back and they are about to be sent.
+pub fn Sessions.waiting_inputs(s: Sessions) -> u64 {
+    s.inner.with_mutex { mut i =>
+        let n: u64 = 0
+        for t in i.threads { if t.hibernated.is_none() || t.waking { n += t.queue.len() } }
+        n
+    }
+}
+
+pub fn Sessions.has(s: Sessions, session_id: str) -> bool {
+    s.inner.with_mutex { mut i => i.index_of(session_id).is_some() }
+}
+
+/// Whether the session is a chat.
+pub fn Sessions.is_chat(s: Sessions, session_id: str) -> bool {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(session_id) { .Some(k) => i.threads[k].info.profile.is_some(), .None => false }
+    }
+}
+
+/// The account of Codex a session runs with.
+pub fn Sessions.account_of(s: Sessions, session_id: str) -> Option<str> {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(session_id) { .Some(k) => .Some(i.threads[k].account.clone()), .None => Option<str>.None }
+    }
+}
+
+/// The sessions that run with the account `account`.
+pub fn Sessions.sessions_with_account(s: Sessions, account: str) -> Vec<str> {
+    s.inner.with_mutex { mut i =>
+        let out: Vec<str> = Vec.new()
+        for t in i.threads { if t.account == account { out.push(t.info.session_id.clone()) } }
+        out
+    }
+}
+
+/// The folder of a session of Codex.
+pub fn Sessions.cwd_of(s: Sessions, session_id: str) -> Option<str> {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(session_id) { .Some(k) => .Some(i.threads[k].info.cwd.clone()), .None => Option<str>.None }
+    }
+}
+
+/// Whether the orchestration tools of the thread answer, or the person has switched them off; none without them.
+pub fn Sessions.orchestration(s: Sessions, session_id: str) -> Option<bool> {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(session_id) { .Some(k) => i.threads[k].orchestration_on(), .None => Option<bool>.None }
+    }
+}
+
+/// Whether the thread was started with the tables of a reply.
+pub fn Sessions.has_tables(s: Sessions, session_id: str) -> bool {
+    s.tools_of(session_id).table
+}
+
+/// Whether the thread was started with the interactive cards of a reply.
+pub fn Sessions.has_g2rusl(s: Sessions, session_id: str) -> bool {
+    s.tools_of(session_id).g2rusl
+}
+
+/// Whether the thread was started without the screen tools.
+pub fn Sessions.has_no_screen(s: Sessions, session_id: str) -> bool {
+    s.tools_of(session_id).no_screen
+}
+
+/// Makes `parent` the session that started the threads among `ids`, for good.
+pub fn Sessions.set_parent(s: Sessions, ids: Vec<str>, parent: gasho.proto.SessionParent) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let any = false
+    s.inner.with_mutex { mut i =>
+        for id in ids {
+            if i.index_of(id) is .Some(k) {
+                i.threads[k].info.launched_by = .Some(parent.clone())
+                any = true
+            }
+        }
+    }
+    if any { s.save() }
+}
+
+pub fn Sessions.sessions(s: Sessions) -> Vec<gasho.proto.SessionInfo> needs { std.sys.Clock } {
+    let now = gasho.time.now_ms()
+    s.inner.with_mutex { mut i =>
+        let out: Vec<gasho.proto.SessionInfo> = Vec.new()
+        for t in i.threads {
+            let info = t.info.clone()
+            info.orchestration = if t.orchestration_on() == .Some(true) { .Some(true) } else { .None }
+            info.account = .Some(t.account.clone())
+            let limits: Option<gasho.proto.CodexLimits> = .None
+            for v in i.servers { if v.account == t.account { limits = v.limits.clone() } }
+            info.codex_limits = move limits
+            info.tokens = match t.usage { .Some(u) => u.tokens(), .None => .None }
+            info.token_hours = match t.usage { .Some(u) => u.hours(now), .None => .None }
+            info.pending_inputs = if t.queue.is_empty() { .None } else { .Some(t.queue.len().to_i64()) }
+            if !t.pending.is_empty() {
+                let asks: Vec<gasho.proto.PermissionRequestInfo> = Vec.new()
+                for p in t.pending { asks.push(p.request.info.clone()) }
+                info.permission_requests = .Some(move asks)
+            }
+            // Oldest first: a command is listed once its turn has ended, a subagent once it has started.
+            if !t.background.is_empty() {
+                let tasks = t.background.clone()
+                tasks.sort_by({ a, b => (a.started_at ?? 0).cmp(b.started_at ?? 0) })
+                info.background = .Some(move tasks)
+            }
+            if t.hibernated.is_some() {
+                info.status = .Idle
+                info.hibernation = .Some(if t.waking { gasho.proto.SessionInfoHibernation.Resuming } else { gasho.proto.SessionInfoHibernation.Hibernated })
+                info.resume_error = t.resume_error.clone()
+            }
+            out.push(move info)
+        }
+        out
+    }
+}
+
+/// The tools of Gasho's MCP server the thread was started with.
+pub fn Sessions.tools_of(s: Sessions, session_id: str) -> gasho.mcp.Tools {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(session_id) { .Some(k) => i.threads[k].tools, .None => gasho.mcp.Tools {} }
+    }
+}
+
+/// The tools a thread is given when it starts again (resumed, forked).
+pub fn Sessions.tools_again(s: Sessions, session_id: str) -> gasho.mcp.Tools {
+    let now = s.host.with_mutex { mut h => h.mcp_tools }
+    let tools = s.tools_of(session_id).again(now)
+    if s.is_chat(session_id) { return tools.without_screen() }
+    tools
+}
+
+/// What the thread is kept to, as a subtask that another session gave.
+pub fn Sessions.subtask(s: Sessions, session_id: str) -> Option<gasho.managed.Subtask> {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(session_id) { .Some(k) => i.threads[k].subtask.clone(), .None => Option<gasho.managed.Subtask>.None }
+    }
+}
+
+/// Whether the thread's last turn stopped at a usage limit.
+pub fn Sessions.stopped_at_limit(s: Sessions, session_id: str) -> bool {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(session_id) { .Some(k) => i.threads[k].spent, .None => false }
+    }
+}
+
+/// How far the thread goes without asking the person, as Codex last told.
+pub fn Sessions.access(s: Sessions, session_id: str) -> gasho.managed.Access {
+    s.inner.with_mutex { mut i =>
+        match i.index_of(session_id) { .Some(k) => i.threads[k].access.clone(), .None => gasho.managed.Access.Read }
+    }
+}
+
+pub fn read_config(rpc: gasho.codex.rpc.Rpc, cwd: str) -> gasho.json.Value needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let p = gasho.json.object_new()
+    p.set_str("cwd", cwd)
+    rpc.request("config/read", move p)?
+}
+
+/// Gives the params of thread/resume or thread/fork what the thread is kept to, if it is a subtask; that.
+pub fn Sessions.keep_subtask(s: Sessions, id: str, rpc: gasho.codex.rpc.Rpc, mut params: gasho.json.Value) -> Option<gasho.managed.Subtask> needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let sub: Option<gasho.managed.Subtask> = .None
+    let cwd = ""
+    s.inner.with_mutex { mut i =>
+        if i.index_of(id) is .Some(k) {
+            if i.threads[k].subtask is .Some(x) {
+                sub = .Some(x.clone())
+                cwd = i.threads[k].info.cwd.clone()
+            }
+        }
+    }
+    match sub {
+        .Some(x) => {
+            let config = read_config(rpc, cwd)?
+            subtask_params(x, cwd, config, mut params)
+        }
+        .None => {}
+    }
+    move sub
+}
+
+/// Gasho's MCP server for a start of a thread with `tools` (`session`: its id, when it is known).
+pub fn Sessions.server_of(s: Sessions, tools: gasho.mcp.Tools, session: Option<str>) -> Option<gasho.session_args.GashoMcp> needs { std.sys.Random } {
+    let mcp: Option<gasho.session_args.GashoMcp> = .None
+    let socket: Option<str> = .None
+    s.host.with_mutex { mut h =>
+        mcp = h.mcp.clone()
+        socket = h.control_socket.clone()
+    }
+    let m = match move mcp { .Some(m) => move m, .None => { return .None } }
+    let env: Option<gasho.session_args.ScreenEnv> = .None
+    if tools.needs_key() {
+        if socket is .Some(path) {
+            let key = gasho.managed.random_uuid()
+            if session is .Some(id) { s.say(Happened.BindKey { key: key.clone(), id: id.clone() }) }
+            env = .Some(gasho.session_args.ScreenEnv { key: key.clone(), socket: path.clone() })
+        }
+    }
+    m.for_start(tools, move env)
+}
+
+/// Gives the params of thread/resume or thread/fork Gasho's MCP server, with the tools of the thread; the server.
+pub fn Sessions.add_mcp(s: Sessions, tools: gasho.mcp.Tools, session: Option<str>, mut params: gasho.json.Value) -> Option<gasho.session_args.GashoMcp> needs { std.sys.Random } {
+    let mcp = s.server_of(tools, session)
+    if mcp is .Some(m) { m.add_to_codex(mut params) }
+    move mcp
+}
+
+/// Adds the thread that `answer` (of `method`) gives to Gasho's sessions.
+priv struct Adopt {
+    method: str
+    answer: gasho.json.Value
+    cwd: str
+    name: Option<str>
+    tell_codex: bool
+    usage: gasho.codex.tokens.ThreadUsage
+    launched_by: Option<gasho.proto.SessionParent> = .None
+    chat: bool
+    tools: gasho.mcp.Tools
+    subtask: Option<gasho.managed.Subtask> = .None
+    account: str
+}
+
+priv fn Sessions.adopt(s: Sessions, rpc: gasho.codex.rpc.Rpc, a: Adopt) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let thread = gasho.codex.map.get_or_null(a.answer, "thread")
+    let thread_id = match thread.str_at("id") {
+        .Some(x) => x.clone()
+        .None => { fail gasho.codex.rpc.other("Codex が ${a.method} に正しく答えませんでした。") }
+    }
+    let now = gasho.time.now_ms()
+    let serial: u64 = 0
+    s.inner.with_mutex { mut i =>
+        let k = add_thread(mut i, thread_id, a.cwd, a.name.clone(), now, a.account)
+        // Only a thread started here without a name is named after its first message.
+        i.threads[k].auto_name = a.method == "thread/start" && match a.name { .Some(n) => n.is_empty(), .None => true }
+        i.threads[k].apply_thread(thread, a.answer)
+        i.threads[k].info.launched_by = a.launched_by.clone()
+        i.threads[k].info.profile = if a.chat { .Some(gasho.proto.SessionProfile.Chat) } else { .None }
+        i.threads[k].tools = a.tools
+        i.threads[k].subtask = a.subtask.clone()
+        i.threads[k].usage = .Some(a.usage.clone())
+        serial = i.threads[k].serial
+    }
+    if a.tell_codex {
+        if a.name is .Some(n) {
+            if !n.is_empty() {
+                match try rpc.request("thread/name/set", name_params(thread_id, n)) {
+                    .Ok(_) => {}
+                    .Err(e) => gasho.util.log("could not name the thread $thread_id ${e.message}")
+                }
+            }
+        }
+    }
+    let _ = s.describe(thread_id, serial)
+    s.save()
+    s.changed()
+    thread_id
+}
+
+/// adopt, then the key of the screen tools of `mcp` bound to the thread.
+priv fn Sessions.adopt_keyed(s: Sessions, rpc: gasho.codex.rpc.Rpc, mcp: Option<gasho.session_args.GashoMcp>, a: Adopt) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let id = s.adopt(rpc, a)?
+    if mcp is .Some(m) {
+        if m.key() is .Some(key) { s.say(Happened.BindKey { key: key.clone(), id: id.clone() }) }
+    }
+    id
+}
+
+/// The developer instructions a thread in `cwd` starts with: the person's own and then `rule`. None when their config
+/// cannot be read: the thread then starts without the rule rather than without theirs.
+priv fn developer_instructions(cwd: str, config: Option<gasho.json.Value>, why: str, rule: str) -> Option<str> needs { std.sys.Stdio, std.sys.Clock } {
+    match config {
+        .Some(r) => {
+            match gasho.codex.map.at2(r, "config", "developer_instructions") {
+                .Some(v) => match v {
+                    .Str(own) => if gasho.js.trim(own).is_empty() { .Some(rule.clone()) } else { .Some("$own\n\n$rule") }
+                    _ => .Some(rule.clone())
+                }
+                .None => .Some(rule.clone())
+            }
+        }
+        .None => {
+            gasho.util.log("could not read Codex's config for $cwd, so its thread starts without Gasho's rule $why")
+            .None
+        }
+    }
+}
+
+/// Starts a thread.
+pub fn Sessions.launch(s: Sessions, a: Launch) -> ThreadStarted needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    s.hold()
+    let r = try s.launch_held(a)
+    s.unhold()
+    match r {
+        .Ok(t) => t
+        .Err(e) => { fail e }
+    }
+}
+
+priv fn Sessions.launch_held(s: Sessions, a: Launch) -> ThreadStarted needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let account = match a.account { .Some(x) => x.clone(), .None => s.default_account() }
+    let rpc = s.ensure(account)?
+    let r = try s.launch_on(rpc, a, account)
+    rpc.release()
+    match r {
+        .Ok(t) => t
+        .Err(e) => { fail e }
+    }
+}
+
+priv fn Sessions.launch_on(s: Sessions, rpc: gasho.codex.rpc.Rpc, a: Launch, account: str) -> ThreadStarted needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let defaults: Option<gasho.proto.AgentDefault> = if a.options.subtask.is_none() { a.defaults.clone() } else { .None }
+    // A model and an effort level asked for go before the default ones.
+    let asked = a.model.clone()
+    let model: Option<str> = match asked { .Some(m) => .Some(m.clone()), .None => match defaults { .Some(d) => d.model.clone(), .None => .None } }
+    let default_effort: Option<str> = if a.effort.is_none() { match defaults { .Some(d) => d.effort.clone(), .None => .None } } else { .None }
+    let warning: Option<str> = .None
+    let own_effort: Option<str> = .None
+    // config/read is read once here; what else the thread starts with from the person's config takes this too.
+    let config: Option<gasho.json.Value> = .None
+    let config_error = ""
+    match try read_config(rpc, a.cwd) {
+        .Ok(c) => { config = .Some(move c) }
+        .Err(e) => { config_error = e.message.clone() }
+    }
+    if a.effort.is_some() || model.is_some() || default_effort.is_some() {
+        // Codex takes any word and fails the turn on one its model does not have: what it offers is read first.
+        let offer: Option<Vec<gasho.codex.map.CodexModel>> = .None
+        let offer_error = config_error.clone()
+        if config.is_some() {
+            match try list_models(rpc) {
+                .Ok(models) => { offer = .Some(move models) }
+                .Err(e) => { offer_error = e.message.clone() }
+            }
+        }
+        match offer {
+            .Some(models) => {
+                if asked is .Some(m) {
+                    let ids: Vec<str> = Vec.new()
+                    for x in models { ids.push(x.id.clone()) }
+                    if model_problem("Codex", m, ids) is .Some(problem) { fail gasho.codex.rpc.other(problem) }
+                }
+                let configured: Option<str> = match config {
+                    .Some(c) => match gasho.codex.map.at2(c, "config", "model") { .Some(v) => v.as_str(), .None => .None }
+                    .None => .None
+                }
+                let u = usable(models, configured.clone(), model.clone(), default_effort.clone())
+                model = u.model.clone()
+                default_effort = u.effort.clone()
+                warning = u.warning.clone()
+                if a.effort is .Some(e) {
+                    let on: Option<str> = match model { .Some(m) => .Some(m.clone()), .None => configured.clone() }
+                    if effort_problem(models, on, e) is .Some(problem) { fail gasho.codex.rpc.other(problem) }
+                }
+                // Without a level, Codex would take the one of the person's config.
+                if a.options.subtask.is_some() {
+                    for m in models {
+                        if model == .Some(m.id.clone()) { own_effort = m.default_effort.clone() }
+                    }
+                }
+            }
+            .None => {
+                if a.effort.is_some() || asked.is_some() {
+                    match asked {
+                        .Some(m) => { fail gasho.codex.rpc.other("モデル「$m」があるかを確かめられませんでした：$offer_error") }
+                        .None => { fail gasho.codex.rpc.other(offer_error) }
+                    }
+                }
+                // The defaults go as they are, rather than a launch failing on them.
+                gasho.util.log("could not check the defaults of Codex $offer_error")
+            }
+        }
+    }
+    // The rule, and the model and effort level: approvals and the sandbox are as the person set them up for Codex.
+    let params = gasho.json.object_new()
+    params.set_str("cwd", a.cwd)
+    if model is .Some(m) { params.set_str("model", m) }
+    let level: Option<str> = match a.effort {
+        .Some(e) => .Some(e.clone())
+        .None => match default_effort { .Some(e) => .Some(e.clone()), .None => own_effort.clone() }
+    }
+    if level is .Some(e) {
+        let c = gasho.json.object_new()
+        c.set_str("model_reasoning_effort", e)
+        params.set("config", move c)
+    }
+    // Gasho's MCP server and the rule on its tools: the thread keeps them. A chat has the web only.
+    let now = s.host.with_mutex { mut h => h.mcp_tools }
+    let tools = now.asked(a.options.no_screen, a.options.tables, a.options.g2rusl, a.options.orchestration)
+    if a.chat { tools = tools.without_screen() }
+    let mcp = s.server_of(tools, .None)
+    tools = match mcp { .Some(m) => m.tools, .None => gasho.mcp.Tools {} }
+    let rule: Option<str> = .None
+    if a.chat {
+        gasho.sessions.chat.codex_chat_params(mut params)
+        if tools.any() { rule = .Some(tools.rule()) }
+    } else {
+        let plugin_dir = s.host.with_mutex { mut h => h.plugin_dir.clone() }
+        rule = .Some(gasho.session_args.codex_instructions(plugin_dir, tools))
+    }
+    if a.options.subtask is .Some(sub) {
+        match config {
+            .Some(c) => subtask_params(sub, a.cwd, c, mut params)
+            .None => { fail gasho.codex.rpc.other(config_error) }
+        }
+    }
+    if rule is .Some(text) {
+        if developer_instructions(a.cwd, config.clone(), config_error, text) is .Some(d) { params.set_str("developerInstructions", d) }
+    }
+    if mcp is .Some(m) { m.add_to_codex(mut params) }
+    let r = rpc.request("thread/start", move params)?
+    let thread_id = s.adopt_keyed(rpc, mcp, Adopt { method: "thread/start".clone(), answer: move r, cwd: a.cwd.clone(), name: a.name.clone(), tell_codex: true, usage: gasho.codex.tokens.ThreadUsage.started(), launched_by: a.launched_by.clone(), chat: a.chat, tools: tools, subtask: a.options.subtask.clone(), account: account.clone() })?
+    ThreadStarted { thread_id: thread_id, warning: move warning }
+}
+
+/// Copies the session `source` (thread/fork): a new session in its folder, with its conversation so far.
+pub fn Sessions.fork(s: Sessions, source: str, name: str, account: Option<str>) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let cwd = ""
+    let own = ""
+    let usage: Option<gasho.sessions.tokens.Usage> = .None
+    let known = false
+    s.inner.with_mutex { mut i =>
+        if i.index_of(source) is .Some(k) {
+            known = true
+            cwd = i.threads[k].info.cwd.clone()
+            own = i.threads[k].account.clone()
+            if i.threads[k].usage is .Some(u) { usage = u.seen() }
+        }
+    }
+    if !known { fail gasho.codex.rpc.other(NO_SESSION) }
+    let account = match account { .Some(a) => a.clone(), .None => own.clone() }
+    s.hold()
+    let r = try s.fork_held(source, name, account, cwd, usage.clone())
+    s.unhold()
+    match r {
+        .Ok(id) => id
+        .Err(e) => { fail e }
+    }
+}
+
+priv fn Sessions.fork_held(s: Sessions, source: str, name: str, account: str, cwd: str, usage: Option<gasho.sessions.tokens.Usage>) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let rpc = s.ensure(account)?
+    let r = try s.fork_on(rpc, source, name, account, cwd, usage.clone())
+    rpc.release()
+    match r {
+        .Ok(id) => id
+        .Err(e) => { fail e }
+    }
+}
+
+priv fn Sessions.fork_on(s: Sessions, rpc: gasho.codex.rpc.Rpc, source: str, name: str, account: str, cwd: str, usage: Option<gasho.sessions.tokens.Usage>) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    // What the source had used when it was forked is carried over in the fork's total, and is not the fork's own.
+    let usage = match usage {
+        .Some(base) => gasho.codex.tokens.ThreadUsage.from_base(base.clone())
+        .None => gasho.codex.tokens.ThreadUsage.awaiting(Vec.new())
+    }
+    // A copy of a chat is a chat too; a copy of a thread with Gasho's MCP server has it too, as it has its rule.
+    let chat = s.is_chat(source)
+    let tools = s.tools_again(source)
+    let params = gasho.json.object_new()
+    params.set_str("threadId", source)
+    params.set("excludeTurns", gasho.json.Value.Bool(true))
+    if chat { gasho.sessions.chat.codex_chat_params(mut params) }
+    let subtask = s.keep_subtask(source, rpc, mut params)?
+    let mcp = s.add_mcp(tools, .None, mut params)
+    let r: gasho.json.Value = match try rpc.request("thread/fork", move params) {
+        .Ok(r) => r.clone()
+        .Err(e) => {
+            if is_rpc_failure(e, "no rollout found") { fail gasho.codex.rpc.other(NOTHING_SAID) }
+            fail e
+        }
+    }
+    let folder = match r.get("thread") {
+        .Some(t) => match t.str_at("cwd") { .Some(c) => c.clone(), .None => cwd.clone() }
+        .None => cwd.clone()
+    }
+    let id = s.adopt_keyed(rpc, mcp, Adopt { method: "thread/fork".clone(), answer: move r, cwd: move folder, name: .Some(name.clone()), tell_codex: true, usage: move usage, chat: chat, tools: tools, subtask: move subtask, account: account.clone() })?
+    let switched = false
+    s.inner.with_mutex { mut i =>
+        let from: gasho.managed.Switched = match i.index_of(source) { .Some(k) => i.threads[k].orchestration.clone(), .None => gasho.managed.Switched {} }
+        if i.index_of(id) is .Some(k) { i.threads[k].orchestration = from.clone() }
+        switched = !from.is_default()
+    }
+    if switched {
+        s.save()
+        s.changed()
+    }
+    id
+}
+
+/// Opens a thread that no session of Gasho has open again (thread/resume). `chat_folders`: the folders of the chats.
+pub fn Sessions.reopen(s: Sessions, thread_id: str, chat_folder: gasho.sessions.chat.ChatFolders, account: Option<str>) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    if s.has(thread_id) { return thread_id.clone() }
+    let account = match account { .Some(a) => a.clone(), .None => s.default_account() }
+    s.hold()
+    let r = try s.reopen_held(thread_id, chat_folder, account)
+    s.unhold()
+    match r {
+        .Ok(id) => id
+        .Err(e) => { fail e }
+    }
+}
+
+priv fn Sessions.reopen_held(s: Sessions, thread_id: str, chat_folder: gasho.sessions.chat.ChatFolders, account: str) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let rpc = s.ensure(account)?
+    let r = try s.reopen_on(rpc, thread_id, chat_folder, account)
+    rpc.release()
+    match r {
+        .Ok(id) => id
+        .Err(e) => { fail e }
+    }
+}
+
+priv fn unsubscribe(rpc: gasho.codex.rpc.Rpc, id: str) needs { gasho.c.C, std.sys.Stdio, std.sys.Clock } {
+    let p = gasho.json.object_new()
+    p.set_str("threadId", id)
+    match try rpc.request("thread/unsubscribe", move p) {
+        .Ok(_) => {}
+        .Err(e) => gasho.util.log("could not leave the thread $id ${e.message}")
+    }
+}
+
+priv fn Sessions.reopen_on(s: Sessions, rpc: gasho.codex.rpc.Rpc, thread_id: str, chat_folder: gasho.sessions.chat.ChatFolders, account: str) -> str needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let p = gasho.json.object_new()
+    p.set_str("threadId", thread_id)
+    let chat = false
+    match try rpc.request("thread/read", move p) {
+        .Ok(r) => {
+            if r.get("thread") is .Some(t) {
+                if t.str_at("cwd") is .Some(c) { chat = chat_folder.contains(c) }
+            }
+        }
+        .Err(e) => gasho.util.log("could not read the folder of the thread $thread_id ${e.message}")
+    }
+    let params = gasho.json.object_new()
+    params.set_str("threadId", thread_id)
+    params.set("excludeTurns", gasho.json.Value.Bool(true))
+    if chat { gasho.sessions.chat.codex_chat_params(mut params) }
+    let r: gasho.json.Value = match try rpc.request("thread/resume", move params) {
+        .Ok(r) => r.clone()
+        .Err(e) => {
+            if is_rpc_failure(e, "no rollout found") { fail gasho.codex.rpc.other(gasho.sessions.history.NO_RECORD) }
+            fail e
+        }
+    }
+    let thread = gasho.codex.map.get_or_null(r, "thread")
+    let cwd = thread.str_at("cwd") ?? "".clone()
+    // A chat's thread whose folder could not be read first was opened with the person's settings: it is left.
+    let unrestricted_chat = !chat && chat_folder.contains(cwd)
+    if unrestricted_chat || !gasho.fsx.is_dir(cwd) {
+        unsubscribe(rpc, thread_id)
+        if unrestricted_chat { fail gasho.codex.rpc.other("チャットの会話を、チャットの設定で開けませんでした。もう一度試してください。") }
+        fail gasho.codex.rpc.other("会話のフォルダーがありません：$cwd")
+    }
+    let name: Option<str> = .None
+    if gasho.sessions.history.codex_conversation(thread) is .Some(c) {
+        if c.title is .Some(t) { name = gasho.dialogs.title_name(t) }
+    }
+    // What it used before it was opened again is in the days counted for it already, and in what it reports first.
+    let days: Vec<gasho.codex.tokens.Day> = s.host.with_mutex { mut h =>
+        let found: Vec<gasho.codex.tokens.Day> = Vec.new()
+        for c in h.counted { if c.thread == thread_id { found = c.days.clone() } }
+        found
+    }
+    let usage = gasho.codex.tokens.ThreadUsage.awaiting(move days)
+    s.adopt(rpc, Adopt { method: "thread/resume".clone(), answer: move r, cwd: move cwd, name: move name, tell_codex: false, usage: move usage, chat: chat, tools: gasho.mcp.Tools {}, account: account.clone() })?
+}
+
+// ---- past threads -------------------------------------------------------------------------------------------------
+
+/// A folder's past threads, connecting to the app-server first.
+pub fn Sessions.past_threads(s: Sessions, folder: str, subfolders: bool, limit: u64) -> Vec<gasho.json.Value> needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let account = s.default_account()
+    let rpc = s.ensure(account)?
+    let r = try s.threads_listed(rpc, folder, subfolders, limit)
+    rpc.release()
+    match r {
+        .Ok(v) => v
+        .Err(e) => { fail e }
+    }
+}
+
+/// A folder's past threads for its past conversations, which do not wait on Codex for them: with the app-server
+/// connected, those it lists within `wait_ms`; else (or later), those listed the last time, while they are listed again
+/// in the background.
+pub fn Sessions.history(s: Sessions, folder: str, subfolders: bool, limit: u64, wait_ms: u64) -> Vec<gasho.json.Value> needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let account = s.default_account()
+    let connected = match s.rpc_of(account) {
+        .Some(r) => {
+            let open = r.open()
+            r.release()
+            open
+        }
+        .None => false
+    }
+    s.list_in_background(folder, subfolders, limit)
+    if connected {
+        let end = gasho.time.now_ms() + wait_ms.to_i64()
+        loop {
+            let running = s.inner.with_mutex { mut i => i.listing.contains((folder.clone(), subfolders)) }
+            if !running { break }
+            if gasho.time.now_ms() >= end { break }
+            std.sys.Clock.sleep(std.time.millis(5i64))
+        }
+    }
+    let listed = s.inner.with_mutex { mut i =>
+        let found: Vec<gasho.json.Value> = Vec.new()
+        for l in i.listed { if l.folder == folder && l.subfolders == subfolders { found = l.threads.clone() } }
+        found
+    }
+    s.not_open(listed, limit)
+}
+
+priv fn Sessions.not_open(s: Sessions, threads: Vec<gasho.json.Value>, limit: u64) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for t in threads {
+        if out.len() >= limit { break }
+        if t.str_at("id") is .Some(id) {
+            if !s.has(id) { out.push(t.clone()) }
+        }
+    }
+    move out
+}
+
+/// Lists a folder's past threads on a thread of its own, unless that is under way.
+priv fn Sessions.list_in_background(s: Sessions, folder: str, subfolders: bool, limit: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let start = false
+    s.inner.with_mutex { mut i =>
+        if !i.listing.contains((folder.clone(), subfolders)) {
+            i.listing.push((folder.clone(), subfolders))
+            start = true
+        }
+    }
+    if start { s.spawn_work(Work.List { folder: folder.clone(), subfolders: subfolders, limit: limit }) }
+}
+
+pub fn Sessions.list_job(s: Sessions, folder: str, subfolders: bool, limit: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let listed = s.list_now(folder, subfolders, limit)
+    s.inner.with_mutex { mut i =>
+        let running: Vec<(str, bool)> = Vec.new()
+        for l in i.listing { if !(l.0 == folder && l.1 == subfolders) { running.push((l.0.clone(), l.1)) } }
+        i.listing = move running
+        if listed is .Some(threads) {
+            let kept: Vec<Listed> = Vec.new()
+            for l in i.listed { if !(l.folder == folder && l.subfolders == subfolders) { kept.push(l.clone()) } }
+            kept.push(Listed { folder: folder.clone(), subfolders: subfolders, threads: threads.clone() })
+            i.listed = move kept
+        }
+    }
+    s.leave_if_unused()
+}
+
+priv fn Sessions.list_now(s: Sessions, folder: str, subfolders: bool, limit: u64) -> Option<Vec<gasho.json.Value>> needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let account = s.default_account()
+    let found: Vec<gasho.codex.rpc.Rpc> = Vec.new()
+    match s.rpc_of(account) {
+        .Some(r) => { if r.open() { found.push(move r) } else { r.release() } }
+        .None => {}
+    }
+    if found.is_empty() {
+        let failed = s.inner.with_mutex { mut i => i.list_failed_at }
+        if failed is .Some(at) {
+            if gasho.time.now_ms() - at < LIST_RETRY_AFTER {
+                drop_found(move found)
+                return .None
+            }
+        }
+        match try s.ensure(account) {
+            .Ok(rpc) => found.push(move rpc)
+            .Err(e) => {
+                gasho.util.log("cannot reach Codex's app-server to list its threads ${e.message}")
+                let now = gasho.time.now_ms()
+                s.inner.with_mutex { mut i => i.list_failed_at = .Some(now) }
+            }
+        }
+    }
+    let out: Option<Vec<gasho.json.Value>> = .None
+    match found.try_pop() {
+        .Some(rpc) => {
+            match try s.threads_listed(rpc, folder, subfolders, limit) {
+                .Ok(threads) => { out = .Some(threads.clone()) }
+                .Err(e) => gasho.util.log("could not list Codex's threads in $folder ${e.message}")
+            }
+            rpc.release()
+        }
+        .None => {}
+    }
+    drop_found(move found)
+    move out
+}
+
+priv fn drop_found(move v: Vec<gasho.codex.rpc.Rpc>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move r => r.release() })
+    }
+}
+
+/// The threads Codex keeps in `folder` that no session of Gasho has open, the last used first.
+priv fn Sessions.threads_listed(s: Sessions, rpc: gasho.codex.rpc.Rpc, folder: str, subfolders: bool, limit: u64) -> Vec<gasho.json.Value> needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    let read: u64 = 0
+    let cursor: Option<str> = .None
+    while out.len() < limit && read < MAX_THREADS_READ {
+        let params = gasho.json.object_new()
+        params.set_str("sortKey", "updated_at")
+        params.set("limit", gasho.json.num(THREADS_PAGE.to_i64()))
+        if !subfolders { params.set_str("cwd", folder) }
+        if cursor is .Some(c) { params.set_str("cursor", c) }
+        let r = rpc.request("thread/list", move params)?
+        let page = gasho.codex.map.list_at(r, "data")
+        read += page.len()
+        for thread in page {
+            let open = match thread.str_at("id") { .Some(id) => s.has(id), .None => true }
+            let inside = match thread.str_at("cwd") { .Some(cwd) => gasho.sessions.history.in_folder(cwd, folder, subfolders), .None => false }
+            if !open && inside && out.len() < limit { out.push(thread.clone()) }
+        }
+        cursor = next_cursor(r)
+        if cursor.is_none() { break }
+    }
+    move out
+}
+
+// ---- leaving ------------------------------------------------------------------------------------------------------
+
+/// What `leave` took: the connection, whether the app-server is to be stopped, and how many turns were under way.
+priv struct Leaving {
+    stop: bool
+    active: u64
+}
+
+/// Leaves the app-server of `account` (see left, which finishes it): the threads that run with it are as on a connection
+/// that ended, and one whose turn was under way is told, once loaded again, that it stopped for a switch.
+priv fn leave_locked(mut i: Inner, account: str) -> Leaving {
+    let active: u64 = 0
+    for k in 0..i.threads.len() {
+        if i.threads[k].account != account { continue }
+        if i.threads[k].hibernated.is_some() {
+            i.threads[k].waking = false
+            continue
+        }
+        if i.threads[k].active() {
+            active += 1
+            let _ = i.switched.insert(i.threads[k].info.session_id.clone())
+            i.threads[k].was_active = true
+        }
+        i.threads[k].info.status = .Unknown
+        i.threads[k].pending.clear()
+        i.threads[k].turn_id = .None
+        i.threads[k].resume_timer = 0
+    }
+    let k = i.server(account)
+    let stop = i.servers[k].started_here
+    i.servers[k].started_here = false
+    if stop { i.servers[k].stopping = true }
+    Leaving { stop: stop, active: active }
+}
+
+/// Closes the connection that `leave` took, and stops the app-server.
+priv fn Sessions.left(s: Sessions, account: str, stop: bool, why: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    match s.take_link(account) {
+        .Some(rpc) => {
+            rpc.close()
+            rpc.release()
+        }
+        .None => {}
+    }
+    if stop {
+        gasho.util.log("stopping the app-server of Codex's account $account, $why")
+        s.stop_server(account)
+        s.inner.with_mutex { mut i =>
+            let k = i.server(account)
+            i.servers[k].stopping = false
+        }
+    }
+}
+
+/// Leaves the default account's app-server when no session of Codex uses it, and nothing else is under way that needs
+/// it; stops it too when gasho-daemon started it, as only Gasho would have.
+pub fn Sessions.leave_if_unused(s: Sessions) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let account = s.default_account()
+    let connected = match s.rpc_of(account) {
+        .Some(r) => {
+            r.release()
+            true
+        }
+        .None => false
+    }
+    if !connected { return }
+    let leaving: Option<bool> = .None
+    s.inner.with_mutex { mut i =>
+        let opening = false
+        for v in i.servers { if v.account == account && v.opening { opening = true } }
+        if !i.uses(account) && i.listing.is_empty() && i.holds == 0 && !opening {
+            let l = leave_locked(mut i, account)
+            leaving = .Some(l.stop)
+        }
+    }
+    if leaving is .Some(stop) { s.left(account, stop, "which no session of Codex uses") }
+}
+
+/// Stops the app-servers of the accounts other than the default that no session of Codex has run with for a while (those
+/// gasho-daemon started; it leaves the others).
+pub fn Sessions.stop_idle(s: Sessions) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let fallback = s.default_account()
+    let idle = s.host.with_mutex { mut h => h.idle_stop_ms }
+    let now = gasho.time.now_ms()
+    let connected: Vec<str> = Vec.new()
+    s.links.with_mutex { mut links =>
+        for k in 0..links.len() { connected.push(links[k].account.clone()) }
+    }
+    let gone: Vec<(str, bool)> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        let accounts: Vec<str> = Vec.new()
+        for v in i.servers { if v.account != fallback { accounts.push(v.account.clone()) } }
+        for account in accounts {
+            let used = i.uses(account) || i.holds > 0
+            let k = i.server(account)
+            // One that an earlier gasho-daemon started has no connection until a thread needs it.
+            if used || i.servers[k].opening || (!connected.contains(account) && !i.servers[k].started_here) {
+                i.servers[k].unused_since = .None
+                continue
+            }
+            let since = i.servers[k].unused_since ?? now
+            i.servers[k].unused_since = .Some(since)
+            if now - since < idle { continue }
+            i.servers[k].unused_since = .None
+            let l = leave_locked(mut i, account)
+            gone.push((account.clone(), l.stop))
+        }
+    }
+    for g in gone { s.left(g.0, g.1, "as no session of Codex runs with its account") }
+}
+
+/// Leaves the app-server of an account that is being logged out. Gives how many of their turns were under way.
+pub fn Sessions.stop_account(s: Sessions, account: str) -> u64 needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    loop {
+        let opening = s.inner.with_mutex { mut i =>
+            let found = false
+            for v in i.servers { if v.account == account && v.opening { found = true } }
+            found
+        }
+        if !opening { break }
+        std.sys.Clock.sleep(std.time.millis(5i64))
+    }
+    let known = false
+    let stop = false
+    let active: u64 = 0
+    s.inner.with_mutex { mut i =>
+        for v in i.servers { if v.account == account { known = true } }
+        if known {
+            let l = leave_locked(mut i, account)
+            stop = l.stop
+            active = l.active
+        }
+    }
+    if !known { return 0 }
+    s.left(account, stop, "as its account is logged out")
+    s.changed()
+    active
+}
+
+/// The sessions that ran with the account `from` run with `to` from now on.
+pub fn Sessions.move_account(s: Sessions, from: str, to: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let rpc: Vec<gasho.codex.rpc.Rpc> = Vec.new()
+    match s.rpc_of(to) {
+        .Some(r) => { if from != to && r.open() { rpc.push(move r) } else { r.release() } }
+        .None => {}
+    }
+    let connected = !rpc.is_empty()
+    let moved = false
+    let threads: Vec<(str, u64)> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        for k in 0..i.threads.len() {
+            if i.threads[k].account != from { continue }
+            i.threads[k].account = to.clone()
+            moved = true
+            if connected && i.threads[k].needs_connection() {
+                if i.threads[k].hibernated.is_some() { i.threads[k].waking = true }
+                threads.push((i.threads[k].info.session_id.clone(), i.threads[k].serial))
+            }
+        }
+    }
+    if !moved {
+        drop_found(move rpc)
+        return
+    }
+    s.save()
+    s.changed()
+    match rpc.try_pop() {
+        .Some(r) => {
+            for t in threads { s.spawn_work(Work.Resume { rpc: r.share(), id: t.0.clone(), serial: t.1 }) }
+            r.release()
+            drop_found(move rpc)
+            return
+        }
+        .None => {}
+    }
+    drop_found(move rpc)
+    let needed = s.inner.with_mutex { mut i =>
+        let found = false
+        for t in i.threads { if t.account == to && t.needs_connection() { found = true } }
+        found
+    }
+    if needed { s.connect_in_background(to) }
+}
+
+/// Leaves the app-servers as gasho-daemon ends: they run on, with their turns, for the gasho-daemon that starts next.
+pub fn Sessions.detach_all(s: Sessions) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let accounts: Vec<str> = Vec.new()
+    s.links.with_mutex { mut links =>
+        for k in 0..links.len() { accounts.push(links[k].account.clone()) }
+    }
+    for a in accounts {
+        match s.take_link(a) {
+            .Some(rpc) => {
+                rpc.close()
+                rpc.release()
+            }
+            .None => {}
+        }
+    }
+    let working = s.inner.with_mutex { mut i =>
+        let found = false
+        for t in i.threads { if t.active() || t.was_active { found = true } }
+        found
+    }
+    // What the browsers were told of the turns under way.
+    if working { s.save() }
+}
+
+// ---- hibernating --------------------------------------------------------------------------------------------------
+
+/// Leaves the threads that nobody has used for `after_ms`, so that the app-server unloads them.
+pub fn Sessions.hibernate_idle(s: Sessions, after_ms: i64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let now = gasho.time.now_ms()
+    let open: Vec<str> = Vec.new()
+    s.links.with_mutex { mut links =>
+        for k in 0..links.len() { if links[k].rpc.open() { open.push(links[k].account.clone()) } }
+    }
+    let ready: Vec<(str, u64, str)> = Vec.new()
+    s.inner.with_mutex { mut i =>
+        for k in 0..i.threads.len() {
+            if i.threads[k].may_hibernate(now, after_ms) && open.contains(i.threads[k].account) {
+                i.threads[k].hibernated = .Some(now)
+                i.threads[k].leaving = true
+                ready.push((i.threads[k].info.session_id.clone(), i.threads[k].serial, i.threads[k].account.clone()))
+            }
+        }
+    }
+    if ready.is_empty() { return }
+    s.changed()
+    for r in ready {
+        match s.rpc_of(r.2) {
+            .Some(rpc) => {
+                unsubscribe(rpc, r.0)
+                rpc.release()
+            }
+            .None => {}
+        }
+        gasho.util.log("hibernated Codex's thread ${r.0}")
+        // An input that came meanwhile waited for this.
+        let wake = false
+        s.inner.with_mutex { mut i =>
+            if i.find(r.0, r.1) is .Some(k) {
+                i.threads[k].leaving = false
+                wake = i.threads[k].waking || !i.threads[k].queue.is_empty()
+            }
+        }
+        if wake { s.wake_now(r.0, r.1) }
+    }
+    s.save()
+    s.changed()
+}
+
+/// `session.wake`, or an input to a hibernated thread: loads it again, once however often it is asked for.
+pub fn Sessions.wake(s: Sessions, session_id: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let serial: Option<u64> = .None
+    s.inner.with_mutex { mut i =>
+        if i.index_of(session_id) is .Some(k) {
+            if i.threads[k].hibernated.is_some() && !i.threads[k].waking {
+                i.threads[k].waking = true
+                i.threads[k].resume_error = .None
+                // Once it has been left (hibernate_idle).
+                if !i.threads[k].leaving { serial = .Some(i.threads[k].serial) }
+            }
+        }
+    }
+    if serial is .Some(n) {
+        s.changed()
+        s.wake_now(session_id, n)
+    }
+}
+
+pub fn Sessions.wake_now(s: Sessions, id: str, serial: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let mine = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            i.threads[k].waking = true
+            mine = true
+        }
+    }
+    if !mine { return }
+    s.changed()
+    s.spawn_work(Work.Wake { id: id.clone(), serial: serial })
+}
+
+pub fn Sessions.wake_thread(s: Sessions, id: str, serial: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let account = s.inner.with_mutex { mut i =>
+        match i.find(id, serial) { .Some(k) => i.threads[k].account.clone(), .None => "".clone() }
+    }
+    match try s.ensure(account) {
+        .Ok(rpc) => {
+            // The connection opened just now may have loaded it already.
+            let still = s.inner.with_mutex { mut i =>
+                match i.find(id, serial) { .Some(k) => i.threads[k].hibernated.is_some() && i.threads[k].waking, .None => false }
+            }
+            if still { s.resume(rpc, id, serial) }
+            rpc.release()
+        }
+        .Err(e) => {
+            gasho.util.log("could not load the thread $id ${e.message}")
+            s.wake_failed(id, serial, e.message)
+        }
+    }
+}
+
+/// The thread stays hibernated and keeps the inputs sent to it; the screen says why, and can try again.
+pub fn Sessions.wake_failed(s: Sessions, id: str, serial: u64, why: str) {
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            i.threads[k].waking = false
+            i.threads[k].resume_error = .Some("Codex のスレッドを読み込み直せませんでした：$why")
+        }
+    }
+    s.changed()
+}
+
+// ---- folders ------------------------------------------------------------------------------------------------------
+
+/// Reads again what is known of the sessions' folders.
+pub fn Sessions.refresh_details(s: Sessions) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let threads = s.inner.with_mutex { mut i =>
+        let out: Vec<(str, u64)> = Vec.new()
+        for t in i.threads { out.push((t.info.session_id.clone(), t.serial)) }
+        out
+    }
+    let changed = false
+    for t in threads { if s.describe(t.0, t.1) { changed = true } }
+    if changed { s.changed() }
+}
+
+/// Whether what is known of the folder changed.
+pub fn Sessions.describe(s: Sessions, id: str, serial: u64) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let cwd = ""
+    let mine = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            cwd = i.threads[k].info.cwd.clone()
+            mine = true
+        }
+    }
+    if !mine { return false }
+    let folder: Option<Folder> = .None
+    let git = false
+    s.host.with_mutex { mut h =>
+        match h.describing {
+            .Git => { git = true }
+            .Fixed(f) => { folder = .Some(f.clone()) }
+            .Nothing => {}
+        }
+    }
+    if git {
+        folder = .Some(Folder { github: gasho.git.github_repo_of(cwd), repos: gasho.git.nested_repos(cwd), worktree: gasho.git.worktree_of(cwd), git_branch: gasho.git.branch_of(cwd) })
+    }
+    let f = match move folder { .Some(f) => move f, .None => { return false } }
+    let changed = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            let before = gasho.json.write(gasho.proto.SessionInfo.write(i.threads[k].info))
+            i.threads[k].info.github = f.github.clone()
+            i.threads[k].info.repos = f.repos.clone()
+            i.threads[k].info.worktree = f.worktree.clone()
+            i.threads[k].info.git_branch = f.git_branch.clone()
+            changed = gasho.json.write(gasho.proto.SessionInfo.write(i.threads[k].info)) != before
+        }
+    }
+    changed
+}
+
+pub fn Sessions.forget(s: Sessions, id: str, serial: u64, reason: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let cwd: Option<str> = .None
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            cwd = .Some(i.threads[k].info.cwd.clone())
+            let _ = try i.threads.remove(k)
+            let kept: Vec<Agent> = Vec.new()
+            for a in i.agents { if a.parent != id { kept.push(a.clone()) } }
+            i.agents = move kept
+        }
+    }
+    let cwd = match move cwd { .Some(c) => move c, .None => { return } }
+    s.save()
+    s.emit(id, cwd, "SessionEnd", .Some(reason.clone()), .None)
+    s.changed()
+}

@@ -5,7 +5,7 @@
 // The tests of codex_rpc/tests.rs.
 namespace gasho.codex.rpc
 
-priv fn connected(socket: str, heard: std.sync.Sink<Incoming>) -> Option<Connected> needs { std.sys.Fs, std.sys.Unix, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, gasho.native.Native, gasho.c.C } {
+priv fn connected(socket: str, heard: std.sync.Sink<Incoming>) -> Option<Connected> needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
     match try connect(socket, "0.0.0", Hear.Channel(heard.share())) {
         .Ok(c) => .Some(move c)
         .Err(_) => .None
@@ -55,7 +55,7 @@ priv fn heard_until(ch: std.sync.Channel<Incoming>, mut got: Vec<str>, n: u64) n
 
 // Rust: it_introduces_itself_then_asks_and_gets_the_answer_or_the_error
 test "it introduces itself then asks and gets the answer or the error" {
-    provide { std.sys.SystemFs, std.sys.Unix.Live, std.sys.Threads.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, gasho.native.Native, gasho.c.C } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-rpc-")?
         let fake = gasho.codex.fake.Fake.start("${dir.path()}/s.sock")
         let ch = std.sync.Channel.unbounded<Incoming>()
@@ -82,7 +82,7 @@ test "it introduces itself then asks and gets the answer or the error" {
 
 // Rust: what_the_app_server_says_and_asks_is_heard_and_an_ended_connection_fails_what_waits
 test "what the app-server says and asks is heard and an ended connection fails what waits" {
-    provide { std.sys.SystemFs, std.sys.Unix.Live, std.sys.Threads.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Null, gasho.native.Native, gasho.c.C } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-rpc-")?
         let fake = gasho.codex.fake.Fake.start("${dir.path()}/s.sock")
         let ch = std.sync.Channel.unbounded<Incoming>()
