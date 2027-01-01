@@ -5649,7 +5649,11 @@ fn file_uri(path: &str) -> String {
     let mut uri = String::from("file://");
     let path = if cfg!(windows) {
         let path = path.replace('\\', "/");
-        path.strip_prefix("//").map_or_else(|| format!("/{path}"), String::from)
+        match path.strip_prefix("//") {
+            Some(share) => share.to_string(),
+            None if path.starts_with('/') => path,
+            None => format!("/{path}"),
+        }
     } else {
         path.to_string()
     };

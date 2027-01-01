@@ -228,7 +228,7 @@ impl Drop for Pty {
 
 /// The environment as CreateProcessW takes it: NAME=value, each with a 0 at its end, in the order of the names, and
 /// one more 0.
-fn block(env: &[(String, String)]) -> io::Result<Vec<u16>> {
+pub(super) fn block(env: &[(String, String)]) -> io::Result<Vec<u16>> {
     let mut vars: Vec<(String, &str, &str)> = Vec::new();
     for (k, v) in env {
         if k.is_empty() || k.contains('\0') || v.contains('\0') {
@@ -265,7 +265,7 @@ const SPACE: u16 = b' ' as u16;
 
 /// The program to start and its command line, with a 0 at its end: for a .cmd or .bat file, cmd.exe with what runs it.
 /// As std's Command makes them (library/std/src/sys/args/windows.rs), which takes no terminal.
-fn command_line(file: &Path, args: &[&OsStr]) -> io::Result<(OsString, Vec<u16>)> {
+pub(super) fn command_line(file: &Path, args: &[&OsStr]) -> io::Result<(OsString, Vec<u16>)> {
     if args.iter().any(|a| a.encode_wide().any(|c| c == 0)) {
         return Err(invalid("an argument with a 0"));
     }

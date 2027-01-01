@@ -27,9 +27,10 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CreateEventW, EVENT_MODIFY_STATE, INFINITE,
-    OpenEventW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    QueryFullProcessImageNameW, SetEvent, TerminateProcess, WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateEventW,
+    CreateProcessW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, OpenProcess, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    STARTUPINFOW, SetEvent, TerminateProcess, WaitForSingleObject,
 };
 
 use super::security::Private;
@@ -139,8 +140,22 @@ fn lead(pid: u32, process: RawHandle) -> io::Result<()> {
 /// Without a window, and apart from Ctrl+C in the terminal this process may run in.
 const GROUP: u32 = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
 
+/// Keeps what this process starts from getting its own standard input and output beside the ones it is given: what
+/// reads this one's output would wait for that one to end. (Command makes a copy of its own of one that is passed on.)
+fn keep_stdio() {
+    for h in [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ] {
+        // SAFETY: changes only whether what this process starts gets the handle; one that is none is refused.
+        unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
 /// Starts `c` in a process group of its own, which `signal_group` ends as a whole.
 pub fn spawn_group(c: &mut std::process::Command) -> io::Result<std::process::Child> {
+    keep_stdio();
     let mut child = c.creation_flags(GROUP).spawn()?;
     if let Err(e) = lead(child.id(), child.as_raw_handle()) {
         let _ = child.kill();
@@ -152,6 +167,7 @@ pub fn spawn_group(c: &mut std::process::Command) -> io::Result<std::process::Ch
 /// As `spawn_group`.
 #[cfg(feature = "tokio")]
 pub fn spawn_group_async(c: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
+    keep_stdio();
     let mut child = c.creation_flags(GROUP).spawn()?;
     let led = match (child.id(), child.raw_handle()) {
         (Some(pid), Some(process)) => lead(pid, process),
@@ -168,6 +184,7 @@ pub fn spawn_group_async(c: &mut tokio::process::Command) -> io::Result<tokio::p
 /// may be in.
 #[cfg(feature = "tokio")]
 pub fn spawn_session(c: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
+    keep_stdio();
     match c.creation_flags(GROUP | CREATE_BREAKAWAY_FROM_JOB).spawn() {
         // The job this process is in lets nothing out: then it is as it can be.
         Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => spawn_group_async(c),
@@ -186,23 +203,50 @@ pub fn spawn_session(c: &mut tokio::process::Command) -> io::Result<tokio::proce
     }
 }
 
-/// Starts `c` for good: without a window, out of the job this process may be in, and with nothing of this process's
-/// (what reads this one's output would wait for it to end).
-pub fn spawn_apart(c: &mut std::process::Command) -> io::Result<std::process::Child> {
-    use std::process::Stdio;
-    for h in [
-        std::io::stdin().as_raw_handle(),
-        std::io::stdout().as_raw_handle(),
-        std::io::stderr().as_raw_handle(),
-    ] {
-        // SAFETY: changes only whether what this process starts gets the handle; one that is none is refused.
-        unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
+/// Starts `c` for good: without a window, out of the job this process may be in, and with no handle of this process's,
+/// its own or one it was given itself: PowerShell gives what it runs the pipe its own output goes to, and what reads
+/// that would wait for all that have it to end. Of `c`, its program (a whole path), arguments, folder and variables are
+/// taken. Returns its process number.
+pub fn spawn_apart(c: &std::process::Command) -> io::Result<u32> {
+    let args: Vec<&OsStr> = c.get_args().collect();
+    let (application, mut line) = super::pty::command_line(Path::new(c.get_program()), &args)?;
+    let text = |s: &OsStr| s.to_string_lossy().into_owned();
+    let mut env: Vec<(String, String)> = std::env::vars_os().map(|(k, v)| (text(&k), text(&v))).collect();
+    for (k, v) in c.get_envs() {
+        env.retain(|(name, _)| !same_variable(name, &text(k)));
+        env.extend(v.map(|v| (text(k), text(v))));
     }
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-    match c.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
+    let environment = super::pty::block(&env)?;
+    let application = wide(application);
+    let cwd = c.get_current_dir().map(wide);
+    // SAFETY: a struct of numbers and of empty places.
+    let mut start: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    start.cb = size_of::<STARTUPINFOW>() as u32;
+    let mut begin = |flags: u32| -> io::Result<u32> {
+        // SAFETY: as above.
+        let mut started: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: every text ends with a 0 (the environment with two), and everything lives through the call.
+        done(unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                flags,
+                environment.as_ptr().cast(),
+                cwd.as_ref().map_or(null(), |c| c.as_ptr()),
+                &start,
+                &mut started,
+            )
+        })?;
+        drop((owned(started.hThread), owned(started.hProcess)));
+        Ok(started.dwProcessId)
+    };
+    let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT;
+    match begin(flags | CREATE_BREAKAWAY_FROM_JOB) {
         // As in spawn_session.
-        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => c.creation_flags(flags).spawn(),
+        Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => begin(flags),
         r => r,
     }
 }
@@ -537,4 +581,30 @@ pub fn running_programs() -> io::Result<String> {
         }
     }
     Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What installs gasho-daemon ends for who reads its output, whatever it was given and whatever it started.
+    #[test]
+    fn what_is_started_apart_holds_nothing_of_this_process() {
+        use std::io::Read;
+        let (mut read, write) = io::pipe().unwrap();
+        // SAFETY: a handle of this test's own.
+        assert!(unsafe { SetHandleInformation(write.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } != 0);
+        let root = std::env::var_os("SystemRoot").unwrap();
+        let mut c = std::process::Command::new(Path::new(&root).join(r"System32\ping.exe"));
+        c.args(["-n", "60", "127.0.0.1"]);
+        let pid = spawn_apart(&c).unwrap() as i32;
+        drop(write);
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(read.read(&mut [0; 1]).unwrap_or(0)));
+        let ended = told.recv_timeout(std::time::Duration::from_secs(10));
+        let ran = is_alive(pid);
+        signal(pid, SIGKILL);
+        assert!(ran, "it goes on");
+        assert_eq!(ended, Ok(0), "the pipe ends though it goes on");
+    }
 }

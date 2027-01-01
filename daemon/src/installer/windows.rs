@@ -89,7 +89,7 @@ pub fn activate(file: &Path) -> Result<(), String> {
     stop(file.parent().unwrap_or(Path::new("")))?;
     let mut c = std::process::Command::new(&service);
     c.arg(file).current_dir(crate::util::home_dir());
-    process::spawn_apart(&mut c).map_err(|e| format!("{}: {e}", service.display()))?;
+    process::spawn_apart(&c).map_err(|e| format!("{}: {e}", service.display()))?;
     Ok(())
 }
 
@@ -189,7 +189,7 @@ fn remove_later(file: &Path) {
         .env("GASHO_PID", std::process::id().to_string())
         .env("GASHO_FILE", file)
         .current_dir(std::env::temp_dir());
-    let _ = process::spawn_apart(&mut c);
+    let _ = process::spawn_apart(&c);
 }
 
 #[cfg(test)]
