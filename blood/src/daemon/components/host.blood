@@ -762,6 +762,32 @@ fn Host.compiled(mut h: Host, tag: u64, component: u64, error: Option<str>) need
     if next is .Some(t) { h.compile(t) }
 }
 
+/// Which export of a daemon part the component lacks, in the words the Rust version says (wasmtime's, and its own for
+/// methods), or none.
+pub fn missing_export(info: gasho.json.Value, revision: u32) -> Option<str> {
+    for name in ["lifecycle", "hooks"] {
+        if !exports_iface(info, "gasho:plugin/$name@") { return .Some("no exported instance named `gasho:plugin/$name@${gasho.wasm.WIT}`") }
+    }
+    if revision == 0 { return .Some("no exported instance named `gasho:plugin/ui@${gasho.wasm.WIT}`") }
+    if !exports_iface(info, "gasho:plugin/methods@") { return .Some("component に gasho:plugin/methods がありません。".clone()) }
+    if !exports_func(info, "gasho:plugin/methods@", "call") { return .Some("component に methods.call がありません。".clone()) }
+    .None
+}
+
+priv fn exports_func(info: gasho.json.Value, prefix: str, func: str) -> bool {
+    match info.get("exports") {
+        .Some(.Obj(m)) => {
+            let keys = m.keys_view()
+            let values = m.values_view()
+            for i in 0..keys.len() {
+                if keys[i].starts_with(prefix) && values[i].get(func).is_some() { return true }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
 /// The functions the component imports that a daemon part's host has. sessions.conversation is not stable.
 priv fn allowed_imports(info: gasho.json.Value) -> Vec<str> {
     let out: Vec<str> = Vec.new()
@@ -822,19 +848,9 @@ fn Host.instantiate(mut h: Host, plugin: str, serial: u64, component: u64, move 
             return
         }
     }
-    let missing: Option<str> = .None
-    if !exports_iface(info, "gasho:plugin/lifecycle@") {
-        missing = .Some("no export gasho:plugin/lifecycle".clone())
-    } else if !exports_iface(info, "gasho:plugin/methods@") {
-        missing = .Some("no export gasho:plugin/methods".clone())
-    } else if !exports_iface(info, "gasho:plugin/hooks@") {
-        missing = .Some("no export gasho:plugin/hooks".clone())
-    } else if revision == 0 {
-        missing = .Some("no export gasho:plugin/ui".clone())
-    }
-    if missing is .Some(m) {
+    if missing_export(info, revision) is .Some(m) {
         engine.component_free(component)
-        h.fail(plugin, version.key(), gasho.wasm.why("component を始められませんでした：$m"), false)
+        h.fail(plugin, version.key(), gasho.wasm.why(m), false)
         return
     }
     let config = gasho.wasm.instance_config(data_dir, .Some(allowed_imports(info)))

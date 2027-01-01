@@ -902,11 +902,11 @@ fn Host.instantiate(mut h: Host, plugin: str, serial: u64, component: u64, start
     }
     let missing: Option<str> = .None
     if !exports_iface(info, "gasho:plugin/lifecycle@") {
-        missing = .Some("no export gasho:plugin/lifecycle".clone())
+        missing = .Some("no exported instance named `gasho:plugin/lifecycle@${gasho.wasm.WIT}`")
     } else if !exports_iface(info, "gasho:plugin/methods@") {
-        missing = .Some("no export gasho:plugin/methods".clone())
+        missing = .Some("no exported instance named `gasho:plugin/methods@${gasho.wasm.WIT}`")
     } else if revision == 0 {
-        missing = .Some("no export gasho:plugin/ui".clone())
+        missing = .Some("no exported instance named `gasho:plugin/ui@${gasho.wasm.WIT}`")
     }
     let config = gasho.wasm.instance_config(start.data_dir, .Some(allowed_imports(info)))
     let inst = engine.instantiate(component, config)

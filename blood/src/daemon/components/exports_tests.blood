@@ -1,0 +1,24 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.daemon.components
+
+priv fn parsed(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v
+        .Err(_) => gasho.json.Value.Null
+    }
+}
+
+test "a component that lacks an export is told in the words the Rust version says" {
+    let all = parsed("{\"exports\":{\"gasho:plugin/lifecycle@2.2.0\":{},\"gasho:plugin/hooks@2.2.0\":{},\"gasho:plugin/methods@2.2.0\":{\"call\":{}}}}")
+    assert missing_export(all, 2u32) is .None
+    assert missing_export(all, 0u32) == .Some("no exported instance named `gasho:plugin/ui@2.2.0`".clone())
+    let none = parsed("{\"exports\":{}}")
+    assert missing_export(none, 2u32) == .Some("no exported instance named `gasho:plugin/lifecycle@2.2.0`".clone())
+    let bare = parsed("{\"exports\":{\"gasho:plugin/lifecycle@2.2.0\":{},\"gasho:plugin/hooks@2.2.0\":{}}}")
+    assert missing_export(bare, 2u32) == .Some("component に gasho:plugin/methods がありません。".clone())
+    let nocall = parsed("{\"exports\":{\"gasho:plugin/lifecycle@2.2.0\":{},\"gasho:plugin/hooks@2.2.0\":{},\"gasho:plugin/methods@2.2.0\":{}}}")
+    assert missing_export(nocall, 2u32) == .Some("component に methods.call がありません。".clone())
+}

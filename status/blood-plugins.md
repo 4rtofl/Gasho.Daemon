@@ -29,6 +29,7 @@ SPDX-License-Identifier: MPL-2.0
 
 - component の同期の import は、host のスレッドを 1 回ごとに往復する。負荷が高いと、画面への依頼が 30 ms の区切りをまたいで 2 通に分かれ、1 通 100 件の上限も通ごとになる
 - `wasm-check` の出力は、JSON のキーの順が違う（中身は同じ）
+- component に export が足りないときの文は、wasmtime の文（`no exported instance named …`）と methods の日本語の文に合わせた。export は instantiate の前に component の型で確かめるので、instantiate も失敗する component では、こちらの文が先に出る
 - 添付の取得で、200 以外の答えの本文が 8 MiB を超えると、HTTP の番号ではなく「大きすぎる」の文になる
 - 終了の前に、接続のスレッドが書き出すのを 200 ms 待つ（停止中の part の答えを届けるため。`daemon/daemon.blood`）
 
