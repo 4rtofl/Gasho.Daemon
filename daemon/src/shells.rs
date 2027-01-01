@@ -28,6 +28,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::log;
+use crate::managed::random_hex;
 use crate::terminal::{HostHello, TerminalStart, Terminals};
 
 /// The shells that may run on one working server at a time (those that exited and still show their end are not
@@ -66,11 +67,17 @@ fn clamp_size(cols: i64, rows: i64) -> (u16, u16) {
     (cols.clamp(2, 500) as u16, rows.clamp(1, 200) as u16)
 }
 
-/// The name of the shell of `cwd`: its terminal's socket and systemd scope.
+/// The name of the shell of `cwd`: its terminal's, and so its socket's. Its systemd scope's starts with it (scope_name).
 pub fn shell_name(cwd: &str) -> String {
     let hash = Sha256::digest(cwd.as_bytes());
     let hex: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
     format!("gasho-shell-{hex}")
+}
+
+/// The name of the systemd scope one start of the shell `name` runs in, another each time: what was started from the
+/// shell may run on after it, and keeps the scope, whose name no other can have meanwhile (4rtofl/Gasho.Epic#2200).
+fn scope_name(name: &str) -> String {
+    format!("{name}-{}", random_hex(8))
 }
 
 /// The user's login shell: SHELL, else the one the user database names, else /bin/sh.
@@ -255,7 +262,7 @@ impl Shells {
             env: self.env.clone(),
         };
         self.terminals
-            .start_sized(start, cols, rows)
+            .start_sized(start, &scope_name(name), cols, rows)
             .await
             .map(|_| ())
             .map_err(|e| format!("シェルを起動できませんでした: {e}"))
