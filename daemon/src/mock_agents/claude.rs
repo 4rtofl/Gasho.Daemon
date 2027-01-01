@@ -2654,7 +2654,7 @@ fn shown_lines(file: &Path) -> Vec<String> {
 }
 
 /// The line an idle mock Claude Code started with `--permission-mode` (None: without it) draws under its prompt box.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn footer_for_tests(permission_mode: Option<&str>) -> String {
     let tui = Tui {
         banner: Vec::new(),
@@ -2673,7 +2673,7 @@ pub(crate) fn footer_for_tests(permission_mode: Option<&str>) -> String {
 /// Runs the turn that answers `prompt` in a session `session_id` in `cwd`, with no hooks, whose transcript is
 /// `transcript` and whose sample files go in `files` (files/ of the mocks' folder); then the work it left in the
 /// background, to its end.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Path, prompt: &str) {
     let dir = transcript.parent().unwrap();
     let s = Arc::new(Session {
@@ -2719,9 +2719,9 @@ pub fn run_for_tests(transcript: &Path, session_id: &str, cwd: &str, files: &Pat
     s.finish();
 }
 
+#[cfg(all(test, unix))]
 impl Session {
     /// Waits for the work the turns left in the background to end.
-    #[cfg(test)]
     fn finish(&self) {
         let ending: Vec<_> = self.ending.lock().unwrap().drain(..).collect();
         for h in ending {

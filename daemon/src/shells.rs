@@ -227,7 +227,7 @@ impl Shells {
     }
 
     /// Opens a terminal whose session is known already.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn open(self: &Arc<Self>, terminal: String, cwd: Option<String>, cols: i64, rows: i64) {
         let o = self.begin(terminal);
         self.open_begun(o, cwd, cols, rows).await;

@@ -190,7 +190,7 @@ impl Runs {
     }
 
     /// How many run now.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn running(&self) -> usize {
         *self.count.borrow()
     }

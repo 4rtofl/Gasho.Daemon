@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use super::{
-    AgentCommand, AttachError, Launch, RelayConfig, Relays, Scope, Speaks, listen, process_launch, relay_command,
-    remove_files, serve,
+    AgentCommand, AttachError, Launch, RelayConfig, Relays, Speaks, listen, relay_command, remove_files, serve,
 };
+#[cfg(unix)]
+use super::{Scope, process_launch};
 use crate::acp_rpc::tests::{FakeAgy, FakeIn, FakeOut, until};
 use crate::acp_rpc::{AcpRpc, Handler, Incoming, RELAY_CLOSE};
 

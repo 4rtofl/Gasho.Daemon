@@ -724,10 +724,7 @@ mod tests {
         write(&plugin.join("commands/run.md"), "Runs\n");
         write(
             &claude.join("plugins/installed_plugins.json"),
-            &format!(
-                r#"{{"plugins":{{"p@m":[{{"scope":"user","installPath":"{}"}}]}}}}"#,
-                plugin.display()
-            ),
+            &serde_json::json!({ "plugins": { "p@m": [{ "scope": "user", "installPath": plugin }] } }).to_string(),
         );
         write(
             &tmp.path().join(".claude.json"),

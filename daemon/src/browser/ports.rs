@@ -125,7 +125,7 @@ pub(super) async fn found() -> Result<Vec<Found>, String> {
 }
 
 /// `lsof -F pcn`: a process's ID (p) and name (c), then the address (n) of each of its sockets.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn from_lsof(text: &str) -> Vec<Found> {
     let (mut pid, mut name) = (0, String::new());
     let mut out = Vec::new();

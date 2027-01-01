@@ -623,11 +623,12 @@ pub(crate) mod tests {
             ]
         );
         // Without a status line of the user's, and without a secret.
+        let line = if cfg!(windows) { "node /r.js" } else { "'node' '/r.js'" };
         let relay = ["node".to_string(), "/r.js".to_string()];
         let (args, env) = status_line_launch(socket, None, None, &relay, Map::new());
         assert_eq!(
             serde_json::from_str::<Value>(&args[1]).unwrap(),
-            json!({ "statusLine": { "type": "command", "command": "'node' '/r.js'" } })
+            json!({ "statusLine": { "type": "command", "command": line } })
         );
         assert_eq!(env.len(), 1);
         // Other settings go in the same --settings, before the status line.
@@ -636,14 +637,19 @@ pub(crate) mod tests {
         let (args, _) = status_line_launch(socket, None, None, &relay, more);
         assert_eq!(
             args[1],
-            r#"{"hooks":{"Stop":[]},"statusLine":{"type":"command","command":"'node' '/r.js'"}}"#
+            format!(r#"{{"hooks":{{"Stop":[]}},"statusLine":{{"type":"command","command":"{line}"}}}}"#)
         );
     }
 
     #[test]
     fn shell_quote_keeps_quotes_and_dollar_signs_as_they_are() {
         let word = "it's $HOME";
-        let out = std::process::Command::new("bash")
+        #[cfg(unix)]
+        let bash = "bash";
+        // bash.exe of Windows itself is WSL's.
+        #[cfg(windows)]
+        let bash = gasho_os::process::git_bash().unwrap();
+        let out = std::process::Command::new(bash)
             .args(["-c", &format!("printf %s {}", shell_quote(word))])
             .output()
             .unwrap();
@@ -652,17 +658,25 @@ pub(crate) mod tests {
 
     #[test]
     fn the_hook_stops_work_in_a_worktree_and_the_rule_points_to_the_skill() {
+        // A line for the shell, or, on Windows, the program and its arguments (agent_commands.rs).
+        let hook = |line: &str, words: &[&str], timeout: u64| {
+            if cfg!(windows) {
+                json!({ "type": "command", "command": words[0], "args": words[1..], "timeout": timeout })
+            } else {
+                json!({ "type": "command", "command": line, "timeout": timeout })
+            }
+        };
         assert_eq!(
             Value::Object(question_hooks(
                 &["/x/gasho-terminal-host".into(), "question-hook".into()],
                 Path::new("/state/hooks-7741.sock")
             )),
-            json!({ "PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'question-hook' '/state/hooks-7741.sock'", "timeout": 3600 }] }] })
+            json!({ "PermissionRequest": [{ "matcher": "AskUserQuestion", "hooks": [hook("'/x/gasho-terminal-host' 'question-hook' '/state/hooks-7741.sock'", &["/x/gasho-terminal-host", "question-hook", "/state/hooks-7741.sock"], 3600)] }] })
         );
         let hooks = guard_hooks(&["/x/gasho-terminal-host".into(), "worktree-guard-hook".into()]);
         assert_eq!(
             Value::Object(hooks),
-            json!({ "PreToolUse": [{ "matcher": "Agent|Task|EnterWorktree", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'worktree-guard-hook'", "timeout": 10 }] }] })
+            json!({ "PreToolUse": [{ "matcher": "Agent|Task|EnterWorktree", "hooks": [hook("'/x/gasho-terminal-host' 'worktree-guard-hook'", &["/x/gasho-terminal-host", "worktree-guard-hook"], 10)] }] })
         );
         // A chat's hook of Read denies the call when it cannot run.
         let hooks = chat_read_hooks(
@@ -671,7 +685,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             Value::Object(hooks),
-            json!({ "PreToolUse": [{ "matcher": "Read", "hooks": [{ "type": "command", "command": "'/x/gasho-terminal-host' 'chat-read-hook' '/state/it'\\''s/attachments' || exit 2", "timeout": 10 }] }] })
+            json!({ "PreToolUse": [{ "matcher": "Read", "hooks": [hook("'/x/gasho-terminal-host' 'chat-read-hook' '/state/it'\\''s/attachments' || exit 2", &["/x/gasho-terminal-host", "chat-read-hook", "/state/it's/attachments"], 10)] }] })
         );
         let args = agent_worktree_args(Some(Path::new("/pkg/claude-plugin")), None);
         assert_eq!(
@@ -684,7 +698,10 @@ pub(crate) mod tests {
         assert_eq!(agent_worktree_args(None, None)[0], "--append-system-prompt");
         // Codex's threads get the rule with the skill's file, and run gasho-daemon outside the sandbox.
         let codex = codex_instructions(Some(Path::new("/pkg/claude-plugin")), NONE);
-        assert!(codex.contains("/pkg/claude-plugin/skills/launch-gasho-session/SKILL.md"));
+        let skill: std::path::PathBuf = ["/pkg/claude-plugin", "skills", "launch-gasho-session", "SKILL.md"]
+            .iter()
+            .collect();
+        assert!(codex.contains(&*skill.to_string_lossy()));
         assert!(codex.contains("gasho-daemon session launch"));
         assert!(codex.contains("サンドボックスの外で実行する承認を求めてよいのは、セッションを起動する `gasho-daemon session launch --cwd <worktree> --name <名前> --trust --prompt-file <指示文>` だけ"));
         assert!(!codex_instructions(None, NONE).contains("SKILL.md"));

@@ -870,7 +870,7 @@ impl Daemon {
     // ---- starting a session ----
 
     /// An ordinary session with the default account (launch_with_profile without a profile or an account).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         self: &Arc<Self>,
@@ -3371,7 +3371,7 @@ impl Daemon {
     ///
     /// The screens are read all at once, each for REFRESH_SCREEN_WAIT at most. A session whose terminal does not answer
     /// in time (its host stopped or swapped out) keeps what its screen showed last, until it answers again.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn read_managed_screens(self: &Arc<Self>) {
         self.read_managed_screens_of(None).await;
     }

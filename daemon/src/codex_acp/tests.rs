@@ -49,11 +49,14 @@ struct Setup {
 impl Setup {
     fn new() -> Setup {
         // Under /tmp: the relays' sockets are in it, and the temporary folder of macOS is too deep for their paths.
-        let dir = tempfile::Builder::new().prefix("gc").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("gc")
+            .tempdir_in(gasho_os::fs::short_temp())
+            .unwrap();
         let cwd = dir.path().join("work");
         std::fs::create_dir(&cwd).unwrap();
         let mut s = Setup {
-            cwd: std::fs::canonicalize(&cwd).unwrap().to_string_lossy().into_owned(),
+            cwd: gasho_os::fs::real_path(&cwd).unwrap().to_string_lossy().into_owned(),
             file: dir.path().join("codex-acp-sessions.json"),
             _dir: dir,
             acp: FakeCodexAcp::new(),

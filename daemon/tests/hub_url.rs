@@ -36,7 +36,7 @@ struct Machine {
 impl Machine {
     fn new(name: &str) -> Machine {
         // In /tmp, not TMPDIR: a Unix socket's path is at most 103 bytes on macOS.
-        let home = PathBuf::from("/tmp").join(format!("gasho-hub-url-{}-{name}", std::process::id()));
+        let home = gasho_os::fs::short_temp().join(format!("gasho-hub-url-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(home.join("gasho")).unwrap();
         Machine { home }

@@ -624,6 +624,7 @@ pub(crate) mod testing {
 
     /// The probe's `onSessionStop`, and its `stop`, as daemon-sdk-1.32.0.mjs has them (see sdk_with).
     pub const ON_SESSION_STOP: &str = "\tasync onSessionStop(ctx) {\n\t\treturn {\n\t\t\ttitle: `done ${ctx.session.sessionId}`,\n\t\t\tbody: ctx.session.cwd\n\t\t};\n\t},\n";
+    #[cfg(unix)]
     pub const STOP_HOOK: &str =
         "\tasync stop() {\n\t\tfs.writeFileSync(path.join(dataDir$1, \"stopped\"), String(process.pid));\n\t},\n";
 
@@ -635,8 +636,12 @@ pub(crate) mod testing {
         code.replace(from, to)
     }
 
-    /// Whether Node.js is there to run the daemon parts; the tests that need it pass without it.
+    /// Whether Node.js is there to run the daemon parts; the tests that need it pass without it. Windows runs none yet
+    /// (spawn_with_socket).
     pub fn have_node() -> bool {
+        if cfg!(windows) {
+            return false;
+        }
         let there = super::find_node().is_some();
         if !there {
             eprintln!("no node on PATH: the daemon part is not run");

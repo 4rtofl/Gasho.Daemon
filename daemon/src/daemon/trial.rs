@@ -544,6 +544,7 @@ pub(super) mod tests {
         assert!(!now.again(asked).g2rusl);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_repositories_gh_can_clone_are_listed() {
         let dir = tempfile::tempdir().unwrap();
@@ -876,6 +877,7 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
 
     // 4rtofl/Gasho.Epic#1682: on macOS, what gasho-daemon starts while it asks the new version for `hooks relay` can get
     // the pipe of the answer, which then does not end: the version was taken for one without it.
+    #[cfg(unix)]
     #[test]
     fn as_it_ends_after_an_update_it_starts_nothing_else_while_it_asks_the_new_version_for_hooks_relay() {
         const FOLDER: &str = "GASHO_TEST_QUIT_IN";
@@ -945,7 +947,8 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
         assert_eq!(current_version(&layout).as_deref(), Some(DAEMON_VERSION));
     }
 
-    // 4rtofl/Gasho.Epic#1425
+    // 4rtofl/Gasho.Epic#1425. On Windows, no path is too long for it.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_version_on_trial_without_its_hook_socket_ends_though_its_port_answers_and_the_version_before_says_why() {
         let dir = tempfile::tempdir().unwrap();

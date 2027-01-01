@@ -706,7 +706,7 @@ impl CodexSessions {
 
     /// An input waiting to be typed into the thread `id` (made in `cwd` when there is none), as `input` leaves it
     /// while the thread is busy.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn wait_for_tests(&self, id: &str, cwd: &str, text: &str) {
         let mut inner = self.lock();
         if !inner.threads.contains_key(id) {
@@ -1213,7 +1213,7 @@ impl CodexSessions {
     }
 
     /// A folder's past threads (see threads_listed), connecting to the app-server first.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn past_threads(
         self: &Arc<Self>,
         folder: &str,

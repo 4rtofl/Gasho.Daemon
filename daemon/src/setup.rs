@@ -761,18 +761,23 @@ pub fn service_json(argv: &[String], cwd: &Path) -> String {
 }
 
 /// How long launchd's agent may take to go after `launchctl bootout`, in steps of LAUNCHD_POLL_S seconds (10 s).
+#[cfg(unix)]
 pub const LAUNCHD_GONE_POLLS: u32 = 50;
+#[cfg(unix)]
 const LAUNCHD_POLL_S: f64 = 0.2;
 /// How many quiet tries of `launchctl bootstrap`, a second apart, come before its last one (whose error is shown).
+#[cfg(unix)]
 pub const LAUNCHD_BOOTSTRAP_RETRIES: u32 = 5;
 
 /// A command the service manager is given; one that may fail does so quietly.
+#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServiceStep {
     pub argv: Vec<String>,
     pub may_fail: bool,
 }
 
+#[cfg(unix)]
 fn step(argv: &[&str], may_fail: bool) -> ServiceStep {
     ServiceStep {
         argv: argv.iter().map(|s| s.to_string()).collect(),
@@ -802,7 +807,7 @@ pub fn service_form(text: &str, layout: &Layout) -> Option<ServiceForm> {
         return Some(ServiceForm::Copy);
     }
     let binary = crate::install::binary_in(&layout.current);
-    if argv.len() == 2 && at(0) == Some(&*binary.to_string_lossy()) && at(1) == Some("run") {
+    if cfg!(windows) && argv.len() == 2 && at(0) == Some(&*binary.to_string_lossy()) && at(1) == Some("run") {
         return Some(ServiceForm::Current);
     }
     let shell = at(0) == Some("/bin/sh") && at(1) == Some("-c");
@@ -827,6 +832,7 @@ pub fn service_form(text: &str, layout: &Layout) -> Option<ServiceForm> {
 /// `launchctl print` no longer finds the agent, or after LAUNCHD_GONE_POLLS; bootstrap is tried again a second later
 /// when it fails anyway, quietly but for the last try. The scripts get their values as arguments, never quoted into
 /// them.
+#[cfg(unix)]
 pub fn launchd_replace_commands(label: &str, file: &str, uid: u32) -> Vec<ServiceStep> {
     let domain = format!("gui/{uid}");
     let target = format!("{domain}/{label}");
@@ -845,11 +851,13 @@ pub fn launchd_replace_commands(label: &str, file: &str, uid: u32) -> Vec<Servic
 
 /// The commands that make the service manager read the service's file again and start the daemon with it (stopping
 /// the one it runs now).
+#[cfg(unix)]
 pub fn activate_commands(file: &str, uid: u32) -> Vec<ServiceStep> {
     activate_commands_on(std::env::consts::OS, file, uid)
 }
 
 /// activate_commands on the system `os` names (std::env::consts::OS): launchd on macOS, systemd elsewhere.
+#[cfg(unix)]
 pub fn activate_commands_on(os: &str, file: &str, uid: u32) -> Vec<ServiceStep> {
     if os == "macos" {
         return launchd_replace_commands(LAUNCHD_LABEL, file, uid);

@@ -982,7 +982,7 @@ impl Daemon {
     }
 
     /// How often the session's transcript was opened to read what was appended, for the tests of other modules.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) async fn transcript_opened_for_tests(&self, id: &str) -> usize {
         match self.reading.get(id) {
             Some(c) => c.lock().await.tail.as_ref().map_or(0, |t| t.opened),
@@ -991,7 +991,7 @@ impl Daemon {
     }
 
     /// The tokens per day and the forks it keeps, for the tests of other modules.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn token_days_for_tests(&self) -> std::sync::MutexGuard<'_, TokenDays> {
         self.reading.token_days.lock().unwrap()
     }

@@ -740,7 +740,10 @@ fn main() -> ExitCode {
             let claude_dir =
                 std::env::var_os("GASHO_CLAUDE_DIR").map_or_else(|| home_dir().join(".claude"), PathBuf::from);
             let hooks = || match hooks::remove_hooks(&claude_dir.join("settings.json"), config::hook_port()?)? {
-                true => Ok(println!("took the hooks out of Claude Code's settings")),
+                true => {
+                    println!("took the hooks out of Claude Code's settings");
+                    Ok(())
+                }
                 false => Ok(()),
             };
             installer::uninstall(&layout, &hooks).map(|()| {

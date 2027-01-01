@@ -80,7 +80,12 @@ pub static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::ne
 /// Writes `text` to `file`, as a program that a test runs at once. Another process writes it: what this one has open to
 /// write, a child that another test starts has open too, until its exec, and Linux runs no program that is open to
 /// write ("Text file busy", 4rtofl/Gasho.Epic#1590).
-#[cfg(test)]
+#[cfg(all(test, windows))]
+pub fn write_program(file: &Path, text: &str) {
+    std::fs::write(file, text).unwrap();
+}
+
+#[cfg(all(test, unix))]
 pub fn write_program(file: &Path, text: &str) {
     use std::io::Write;
     let mut sh = std::process::Command::new("/bin/sh")
@@ -96,7 +101,7 @@ pub fn write_program(file: &Path, text: &str) {
 /// Runs the test `name` of `module` (module_path!()) again, in a process that writes at most `blocks` blocks of a file
 /// (ulimit -f; with 0 it makes files, but writes not one byte): the write past them fails, as on a full disk, or ends
 /// the process with `cut_short` (SIGXFSZ). `folder`, a variable and its value, tells the test that it is that process.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn test_again_with_little_room(
     module: &str,
     name: &str,
@@ -138,7 +143,7 @@ pub fn test_is_alone(module: &str, name: &str) -> bool {
 
 /// For sh: a line for each descriptor it has besides its stdin, stdout and stderr, with its number and what it is (p: a
 /// pipe, t: a terminal, o: another).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub const SAY_HELD: &str = "i=3; while [ $i -lt 100 ]; do if [ -e /dev/fd/$i ]; then \
     if [ -p /dev/fd/$i ]; then echo $i p; elif [ -t $i ]; then echo $i t; else echo $i o; fi; \
     fi; i=$((i+1)); done";

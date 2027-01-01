@@ -315,7 +315,7 @@ impl Browsers {
     }
 
     /// Opens a view whose session is known already.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn open(&self, view: String, session: &str, size: (i64, i64, f64), url: Option<String>) {
         self.open_begun(self.begin(view), session, size, url);
     }
