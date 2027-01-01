@@ -423,7 +423,7 @@ fn at(said: &str) -> usize {
         .unwrap_or_else(|| panic!("no {said:?}: {RULE_TEXT}"))
 }
 
-/// 4rtofl/Gasho.Epic#2226: told that a card may be placed, and when in the abstract, no agent ever placed one.
+/// 4rtofl/Gasho.Epic#2226: it tells to place a card, and when by examples, not that one may be placed.
 #[test]
 fn the_rule_tells_to_place_a_card_and_gives_examples_of_when() {
     assert!(at("1 枚だけ置く。") < at("(a) "), "{RULE_TEXT}");
