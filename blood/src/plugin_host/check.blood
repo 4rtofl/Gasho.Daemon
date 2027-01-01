@@ -20,6 +20,8 @@ fn check(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio
     if args.len() != 2 { fail gasho.wasm.Fail { message: "gasho-plugin-host check <hub.wasm>".clone() } }
     let file = args[1].clone()
     let path = if file.starts_with("/") { file.clone() } else { "${gasho.util.current_dir()}/$file" }
+    let n = gasho.wasm.Sys.file_size(std.bytes.of_str(path))
+    if n < 0 { fail gasho.wasm.Fail { message: "$file: ${gasho.wasm.os_error((-n).to_i32())}" } }
     let bytes = match try std.sys.Fs.read(path) {
         .Ok(b) => b
         .Err(e) => { fail gasho.wasm.Fail { message: "$file: $e" } }
@@ -117,7 +119,11 @@ fn run_check(mut h: Host, dir: str, path: str, sha: str) -> gasho.json.Value nee
     let ran = (std.sys.Clock.now() - started) / 1000000
     h.out.clear()
     h.line("{\"type\":\"plugin.request\",\"requestId\":\"echo\",\"plugin\":\"check\",\"method\":\"echo\",\"params\":{\"check\":true},\"caller\":\"app\",\"timeoutMs\":30000}")
-    let echo = checked(h.answer("plugin.response", 31000))?
+    h.internal = .None
+    let echo = match try checked(h.answer("plugin.response", 31000)) {
+        .Ok(v) => v
+        .Err(e) => { fail gasho.wasm.Fail { message: h.internal.clone() ?? e.message.clone() } }
+    }
     h.line("{\"type\":\"plugin.view.render\",\"requestId\":\"ok\",\"plugin\":\"check\",\"instance\":\"check\",\"view\":{\"slot\":\"page\",\"id\":\"ok\",\"app\":{\"kind\":\"check\",\"revision\":2,\"narrow\":false,\"settings\":{}}}}")
     let tree = checked(h.answer("plugin.view.tree", 31000))?
     h.stop_all()

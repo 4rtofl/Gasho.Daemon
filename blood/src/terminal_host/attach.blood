@@ -115,7 +115,7 @@ pub fn attach(state_dir: str, name: str) needs { gasho.c.C } fails { Failed } {
     if gasho.c.C.isatty(0i32) == 0 || gasho.c.C.isatty(1i32) == 0 { fail Failed { message: "attach needs a terminal".clone() } }
     let socket = gasho.util.join(gasho.terminals.terminals_dir(state_dir), "$name.sock")
     let got = gasho.c.C.unix_connect(std.bytes.of_str(socket), 0u64)
-    if got < 0 { fail Failed { message: "$socket: ${gasho.tn.os_error(got)}" } }
+    if got < 0 { fail Failed { message: "$socket: ${gasho.tn.os_error(got)} (os error ${0i64 - got})" } }
     let fd = got.to_i32()
     // Before the first size is read, so that no change of it is missed.
     let resized = gasho.c.C.signal_pipe(1u64 << SIGWINCH).to_i32()
@@ -140,7 +140,11 @@ pub fn attach(state_dir: str, name: str) needs { gasho.c.C } fails { Failed } {
         if gasho.c.C.poll(fds, mut events, -1i64) < 0 { continue }
         if events[0] != 0 {
             let n = gasho.c.C.fd_read(fd, mut chunk)
-            if n <= 0 && !gasho.tn.is_would_block(n) { break }
+            if n <= 0 && !gasho.tn.is_would_block(n) {
+                // What came before the end without its newline is a line too.
+                if lines.view_of().len() > 0 { take_line(mut seen, lines.view_of()) }
+                break
+            }
             if n > 0 {
                 lines.push_bytes(chunk[0..n.to_u64()])
                 let all = std.slice.to_vec(lines.view_of())

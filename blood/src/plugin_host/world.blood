@@ -204,3 +204,14 @@ pub fn World.worktree(w: World, machine: Option<str>, path: Option<str>) -> Opti
     }
     .None
 }
+
+/// The lists that came last, for a test.
+pub fn World.last_text(w: World) -> str {
+    match w.last {
+        .Some(l) => {
+            let (a, b, c) = l.clone()
+            "${gasho.json.write(a)} ${gasho.json.write(b)} ${gasho.json.write(c)}"
+        }
+        .None => "".clone()
+    }
+}

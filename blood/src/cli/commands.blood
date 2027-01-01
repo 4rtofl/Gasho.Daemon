@@ -164,7 +164,7 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
             .Err(e) => { fail Failed { message: e.clone() } }
         }
     } else if name == "attach" {
-        if second != "" {
+        if args.len() > 1 {
             try { gasho.attach.attach(state_dir(), second)? } catch {
                 gasho.attach.Failed { message } => { fail Failed { message: message.clone() } }
             }
