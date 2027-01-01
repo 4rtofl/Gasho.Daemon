@@ -44,7 +44,7 @@ test "what the clis say of an account keeps only its login email address and pla
 
 // Rust: accounts::tests::a_file_read_keeps_only_ids_of_folders_each_once_and_a_default_among_them
 test "a file read keeps only ids of folders each once and a default among them" {
-    provide { gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let a = "0f8fad5b-d9cb-469f-a165-70867728950e"
         let text = "{\"claude\":{\"default\":\"../etc\",\"accounts\":[\"$a\",\"$a\",\"../etc\",\"home\"]},\"codex\":{\"default\":\"$a\",\"accounts\":[]}}"
         match try { parse_saved(text)? } {
@@ -72,7 +72,7 @@ priv fn t_link(path: str) -> str needs { std.sys.Fs } {
 
 // Rust: accounts::tests::an_accounts_folder_links_to_every_entry_of_home_but_its_own_login
 test "an accounts folder links to every entry of home but its own login" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let dir = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-acc-")?
         defer dir.close() catch { _ => {} }
         let home = "${dir.path()}/home"
@@ -104,7 +104,7 @@ test "an accounts folder links to every entry of home but its own login" {
 
 // Rust: accounts::tests::home_is_the_login_there_was_before_and_starts_without_a_folder_of_its_own
 test "home is the login there was before and starts without a folder of its own" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         assert t.book.default_id(.Claude) == HOME
@@ -147,7 +147,7 @@ priv fn t_saved_row(t: Setup, email: str) -> str needs { std.sys.Fs } {
 
 // Rust: accounts::tests::a_claude_account_s_plan_is_the_name_its_claude_json_shows_and_pro_is_pro_whatever_it_shows
 test "a claude account s plan is the name its claude json shows and pro is pro whatever it shows" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         // An account added from Gasho, logged in, whose .claude.json shows Ultra: `claude auth status` says "max" of it.
@@ -175,7 +175,7 @@ priv fn t_login_why(b: Book, agent: Agent) -> bool {
 
 // Rust: accounts::tests::a_claude_login_relays_the_url_and_the_code_saves_the_account_and_switching_changes_only_new_sessions
 test "a claude login relays the url and the code saves the account and switching changes only new sessions" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let u = t_login_start(mut t.book, .Claude)?
@@ -236,7 +236,7 @@ pub fn t_claude_in(mut t: Setup, code: str) -> Result<(), str> needs { std.sys.T
 
 // Rust: accounts::tests::logging_out_forgets_an_added_account_with_its_folder_and_home_stays_logged_out
 test "logging out forgets an added account with its folder and home stays logged out" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         assert t_claude_in(mut t, "good2")? is .Ok(_)
@@ -272,7 +272,7 @@ priv fn t_dir_count(path: str) -> u64 needs { std.sys.Fs } {
 
 // Rust: accounts::tests::a_claude_login_that_fails_or_is_given_up_saves_nothing
 test "a claude login that fails or is given up saves nothing" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let u = t_login_start(mut t.book, .Claude)?
@@ -311,7 +311,7 @@ test "a claude login that fails or is given up saves nothing" {
 
 // Rust: accounts::tests::a_codex_login_gives_the_device_code_and_saves_the_account_once_codex_says_it_is_done
 test "a codex login gives the device code and saves the account once codex says it is done" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let u = t_login_start(mut t.book, .Codex)?
@@ -348,7 +348,7 @@ test "a codex login gives the device code and saves the account once codex says 
 
 // Rust: accounts::tests::a_codex_login_given_up_saves_nothing
 test "a codex login given up saves nothing" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let u = t_login_start(mut t.book, .Codex)?
@@ -363,7 +363,7 @@ test "a codex login given up saves nothing" {
 
 // Rust: accounts::tests::the_folders_of_logins_gasho_daemon_stopped_during_are_taken_away_at_its_start
 test "the folders of logins gasho daemon stopped during are taken away at its start" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let stray = t.path("state/accounts/claude/$T_ID")
@@ -382,7 +382,7 @@ priv fn t_told(b: Book) -> str {
 
 // Rust: accounts::tests::what_is_told_of_the_accounts_never_holds_what_their_login_files_hold
 test "what is told of the accounts never holds what their login files hold" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let told: Vec<str> = []
@@ -438,7 +438,7 @@ priv fn t_used(b: Book, id: str) -> str needs { std.sys.Threads, std.sys.Fs, std
 
 // Rust: accounts::tests::the_usage_limits_of_a_codex_account_are_read_with_its_own_codex_home
 test "the usage limits of a codex account are read with its own codex home" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let id = "00000000-0000-4000-8000-000000000001"
@@ -479,7 +479,7 @@ pub fn t_agy_in(mut t: Setup, code: str) -> str needs { std.sys.Threads, std.sys
 
 // Rust: accounts::tests::an_antigravity_login_saves_an_account_whose_home_links_to_everything_of_home_but_its_login
 test "an antigravity login saves an account whose home links to everything of home but its login" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         // "home" runs with the HOME gasho-daemon has, without anything of Gasho's.
@@ -521,7 +521,7 @@ test "an antigravity login saves an account whose home links to everything of ho
 
 // Rust: accounts::tests::an_antigravity_code_agy_does_not_take_ends_the_login_and_saves_nothing
 test "an antigravity code agy does not take ends the login and saves nothing" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let u = t_login_start(mut t.book, .Antigravity)?
@@ -539,7 +539,7 @@ test "an antigravity code agy does not take ends the login and saves nothing" {
 
 // Rust: accounts::tests::logging_antigravity_out_forgets_an_added_account_and_logs_home_out_of_its_file
 test "logging antigravity out forgets an added account and logs home out of its file" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let id = t_agy_in(mut t, "good-one")?

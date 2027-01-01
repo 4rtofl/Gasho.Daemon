@@ -102,21 +102,21 @@ antigravity::tests::a_session_started_without_the_orchestration_tools_is_opened_
 antigravity::tests::orchestration_switched_off_stays_so_over_a_restart_and_on_again_is_told_with_the_message	unported	未移植
 antigravity::tests::inputs_sent_while_the_session_wakes_open_it_once_with_the_orchestration_tools_and_the_last_switch_stays	unported	未移植
 antigravity::tests::a_session_that_cannot_be_opened_with_the_orchestration_tools_goes_on_without_them	unported	未移植
-daemon::antigravity::tests::gasho_daemon_session_launch_agent_antigravity_starts_a_session_that_is_listed_and_typed_into	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
-daemon::antigravity::tests::session_list_has_what_a_session_of_antigravity_asks_and_session_answer_says_it_is_for_claude_code_only	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
-daemon::antigravity::tests::session_list_has_a_question_of_qwen_code_as_a_question_and_a_permission_as_a_permission	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
-daemon::antigravity::tests::what_was_said_with_antigravity_is_read_whole_without_thinking_and_commands	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
+daemon::antigravity::tests::gasho_daemon_session_launch_agent_antigravity_starts_a_session_that_is_listed_and_typed_into	ported	blood/src/daemon/antigravity_flow_tests.blood "gasho-daemon session launch --agent antigravity starts a session that is listed and typed into"
+daemon::antigravity::tests::session_list_has_what_a_session_of_antigravity_asks_and_session_answer_says_it_is_for_claude_code_only	ported	blood/src/daemon/antigravity_flow_tests.blood "session list has what a session of Antigravity asks, and session answer says it is for Claude Code only"
+daemon::antigravity::tests::session_list_has_a_question_of_qwen_code_as_a_question_and_a_permission_as_a_permission	ported	blood/src/daemon/antigravity_flow_tests.blood "session list has a question of Qwen Code as a question and a permission as a permission"
+daemon::antigravity::tests::what_was_said_with_antigravity_is_read_whole_without_thinking_and_commands	ported	blood/src/daemon/antigravity_flow_tests.blood "what was said with Antigravity is read whole without thinking and commands"
 daemon::antigravity::tests::a_launch_puts_gashos_hook_into_agys_hooks_file_once_unless_it_was_taken_out	ported	blood/src/daemon/antigravity_tests.blood "a launch puts Gasho's hook into agy's hooks file once, unless it was taken out"
-daemon::antigravity::tests::a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos_screen	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
+daemon::antigravity::tests::a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos_screen	ported	blood/src/daemon/antigravity_flow_tests.blood "a session of Antigravity is started, answered and removed as from Gasho's screen"
 daemon::antigravity::tests::without_agy_or_its_login_a_launch_says_why_and_how_to_mend_it_and_claude_code_is_not_started	ported	blood/src/daemon/antigravity_tests.blood "without agy or its login a launch says why"
 daemon::antigravity::tests::agy_is_found_by_its_version_and_its_login_by_the_exit_code_of_agy_models	ported	blood/src/daemon/antigravity_tests.blood "agy is found by its version, and its login by the exit code of agy models"
-daemon::antigravity::tests::once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_and_its_sessions_switch_the_model	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
-daemon::antigravity::tests::a_launch_of_antigravity_or_qwen_code_starts_on_the_model_it_names_and_not_at_all_on_one_the_agent_lacks	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
-daemon::antigravity::tests::a_chat_of_antigravity_starts_which_its_operations_say	ported	blood/src/daemon/antigravity_tests.blood "a chat of Antigravity is among its operations"
-daemon::antigravity::tests::a_file_attached_in_a_session_of_antigravity_is_read	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
+daemon::antigravity::tests::once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_and_its_sessions_switch_the_model	ported	blood/src/daemon/antigravity_flow_tests.blood "once a session of agy has run, its models are listed, its defaults taken, and its sessions switch the model"
+daemon::antigravity::tests::a_launch_of_antigravity_or_qwen_code_starts_on_the_model_it_names_and_not_at_all_on_one_the_agent_lacks	ported	blood/src/daemon/antigravity_flow_tests.blood "a launch of Antigravity or Qwen Code starts on the model it names, and not at all on one the agent lacks"
+daemon::antigravity::tests::a_chat_of_antigravity_starts_which_its_operations_say	ported	blood/src/daemon/antigravity_flow_tests.blood "a chat of Antigravity starts, which its operations say"
+daemon::antigravity::tests::a_file_attached_in_a_session_of_antigravity_is_read	ported	blood/src/daemon/antigravity_flow_tests.blood "a file attached in a session of Antigravity is read"
 daemon::antigravity::tests::a_new_session_of_antigravity_starts_with_the_default_account_and_keeps_it	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::qwen_code_says_when_it_is_missing	ported	blood/src/daemon/antigravity_tests.blood "Qwen Code says when it is missing"
-daemon::antigravity::tests::a_session_of_antigravity_is_not_switched_to_another_account	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
+daemon::antigravity::tests::a_session_of_antigravity_is_not_switched_to_another_account	ported	blood/src/daemon/antigravity_flow_tests.blood "a session of Antigravity is not switched to another account"
 daemon::antigravity::tests::a_session_of_antigravity_started_with_orchestration_is_told_its_models_while_it_is_logged_in_here	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::the_models_of_antigravity_and_qwen_code_are_read_for_the_roster_before_any_session_of_theirs_has_run	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験
 daemon::antigravity::tests::a_subtask_is_given_to_a_role_before_any_session_of_its_models_agent_has_run	unported	未移植：daemon の流れと替え玉の agy をつなぐ試験

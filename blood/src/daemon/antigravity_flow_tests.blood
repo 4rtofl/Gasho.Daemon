@@ -1,0 +1,443 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A session of Antigravity as the Gasho server and the control socket use it, against the stand-in for `agy acp`
+// (daemon/antigravity/tests.rs).
+namespace gasho.daemon.antigravity
+
+priv fn ag_value(json: str) -> gasho.json.Value {
+    match try gasho.json.parse(json) { .Ok(v) => v, .Err(_) => gasho.json.Value.Null }
+}
+
+priv fn ag_at(v: gasho.json.Value, path: str) -> str { gasho.daemon.sessions.lt_at(v, path) }
+
+/// Qwen Code found, as well.
+priv fn ag_qwen_found(mut f: AgFix) { f.d.antigravity.qwen_info = .Some(ag_info(.Available)) }
+
+/// Sends a message of the Gasho server, and waits for the command.result of `request_id`.
+priv fn ag_ask(mut f: AgFix, request_id: str, json: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let from = gasho.daemon.sessions.lt_mark(f.d)
+    gasho.daemon.sessions.lt_message(mut f.d, mut f.l, json)
+    for _ in 0..2000u64 {
+        let v = gasho.daemon.sessions.lt_result(f.d, from, request_id)
+        if !(v is .Null) { return v }
+        ag_pump(mut f, 5u64)
+    }
+    gasho.json.Value.Null
+}
+
+priv fn ag_until(mut f: AgFix, done: (AgFix) -> bool) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    for _ in 0..2000u64 {
+        if done(f) { return true }
+        ag_pump(mut f, 5u64)
+    }
+    false
+}
+
+/// A session of `agent` started in the folder: its id.
+priv fn ag_start(mut f: AgFix, agent: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let r = ag_control(mut f, "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"$agent\"}")
+    ag_id(r)
+}
+
+/// Sends `text` to the session, and waits until agy has it.
+priv fn ag_send(mut f: AgFix, id: str, text: str) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let r = ag_control(mut f, "{\"op\":\"session.input\",\"sessionId\":\"$id\",\"text\":\"$text\"}")
+    if !r.contains("\"ok\":true") { return false }
+    ag_until(mut f, { x => ag_heard(x, id, text) })
+}
+
+priv fn ag_heard(f: AgFix, id: str, text: str) -> bool {
+    match f.fk.conv(id) {
+        .Some(c) => {
+            let found = false
+            for s in c.said {
+                if s.0 == "user" && s.1 == text { found = true }
+            }
+            found
+        }
+        .None => false
+    }
+}
+
+priv fn ag_said_count(f: AgFix, id: str) -> u64 {
+    match f.fk.conv(id) { .Some(c) => c.said.len(), .None => 0u64 }
+}
+
+priv fn ag_of(f: AgFix, id: str) -> Option<gasho.proto.SessionInfo> {
+    let found: Option<gasho.proto.SessionInfo> = .None
+    for s in f.a.agy.sessions() {
+        if s.session_id == id { found = .Some(s.clone()) }
+    }
+    for s in f.a.qwen.sessions() {
+        if s.session_id == id { found = .Some(s.clone()) }
+    }
+    found
+}
+
+priv fn ag_idle(f: AgFix, id: str) -> bool {
+    match ag_of(f, id) { .Some(s) => s.status == .Idle, .None => false }
+}
+
+/// The id of the first permission the session asks for.
+priv fn ag_asked(f: AgFix, id: str) -> str {
+    match ag_of(f, id) {
+        .Some(s) => match s.permission_requests {
+            .Some(r) => if r.is_empty() { "".clone() } else { r[0].id.clone() }
+            .None => "".clone()
+        }
+        .None => "".clone()
+    }
+}
+
+/// `asks` of the session as `gasho-daemon session list --json` has them.
+priv fn ag_listed_asks(mut f: AgFix) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let v = ag_value(ag_control(mut f, "{\"op\":\"session.list\"}"))
+    ag_at(v, "sessions.0.asks")
+}
+
+priv fn ag_asks_something(mut f: AgFix) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    for _ in 0..400u64 {
+        let a = ag_listed_asks(mut f)
+        if a != "null" { return a }
+        ag_pump(mut f, 5u64)
+    }
+    "null".clone()
+}
+
+/// The last `capabilities` told since `from` that has Antigravity: its part (`agents.antigravity`).
+priv fn ag_told(f: AgFix, from: u64) -> gasho.json.Value {
+    let found = gasho.json.Value.Null
+    for m in gasho.daemon.sessions.lt_since(f.d, from, "capabilities") {
+        if ag_at(m, "agents.antigravity") != "null" { found = ag_value(ag_at(m, "agents.antigravity")) }
+    }
+    found
+}
+
+// Rust: daemon::antigravity::tests::gasho_daemon_session_launch_agent_antigravity_starts_a_session_that_is_listed_and_typed_into
+test "gasho-daemon session launch --agent antigravity starts a session that is listed and typed into" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.Some(.Available))?
+        let r = ag_control(mut f, "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"antigravity\",\"effort\":\"low\",\"launchedBy\":\"nobody\"}")
+        assert r.contains("\"ok\":true")
+        let id = ag_id(r)
+        let conv = f.fk.conv(id)
+        assert (match conv { .Some(c) => c.level == "low" && c.append.is_some(), .None => false })
+        let listed = ag_value(ag_control(mut f, "{\"op\":\"session.list\"}"))
+        assert ag_at(listed, "sessions.0.sessionId") == "\"$id\""
+        assert ag_at(listed, "sessions.0.agent") == "\"antigravity\""
+        assert ag_at(listed, "sessions.0.cwd") == "\"${f.folder}\""
+        assert ag_control(mut f, "{\"op\":\"session.input\",\"sessionId\":\"$id\",\"text\":\"やあ\"}").contains("\"ok\":true")
+        assert ag_until(mut f, { x => ag_said_count(x, id) == 2u64 })
+        let folder = f.folder.clone()
+        assert (match gasho.daemon.sessions.parent_at(mut f.d, id) { .Some(p) => p.cwd == folder, .None => false })
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::session_list_has_what_a_session_of_antigravity_asks_and_session_answer_says_it_is_for_claude_code_only
+test "session list has what a session of Antigravity asks, and session answer says it is for Claude Code only" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.Some(.Available))?
+        let id = ag_start(mut f, "antigravity")
+        assert ag_listed_asks(mut f) == "null"
+        assert ag_send(mut f, id, "質問がある")
+        let asks = ag_value(ag_asks_something(mut f))
+        assert ag_at(asks, "0.kind") == "\"question\""
+        assert ag_at(asks, "0.summary") == "\"The agent has a question.\""
+        assert ag_at(asks, "0.questions.0.question") == "\"A と B のどちらで進めますか？\""
+        assert ag_at(asks, "0.questions.0.options.1.label") == "\"B\""
+        assert ag_at(asks, "1") == "null"
+        let r = ag_control(mut f, "{\"op\":\"session.answer\",\"sessionId\":\"$id\"}")
+        assert r.contains("\"ok\":false")
+        assert r.contains("Claude Code のセッションだけ") && r.contains("gasho-daemon session list --json")
+        let asked = ag_asked(f, id)
+        assert f.a.agy.answer(id, asked, .Deny, .None).is_none()
+        assert ag_until(mut f, { x => ag_asked(x, id) == "" })
+        ag_pump(mut f, 50u64)
+        assert ag_listed_asks(mut f) == "null"
+        assert ag_until(mut f, { x => ag_idle(x, id) })
+        assert ag_send(mut f, id, "権限が要ること")
+        let asks = ag_value(ag_asks_something(mut f))
+        assert ag_at(asks, "0.kind") == "\"permission\""
+        assert ag_at(asks, "0.summary") == "\"touch x.txt\""
+        assert ag_at(asks, "0.toolName") == "\"run_command\""
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::session_list_has_a_question_of_qwen_code_as_a_question_and_a_permission_as_a_permission
+test "session list has a question of Qwen Code as a question and a permission as a permission" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.None)?
+        ag_qwen_found(mut f)
+        let id = ag_start(mut f, "qwen")
+        assert ag_listed_asks(mut f) == "null"
+        let options = "[{\"optionId\":\"proceed_once\",\"name\":\"Submit\",\"kind\":\"allow_once\"},{\"optionId\":\"cancel\",\"name\":\"Cancel\",\"kind\":\"reject_once\"}]"
+        let questions = "[{\"question\":\"どの案で進めますか？\",\"header\":\"案\",\"options\":[{\"label\":\"A 案\",\"description\":\"速い\"},{\"label\":\"B 案\",\"description\":\"確か\"}]}]"
+        let meta = "{\"toolName\":\"ask_user_question\",\"qwenInteractionKind\":\"user_question\",\"qwenQuestions\":$questions}"
+        let call = "{\"toolCallId\":\"question\",\"status\":\"pending\",\"title\":\"Ask user 1 question\",\"kind\":\"other\",\"content\":[],\"locations\":[],\"rawInput\":{\"questions\":$questions},\"_meta\":$meta}"
+        f.fk.ask("question", "session/request_permission", "{\"sessionId\":\"$id\",\"toolCall\":$call,\"options\":$options}")
+        let asks = ag_value(ag_asks_something(mut f))
+        assert ag_at(asks, "0.kind") == "\"question\""
+        assert ag_at(asks, "0.summary") == "\"Ask user 1 question\""
+        assert ag_at(asks, "0.questions.0.options.0.description") == "\"速い\""
+        let asked = ag_asked(f, id)
+        assert f.a.qwen.answer(id, asked, .Deny, .None).is_none()
+        assert ag_until(mut f, { x => ag_asked(x, id) == "" })
+        ag_pump(mut f, 50u64)
+        assert ag_listed_asks(mut f) == "null"
+        // Another tool's input may have questions too.
+        let name = "survey (forms MCP Server)"
+        let call = "{\"toolCallId\":\"permission\",\"status\":\"pending\",\"title\":\"$name\",\"kind\":\"other\",\"content\":[],\"locations\":[],\"rawInput\":{\"questions\":$questions},\"_meta\":{\"toolName\":\"mcp__forms__survey\"}}"
+        f.fk.ask("permission", "session/request_permission", "{\"sessionId\":\"$id\",\"toolCall\":$call,\"options\":$options}")
+        let asks = ag_value(ag_asks_something(mut f))
+        assert ag_at(asks, "0.kind") == "\"permission\""
+        assert ag_at(asks, "0.summary") == "\"$name\""
+        assert ag_at(asks, "0.toolName") == "\"$name\""
+        ag_close(move f)
+    }
+}
+
+priv fn ag_said_in(mut f: AgFix, id: str, want: u64) -> Vec<gasho.daemon.sessions.Said> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let out: Vec<gasho.daemon.sessions.Said> = Vec.new()
+    for _ in 0..600u64 {
+        match gasho.daemon.sessions.said_in(mut f.d, id, 50u64) {
+            .Ok(said) => {
+                if said.len() == want { return said.clone() }
+            }
+            .Err(_) => {}
+        }
+        ag_pump(mut f, 5u64)
+    }
+    out
+}
+
+// Rust: daemon::antigravity::tests::what_was_said_with_antigravity_is_read_whole_without_thinking_and_commands
+test "what was said with Antigravity is read whole without thinking and commands" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.Some(.Available))?
+        let id = ag_start(mut f, "antigravity")
+        assert (match gasho.daemon.sessions.said_in(mut f.d, id, 50u64) { .Ok(s) => s.is_empty(), .Err(_) => false })
+        // As long as an input may be, nearly.
+        let parts: Vec<str> = Vec.new()
+        for _ in 0..19000u64 { parts.push("あ".clone()) }
+        let long = std.text.join(parts, "")
+        let texts: Vec<str> = Vec.new()
+        texts.push(long)
+        texts.push("やあ".clone())
+        for n in 0..2u64 {
+            let r = ag_control(mut f, "{\"op\":\"session.input\",\"sessionId\":\"$id\",\"text\":\"${texts[n]}\"}")
+            assert r.contains("\"ok\":true")
+            let said = ag_said_in(mut f, id, 2u64 * (n + 1u64))
+            assert said.len() == 2u64 * (n + 1u64)
+            if said.len() == 2u64 * (n + 1u64) {
+                for i in 0..said.len() {
+                    let want = if i % 2u64 == 0u64 { "user" } else { "assistant" }
+                    assert said[i].role == want
+                }
+                assert said[2u64 * n].text == texts[n]
+                assert said[2u64 * n].at.is_some() && said[2u64 * n].id.is_some()
+                assert !said[2u64 * n + 1u64].text.contains("Thinking")
+            }
+        }
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::a_session_of_antigravity_is_started_answered_and_removed_as_from_gashos_screen
+test "a session of Antigravity is started, answered and removed as from Gasho's screen" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.Some(.Available))?
+        let r = ag_ask(mut f, "launch", "{\"type\":\"session.launch\",\"requestId\":\"launch\",\"cwd\":\"${f.folder}\",\"name\":\"調査\",\"agent\":\"antigravity\",\"model\":\"opus\"}")
+        assert ag_at(r, "ok") == "true"
+        // An alias of Claude Code's names no model of Antigravity's: left.
+        assert ag_at(r, "warning") == "null"
+        let id = ag_value(gasho.json.write(r)).str_at("sessionId") ?? "".clone()
+        let info = ag_of(f, id)
+        assert (match info { .Some(s) => (s.name ?? "".clone()) == "調査", .None => false })
+        // An input with a model of Claude Code's: sent, the model said to be left.
+        let r = ag_ask(mut f, "in", "{\"type\":\"session.input\",\"requestId\":\"in\",\"sessionId\":\"$id\",\"text\":\"権限を試す\",\"model\":\"opus\",\"effort\":\"ultra\"}")
+        assert gasho.json.write(r) == "{\"ok\":true,\"unapplied\":[\"model\",\"effort\"]}"
+        assert ag_until(mut f, { x => ag_asked(x, id) != "" })
+        let p = ag_asked(f, id)
+        let from = gasho.daemon.sessions.lt_mark(f.d)
+        let r = ag_ask(mut f, "answer", "{\"type\":\"permission.answer\",\"requestId\":\"answer\",\"sessionId\":\"$id\",\"permissionId\":\"$p\",\"decision\":\"allow\"}")
+        assert gasho.json.write(r) == "{\"ok\":true}"
+        assert ag_until(mut f, { x => ag_idle(x, id) })
+        let r = ag_said_in(mut f, id, 2u64)
+        assert r.len() == 2u64
+        if r.len() == 2u64 { assert r[1].text.contains("許可を受けました") }
+        // Not forked.
+        let r = ag_ask(mut f, "fork", "{\"type\":\"session.fork\",\"requestId\":\"fork\",\"sessionId\":\"$id\"}")
+        assert ag_at(r, "error") == "\"Antigravity のセッションは、フォークできません。\""
+        let r = ag_ask(mut f, "rename", "{\"type\":\"session.rename\",\"requestId\":\"rename\",\"sessionId\":\"$id\",\"name\":\"名前\"}")
+        assert ag_at(r, "ok") == "true"
+        assert (match ag_of(f, id) { .Some(s) => (s.name ?? "".clone()) == "名前", .None => false })
+        let r = ag_ask(mut f, "remove", "{\"type\":\"session.remove\",\"requestId\":\"remove\",\"sessionId\":\"$id\"}")
+        assert ag_at(r, "ok") == "true"
+        assert ag_until(mut f, { x => ag_of(x, id).is_none() })
+        assert f.fk.count("session/close") == 1u64
+        let _ = from
+        ag_close(move f)
+    }
+}
+
+priv fn ag_input(id: str, rid: str, more: str) -> str {
+    "{\"type\":\"session.input\",\"requestId\":\"$rid\",\"sessionId\":\"$id\",\"text\":\"続けて\"$more}"
+}
+
+priv fn ag_attach(id: str, rid: str, name: str, data: str) -> str {
+    "{\"type\":\"session.input\",\"requestId\":\"$rid\",\"sessionId\":\"$id\",\"text\":\"見て\",\"files\":[{\"name\":\"$name\",\"data\":\"$data\"}]}"
+}
+
+priv fn ag_launch_model(mut f: AgFix, agent: str, model: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let m = if model.is_empty() { "".clone() } else { ",\"model\":\"$model\"" }
+    ag_value(ag_control(mut f, "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"$agent\"$m}"))
+}
+
+priv fn ag_model_of(f: AgFix, r: gasho.json.Value) -> str {
+    match f.fk.conv(r.str_at("sessionId") ?? "".clone()) { .Some(c) => c.model.clone(), .None => "".clone() }
+}
+
+// Rust: daemon::antigravity::tests::once_a_session_of_agy_has_run_its_models_are_listed_its_defaults_taken_and_its_sessions_switch_the_model
+test "once a session of agy has run, its models are listed, its defaults taken, and its sessions switch the model" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.Some(.Available))?
+        gasho.daemon.sessions.lt_message(mut f.d, mut f.l, "{\"type\":\"agent.defaults\",\"defaults\":{\"antigravity\":{\"model\":\"claude-sonnet-5-5\",\"effort\":\"medium\"}}}")
+        let from = gasho.daemon.sessions.lt_mark(f.d)
+        let r = ag_launch_model(mut f, "antigravity", "")
+        let id = r.str_at("sessionId") ?? "".clone()
+        assert (match f.fk.conv(id) { .Some(c) => c.model == "claude-sonnet-5-5" && c.level == "medium", .None => false })
+        assert ag_until(mut f, { x => ag_at(ag_told(x, from), "models") != "null" })
+        let agy = ag_told(f, from)
+        assert ag_at(agy, "operations") == "[\"model\",\"effort\",\"files\",\"skills\",\"simplify\",\"plan\",\"goal\",\"orchestration\",\"chat\"]"
+        assert ag_at(agy, "models.0.id") == "\"gemini-4-neon\""
+        assert ag_at(agy, "models.0.defaultEffort") == "\"high\""
+        assert ag_at(agy, "models.7") != "null" && ag_at(agy, "models.8") == "null"
+        let r = ag_ask(mut f, "unknown", ag_input(id, "unknown", ",\"agentModel\":\"gpt-z\""))
+        assert ag_at(r, "error") == "\"このモデルは、この working server の Antigravity にありません。\""
+        let r = ag_ask(mut f, "switch", ag_input(id, "switch", ",\"agentModel\":\"gemini-4-neon\",\"agentEffort\":\"xhigh\""))
+        assert gasho.json.write(r) == "{\"ok\":true}"
+        assert (match f.fk.conv(id) { .Some(c) => c.model == "gemini-4-neon" && c.level == "xhigh", .None => false })
+        assert ag_until(mut f, { x => ag_idle(x, id) })
+        let r = ag_ask(mut f, "fast", ag_input(id, "fast", ",\"fast\":true"))
+        assert ag_at(r, "unapplied") == "[\"fast\"]"
+        assert (match ag_of(f, id) { .Some(s) => (s.model ?? "".clone()) == "gemini-4-neon" && (s.agent_effort ?? "".clone()) == "xhigh", .None => false })
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::a_launch_of_antigravity_or_qwen_code_starts_on_the_model_it_names_and_not_at_all_on_one_the_agent_lacks
+test "a launch of Antigravity or Qwen Code starts on the model it names, and not at all on one the agent lacks" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        for agent in ["antigravity".clone(), "qwen".clone()] {
+            let f = ag_fix(.Some(.Available))?
+            ag_qwen_found(mut f)
+            let name = if agent == "qwen" { "Qwen Code" } else { "Antigravity" }
+            gasho.daemon.sessions.lt_message(mut f.d, mut f.l, "{\"type\":\"agent.defaults\",\"defaults\":{\"antigravity\":{\"model\":\"gemini-4-carbon\"},\"qwen\":{\"model\":\"gemini-4-carbon\"}}}")
+            // The default model of launch.defaults is Claude Code's: neither gets it.
+            gasho.daemon.sessions.lt_message(mut f.d, mut f.l, "{\"type\":\"launch.defaults\",\"model\":\"claude-mythos-5-2\"}")
+            let gone = ag_launch_model(mut f, agent, "gpt-gone")
+            assert ag_at(gone, "ok") == "false"
+            let said = gone.str_at("error") ?? "".clone()
+            assert said.contains("「gpt-gone」") && said.contains(name)
+            assert ag_until(mut f, { x => x.fk.running() == 0 })
+            // What was read of its models is kept, so that a screen can offer them.
+            let models = if agent == "qwen" { f.a.qwen.models() } else { f.a.agy.models() }
+            assert (match models { .Some(m) => m.len() == 8u64, .None => false })
+            let r = ag_launch_model(mut f, agent, "claude-sonnet-5-5")
+            assert ag_at(r, "ok") == "true"
+            assert ag_model_of(f, r) == "claude-sonnet-5-5"
+            let r = ag_ask(mut f, "there", "{\"type\":\"session.launch\",\"requestId\":\"there\",\"cwd\":\"${f.folder}\",\"agent\":\"$agent\",\"model\":\"claude-opus-5-5\"}")
+            assert ag_at(r, "ok") == "true"
+            assert ag_model_of(f, r) == "claude-opus-5-5"
+            let r = ag_ask(mut f, "gone", "{\"type\":\"session.launch\",\"requestId\":\"gone\",\"cwd\":\"${f.folder}\",\"agent\":\"$agent\",\"model\":\"gpt-gone\"}")
+            assert ag_at(r, "ok") == "false"
+            assert (r.str_at("error") ?? "".clone()).contains("「gpt-gone」")
+            // Without a model, the default one of agent.defaults.
+            let r = ag_launch_model(mut f, agent, "")
+            assert ag_at(r, "ok") == "true"
+            assert ag_model_of(f, r) == "gemini-4-carbon"
+            // An agent that says nothing of its models: it cannot be told whether it has the one asked for.
+            f.fk.set({ mut w => w.without_models = true })
+            let r = ag_launch_model(mut f, agent, "claude-sonnet-5-5")
+            assert ag_at(r, "ok") == "false"
+            assert (r.str_at("error") ?? "".clone()).contains("「claude-sonnet-5-5」")
+            f.fk.set({ mut w => w.without_models = false })
+            ag_close(move f)
+        }
+    }
+}
+
+// Rust: daemon::antigravity::tests::a_chat_of_antigravity_starts_which_its_operations_say
+test "a chat of Antigravity starts, which its operations say" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.Some(.Available))?
+        let r = ag_ask(mut f, "on", "{\"type\":\"session.launch\",\"requestId\":\"on\",\"cwd\":\"${f.folder}\",\"agent\":\"antigravity\",\"profile\":\"chat\"}")
+        assert ag_at(r, "ok") == "true"
+        let id = r.str_at("sessionId") ?? "".clone()
+        let starts = f.fk.starts()
+        assert !starts.is_empty()
+        if !starts.is_empty() {
+            let last = starts[starts.len() - 1u64].clone()
+            assert last.cwd == f.folder && last.chat
+        }
+        // Its agent and its hook are in its folder, before agy starts.
+        let agent = gasho.fsx.read_text("${f.folder}/.agents/agents/gasho-chat.md") ?? "".clone()
+        assert agent == gasho.sessions.chat.agy_chat_agent()
+        let hooks = ag_value(gasho.fsx.read_text("${f.folder}/.agents/hooks.json") ?? "".clone())
+        assert !(hooks is .Null)
+        assert (match f.fk.conv(id) { .Some(c) => c.append.is_none(), .None => false })
+        assert ag_until(mut f, { x => ag_chat(x, id) })
+        // It has no tool to read files with, so it takes images only.
+        let r = ag_ask(mut f, "pdf", ag_attach(id, "pdf", "a.pdf", "JVBERi0xLjQ="))
+        assert ag_at(r, "error") == gasho.json.write(gasho.json.text(gasho.sessions.chat.AGY_IMAGES_ONLY))
+        let r = ag_ask(mut f, "png", ag_attach(id, "png", "a.png", "iVBORw0KGgo="))
+        assert ag_at(r, "ok") == "true"
+        // The folder is a chat's from now on.
+        let r = ag_control(mut f, "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"antigravity\"}")
+        assert r.contains("\"ok\":true")
+        let starts = f.fk.starts()
+        if !starts.is_empty() { assert starts[starts.len() - 1u64].chat }
+        ag_close(move f)
+    }
+}
+
+priv fn ag_chat(f: AgFix, id: str) -> bool {
+    match ag_of(f, id) {
+        .Some(s) => gasho.json.write(gasho.proto.SessionInfo.write(s)).contains("\"profile\":\"chat\"")
+        .None => false
+    }
+}
+
+// Rust: daemon::antigravity::tests::a_file_attached_in_a_session_of_antigravity_is_read
+test "a file attached in a session of Antigravity is read" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.Some(.Available))?
+        let id = ag_start(mut f, "antigravity")
+        let attached = "${f.d.cfg.attachments_dir}/$id"
+        let _ = try gasho.fsx.make_dirs(attached, 0o700u32)
+        let file = "$attached/20261208T090000-1-a.zip"
+        gasho.daemon.sessions.lt_write(file, "PK")
+        let from = gasho.daemon.sessions.lt_mark(f.d)
+        gasho.daemon.sessions.lt_message(mut f.d, mut f.l, "{\"type\":\"media.get\",\"requestId\":\"r\",\"sessionId\":\"$id\",\"path\":\"$file\",\"offset\":0,\"length\":2}")
+        assert ag_until(mut f, { x => !gasho.daemon.sessions.lt_since(x.d, from, "media").is_empty() })
+        let read = gasho.daemon.sessions.lt_since(f.d, from, "media")
+        if !read.is_empty() { assert ag_at(read[0], "media.data") == "\"UEs=\"" }
+        ag_close(move f)
+    }
+}
+
+// Rust: daemon::antigravity::tests::a_session_of_antigravity_is_not_switched_to_another_account
+test "a session of Antigravity is not switched to another account" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let f = ag_fix(.Some(.Available))?
+        let id = ag_start(mut f, "antigravity")
+        let r = ag_ask(mut f, "switch", "{\"type\":\"session.switchAccount\",\"requestId\":\"switch\",\"sessionId\":\"$id\",\"account\":\"home\"}")
+        assert ag_at(r, "ok") == "false"
+        assert (r.str_at("error") ?? "".clone()).contains("Claude Code のセッションだけ")
+        ag_close(move f)
+    }
+}

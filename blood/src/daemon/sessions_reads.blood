@@ -637,7 +637,10 @@ priv fn list_acp(mut d: gasho.daemon.Daemon, mut out: Vec<gasho.json.Value>) nee
         if s.launched_by is .Some(lb) { o.set("launchedBy", gasho.json.text(gasho.managed.parent_now(d.sessions.managed, lb).session_id)) }
         if s.profile is .Some(p) { o.set("profile", gasho.json.text(gasho.sessions.chat.word_of(p))) }
         if d.sessions.awaiting.get_view(id) is .Some(a) { o.set("awaiting", gasho.proto.SessionAwaiting.write(a)) }
-        let requests: Vec<gasho.proto.PermissionRequestInfo> = match s.permission_requests { .Some(r) => r.clone(), .None => Vec.new() }
+        let requests: Vec<gasho.proto.PermissionRequestInfo> = match d.antigravity.asked.lookup(id) {
+            .Some(r) => r.clone()
+            .None => match s.permission_requests { .Some(r) => r.clone(), .None => Vec.new() }
+        }
         if listed_asks(mut d, id, requests) is .Some(a) { o.set("asks", gasho.json.Value.Arr(a.clone())) }
         out.push(move o)
     }

@@ -59,6 +59,9 @@ pub struct State {
     /// The latest entries of each session's conversation, as they were appended (and as loaded): what the main thread
     /// reads of what was said (sessions_said), as the handles are the threads'.
     pub records: Map<str, Vec<gasho.proto.TranscriptEntry>>
+    /// What each session waits on as `gasho-daemon session list` tells it (with the questions of those that ask them as
+    /// a permission): a copy of Sessions.asked.
+    pub asked: Map<str, Vec<gasho.proto.PermissionRequestInfo>>
     pub changed: bool
     pub models_changed: bool
     /// The timers that came due, done in `flush`.
@@ -84,7 +87,7 @@ pub enum Request {
 }
 
 pub fn new() -> State {
-    State { agy: Vec.new(), qwen: Vec.new(), codex: Vec.new(), codex_models: .None, agy_models: .None, qwen_models: .None, agy_info: .None, qwen_info: .None, requests: Vec.new(), histories: Map.new(), last_turns: Map.new(), records: Map.new(), changed: false, models_changed: false, due: Vec.new() }
+    State { agy: Vec.new(), qwen: Vec.new(), codex: Vec.new(), codex_models: .None, agy_models: .None, qwen_models: .None, agy_info: .None, qwen_info: .None, requests: Vec.new(), histories: Map.new(), last_turns: Map.new(), records: Map.new(), asked: Map.new(), changed: false, models_changed: false, due: Vec.new() }
 }
 
 priv fn among(list: Vec<gasho.proto.SessionInfo>, id: str) -> bool {
@@ -441,6 +444,7 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         d.antigravity.qwen = a.qwen.sessions()
         d.antigravity.codex = a.codex.sessions()
         fill_records(mut d, a)
+        fill_asked(mut d, a)
         gasho.daemon.sessions.emit_sessions(mut d)
     }
     if d.antigravity.models_changed {
@@ -450,6 +454,14 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
         d.antigravity.codex_models = a.codex.models()
         gasho.daemon.sessions.emit_capabilities(mut d)
     }
+}
+
+priv fn fill_asked(mut d: gasho.daemon.Daemon, a: Acps) {
+    let asked: Map<str, Vec<gasho.proto.PermissionRequestInfo>> = Map.new()
+    for s in d.antigravity.agy { if s.permission_requests.is_some() { let _ = asked.put(s.session_id.clone(), a.agy.asked(s.session_id)) } }
+    for s in d.antigravity.qwen { if s.permission_requests.is_some() { let _ = asked.put(s.session_id.clone(), a.qwen.asked(s.session_id)) } }
+    for s in d.antigravity.codex { if s.permission_requests.is_some() { let _ = asked.put(s.session_id.clone(), a.codex.asked(s.session_id)) } }
+    d.antigravity.asked = move asked
 }
 
 /// The records of the sessions that none were appended to yet (those loaded from before).
@@ -959,7 +971,7 @@ priv fn input(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         .Some(e) => {
             if codex {
                 .None
-            } else if e == "unrecognized" || e.is_empty() {
+            } else if e == "<unrecognized>" || e.is_empty() {
                 unapplied.push(gasho.proto.SwitchField.Effort)
                 .None
             } else {

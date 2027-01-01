@@ -147,6 +147,10 @@ priv fn ag_fix(found: Option<gasho.proto.AgentStatus>) -> AgFix needs { std.sys.
     }
     let fix = gasho.daemon.sessions.lt_fix(dir.path())
     let d = gasho.daemon.sessions.lt_daemon(fix)
+    d.sessions.refreshed = true
+    d.sessions.watching = true
+    // Gasho's hook is in agy's hooks file already, as after the first launch.
+    let _ = try gasho.agy.install(d.cfg.agy_hooks_file, gasho.terminals.lasting_program(), false)
     let fk = gasho.antigravity.Fk.start()
     let agy = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.antigravity(), .Agy)
     let qwen = ag_sessions(mut l, fk, d.cfg.state_dir, gasho.antigravity.qwen(), .Qwen)
@@ -168,6 +172,7 @@ priv fn ag_pump(mut f: AgFix, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys
                 .Antigravity(x) => on_event(mut f.d, mut f.l, move x)
                 .Sessions(x) => gasho.daemon.sessions.on_event(mut f.d, mut f.l, move x)
                 .Accounts(x) => gasho.daemon.accounts.on_event(mut f.d, mut f.l, move x)
+                .Files(x) => gasho.daemon.files.on_event(mut f.d, mut f.l, x.clone())
                 other => gasho.daemon.drop_event(move other)
             },
             .Timer { name, arg } => {
