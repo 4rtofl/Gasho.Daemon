@@ -17,9 +17,20 @@ SPDX-License-Identifier: MPL-2.0
 - gasho-hub との接続が切れたとき（気づくのは次の 2 秒の区切り）と、つながり直したときも止まる。つながり直したあとは、gasho-hub がもう一度 `on: true` を送るまで始めない
 - gasho-daemon が終わり始めたら、そのあとに `on: true` が届いても始めない
 - 値は残さない。推移を見せるのは画面の側
-- gasho-hub を通さずにつないだ画面（[direct-connection.md](direct-connection.md)）には、`direct/relay.rs` が gasho-hub と同じことをする。`monitor.watch` を受け、見ている画面があるあいだだけ `monitor.set` を `on: true` にし、`machine.monitor` を見ている画面にだけ送る
 
 始めるまでは、スレッドも、`nvidia-smi` も、下の値の読み取りもありません。フッターの使用メモリ（15 秒ごとの `memory`。`machine.rs`）は別のもので、モニタとは関わりなく今までどおり送ります。
+
+### gasho-hub を通さずにつないだ画面
+
+直接つないだ画面（[direct-connection.md](direct-connection.md)）には、`daemon/src/direct/relay.rs` が gasho-hub の代わりに中継します。決まりは gasho-hub（Gasho.Hub の `docs/monitor.md`）と同じです。
+
+- 画面ごとに、`monitor.watch` で見ているかを覚える。数を足し引きせず、画面が言い直したとき・切れたとき・`capabilities` が届いたときに、つながっているすべての画面から求め直し、変わったときだけ `monitor.set` を送る。数えるのは、`machine` がこのマシンの ID のときだけ
+- 形の正しくない `monitor.watch`（`machine` が空か、文字列でない）は受け取らず、前のままにする
+- `monitor` は、見ている画面にだけ、届いた形のまま `machine.monitor` で送る。JSON で 16KB を超える `sample` と、`at` が数でない `sample` は捨てる。見ている画面が無いのに届いたら、`on: false` を送り直す
+- 直接の通り道を閉じるとき（`direct disable`、gasho-hub への引き継ぎ、gasho-daemon の終わり）は、見ている画面に `sample` の無い `machine.monitor` を送ってから閉じる
+- 直接の通り道が開いているあいだは、gasho-hub とつながっているときと同じ扱い（`Hub::connected`）なので、2 秒ごとの読み取りは止まらない
+
+gasho-daemon がつながる先は、直接の画面か gasho-hub のどちらか 1 つです。両方の画面が同時に見ることは無いので、片方がやめても、もう片方のために続ける扱いはありません。
 
 ## 作り
 
