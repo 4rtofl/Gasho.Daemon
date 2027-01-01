@@ -9,6 +9,8 @@ use std::process::{Child, Command, Stdio};
 
 use super::*;
 use crate::config::DaemonConfig;
+use crate::orchestration::Isolation;
+use crate::orchestration::access::{Access, Subtask};
 use crate::screen::read_screen;
 use crate::screen::tests::{
     PARAGRAPH, YES_AND_HOME, chrome_screen, mcp_screen, repl_screen, trust_screen_2_1_358, trust_screen_in,
@@ -3258,6 +3260,83 @@ fn a_command_for_the_shell_from_a_screen_from_session_send_and_scheduled_still_r
         until("the scheduled command to run", || c.ran().len() == 3).await;
         assert_eq!(c.ran(), ["git status", "git log", "git diff"]);
         assert_eq!(c.submitted(), Vec::<String>::new());
+    });
+}
+
+// 4rtofl/Gasho.Daemon#622: the reply of the turn before, or what was said on the way, was told as the answer.
+#[test]
+fn a_subtask_on_claude_code_that_ended_goes_on_with_what_session_send_sends_and_is_told_by_that_turn() {
+    rt().block_on(async {
+        // Claude Code's file tells of the new turn as it takes the Enter, or only later.
+        for at_once in [true, false] {
+            let f = fixture();
+            let opens = [("指摘を直して", Opens::Work)];
+            let (c, d) = with_panels(&f, if at_once { &opens } else { &[] });
+            {
+                let mut mg = d.managed();
+                let mut giver = ManagedSession::new("giver", "g", 1, &folder_of(&f), "作業");
+                giver.orchestration = true;
+                mg.add(giver);
+                let m = mg.get_mut(SID).unwrap();
+                m.launched_by = Some(SessionParent {
+                    session_id: "giver".into(),
+                    cwd: folder_of(&f),
+                });
+                m.subtask = Some(Subtask {
+                    access: Access::Ask,
+                    isolation: Isolation::Read,
+                    foreign: false,
+                    elsewhere: false,
+                    base: None,
+                    commander: false,
+                });
+            }
+            d.bind_screen_key("k", "giver");
+            // As it was read last, when the first turn had ended: it is not read again here.
+            let mut info = crate::daemon::new_session_for_tests(SID, &folder_of(&f));
+            info.status = SessionStatus::Idle;
+            d.state.lock().unwrap().tracked.insert(SID.into(), info);
+            let project = f
+                .claude_dir
+                .join("projects")
+                .join(crate::history::project_dir_name(&folder_of(&f)));
+            std::fs::create_dir_all(&project).unwrap();
+            let transcript = Mutex::new(String::new());
+            let says = |role: &str, text: &str, at: i64| {
+                let content = json!([{ "type": "text", "text": text }]);
+                let line = json!({ "type": role, "timestamp": crate::util::iso_time(at), "message": { "role": role, "content": content } });
+                let mut all = transcript.lock().unwrap();
+                *all += &format!("{line}\n");
+                std::fs::write(project.join(format!("{SID}.jsonl")), &*all).unwrap();
+            };
+            let told = async || {
+                let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": { "waitSeconds": 0 } });
+                let r = d.on_control(call).await;
+                let answer: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+                let t = &answer["subtasks"][0];
+                assert_eq!(t["session"], SID, "{answer}");
+                (t["status"].clone(), t["reply"].clone())
+            };
+            let working = (json!("working"), Value::Null);
+            says("user", "実装して", now_ms() - 120_000);
+            says("assistant", "実装しました。", now_ms() - 60_000);
+            assert_eq!(told().await, (json!("done"), json!("実装しました。")));
+
+            let send = json!({ "op": "session.input", "sessionId": SID, "text": "指摘を直して" });
+            let r = d.on_control(send).await;
+            assert_eq!(r["ok"], json!(true), "{r}");
+            assert_eq!(c.submitted(), ["指摘を直して"]);
+            assert_eq!(told().await, working, "just after it was sent ({at_once})");
+
+            status(&f, "busy");
+            says("user", "指摘を直して", now_ms());
+            says("assistant", "直しはじめます。", now_ms());
+            assert_eq!(told().await, working, "on the way ({at_once})");
+
+            says("assistant", "直しました。", now_ms());
+            status(&f, "idle");
+            assert_eq!(told().await, (json!("done"), json!("直しました。")));
+        }
     });
 }
 

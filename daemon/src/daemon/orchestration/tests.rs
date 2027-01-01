@@ -21,11 +21,12 @@ use super::limits::KnownLimits;
 use super::{Offer, model_of};
 use crate::accounts::{Agent, ApiConn, HOME};
 use crate::machine::{ClaudeInfo, Models};
-use crate::managed::ManagedSession;
+use crate::managed::{ManagedSession, QueuedInput};
 use crate::orchestration::access::{Access, Subtask};
 use crate::orchestration::limits::{self, Window};
 use crate::orchestration::profiles::{Guide, Role};
 use crate::orchestration::{Collect, Isolation, Task};
+use crate::util::now_ms;
 
 const SID: &str = "s-1";
 
@@ -1312,13 +1313,18 @@ fn child_is(d: &Arc<Daemon>, id: &str, status: SessionStatus) {
 
 /// Has CHILD end its turn with these lines in its transcript.
 fn child_said(d: &Arc<Daemon>, dir: &std::path::Path, lines: &[Value]) {
+    child_wrote(dir, lines);
+    child_is(d, CHILD, SessionStatus::Idle);
+}
+
+/// The transcript of CHILD has these lines.
+fn child_wrote(dir: &std::path::Path, lines: &[Value]) {
     let project = dir
         .join("claude-dir/projects")
         .join(crate::history::project_dir_name("/work"));
     std::fs::create_dir_all(&project).unwrap();
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
     std::fs::write(project.join(format!("{CHILD}.jsonl")), text).unwrap();
-    child_is(d, CHILD, SessionStatus::Idle);
 }
 
 fn line(role: &str, block: Value) -> Value {
@@ -1383,6 +1389,49 @@ async fn read_whole(d: &Arc<Daemon>, first: &Value) -> String {
         next = reads_on(&t);
     }
     whole
+}
+
+// 4rtofl/Gasho.Daemon#622: until its status told of the new turn, it was told as done with the reply of the one before.
+#[tokio::test]
+async fn a_subtask_on_claude_code_is_told_as_working_from_when_it_is_sent_more_until_it_answers_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    let mut said = turn_ending_with("実装しました。");
+    child_said(&d, dir.path(), &said);
+    let told = async || {
+        let t = told_of_child(&d, json!({ "waitSeconds": 0 })).await;
+        (t["status"].clone(), t["reply"].clone())
+    };
+    let done = |reply: &str| (json!("done"), json!(reply));
+    let working = (json!("working"), Value::Null);
+    // Typed from `at` on, as `gasho-daemon session send` has it typed.
+    let typed = |at: i64| {
+        let input = QueuedInput {
+            text: "指摘を直して".into(),
+            typing_at: Some(Int(at)),
+            ..QueuedInput::default()
+        };
+        d.managed().enqueue(CHILD, input);
+        d.managed().next(CHILD, false).unwrap();
+    };
+    assert_eq!(told().await, done("実装しました。"));
+
+    // What is answered by nothing (/rename) does not keep it at work for long.
+    typed(now_ms() - 60_000);
+    d.managed().typed(CHILD);
+    assert_eq!(told().await, done("実装しました。"));
+
+    typed(now_ms());
+    assert_eq!(told().await, working, "while it is typed");
+    d.managed().typed(CHILD);
+    assert_eq!(told().await, working, "before the turn tells of itself");
+
+    let mut reply = line("assistant", json!({ "type": "text", "text": "直しました。" }));
+    reply["timestamp"] = json!(crate::util::iso_time(now_ms()));
+    said.extend([line("user", json!({ "type": "text", "text": "指摘を直して" })), reply]);
+    child_wrote(dir.path(), &said);
+    assert_eq!(told().await, done("直しました。"));
 }
 
 // 4rtofl/Gasho.Daemon#571: it began with what was said on the way, its own beginning was left out, and the answer said
