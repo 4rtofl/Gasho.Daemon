@@ -1627,7 +1627,7 @@ fn notSent(s: *AgySessions, a: Allocator, id: []const u8, serial: u64, why: []co
 }
 
 /// Sends an input taken from the queue; false (and it goes back to the queue) when the agent no longer runs.
-fn sendPrompt(s: *AgySessions, a: Allocator, id: []const u8, serial: u64, rpc: *AcpRpc, given: AgyInput, prompt: u64) bool {
+pub fn sendPrompt(s: *AgySessions, a: Allocator, id: []const u8, serial: u64, rpc: *AcpRpc, given: AgyInput, prompt: u64) bool {
     var blocks: std.ArrayList(Value) = .empty;
     var shown: std.ArrayList(p.TranscriptBlock) = .empty;
     var mentions: std.ArrayList([]const u8) = .empty;

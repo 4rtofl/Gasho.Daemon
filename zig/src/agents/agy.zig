@@ -60,6 +60,8 @@ pub const Folder = thread.Folder;
 pub const Relays = acp_relay.Relays;
 pub const AgentCommand = acp_relay.AgentCommand;
 pub const Entry = p.TranscriptEntry;
+pub const Launch = start_mod.Launch;
+pub const Started = start_mod.Started;
 
 pub const Error = error{ Failed, OutOfMemory, Canceled };
 
