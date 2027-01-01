@@ -397,9 +397,7 @@ fn a_session_of_antigravity_is_told_to_send_back_from_outside_its_sandbox_where_
     );
 
     // agy's own judgement of it stands, and nothing else of gasho-daemon's is said to run there.
-    for said in ["「!」で始まる文は送らない", "断られたら、繰り返さず"] {
-        assert!(told.contains(said), "{said}: {told}");
-    }
+    assert!(told.contains("断られたら、繰り返さず"), "{told}");
     assert_eq!(RULE_TEXT.matches("BypassSandbox").count(), 1);
 }
 

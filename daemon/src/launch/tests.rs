@@ -3242,24 +3242,76 @@ fn an_automations_text_is_typed_only_into_a_box_that_takes_messages() {
 }
 
 #[test]
-fn a_command_for_the_shell_from_a_screen_from_session_send_and_scheduled_still_runs() {
+fn a_command_for_the_shell_from_a_screen_still_runs_also_when_it_was_scheduled_there() {
     rt().block_on(async {
         let f = fixture();
         let c = FakeClaude::new();
         let d = typing(&f, c.clone());
         let r = d.input("r", SID, "!git status", Switches::default(), Vec::new()).await;
         assert!(r.ok, "{:?}", r.error);
-        // `gasho-daemon session send`, as the control socket has it.
-        let r = d
-            .on_control(json!({ "op": "session.input", "sessionId": SID, "text": "!git log" }))
-            .await;
-        assert_eq!(r["ok"], json!(true), "{r}");
         d.start_scheduled();
-        let r = d.schedule_create(SID, "!git diff", crate::util::now_ms() + 200);
-        assert!(r.ok, "{:?}", r.error);
-        until("the scheduled command to run", || c.ran().len() == 3).await;
-        assert_eq!(c.ran(), ["git status", "git log", "git diff"]);
+        d.on_hub_message(gasho_protocol::HubToDaemon::ScheduleCreate {
+            request_id: "r".into(),
+            session_id: SID.into(),
+            text: "!git diff".into(),
+            send_at: (now_ms() + 200).into(),
+        });
+        until("the scheduled command to run", || c.ran().len() == 2).await;
+        assert_eq!(c.ran(), ["git status", "git diff"]);
         assert_eq!(c.submitted(), Vec::<String>::new());
+    });
+}
+
+// 4rtofl/Gasho.Daemon#622: a model that works in one session reaches the control socket, and ran commands in the folder
+// of another one by it.
+#[test]
+fn what_gasho_daemon_session_sends_to_claude_code_is_a_message_also_one_that_starts_with_an_exclamation_mark() {
+    use crate::control::{SessionCliIo, boxed, session_command};
+    rt().block_on(async {
+        let f = fixture();
+        let c = FakeClaude::new();
+        let d = typing(&f, c.clone());
+        d.start_scheduled();
+        let folder = folder_of(&f);
+        // The session that starts is the one there is: what is then asked of the daemon is what the command asks.
+        let started = json!({ "ok": true, "sessionId": SID });
+        let list = json!({ "ok": true, "sessions": [{ "sessionId": SID, "name": "fake", "cwd": folder }] });
+        let io = SessionCliIo {
+            request: Box::new(|req| {
+                let (d, started, list) = (d.clone(), started.clone(), list.clone());
+                boxed(async move {
+                    Ok(match req["op"].as_str().unwrap() {
+                        "session.launch" | "session.fork" => started,
+                        "session.list" => list,
+                        _ => d.on_control(req).await,
+                    })
+                })
+            }),
+            read_file: Box::new(|_| Err("no file".into())),
+            read_stdin: Box::new(|_| Err("no input".into())),
+            out: Box::new(|_| {}),
+            note: Box::new(|_| {}),
+            sleep: Box::new(|_| boxed(async {})),
+            caller_session_id: None,
+            rename_wait: Duration::ZERO,
+            poll: Duration::ZERO,
+        };
+        let run = async |args: &[&str]| {
+            let before = c.submitted().len() + c.ran().len();
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            session_command(&args, &io).await.unwrap();
+            until("the text to be sent", || c.submitted().len() + c.ran().len() > before).await;
+        };
+        run(&["send", SID, "--text", "!touch a"]).await;
+        run(&["launch", "--cwd", &folder, "--prompt", "!touch b"]).await;
+        run(&["fork", SID, "--prompt", "!touch c"]).await;
+        let at = crate::util::iso_time(now_ms() + 500);
+        run(&["send", SID, "--text", "!touch d", "--at", &at]).await;
+        assert_eq!(c.ran(), Vec::<String>::new());
+        assert_eq!(c.submitted(), [" !touch a", " !touch b", " !touch c", " !touch d"]);
+        // A command of Claude Code's goes as it is.
+        run(&["send", SID, "--text", "/epic-review 12"]).await;
+        assert_eq!(c.submitted().last().unwrap(), "/epic-review 12");
     });
 }
 
