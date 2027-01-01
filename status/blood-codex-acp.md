@@ -17,10 +17,22 @@ SPDX-License-Identifier: MPL-2.0
 
 試験は 1 件ずつ `tests-codex-acp.tsv` にあります（ported 17、unported 45）。
 
+codex-acp のセッション層は、Antigravity と同じ `gasho.antigravity` の `Sessions` を `.Codex` の Rules と flavor で持ち、`daemon/antigravity.blood` から配線しています。アカウントごとの codex-acp のプロセス（ログイン・状態・利用枠）は `accounts/codex_acp.blood` です。
+
 ## unported
 
-- ACP のセッション層（`antigravity.rs` の AgySessions）と、それを使う `codex_acp/tests.rs`・`fake.rs`。入口は `gasho.codex.acp.sessions_unported`
+- `codex_acp/tests.rs`・`fake.rs` の試験（`tests-codex-acp.tsv` の unported 45 件）と、`tests-codex.tsv`・`tests-session-read.tsv`・`tests-session-run.tsv`・`tests-system.tsv` の codex-acp の試験
+- Codex・ACP のセッションのオーケストレーション（サブタスク・引き継ぎ・途中からオンにする）。`daemon/orchestration*.blood` は Claude Code のセッションだけを見ます。`daemon::antigravity::tests` の大半はこれ待ちです
+- 途中で切れた Codex のメッセージの全文（`codex.whole_texts`、`daemon/sessions_said.blood`）
 - `a_relay_runs_from_the_folder_of_the_version_that_started_it_which_an_update_keeps` の後半（`self_update::versions_in`）
+
+## 突き合わせの場面（agents・mock-agents、46 件）
+
+42 件が通り、4 件が 3 回とも落ちます。
+
+- `agents/codex-toggle`：Codex のセッションに途中からオーケストレーションの道具を渡せません
+- `agents/antigravity-interrupt`・`agents/qwen-interrupt`：割り込みが代役の書き出し（150 ms 後）より先に届き、手本にある返事の文がありません。時機の違いと見ていますが、確かめていません
+- `agents/codex-interrupt`：同じ場面の Codex 版で、hook の順が手本と違います。原因は調べていません
 
 ## Rust 版と違う所
 
