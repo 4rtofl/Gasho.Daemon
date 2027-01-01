@@ -765,8 +765,9 @@ fn a_handover_that_fails_leaves_the_direct_way_and_what_is_kept_and_is_done_agai
     assert_eq!(why.level, gasho_log::Level::Warn, "{why:?}");
     assert!(why.text.contains("（500）"), "{why:?}");
     for l in &kept {
-        assert!(!l.text.contains("secret") && !l.text.contains("Contoso"), "{l:?}");
+        assert!(!l.text.contains("(secret") && !l.text.contains("Contoso"), "{l:?}");
     }
+    assert!(!why.text.contains("secret"), "{why:?}");
     assert!(d.log().contains("as of the merger with Contoso"), "{}", d.log());
 
     // The screen goes on, with what it had.

@@ -100,6 +100,6 @@ gasho-daemon は、動いているあいだのログをファイルに残しま�
 
 ## 標準出力
 
-標準出力には、ファイルに残すようになる前と同じ文を、同じ形（`2027-01-02T03:04:05.678Z [gasho-daemon] …`）で、すべての行を出します。Linux では `journalctl --user -u gasho-daemon` で読めます。
+標準出力には、ファイルに残すようになる前と同じ文を、同じ形（`2027-01-02T03:04:05.678Z [gasho-daemon] …`）で、すべての行を出します。Linux では `journalctl --user -u gasho-daemon` で読めます。トークンや鍵は、標準出力でもファイルと同じように伏せます。
 
 標準出力がふつうのファイルのとき（macOS の launchd は `~/Library/Logs/gasho-daemon.log` に向けます）は、起動の行と、`warn`・`error` の行だけを出します。このファイルを短くするものが無く、増え続けるためです。すべての行は、上のフォルダーにあります。`GASHO_DAEMON_RUNLOG=off` のときは、ここにもすべての行を出します。
