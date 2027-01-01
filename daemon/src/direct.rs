@@ -109,7 +109,7 @@ impl Direct {
         // That of this process, where none is kept yet.
         record.machine_id = daemon.cfg.machine_id.clone();
         let enabled = record.enabled;
-        let name = crate::hostname();
+        let name = gasho_os::machine::hostname();
         let d = Arc::new_cyclic(|me: &Weak<Direct>| Direct {
             relay: Mutex::new(Relay::new(
                 me.clone(),
@@ -318,7 +318,7 @@ impl Direct {
             .name
             .filter(|n| !n.trim().is_empty())
             .or_else(|| std::env::var("GASHO_MACHINE").ok())
-            .unwrap_or_else(crate::hostname);
+            .unwrap_or_else(gasho_os::machine::hostname);
         let allow_http = asked.allow_http == Some(true);
         let c = tokio::task::spawn_blocking(move || config::register(&server, &code, &name, allow_http))
             .await
