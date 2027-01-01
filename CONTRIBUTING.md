@@ -23,6 +23,11 @@ main のルールセットは、PR に次のチェックを求めます。すべ
   - fork からの PR には付かないので、マージできません（fork からは PR を出さない決まりです）
   - 中身は、`.github/workflows/sub-pr-auto-merge.yml` が呼ぶ Gasho.Epic の `scripts/sub-pr/` にあります。決まりは [Gasho.Epic の README の「承認の要る Epic の sub PR」](https://github.com/4rtofl/Gasho.Epic#承認の要る-epic-の-sub-prepic-approved)にあります
 
+必須ではありませんが、CI は Windows（`windows-latest`）でも次を流します（[4rtofl/Gasho.Epic#1565](https://github.com/4rtofl/Gasho.Epic/issues/1565)）。どちらも Draft でも流れます。落ちたら直します。
+
+- `windows-x64`：clippy と試験。sh や Unix の権限を使う試験は、`#[cfg(unix)]` で外している。Windows の動きの試験は `daemon/tests/windows.rs`・`terminal-host/tests/windows.rs`・`os/` にある。`os/tests/other_user.rs` は、同じマシンのほかの利用者を作って、パイプとファイルを開けないことを見る
+- `install.ps1 (windows-x64)`：リリースのファイルを `ci` の profile で作り、管理者でない利用者で `scripts/check-windows.ps1` を流す（入れる・サインインのときの起動・セッション・更新・巻き戻し・取り除く）
+
 ### 製品コードに触れない PR
 
 PR が変えるファイルが、次の一覧に入るものだけのときは、重いビルドと試験を省きます（[4rtofl/Gasho.Epic#2221](https://github.com/4rtofl/Gasho.Epic/issues/2221)）。
@@ -33,7 +38,7 @@ PR が変えるファイルが、次の一覧に入るものだけのときは�
 
 一覧は `scripts/light.ts` の `LIGHT` にあり、CI の `changes` が判定します。
 
-- **省くもの**：`clippy (linux-x64)`・`test (linux-x64)`・`darwin-arm64` の中身（必須のチェックは、同じ名前で付いて成功する。`darwin-arm64` は macOS のランナーを使わない）と、`native (linux-x64)`・`package`・`tarball (linux-x64)`・`install.sh (linux-x64)`（job ごと飛ばす）
+- **省くもの**：`clippy (linux-x64)`・`test (linux-x64)`・`darwin-arm64` の中身（必須のチェックは、同じ名前で付いて成功する。`darwin-arm64` は macOS のランナーを使わない）と、`native (linux-x64)`・`package`・`tarball (linux-x64)`・`install.sh (linux-x64)`・`windows-x64`・`install.ps1 (windows-x64)`（job ごと飛ばす）
 - **省かないもの**：`fmt`（`reuse lint` も）・`install-worker`・`protocol`。`scripts/*.test.ts` は、省いたときは `test (linux-x64)` の中で流す
 - **すべて流すとき**：一覧に無いファイルを 1 つでも変えた・足した・消した・移したとき（移したファイルは、前と後の両方の名前を見る）、変えたファイルを決められないとき、判定が落ちたとき、main への push、base が main でない PR
 - base が main でない PR（ほかの PR に積んだ PR）では判定しません。下の PR との差だけで省くと、base を main に変えたあとも（CI は流れ直さない）、下のコードを確かめていない成功のチェックが残るためです
