@@ -87,7 +87,6 @@ pub struct State {
     pub run: RunState
     /// What the cards of the replies have found of their texts (g2/cards.rs).
     pub words: gasho.g2.Words
-    pub unported: Set<str>
 }
 
 pub struct CachedGitHub {
@@ -211,7 +210,6 @@ pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.
         launch: new_launch(),
         run: new_run(cfg),
         words: gasho.g2.Words.new(),
-        unported: std.Set.new(),
     }
 }
 
@@ -599,17 +597,10 @@ pub fn folder_of(mut d: gasho.daemon.Daemon, session_id: str) -> Option<str> {
     known_folder(d, session_id)
 }
 
-/// Writes what was noted meanwhile to the log, once each for what is unported.
+/// Writes what was noted meanwhile to the log.
 pub fn flush_notes(mut d: gasho.daemon.Daemon) {
     for n in d.sessions.pins.notes { d.hub.notes.push(n.clone()) }
     d.sessions.pins.notes.clear()
-}
-
-/// Says once that a part is not written.
-pub fn note_unported(mut d: gasho.daemon.Daemon, what: str) {
-    if d.sessions.unported.contains(what) { return }
-    d.sessions.unported.insert(what.clone())
-    d.hub.notes.push("unported: $what")
 }
 
 /// The place of a tracked session.

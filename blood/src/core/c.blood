@@ -8,6 +8,8 @@ namespace gasho.c
 
 pub shareable extern service C {
     fn getenv_len(name: [u8]) -> u64 = "gn_getenv"
+    fn watch_folder(path: [u8]) -> i64 = "gn_watch"
+    fn memsize() -> i64 = "gn_memsize"
     fn environ_len() -> u64 = "gn_environ"
     fn result_copy(mut out: [u8]) -> u64 = "gn_result_copy"
     fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv"

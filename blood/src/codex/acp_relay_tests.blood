@@ -969,7 +969,6 @@ test "a relay says its version and one that speaks another protocol is told apar
 }
 
 // Rust: a_relay_runs_from_the_folder_of_the_version_that_started_it_which_an_update_keeps
-// unported: that an update keeps the folder (self_update::versions_in, which the update work has).
 test "a relay runs from the folder of the version that started it" {
     let program = "/home/me/.local/share/gasho/daemon/versions/1.4.0/gasho-daemon"
     let config = "/home/me/.config/gasho/acp-relays/antigravity/r1.json"
@@ -978,6 +977,11 @@ test "a relay runs from the folder of the version that started it" {
     assert words[0] == program
     assert words[1] == "acp-relay"
     assert words[2] == config
+    provide { std.sys.SystemFs, std.mem.Arena } {
+        let layout = gasho.install.layout_in("/home/me/.local/share/gasho/daemon")
+        let used = gasho.selfupdate.versions_in(layout, std.text.join(words, " "))
+        assert used.contains("1.4.0")
+    }
 }
 
 // ---- the program (daemon/tests/acp_relay.rs) ----

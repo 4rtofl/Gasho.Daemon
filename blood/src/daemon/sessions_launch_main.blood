@@ -559,10 +559,8 @@ pub fn control_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
             .None
         }
         "schedule.create" | "schedule.list" | "schedule.cancel" => .Some(schedule_control(mut d, mut l, op, req))
-        _ => {
-            note_unported(mut d, "control $op")
-            .Some(gasho.control.failure("unported: $op"))
-        }
+        // The requests are checked before they get here (control/request.blood).
+        _ => .Some(gasho.control.failure("unknown op: $op"))
     }
 }
 

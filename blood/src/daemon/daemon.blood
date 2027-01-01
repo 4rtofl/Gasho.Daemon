@@ -68,17 +68,6 @@ pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon needs { std.sys.Fs, ga
     }
 }
 
-/// A part that is not written yet was asked for: told in the log, and answered with the error when the message asks for
-/// an answer.
-pub fn unported(mut d: Daemon, m: gasho.proto.HubToDaemon) {
-    let v = gasho.proto.HubToDaemon.write(m)
-    let kind = v.str_at("type") ?? "?".clone()
-    d.hub.notes.push("unported: $kind")
-    if v.str_at("requestId") is .Some(id) {
-        d.hub.send(command_failed(id, "unported: $kind"))
-    }
-}
-
 pub fn command_failed(request_id: str, error: str) -> gasho.proto.DaemonToHub {
     gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: request_id.clone(), result: gasho.proto.CommandResult { error: .Some(error.clone()), ok: false } })
 }

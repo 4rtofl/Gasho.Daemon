@@ -79,8 +79,14 @@ pub fn memory_of_vm_stat(text: str, total: i64) -> Option<gasho.proto.MachineMem
 }
 
 /// This machine's memory now; none when it cannot be told.
-pub fn read_memory() -> Option<gasho.proto.MachineMemory> needs { std.sys.Fs } {
-    // unported: macOS (vm_stat and hw.memsize)
+pub fn read_memory() -> Option<gasho.proto.MachineMemory> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    if std.os.target() is .MacOs {
+        let o = gasho.proc.Run { timeout_ms: 5000u64, own_group: true }
+        return match try gasho.proc.run("/usr/bin/vm_stat", [], o) {
+            .Ok(ran) => memory_of_vm_stat(ran.stdout, gasho.c.C.memsize())
+            .Err(_) => .None
+        }
+    }
     let text: Option<str> = try std.sys.Fs.read_text("/proc/meminfo")
     match text {
         .Some(t) => memory_of_meminfo(t)

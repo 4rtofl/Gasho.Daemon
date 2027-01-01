@@ -13,6 +13,7 @@ mod pty;
 mod setup;
 mod shim;
 mod term;
+mod watch;
 
 use std::cell::RefCell;
 use std::io::{Read, Write};

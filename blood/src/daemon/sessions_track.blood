@@ -453,7 +453,7 @@ pub fn emit_repos(mut d: gasho.daemon.Daemon) {
     d.hub.send(gasho.proto.DaemonToHub.Repos(gasho.proto.DaemonToHubRepos { repos: move repos }))
 }
 
-pub fn emit_memory(mut d: gasho.daemon.Daemon) needs { std.sys.Fs } {
+pub fn emit_memory(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
     let memory = gasho.machine.read_memory()
     d.hub.send(gasho.proto.DaemonToHub.Memory(gasho.proto.DaemonToHubMemory { memory: move memory }))
 }
@@ -658,15 +658,15 @@ priv fn unquoted(s: str) -> str {
 
 /// Watches ~/.claude/sessions: a session that starts, ends or changes its state writes there.
 pub fn watch_sessions(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    // unported: the watch on macOS (FSEvents); there the states are polled.
-    if std.os.target() is .MacOs { return }
     let dir = gasho.util.join(d.cfg.claude_dir, "sessions")
+    // macOS: a pipe that the crate of the Rust version writes to (FSEvents); Linux: inotify.
     // IN_NONBLOCK | IN_CLOEXEC
-    let fd = gasho.c.C.inotify_init1(0o4000i32 + 0o2000000i32)
-    let watched = fd >= 0 && match try std.ffi.CStr.from_str(dir) {
+    let mac = std.os.target() is .MacOs
+    let fd: i32 = if mac { gasho.c.C.watch_folder(std.bytes.of_str(dir)).to_i32() } else { gasho.c.C.inotify_init1(0o4000i32 + 0o2000000i32) }
+    let watched = fd >= 0 && (mac || match try std.ffi.CStr.from_str(dir) {
         .Ok(path) => gasho.c.C.inotify_add_watch(fd, path, WATCH_MASK) >= 0
         .Err(_) => false
-    }
+    })
     if !watched {
         if fd >= 0 { gasho.c.C.fd_close(fd) }
         gasho.util.log("cannot watch the sessions directory; relying on polling")
@@ -700,9 +700,20 @@ pub fn on_fd(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     loop {
         let n = gasho.c.C.fd_read(fd, mut buf)
         if n <= 0 { break }
+        let size = n.to_u64()
+        if std.os.target() is .MacOs {
+            // A byte per event (gn_watch).
+            let k: u64 = 0
+            while k < size {
+                let kind = buf[k]
+                if kind != 'a' { changed = true }
+                if kind == 'c' || kind == 'r' || kind == 'x' { list = true }
+                k += 1u64
+            }
+            continue
+        }
         // struct inotify_event { int wd; uint32_t mask, cookie, len; char name[] }
         let at: u64 = 0
-        let size = n.to_u64()
         while at + 16u64 <= size {
             let mask = u32_at(buf, at + 4u64)
             let name = u32_at(buf, at + 12u64).to_u64()

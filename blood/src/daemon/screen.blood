@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // The screen tools and the browsers (screen.rs, browser.rs).
-// Owned by the task "G2RUSL・図・MCP・ブラウザー・画面操作": write what is unported here.
+// Owned by the task "G2RUSL・図・MCP・ブラウザー・画面操作".
 
 namespace gasho.daemon.screen
 
