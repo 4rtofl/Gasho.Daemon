@@ -1,0 +1,363 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The hooks Gasho registers in Claude Code's settings (hooks.rs): what `hooks print` and `hooks install` write, what
+// doctor reads back, and how a switch to a version without `hooks relay` turns them back into HTTP ones.
+
+namespace gasho.hooks
+
+pub struct HooksError {
+    pub message: str
+}
+
+/// The words that end the hooks' command, after the program: `hooks relay <url>`.
+priv fn relay_words(url: str) -> Vec<str> {
+    ["hooks".clone(), "relay".clone(), url.clone()]
+}
+
+/// The command of the hooks: `program` (a path an update keeps, see install.blood) relaying to the hook server.
+pub fn relay_command(program: str, port: u16) -> str {
+    let words: Vec<str> = [program.clone()]
+    for w in relay_words(hook_url(port)) { words.push(w.clone()) }
+    gasho.session_args.command_of(words)
+}
+
+/// The `hooks` object to merge into ~/.claude/settings.json. It holds no secret: the command sends the one it finds when
+/// it runs (GASHO_HOOK_SECRET, in Claude Code's environment or daemon.env).
+pub fn hooks_config(program: str, port: u16) -> gasho.json.Value {
+    let h = gasho.json.object_new()
+    h.set_str("type", "command")
+    h.set_str("command", relay_command(program, port))
+    h.set("timeout", gasho.json.num(5))
+    hooks_of_handler(h)
+}
+
+/// The `hooks` object of the form "hooks install" wrote before `hooks relay` (HTTP hooks, the secret in a header), for a
+/// version without `hooks relay` (see fit_hooks_to_current).
+pub fn http_hooks_config(port: u16, secret: Option<str>) -> gasho.json.Value {
+    let h = gasho.json.object_new()
+    h.set_str("type", "http")
+    h.set_str("url", hook_url(port))
+    h.set("timeout", gasho.json.num(5))
+    if secret is .Some(s) {
+        let headers = gasho.json.object_new()
+        headers.set_str(SECRET_HEADER, s)
+        h.set("headers", headers)
+    }
+    hooks_of_handler(h)
+}
+
+/// The `hooks` object with `handler` for each event (PermissionRequest with its own timeout).
+priv fn hooks_of_handler(handler: gasho.json.Value) -> gasho.json.Value {
+    let hooks = gasho.json.object_new()
+    for e in HOOK_EVENTS {
+        let h = handler.clone()
+        if e == "PermissionRequest" { h.set("timeout", gasho.json.num(gasho.session_args.PERMISSION_TIMEOUT_S)) }
+        let list: Vec<gasho.json.Value> = [h]
+        let group = gasho.json.object_new()
+        group.set("hooks", gasho.json.Value.Arr(move list))
+        let groups: Vec<gasho.json.Value> = [group]
+        hooks.set(e, gasho.json.Value.Arr(move groups))
+    }
+    hooks
+}
+
+/// How a hook "hooks install" wrote reaches the hook server.
+@derive(Copy, Eq)
+pub enum HookForm {
+    /// The command `hooks relay`, as it writes now.
+    Command
+    /// An HTTP hook, as it wrote before: Claude Code's sandbox answers it 403.
+    Http
+}
+
+/// Whether a hook of a settings file (one of a group's `hooks`) is one "hooks install" wrote for the hook server at
+/// `url`, and of which form. A command of any program is one: the path changes when it is installed otherwise.
+priv fn gasho_hook(h: gasho.json.Value, url: str) -> Option<HookForm> {
+    match h.str_at("type") {
+        .Some(t) => {
+            if t == "http" {
+                return if h.str_at("url") == .Some(url.clone()) { .Some(.Http) } else { .None }
+            }
+            if t == "command" {
+                let tail = " ${gasho.session_args.command_of(relay_words(url))}"
+                return match h.str_at("command") {
+                    .Some(c) => if c.ends_with(tail) { .Some(.Command) } else { .None }
+                    .None => .None
+                }
+            }
+            .None
+        }
+        .None => .None
+    }
+}
+
+priv fn hooks_object(settings_text: str) -> Option<gasho.json.Value> {
+    let settings: Option<gasho.json.Value> = try gasho.json.parse(settings_text)
+    match settings {
+        .Some(s) => match s.get("hooks") {
+            .Some(h) => if gasho.json.is_object(h) { .Some(h) } else { .None }
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+priv fn items(v: gasho.json.Value) -> Vec<gasho.json.Value> {
+    match v {
+        .Arr(a) => a.clone()
+        _ => []
+    }
+}
+
+priv fn handlers_of(group: gasho.json.Value) -> Vec<gasho.json.Value> {
+    match group.get("hooks") {
+        .Some(h) => items(h)
+        .None => []
+    }
+}
+
+/// The events a Claude Code settings file (its text) sends to Gasho's hook server, through hooks of `form`.
+pub fn installed_hook_events(settings_text: str, port: u16, form: HookForm) -> Vec<str> {
+    let out: Vec<str> = []
+    let hooks = match hooks_object(settings_text) { .Some(h) => h, .None => { return out } }
+    let url = hook_url(port)
+    let o = match hooks { .Obj(m) => m.clone(), _ => { return out } }
+    for event in gasho.js.keys(o) {
+        let groups = o.get_cloned(event) ?? gasho.json.Value.Null
+        let found = false
+        for g in items(groups) {
+            for h in handlers_of(g) {
+                if gasho_hook(h, url) == .Some(form) { found = true }
+            }
+        }
+        if found { out.push(event.clone()) }
+    }
+    out
+}
+
+/// A word as shell_quote wrote it ('…', a ' in it as '\''), else as it is.
+priv fn unquote(word: str) -> str {
+    if word.len() >= 2 && word.starts_with("'") && word.ends_with("'") {
+        let inner: str = word[1..(word.len() - 1)].clone()
+        return inner.replace("'\\''", "'").clone()
+    }
+    word.clone()
+}
+
+/// The programs the hooks `hooks relay` for the hook server on `port` run, as their commands name them (unquoted), each
+/// once, for doctor to tell whether they are still there.
+pub fn relay_programs(settings_text: str, port: u16) -> Vec<str> {
+    let programs: Vec<str> = []
+    let hooks = match hooks_object(settings_text) { .Some(h) => h, .None => { return programs } }
+    let url = hook_url(port)
+    let tail = " ${gasho.session_args.command_of(relay_words(url))}"
+    let o = match hooks { .Obj(m) => m.clone(), _ => { return programs } }
+    for event in gasho.js.keys(o) {
+        let groups = o.get_cloned(event) ?? gasho.json.Value.Null
+        for g in items(groups) {
+            for h in handlers_of(g) {
+                if gasho_hook(h, url) != .Some(.Command) { continue }
+                let command = match h.str_at("command") { .Some(c) => c, .None => { continue } }
+                if !command.ends_with(tail) { continue }
+                let word = command[0..(command.len() - tail.len())].clone()
+                let program = unquote(gasho.js.trim(word))
+                if !programs.contains(program) { programs.push(program) }
+            }
+        }
+    }
+    programs
+}
+
+/// Merges Gasho's hooks into a Claude Code settings file, replacing the earlier Gasho hooks for the same hook server
+/// (HTTP ones too). Writes a backup next to the file first; returns its path ("" when there was no file).
+pub fn install_hooks(settings_file: str, program: str, port: u16) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { HooksError } {
+    merge_hooks(settings_file, hooks_config(program, port), port)?
+}
+
+/// A failure to read or write the settings file, as Rust says it.
+priv fn io_failure(file: str, e: std.sys.IoError) -> HooksError {
+    HooksError { message: "$file: ${gasho.fsx.rust_error(e.kind)}" }
+}
+
+/// The settings file's text; None when there is none.
+priv fn read_settings(file: str) -> Option<str> needs { std.sys.Fs } fails { HooksError } {
+    try { .Some(std.sys.Fs.read_text(file)?.clone()) } catch {
+        std.sys.IoError { kind } => {
+            match kind {
+                .NotFound => .None
+                _ => { fail HooksError { message: "$file: ${gasho.fsx.rust_error(kind)}" } }
+            }
+        }
+        std.Malformed { .. } => { fail HooksError { message: "$file: stream did not contain valid UTF-8" } }
+    }
+}
+
+/// Puts `ours` (a `hooks` object) in place of the Gasho hooks of a Claude Code settings file for the hook server on
+/// `port`, of either form; returns the backup's path ("" when there was no file). Another's hook in one group with
+/// Gasho's stays there.
+priv fn merge_hooks(settings_file: str, ours: gasho.json.Value, port: u16) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { HooksError } {
+    let original = read_settings(settings_file)?
+    let settings = match original {
+        .Some(t) => try { gasho.json.parse(t)? } catch {
+            gasho.json.Bad { message } => { fail HooksError { message: "$settings_file: $message" } }
+        }
+        .None => gasho.json.object_new()
+    }
+    // JSON.parse may give something other than an object; Object properties are then set on nothing.
+    if !gasho.json.is_object(settings) { fail HooksError { message: "$settings_file: not a JSON object" } }
+    let url = hook_url(port)
+    let hooks = match settings.get("hooks") {
+        .Some(h) => if gasho.json.is_object(h) { h.clone() } else { gasho.json.object_new() }
+        .None => gasho.json.object_new()
+    }
+    for event in HOOK_EVENTS {
+        let groups = match hooks.get(event) { .Some(g) => items(g), .None => [] }
+        let kept: Vec<gasho.json.Value> = []
+        for group in groups {
+            let g = group.clone()
+            let only_ours = false
+            if g.get("hooks") is .Some(.Arr(hs)) {
+                let before = hs.len()
+                let left: Vec<gasho.json.Value> = []
+                for h in hs {
+                    if gasho_hook(h, url).is_none() { left.push(h.clone()) }
+                }
+                only_ours = left.is_empty() && before > 0
+                g.set("hooks", gasho.json.Value.Arr(move left))
+            }
+            if !only_ours { kept.push(g) }
+        }
+        if ours.get(event) is .Some(new_groups) {
+            for g in items(new_groups) { kept.push(g.clone()) }
+        }
+        hooks.set(event, gasho.json.Value.Arr(move kept))
+    }
+    settings.set("hooks", hooks)
+    let backup = ""
+    if original is .Some(o) {
+        backup = "$settings_file.gasho-backup-${gasho.time.now_ms()}"
+        match try { std.sys.write_text(backup, o)? } {
+            .Ok(_) => {}
+            .Err(e) => { fail io_failure(backup, e) }
+        }
+    }
+    match try { write_settings(settings_file, "${gasho.js.stringify_pretty(settings)}\n")? } {
+        .Ok(_) => {}
+        .Err(e) => { fail io_failure(settings_file, e) }
+    }
+    backup
+}
+
+/// Replaces the HTTP hooks an older "hooks install" wrote into a Claude Code settings file for the hook server on `port`
+/// by the ones it writes now, with `program` (lasting_program). Returns the backup's path, or None when the file has no
+/// such hook (no file, `hooks relay` ones already, those for another port, none of Gasho's) and is left as it is.
+priv fn http_hooks_to_relay(settings_file: str, program: str, port: u16) -> Option<str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { HooksError } {
+    let text = match read_settings(settings_file)? { .Some(t) => t, .None => { return .None } }
+    // installed_hook_events takes what is not JSON for a file without hooks.
+    let _ = try { gasho.json.parse(text)? } catch {
+        gasho.json.Bad { message } => { fail HooksError { message: "$settings_file: $message" } }
+    }
+    // Only in the events install_hooks replaces: one elsewhere would stay, and be found again at each start.
+    let found = false
+    for e in installed_hook_events(text, port, .Http) {
+        for known in HOOK_EVENTS {
+            if e == known { found = true }
+        }
+    }
+    if !found { return .None }
+    // A command of no program would fail at every hook.
+    if program.is_empty() { fail HooksError { message: "could not tell where this gasho-daemon is, to write it into the hooks".clone() } }
+    .Some(install_hooks(settings_file, program, port)?)
+}
+
+/// http_hooks_to_relay when gasho-daemon has started, so that an update needs no `hooks install` again. What it did, and
+/// what goes wrong, is logged: nothing here may fail the start.
+pub fn replace_http_hooks(settings_file: str, program: str, port: u16) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    match try http_hooks_to_relay(settings_file, program, port) {
+        .Ok(b) => if b is .Some(backup) {
+            gasho.util.log("the hooks in $settings_file were HTTP ones, which no longer reach gasho-daemon; they run `hooks relay` now (backup: $backup)")
+        }
+        .Err(e) => gasho.util.log("could not replace the HTTP hooks: ${e.message}")
+    }
+}
+
+/// Writes a settings file at once (written aside and renamed over it), so that a Claude Code that reads it again as it
+/// changes never reads half of it. Through a link (settings kept with dotfiles), the file it links to is written, with
+/// the mode it had.
+pub fn write_settings(file: str, text: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    // A link to a file not there yet is written through too.
+    let real = gasho.fsx.canonical(file) catch { _ => {
+        match try std.sys.Fs.read_link(file) {
+            .Ok(to) => gasho.util.join(gasho.util.parent(file), to)
+            .Err(_) => file.clone()
+        }
+    } }
+    let tmp = "$real.gasho-${gasho.c.C.getpid()}"
+    // ~/.claude is there once Claude Code has run.
+    gasho.fsx.make_dirs(gasho.util.parent(real), 0o777u32)?
+    std.sys.write_text(tmp, text)?
+    if gasho.fsx.stat_follow(real) is .Some(m) {
+        let c = std.ffi.CStr.from_str(tmp) catch { _ => { return } }
+        let _ = gasho.c.C.chmod(c, m.mode.to_u32() & 0o7777u32)
+    }
+    errdefer std.sys.Fs.remove(tmp) catch { _ => {} }
+    std.sys.Fs.rename(tmp, real)?
+}
+
+/// Whether the gasho-daemon in a folder of `versions` has `hooks relay`: its usage lists it (one that cannot be run, or
+/// the TypeScript one, has not).
+pub fn version_relays(dir: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let program = gasho.install.binary_in(dir)
+    if !gasho.install.executable(program) { return false }
+    let o = gasho.proc.Run { timeout_ms: 5000u64 }
+    let said = match try gasho.proc.run(program, ["help".clone()], o) {
+        .Ok(r) => "${r.stdout}${r.stderr}"
+        .Err(e) => if e.killed || e.not_found { "".clone() } else { "${e.stdout}${e.stderr}" }
+    }
+    said.contains("hooks relay")
+}
+
+/// Turns the hooks `hooks relay` of a Claude Code settings file for the hook server on `port` back into the HTTP ones
+/// "hooks install" wrote before (with `secret`), for a version that has no `hooks relay`: their command would fail at
+/// each hook, and the permission prompts would not reach Gasho. Returns the backup's path, or None when the file has none
+/// of them (no file, HTTP hooks already, none of Gasho's).
+pub fn hooks_back_to_http(settings_file: str, port: u16, secret: Option<str>) -> Option<str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { HooksError } {
+    let text = match read_settings(settings_file)? { .Some(t) => t, .None => { return .None } }
+    if installed_hook_events(text, port, .Command).is_empty() { return .None }
+    .Some(merge_hooks(settings_file, http_hooks_config(port, secret), port)?)
+}
+
+/// After `current` changed to another version (an update, or one that went back by itself): when that version has no
+/// `hooks relay`, the hooks in ~/.claude/settings.json go back to the HTTP form it writes and reads (a version with it
+/// replaces them again when it starts, replace_http_hooks). Only ~/.claude/settings.json: a file `hooks install
+/// --settings` named is not known here. Nothing here may fail what called it; what goes wrong is logged.
+pub fn fit_hooks_to_current(layout: gasho.install.Layout) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let port = match try gasho.config.hook_port() {
+        .Ok(p) => p
+        .Err(e) => {
+            gasho.util.log("could not fit the hooks to the version switched to: ${e.message}")
+            return
+        }
+    }
+    let secret = gasho.c.env_non_empty(SECRET_ENV)
+    // As doctor reads it.
+    let dir = match gasho.c.env("GASHO_CLAUDE_DIR") {
+        .Some(d) => d
+        .None => gasho.util.join(gasho.util.home_dir(), ".claude")
+    }
+    fit_hooks(layout, gasho.util.join(dir, "settings.json"), port, secret)
+}
+
+/// fit_hooks_to_current with the settings file, the hook server's port and the secret given.
+pub fn fit_hooks(layout: gasho.install.Layout, file: str, port: u16, secret: Option<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let version = match gasho.selfupdate.current_version(layout) { .Some(v) => v, .None => { return } }
+    if version_relays(gasho.install.version_dir(layout, version)) { return }
+    match try hooks_back_to_http(file, port, secret) {
+        .Ok(b) => if b is .Some(backup) {
+            gasho.util.log("$version has no `hooks relay`: the hooks in $file are HTTP ones again (backup: $backup)")
+        }
+        .Err(e) => gasho.util.log("could not fit the hooks to $version: ${e.message}")
+    }
+}

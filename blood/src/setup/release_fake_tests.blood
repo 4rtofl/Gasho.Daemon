@@ -1,0 +1,258 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// release/fake.rs: a stand-in for gasho.4rtofl.org/daemon/ in the tests: an HTTP server on 127.0.0.1 that answers each
+// path as told, and releases made up for it, whose gasho-daemon is a shell script that prints its version. A tarball is
+// reached as the real one is: through two redirects (the Worker to GitHub, GitHub to its storage). The server runs on
+// its own thread and reads how to answer from files of its folder, so that a test can change it meanwhile.
+
+namespace gasho.release
+
+/// The server's side: its listening socket and folder.
+pub linear struct FakeServing {
+    pub listener: std.os.Fd
+    pub dir: str
+}
+
+pub struct FakeServer {
+    pub base: str
+    pub port: u16
+    pub dir: str
+}
+
+priv fn fake_key(path: str) -> str { path.replace("/", "%") }
+
+/// Answers a path (under /daemon) with `kind` ('B' body, 'R' redirect to, 'S' status, 'C' cut after `n` bytes).
+priv fn fake_set(s: FakeServer, path: str, kind: str, n: u64, body: [u8]) needs { std.sys.Fs } {
+    let data: Vec<u8> = []
+    for b in std.bytes.of_str("$kind $n\n") { data.push(b) }
+    for b in body { data.push(b) }
+    std.sys.Fs.write(gasho.util.join(s.dir, fake_key("/daemon$path")), data) catch { _ => {} }
+}
+
+pub fn fake_body(s: FakeServer, path: str, body: [u8]) needs { std.sys.Fs } { fake_set(s, path, "B", 0u64, body) }
+pub fn fake_redirect(s: FakeServer, path: str, to: str) needs { std.sys.Fs } { fake_set(s, path, "R", 0u64, std.bytes.of_str(to)) }
+pub fn fake_status(s: FakeServer, path: str, status: u64) needs { std.sys.Fs } { fake_set(s, path, "S", status, std.bytes.of_str("")) }
+/// Says the whole length but sends the first `n` bytes and closes.
+pub fn fake_cut(s: FakeServer, path: str, body: [u8], n: u64) needs { std.sys.Fs } { fake_set(s, path, "C", n, body) }
+
+/// The paths asked for, in order.
+pub fn fake_asked(s: FakeServer) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let text = gasho.fsx.read_text(gasho.util.join(s.dir, "asked")) ?? "".clone()
+    for line in std.text.split(text, "\n") {
+        if !line.is_empty() { out.push(line.clone()) }
+    }
+    out
+}
+
+priv fn send_text(c: std.os.Fd, text: str) needs { std.sys.Net } {
+    let _ = try std.sys.Net.send(c, std.bytes.of_str(text))
+}
+
+priv fn fake_answer(c: std.os.Fd, dir: str, path: str) needs { std.sys.Net, std.sys.Fs } {
+    let file = gasho.util.join(dir, fake_key(path))
+    let data: Vec<u8> = match try std.sys.Fs.read(file) {
+        .Ok(b) => {
+            let v: Vec<u8> = []
+            for x in b.view_of() { v.push(x) }
+            v
+        }
+        .Err(_) => {
+            send_text(c, "HTTP/1.1 404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        }
+    }
+    let nl: u64 = 0
+    while nl < data.len() && data[nl] != '\n' { nl += 1 }
+    let head = std.text.from_utf8_lossy(data[0..nl])
+    let words = std.text.split(head, " ")
+    let kind = words[0].clone()
+    let parsed: Option<u64> = try std.num.parse_u64(words[1].clone())
+    let n = parsed ?? 0u64
+    let body = std.slice.to_vec(data[(nl + 1)..data.len()])
+    if kind == "R" {
+        let to = std.text.from_utf8_lossy(body)
+        send_text(c, "HTTP/1.1 302 Found\r\nLocation: /daemon$to\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    } else if kind == "S" {
+        send_text(c, "HTTP/1.1 $n X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    } else {
+        send_text(c, "HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+        let upto = if kind == "C" { n } else { body.len() }
+        let _ = try std.sys.Net.send(c, body[0..upto])
+    }
+}
+
+priv fn fake_serve(move s: FakeServing) needs { std.sys.Net, std.sys.Fs } {
+    let FakeServing { listener, dir } = move s
+    let asked: Vec<str> = []
+    let stop = false
+    while !stop {
+        let c = match try std.sys.Net.accept(listener) { .Ok(c) => c, .Err(_) => { break } }
+        let rx = std.bytes.Bytes.new()
+        while gasho.http.find_head_end(rx.view_of()).is_none() {
+            match try std.sys.Net.recv_upto(c, mut rx, 4096) {
+                .Ok(n) => if n == 0 { break },
+                .Err(_) => break,
+            }
+        }
+        let head = std.text.from_utf8_lossy(rx.view_of())
+        let words = std.text.split(head, " ")
+        let path = if words.len() > 1 { words[1].clone() } else { "".clone() }
+        if path == "/__stop__" {
+            stop = true
+        } else {
+            asked.push(path.clone())
+            std.sys.Fs.write(gasho.util.join(dir, "asked"), std.bytes.of_str("${std.text.join(asked, "\n")}\n")) catch { _ => {} }
+            fake_answer(c, dir, path)
+        }
+        std.sys.Net.close_quiet(move c)
+    }
+    std.sys.Net.close_quiet(move listener)
+}
+
+/// Runs `body` against a server whose folder is `dir` (made here); the server is stopped after it.
+@inline
+pub fn with_fake_server(dir: str, body: |FakeServer| -> ()) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Threads, gasho.native.Native, gasho.c.C } {
+    std.sys.Fs.make_dir_all(dir) catch { _ => {} }
+    let listener = match try std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) {
+        .Ok(l) => l
+        .Err(_) => {
+            assert false
+            return
+        }
+    }
+    let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+    let server = FakeServer { base: "http://127.0.0.1:$port/daemon", port: port, dir: dir.clone() }
+    match std.sys.Thread.spawn(move FakeServing { listener: move listener, dir: dir.clone() }, std.sys.Thread.Options {}, fake_serve) {
+        .Ok(th) => {
+            body(server)
+            let _ = try gasho.http.request(gasho.http.Request { url: "http://127.0.0.1:$port/__stop__", timeout_ms: 2000u64 })
+            let _ = std.sys.Thread.join(move th)
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            let FakeServing { listener, dir: _ } = move arg
+            std.sys.Net.close_quiet(move listener)
+            assert false
+        }
+    }
+}
+
+/// What goes into a made-up release's tarball.
+pub struct Contents {
+    /// gasho-daemon says this version instead of the release's.
+    pub prints: Option<str> = .None
+    /// Without gasho-terminal-host (not a whole release).
+    pub no_terminal_host: bool = false
+    /// An entry with this path, besides.
+    pub extra: Option<str> = .None
+}
+
+/// A release made up for the tests.
+pub struct Release {
+    pub version: str
+    pub tarball: Vec<u8>
+}
+
+priv fn field(mut h: Vec<u8>, at: u64, text: str) {
+    let i = at
+    for b in std.bytes.of_str(text) {
+        h[i] = b
+        i += 1
+    }
+}
+
+/// `n` in `width` octal digits.
+priv fn octal_digits(n: u64, width: u64) -> str {
+    let digits = "01234567"
+    let s = ""
+    let rest = n
+    for _ in 0..width {
+        let d = rest % 8
+        s = "${digits[d..(d + 1)]}$s"
+        rest = rest / 8
+    }
+    s
+}
+
+/// One ustar entry: the header (the name written as it is, even one with ".."), and the body padded to 512 bytes.
+priv fn tar_entry(mut out: Vec<u8>, path: str, mode: u64, body: [u8]) {
+    let h = Vec.filled<u8>(512, 0)
+    field(mut h, 0u64, path)
+    field(mut h, 100u64, octal_digits(mode, 7u64))
+    field(mut h, 108u64, octal_digits(0u64, 7u64))
+    field(mut h, 116u64, octal_digits(0u64, 7u64))
+    field(mut h, 124u64, octal_digits(body.len(), 11u64))
+    field(mut h, 136u64, octal_digits(0u64, 11u64))
+    field(mut h, 148u64, "        ")
+    field(mut h, 156u64, "0")
+    field(mut h, 257u64, "ustar")
+    field(mut h, 263u64, "00")
+    let sum: u64 = 0
+    for b in h { sum += b.to_u64() }
+    field(mut h, 148u64, octal_digits(sum, 6u64))
+    h[154u64] = 0
+    for b in h { out.push(b) }
+    for b in body { out.push(b) }
+    while out.len() % 512 != 0 { out.push(0u8) }
+}
+
+/// A release of `version` whose gasho-daemon prints its version, beside gasho-terminal-host and claude-plugin/.
+pub fn release_of(version: str, c: Contents) -> Release {
+    let tar: Vec<u8> = []
+    let prints = c.prints ?? version.clone()
+    tar_entry(mut tar, "gasho-daemon", 493u64, std.bytes.of_str("#!/bin/sh\necho $prints\n"))
+    if !c.no_terminal_host { tar_entry(mut tar, "gasho-terminal-host", 493u64, std.bytes.of_str("#!/bin/sh\n")) }
+    tar_entry(mut tar, "claude-plugin/.claude-plugin/plugin.json", 420u64, std.bytes.of_str("{\"name\":\"gasho\"}\n"))
+    if c.extra is .Some(extra) { tar_entry(mut tar, extra, 420u64, std.bytes.of_str("x\n")) }
+    for _ in 0..1024u64 { tar.push(0u8) }
+    let zipped = std.compress.gzip.compress(tar[0..tar.len()])
+    let tarball: Vec<u8> = []
+    for b in zipped.view_of() { tarball.push(b) }
+    Release { version: version.clone(), tarball: tarball }
+}
+
+/// The SHA-256 of `bytes`, by way of a file of the server's folder.
+pub fn fake_sha256(s: FakeServer, bytes: [u8]) -> str needs { std.sys.Fs, gasho.c.C } {
+    let f = gasho.util.join(s.dir, "sha-of")
+    std.sys.Fs.write(f, std.slice.to_vec(bytes)) catch { _ => {} }
+    try { sha256_file(f)? } catch { Bad { message } => message }
+}
+
+pub fn fake_manifest_json(m: Manifest) -> str {
+    let platforms = gasho.json.object_new()
+    for p in m.platforms {
+        let a = gasho.json.object_new()
+        a.set_str("file", p.asset.file)
+        a.set_str("sha256", p.asset.sha256)
+        a.set("size", gasho.json.num(p.asset.size.to_i64()))
+        platforms.set(p.name, a)
+    }
+    let o = gasho.json.object_new()
+    o.set_str("version", m.version)
+    o.set("platforms", platforms)
+    gasho.js.stringify_pretty(o)
+}
+
+pub fn fake_tarball_name() -> str needs { gasho.c.C } { "gasho-daemon-${gasho.install.machine()}.tar.gz" }
+
+/// Serves `release` as the real releases are: its manifest, and its tarball for this machine through two redirects.
+/// Returns the manifest.
+pub fn fake_release(s: FakeServer, r: Release) -> Manifest needs { std.sys.Fs, gasho.c.C } {
+    let v = r.version.clone()
+    let machine = gasho.install.machine()
+    let file = fake_tarball_name()
+    let asset = Asset { file: file.clone(), sha256: fake_sha256(s, r.tarball[0..r.tarball.len()]), size: r.tarball.len() }
+    let platforms: Vec<Platform> = [Platform { name: machine, asset: asset }]
+    let manifest = Manifest { version: v.clone(), platforms: platforms }
+    fake_body(s, "/$v/manifest.json", std.bytes.of_str(fake_manifest_json(manifest)))
+    fake_redirect(s, "/$v/$file", "/github/$v/$file")
+    fake_redirect(s, "/github/$v/$file", "/assets/$v/$file")
+    fake_body(s, "/assets/$v/$file", r.tarball[0..r.tarball.len()])
+    manifest
+}
+
+/// The path of the tarball of `version` at the end of the redirects.
+pub fn fake_tarball_path(version: str) -> str needs { gasho.c.C } { "/assets/$version/${fake_tarball_name()}" }

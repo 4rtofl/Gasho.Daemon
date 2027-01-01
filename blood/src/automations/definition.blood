@@ -1,0 +1,435 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// automations.rs: what a definition gets wrong, the prompt filled in with an event's values, and what a run keeps of a
+// reply.
+
+namespace gasho.automations
+
+/// Sessions started a day (from the working server's midnight), by all the automations together.
+pub const DAILY_LIMIT: u64 = 20u64
+/// The runs kept, the latest.
+pub const RUNS_KEPT: u64 = 500u64
+/// The characters a run's summary keeps (AutomationRun.summary), "…" included.
+pub const MAX_SUMMARY: u64 = 4000u64
+const MAX_NAME: u64 = 80u64
+const MAX_FILTER: u64 = 1000u64
+const MAX_PROMPT: u64 = 20000u64
+/// The UTF-16 code units an emoji may have (Automation.emoji).
+const MAX_EMOJI_UNITS: u64 = 32u64
+
+/// The words of a prompt filled in with the event's.
+pub fn placeholder_words() -> [str; 8] {
+    ["number", "repo", "branch", "url", "author", "title", "session", "cwd"]
+}
+
+priv fn def_codepoints(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for ch in s.chars() {
+        let u: u32 = ch
+        out.push(u)
+    }
+    out
+}
+
+priv fn def_control(c: u32) -> bool {
+    c < 0x20u32 || (c >= 0x7Fu32 && c <= 0x9Fu32)
+}
+
+priv fn def_space(c: u32) -> bool {
+    gasho.sessions.turns.is_whitespace(c)
+}
+
+/// Rust's str::trim.
+priv fn def_trim(s: str) -> str {
+    let start: u64 = 0u64
+    let end: u64 = 0u64
+    let seen = false
+    let at: u64 = 0u64
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let u: u32 = d.c
+        if !def_space(u) {
+            if !seen {
+                start = at
+                seen = true
+            }
+            end = at + d.len
+        }
+        at = at + d.len
+    }
+    if !seen { return "".clone() }
+    s[start..end].clone()
+}
+
+/// The repository an automation reads on GitHub ("owner/name"), for a trigger of GitHub's.
+pub fn repo_of(t: gasho.proto.AutomationTrigger) -> Option<str> {
+    match t {
+        .Review(r) => .Some(r.repo.clone())
+        .Checks(c) => .Some(c.repo.clone())
+        .Comment(c) => .Some(c.repo.clone())
+        .ReviewRequest(q) => .Some(q.repo.clone())
+        .Schedule(_) | .Session(_) | .Unrecognized => .None
+    }
+}
+
+/// Whether the trigger's event is always of a pull request: one whose branch a worktree can have checked out.
+priv fn def_of_pulls(t: gasho.proto.AutomationTrigger) -> bool {
+    match t {
+        .Review(_) | .Checks(_) | .ReviewRequest(_) => true
+        .Comment(c) => match c.on { .Some(on) => on == .Pr, .None => false }
+        .Schedule(_) | .Session(_) | .Unrecognized => false
+    }
+}
+
+/// Whether the trigger's event is a session's that stopped.
+pub fn of_sessions(t: gasho.proto.AutomationTrigger) -> bool {
+    match t {
+        .Session(_) => true
+        _ => false
+    }
+}
+
+/// The placeholders written in a prompt ("{number}"): a word of a-z between braces.
+priv fn def_placeholders(prompt: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let at: u64 = 0u64
+    while at < prompt.len() {
+        if prompt.byte(at) != '{' {
+            at += 1u64
+            continue
+        }
+        at += 1u64
+        let close = at
+        while close < prompt.len() && prompt.byte(close) != '}' { close += 1u64 }
+        if close < prompt.len() && close > at {
+            let word = true
+            for i in at..close {
+                let b = prompt.byte(i)
+                if !(b >= 'a' && b <= 'z') { word = false }
+            }
+            if word { found.push(prompt[at..close].clone()) }
+        }
+    }
+    found
+}
+
+priv fn def_value(e: Event, p: str) -> Option<str> {
+    match p {
+        "number" => match e.number { .Some(n) => .Some("$n"), .None => .None }
+        "repo" => e.repo.clone()
+        "branch" => e.branch.clone()
+        "url" => e.url.clone()
+        "author" => e.author.clone()
+        "title" => e.title.clone()
+        "session" => e.session_id.clone()
+        "cwd" => e.cwd.clone()
+        _ => .None
+    }
+}
+
+/// `out` with `s` after it: at the start of the text, once a value was put in, without leading symbols and spaces.
+priv fn def_put(mut out: str, s: str, filled: bool) needs { gasho.c.C } {
+    let starts = filled && def_trim(out).is_empty()
+    if starts {
+        out.push(gasho.re.replace_all("^[^\\p{Alphabetic}\\p{N}]+", s, ""))
+    } else {
+        out.push(s)
+    }
+}
+
+/// The prompt with the event's values in place of its placeholders. What a run sends is a text for the agent, and what
+/// Claude Code makes of an input goes by its start: a value that comes at the start loses its leading symbols and
+/// spaces, and so does the prompt's text after values that came to nothing. What the prompt itself starts with is kept.
+pub fn fill(prompt: str, e: Event) -> str needs { gasho.c.C } {
+    let out = "".clone()
+    // Whether a placeholder was filled in: up to the first one, the text is the prompt's own start.
+    let filled = false
+    let at: u64 = 0u64
+    loop {
+        let open = at
+        while open < prompt.len() && prompt.byte(open) != '{' { open += 1u64 }
+        if open >= prompt.len() { break }
+        def_put(mut out, prompt[at..open], filled)
+        let after = open + 1u64
+        let close = after
+        while close < prompt.len() && prompt.byte(close) != '}' { close += 1u64 }
+        let word = if close < prompt.len() { prompt[after..close].clone() } else { "".clone() }
+        let known = false
+        if close < prompt.len() {
+            for p in placeholder_words() { if p == word { known = true } }
+        }
+        if known {
+            // In one pass, so that a value is not filled in again; the values are typed into the session's terminal, so
+            // they bring no control characters.
+            let v = def_value(e, word) ?? "".clone()
+            let clean = "".clone()
+            for ch in v.chars() {
+                let u: u32 = ch
+                if !def_control(u) { clean.push_char(ch) }
+            }
+            filled = true
+            def_put(mut out, clean, filled)
+            at = close + 1u64
+        } else {
+            def_put(mut out, "{", filled)
+            at = after
+        }
+    }
+    def_put(mut out, prompt[at..prompt.len()], filled)
+    out
+}
+
+priv fn def_is_repo(s: str) -> bool {
+    let parts: Vec<str> = []
+    for p in s.split("/") { parts.push(p.clone()) }
+    if parts.len() != 2u64 { return false }
+    for p in parts {
+        if p.is_empty() || p.len() > 100u64 { return false }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+            if !ok { return false }
+        }
+    }
+    true
+}
+
+priv fn def_filter_ok(v: Option<str>) -> bool {
+    match v {
+        .Some(v) => !v.is_empty() && def_codepoints(v).len() <= MAX_FILTER && !v.contains("\n") && !v.contains("\r")
+        .None => true
+    }
+}
+
+/// What a name gets wrong, in words for the person; None when it is right.
+pub fn check_name(name: str) -> Option<str> {
+    let chars = def_codepoints(name)
+    let bad = def_trim(name) != name || chars.is_empty() || chars.len() > MAX_NAME
+    for c in chars { if def_control(c) { bad = true } }
+    if bad {
+        return .Some("名前は、前後に空白の無い 1〜$MAX_NAME 文字にしてください（改行は入れられません）。")
+    }
+    .None
+}
+
+/// What an emoji gets wrong (Automation.emoji), in words for the person; None when it is one emoji.
+pub fn check_emoji(emoji: str) -> Option<str> {
+    if is_emoji(emoji) { .None } else { .Some("絵文字は 1 つだけにしてください（文字や空白は入れられません）。".clone()) }
+}
+
+priv fn def_regional(c: u32) -> bool {
+    c >= 0x1F1E6u32 && c <= 0x1F1FFu32
+}
+
+priv fn def_tag(c: u32) -> bool {
+    c >= 0xE0020u32 && c <= 0xE007Eu32
+}
+
+/// Whether a character can begin an emoji: Unicode's Extended_Pictographic, as near as its blocks tell.
+priv fn def_pictographic(u: u32) -> bool {
+    let single = [0xA9u32, 0xAEu32, 0x203Cu32, 0x2049u32, 0x2122u32, 0x2139u32, 0x2328u32, 0x2388u32, 0x23CFu32, 0x24C2u32, 0x25B6u32, 0x25C0u32, 0x2B50u32, 0x2B55u32, 0x3030u32, 0x303Du32, 0x3297u32, 0x3299u32]
+    for x in single { if u == x { return true } }
+    let block = (u >= 0x2194u32 && u <= 0x2199u32) || (u >= 0x21A9u32 && u <= 0x21AAu32) || (u >= 0x231Au32 && u <= 0x231Bu32)
+        || (u >= 0x23E9u32 && u <= 0x23F3u32) || (u >= 0x23F8u32 && u <= 0x23FAu32) || (u >= 0x25AAu32 && u <= 0x25ABu32)
+        || (u >= 0x25FBu32 && u <= 0x25FEu32) || (u >= 0x2600u32 && u <= 0x27BFu32) || (u >= 0x2934u32 && u <= 0x2935u32)
+        || (u >= 0x2B05u32 && u <= 0x2B07u32) || (u >= 0x2B1Bu32 && u <= 0x2B1Cu32) || (u >= 0x1F000u32 && u <= 0x1FAFFu32)
+        || (u >= 0x1FC00u32 && u <= 0x1FFFDu32)
+    block && !def_regional(u)
+}
+
+/// Whether `s` is one emoji: 1 to MAX_EMOJI_UNITS UTF-16 code units without spaces nor control characters, that are a
+/// flag (two regional indicators), a keycap ("1️⃣"), or pictographs joined by ZWJ, each with its variation selector,
+/// skin tone and tags (the flags of England and the like).
+pub fn is_emoji(s: str) -> bool {
+    if s.is_empty() || gasho.js.utf16_len(s) > MAX_EMOJI_UNITS { return false }
+    let cs = def_codepoints(s)
+    for c in cs { if def_space(c) || def_control(c) { return false } }
+    let flags = true
+    for c in cs { if !def_regional(c) { flags = false } }
+    if flags { return cs.len() == 2u64 }
+    let k = cs[0u64]
+    if (k >= 0x30u32 && k <= 0x39u32) || k == 0x23u32 || k == 0x2Au32 {
+        return (cs.len() == 2u64 && cs[1u64] == 0x20E3u32) || (cs.len() == 3u64 && cs[1u64] == 0xFE0Fu32 && cs[2u64] == 0x20E3u32)
+    }
+    let i: u64 = 0u64
+    loop {
+        if !(i < cs.len() && def_pictographic(cs[i])) { return false }
+        i += 1u64
+        if i < cs.len() && (cs[i] == 0xFE0Fu32 || cs[i] == 0xFE0Eu32) { i += 1u64 }
+        if i < cs.len() && cs[i] >= 0x1F3FBu32 && cs[i] <= 0x1F3FFu32 { i += 1u64 }
+        if i < cs.len() && def_tag(cs[i]) {
+            while i < cs.len() && def_tag(cs[i]) { i += 1u64 }
+            if !(i < cs.len() && cs[i] == 0xE007Fu32) { return false }
+            i += 1u64
+        }
+        if i >= cs.len() { return true }
+        if cs[i] != 0x200Du32 { return false }
+        i += 1u64
+    }
+}
+
+/// A reply as a run keeps it (AutomationRun.summary): trimmed, at most MAX_SUMMARY characters, cut with "…". None when
+/// it has no text.
+pub fn summary_of(reply: str) -> Option<str> {
+    let reply = def_trim(reply)
+    if reply.is_empty() { return .None }
+    let count: u64 = 0u64
+    let cut_at: u64 = 0u64
+    let at: u64 = 0u64
+    while at < reply.len() {
+        if count == MAX_SUMMARY - 1u64 { cut_at = at }
+        let d = std.text.decode_char(reply, at)
+        at = at + d.len
+        count += 1u64
+    }
+    if count <= MAX_SUMMARY { return .Some(move reply) }
+    .Some("${reply[0..cut_at]}…")
+}
+
+/// Whether an automation as kept can be used by this version: a draft has a name (and an emoji) that are right, and no
+/// definition; the rest a definition that is right.
+pub fn usable(a: gasho.proto.Automation) -> bool {
+    if a.emoji is .Some(e) { if !is_emoji(e) { return false } }
+    if a.draft == .Some(true) {
+        return check_name(a.name).is_none() && a.trigger.is_none() && a.folder.is_none() && a.prompt.is_none()
+    }
+    match definition(a) {
+        .Some(t) => match a.folder {
+            .Some(f) => match a.prompt {
+                .Some(p) => check(a.name, t, f, p).is_none()
+                .None => false
+            }
+            .None => false
+        }
+        .None => false
+    }
+}
+
+/// What a definition gets wrong (the folder's being there aside), in words for the person; None when it is right.
+pub fn check(name: str, trigger: gasho.proto.AutomationTrigger, folder: gasho.proto.AutomationFolder, prompt: str) -> Option<str> {
+    if check_name(name) is .Some(why) { return .Some(why.clone()) }
+    if repo_of(trigger) is .Some(repo) {
+        if !def_is_repo(repo) {
+            return .Some("リポジトリは GitHub の owner/name の形で指定してください：$repo")
+        }
+    }
+    let both = "付けた人と本文の文字は、改行の無い 1〜$MAX_FILTER 文字にしてください。"
+    match trigger {
+        .Review(r) => {
+            if r.state == .Some(.Unrecognized) {
+                return .Some("レビューの判定は approved・changes_requested・commented のどれかです。".clone())
+            }
+            if !def_filter_ok(r.author) || !def_filter_ok(r.body) { return .Some(move both) }
+        }
+        .Checks(c) => {
+            if c.conclusion == .Some(.Unrecognized) {
+                return .Some("CI の結果は success・failure のどちらかです。".clone())
+            }
+        }
+        .Comment(c) => {
+            if c.on == .Some(.Unrecognized) {
+                return .Some("コメントの付く先は issue・pr のどちらかです。".clone())
+            }
+            if !def_filter_ok(c.author) || !def_filter_ok(c.body) { return .Some(move both) }
+        }
+        .ReviewRequest(q) => {
+            if !def_filter_ok(q.reviewer) || !def_filter_ok(q.author) {
+                return .Some("頼まれた人と PR を立てた人は、改行の無い 1〜$MAX_FILTER 文字にしてください。")
+            }
+            if q.reviewer is .Some(r) {
+                if r.contains("/") {
+                    return .Some("チームへのレビューの依頼では起動できません。頼まれた人の login を指定してください。".clone())
+                }
+            }
+        }
+        .Schedule(s) => {
+            if clock_of(s.at).is_none() {
+                return .Some("時刻は HH:MM（00:00〜23:59）で指定してください：${s.at}")
+            }
+            if s.days is .Some(days) {
+                let bad = days.is_empty()
+                for i in 0..days.len() {
+                    if days[i] == .Unrecognized { bad = true }
+                    for j in 0..i { if days[j] == days[i] { bad = true } }
+                }
+                if bad {
+                    return .Some("曜日は sun・mon・tue・wed・thu・fri・sat を重ねずに指定してください。".clone())
+                }
+            }
+        }
+        .Session(s) => {
+            if s.state == .Some(.Unrecognized) {
+                return .Some("セッションの止まり方は question・ended のどちらかです。".clone())
+            }
+            if !s.r#in.starts_with("/") {
+                return .Some("対象のセッションのフォルダーは絶対パスで指定してください：${s.r#in}")
+            }
+            if !def_filter_ok(s.body) {
+                return .Some("質問の文か最後の返答の文字は、改行の無い 1〜$MAX_FILTER 文字にしてください。")
+            }
+        }
+        .Unrecognized => { return .Some("この gasho-daemon の知らない出来事です。".clone()) }
+    }
+    match folder {
+        .Worktree => {
+            if !def_of_pulls(trigger) && !of_sessions(trigger) {
+                return .Some("PR のブランチの worktree か、止まったセッションのフォルダーで起動できるのは、レビュー・CI・PR のコメント・レビューの依頼・セッションが止まったときの自動処理だけです。フォルダーを指定してください。".clone())
+            }
+        }
+        .Path(p) => {
+            if !p.path.starts_with("/") {
+                return .Some("フォルダーは絶対パスで指定してください：${p.path}")
+            }
+        }
+        .Unrecognized => { return .Some("この gasho-daemon の知らないフォルダーの決め方です。".clone()) }
+    }
+    if def_trim(prompt).is_empty() || def_codepoints(prompt).len() > MAX_PROMPT {
+        return .Some("送る文は 1〜$MAX_PROMPT 文字にしてください。")
+    }
+    for p in def_placeholders(prompt) {
+        let known = false
+        for w in placeholder_words() { if w == p { known = true } }
+        if !known {
+            let all: Vec<str> = []
+            for w in placeholder_words() { all.push("{$w}") }
+            return .Some("送る文の {$p} は埋められません。使えるのは ${std.text.join(all, "・")} です。")
+        }
+        let has = match p {
+            "branch" => def_of_pulls(trigger)
+            "session" | "cwd" => of_sessions(trigger)
+            "title" => of_sessions(trigger) || repo_of(trigger).is_some()
+            _ => repo_of(trigger).is_some()
+        }
+        if !has { return .Some("送る文の {$p} は、この出来事では埋められません。") }
+    }
+    .None
+}
+
+/// The event as the Gasho server is told of it.
+pub fn Event.protocol(e: Event) -> gasho.proto.AutomationEvent {
+    let kind: gasho.proto.AutomationEventKind = match e.kind {
+        .Review => .Review
+        .Checks => .Checks
+        .Comment => .Comment
+        .Schedule => .Schedule
+        .ReviewRequest => .ReviewRequest
+        .Session => .Session
+        .Manual => .Manual
+    }
+    gasho.proto.AutomationEvent {
+        kind: kind,
+        at: e.at,
+        repo: e.repo.clone(),
+        number: e.number.clone(),
+        title: e.title.clone(),
+        url: e.url.clone(),
+        author: e.author.clone(),
+        reviewer: e.reviewer.clone(),
+        state: e.state.clone(),
+        branch: e.branch.clone(),
+        session_id: e.session_id.clone(),
+        cwd: e.cwd.clone(),
+    }
+}

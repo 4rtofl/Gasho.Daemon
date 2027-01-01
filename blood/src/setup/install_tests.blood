@@ -1,0 +1,213 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// install.rs's tests.
+
+namespace gasho.install
+
+priv fn dirs_of(program: str) -> str { gasho.util.parent(program) }
+
+priv fn put(file: str, text: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    gasho.fsx.make_dirs(gasho.util.parent(file), 0o777u32) catch { _ => {} }
+    std.sys.write_text(file, text) catch { _ => {} }
+}
+
+priv fn link_to(target: str, link: str) needs { std.sys.Fs } {
+    try std.sys.Fs.remove(link)
+    std.sys.Fs.symlink(target, link) catch { _ => {} }
+}
+
+priv fn set_mode(file: str, mode: u32) needs { gasho.c.C, std.mem.Arena } {
+    let c = std.ffi.CStr.from_str(file) catch { _ => { return } }
+    let _ = gasho.c.C.chmod(c, mode)
+}
+
+priv fn is_repo(i: Install) -> bool {
+    match i { .Repo { .. } => true, .Managed { .. } => false }
+}
+
+priv fn managed_version(i: Install) -> str {
+    match i { .Managed { version } => version.clone(), .Repo { .. } => "".clone() }
+}
+
+test "versions as VERSION_RE" {
+    assert is_version("0.41.0")
+    assert is_version("123456789.0.1")
+    assert !is_version("1234567890.0.1")
+    assert !is_version("0.41")
+    assert !is_version("0.41.0-rc.1")
+    assert !is_version("a.b.c")
+    assert !is_version(".1.2")
+}
+
+test "the layout is the TypeScript one's and a release lies flat in its folder" {
+    let l = layout_in("/h/.local/share/gasho/daemon")
+    assert l.current == "/h/.local/share/gasho/daemon/current"
+    assert l.trial_file == "/h/.local/share/gasho/daemon/trial.json"
+    assert l.last_error_file == "/h/.local/share/gasho/daemon/last-error.json"
+    assert cli_in(version_dir(l, "0.41.0")) == "/h/.local/share/gasho/daemon/versions/0.41.0/node_modules/@4rtofl/gasho-daemon/lib/cli.js"
+    assert binary_in(version_dir(l, "1.0.0")) == "/h/.local/share/gasho/daemon/versions/1.0.0/gasho-daemon"
+    assert l.service_copy == "/h/.local/share/gasho/daemon/gasho-daemon"
+}
+
+test "the service's copy is told by its real path" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-copy-")?
+        defer t.close() catch { _ => {} }
+        let real = "${t.path()}/real"
+        std.sys.Fs.make_dir_all(real)?
+        // GASHO_DAEMON_HOME through a link: the program's path is the real one.
+        let link = "${t.path()}/link"
+        std.sys.Fs.symlink(real, link)?
+        let l = layout_in(link)
+        let version = binary_in(version_dir(l, "1.54.0"))
+        put(version, "#!/bin/sh\n")
+        let version = gasho.fsx.canonical(version)?
+        let copy = place_service_copy(version, l)?
+        assert copy.is_some()
+        if copy is .Some(c) { assert is_service_copy(gasho.fsx.canonical(c)?, l) }
+        assert is_service_copy(l.service_copy, l)
+        assert !is_service_copy(version, l)
+    }
+}
+
+test "this machine is named as Node names it" {
+    provide { gasho.c.C } {
+        let m = machine()
+        assert !m.is_empty()
+        if std.os.target() is .Linux { assert m.starts_with("linux-") }
+        if std.os.target() is .MacOs { assert m.starts_with("darwin-") }
+    }
+}
+
+test "how it was installed, from where it runs" {
+    let l = layout_in("/h/d")
+    let dirs: Vec<str> = [l.versions.clone(), "/real/d/versions".clone()]
+    let managed = binary_in(version_dir(l, "1.0.0"))
+    assert managed_version(install_of(managed, dirs)) == "1.0.0"
+    // Through the real path of the versions folder.
+    assert managed_version(install_of("/real/d/versions/1.0.1/gasho-daemon", dirs)) == "1.0.1"
+    // Not the release's gasho-daemon: some other program in a version's folder, or one deeper in it.
+    let others: Vec<str> = [
+        gasho.util.join(version_dir(l, "1.0.0"), "gasho-terminal-host"),
+        gasho.util.join(version_dir(l, "1.0.0"), "node_modules/@4rtofl/gasho-daemon/bin/gasho-daemon"),
+        gasho.util.join(l.versions, ".1.0.0-12-abc/gasho-daemon"),
+    ]
+    for other in others { assert is_repo(install_of(other, dirs)) }
+    // Where install.sh unpacked it, and built from a clone.
+    assert is_repo(install_of("/tmp/gasho-daemon.XXXX/gasho-daemon", dirs))
+    let built = "/src/Gasho.Daemon/target/release/gasho-daemon"
+    assert command_of(install_of(built, dirs)) == built
+    assert command_of(Install.Managed { version: "1.0.0".clone() }) == "gasho-daemon"
+    // The hooks' command outlives the version's folder: an update removes it.
+    assert lasting_program(install_of(managed, dirs), l) == "/h/d/current/gasho-daemon"
+    assert lasting_program(install_of(built, dirs), l) == built
+}
+
+test "the service runs current through the script" {
+    let l = layout_in("/h/d")
+    let argv = managed_argv("/usr/bin/node", l)
+    let want: Vec<str> = ["/bin/sh".clone(), "-c".clone(), SERVICE_SCRIPT.clone(), "gasho-daemon".clone(), "/usr/bin/node".clone(), "/h/d/current".clone()]
+    assert argv == want
+    let built = Install.Repo { program: "/src/target/release/gasho-daemon".clone() }
+    let run = service_command(built, "/opt/node/bin/node", "/h", l)
+    let only: Vec<str> = ["/src/target/release/gasho-daemon".clone()]
+    assert run.argv == only
+    assert run.cwd == "/h"
+}
+
+test "on macOS the service starts the copy, and elsewhere current through the script" {
+    let l = layout_in("/h/d")
+    let managed = Install.Managed { version: "1.0.0".clone() }
+    let run = service_command_on("macos", managed, "/usr/bin/node", "/h", l)
+    let copy: Vec<str> = ["/h/d/gasho-daemon".clone()]
+    assert run.argv == copy
+    assert run.argv == copy_argv(l)
+    assert run.cwd == "/h"
+    let run = service_command_on("linux", managed, "/usr/bin/node", "/h", l)
+    assert run.argv == managed_argv("/usr/bin/node", l)
+    // Built from a clone: the program itself, on either.
+    let built = Install.Repo { program: "/src/target/release/gasho-daemon".clone() }
+    let only: Vec<str> = ["/src/target/release/gasho-daemon".clone()]
+    for os in ["macos", "linux"] {
+        let run = service_command_on(os, built, "/usr/bin/node", "/h", l)
+        assert run.argv == only
+    }
+}
+
+priv fn copy_start_is(s: CopyStart, kind: str, path: str) -> bool {
+    match s {
+        .Run => kind == "run"
+        .Replace(p) => kind == "replace" && p == path
+        .TypeScript(p) => kind == "typescript" && p == path
+    }
+}
+
+test "the copy launchd starts runs as it is only when it is of the version current links to" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-cs-")?
+        defer t.close() catch { _ => {} }
+        let l = layout_in(t.path())
+        // Nothing installed yet (no `current`): as it is.
+        assert copy_start_is(copy_start(l, "1.2.0"), "run", "")
+        for v in ["1.1.0", "1.2.0"] {
+            gasho.fsx.make_dirs(gasho.util.parent(binary_in(version_dir(l, v))), 0o777u32) catch { _ => {} }
+            gasho.testhost.write_program(binary_in(version_dir(l, v)), "#!/bin/sh\n")
+        }
+        let before = gasho.fsx.canonical(binary_in(version_dir(l, "1.1.0")))?
+        let after = gasho.fsx.canonical(binary_in(version_dir(l, "1.2.0")))?
+        link_to("versions/1.2.0", l.current)
+        assert copy_start_is(copy_start(l, "1.2.0"), "run", "")
+        // An update switched `current` and ended: the copy, still the version before, is replaced with the new one.
+        assert copy_start_is(copy_start(l, "1.1.0"), "replace", after)
+        // Its trial went back: the copy, now the new version, is replaced with the version before.
+        link_to("versions/1.1.0", l.current)
+        assert copy_start_is(copy_start(l, "1.2.0"), "replace", before)
+        // The TypeScript gasho-daemon in `current` (gone back to it): Node.js on its lib/cli.js.
+        put(cli_in(version_dir(l, "0.41.0")), "")
+        link_to("versions/0.41.0", l.current)
+        assert copy_start_is(copy_start(l, "1.2.0"), "typescript", cli_in(l.current))
+        // A version's folder with neither: as it is.
+        std.sys.Fs.make_dir_all(version_dir(l, "1.3.0"))?
+        link_to("versions/1.3.0", l.current)
+        assert copy_start_is(copy_start(l, "1.2.0"), "run", "")
+    }
+}
+
+test "the script runs current's gasho-daemon, else the TypeScript cli.js" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-sc-")?
+        defer t.close() catch { _ => {} }
+        let current = "${t.path()}/current"
+        let cli = cli_in(current)
+        put(cli, "")
+        let node = "${t.path()}/node"
+        gasho.testhost.write_program(node, "#!/bin/sh\necho node \"$@\"\n")
+        let args: Vec<str> = ["-c".clone(), SERVICE_SCRIPT.clone(), "gasho-daemon".clone(), node.clone(), current.clone(), "run".clone()]
+        let o = gasho.proc.Run { timeout_ms: 10000u64 }
+        let out = match try gasho.proc.run("/bin/sh", args.clone(), o) { .Ok(r) => r.stdout.clone(), .Err(e) => e.message.clone() }
+        assert out == "node $cli run\n"
+        let binary = binary_in(current)
+        gasho.testhost.write_program(binary, "#!/bin/sh\necho binary \"$@\"\n")
+        // Not runnable: still cli.js.
+        set_mode(binary, 0o644u32)
+        let o = gasho.proc.Run { timeout_ms: 10000u64 }
+        let out = match try gasho.proc.run("/bin/sh", args.clone(), o) { .Ok(r) => r.stdout.clone(), .Err(e) => e.message.clone() }
+        assert out.starts_with("node ")
+        set_mode(binary, 0o755u32)
+        let o = gasho.proc.Run { timeout_ms: 10000u64 }
+        let out = match try gasho.proc.run("/bin/sh", args.clone(), o) { .Ok(r) => r.stdout.clone(), .Err(e) => e.message.clone() }
+        assert out == "binary run\n"
+    }
+}
+
+test "releases come from gasho.4rtofl.org unless told otherwise" {
+    provide { gasho.c.C } {
+        // Only reads the variable; the tests do not set it.
+        if gasho.c.env(RELEASES_ENV).is_none() {
+            assert releases_base() == "https://gasho.4rtofl.org/daemon"
+            assert install_command() == "curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh"
+        }
+    }
+}

@@ -28,7 +28,19 @@ pub fn save_managed(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, gasho.c.C } 
 
 /// Saves managed.json as save_managed does, and tells whether that worked. Written next to the file and renamed over it.
 pub fn try_save_managed(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, gasho.c.C } fails { gasho.terminals.Failed } {
-    // unported: accounts.note_conversations (the accounts): which account each conversation ran with.
+    // A session's earlier conversations (before /clear) first: one may be a session of its own by now.
+    let ran: Vec<gasho.accounts.Ran> = []
+    for m in d.sessions.managed.list {
+        if m.previous_ids is .Some(p) {
+            for id in p { ran.push(gasho.accounts.Ran { session_id: id.clone(), account: match m.account { .Some(a) => .Some(a.clone()), .None => .None } }) }
+        }
+    }
+    for m in d.sessions.managed.list {
+        ran.push(gasho.accounts.Ran { session_id: m.session_id.clone(), account: match m.account { .Some(a) => .Some(a.clone()), .None => .None } })
+    }
+    let failed: Option<str> = .None
+    provide { std.mem.Arena } { failed = d.accounts.book.note_conversations(ran) }
+    if failed is .Some(e) { d.hub.notes.push(e.clone()) }
     let file = d.sessions.managed.file.clone()
     let text = d.sessions.managed.saved_text()
     let dir = gasho.util.parent(file)
@@ -84,7 +96,7 @@ pub fn load_saved(mut d: gasho.daemon.Daemon, move saved: Vec<gasho.managed.Mana
         } else if m.woken_from.is_some() && !(gasho.managed.is_alive(pid) && runs) {
             // A terminal slow to answer is missing from `live`: its Claude Code still runs, and must not get a second
             // one.
-            if listed.is_none() { listed = .Some(list_claude(mut d)) }
+            if listed.is_none() { listed = .Some(list_claude(mut d, match m.account { .Some(a) => .Some(a.clone()), .None => .None })) }
             let has = match listed {
                 .Some(rows) => match rows {
                     .Some(r) => any_pid(r, pid)
@@ -158,8 +170,8 @@ priv fn any_pid(rows: Vec<gasho.sessions.sessions.AgentRow>, pid: i64) -> bool {
 }
 
 /// `claude agents --json`; None when it cannot be read.
-priv fn list_claude(mut d: gasho.daemon.Daemon) -> Option<Vec<gasho.sessions.sessions.AgentRow>> needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let env = claude_list_env(mut d)
+priv fn list_claude(mut d: gasho.daemon.Daemon, account: Option<str>) -> Option<Vec<gasho.sessions.sessions.AgentRow>> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let env = gasho.daemon.accounts.claude_list_env(d, account)
     match try gasho.sessions.sessions.list_agents(d.cfg.claude_bin, env) {
         .Ok(r) => .Some(move r)
         .Err(_) => .None

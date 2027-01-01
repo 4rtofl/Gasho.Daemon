@@ -1,0 +1,179 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What keeps the accounts' logins to the person's user on the working server (accounts/guard.rs, 4rtofl/Gasho.Epic#497;
+// the threat model is docs/accounts.md): the modes of the state folder, of the accounts' folders and of accounts.json,
+// and what of a CLI's words may be logged.
+
+namespace gasho.accounts
+
+/// The mode of the state folder and of every folder under accounts/.
+const DIR_MODE: u32 = 448u32
+/// The mode of accounts.json and of the API connections' keys.
+const FILE_MODE: u32 = 384u32
+
+/// A file or folder that others than its owner may reach.
+pub struct TooWide {
+    pub path: str
+    pub mode: u32
+    pub want: u32
+}
+
+priv struct Guarded {
+    path: str
+    want: u32
+}
+
+/// What of the state folder is wider than it should be: itself, accounts.json, the folders under accounts/ (without
+/// following the links to "home", which are the person's own) and the API connections' keys.
+pub fn too_wide(state_dir: str) -> Vec<TooWide> needs { std.sys.Fs } {
+    let guarded: Vec<Guarded> = []
+    guarded.push(Guarded { path: state_dir.clone(), want: DIR_MODE })
+    guarded.push(Guarded { path: gasho.util.join(state_dir, "accounts.json"), want: FILE_MODE })
+    let folders: Vec<str> = [gasho.util.join(state_dir, "accounts")]
+    while folders.try_pop() is .Some(dir) {
+        match try std.sys.Fs.stat(dir) {
+            .Ok(st) => if st.kind != .Dir { continue },
+            .Err(_) => continue
+        }
+        if (try std.sys.Fs.list(dir)) is .Ok(entries) {
+            for e in entries {
+                if e.kind == .Dir { folders.push(gasho.util.join(dir, e.name)) }
+            }
+        }
+        guarded.push(Guarded { path: dir.clone(), want: DIR_MODE })
+    }
+    // The keys of the API connections (api.blood).
+    let keys = gasho.util.join(state_dir, "accounts/api-keys")
+    if (try std.sys.Fs.list(keys)) is .Ok(entries) {
+        for e in entries {
+            if e.kind == .File { guarded.push(Guarded { path: gasho.util.join(keys, e.name), want: FILE_MODE }) }
+        }
+    }
+    let out: Vec<TooWide> = []
+    for g in guarded {
+        match try std.sys.Fs.stat(g.path) {
+            .Ok(st) => {
+                let mode = st.mode.to_u32() & 511u32
+                // The bits of `mode` that `want` lacks.
+                if (mode | g.want) != g.want { out.push(TooWide { path: g.path.clone(), mode: mode, want: g.want }) }
+            }
+            .Err(_) => {}
+        }
+    }
+    out
+}
+
+/// The octal digits of a mode, as Rust's {:o}.
+pub fn octal(mode: u32) -> str {
+    let digits: Vec<str> = ["0", "1", "2", "3", "4", "5", "6", "7"]
+    let out = "".clone()
+    let n = mode.to_u64()
+    loop {
+        out = "${digits[n % 8]}$out"
+        n = n / 8
+        if n == 0 { break }
+    }
+    out
+}
+
+/// Narrows what `too_wide` finds, at each start of gasho-daemon, and logs each. What it cannot narrow (a folder of
+/// another user) `gasho-daemon doctor` tells.
+pub fn narrow(state_dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    for w in too_wide(state_dir) {
+        let done = match try std.ffi.CStr.from_str(w.path) {
+            .Ok(c) => gasho.c.C.chmod(c, w.want) == 0i32
+            .Err(_) => false
+        }
+        if done {
+            gasho.util.log("${w.path} was ${octal(w.mode)}; it is ${octal(w.want)} now")
+        } else {
+            gasho.util.log("${w.path} is ${octal(w.mode)} and cannot be made ${octal(w.want)}")
+        }
+    }
+}
+
+priv fn is_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '+' || c == '/' || c == '=' || c == '.' || c == '~' || c == '%'
+}
+
+priv fn url_starts(s: str, i: u64) -> bool {
+    at_byte(s, i, "https://") || at_byte(s, i, "http://")
+}
+
+/// Whether `p` is at the byte `i` of `s`, which may be inside a character.
+priv fn at_byte(s: str, i: u64, p: str) -> bool {
+    if i + p.len() > s.len() { return false }
+    for k in 0..p.len() {
+        if s.byte(i + k) != p.byte(k) { return false }
+    }
+    true
+}
+
+priv fn ends_url(s: str, i: u64) -> bool {
+    let b = s.byte(i)
+    if white_len(s, i) > 0 || b < 0x20u8 || b == 0x7fu8 { return true }
+    if b == 0xc2u8 && i + 1 < s.len() && s.byte(i + 1) < 0xa0u8 { return true }
+    b == '"' || b == '\'' || b == '<' || b == '>' || b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '`'
+}
+
+/// A word that may be a code or a token: a long one (20 characters or more), one of letters and digits (8 or more), six
+/// digits or more, or groups of capitals and digits joined by "-" (Codex's device code, ABCD-EFGH).
+priv fn code_like(w: str) -> bool {
+    let digits = false
+    let letters = false
+    let all_digits = true
+    for b in std.bytes.of_str(w) {
+        if b >= '0' && b <= '9' {
+            digits = true
+        } else {
+            all_digits = false
+            if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') { letters = true }
+        }
+    }
+    if w.len() >= 20 || (w.len() >= 8 && digits && letters) || (w.len() >= 6 && all_digits) { return true }
+    let groups = w.split("-")
+    if groups.len() < 2 { return false }
+    for g in groups {
+        if g.len() < 4 { return false }
+        for b in std.bytes.of_str(g) {
+            if !((b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) { return false }
+        }
+    }
+    true
+}
+
+/// `text` as it may be logged: what a CLI says while logging in, out or reading its state can hold the login's URL, whose
+/// query carries its state and challenge, and codes. A URL keeps its scheme, host and path; a word that looks like a
+/// code becomes "…".
+pub fn redacted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        if url_starts(text, i) {
+            let end = i
+            while end < n && !ends_url(text, end) { end += 1 }
+            let cut = i
+            while cut < end && text.byte(cut) != '?' && text.byte(cut) != '#' { cut += 1 }
+            out.push_str(text[i..cut])
+            if cut < end { out.push_str("?…") }
+            i = end
+        } else if is_word(text.byte(i)) {
+            let end = i
+            while end < n && is_word(text.byte(end)) && !(end > i && url_starts(text, end)) { end += 1 }
+            // A word that ends a sentence keeps its full stop.
+            let stop = end
+            while stop > i && text.byte(stop - 1) == '.' { stop -= 1 }
+            if stop == i { stop = end }
+            let word = text[i..stop].clone()
+            if code_like(word) { out.push_str("…") } else { out.push_str(word) }
+            i = stop
+        } else {
+            out.push_byte(text.byte(i))
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

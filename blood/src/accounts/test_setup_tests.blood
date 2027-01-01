@@ -1,0 +1,377 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// accounts/tests.rs: the accounts with fakes of Claude Code's, Codex's and Antigravity's CLIs, never the real ones,
+// whose login is the person's. The tests drive what the daemon's threads do (daemon/accounts_flows.blood) one step
+// after the other, without its loop.
+
+namespace gasho.accounts
+
+/// What `claude auth login` wrote to its terminal (Claude Code 2.1.339), with another URL.
+pub const T_CLAUDE_LOGIN_OUTPUT: str = "Opening browser to sign in\u{2026}\r\nIf the browser didn't open, visit:\r\n\u{1b}]8;;https://claude.ai/oauth/authorize?code=true&state=abc\u{7}\u{1b}[94mhttps://claude.ai/oauth/authorize?code=true&state=abc\u{1b}[39m\u{1b}]8;;\u{7}\r\nPaste code here if prompted > "
+
+/// What the fakes' login files hold besides the email address: a token, which nothing Gasho tells may hold.
+pub const T_SECRET: str = "sk-ant-oat01-GashoTestSecretToken"
+
+/// What `agy login --no-browser` wrote to its terminal (agy 1.5.30), with a shorter URL.
+pub const T_AGY_LOGIN_OUTPUT: str = "Open this URL in a browser to sign in with Google:\r\n\r\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&code_challenge=abc&state=def\r\n\r\nPaste the authorization code (or full callback URL) and press Enter:\r\n"
+
+/// A fake `claude`: `auth login` asks for a code until one starting with "good" logs it in or "fail" makes it fail;
+/// `auth status` and `auth logout` use the same file. A code "id:<account>:<organization>:<token>" logs it in to that
+/// account of same@example.com. While the folder `keychain` is in `dir`, the login is kept there instead of
+/// .credentials.json, under a name made from the text of CLAUDE_CONFIG_DIR, as macOS's Keychain has it.
+const T_FAKE_CLAUDE: str = r#"#!/bin/sh
+D="${CLAUDE_CONFIG_DIR:-@HOME@}"
+C="$D/.credentials.json"
+[ -d '@DIR@/keychain' ] && C="@DIR@/keychain/$(printf %s "${CLAUDE_CONFIG_DIR-none}" | cksum | cut -d' ' -f1)"
+printf '%s %s|%s\n' "$1" "$2" "${CLAUDE_CONFIG_DIR-none}" >> '@DIR@/claude-calls.log'
+case "$1 $2" in
+"auth login")
+  printf 'Opening browser to sign in...\r\nIf the browser didn'"'"'t open, visit:\r\n\033]8;;https://claude.ai/oauth/authorize?code=true&state=abc\007\033[94mhttps://claude.ai/oauth/authorize?code=true&state=abc\033[39m\033]8;;\007\r\n'
+  while :; do
+    printf 'Paste code here if prompted > '
+    IFS= read -r code || exit 1
+    code=$(printf %s "$code" | tr -d '\r')
+    case "$code" in
+      id:*) rest=${code#id:}; account=${rest%%:*}; rest=${rest#*:}
+        printf '{"email":"same@example.com","accessToken":"%s"}' "${rest#*:}" > "$C"
+        printf '{"oauthAccount":{"emailAddress":"same@example.com","accountUuid":"%s","organizationUuid":"%s","planDisplayName":"Ultra"}}' "$account" "${rest%%:*}" > "$D/.claude.json"
+        exit 0;;
+      good*) printf '{"email":"%s","accessToken":"@SECRET@"}' "$code@example.com" > "$C"
+        printf '{"oauthAccount":{"emailAddress":"%s"},"userID":"its own","hasSeenTasksHint":false}' "$code@example.com" > "$D/.claude.json"
+        chmod 600 "$D/.claude.json"; mkdir -p "$D/backups"; echo 'Login successful.'; exit 0;;
+      fail) echo 'OAuth error: invalid_grant'; exit 1;;
+      *) echo 'Invalid code';;
+    esac
+  done;;
+"auth status")
+  if [ -f "$C" ]; then
+    email=$(sed 's/.*"email":"\([^"]*\)".*/\1/' "$C")
+    plan=max; [ -f "$D/plan" ] && plan=$(cat "$D/plan")
+    printf '{"loggedIn":true,"email":"%s","subscriptionType":"%s"}\n' "$email" "$plan"
+  else
+    printf '{"loggedIn":false}\n'; exit 1
+  fi;;
+"auth logout") rm -f "$C";;
+"auth token") cat "$C";;
+"--version ") echo '2.1.339 (Claude Code)';;
+"-p --input-format")
+  IFS= read -r line || exit 1
+  case "$line" in *'"subtype":"initialize"'*) ;; *) exit 1;; esac
+  name=$(basename "$D")
+  pwd > "$D/models-cwd-$name"
+  [ -f "$D/models-$name.jsonl" ] || exit 1
+  cat "$D/models-$name.jsonl";;
+esac
+"#
+
+/// A fake `codex`: its app-server on stdio answers initialize, account/read, account/rateLimits/read and a device code
+/// login, which ends once the file `approve` is in `dir`; `logout` takes auth.json away.
+const T_FAKE_CODEX: str = r#"#!/bin/sh
+H="${CODEX_HOME:-@HOME@}"
+case "$1" in
+--version) echo 'codex-cli 0.170.0';;
+login) if [ -f "$H/auth.json" ]; then echo 'Logged in using ChatGPT'; else echo 'Not logged in' >&2; exit 1; fi;;
+logout) rm -f "$H/auth.json";;
+app-server)
+  while IFS= read -r line; do
+    id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+    case "$line" in
+      *'"method":"initialize"'*)
+        case "$line" in *'"experimentalApi":true'*) X=1;; esac
+        echo "{\"id\":$id,\"result\":{}}";;
+      *'"method":"account/login/start"'*)
+        echo "{\"id\":$id,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"L1\",\"verificationUrl\":\"https://auth.openai.com/codex/device\",\"userCode\":\"ABCD-1234\"}}"
+        echo '{"method":"account/login/completed","params":{"loginId":"other","success":true,"error":null}}'
+        ( while [ ! -f '@DIR@/approve' ]; do sleep 0.05; done
+          echo db > "$H/state_5.sqlite"
+          echo '{"email":"codex@example.com","tokens":{"access_token":"@SECRET@"}}' > "$H/auth.json"
+          [ -s '@DIR@/approve' ] && cat '@DIR@/approve' > "$H/auth.json"
+          echo '{"method":"account/login/completed","params":{"loginId":"L1","success":true,"error":null}}' ) & ;;
+      *'"method":"account/rateLimits/read"'*)
+        if [ -f "$H/used" ]; then
+          echo "{\"id\":$id,\"result\":{\"rateLimits\":{\"limitId\":\"codex\",\"primary\":{\"usedPercent\":$(cat "$H/used")},\"planType\":\"plus\"}}}"
+        else
+          echo "{\"id\":$id,\"result\":{\"rateLimits\":{\"primary\":null,\"secondary\":null}}}"
+        fi;;
+      *'"method":"account/login/cancel"'*) echo "{\"id\":$id,\"result\":{\"status\":\"canceled\"}}";;
+      *'"method":"account/read"'*)
+        user=null; routing=
+        if grep -q '"user"' "$H/auth.json" 2>/dev/null; then
+          user=$(sed 's/.*"user":\("[^"]*"\).*/\1/' "$H/auth.json")
+          workspace=$(sed 's/.*"workspace":\("[^"]*"\).*/\1/' "$H/auth.json")
+          [ -n "$X" ] && routing="\"workspaceRouting\":{\"chatgptAccountId\":$workspace,\"backendOrigin\":\"https://example.com\",\"accountRoutingOverride\":\"NO_CONSTRAINT\"},"
+        fi
+        if grep -q expired "$H/auth.json" 2>/dev/null; then
+          echo "{\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"workspace routing discovery unauthorized (401)\"}}"
+        elif [ -f "$H/auth.json" ]; then
+          echo "{\"id\":$id,\"result\":{$routing\"account\":{\"type\":\"chatgpt\",\"email\":\"codex@example.com\",\"planType\":\"plus\",\"workspaceName\":null},\"userId\":$user,\"requiresOpenaiAuth\":true}}"
+        else
+          echo "{\"id\":$id,\"result\":{\"account\":null,\"userId\":null,\"requiresOpenaiAuth\":true}}"
+        fi;;
+      *) [ -n "$id" ] && echo "{\"id\":$id,\"result\":{}}";;
+    esac
+  done;;
+esac
+"#
+
+/// A fake `agy`: `login --no-browser` shows the URL and takes one code; `login --status` and `logout` use the same file.
+const T_FAKE_AGY: str = r#"#!/bin/sh
+case "$HOME" in '@ACCOUNTS@'/*) H="$HOME";; *) H='@HOME@';; esac
+T="$H/.gemini/antigravity-cli/antigravity-oauth-token"
+printf '%s %s|%s|%s\n' "$1" "$2" "$H" "${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-none}" >> '@DIR@/agy-calls.log'
+case "$1 $2" in
+"login --no-browser")
+  printf 'Open this URL in a browser to sign in with Google:\r\n\r\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&code_challenge=abc&state=def\r\n\r\nPaste the authorization code (or full callback URL) and press Enter:\r\n'
+  IFS= read -r code || { echo 'Error: login cancelled: no authorization code was entered'; exit 1; }
+  code=$(printf %s "$code" | tr -d '\r')
+  case "$code" in
+    good*) mkdir -p "$H/.gemini/antigravity-cli/cache" "$H/.gemini/antigravity-cli/log"
+      printf '{"email":"%s","token":"@SECRET@"}' "$code@example.com" > "$T"
+      echo '{"onboardingComplete":true}' > "$H/.gemini/antigravity-cli/cache/onboarding.json"
+      echo id > "$H/.gemini/antigravity-cli/installation_id"; exit 0;;
+    *) echo 'Error: token exchange failed: oauth2: "invalid_grant" "Bad Request"'; exit 1;;
+  esac;;
+"login --status")
+  if [ -f "$T" ]; then
+    echo "Signed in as $(sed 's/.*"email":"\([^"]*\)".*/\1/' "$T") (Google OAuth)."
+  else
+    echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1
+  fi;;
+"logout ")
+  if [ -n "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" ]; then rm -f "$T"; echo 'Signed out.'
+  else echo 'Error: failed to remove saved credentials: no keyring' >&2; exit 1; fi;;
+"--version ") echo '1.5.30';;
+esac
+"#
+
+priv fn t_script(text: str, dir: str, home: str, accounts: str) -> str {
+    text.replace("@DIR@", dir).replace("@HOME@", home).replace("@ACCOUNTS@", accounts).replace("@SECRET@", T_SECRET)
+}
+
+pub fn t_write(path: str, text: str) needs { std.sys.Fs } {
+    if try { std.sys.write_text(path, text)? } is .Ok(_) {} else { assert false }
+}
+
+pub fn t_read(path: str) -> str needs { std.sys.Fs } {
+    let read: Option<str> = try { std.sys.Fs.read_text(path)? }
+    match read {
+        .Some(t) => t.clone()
+        .None => "".clone()
+    }
+}
+
+pub fn t_mkdirs(path: str) needs { std.sys.Fs } {
+    if try { std.sys.Fs.make_dir_all(path)? } is .Ok(_) {} else { assert false }
+}
+
+pub fn t_options(root: str) -> Options needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let bin = "$root/bin"
+    for (name, text, home) in [("claude", T_FAKE_CLAUDE, "claude-home"), ("codex", T_FAKE_CODEX, "codex-home"), ("agy", T_FAKE_AGY, "agy-home")] {
+        if try { gasho.sessions.plan_usage.write_program("$bin/$name", t_script(text, bin, "$root/$home", "$root/state/accounts/antigravity"))? } is .Ok(_) {} else { assert false }
+    }
+    Options {
+        state_dir: "$root/state",
+        claude_home: "$root/claude-home",
+        claude_json: "$root/.claude.json",
+        codex_home: .Some("$root/codex-home"),
+        agy_home: "$root/agy-home",
+        claude_bin: "$bin/claude",
+        codex_bin: "$bin/codex",
+        agy_bin: "$bin/agy",
+        codex_acp_bin: "/nonexistent/gasho-test-codex-acp".clone(),
+    }
+}
+
+/// The folders under `root`: "home" of each agent is logged in, with the person's settings.
+pub fn t_layout(root: str) needs { std.sys.Fs } {
+    for d in ["state", "claude-home/projects", "codex-home", "agy-home/.gemini/antigravity-cli/conversations", "agy-home/.gemini/antigravity-cli/cache", "agy-home/.gemini/config/skills", "bin"] {
+        t_mkdirs("$root/$d")
+    }
+    t_write("$root/claude-home/.credentials.json", "{\"email\":\"home@example.com\",\"accessToken\":\"$T_SECRET\"}")
+    t_write("$root/claude-home/settings.json", "{}")
+    t_write("$root/codex-home/auth.json", "{\"access_token\":\"$T_SECRET\"}")
+    t_write("$root/codex-home/config.toml", "")
+    t_write("$root/agy-home/.gemini/antigravity-cli/antigravity-oauth-token", "{\"email\":\"agy-home@example.com\",\"token\":\"$T_SECRET\"}")
+    t_write("$root/agy-home/.gitconfig", "[user]\n")
+}
+
+pub struct Setup {
+    pub dir: std.test.TempDir
+    pub root: str
+    pub book: Book
+}
+
+pub fn t_setup() -> Setup needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    let dir = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-acc-")?
+    // As the programs see it (pwd), through no link.
+    let root: str = match try { std.sys.Fs.resolve(dir.path())? } {
+        .Ok(p) => "$p"
+        .Err(_) => dir.path().clone()
+    }
+    t_layout(root)
+    let book = load(t_options(root))
+    Setup { dir: move dir, root: root, book: move book }
+}
+
+pub fn Setup.close(move s: Setup) needs { std.sys.Fs } {
+    let Setup { dir, root: _, book: _ } = move s
+    dir.close() catch { _ => {} }
+}
+
+pub fn Setup.path(s: Setup, p: str) -> str { "${s.root}/$p" }
+
+pub fn Setup.reload(s: Setup) -> Book needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    load(t_options(s.root))
+}
+
+pub fn t_listed(b: Book, agent: Agent) -> gasho.proto.AgentAccounts {
+    let m = b.machine(true, true, true)
+    let one: Option<gasho.proto.AgentAccounts> = match agent {
+        .Claude => m.claude.clone()
+        .Codex => m.codex.clone()
+        .Antigravity => m.antigravity.clone()
+    }
+    match one { .Some(a) => a.clone(), .None => gasho.proto.AgentAccounts { accounts: Vec.new() } }
+}
+
+pub fn t_row(b: Book, agent: Agent, id: str) -> gasho.proto.AgentAccount {
+    for a in t_listed(b, agent).accounts {
+        if a.id == id { return a.clone() }
+    }
+    gasho.proto.AgentAccount { default: false, id: "".clone(), status: .Unknown }
+}
+
+/// The accounts listed besides "home", in order.
+pub fn t_added(b: Book, agent: Agent) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in t_listed(b, agent).accounts {
+        if a.id != HOME { out.push(a.id.clone()) }
+    }
+    out
+}
+
+pub fn t_calls(s: Setup, program: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for l in t_read(s.path("bin/$program-calls.log")).split("\n") {
+        if !l.is_empty() { out.push(l.clone()) }
+    }
+    out
+}
+
+pub fn t_has(list: Vec<str>, line: str) -> bool {
+    for l in list { if l == line { return true } }
+    false
+}
+
+// ---- what the daemon's threads do, one step after the other -------------------------------------------------------
+
+pub fn t_refresh(mut b: Book, agent: Agent) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let read = read_states(b.o, agent, b.rows_to_read(agent))
+    b.refresh_apply(agent, read)
+}
+
+pub fn t_catalogs(mut b: Book, now: i64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let _ = b.take_changed()
+    let plan = b.catalog_plan(now)
+    let changed = plan.changed
+    for item in plan.items {
+        let read = read_catalog(b.o, item)
+        if b.catalog_apply(item, move read, now) { changed = true }
+    }
+    changed
+}
+
+/// A login under way: its CLI, which the daemon's thread holds.
+pub struct Under {
+    pub agent: Agent
+    pub job: LoginJob
+    pub proc: LoginProc
+    pub shown: gasho.proto.AccountLogin
+}
+
+pub fn t_login_start(mut b: Book, agent: Agent) -> Under needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let job = b.login_begin(agent)?
+    let Opened { proc, shown } = login_open(job)?
+    let listed = b.login_shown(job, shown, -1i32)
+    Under { agent: agent, job: job, proc: move proc, shown: listed }
+}
+
+pub fn t_end(move u: Under) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let Under { agent: _, job: _, proc, shown: _ } = move u
+    let p = move proc
+    p.close()
+}
+
+/// The CLI said the login is done: it is probed and kept, as the daemon does on its thread.
+priv fn t_keep(mut b: Book, agent: Agent, login_id: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let job = match try { b.probe_job(agent, login_id)? } {
+        .Ok(j) => move j
+        .Err(e) => { return .Err(e.message.clone()) }
+    }
+    let probed = probe(job)
+    match try { b.keep_login(probed)? } {
+        .Ok(_) => .Ok(())
+        .Err(e) => {
+            b.login_failed(agent, login_id, e.message, true)
+            .Err(e.message.clone())
+        }
+    }
+}
+
+priv fn t_outcome(mut b: Book, agent: Agent, login_id: str, move outcome: Outcome) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    match move outcome {
+        .Done => t_keep(mut b, agent, login_id)
+        .Failed { message, ended } => {
+            b.login_failed(agent, login_id, message, ended)
+            .Err(message.clone())
+        }
+    }
+}
+
+/// account.login.code.
+pub fn t_code(mut b: Book, mut u: Under, code: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let to = match try { b.code_for(u.shown.login_id, code)? } {
+        .Ok(t) => move t
+        .Err(e) => { return .Err(e.message.clone()) }
+    }
+    let outcome = u.proc.type_code(to.agent, to.code)
+    t_outcome(mut b, to.agent, to.login_id, move outcome)
+}
+
+/// Codex's login ends on its own, once it is approved.
+pub fn t_approved(mut b: Book, mut u: Under) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    for _i in 0..100 {
+        if u.proc.wait_codex(200u64) is .Some(outcome) {
+            return t_outcome(mut b, u.agent, u.shown.login_id, outcome.clone())
+        }
+    }
+    .Err("Codex did not say the login is over".clone())
+}
+
+pub fn t_logout(mut b: Book, agent: Agent, id: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let job = match try { b.logout_begin(agent, id)? } {
+        .Ok(j) => move j
+        .Err(e) => { return .Err(e.message.clone()) }
+    }
+    let ran = run_logout(job)
+    match try { b.logout_apply(ran)? } {
+        .Ok(d) => .Ok(d)
+        .Err(e) => .Err(e.message.clone())
+    }
+}
+
+pub fn t_set_default(mut b: Book, agent: Agent, id: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    match try { b.set_default(agent, id)? } {
+        .Ok(x) => .Ok(x)
+        .Err(e) => .Err(e.message.clone())
+    }
+}
+
+pub fn t_mode(path: str) -> u32 needs { std.sys.Fs } {
+    match try { std.sys.Fs.stat(path)? } {
+        .Ok(st) => (st.mode & 511u16).to_u32()
+        .Err(_) => 0u32
+    }
+}

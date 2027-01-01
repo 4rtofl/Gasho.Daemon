@@ -1,0 +1,895 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// accounts/tests.rs, the first start's answers, the API connections, the models and the Cyber Verification Program.
+
+namespace gasho.accounts
+
+/// A key made up for the tests: no real one is ever used.
+pub const T_KEY: str = "sk-gasho-test-api-key-not-real"
+pub const T_URL: str = "https://api.example.com/anthropic"
+const T_ROW: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+pub fn t_conn(tokens: Option<u64>) -> ApiConn {
+    match try { checked_api("Local Qwen", T_URL, "qwen3-coder", tokens)? } {
+        .Ok(c) => move c
+        .Err(_) => ApiConn { name: "".clone(), url: "".clone(), model: "".clone(), context_tokens: .None }
+    }
+}
+
+pub fn t_add(mut b: Book, tokens: Option<u64>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    match try { b.add_api(t_conn(tokens), T_KEY)? } {
+        .Ok(id) => id.clone()
+        .Err(_) => "".clone()
+    }
+}
+
+/// What the person answered Claude Code at its first start with "home" (Claude Code 2.1.355).
+const T_ANSWERS: str = r#""hasCompletedOnboarding":true,"lastOnboardingVersion":"2.1.330","hasCompletedClaudeInChromeOnboarding":true,"claudeInChromeDefaultEnabled":false,"hasSeenAutoModeEntryWarning":true,"hasSeenAutoModeOutsideReadPrompt":true,"hasSeenTasksHint":true,"lastReleaseNotesSeen":"2.1.355","lastClawdEntranceVersion":"2.1.355","autoUpdates":false,"autoUpdatesProtectedForNative":true,"installMethod":"native","officialMarketplaceAutoInstallAttempted":true,"officialMarketplaceAutoInstalled":true,"opusProMigrationComplete":true,"hasUsedRemoteControl":true"#
+
+priv fn t_json(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => .Null
+    }
+}
+
+/// `a` with the entries of `b`, which win.
+priv fn t_with(a: str, b: str) -> gasho.json.Value {
+    let all = t_json(a)
+    let more = t_json(b)
+    if more is .Obj(fields) {
+        for k in fields.keys_view() {
+            if more.get(k) is .Some(v) { all.set(k, v.clone()) }
+        }
+    }
+    all
+}
+
+priv fn t_answers() -> str { "{$T_ANSWERS}" }
+
+/// Writes the .claude.json of "home": `answers`, and what is home's account's alone. Gives its text.
+priv fn t_home_json(t: Setup, answers: str) -> str needs { std.sys.Fs } {
+    let account = "{\"oauthAccount\":{\"emailAddress\":\"home@example.com\"},\"userID\":\"home's\",\"machineID\":\"home's\",\"projects\":{\"/home/me/x\":{\"hasTrustDialogAccepted\":true}},\"cachedGrowthBookFeatures\":{\"x\":true},\"numStartups\":12}"
+    let text = gasho.json.write(t_with(answers, account))
+    t_write(t.path(".claude.json"), text)
+    text
+}
+
+priv fn t_same_file(file: str, want: gasho.json.Value) -> bool needs { std.sys.Fs } {
+    t_json(t_read(file)).same(want)
+}
+
+/// An account of Claude Code saved before, whose .claude.json is `own`. Gives the book as gasho-daemon reads it at its
+/// start, and the account's .claude.json.
+priv fn t_account_before(t: Setup, own: str) -> (Book, str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let dir = t.path("state/accounts/claude/$T_ROW")
+    t_mkdirs(dir)
+    let file = "$dir/.claude.json"
+    t_write(file, own)
+    t_chmod(file, 0o600u32)
+    t_write(t.path("state/accounts.json"), "{\"claude\":{\"default\":\"$T_ROW\",\"accounts\":[\"$T_ROW\"]}}")
+    (t.reload(), file.clone())
+}
+
+// Rust: accounts::tests::an_account_logged_in_gets_homes_answers_to_the_first_start_and_keeps_what_its_login_wrote
+test "an account logged in gets homes answers to the first start and keeps what its login wrote" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let home = t_home_json(t, t_answers())
+        assert t_claude_in(mut t, "good3")? is .Ok(_)
+        let id = t_added(t.book, .Claude)[0].clone()
+        let file = t.book.claude_json(id)
+        // What the login wrote wins, also over an answer; nothing else of home's is there.
+        let own = "{\"oauthAccount\":{\"emailAddress\":\"good3@example.com\"},\"userID\":\"its own\",\"hasSeenTasksHint\":false}"
+        assert t_same_file(file, t_with(t_answers(), own))
+        assert t_mode(file) == 384u32
+        assert t_read(t.path(".claude.json")) == home
+    }
+}
+
+// Rust: accounts::tests::an_api_connection_gets_homes_answers_to_the_first_start
+test "an api connection gets homes answers to the first start" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let home = t_home_json(t, t_answers())
+        let id = t_add(mut t.book, .None)
+        let file = t.book.claude_json(id)
+        assert t_same_file(file, t_json(t_answers()))
+        assert t_mode(file) == 384u32
+        assert t_read(t.path(".claude.json")) == home
+    }
+}
+
+priv fn t_left_beside(dir: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0u64
+    match try { std.sys.Fs.list(dir)? } {
+        .Ok(l) => for e in l { if "${e.name}".starts_with(".claude.json") { n += 1u64 } }
+        .Err(_) => {}
+    }
+    n
+}
+
+priv fn t_inode(file: str) -> str needs { std.sys.Fs } {
+    match try { std.sys.Fs.stat(file)? } {
+        .Ok(st) => "${st.modified}"
+        .Err(_) => "".clone()
+    }
+}
+
+// Rust: accounts::tests::an_account_saved_before_gets_homes_answers_before_a_session_starts_and_keeps_its_own_values
+test "an account saved before gets homes answers before a session starts and keeps its own values" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let home = t_home_json(t, t_answers())
+        let own = "{\"oauthAccount\":{\"emailAddress\":\"its@example.com\"},\"userID\":\"its own\",\"projects\":{\"/home/me/y\":{\"hasTrustDialogAccepted\":true}},\"cachedGrowthBookFeatures\":{},\"claudeInChromeDefaultEnabled\":true,\"lastReleaseNotesSeen\":\"2.1.340\"}"
+        let (b, file) = t_account_before(t, own)
+        // A start with "home" changes neither.
+        let _ = b.prepare(.Claude, HOME)
+        assert t_same_file(file, t_json(own))
+        assert t_read(t.path(".claude.json")) == home
+        let _ = b.prepare(.Claude, T_ROW)
+        assert t_same_file(file, t_with(t_answers(), own))
+        assert t_mode(file) == 384u32
+        assert t_read(t.path(".claude.json")) == home
+        // Nothing is left beside it.
+        assert t_left_beside(t.path("state/accounts/claude/$T_ROW")) == 1u64
+        // With every answer there, the file is not written again: Claude Code may be running with it.
+        let before = t_inode(file)
+        let _ = b.prepare(.Claude, T_ROW)
+        assert t_inode(file) == before
+    }
+}
+
+priv fn t_env_is(env: Vec<str>, dir: str) -> bool {
+    env.len() == 1 && env[0] == "CLAUDE_CONFIG_DIR=$dir"
+}
+
+// Rust: accounts::tests::an_answer_home_does_not_have_is_not_added_and_a_claude_json_that_cannot_be_read_stops_no_start
+test "an answer home does not have is not added and a claude json that cannot be read stops no start" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let own = r#"{"userID":"its own"}"#
+        let (b, file) = t_account_before(t, own)
+        let dir = t.path("state/accounts/claude/$T_ROW")
+        // home's is not there, is not JSON, is not an object, cannot be read as a file.
+        assert t_env_is(b.prepare(.Claude, T_ROW), dir)
+        for text in ["", r#"{"hasCompletedOnboarding":"#, "[true]"] {
+            t_write(t.path(".claude.json"), text)
+            assert t_env_is(b.prepare(.Claude, T_ROW), dir)
+        }
+        std.sys.Fs.remove(t.path(".claude.json"))?
+        t_mkdirs(t.path(".claude.json"))
+        assert t_env_is(b.prepare(.Claude, T_ROW), dir)
+        assert t_read(file) == own
+        std.sys.Fs.remove_tree(t.path(".claude.json"))?
+        // Only the answers it has are added.
+        let done = "{\"hasCompletedOnboarding\":true}"
+        let _ = t_home_json(t, done)
+        assert t_env_is(b.prepare(.Claude, T_ROW), dir)
+        assert t_same_file(file, t_with(done, own))
+        // The account's own, when it cannot be read, is left as it is; when it is not there, it is made.
+        t_write(file, "{ broken")
+        assert t_env_is(b.prepare(.Claude, T_ROW), dir)
+        assert t_read(file) == "{ broken"
+        std.sys.Fs.remove(file)?
+        assert t_env_is(b.prepare(.Claude, T_ROW), dir)
+        assert t_same_file(file, t_json(done))
+        assert t_mode(file) == 384u32
+    }
+}
+
+/// Every file under `dir` (without following links) that holds `text`.
+pub fn t_files_holding(dir: str, text: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let folders: Vec<str> = [dir.clone()]
+    while folders.try_pop() is .Some(d) {
+        match try { std.sys.Fs.list(d)? } {
+            .Ok(l) => for e in l {
+                let p = "$d/${e.name}"
+                if e.kind == std.sys.FileKind.Dir {
+                    folders.push(p.clone())
+                } else if e.kind == std.sys.FileKind.File {
+                    if t_read(p).contains(text) { found.push(p.clone()) }
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+    found
+}
+
+priv fn t_value(env: Vec<str>, k: str) -> Option<str> {
+    let head = "$k="
+    let found: Option<str> = .None
+    for e in env {
+        if e.starts_with(head) { found = .Some(e[head.len()..e.len()].clone()) }
+    }
+    found
+}
+
+// Rust: accounts::tests::an_api_connection_is_saved_with_its_key_readable_by_its_owner_only_and_runs_with_its_url_key_and_model
+test "an api connection is saved with its key readable by its owner only and runs with its url key and model" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        // Home's login, which the API connection's folder must never take.
+        t_write(t.path("claude-home/.credentials.json"), "{\"accessToken\":\"$T_SECRET\"}")
+        let id = t_add(mut t.book, .Some(32768u64))
+        assert is_account_id(id)
+        assert t.book.is_api(id)
+        let dir = t.path("state/accounts/claude/$id")
+        let key = t.path("state/accounts/api-keys/$id")
+        // Its folder has a .claude.json of its own, past Claude Code's first start, and links to the rest of home's.
+        assert t_mode(dir) == 448u32
+        assert !there("$dir/.credentials.json")
+        assert t_same_file("$dir/.claude.json", t_json("{\"hasCompletedOnboarding\":true}"))
+        assert is_dir("$dir/projects")
+        // Its key is in one file, which only its owner can read; accounts.json has its URL, not its key.
+        assert t_mode(key) == 384u32
+        assert t_mode(t.path("state/accounts/api-keys")) == 448u32
+        let holding = t_files_holding(t.path("state"), T_KEY)
+        assert holding.len() == 1 && holding[0] == key
+        assert too_wide(t.path("state")).is_empty()
+        // Its sessions run with its folder, URL, key and model for every model Claude Code picks by itself.
+        let env = t.book.prepare(.Claude, id)
+        assert t_value(env, "CLAUDE_CONFIG_DIR") == .Some(dir.clone())
+        assert t_value(env, "ANTHROPIC_BASE_URL") == .Some(T_URL.clone())
+        assert t_value(env, "ANTHROPIC_AUTH_TOKEN") == .Some(T_KEY.clone())
+        for k in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL"] {
+            assert t_value(env, k) == .Some("qwen3-coder".clone())
+        }
+        assert t_value(env, "CLAUDE_CODE_MAX_CONTEXT_TOKENS") == .Some("32768".clone())
+        assert t_value(env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW") == .Some("32768".clone())
+        assert t_value(env, "ANTHROPIC_API_KEY").is_none()
+        // Without a context window, nothing says one.
+        let other = t_add(mut t.book, .None)
+        for e in t.book.env(.Claude, other) { assert !e.starts_with("CLAUDE_CODE_MAX") && !e.starts_with("CLAUDE_CODE_AUTO") }
+        // The other accounts get nothing of it.
+        assert t_value(t.book.env(.Claude, HOME), "ANTHROPIC_AUTH_TOKEN").is_none()
+        // Told to the Gasho server by its name and model, never with its URL nor key; its login is not read with the CLI.
+        assert t_refresh(mut t.book, .Claude)
+        for c in t_calls(t, "claude") { assert !c.contains(id) }
+        let told = gasho.json.write(gasho.proto.MachineAccounts.write(t.book.machine(true, true, true)))
+        assert told.contains(id) && told.contains("Local Qwen") && told.contains("qwen3-coder")
+        assert !told.contains(T_KEY) && !told.contains("api.example.com")
+        let shown = t_row(t.book, .Claude, id)
+        assert shown.status == .Available && !shown.default && shown.email.is_none() && shown.plan.is_none()
+        // Never the default, never logged out.
+        match t_set_default(mut t.book, .Claude, id) { .Ok(_) => assert false, .Err(e) => assert e.contains("既定") }
+        assert t.book.default_id(.Claude) == HOME
+        match t_logout(mut t.book, .Claude, id) { .Ok(_) => assert false, .Err(e) => assert e.contains("account remove") }
+        assert t.book.is_api(id)
+        // Kept across a restart.
+        t.book.note_conversations([Ran { session_id: "a conversation".clone(), account: .Some(id.clone()) }])
+        assert t_mode(t.path("state/accounts/api-conversations.json")) == 384u32
+        let again = t.reload()
+        assert again.api_of_conversation("a conversation") == .Some(id.clone())
+        assert match again.api(id) { .Some(c) => c.name == "Local Qwen" && c.url == T_URL && c.model == "qwen3-coder" && c.context_tokens == .Some(32768u64), .None => false }
+        assert std.text.join(again.env(.Claude, id), "\n") == std.text.join(t.book.env(.Claude, id), "\n")
+    }
+}
+
+// Rust: accounts::tests::an_account_shares_its_conversations_also_where_claude_code_never_ran_with_home
+test "an account shares its conversations also where claude code never ran with home" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        std.sys.Fs.remove_tree(t.path("claude-home/projects"))?
+        let id = t_add(mut t.book, .None)
+        let _ = t.book.prepare(.Claude, id)
+        let dir = t.path("state/accounts/claude/$id")
+        for name in ["projects", "sessions"] {
+            let home = t.path("claude-home/$name")
+            assert t_mode(home) == 448u32
+            match try { std.sys.Fs.read_link("$dir/$name")? } {
+                .Ok(p) => assert p == home
+                .Err(_) => assert false
+            }
+        }
+    }
+}
+
+// Rust: accounts::tests::removing_an_api_connection_leaves_neither_its_folder_nor_its_key
+test "removing an api connection leaves neither its folder nor its key" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let id = t_add(mut t.book, .None)
+        let _ = t.book.take_changed()
+        assert (try { t.book.remove_api(id)? }) is .Ok(_)
+        assert t.book.take_changed()
+        assert !t.book.has(.Claude, id)
+        assert !there(t.path("state/accounts/claude/$id"))
+        assert t_files_holding(t.path("state"), T_KEY).is_empty()
+        assert (try { t.book.remove_api(id)? }) is .Err(_)
+        assert (try { t.book.remove_api(HOME)? }) is .Err(_)
+        // A key whose connection is not saved (gasho-daemon stopped while saving it) is taken away at the start.
+        let stray = t.path("state/accounts/api-keys/$T_ROW")
+        t_write(stray, T_KEY)
+        let _b = t.reload()
+        assert !there(stray)
+    }
+}
+
+// Rust: accounts::tests::a_key_file_others_can_read_is_narrowed_at_the_start
+test "a key file others can read is narrowed at the start" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let id = t_add(mut t.book, .None)
+        let key = t.path("state/accounts/api-keys/$id")
+        t_chmod(key, 0o644u32)
+        let wide = too_wide(t.path("state"))
+        assert !wide.is_empty() && wide[0].path == key
+        let _b = t.reload()
+        assert t_mode(key) == 384u32
+    }
+}
+
+// Rust: accounts::tests::a_file_read_keeps_only_api_connections_that_are_listed_valid_and_not_the_default
+test "a file read keeps only api connections that are listed valid and not the default" {
+    provide { gasho.c.C, std.mem.Arena } {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        let gone = "1f8fad5b-d9cb-469f-a165-70867728950e"
+        let bad = "2f8fad5b-d9cb-469f-a165-70867728950e"
+        let conn = "{\"name\":\"L\",\"url\":\"$T_URL\",\"model\":\"m\"}"
+        let text = "{\"claude\":{\"default\":\"$id\",\"accounts\":[\"$id\",\"$bad\"],\"api\":{\"$id\":$conn,\"$gone\":$conn,\"$bad\":{\"name\":\"L\",\"url\":\"ftp://example.com\",\"model\":\"m\"}}},\"codex\":{\"default\":\"home\",\"api\":{\"$id\":$conn}}}"
+        match try { parse_saved(text)? } {
+            .Ok(parsed) => {
+                let s = cleaned(move parsed)
+                assert s.claude.api.len() == 1 && s.claude.api.contains_str(id)
+                assert s.claude.default == HOME
+                assert s.codex.api.is_empty()
+            }
+            .Err(_) => assert false
+        }
+        // Without API connections, accounts.json is written as before.
+        let plain = t_json(saved_text(default_saved()))
+        assert match plain.get("claude") { .Some(c) => c.same(t_json("{\"default\":\"home\",\"accounts\":[]}")), .None => false }
+    }
+}
+
+priv fn t_url_ok(u: str) -> bool {
+    match try { url_of(u)? } {
+        .Ok(s) => s == u
+        .Err(_) => false
+    }
+}
+
+priv fn t_url_why(u: str) -> Option<str> {
+    match try { url_of(u)? } {
+        .Ok(_) => .None
+        .Err(e) => .Some(e.message.clone())
+    }
+}
+
+priv fn t_ok(name: str, model: str, tokens: Option<u64>) -> bool {
+    (try { checked_api(name, T_URL, model, tokens)? }) is .Ok(_)
+}
+
+priv fn t_key(text: str) -> Option<str> {
+    match try { key_of(text)? } {
+        .Ok(k) => .Some(k.clone())
+        .Err(_) => .None
+    }
+}
+
+// Rust: accounts::tests::an_api_connection_s_url_is_https_or_http_to_a_near_address_without_a_user_and_its_texts_are_short
+test "an api connection s url is https or http to a near address without a user and its texts are short" {
+    for ok in ["https://api.example.com", "https://api.example.com:8443/v1?x=1", "http://localhost:8080", "http://127.0.0.1:11434", "http://[::1]:8080/", "http://10.1.2.3", "http://172.16.0.9", "http://192.168.1.20:8000/anthropic", "http://100.101.102.103:8080", "http://[fd7a:115c:a1e0::1]:8080", "http://gpu.tail1234.ts.net:8080"] {
+        assert t_url_ok(ok)
+    }
+    for bad in ["http://api.example.com", "http://8.8.8.8", "http://100.128.0.1", "http://172.32.0.1", "https://user:pass@api.example.com", "https://user@api.example.com", "http://user:pass@localhost:8080", "ftp://api.example.com", "api.example.com", "https://", "https://api.example.com:port", "https://api.example.com/a b", "https://bad_host!/"] {
+        assert t_url_why(bad).is_some()
+    }
+    // A refusal never shows a password.
+    for bad in ["ftp://u:secret-pass@x", "https://u:secret-pass@x y", "https://u:secret-pass@x"] {
+        assert match t_url_why(bad) { .Some(w) => !w.contains("secret-pass"), .None => false }
+    }
+    assert t_ok("名".repeat(64), "m".repeat(200), .Some(1u64))
+    assert !t_ok("名".repeat(65), "m", .None)
+    assert !t_ok("", "m", .None)
+    assert !t_ok("L", "m".repeat(201), .None)
+    assert !t_ok("L\u{7}", "m", .None)
+    assert !t_ok("L", "m", .Some(0u64))
+    assert !t_ok("L", "m", .Some(MAX_CONTEXT_TOKENS + 1u64))
+    assert t_key("  sk-abc\n") == .Some("sk-abc".clone())
+    assert t_key("\n").is_none()
+    assert t_key("sk a").is_none()
+    assert t_key("sk\u{1b}a").is_none()
+}
+
+// ---- the models (4rtofl/Gasho.Epic#1159) and the Cyber Verification Program (#1442) --------------------------------
+
+/// The models of an account outside the Cyber Verification Program: no Mythos.
+pub const T_WITHOUT_MYTHOS: str = r#"[{"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)"}, {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5"}]"#
+pub const T_NOW: i64 = 1766000000000
+pub const T_HOUR: i64 = 3600000
+
+priv fn t_reply(models: str) -> str { "${gasho.sessions.model_catalog.reply(models)}\n" }
+
+priv fn t_mythos() -> str { gasho.sessions.model_catalog.models_2_1_353() }
+
+/// The catalog as JSON text, to compare.
+priv fn t_catalog_text(c: Option<Vec<gasho.proto.CatalogModel>>) -> str {
+    match c {
+        .Some(list) => {
+            let out: Vec<str> = []
+            for m in list { out.push(gasho.json.write(gasho.proto.CatalogModel.write(m.clone()))) }
+            std.text.join(out, "\n")
+        }
+        .None => "none".clone()
+    }
+}
+
+priv fn t_has_mythos(c: Option<Vec<gasho.proto.CatalogModel>>) -> bool {
+    match c {
+        .Some(list) => {
+            let found = false
+            for m in list { if m.display_name.starts_with("Mythos") { found = true } }
+            found
+        }
+        .None => false
+    }
+}
+
+priv fn t_reads(t: Setup) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for c in t_calls(t, "claude") {
+        if c.starts_with("-p --input-format|") { out.push(c.clone()) }
+    }
+    out
+}
+
+priv fn t_models_of(b: Book, id: str) -> Option<Vec<gasho.proto.CatalogModel>> { t_row(b, .Claude, id).model_catalog }
+
+priv fn t_login_home(t: Setup, email: str) needs { std.sys.Fs } {
+    t_write(t.path("claude-home/.credentials.json"), "{\"email\":\"$email\"}")
+}
+
+// Rust: accounts::tests::the_models_claude_code_offers_each_account_are_read_from_its_initialize_reply_and_read_again_a_day_later
+test "the models claude code offers each account are read from its initialize reply and read again a day later" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        // "home" answers with the models of Claude Code 2.1.353; the account added from Gasho cannot answer yet.
+        t_write(t.path("claude-home/models-claude-home.jsonl"), t_reply(t_mythos()))
+        let dir = t.path("state/accounts/claude/$T_ROW")
+        t_mkdirs(dir)
+        t_write("$dir/.credentials.json", "{\"email\":\"other@example.com\"}")
+        t_write(t.path("state/accounts.json"), "{\"claude\":{\"default\":\"home\",\"accounts\":[\"$T_ROW\"]}}")
+        let b = t.reload()
+        let _ = t_refresh(mut b, .Claude)
+        // Nothing is read until asked for.
+        assert t_models_of(b, HOME).is_none()
+        assert t_reads(t).is_empty()
+        let want = t_catalog_text(.Some(gasho.sessions.model_catalog.catalog_2_1_353()))
+        assert t_catalogs(mut b, T_NOW)
+        assert t_catalog_text(t_models_of(b, HOME)) == want
+        assert t_has_mythos(t_models_of(b, HOME))
+        assert t_catalog_text(b.catalog(HOME)) == want
+        // The one that could not answer has none.
+        assert t_models_of(b, T_ROW).is_none()
+        assert b.catalog(T_ROW).is_none()
+        // Each was asked with its own CLAUDE_CONFIG_DIR ("home" with none), in an empty folder of gasho-daemon's own.
+        let reads = t_reads(t)
+        assert reads.len() == 2 && reads[0] == "-p --input-format|none" && reads[1] == "-p --input-format|$dir"
+        assert gasho.js.trim(t_read(t.path("claude-home/models-cwd-claude-home"))) == t.path("state/model-catalog")
+        // Half an hour later, nothing is asked again; an hour later, only the one that could not answer.
+        assert !t_catalogs(mut b, T_NOW + T_HOUR / 2)
+        assert t_reads(t).len() == 2
+        t_write("$dir/models-$T_ROW.jsonl", t_reply(t_mythos()))
+        assert t_catalogs(mut b, T_NOW + T_HOUR + 1)
+        assert t_reads(t).len() == 3
+        assert t_catalog_text(t_models_of(b, T_ROW)) == want
+        // A day later, each is asked again; the same models are no change.
+        assert !t_catalogs(mut b, T_NOW + 26 * T_HOUR)
+        assert t_reads(t).len() == 5
+        // Logged in with another claude.ai account: asked again at once.
+        t_login_home(t, "cvp-off@example.com")
+        t_write(t.path("claude-home/models-claude-home.jsonl"), t_reply(r#"[{"value": "default", "displayName": "Default (recommended)"}, {"value": "opus", "displayName": "Opus 5.5"}]"#))
+        let _ = t_refresh(mut b, .Claude)
+        assert t_catalogs(mut b, T_NOW + 26 * T_HOUR + 1)
+        assert t_reads(t).len() == 6
+        assert !t_has_mythos(t_models_of(b, HOME))
+        assert match t_models_of(b, HOME) { .Some(l) => l.len() == 2, .None => false }
+        // Logged out: forgotten.
+        std.sys.Fs.remove(t.path("claude-home/.credentials.json"))?
+        let _ = t_refresh(mut b, .Claude)
+        assert t_catalogs(mut b, T_NOW + 26 * T_HOUR + 2)
+        assert t_models_of(b, HOME).is_none()
+    }
+}
+
+// Rust: accounts::tests::an_api_connection_is_never_asked_for_claude_code_s_models
+test "an api connection is never asked for claude code s models" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let id = t_add(mut t.book, .None)
+        let _ = t_refresh(mut t.book, .Claude)
+        let _ = t_catalogs(mut t.book, 1)
+        for c in t_reads(t) { assert !c.contains(id) }
+        assert t.book.catalog(id).is_none()
+    }
+}
+
+/// "home" of the fake `claude` is offered `models` from now on ("": it does not answer).
+priv fn t_offered(t: Setup, models: str) needs { std.sys.Fs } {
+    let file = t.path("claude-home/models-claude-home.jsonl")
+    if models.is_empty() {
+        let _ = try std.sys.Fs.remove(file)
+    } else {
+        t_write(file, t_reply(models))
+    }
+}
+
+/// AgentAccount.cvp of Claude Code's account `id`, as told to the Gasho server.
+pub fn t_cvp(b: Book, id: str) -> Option<bool> { t_row(b, .Claude, id).cvp }
+
+/// `claude.cvp` of accounts.json, as JSON text ("null" without it).
+pub fn t_saved_cvp(t: Setup) -> str needs { std.sys.Fs } {
+    match t_json(t_read(t.path("state/accounts.json"))).get("claude") {
+        .Some(c) => match c.get("cvp") { .Some(v) => gasho.json.write(v.clone()), .None => "null".clone() }
+        .None => "null".clone()
+    }
+}
+
+/// Reads the logins, then the models, at `now`; tells whether what is told of the models or the program changed.
+pub fn t_read_models(mut b: Book, now: i64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let _ = t_refresh(mut b, .Claude)
+    t_catalogs(mut b, now)
+}
+
+// Rust: accounts::tests::an_account_offered_mythos_is_in_the_cvp_without_being_set_and_still_is_when_gasho_daemon_starts_again
+test "an account offered mythos is in the cvp without being set and still is when gasho daemon starts again" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        assert t_cvp(t.book, HOME) == .Some(false)
+        t_offered(t, t_mythos())
+        assert t_read_models(mut t.book, T_NOW)
+        assert t.book.cvp(HOME)
+        assert t_cvp(t.book, HOME) == .Some(true)
+        assert t_saved_cvp(t) == "[\"home\"]"
+        // Started again, it tells so before it reads the models.
+        let again = t.reload()
+        assert again.catalog(HOME).is_none()
+        assert t_cvp(again, HOME) == .Some(true)
+        // Judged the same again, accounts.json is not written.
+        std.sys.Fs.remove(t.path("state/accounts.json"))?
+        assert !t_read_models(mut t.book, T_NOW + 25 * T_HOUR)
+        assert !there(t.path("state/accounts.json"))
+    }
+}
+
+// Rust: accounts::tests::an_alias_that_resolves_to_mythos_counts_as_mythos
+test "an alias that resolves to mythos counts as mythos" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        t_offered(t, r#"[{"value": "mythos", "resolvedModel": "claude-mythos-5-2", "displayName": "Mythos 5.2"}]"#)
+        let _ = t_read_models(mut t.book, T_NOW)
+        assert t_cvp(t.book, HOME) == .Some(true)
+    }
+}
+
+priv fn t_said_in(t: Setup) needs { std.sys.Fs } {
+    t_write(t.path("state/accounts.json"), r#"{"claude":{"default":"home","cvp":["home"]}}"#)
+}
+
+// Rust: accounts::tests::an_account_offered_no_mythos_is_out_of_the_cvp_once_read_though_accounts_json_said_it_was_in
+test "an account offered no mythos is out of the cvp once read though accounts json said it was in" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        t_said_in(t)
+        let b = t.reload()
+        assert t_cvp(b, HOME) == .Some(true)
+        t_offered(t, T_WITHOUT_MYTHOS)
+        assert t_read_models(mut b, T_NOW)
+        assert !b.cvp(HOME)
+        assert t_cvp(b, HOME) == .Some(false)
+        assert t_saved_cvp(t) == "null"
+        assert t_cvp(t.reload(), HOME) == .Some(false)
+    }
+}
+
+// Rust: accounts::tests::an_account_whose_models_cannot_be_read_stays_as_it_was_last_judged
+test "an account whose models cannot be read stays as it was last judged" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        t_said_in(t)
+        // Never read since gasho-daemon started.
+        let b = t.reload()
+        t_offered(t, "")
+        assert !t_read_models(mut b, T_NOW)
+        assert b.catalog(HOME).is_none()
+        assert t_cvp(b, HOME) == .Some(true)
+        // Read once, then not a day later, nor after the same person's plan changed.
+        t_offered(t, t_mythos())
+        let _ = t_read_models(mut b, T_NOW + 2 * T_HOUR)
+        t_offered(t, "")
+        let _ = t_read_models(mut b, T_NOW + 27 * T_HOUR)
+        assert t_cvp(b, HOME) == .Some(true)
+        t_write(t.path("claude-home/plan"), "pro")
+        let _ = t_read_models(mut b, T_NOW + 27 * T_HOUR + 1)
+        assert b.catalog(HOME).is_none()
+        assert t_cvp(b, HOME) == .Some(true)
+        assert t_saved_cvp(t) == "[\"home\"]"
+    }
+}
+
+// Rust: accounts::tests::an_account_logged_in_as_another_person_does_not_keep_the_cvp_of_the_one_before
+test "an account logged in as another person does not keep the cvp of the one before" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        t_offered(t, t_mythos())
+        let _ = t_read_models(mut t.book, T_NOW)
+        assert t_cvp(t.book, HOME) == .Some(true)
+        // The CLI did not tell the login for a while: nothing is known to have changed.
+        let _ = t.book.states.put(state_key(.Claude, HOME), unknown_state())
+        let _ = t_catalogs(mut t.book, T_NOW + 1)
+        assert t_cvp(t.book, HOME) == .Some(true)
+        // Another person, whose models cannot be read.
+        t_login_home(t, "other@example.com")
+        t_offered(t, "")
+        assert t_read_models(mut t.book, T_NOW + 2)
+        assert t_cvp(t.book, HOME) == .Some(false)
+        assert t_saved_cvp(t) == "null"
+    }
+}
+
+// Rust: accounts::tests::an_account_logged_out_is_no_longer_in_the_cvp
+test "an account logged out is no longer in the cvp" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let dir = t.path("state/accounts/claude/$T_ROW")
+        t_mkdirs(dir)
+        t_write("$dir/.credentials.json", "{\"email\":\"other@example.com\"}")
+        t_write(t.path("state/accounts.json"), "{\"claude\":{\"default\":\"home\",\"accounts\":[\"$T_ROW\"],\"cvp\":[\"$T_ROW\",\"home\"]}}")
+        // Logged out outside Gasho: seen when the logins are read.
+        let b = t.reload()
+        std.sys.Fs.remove(t.path("claude-home/.credentials.json"))?
+        assert t_read_models(mut b, T_NOW)
+        assert t_cvp(b, HOME) == .Some(false)
+        assert t_cvp(b, T_ROW) == .Some(true)
+        assert t_saved_cvp(t) == "[\"$T_ROW\"]"
+        // Logged out from Gasho: at once.
+        assert t_logout(mut b, .Claude, T_ROW) is .Ok(_)
+        assert t_saved_cvp(t) == "null"
+        t_login_home(t, "home@example.com")
+        t_offered(t, t_mythos())
+        let _ = t_read_models(mut b, T_NOW + 1)
+        assert t_cvp(b, HOME) == .Some(true)
+        assert t_logout(mut b, .Claude, HOME) is .Ok(_)
+        assert t_cvp(b, HOME) == .Some(false)
+        assert t_saved_cvp(t) == "null"
+    }
+}
+
+// Rust: accounts::tests::an_api_connection_and_the_accounts_of_the_other_agents_have_no_cvp
+test "an api connection and the accounts of the other agents have no cvp" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let api = t_add(mut t.book, .None)
+        t_offered(t, t_mythos())
+        let _ = t_read_models(mut t.book, T_NOW)
+        assert t_cvp(t.book, api).is_none()
+        assert t_saved_cvp(t) == "[\"home\"]"
+        assert t_row(t.book, .Codex, HOME).cvp.is_none()
+        assert t_row(t.book, .Antigravity, HOME).cvp.is_none()
+    }
+}
+
+// Rust: accounts::tests::a_cvp_setting_read_from_accounts_json_keeps_only_claude_s_saved_logins
+test "a cvp setting read from accounts json keeps only claude s saved logins" {
+    provide { gasho.c.C, std.mem.Arena } {
+        let api = "11111111-1111-1111-1111-111111111111"
+        let kept = "22222222-2222-2222-2222-222222222222"
+        let text = "{\"claude\":{\"default\":\"home\",\"accounts\":[\"$api\",\"$kept\"],\"api\":{\"$api\":{\"name\":\"Local Qwen\",\"url\":\"$T_URL\",\"model\":\"qwen3-coder\"}},\"cvp\":[\"home\",\"$api\",\"$kept\",\"33333333-3333-3333-3333-333333333333\"]},\"codex\":{\"default\":\"home\",\"cvp\":[\"home\"]}}"
+        match try { parse_saved(text)? } {
+            .Ok(parsed) => {
+                let c = cleaned(move parsed)
+                // In the order of the ids.
+                assert std.text.join(c.claude.cvp, ",") == "$kept,home"
+                assert c.codex.cvp.is_empty()
+            }
+            .Err(_) => assert false
+        }
+    }
+}
+
+priv fn t_acp(text: str) -> Option<AccountState> { codex_acp_state_of(t_json(text)) }
+
+// Rust: accounts::tests::what_codex_acp_tells_of_its_login_is_an_accounts_state_with_its_email_and_plan
+test "what codex acp tells of its login is an accounts state with its email and plan" {
+    assert match t_acp(r#"{"state":"authenticated","accounts":[{"label":"ChatGPT Plus","active":true,"email":"c@example.com","organization":"Work"}]}"#) {
+        .Some(s) => s.status == .Available && s.email == .Some("c@example.com".clone()) && s.plan == .Some("plus".clone())
+        .None => false
+    }
+    // A plan Codex names in two words, as codex-acp capitalizes it.
+    assert match t_acp(r#"{"state":"authenticated","accounts":[{"label":"ChatGPT Self_serve","active":true}]}"#) {
+        .Some(s) => s.plan == .Some("self_serve".clone())
+        .None => false
+    }
+    // A login with an API key, or a gateway: no email address, no plan.
+    assert match t_acp(r#"{"state":"authenticated","accounts":[{"label":"OpenAI API key","active":true}]}"#) {
+        .Some(s) => s.status == .Available && s.email.is_none() && s.plan.is_none()
+        .None => false
+    }
+    assert match t_acp(r#"{"state":"not_required"}"#) { .Some(s) => s.status == .Available, .None => false }
+    assert match t_acp(r#"{"state":"unauthenticated"}"#) { .Some(s) => s.status == .LoginRequired, .None => false }
+    // Not told yet: read as it is now.
+    assert t_acp(r#"{"state":"unknown"}"#).is_none()
+    assert t_acp("{}").is_none()
+}
+
+// ---- accounts/guard.rs, memory.rs, pty.rs --------------------------------------------------------------------------
+
+// Rust: accounts::guard::tests::a_logged_line_keeps_a_urls_host_and_path_and_hides_its_query_and_codes
+test "a logged line keeps a urls host and path and hides its query and codes" {
+    assert redacted("visit https://claude.ai/oauth/authorize?code=true&state=abc&code_challenge=xyz then") == "visit https://claude.ai/oauth/authorize?… then"
+    assert redacted("url=https://auth.openai.com/codex/device#frag") == "url=https://auth.openai.com/codex/device?…"
+    assert redacted("see https://example.com/a/b.") == "see https://example.com/a/b."
+    // Codes: Claude Code's (code#state), Codex's device code, a one-time number, a token.
+    assert redacted("Paste code here if prompted > Xq3vT9kLm2Pn8RsW4yZa#Bc7dE1fG2hJ3kL4mN5p") == "Paste code here if prompted > …#…"
+    assert redacted("enter ABCD-1234 or ABCD-EFGHI") == "enter … or …"
+    assert redacted("code 493817.") == "code …."
+    assert redacted("Waiting... .") == "Waiting... ."
+    assert redacted(r#"{"loginId":"0f8fad5b-d9cb-469f-a165-70867728950e","userCode":"WXYZ-9876"}"#) == r#"{"loginId":"…","userCode":"…"}"#
+    assert redacted("token sk-ant-oat01-abcdefghijklmnop") == "token …"
+    // What tells why stays.
+    assert redacted("OAuth error: invalid_grant (400) in 2.1.339") == "OAuth error: invalid_grant (400) in 2.1.339"
+    assert redacted("ログインできませんでした: Invalid code") == "ログインできませんでした: Invalid code"
+}
+
+priv fn t_chmod(path: str, mode: u32) needs { gasho.c.C, std.mem.Arena } {
+    let done = try {
+        let c = std.ffi.CStr.from_str(path)?
+        gasho.c.C.chmod(c, mode)
+    }
+    assert done is .Ok(_)
+}
+
+// Rust: accounts::guard::tests::the_state_folder_and_the_accounts_folders_are_kept_to_their_owner_and_accounts_json_to_reading_and_writing
+test "the state folder and the accounts folders are kept to their owner and accounts json to reading and writing" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-acc-")?
+        defer dir.close() catch { _ => {} }
+        let state = "${dir.path()}/state"
+        let account = "$state/accounts/claude/$T_ROW"
+        let home = "${dir.path()}/home"
+        t_mkdirs(account)
+        t_mkdirs(home)
+        std.sys.Fs.symlink(home, "$account/projects")?
+        t_write("$state/accounts.json", "{}")
+        let folders: Vec<str> = [state.clone(), "$state/accounts", "$state/accounts/claude", account.clone()]
+        for p in folders { t_chmod(p, 0o755u32) }
+        t_chmod("$state/accounts.json", 0o644u32)
+        t_chmod(home, 0o755u32)
+        assert too_wide(state).len() == 5
+        narrow(state)
+        assert too_wide(state).is_empty()
+        for p in folders { assert t_mode(p) == 448u32 }
+        assert t_mode("$state/accounts.json") == 384u32
+        // What a link points to is the person's: left as it is.
+        assert t_mode(home) == 493u32
+        // Narrower than asked is narrow enough.
+        t_chmod("$state/accounts.json", 0o400u32)
+        assert too_wide(state).is_empty()
+    }
+}
+
+// Rust: accounts::memory::tests::a_name_has_a_dash_for_each_utf_16_unit_but_ascii_letters_and_digits
+test "a name has a dash for each utf 16 unit but ascii letters and digits" {
+    // As Claude Code 2.1.358 named these.
+    assert name_of("/u/Foo.Bar_1") == .Some("-u-Foo-Bar-1".clone())
+    assert name_of("/絵😀e") == .Some("----e".clone())
+    assert name_of("/e\u{301}z") == .Some("-e-z".clone())
+}
+
+// Rust: accounts::memory::tests::an_environment_that_moves_or_names_the_memory_is_given_no_folder
+test "an environment that moves or names the memory is given no folder" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-mem-")?
+        defer tmp.close() catch { _ => {} }
+        let home = "${tmp.path()}/claude"
+        t_mkdirs("$home/projects")
+        let here: str = tmp.path().clone()
+        let env: Vec<str> = []
+        assert memory_dir(home, here, env).is_some()
+        for name in moved_by() {
+            let empty: Vec<str> = ["$name="]
+            assert memory_dir(home, here, empty).is_some()
+            let set: Vec<str> = ["$name=x"]
+            assert memory_dir(home, here, set).is_none()
+        }
+    }
+}
+
+// Rust: accounts::memory::tests::settings_that_cannot_be_read_may_set_the_memorys_folder
+test "settings that cannot be read may set the memorys folder" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-mem-")?
+        defer tmp.close() catch { _ => {} }
+        let file = "${tmp.path()}/settings.json"
+        assert !may_set_memory(file)
+        t_write(file, "{ not json")
+        assert may_set_memory(file)
+        t_write(file, "{}")
+        assert !may_set_memory(file)
+    }
+}
+
+priv fn t_said_by(mut term: Term) -> str needs { std.sys.Clock, gasho.c.C } {
+    let end = std.sys.Clock.now() + 20000000000u64
+    while !term.output().contains("end\r\n") {
+        if std.sys.Clock.now() >= end { break }
+        term.step(50i64)
+    }
+    let said = term.output().replace("\r\n", "\n")
+    if said.ends_with("end\n") { said[0..said.len() - 4u64].clone() } else { said }
+}
+
+// Rust: accounts::pty::tests::a_login_has_its_terminal_as_the_controlling_one_wide_enough_for_a_long_url
+test "a login has its terminal as the controlling one wide enough for a long url" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let args: Vec<str> = ["-c".clone(), "/bin/stty size </dev/tty; [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && echo all; echo end; exec /bin/sleep 60".clone()]
+        let env: Vec<str> = []
+        match try { start_term("/bin/sh", args, env)? } {
+            .Ok(term) => {
+                let t = move term
+                assert t_said_by(mut t) == "50 1000\nall\n"
+                t.close()
+            }
+            .Err(_) => assert false
+        }
+    }
+}
+
+/// Says which files from 3 up the shell has open, and which of them are pipes or terminals (util.rs SAY_HELD).
+const T_SAY_HELD: str = "i=3; while [ $$i -lt 100 ]; do if [ -e /dev/fd/$$i ]; then if [ -p /dev/fd/$$i ]; then echo $$i p; elif [ -t $$i ]; then echo $$i t; else echo $$i o; fi; fi; i=$$((i+1)); done"
+
+priv fn t_held() -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let args: Vec<str> = ["-c".clone(), T_SAY_HELD.clone()]
+    match try { gasho.proc.run("/bin/sh", args, gasho.proc.Run { timeout_ms: 30000u64 })? } {
+        .Ok(o) => o.stdout.clone()
+        .Err(_) => {
+            assert false
+            "".clone()
+        }
+    }
+}
+
+// 4rtofl/Gasho.Epic#1682: what gasho-daemon started while a person logged in had the login's terminal too.
+// Rust: accounts::pty::tests::no_process_has_a_logins_terminal_besides_the_login_as_its_stdin_stdout_and_stderr
+test "no process has a logins terminal besides the login as its stdin stdout and stderr" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        // What the one that started the tests left open to them.
+        let before = t_held()
+        let args: Vec<str> = ["-c".clone(), "$T_SAY_HELD; echo end; exec /bin/sleep 60"]
+        let env: Vec<str> = []
+        match try { start_term("/bin/sh", args, env)? } {
+            .Ok(term) => {
+                let t = move term
+                // The login's own process.
+                assert t_said_by(mut t) == before
+                // Another process, while the login's terminal is open.
+                assert t_held() == before
+                t.close()
+            }
+            .Err(_) => assert false
+        }
+    }
+}

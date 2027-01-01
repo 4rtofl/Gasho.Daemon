@@ -161,6 +161,8 @@ pub enum ReplyTo {
     Scheduled { m: gasho.proto.ScheduledMessage, session_id: str }
     /// The line that tells a session of a late answer about the screens (screen_tools.blood).
     ScreenLate { session_id: str }
+    /// A step of an automation or of a Reaction (accounts_automations.blood), by its ticket.
+    Runner(u64)
     Nobody
 }
 
@@ -170,6 +172,8 @@ pub enum Ask {
     Emit
     Save
     Reply { to: ReplyTo, result: gasho.proto.CommandResult }
+    /// The rule of the Reaction's conversation in a folder, if it is one (reactions.blood).
+    ReactionRule(str)
     /// The session of a terminal.
     SessionIn(str)
     Flushing { terminal: str, on: bool }
@@ -277,6 +281,7 @@ pub enum Ask {
     NamingDrop(str)
     ControlLine { id: u64, line: str }
     Asleep(AsleepAsk)
+    Orchestration(gasho.daemon.orchestration.Ask)
 }
 
 /// The answer to an Ask.
@@ -301,6 +306,7 @@ pub enum Answer {
     Pairs(Vec<(str, str)>)
     Result(Option<gasho.proto.CommandResult>)
     Asleep(AsleepAnswer)
+    Orchestration(gasho.daemon.orchestration.Reply)
 }
 
 /// The main thread, as a flow asks it.

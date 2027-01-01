@@ -1,0 +1,355 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The usage limits of the agents' plans, as the orchestration goes by them (orchestration/limits.rs,
+// 4rtofl/Gasho.Epic#1737): which models each window of a plan is the limit of, whether a turn stopped at one, and how it
+// is told. A turn is taken to have stopped at a limit only by what its agent says of nothing else: too many requests at a
+// time and an overloaded model end by themselves, and are failures like any other.
+
+namespace gasho.orchestration
+
+pub const FIVE_HOURS: i64 = 300
+pub const WEEK: i64 = 10080
+/// A window that a turn stopped at was used up to this share at least when it was read: it may have been read a little
+/// before, and is told rounded.
+const SPENT: f64 = 95.0
+
+/// The models that a window is the limit of.
+@derive(Eq)
+pub enum Models {
+    All
+    /// Those with this word in their name ("Opus").
+    Family(str)
+    /// Those called one of these.
+    Named(Vec<str>)
+}
+
+/// Whether the model `id`, shown as `name`, is one of them.
+pub fn Models.have(m: Models, id: str, name: str) -> bool {
+    let id = std.text.ascii_lower_str(id)
+    let name = std.text.ascii_lower_str(name)
+    match m {
+        .All => true
+        .Family(word) => {
+            let word = std.text.ascii_lower_str(word)
+            id.contains(word) || name.contains(word)
+        }
+        .Named(names) => {
+            for n in names {
+                let n = std.text.ascii_lower_str(n)
+                if n == id || n == name { return true }
+            }
+            false
+        }
+    }
+}
+
+/// One of the usage limits of a plan, as far as its agent told it.
+@derive(Eq)
+pub struct Window {
+    pub models: Models
+    pub minutes: Option<i64> = .None
+    /// The model or the group of models it is the limit of, as the agent names it.
+    pub name: Option<str> = .None
+    /// The share used.
+    pub percent: Option<f64> = .None
+    /// When it can be used again (ms).
+    pub resets_at: Option<i64> = .None
+}
+
+priv fn window_read(move models: Models, move name: Option<str>, minutes: i64, w: gasho.proto.PlanUsageWindow) -> Window {
+    Window { models: move models, minutes: .Some(minutes), name: move name, percent: .Some(w.percent), resets_at: w.resets_at }
+}
+
+/// Whether nothing of it is left, as it was read.
+pub fn Window.used_up(w: Window) -> bool {
+    match w.percent { .Some(p) => p >= 100.0, .None => false }
+}
+
+pub fn Window.told(w: Window, agent: gasho.proto.AgentKind, account: str, kind: gasho.proto.OrchestrationLimitKind) -> gasho.proto.OrchestrationLimit {
+    gasho.proto.OrchestrationLimit {
+        agent: agent,
+        account: .Some(account.clone()),
+        window: gasho.proto.OrchestrationLimitWindow { minutes: w.minutes, name: w.name.clone() },
+        kind: kind,
+        percent: w.percent,
+        resets_at: w.resets_at,
+    }
+}
+
+pub fn windows_of_claude(u: gasho.proto.PlanUsage) -> Vec<Window> {
+    let all: Vec<Window> = []
+    if u.five_hour is .Some(w) { all.push(window_read(.All, .None, FIVE_HOURS, w.clone())) }
+    if u.seven_day is .Some(w) { all.push(window_read(.All, .None, WEEK, w.clone())) }
+    if u.seven_day_sonnet is .Some(w) { all.push(window_read(.Family("Sonnet".clone()), .Some("Sonnet".clone()), WEEK, w.clone())) }
+    // Claude Code does not tell how long the limit of one model is.
+    for m in u.models {
+        all.push(Window { models: .Family(m.name.clone()), name: .Some(m.name.clone()), percent: .Some(m.percent), resets_at: m.resets_at })
+    }
+    all
+}
+
+pub fn windows_of_codex(l: gasho.proto.CodexLimits) -> Vec<Window> {
+    let all: Vec<Window> = []
+    if l.primary is .Some(w) { all.push(Window { models: .All, minutes: w.minutes, percent: .Some(w.percent), resets_at: w.resets_at }) }
+    if l.secondary is .Some(w) { all.push(Window { models: .All, minutes: w.minutes, percent: .Some(w.percent), resets_at: w.resets_at }) }
+    all
+}
+
+pub fn windows_of_antigravity(u: gasho.proto.AntigravityUsage) -> Vec<Window> {
+    let all: Vec<Window> = []
+    for g in u.groups {
+        if g.five_hour is .Some(w) { all.push(window_read(.Named(g.models.clone()), .Some(g.name.clone()), FIVE_HOURS, w.clone())) }
+        if g.weekly is .Some(w) { all.push(window_read(.Named(g.models.clone()), .Some(g.name.clone()), WEEK, w.clone())) }
+    }
+    all
+}
+
+/// Whether `a` is later than `b` as (used_up, resets_at), where an unknown time is the earliest.
+priv fn not_before(a_used: bool, a: Option<i64>, b_used: bool, b: Option<i64>) -> bool {
+    if a_used != b_used { return a_used }
+    match a {
+        .Some(x) => match b { .Some(y) => x >= y, .None => true }
+        .None => b.is_none()
+    }
+}
+
+/// The index of the window among `windows` that the model `id`, shown as `name`, is to be spared for: used up to `from`
+/// percent or beyond, and not reset since it was read. Of several, one used up goes first, then the one that is reset
+/// last.
+pub fn near(windows: Vec<Window>, id: str, name: str, from: f64, now: i64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..windows.len() {
+        if !windows[i].models.have(id, name) { continue }
+        let high = match windows[i].percent { .Some(p) => p >= from, .None => false }
+        let live = match windows[i].resets_at { .Some(t) => t > now, .None => true }
+        if !high || !live { continue }
+        let better = match best {
+            .Some(b) => not_before(windows[i].used_up(), windows[i].resets_at, windows[b].used_up(), windows[b].resets_at)
+            .None => true
+        }
+        if better { best = .Some(i) }
+    }
+    best
+}
+
+/// What an agent said of the limit that a turn stopped at.
+@derive(Eq)
+pub struct Hit {
+    /// None when it does not say which.
+    pub window: Option<Window> = .None
+    pub resets_at: Option<i64> = .None
+}
+
+priv fn clone_window(w: Window) -> Window {
+    let models: Models = match w.models {
+        .All => .All
+        .Family(x) => .Family(x.clone())
+        .Named(n) => .Named(n.clone())
+    }
+    Window { models: models, minutes: w.minutes, name: w.name.clone(), percent: w.percent, resets_at: w.resets_at }
+}
+
+/// A copy of the window `w` (with its models).
+pub fn Window.copy_of(w: Window) -> Window { clone_window(w) }
+
+/// The window that the model `id` of `agent`, shown as `name`, stopped at, by what the plan's limits were read as just
+/// after.
+pub fn Hit.window_in(h: Hit, read: Vec<Window>, agent: gasho.proto.AgentKind, id: str, name: str) -> Window {
+    let window: Window = match h.window {
+        .Some(w) => {
+            let found = clone_window(w)
+            found.percent = .None
+            for r in read {
+                if r.models == w.models && r.minutes == w.minutes {
+                    found.percent = r.percent
+                    break
+                }
+            }
+            found
+        }
+        .None => {
+            let best: Option<u64> = .None
+            for i in 0..read.len() {
+                if !read[i].models.have(id, name) { continue }
+                let high = match read[i].percent { .Some(p) => p >= SPENT, .None => false }
+                if !high { continue }
+                let better = match best {
+                    .Some(b) => not_before(false, read[i].resets_at, false, read[b].resets_at)
+                    .None => true
+                }
+                if better { best = .Some(i) }
+            }
+            match best {
+                .Some(i) => clone_window(read[i])
+                // Each of Codex's limits is of all of its models.
+                .None => {
+                    let models: Models = match agent {
+                        .Codex => .All
+                        _ => .Named([id.clone(), name.clone()])
+                    }
+                    Window { models: models }
+                }
+            }
+        }
+    }
+    if h.resets_at.is_some() { window.resets_at = h.resets_at }
+    window
+}
+
+/// The usage limit that `error` (the last error of Claude Code's transcript) is about. Claude Code has the same `error`
+/// ("rate_limit") for too many requests at a time, which it says is no limit of the plan ("not your usage limit").
+pub fn claude_hit(error: gasho.json.Value) -> Option<Hit> {
+    let text: Option<str> = match error.get("message") {
+        .Some(m) => match m.get("content") {
+            .Some(c) => match c {
+                .Arr(a) => if a.len() > 0 { a[0].str_at("text") } else { .None }
+                _ => .None
+            }
+            .None => .None
+        }
+        .None => .None
+    }
+    let of_plan = error.str_at("apiError") == .Some("usage_limit_reached".clone())
+        || (error.str_at("error") == .Some("rate_limit".clone())
+            && match text { .Some(t) => t.starts_with("You've hit your ") && t.contains(" limit"), .None => false })
+    if !of_plan { return .None }
+    let info: Option<gasho.json.Value> = match error.get("apiErrorParams") {
+        .Some(p) => p.get("rate_limit_info")
+        .None => .None
+    }
+    let resets_at: Option<i64> = match info {
+        .Some(i) => match i.i64_at("resetsAt") { .Some(s) => .Some(s * 1000), .None => .None }
+        .None => .None
+    }
+    let kind: Option<str> = match info {
+        .Some(i) => i.str_at("rateLimitType")
+        .None => .None
+    }
+    let window: Option<Window> = match kind {
+        .Some(k) => match k {
+            "five_hour" => .Some(Window { models: .All, minutes: .Some(FIVE_HOURS), resets_at: resets_at })
+            "seven_day" => .Some(Window { models: .All, minutes: .Some(WEEK), resets_at: resets_at })
+            "seven_day_opus" => .Some(Window { models: .Family("Opus".clone()), minutes: .Some(WEEK), name: .Some("Opus".clone()), resets_at: resets_at })
+            "seven_day_sonnet" => .Some(Window { models: .Family("Sonnet".clone()), minutes: .Some(WEEK), name: .Some("Sonnet".clone()), resets_at: resets_at })
+            _ => .None
+        }
+        .None => .None
+    }
+    .Some(Hit { window: window, resets_at: resets_at })
+}
+
+/// Whether Codex ended `turn` (turn/completed's) at a limit of the plan, or at what the person or their organization lets
+/// it spend. "rateLimitExceeded" and "serverOverloaded" are others, which pass.
+pub fn codex_spent(turn: gasho.json.Value) -> bool {
+    let info: Option<str> = match turn.get("error") {
+        .Some(e) => e.str_at("codexErrorInfo")
+        .None => .None
+    }
+    match info {
+        .Some(i) => i == "usageLimitExceeded" || i == "apiKeySpendLimitExceeded" || i == "projectSpendLimitExceeded" || i == "organizationSpendLimitExceeded"
+        .None => false
+    }
+}
+
+/// codex-acp's code for the same, as the error of session/prompt.
+pub const CODEX_ACP_SPENT: i64 = -32003
+
+/// The usage limit that Qwen Code (0.30.0) stopped at, by its error of session/prompt: it adds `subscriptionQuota` to
+/// `data` for the quota of its own plan, and begins with "Quota exhausted: " when the server of its model says that a
+/// quota is used up until a time.
+pub fn qwen_hit(message: str, data: Option<gasho.json.Value>) -> Option<Hit> {
+    let quota: Option<gasho.json.Value> = match data { .Some(d) => d.get("subscriptionQuota"), .None => .None }
+    if quota is .Some(q) {
+        let resets_at: Option<i64> = match q.i64_at("resetAt") { .Some(s) => .Some(s * 1000), .None => .None }
+        return .Some(Hit { resets_at: resets_at })
+    }
+    let details: Option<str> = match data { .Some(d) => d.str_at("details"), .None => .None }
+    let says = message.starts_with("Quota exhausted: ") || match details { .Some(t) => t.starts_with("Quota exhausted: "), .None => false }
+    if says { .Some(Hit {}) } else { .None }
+}
+
+/// The usage limit that agy says a turn stopped at: it ends the turn without an error, with a line of its own at the end
+/// of what it said (`said`, at `at`): "⚠ Individual quota reached. … Resets in 4h20m47s."
+pub fn antigravity_hit(said: str, at: i64) -> Option<Hit> {
+    let last: Option<str> = .None
+    for line in said.split("\n") {
+        let t = gasho.js.trim(line)
+        if !t.is_empty() { last = .Some(t) }
+    }
+    let last = match last { .Some(l) => l, .None => { return .None } }
+    if !(last.starts_with("⚠") && last.contains("quota reached")) { return .None }
+    let left: Option<i64> = match try last.find("Resets in ") {
+        .Ok(i) => duration_ms(last[(i + "Resets in ".len())..last.len()].clone())
+        .Err(_) => .None
+    }
+    .Some(Hit { resets_at: match left { .Some(ms) => .Some(at + ms), .None => .None } })
+}
+
+/// "4h20m47s." as milliseconds.
+pub fn duration_ms(text: str) -> Option<i64> {
+    let total: i64 = 0
+    let number: Option<i64> = .None
+    let any = false
+    for c in text.chars() {
+        let u: u32 = c
+        if u >= 48u32 && u <= 57u32 {
+            let d = (u - 48u32).to_i64()
+            let n = number ?? 0i64
+            if n > (std.i64.MAX - d) / 10 { return .None }
+            number = .Some(n * 10 + d)
+            continue
+        }
+        let unit: i64 = if u == 100u32 { 86400000 } else if u == 104u32 { 3600000 } else if u == 109u32 { 60000 } else if u == 115u32 { 1000 } else { break }
+        let n = match number { .Some(n) => n, .None => { return .None } }
+        number = .None
+        if n > std.i64.MAX / unit { return .None }
+        if total > std.i64.MAX - n * unit { return .None }
+        total += n * unit
+        any = true
+    }
+    if any { .Some(total) } else { .None }
+}
+
+/// A model, as the reasons name it.
+pub fn called(m: gasho.proto.OrchestrationModel) -> str {
+    "${name_of(m.agent)} の ${m.model}"
+}
+
+/// `limit` in words, for the session that gives the subtasks and for the person.
+pub fn reason_of(limit: gasho.proto.OrchestrationLimit) -> str needs { std.sys.Clock } {
+    let window = name_of(limit.agent)
+    if limit.window.name is .Some(n) { window.push(" の $n") }
+    window.push(match limit.window.minutes {
+        .Some(m) => if m == WEEK { " の週の利用枠".clone() } else if m % 60 == 0 { " の ${m / 60} 時間の利用枠" } else { " の $m 分の利用枠" }
+        .None => " の利用枠".clone()
+    })
+    let how: str = match limit.kind {
+        .Near => match limit.percent {
+            .Some(p) => "${window}を ${floor_i64(p)}% まで使っています"
+            .None => "${window}が残りわずかです"
+        }
+        _ => "${window}の上限に達しています"
+    }
+    match limit.resets_at {
+        .Some(t) => "${how}（リセット：${local_time(t)}）"
+        .None => "${how}（リセットの時刻は分かりません）"
+    }
+}
+
+priv fn floor_i64(p: f64) -> i64 {
+    let n = p.to_i64()
+    if n.to_f64() > p { n - 1 } else { n }
+}
+
+/// "12/25 21:42", on the clock of the machine.
+pub fn local_time(ms: i64) -> str needs { std.sys.Clock } {
+    let secs = gasho.time.div_euclid(ms, 1000) * 1000
+    // "2026-12-25T21:42:00.000Z" of the local time.
+    let t = gasho.time.iso(secs + gasho.time.zone_offset_ms(secs))
+    let month = std.num.parse_u64(t[5..7].clone()) catch { _ => 0u64 }
+    let day = std.num.parse_u64(t[8..10].clone()) catch { _ => 0u64 }
+    let hour = std.num.parse_u64(t[11..13].clone()) catch { _ => 0u64 }
+    "$month/$day $hour:${t[14..16]}"
+}

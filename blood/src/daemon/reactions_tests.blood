@@ -1,0 +1,536 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/reactions/tests.rs: the Reactions' messages and conversations, with the start of a session (Runner.stand_in) and
+// of a conversation's session (Runner.chat_stand_in) recorded in their place.
+
+namespace gasho.daemon.sessions
+
+priv fn rt_daemon(f: LtFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    au_home(f.dir)
+    let d = lt_daemon(f)
+    d.cfg.reactions_dir = "${f.dir}/data/reactions"
+    d.sessions.run.runner.stand_in = .Some(Vec.new())
+    d.sessions.run.runner.chat_stand_in = .Some(Vec.new())
+    d
+}
+
+/// What the daemon sent, until its answer to `request_id`: the answer, and what came before it.
+priv struct Asked2 {
+    result: gasho.json.Value
+    seen: Vec<gasho.json.Value>
+}
+
+priv fn rt_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, json: str, request_id: str) -> Asked2 needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let mark = lt_mark(d)
+    lt_message(mut d, mut l, json)
+    let result = lt_answered(mut d, mut l, fake, mark, request_id)
+    let all = gasho.hub.outbox_of(d.hub)
+    let seen: Vec<gasho.json.Value> = Vec.new()
+    for i in mark..all.len() {
+        let v = lt_value(all[i])
+        if v.str_at("type") == .Some("command.result".clone()) && v.str_at("requestId") == .Some(request_id.clone()) { break }
+        seen.push(move v)
+    }
+    Asked2 { result: move result, seen: move seen }
+}
+
+priv fn rt_last(seen: Vec<gasho.json.Value>, kind: str) -> gasho.json.Value {
+    let out = gasho.json.Value.Null
+    for v in seen { if v.str_at("type") == .Some(kind.clone()) { out = v.clone() } }
+    out
+}
+
+priv fn rt_emoji(e: str) -> str {
+    if e.is_empty() { "".clone() } else { ",\"emoji\":\"$e\"" }
+}
+
+priv fn rt_create_message(name: str, emoji: str, request_id: str) -> str {
+    "{\"type\":\"automation.create\",\"requestId\":\"$request_id\",\"name\":\"$name\"${rt_emoji(emoji)}}"
+}
+
+/// Makes a draft from a screen (automation.create): its id and its conversation's session.
+priv fn rt_create(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, name: str, emoji: str) -> (str, str) needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let r = rt_ask(mut d, mut l, fake, rt_create_message(name, emoji, "create $name"), "create $name").result
+    assert r.bool_at("ok") == .Some(true)
+    (r.str_at("automationId") ?? "".clone(), r.str_at("sessionId") ?? "".clone())
+}
+
+priv fn rt_id_message(kind: str, request_id: str, id: str) -> str {
+    "{\"type\":\"automation.$kind\",\"requestId\":\"$request_id\",\"id\":\"$id\"}"
+}
+
+/// (dir, name, the conversation opened again) of the conversations' sessions started.
+priv fn rt_chats(d: gasho.daemon.Daemon) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if d.sessions.run.runner.chat_stand_in is .Some(chats) {
+        for c in chats { out.push("${c.dir}|${c.name}|${c.resume_from ?? "-".clone()}") }
+    }
+    out
+}
+
+priv fn rt_listed(d: gasho.daemon.Daemon, id: str) -> gasho.json.Value {
+    match automation_index(d, id) {
+        .Some(i) => gasho.proto.Automation.write(d.sessions.run.automations.automations[i])
+        .None => gasho.json.Value.Null
+    }
+}
+
+/// A session started from Gasho in `cwd`, as managed.json keeps it.
+priv fn rt_managed(mut d: gasho.daemon.Daemon, id: str, cwd: str, before: str) {
+    lt_add(mut d, id, "t-$id", 1i64, cwd, "chat")
+    if !before.is_empty() {
+        let ids: Vec<str> = []
+        ids.push(before.clone())
+        if d.sessions.managed.index_of(id) is .Some(k) { d.sessions.managed.list[k].previous_ids = .Some(move ids) }
+    }
+}
+
+priv fn rt_schedule(folder: str, prompt: str) -> str {
+    "{\"name\":\"朝のまとめ\",\"trigger\":{\"type\":\"schedule\",\"at\":\"09:00\"},\"folder\":{\"type\":\"path\",\"path\":\"$folder\"},\"prompt\":\"$prompt\"}"
+}
+
+priv fn rt_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, op: str, more: str) -> gasho.json.Value needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    lt_control(mut d, mut l, fake, "{\"op\":\"$op\",$more}")
+}
+
+priv fn rt_add(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, automation: str) -> gasho.json.Value needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let r = rt_control(mut d, mut l, fake, "automation.add", "\"automation\":$automation")
+    assert r.bool_at("ok") == .Some(true)
+    r.get("automation") ?? gasho.json.Value.Null
+}
+
+priv fn rt_id(a: gasho.json.Value) -> str { a.str_at("id") ?? "".clone() }
+
+priv fn rt_transcript(f: LtFix, id: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let projects = "${f.claude_dir}/projects/-x"
+    lt_mkdirs(projects)
+    lt_write("$projects/$id.jsonl", "{}\n")
+}
+
+test "create makes a draft with its conversation and tells them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = rt_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let a = rt_ask(mut d, mut l, fake, rt_create_message("朝のまとめ", "☀️", "c"), "c")
+        assert a.result.bool_at("ok") == .Some(true)
+        let id = a.result.str_at("automationId") ?? "".clone()
+        assert a.result.str_at("sessionId") == .Some("chat1".clone())
+        // Told before the answer, so that a screen opens it at once.
+        let told = rt_last(a.seen, "automations")
+        assert au_at(told, "automations.0.id") == id && au_at(told, "automations.0.name") == "朝のまとめ"
+        assert au_at(told, "automations.0.emoji") == "☀️" && au_at(told, "automations.0.draft") == "true"
+        assert au_at(told, "automations.0.enabled") == "false" && au_at(told, "automations.0.chatSessionId") == "chat1"
+        for absent in ["automations.0.trigger", "automations.0.folder", "automations.0.prompt"] { assert au_at(told, absent) == "null" }
+        // Its conversation runs in its own folder, named after it, and is told which automation it changes.
+        let folder = "${f.dir}/data/reactions/$id"
+        assert gasho.fsx.is_dir(folder)
+        let chats = rt_chats(d)
+        assert chats.len() == 1u64 && chats[0u64] == "$folder|朝のまとめ|-"
+        let rule = reaction_rule(mut d, folder) ?? "".clone()
+        assert rule.contains("gasho-daemon automation edit $id")
+        assert rule.contains("朝のまとめ") && rule.contains("gasho:manage-gasho-automations")
+        assert reaction_rule(mut d, "${f.dir}/data/reactions/zzzz").is_none()
+        assert reaction_rule(mut d, f.dir).is_none()
+        let args = gasho.session_args.reaction_args(.None, .None, rule)
+        assert args.contains("--allowedTools=Bash(gasho-daemon automation:*),Skill")
+        let prompts: u64 = 0u64
+        for x in args { if x == "--append-system-prompt" { prompts += 1u64 } }
+        assert prompts == 1u64
+        // Saved: it is there after a restart.
+        let again = gasho.automations.load_store(f.dir)
+        assert again.automations[0u64].draft == .Some(true)
+
+        // The same name, a wrong emoji, a wrong name: refused, and nothing is started.
+        for (name, emoji) in [("朝のまとめ", ""), ("夜", "ab"), (" 夜", ""), ("", "")] {
+            let r = rt_ask(mut d, mut l, fake, rt_create_message(name, emoji, "c2"), "c2").result
+            assert r.bool_at("ok") == .Some(false)
+            assert r.str_at("error").is_some()
+        }
+        assert rt_chats(d).len() == 1u64
+        assert d.sessions.run.automations.automations.len() == 1u64
+        lt_release(move fake)
+    }
+}
+
+test "nothing is made when its conversation does not start" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = rt_daemon(f)
+        // No stand-in: the session cannot start here (no terminal).
+        d.sessions.run.runner.chat_stand_in = .None
+        d.sessions.can_launch = false
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let r = rt_ask(mut d, mut l, fake, rt_create_message("x", "", "c"), "c").result
+        assert r.bool_at("ok") == .Some(false)
+        assert d.sessions.run.automations.automations.is_empty()
+        let left: u64 = 0u64
+        if (try std.sys.Fs.list("${f.dir}/data/reactions")) is .Ok(entries) { left = entries.len() }
+        assert left == 0u64
+        lt_release(move fake)
+    }
+}
+
+test "its conversation defines the draft and a run keeps the reply" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = rt_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let (id, _) = rt_create(mut d, mut l, fake, "朝のまとめ", "☀️")
+        // A draft can neither be resumed nor run.
+        let r = rt_ask(mut d, mut l, fake, "{\"type\":\"automation.set\",\"requestId\":\"s\",\"id\":\"$id\",\"enabled\":true}", "s").result
+        assert r.bool_at("ok") == .Some(false)
+        let r = rt_ask(mut d, mut l, fake, rt_id_message("run", "r", id), "r").result
+        assert r.bool_at("ok") == .Some(false) && r.str_at("error") == .Some(DRAFT_NOT_RUN.clone())
+
+        // Its conversation: `gasho-daemon automation edit <id> --on schedule --at 09:00 --cwd … --prompt /cur`.
+        let r = rt_control(mut d, mut l, fake, "automation.update", "\"id\":\"$id\",\"automation\":${rt_schedule(f.dir, "/cur")}")
+        assert r.bool_at("ok") == .Some(true)
+        assert au_at(r, "automation.draft") == "null"
+        assert au_at(r, "automation.enabled") == "true"
+        // Its emoji and its conversation stay.
+        assert au_at(r, "automation.emoji") == "☀️"
+        assert au_at(r, "automation.chatSessionId") == "chat1"
+
+        // Run now: an event of the kind "manual", told as it starts and again once the session replied.
+        let a = rt_ask(mut d, mut l, fake, rt_id_message("run", "r2", id), "r2")
+        assert a.result.bool_at("ok") == .Some(true) && a.result.str_at("sessionId") == .Some("s1".clone())
+        let started = au_started(d)
+        assert started.len() == 1u64 && started[0u64] == "${f.dir}|朝のまとめ|/cur|false"
+        let run = rt_last(a.seen, "automationRun")
+        assert au_at(run, "run.event.kind") == "manual"
+        assert au_at(run, "run.sessionId") == "s1"
+        assert au_at(run, "run.finishedAt") == "null" && au_at(run, "run.summary") == "null"
+        let mark = lt_mark(d)
+        automation_turn_ended(mut d, "s1", lt_value("{\"last_assistant_message\":\"  まとめました。\\n\\n| a | b |\\n\"}"))
+        let seen = lt_since(d, mark, "automationRun")
+        assert seen.len() == 1u64
+        assert seen[0u64].get("run").is_some()
+        let run = seen[0u64].get("run") ?? gasho.json.Value.Null
+        assert run.str_at("summary") == .Some("まとめました。\n\n| a | b |".clone())
+        assert (run.i64_at("finishedAt") ?? 0i64) > 0i64
+        // The session's next turn is not the run's; another session's Stop is no run's.
+        let mark = lt_mark(d)
+        automation_turn_ended(mut d, "s1", lt_value("{\"last_assistant_message\":\"続き\"}"))
+        automation_turn_ended(mut d, "s9", lt_value("{\"last_assistant_message\":\"?\"}"))
+        assert lt_since(d, mark, "automationRun").is_empty()
+        let runs = d.sessions.run.automations.runs_of(.Some(id.clone()), 10u64)
+        assert runs[0u64].summary == .Some("まとめました。\n\n| a | b |".clone())
+        assert runs[0u64].event.kind == .Manual
+        lt_release(move fake)
+    }
+}
+
+test "run fills the placeholders with nothing runs a paused one and refuses a worktree" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = rt_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let a = rt_add(mut d, mut l, fake, "{\"name\":\"返す\",\"trigger\":{\"type\":\"comment\",\"repo\":\"o/r\"},\"folder\":{\"type\":\"path\",\"path\":\"${f.dir}\"},\"prompt\":\"{url} の #{number} に答えて\",\"enabled\":false}")
+        let id = rt_id(a)
+        let r = rt_ask(mut d, mut l, fake, rt_id_message("run", "r", id), "r").result
+        assert r.bool_at("ok") == .Some(true)
+        // The space that the empty {url} leaves at the start goes too (4rtofl/Gasho.Epic#1424).
+        assert au_started(d)[0u64] == "${f.dir}|返す|の # に答えて|false"
+
+        let w = rt_add(mut d, mut l, fake, "{\"name\":\"直す\",\"trigger\":{\"type\":\"review\",\"repo\":\"o/r\"},\"folder\":{\"type\":\"worktree\"},\"prompt\":\"/fix {number}\"}")
+        let r = rt_ask(mut d, mut l, fake, rt_id_message("run", "w", rt_id(w)), "w").result
+        assert r.str_at("error") == .Some(WORKTREE_NOT_RUN.clone())
+        let w = rt_add(mut d, mut l, fake, "{\"name\":\"答える\",\"trigger\":{\"type\":\"session\",\"in\":\"${f.dir}\"},\"folder\":{\"type\":\"worktree\"},\"prompt\":\"{session}\"}")
+        let r = rt_ask(mut d, mut l, fake, rt_id_message("run", "s", rt_id(w)), "s").result
+        assert r.str_at("error") == .Some(STOPPED_NOT_RUN.clone())
+        let r = rt_ask(mut d, mut l, fake, rt_id_message("run", "n", "nope"), "n").result
+        assert r.str_at("error") == .Some(NO_SUCH_REACTION.clone())
+
+        // Past the day's limit: let pass, recorded and told, and answered with why.
+        for i in 0..gasho.automations.DAILY_LIMIT {
+            let run = d.sessions.run.automations.runs[0u64].clone()
+            run.id = "x$i"
+            run.at = gasho.time.now_ms()
+            d.sessions.run.automations.add_run(move run)
+        }
+        let x = rt_ask(mut d, mut l, fake, rt_id_message("run", "l", id), "l")
+        assert x.result.bool_at("ok") == .Some(false)
+        assert (x.result.str_at("error") ?? "".clone()).contains("見送りました")
+        assert au_at(rt_last(x.seen, "automationRun"), "run.skipped") == "dailyLimit"
+        assert d.sessions.run.automations.runs_of(.Some(id.clone()), 1u64)[0u64].skipped == .Some(.DailyLimit)
+        assert au_started(d).len() == 1u64
+        lt_release(move fake)
+    }
+}
+
+priv fn rt_edit(id: str, more: str) -> str {
+    "{\"type\":\"automation.edit\",\"requestId\":\"e\",\"id\":\"$id\"$more}"
+}
+
+test "edit renames and changes the emoji and keeps the definition" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = rt_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let a = rt_add(mut d, mut l, fake, "{\"name\":\"朝\",\"emoji\":\"☀️\",\"trigger\":{\"type\":\"schedule\",\"at\":\"09:00\"},\"folder\":{\"type\":\"path\",\"path\":\"${f.dir}\"},\"prompt\":\"/cur\"}")
+        let id = rt_id(a)
+        let since = au_at(a, "activeSince")
+        let _ = rt_add(mut d, mut l, fake, rt_schedule(f.dir, "/cur"))
+        let x = rt_ask(mut d, mut l, fake, rt_edit(id, ",\"name\":\"朝の 9 時\",\"emoji\":\"🌅\""), "e")
+        assert x.result.bool_at("ok") == .Some(true)
+        let told = rt_last(x.seen, "automations")
+        assert au_at(told, "automations.0.name") == "朝の 9 時" && au_at(told, "automations.0.emoji") == "🌅"
+        assert au_at(told, "automations.0.activeSince") == since
+        assert au_at(told, "automations.0.trigger.at") == "09:00"
+        // Absent keeps the emoji; null takes it away.
+        let _ = rt_ask(mut d, mut l, fake, rt_edit(id, ",\"name\":\"朝\""), "e")
+        assert rt_listed(d, id).str_at("emoji") == .Some("🌅".clone())
+        let _ = rt_ask(mut d, mut l, fake, rt_edit(id, ",\"emoji\":null"), "e")
+        assert rt_listed(d, id).get("emoji").is_none()
+        assert rt_listed(d, id).str_at("name") == .Some("朝".clone())
+        // Refused: another's name, a wrong emoji, an id not there.
+        for m in [rt_edit(id, ",\"name\":\"朝のまとめ\""), rt_edit(id, ",\"emoji\":\"☀️☀️\""), rt_edit(id, ",\"name\":\"\""), rt_edit("nope", ",\"name\":\"x\"")] {
+            let r = rt_ask(mut d, mut l, fake, m, "e").result
+            assert r.bool_at("ok") == .Some(false)
+        }
+        assert rt_listed(d, id).str_at("name") == .Some("朝".clone())
+        lt_release(move fake)
+    }
+}
+
+test "remove ends its conversation and takes its folder away" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = rt_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let (id, chat) = rt_create(mut d, mut l, fake, "朝", "")
+        let folder = "${f.dir}/data/reactions/$id"
+        // Its conversation, and one opened again in its folder; and a session elsewhere.
+        rt_managed(mut d, chat, folder, "")
+        rt_managed(mut d, "again", folder, "")
+        rt_managed(mut d, "other", f.dir, "")
+        let (other, _) = rt_create(mut d, mut l, fake, "夜", "")
+        let x = rt_ask(mut d, mut l, fake, rt_id_message("remove", "x", id), "x")
+        assert x.result.bool_at("ok") == .Some(true)
+        let told = rt_last(x.seen, "automations")
+        assert au_at(told, "automations.0.id") == other && au_at(told, "automations.1") == "null"
+        let removed = d.sessions.run.runner.removed_chats.clone()
+        removed.sort()
+        assert std.text.join(removed, ",") == "again,$chat"
+        assert !gasho.fsx.exists(folder)
+        let r = rt_ask(mut d, mut l, fake, rt_id_message("remove", "y", id), "y").result
+        assert r.str_at("error") == .Some(NO_SUCH_REACTION.clone())
+        // `gasho-daemon automation remove` too.
+        let r = rt_control(mut d, mut l, fake, "automation.remove", "\"id\":\"夜\"")
+        assert r.bool_at("ok") == .Some(true)
+        assert d.sessions.run.runner.removed_chats.len() == 2u64
+        lt_release(move fake)
+    }
+}
+
+priv fn rt_chat(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, id: str) -> str needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let r = rt_ask(mut d, mut l, fake, rt_id_message("chat", "chat", id), "chat").result
+    assert r.bool_at("ok") == .Some(true)
+    r.str_at("sessionId") ?? "".clone()
+}
+
+test "chat answers its session follows it and opens its conversation again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = rt_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let (id, chat) = rt_create(mut d, mut l, fake, "朝", "")
+        let folder = "${f.dir}/data/reactions/$id"
+        // Its session is there: the same one.
+        rt_managed(mut d, chat, folder, "")
+        assert rt_chat(mut d, mut l, fake, id) == chat
+        assert rt_chats(d).len() == 1u64
+        // After /clear, by its id now.
+        d.sessions.managed.remove(chat)
+        rt_managed(mut d, "cleared", folder, chat)
+        assert rt_chat(mut d, mut l, fake, id) == "cleared"
+        assert rt_listed(d, id).str_at("chatSessionId") == .Some("cleared".clone())
+        // Gone, with its conversation kept by Claude Code: opened again.
+        d.sessions.managed.remove("cleared")
+        rt_transcript(f, "cleared")
+        assert rt_chat(mut d, mut l, fake, id) == "chat2"
+        assert rt_chats(d)[1u64].ends_with("|cleared")
+        assert rt_listed(d, id).str_at("chatSessionId") == .Some("chat2".clone())
+        // Gone without a conversation (it never said anything): a new one in its folder.
+        assert rt_chat(mut d, mut l, fake, id) == "chat3"
+        assert rt_chats(d)[2u64] == "$folder|朝|-"
+        // Opened again by another way (session.resume): the session in its folder is its conversation.
+        rt_managed(mut d, "resumed", folder, "")
+        emit_automations(mut d)
+        assert rt_listed(d, id).str_at("chatSessionId") == .Some("resumed".clone())
+
+        // One added with `gasho-daemon automation add` has none until it is opened.
+        let a = rt_add(mut d, mut l, fake, rt_schedule(f.dir, "/cur"))
+        let cli = rt_id(a)
+        assert a.get("chatSessionId").is_none()
+        let r = rt_ask(mut d, mut l, fake, rt_id_message("chat", "c2", cli), "c2").result
+        assert r.str_at("sessionId") == .Some("chat4".clone())
+        assert rt_listed(d, cli).str_at("chatSessionId") == .Some("chat4".clone())
+        assert rt_chats(d)[3u64].contains("reactions/$cli|")
+        let r = rt_ask(mut d, mut l, fake, rt_id_message("chat", "c3", "nope"), "c3").result
+        assert r.bool_at("ok") == .Some(false)
+        lt_release(move fake)
+    }
+}
+
+test "a folder kept where they were before is its conversations until a new one moves it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = rt_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let a = rt_add(mut d, mut l, fake, rt_schedule(f.dir, "/cur"))
+        let id = rt_id(a)
+        // In the automations' folder (~/.config/gasho), with what Claude Code wrote there.
+        let old = "${f.dir}/reactions/$id"
+        lt_mkdirs("$old/.claude")
+        lt_write("$old/.claude/settings.local.json", "{}")
+        // A session there is its conversation.
+        rt_managed(mut d, "before", old, "")
+        assert rt_chat(mut d, mut l, fake, id) == "before"
+        assert reaction_rule(mut d, old).is_some()
+        // Gone without a conversation: a new one, in the folder moved out of ~/.config, in place of an empty one there.
+        d.sessions.managed.remove("before")
+        let new = "${f.dir}/data/reactions/$id"
+        lt_mkdirs(new)
+        assert rt_chat(mut d, mut l, fake, id) == "chat1"
+        assert rt_chats(d)[0u64].starts_with("$new|")
+        assert gasho.fsx.exists("$new/.claude/settings.local.json")
+        assert !gasho.fsx.exists(old)
+        // Removed, both its folders go.
+        lt_mkdirs(old)
+        let r = rt_control(mut d, mut l, fake, "automation.remove", "\"id\":\"$id\"")
+        assert r.bool_at("ok") == .Some(true)
+        assert !gasho.fsx.exists(new) && !gasho.fsx.exists(old)
+        lt_release(move fake)
+    }
+}
+
+priv fn rt_says(a: gasho.proto.SessionInfo) -> str {
+    "${a.automation_id ?? "-".clone()} ${a.reaction_id ?? "-".clone()}"
+}
+
+test "a conversations session says its automation" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = rt_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let (id, chat) = rt_create(mut d, mut l, fake, "朝", "")
+        rt_managed(mut d, chat, "${f.dir}/data/reactions/$id", "")
+        rt_managed(mut d, "work", f.dir, "")
+        // A session the automation started when it ran is not its conversation.
+        if d.sessions.managed.index_of("work") is .Some(k) { d.sessions.managed.list[k].reaction_id = .Some(id.clone()) }
+        // A folder of an automation that is not there (any more).
+        rt_managed(mut d, "gone", "${f.dir}/data/reactions/beef", "")
+        let view: Vec<gasho.proto.SessionInfo> = Vec.new()
+        view.push(lt_info(chat))
+        view.push(lt_info("work"))
+        view.push(lt_info("gone"))
+        launched_view(mut d, mut view)
+        // Its conversation was not started by a run of it.
+        assert rt_says(view[0u64]) == "$id -"
+        assert rt_says(view[1u64]) == "- $id"
+        assert view[2u64].automation_id.is_none()
+        lt_release(move fake)
+    }
+}
+
+test "a conversations session says its automation while it starts" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = rt_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        // Made from a screen: before the draft is kept, what is sent says it (4rtofl/Gasho.Daemon#257).
+        let (id, _) = rt_create(mut d, mut l, fake, "朝", "")
+        assert d.sessions.run.runner.chat_views.len() == 1u64 && d.sessions.run.runner.chat_views[0u64] == .Some(id.clone())
+        // Its session gone without a conversation: a new one.
+        assert rt_chat(mut d, mut l, fake, id) == "chat2"
+        assert rt_chats(d)[1u64].ends_with("|-")
+        // Gone with its conversation kept by Claude Code: opened again.
+        rt_transcript(f, "chat2")
+        assert rt_chat(mut d, mut l, fake, id) == "chat3"
+        assert rt_chats(d)[2u64].ends_with("|chat2")
+        // One added with `gasho-daemon automation add`, opened for the first time.
+        let a = rt_add(mut d, mut l, fake, rt_schedule(f.dir, "/cur"))
+        let cli = rt_id(a)
+        assert rt_chat(mut d, mut l, fake, cli) == "chat4"
+        let views: Vec<str> = []
+        for v in d.sessions.run.runner.chat_views { views.push(match v { .Some(x) => x.clone(), .None => "-".clone() }) }
+        assert std.text.join(views, ",") == "$id,$id,$id,$cli"
+        lt_release(move fake)
+    }
+}
+
+test "a run whose session ended before its reply is finished without one" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = rt_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let a = rt_add(mut d, mut l, fake, rt_schedule(f.dir, "/cur"))
+        let id = rt_id(a)
+        let r = rt_ask(mut d, mut l, fake, rt_id_message("run", "r", id), "r").result
+        let session = r.str_at("sessionId") ?? "".clone()
+        // It runs: nothing changes.
+        rt_managed(mut d, session, f.dir, "")
+        look_at_automations(mut d, mut l)
+        au_settle(mut d, mut l, fake)
+        assert d.sessions.run.automations.runs[0u64].finished_at.is_none()
+        // It was removed before it replied.
+        d.sessions.managed.remove(session)
+        let mark = lt_mark(d)
+        look_at_automations(mut d, mut l)
+        au_settle(mut d, mut l, fake)
+        let run = d.sessions.run.automations.runs[0u64].clone()
+        assert run.finished_at.is_some() && run.summary.is_none()
+        let told = lt_since(d, mark, "automationRun")
+        assert !told.is_empty()
+        assert au_at(told[told.len() - 1u64], "run.id") == run.id
+        lt_release(move fake)
+    }
+}

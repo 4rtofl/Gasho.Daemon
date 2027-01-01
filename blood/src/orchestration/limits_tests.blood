@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// orchestration/limits/tests.rs.
+
+namespace gasho.orchestration
+
+const HOUR: i64 = 3600000
+
+priv fn ot_json(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => move v
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+priv fn claude_plan(more: str) -> Vec<Window> {
+    let u = ot_json("{\"at\":0,\"available\":true,\"models\":[]}")
+    match ot_json(more) {
+        .Obj(o) => {
+            let keys = o.keys_view()
+            let values = o.values_view()
+            for i in 0..keys.len() { u.set(keys[i], values[i].clone()) }
+        }
+        _ => { assert false }
+    }
+    match try gasho.proto.PlanUsage.read(move u) {
+        .Ok(p) => windows_of_claude(p)
+        .Err(_) => {
+            assert false
+            Vec.new()
+        }
+    }
+}
+
+priv fn near_of(windows: Vec<Window>, id: str, name: str) -> str {
+    match near(windows, id, name, 90.0, 0i64) {
+        .Some(k) => {
+            let w = windows[k].copy_of()
+            let percent: i64 = match w.percent { .Some(p) => (p * 10.0).to_i64(), .None => -1i64 }
+            "${w.name ?? "-".clone()}|${w.minutes ?? -1i64}|$percent"
+        }
+        .None => "none".clone()
+    }
+}
+
+test "a model is spared for the windows it is in and not for those of other models" {
+    let sonnet = claude_plan("{\"fiveHour\":{\"percent\":10.0,\"resetsAt\":3600000},\"sevenDay\":{\"percent\":60.0,\"resetsAt\":32400000},\"sevenDaySonnet\":{\"percent\":90.0,\"resetsAt\":32400000},\"models\":[{\"name\":\"Opus\",\"percent\":89.9,\"resetsAt\":32400000}]}")
+    assert near_of(sonnet, "sonnet", "Sonnet 5.5") == "Sonnet|10080|900"
+    for id in ["opus", "haiku", "fable"] { assert near_of(sonnet, id, id) == "none" }
+    let opus = claude_plan("{\"models\":[{\"name\":\"Opus\",\"percent\":93.0}]}")
+    // By the name of the model: "claude-opus-5-5" is one too.
+    for id in ["opus", "claude-opus-5-5"] { assert near_of(opus, id, "x") == "Opus|-1|930" }
+    assert near_of(opus, "sonnet", "Sonnet 5.5") == "none"
+    let all = claude_plan("{\"fiveHour\":{\"percent\":100.0,\"resetsAt\":3600000}}")
+    assert near_of(all, "haiku", "Haiku") == "-|300|1000"
+
+    // Codex: each is of all of its models.
+    let codex: Vec<Window> = match try gasho.proto.CodexLimits.read(ot_json("{\"at\":0,\"primary\":{\"percent\":20.0,\"minutes\":300,\"resetsAt\":3600000},\"secondary\":{\"percent\":95.0,\"minutes\":10080,\"resetsAt\":32400000}}")) {
+        .Ok(l) => windows_of_codex(l)
+        .Err(_) => {
+            assert false
+            Vec.new()
+        }
+    }
+    assert near_of(codex, "gpt-6.2-sol", "Sol") == "-|10080|950"
+
+    // Antigravity: a group's, by the names of its models.
+    let agy: Vec<Window> = match try gasho.proto.AntigravityUsage.read(ot_json("{\"at\":0,\"groups\":[{\"name\":\"Gemini Models\",\"models\":[\"Gemini Neon\",\"Gemini Carbon\"],\"fiveHour\":{\"percent\":97.0,\"resetsAt\":3600000},\"weekly\":{\"percent\":40.0}},{\"name\":\"Claude and GPT models\",\"models\":[\"Claude Sonnet 5.5\"],\"weekly\":{\"percent\":0.0}}]}")) {
+        .Ok(u) => windows_of_antigravity(u)
+        .Err(_) => {
+            assert false
+            Vec.new()
+        }
+    }
+    assert near_of(agy, "gemini-4-neon", "Gemini Neon") == "Gemini Models|300|970"
+    assert near_of(agy, "claude-sonnet-5-5", "Claude Sonnet 5.5") == "none"
+}
+
+test "a window that was reset is no reason and of several the one reset last is told" {
+    let windows = claude_plan("{\"fiveHour\":{\"percent\":99.0,\"resetsAt\":3600000},\"sevenDay\":{\"percent\":92.0,\"resetsAt\":32400000}}")
+    let first = near(windows, "opus", "Opus", 90.0, 0i64)
+    assert first.is_some()
+    if first is .Some(k) { assert windows[k].resets_at == .Some(9i64 * HOUR) }
+    assert near(windows, "opus", "Opus", 90.0, 9i64 * HOUR).is_none()
+}
+
+/// A line of Claude Code's transcript: a turn that ended with an error of the API, with what a real one had besides.
+priv fn claude_line(text: str, more: str) -> str {
+    let v = ot_json("{\"type\":\"assistant\",\"isSidechain\":false,\"isApiErrorMessage\":true,\"error\":\"rate_limit\",\"message\":{\"model\":\"<synthetic>\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"\"}]}}")
+    let content: Vec<gasho.json.Value> = []
+    let block = ot_json("{\"type\":\"text\"}")
+    block.set_str("text", text)
+    content.push(move block)
+    let message = ot_json("{\"model\":\"<synthetic>\",\"role\":\"assistant\"}")
+    message.set("content", gasho.json.Value.Arr(move content))
+    v.set("message", move message)
+    match ot_json(more) {
+        .Obj(o) => {
+            let keys = o.keys_view()
+            let values = o.values_view()
+            for i in 0..keys.len() { v.set(keys[i], values[i].clone()) }
+        }
+        _ => { assert false }
+    }
+    gasho.json.write(v)
+}
+
+priv fn hit_of(line: str) -> Option<Hit> {
+    match gasho.daemon.sessions.claude_error_of(line) {
+        .Some(e) => claude_hit(e)
+        .None => .None
+    }
+}
+
+priv fn told_as(kind: str) -> str {
+    claude_line("You've hit your session limit · resets 3:45pm", "{\"apiError\":\"usage_limit_reached\",\"apiErrorParams\":{\"rate_limit_info\":{\"status\":\"rejected\",\"resetsAt\":1790000000,\"rateLimitType\":\"$kind\"}}}")
+}
+
+test "claude code stopped at a limit of the plan and not at too many requests at a time" {
+    let at: Option<i64> = .Some(1790000000000i64)
+    let kinds = ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"]
+    let families = ["", "", "Opus", "Sonnet"]
+    let minutes = [FIVE_HOURS, WEEK, WEEK, WEEK]
+    for i in 0..4u64 {
+        let hit = hit_of(told_as(kinds[i]))
+        assert hit.is_some()
+        if hit is .Some(h) {
+            assert h.resets_at == at
+            assert h.window.is_some()
+            if h.window is .Some(w) {
+                assert w.models == (if families[i].is_empty() { Models.All } else { Models.Family(families[i].clone()) })
+                assert w.minutes == .Some(minutes[i])
+                assert w.resets_at == at
+            }
+        }
+    }
+    // One not known, and only the text of an older version.
+    let other = hit_of(told_as("another"))
+    assert other.is_some()
+    if other is .Some(h) {
+        assert h.window.is_none()
+        assert h.resets_at == at
+    }
+    let text = claude_line("You've hit your Opus limit · resets Dec 27, 3pm", "{}")
+    let older = hit_of(text)
+    assert older.is_some()
+    if older is .Some(h) {
+        assert h.window.is_none()
+        assert h.resets_at.is_none()
+    }
+
+    for t in ["API Error: Server is temporarily limiting requests (not your usage limit) · Rate limited", "API Error: Request rejected (429) · this may be a temporary capacity issue"] {
+        assert hit_of(claude_line(t, "{}")).is_none()
+    }
+    assert hit_of(claude_line("API Error: 529 Overloaded", "{\"error\":\"server_error\"}")).is_none()
+}
+
+test "only what the conversation of claude code ends with is its error" {
+    let limit = claude_line("You've hit your session limit", "{\"apiError\":\"usage_limit_reached\"}")
+    let user = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"続けて\"}}"
+    // What is written after it says nothing of the turn.
+    for after in [
+        "{\"type\":\"system\",\"subtype\":\"turn_duration\"}",
+        "{\"type\":\"user\",\"isMeta\":true,\"message\":{\"role\":\"user\",\"content\":\"x\"}}",
+        "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"role\":\"assistant\",\"content\":[]}}",
+        "{\"type\":\"assis",
+    ] {
+        assert gasho.daemon.sessions.claude_error_of("$user\n$limit\n$after\n").is_some()
+    }
+    // It went on since, or the turn has not failed.
+    assert gasho.daemon.sessions.claude_error_of("$limit\n$user\n").is_none()
+    assert gasho.daemon.sessions.claude_error_of("").is_none()
+}
+
+test "codex stopped at what the plan or the person lets it spend and not at what passes" {
+    for info in ["usageLimitExceeded", "apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationSpendLimitExceeded"] {
+        assert codex_spent(ot_json("{\"status\":\"failed\",\"error\":{\"message\":\"x\",\"codexErrorInfo\":\"$info\"}}"))
+    }
+    for info in ["\"rateLimitExceeded\"", "\"serverOverloaded\"", "\"contextWindowExceeded\"", "{\"responseTooManyFailedAttempts\":{\"httpStatusCode\":429}}", "null"] {
+        assert !codex_spent(ot_json("{\"status\":\"failed\",\"error\":{\"message\":\"x\",\"codexErrorInfo\":$info}}"))
+    }
+    assert !codex_spent(ot_json("{\"status\":\"completed\",\"error\":null}"))
+}
+
+test "antigravity stopped at its quota when it says so last and not when a resource is exhausted" {
+    let quota = "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4h20m47s.\n"
+    let left = 4i64 * HOUR + 20i64 * 60000i64 + 47000i64
+    let hit = antigravity_hit("途中まで進めました。$quota", 1000i64)
+    assert hit.is_some()
+    if hit is .Some(h) {
+        assert h.window.is_none()
+        assert h.resets_at == .Some(1000i64 + left)
+    }
+    let untold = antigravity_hit("⚠ third-party quota reached.", 0i64)
+    assert untold.is_some()
+    if untold is .Some(h) { assert h.resets_at.is_none() }
+    // Spoken of, not stopped at, among them.
+    let more = "${quota}続けます。"
+    for s in [
+        "Resource has been exhausted (e.g. check quota).",
+        "⚠ Resource has been exhausted (e.g. check quota).",
+        "ログに「⚠ Individual quota reached.」とありました。",
+        more,
+        "",
+    ] {
+        assert antigravity_hit(s, 0i64).is_none()
+    }
+}
+
+test "how long it is until a quota is reset is read in its units" {
+    assert duration_ms("47s.") == .Some(47000i64)
+    assert duration_ms("4h20m47s.") == .Some(4i64 * HOUR + 20i64 * 60000i64 + 47000i64)
+    assert duration_ms("6d2h") == .Some(146i64 * HOUR)
+    assert duration_ms("soon").is_none()
+    assert duration_ms("").is_none()
+    assert duration_ms("99999999999999999999h").is_none()
+}
+
+test "the window stopped at is the one the agent named else the used up one of the model else its own" {
+    let read = claude_plan("{\"fiveHour\":{\"percent\":30.0,\"resetsAt\":3600000},\"sevenDay\":{\"percent\":100.0,\"resetsAt\":32400000}}")
+    let named = read[1].copy_of()
+    named.percent = .None
+    let week = Hit { window: .Some(move named), resets_at: .Some(9i64 * HOUR) }
+    assert week.window_in(read, .Claude, "opus", "Opus") == read[1]
+    let untold = Hit {}
+    assert untold.window_in(read, .Claude, "m", "M") == read[1]
+    // Nothing read tells: Codex's limits are of all of its models; of the others, only this one is known to have stopped.
+    let first: Vec<Window> = [read[0].copy_of()]
+    assert untold.window_in(first, .Codex, "m", "M").models.have("other", "other")
+    let none: Vec<Window> = []
+    let own = untold.window_in(none, .Antigravity, "m", "M")
+    assert own.percent.is_none()
+    assert own.resets_at.is_none()
+    assert own.models.have("m", "m")
+    assert !own.models.have("other", "other")
+}
+
+test "a limit is told with its agent its window how much is used and when it is reset" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let at = 1790000000000i64
+        let when = local_time(at)
+        assert !when.is_empty()
+        let cases = [
+            "{\"agent\":\"claude\",\"kind\":\"near\",\"percent\":93.7,\"resetsAt\":1790000000000,\"window\":{\"minutes\":10080,\"name\":\"Opus\"}}",
+            "{\"agent\":\"codex\",\"kind\":\"reached\",\"percent\":100.0,\"resetsAt\":1790000000000,\"window\":{\"minutes\":300}}",
+            "{\"agent\":\"antigravity\",\"kind\":\"reached\",\"window\":{}}",
+        ]
+        let told = [
+            "Claude Code の Opus の週の利用枠を 93% まで使っています（リセット：$when）",
+            "Codex の 5 時間の利用枠の上限に達しています（リセット：$when）",
+            "Antigravity の利用枠の上限に達しています（リセットの時刻は分かりません）".clone(),
+        ]
+        for i in 0..3u64 {
+            match try gasho.proto.OrchestrationLimit.read(ot_json(cases[i])) {
+                .Ok(limit) => { assert reason_of(limit) == told[i] }
+                .Err(_) => { assert false }
+            }
+        }
+    }
+}
+
+test "qwen code stopped at its quota when its error says so and not when it failed otherwise" {
+    let exhausted = "Quota exhausted: Your weekly quota has been exceeded. It will reset at 2026-12-30 09:00:00 UTC."
+    let details: str = "{\"details\":\"$exhausted\"}"
+    let messages = [exhausted.clone(), exhausted.clone(), "Internal error", "x", "x"]
+    let datas: Vec<str> = [
+        details.clone(),
+        "".clone(),
+        details.clone(),
+        "{\"details\":\"x\",\"subscriptionQuota\":{\"type\":\"subscription_quota\",\"resetAt\":1790000000}}".clone(),
+        "{\"details\":\"x\",\"subscriptionQuota\":{\"type\":\"subscription_quota\"}}".clone(),
+    ]
+    for i in 0..5u64 {
+        let data: Option<gasho.json.Value> = if datas[i].is_empty() { Option.None } else { .Some(ot_json(datas[i])) }
+        let hit = qwen_hit(messages[i], data)
+        assert hit.is_some()
+        if hit is .Some(h) {
+            assert h.window.is_none()
+            assert h.resets_at == (if i == 3u64 { Option.Some(1790000000000i64) } else { Option.None })
+        }
+    }
+    assert qwen_hit("Rate limit exceeded. Try again later.", .None).is_none()
+    assert qwen_hit("Internal error", .Some(ot_json("{\"details\":\"401 Incorrect API key provided.\"}"))).is_none()
+    assert qwen_hit("Internal error", .Some(ot_json("{\"details\":\"The log says \\\"Quota exhausted: \\\".\"}"))).is_none()
+}

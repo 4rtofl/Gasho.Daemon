@@ -1,0 +1,445 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The commands of installing and running as a service (main.rs): install, service, doctor, update, hooks print/install,
+// and what `run` does before the daemon starts.
+
+namespace gasho.cli
+
+/// Whether this is macOS (cfg!(target_os = "macos")).
+priv fn on_macos() -> bool { std.os.target() is .MacOs }
+
+priv fn this_platform() -> str needs { gasho.c.C } {
+    let parts = std.text.split(gasho.install.machine(), "-")
+    if parts.is_empty() { "".clone() } else { parts[0].clone() }
+}
+
+/// The Node.js the service runs the TypeScript gasho-daemon with (when `current` goes back to it), as a path Homebrew
+/// keeps across its versions (setup.blood). "node" when there is none.
+priv fn service_node() -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let node = gasho.selfupdate.node_of()
+    let real = gasho.setup.realpath(node) ?? node.clone()
+    gasho.setup.stable_node(real, { p => gasho.setup.realpath(p) })
+}
+
+/// The service's file (a systemd unit, a launchd agent) that runs gasho-daemon as `how` says.
+priv fn service_text(how: gasho.install.Install, layout: gasho.install.Layout, command: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let home = gasho.util.home_dir()
+    let node = service_node()
+    let run = gasho.install.service_command(how, node, home, layout)
+    let path = gasho.setup.service_path(node, gasho.c.env("PATH"))
+    let input = gasho.setup.ServiceInput { argv: run.argv.clone(), cwd: run.cwd.clone(), path: path, home: home }
+    if on_macos() { return gasho.setup.launchd_plist(input) }
+    if std.os.target() is .Linux { return gasho.setup.systemd_unit(input) }
+    fail Failed { message: "no service file for ${this_platform()}; run the daemon with: $command run" }
+}
+
+/// The name of the user running this.
+priv fn user_name() -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let o = gasho.proc.Run { timeout_ms: 5000u64 }
+    match try gasho.proc.run("id", ["-un".clone()], o) {
+        .Ok(r) => gasho.js.trim(r.stdout)
+        .Err(_) => gasho.c.env("USER") ?? "".clone()
+    }
+}
+
+/// On Linux, a user service stops when its user logs out, unless lingering is on.
+priv fn linger_hint() needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    if !(std.os.target() is .Linux) { return }
+    let user = user_name()
+    let o = gasho.proc.Run { timeout_ms: 10000u64 }
+    let linger = match try gasho.proc.run("loginctl", ["show-user".clone(), user.clone(), "-p".clone(), "Linger".clone(), "--value".clone()], o) {
+        .Ok(r) => gasho.js.trim(r.stdout)
+        .Err(_) => "".clone()
+    }
+    if linger == "no" {
+        out_line("to keep it running while you are logged out: loginctl enable-linger $user")
+    }
+}
+
+priv fn service_file_or_err(command: str) -> str needs { gasho.c.C, std.mem.Arena } fails { Failed } {
+    match gasho.setup.service_file(gasho.util.home_dir()) {
+        .Some(f) => f.clone()
+        .None => { fail Failed { message: "no service for ${this_platform()}; run the daemon with: $command run" } }
+    }
+}
+
+/// `service install`: writes the service's file again for the version installed (`current`, as `gasho-daemon install`
+/// set it up) or, built from a clone, for this program, and has the service manager (re)start the daemon with it. It
+/// installs nothing: install.sh does.
+priv fn service_install(install: gasho.install.Install, layout: gasho.install.Layout, command: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let file = service_file_or_err(command)?
+    let text = service_text(install, layout, command)?
+    // The copy launchd starts (macOS): current's gasho-daemon, or this one when current has none (the TypeScript one).
+    let current = gasho.install.binary_in(layout.current)
+    let program = if gasho.install.executable(current) {
+        gasho.setup.realpath(current) ?? current.clone()
+    } else {
+        gasho.install.this_program()
+    }
+    try {
+        gasho.installer.place_copy_for(layout, text, program)?
+        let wrote = gasho.installer.write_service_file(file, text)?
+        for line in wrote.said { out_line(line) }
+        gasho.installer.activate(file)?
+    } catch {
+        gasho.installer.Bad { message } => { fail Failed { message: message.clone() } }
+    }
+    match install {
+        .Managed { version } => out_line("gasho-daemon $version runs as a service; Gasho can update it from now on")
+        .Repo { .. } => out_line("gasho-daemon runs as a service (from this clone)")
+    }
+    linger_hint()
+}
+
+/// Has the service manager (re)start the daemon with the service's file, and says so.
+priv fn activate_service(file: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, gasho.c.C } fails { Failed } {
+    try { gasho.installer.activate(file)? } catch {
+        gasho.installer.Bad { message } => { fail Failed { message: message.clone() } }
+    }
+}
+
+/// Installed by `gasho-daemon install` without a registration: its service starts now.
+priv fn start_installed_service() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let file = match gasho.setup.service_file(gasho.util.home_dir()) { .Some(f) => f.clone(), .None => { return } }
+    if !gasho.fsx.exists(file) || gasho.selfupdate.current_version(gasho.install.layout_of()).is_none() { return }
+    activate_service(file)?
+    out_line("started the service ($file)")
+}
+
+/// Whether the daemon's hook server answers (it runs), waiting up to `wait_ms` for it. `older`: a version that may be
+/// from before the hook socket, and listens on the port alone.
+priv fn wait_listening(wait_ms: u64, older: bool) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Unix, std.sys.Clock, std.sys.Fs, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let port = match try gasho.config.hook_port() {
+        .Ok(p) => p
+        .Err(_) => { return false }
+    }
+    let socket = gasho.hooks.socket_of(state_dir(), port)
+    let until = std.sys.Clock.now() + wait_ms * 1000000u64
+    loop {
+        if (try std.sys.Unix.connect(socket)) is .Ok(fd) {
+            std.sys.Net.close_quiet(move fd)
+            return true
+        }
+        if older {
+            if (try gasho.net.connect("127.0.0.1", port, false, gasho.net.after_ms(500u64))) is .Ok(conn) {
+                conn.close()
+                return true
+            }
+        }
+        if std.sys.Clock.now() >= until { return false }
+        std.sys.Clock.sleep(std.time.millis(500i64))
+    }
+    false
+}
+
+/// `install` (installer.blood): run from what install.sh unpacked. `env_code` is the registration code of the
+/// environment.
+priv fn install_release(args: Vec<str>, env_code: Option<str>, layout: gasho.install.Layout) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let a = try { gasho.installer.parse_args(args, env_code)? } catch {
+        gasho.installer.Bad { message } => { fail Failed { message: "$message\n\n${usage(gasho.install.PROGRAM, gasho.config.credentials_path())}" } }
+    }
+    let version = gasho.daemon.DAEMON_VERSION
+    let command = gasho.install.PROGRAM
+    let file = service_file_or_err(command)?
+    let home = gasho.util.home_dir()
+    let program = gasho.install.this_program()
+    let from = gasho.util.parent(program)
+    let found = gasho.installer.found(layout, version)
+
+    // Registered first: a wrong code changes nothing.
+    if a.server is .Some(server) {
+        if a.code is .Some(code) { register_with(server, code, a.name, a.allow_http)? }
+    }
+    let registered = (try gasho.config.load_credentials(gasho.config.credentials_path())) is .Ok(_)
+
+    out_line("installing gasho-daemon $version in ${layout.versions}")
+    let node = service_node()
+    let dir = try { gasho.installer.place_release(layout, version, from)? } catch {
+        gasho.installer.Bad { message } => { fail Failed { message: message.clone() } }
+    }
+    try { gasho.selfupdate.check_version(dir, version, node)? } catch {
+        gasho.selfupdate.Bad { message } => { fail Failed { message: message.clone() } }
+    }
+
+    let link = try { gasho.installer.link_bin(layout, home)? } catch {
+        std.sys.IoError { kind } => { fail Failed { message: "${gasho.installer.bin_dir(home)}: ${gasho.fsx.rust_error(kind)}" } }
+    }
+    let current = gasho.install.binary_in(layout.current)
+    match link {
+        .Linked(l) => out_line("linked $l to $current")
+        .Taken(l) => out_line("left $l as it is (it is not a link); run $current instead")
+    }
+    let bin = gasho.installer.bin_dir(home)
+    if !gasho.installer.on_path(bin, gasho.c.env("PATH") ?? "".clone()) {
+        let shell = gasho.c.env("SHELL") ?? "".clone()
+        let rc = gasho.installer.rc_for(home, shell, gasho.c.env("ZDOTDIR"), on_macos())
+        match try { gasho.installer.add_line(rc.file, rc.line)? } {
+            .Ok(added) => if added { out_line("added $bin to PATH in ${rc.file}") } else { out_line("${rc.file} puts $bin on PATH already") }
+            .Err(e) => out_line("could not add $bin to PATH in ${rc.file}: ${gasho.fsx.rust_error(e.kind)}")
+        }
+        out_line("open a new shell to use gasho-daemon (or run: ${rc.line})")
+    }
+
+    let managed = gasho.installer.managed(version)
+    let text = service_text(managed, layout, command)?
+    let code: u8 = 0
+    try {
+        gasho.installer.place_copy_for(layout, text, gasho.install.binary_in(dir))?
+        match found {
+            .This => {
+                let wrote = gasho.installer.write_service_file(file, text)?
+                for line in wrote.said { out_line(line) }
+                if wrote.changed && registered {
+                    gasho.installer.activate(file)?
+                    out_line("gasho-daemon $version was installed already; restarted it with the service's file written again")
+                } else {
+                    out_line("gasho-daemon $version is installed already")
+                }
+            }
+            .Other(before) if registered => {
+                let since = gasho.time.now_ms()
+                let said = gasho.installer.take_over(layout, file, text, before, version, since, { f =>
+                    match try { gasho.installer.activate(f)? } {
+                        .Ok(_) => Option.None
+                        .Err(e) => Option.Some(e.message.clone())
+                    }
+                })?
+                for line in said { out_line(line) }
+                let trial_ms = gasho.selfupdate.trial_ms_of(gasho.c.env("GASHO_DAEMON_PROBATION_MS"))
+                let wait = gasho.installer.trial_wait_ms(trial_ms)
+                out_line("waiting for gasho-daemon $version to start and be confirmed (its trial takes ${trial_ms / 1000} s; up to ${wait / 1000} s)")
+                match gasho.installer.wait_for_trial(layout, before, version, since, wait) {
+                    .Some(.Confirmed) => out_line("gasho-daemon $version runs and is confirmed")
+                    .Some(.RolledBack(error)) => {
+                        let why = error ?? "no reason recorded".clone()
+                        out_line("gasho-daemon $version did not start well, so it went back to $before: $why")
+                        out_line("see the log: ${gasho.installer.log_hint(home)}")
+                        // The version before starts once the service manager starts it again (systemd waits 5 s).
+                        let _ = wait_listening(30000u64, true)
+                        code = gasho.installer.EXIT_ROLLED_BACK
+                    }
+                    .None => {
+                        out_line("gasho-daemon $version is not confirmed yet; it goes back to $before by itself if it does not start well. See the log: ${gasho.installer.log_hint(home)}")
+                        code = gasho.installer.EXIT_UNSETTLED
+                    }
+                }
+            }
+            _ => {
+                let wrote = gasho.installer.write_service_file(file, text)?
+                for line in wrote.said { out_line(line) }
+                match try { gasho.selfupdate.switch_to(layout, version)? } {
+                    .Ok(_) => {}
+                    .Err(e) => { fail gasho.installer.Bad { message: "${layout.current}: ${gasho.fsx.rust_error(e.kind)}" } }
+                }
+                if registered {
+                    gasho.installer.activate(file)?
+                    out_line("gasho-daemon $version runs as a service")
+                    let _ = wait_listening(15000u64, false)
+                } else {
+                    out_line("gasho-daemon $version is installed; register this machine to start it:\n  $command register --server http://<Gasho server>:7742 --code <code>")
+                }
+            }
+        }
+    } catch {
+        gasho.installer.Bad { message } => { fail Failed { message: message.clone() } }
+    }
+    linger_hint()
+    out_line("")
+    // What hooks install writes from now on: `current`'s gasho-daemon.
+    let hooks_program = gasho.install.lasting_program(gasho.install.Install.Managed { version: version.clone() }, layout)
+    let checks = doctor_checks(command, hooks_program)?
+    out_line(gasho.setup.format_checks(checks, version))
+    code
+}
+
+/// On macOS, the service's gasho-daemon runs from its copy at a path that stays across versions, for macOS to keep what
+/// the user allowed it (install::place_service_copy). launchd starts the copy itself, which becomes the version
+/// `current` links to (install::copy_start); an agent of the form before, until launchd loads it again, starts
+/// current's gasho-daemon, which puts a copy of itself there and runs it. Before the trial (start_on_trial): a start
+/// counted before it would be counted again by the copy, and taken for a failure. Returns only when it runs as it is.
+priv fn run_from_service_copy(layout: gasho.install.Layout) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let program = gasho.install.this_program()
+    if !gasho.install.is_service_copy(program, layout) {
+        match try { gasho.install.place_service_copy(program, layout)? } {
+            .Ok(placed) => if placed is .Some(copy) {
+                let e = exec_as_self(copy.clone(), .None)
+                gasho.util.log("could not run $copy: $e; running from the version's folder")
+            }
+            .Err(e) => gasho.util.log("could not copy gasho-daemon to ${layout.service_copy}: ${gasho.fsx.rust_error(e.kind)}; running from the version's folder")
+        }
+        return
+    }
+    let version = gasho.daemon.DAEMON_VERSION
+    match gasho.install.copy_start(layout, version) {
+        .Run => {}
+        .Replace(current) => {
+            match try { gasho.install.place_service_copy(current, layout)? } {
+                .Ok(_) => {
+                    let e = exec_as_self(layout.service_copy.clone(), .None)
+                    gasho.util.log("could not run ${layout.service_copy}: $e")
+                }
+                .Err(e) => gasho.util.log("could not copy $current to ${layout.service_copy}: ${gasho.fsx.rust_error(e.kind)}")
+            }
+            // From its version's folder: macOS still takes the copy for the program launchd started.
+            let e = exec_as_self(current.clone(), .None)
+            gasho.util.log("could not run $current: $e; running $version as it is")
+        }
+        .TypeScript(cli) => {
+            let e = exec_as_self(gasho.selfupdate.node_of(), .Some(cli.clone()))
+            gasho.util.log("could not run $cli on Node.js: $e; running $version as it is")
+        }
+    }
+}
+
+/// Replaces this process by `program` (with `first` and then this one's arguments); gives why it could not.
+priv fn exec_as_self(program: str, first: Option<str>) -> str needs { gasho.c.C, std.mem.Arena } {
+    let words: Vec<str> = [program.clone()]
+    if first is .Some(w) { words.push(w.clone()) }
+    gasho.tn.result_text(gasho.c.C.exec(std.bytes.of_str(std.text.join(words, "\0"))))
+}
+
+/// `doctor`'s checks, with `command` in its hints.
+priv fn doctor_checks(command: str, hooks_program: str) -> Vec<gasho.setup.Check> needs { std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let claude_bin = gasho.c.env("GASHO_CLAUDE_BIN") ?? "claude".clone()
+    let gh_bin = gasho.c.env("GASHO_GH_BIN") ?? "gh".clone()
+    let home = gasho.util.home_dir()
+    let claude_dir = match gasho.c.env("GASHO_CLAUDE_DIR") { .Some(d) => d.clone(), .None => gasho.util.join(home, ".claude") }
+    let settings_file = gasho.util.join(claude_dir, "settings.json")
+    let service_file = gasho.setup.service_file(home)
+    let node = gasho.selfupdate.node_of()
+    let host = gasho.terminals.native_host()
+    let hook_port = try { gasho.config.hook_port()? } catch {
+        gasho.config.Bad { message } => { fail Failed { message: message.clone() } }
+    }
+    let hook_socket = gasho.hooks.socket_of(state_dir(), hook_port)
+    let req = gasho.json.object_new()
+    req.set_str("op", "daemon.status")
+    let status: Option<gasho.json.Value> = match try gasho.control.request(gasho.control.socket_of(state_dir()), gasho.json.write(req), 5000u64) {
+        .Ok(v) => Option.Some(v.clone())
+        .Err(_) => Option.None
+    }
+    let input = gasho.setup.DoctorInput {
+        claude_bin: claude_bin,
+        gh_bin: gh_bin,
+        hook_port: hook_port,
+        hook_socket: hook_socket,
+        status: status,
+        settings_file: settings_file,
+        service_file: service_file,
+        command: command.clone(),
+        node: node,
+        terminal_host: host,
+        hooks_program: hooks_program.clone(),
+    }
+    let checks = gasho.setup.doctor(input)
+    checks.push(gasho.setup.modes_check(state_dir()))
+    let agy_bin = gasho.c.env_non_empty("GASHO_AGY_BIN") ?? "agy".clone()
+    let agy = gasho.fsx.is_file(agy_bin) || gasho.selfupdate.which(agy_bin).is_some()
+    if gasho.setup.agy_check(gasho.setup.agy_hooks_file(), state_dir(), hooks_program, agy, home) is .Some(c) {
+        checks.push(c)
+    }
+    checks
+}
+
+/// `doctor`: 1 when anything fails.
+priv fn doctor_command(install: gasho.install.Install, layout: gasho.install.Layout, command: str) -> u8 needs { std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let checks = doctor_checks(command, gasho.install.lasting_program(install, layout))?
+    out_line(gasho.setup.format_checks(checks, gasho.daemon.DAEMON_VERSION))
+    for c in checks {
+        if c.level == .Fail { return 1u8 }
+    }
+    0u8
+}
+
+/// `hooks print` and `hooks install`.
+priv fn hooks_command(args: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let port = try { gasho.config.hook_port()? } catch {
+        gasho.config.Bad { message } => { fail Failed { message: message.clone() } }
+    }
+    let layout = gasho.install.layout_of()
+    let install = gasho.install.this_install(layout)
+    let program = gasho.install.lasting_program(install, layout)
+    // A command of no program would fail at every hook.
+    if program.is_empty() { fail Failed { message: "could not tell where this gasho-daemon is, to write it into the hooks".clone() } }
+    let sub = if args.len() > 1 { args[1].clone() } else { "".clone() }
+    if sub == "print" {
+        let out = gasho.json.object_new()
+        out.set("hooks", gasho.hooks.hooks_config(program, port))
+        out_line(gasho.js.stringify_pretty(out))
+    } else if sub == "install" {
+        let file = match option(args, "--settings") {
+            .Some(f) => gasho.util.resolve(f)
+            .None => gasho.util.join(gasho.util.join(gasho.util.home_dir(), ".claude"), "settings.json")
+        }
+        let backup = try { gasho.hooks.install_hooks(file, program, port)? } catch {
+            gasho.hooks.HooksError { message } => { fail Failed { message: message.clone() } }
+        }
+        let said = if backup.is_empty() { "".clone() } else { " (backup: $backup)" }
+        out_line("installed Gasho hooks into $file$said")
+        // The hooks send the secret they find when they run, as a rule in daemon.env: Claude Code's environment seldom
+        // has it.
+        let secret = gasho.c.env_non_empty(gasho.hooks.SECRET_ENV)
+        match secret {
+            .None => out_line("note: ${gasho.hooks.SECRET_ENV} is not set, so the hooks send no secret")
+            .Some(s) => {
+                let env = gasho.util.join(state_dir(), "daemon.env")
+                if gasho.envfile.value_in(env, gasho.hooks.SECRET_ENV) != .Some(s.clone()) {
+                    out_line("note: the hooks send the ${gasho.hooks.SECRET_ENV} of $env when they run, and it is not there; write it there")
+                }
+            }
+        }
+    } else {
+        fail usage_error()
+    }
+}
+
+/// `update [VERSION]`.
+priv fn update_command_line(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let socket = gasho.control.socket_of(state_dir())
+    let releases = gasho.install.releases_base()
+    let settings = gasho.updatecli.Settings {
+        install_command: gasho.install.install_command(),
+        releases: releases.clone(),
+        log_hint: gasho.installer.log_hint(gasho.util.home_dir()),
+        poll_ms: 1000u64,
+        switch_wait_ms: gasho.updatecli.SWITCH_WAIT_MS,
+    }
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    provide { gasho.updatecli.UpdateIo.Live(socket, releases) } {
+        match try gasho.updatecli.update_command(rest, settings) {
+            .Ok(code) => code
+            .Err(e) => { fail Failed { message: e.message.clone() } }
+        }
+    }
+}
+
+/// The commands of this file: None for one that is not among them.
+priv fn setup_command(args: Vec<str>, env_code: Option<str>) -> Option<u8> needs { std.sys.Net, std.sys.Dns, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } fails { Failed } {
+    let name = if args.len() == 0 { "run".clone() } else { args[0].clone() }
+    let second = if args.len() > 1 { args[1].clone() } else { "".clone() }
+    let layout = gasho.install.layout_of()
+    let install = gasho.install.this_install(layout)
+    let command = gasho.install.command_of(install)
+    if name == "install" {
+        let rest: Vec<str> = []
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        return .Some(install_release(rest, env_code, layout)?)
+    }
+    if name == "doctor" { return .Some(doctor_command(install, layout, command)?) }
+    if name == "service" {
+        if second == "install" {
+            service_install(install, layout, command)?
+        } else if second == "print" {
+            let text = service_text(install, layout, command)?
+            let _ = try std.sys.Stdio.write_out(std.bytes.of_str(text))
+        } else {
+            fail usage_error()
+        }
+        return .Some(0u8)
+    }
+    if name == "update" { return .Some(update_command_line(args)?) }
+    .None
+}

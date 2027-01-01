@@ -32,3 +32,24 @@ test "where nothing was set the relay is on and codex acp is off and a change is
         assert read(dir) == defaults()
     }
 }
+
+// settings/tests.rs: what else the file has is kept.
+test "a setting it does not know is refused and what else the file has is kept" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-set-")?
+        defer t.close() catch { _ => {} }
+        let dir = t.path().clone()
+        std.sys.write_text("$dir/$FILE", "{\"later\": 3}")?
+        assert cmd(dir, ["on", "codex"]).contains("codex-acp")
+        assert cmd(dir, ["toggle", "codex-acp"]).starts_with("usage:")
+        assert cmd(dir, ["on", "codex-acp"]).contains("On にしました")
+        let kept = gasho.json.parse(std.sys.Fs.read_text("$dir/$FILE")?) catch { _ => gasho.json.Value.Null }
+        assert kept.i64_at("later") == .Some(3i64)
+        assert kept.get("codex-acp") is .Some(.Bool(true))
+        // A file that is not JSON leaves each setting as where nothing was set, and is not written over.
+        std.sys.write_text("$dir/$FILE", "not json")?
+        assert read(dir) == defaults()
+        assert cmd(dir, ["on", "acp-relay"]).contains("settings.json")
+        assert std.sys.Fs.read_text("$dir/$FILE")? == "not json"
+    }
+}

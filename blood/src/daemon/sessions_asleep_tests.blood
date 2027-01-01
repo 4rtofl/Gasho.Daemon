@@ -33,6 +33,8 @@ pub struct AsTerm {
     pub killed: Vec<str> = []
     pub started: Vec<gasho.terminals.TerminalStart> = []
     pub fail_start: bool = false
+    /// The next start fails, and those after it do not.
+    pub fail_once: bool = false
     pub procs: Vec<i64> = []
     /// What the screen shows in place of the prompt box drawn from the rest.
     pub screen: Option<str> = .None
@@ -45,6 +47,10 @@ pub struct AsTerm {
     pub folder: str = ""
     /// The id the Claude Codes it starts are listed under.
     pub listed_as: str = ""
+    /// The next Enter is held until its number (`holds` then) is among `released`.
+    pub hold_next: bool = false
+    pub holds: u64 = 0u64
+    pub released: Vec<u64> = []
 }
 
 pub fn as_row(pid: i64, id: str, folder: str) -> str needs { std.sys.Clock } {
@@ -74,6 +80,10 @@ priv fn as_screen_of(state: view std.sync.Shared<std.sync.Mutex<AsTerm>>) -> Opt
 priv fn as_key(mut t: AsTerm, k: str) -> bool needs { std.sys.Fs, gasho.c.C } {
     t.keys.push(k.clone())
     if k == "Esc" && t.esc is .Fails { return false }
+    // Taken by a Claude Code that waits for its usage limit: it no longer goes on by itself.
+    if k == "Esc" && t.esc is .Taken && t.footer.starts_with("  Usage limit reached") {
+        t.footer = "  ? for shortcuts".clone()
+    }
     if k == "Ctrl u" || k == "Backspace" {
         t.typed = "".clone()
     } else if k == "Enter" {
@@ -110,11 +120,25 @@ pub layer Tty.AsTermed(state: view std.sync.Shared<std.sync.Mutex<AsTerm>>): Tty
 
     fn keys(terminal: str, keys: Vec<str>) -> Result<(), str> {
         let ok = true
+        let held: u64 = 0u64
         std.sync.Shared.with_mutex(state, { mut t =>
             for k in keys {
                 if ok { ok = as_key(mut t, k) }
+                if ok && k == "Enter" && t.hold_next {
+                    t.hold_next = false
+                    t.holds += 1u64
+                    held = t.holds
+                }
             }
         })
+        let waited: u64 = 0u64
+        while held > 0u64 && waited < 4000u64 {
+            let free = false
+            std.sync.Shared.with_mutex(state, { mut t => free = t.released.contains(held) })
+            if free { break }
+            std.sys.Clock.sleep(std.time.millis(5i64))
+            waited += 1u64
+        }
         if ok { Result.Ok(()) } else { Result.Err("no terminal".clone()) }
     }
 
@@ -127,7 +151,8 @@ pub layer Tty.AsTermed(state: view std.sync.Shared<std.sync.Mutex<AsTerm>>): Tty
         let broken = false
         let dir = ""
         std.sync.Shared.with_mutex(state, { mut t =>
-            broken = t.fail_start
+            broken = t.fail_start || t.fail_once
+            t.fail_once = false
             dir = t.dir.clone()
         })
         if broken { return Result.Err("no terminal".clone()) }

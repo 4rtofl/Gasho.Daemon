@@ -187,7 +187,7 @@ pub fn settle_hibernated(
     let host = host_of(live, terminal)
     if match host { .Some(h) => h.0 != pid, .None => true } {
         if listed.is_empty() {
-            let env = claude_list_env(mut d)
+            let env = gasho.daemon.accounts.claude_list_env(d, .Some(claude_account_of(d, id)))
             listed.push(match try gasho.sessions.sessions.list_agents(d.cfg.claude_bin, env) {
                 .Ok(r) => .Some(move r)
                 .Err(_) => .None
@@ -217,12 +217,12 @@ pub fn track_hibernated(mut d: gasho.daemon.Daemon, session_id: str) needs { std
     let info = new_session(session_id, cwd)
     info.name = .Some(name)
     info.status = .Idle
-    info.github = github_of(mut d, cwd)
-    info.repos = repos_of(mut d, cwd)
-    info.worktree = worktree_of(mut d, cwd)
     match tracked_index(d, session_id) {
         .Some(t) => d.sessions.tracked[t] = move info
         .None => d.sessions.tracked.push(move info)
+    }
+    if tracked_index(d, session_id) is .Some(t) {
+        if !apply_folder(mut d, t) { d.sessions.folders_wanted.push(move cwd) }
     }
     d.sessions.launch.asleep.follow_wanted.push(session_id.clone())
 }
@@ -391,7 +391,7 @@ pub fn resume_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
     if k is .Some(k) {
         if d.sessions.managed.list[k].hibernated.is_some() {
             if account.is_some() {
-                match account_to_start(.None, account, .None) {
+                match account_to_start(d, .None, account, .None) {
                     .Ok(picked) => d.sessions.managed.list[k].account = .Some(picked.clone())
                     .Err(e) => {
                         answer_request(mut d, mut l, move to, failed(e))
@@ -441,29 +441,27 @@ pub fn switch_checked(mut d: gasho.daemon.Daemon, session_id: str, account: str)
     let k = match d.sessions.managed.find(session_id) { .Some(k) => k, .None => { return .Answer(failed(NOT_GASHOS)) } }
     let id = d.sessions.managed.list[k].session_id.clone()
     let had: Option<str> = match d.sessions.managed.list[k].account { .Some(a) => .Some(a.clone()), .None => .None }
-    let asleep = d.sessions.managed.list[k].hibernated.is_some()
     let from = claude_account_of(d, id)
     if from == account { return .Answer(failed(SAME_ACCOUNT)) }
-    match account_is_api(from) {
-        .Ok(true) => { return .Answer(failed(API_STAYS)) }
-        .Ok(false) => {}
-        .Err(e) => { return .Answer(failed(e)) }
-    }
-    if account_to_start(.None, .Some(account.clone()), .None) is .Err(e) { return .Answer(failed(e)) }
-    match account_logged_in(account) {
-        .Ok(true) => {}
-        .Ok(false) => { return .Answer(failed(NOT_LOGGED_IN)) }
-        .Err(e) => { return .Answer(failed(e)) }
-    }
+    if d.accounts.book.is_api(from) { return .Answer(failed(API_STAYS)) }
+    if account_to_start(d, .None, .Some(account.clone()), .None) is .Err(e) { return .Answer(failed(e)) }
+    // Whether it is logged in is asked of its CLI, on the switch's thread (switch_flow).
+    .Go { id: id, had: had }
+}
+
+/// The rest of the checks of session.switchAccount, once the account is known to be logged in: the answer, or None for
+/// a session that is hibernated and woken for the switch.
+pub fn switch_settled(mut d: gasho.daemon.Daemon, id: str, account: str) -> Option<gasho.proto.CommandResult> needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, gasho.c.C } {
     // Coming back already, it comes back with the account it read.
-    if is_waking(d, id) || is_hibernating(d, id) { return .Answer(failed(gasho.hibernate.SWITCH_IN_TURN)) }
+    if is_waking(d, id) || is_hibernating(d, id) { return .Some(failed(gasho.hibernate.SWITCH_IN_TURN)) }
     // Hibernated, it takes the account, and wakes with it the next time.
+    let asleep = match d.sessions.managed.index_of(id) { .Some(k) => d.sessions.managed.list[k].hibernated.is_some(), .None => false }
     if asleep {
         set_session_account(mut d, id, .Some(account.clone()))
         gasho.util.log("${session_label(d, id)} goes on with another account when it wakes")
-        return .Answer(asleep_result(id))
+        return .Some(asleep_result(id))
     }
-    .Go { id: id, had: had }
+    .None
 }
 
 /// The account a session runs with from now on, saved.

@@ -163,7 +163,7 @@ priv fn look(mut d: gasho.daemon.Daemon, move sessions: Vec<gasho.proto.SessionI
     d.plugins.wasm.world.home = gasho.util.home_dir()
 }
 
-priv fn look_now(mut d: gasho.daemon.Daemon) needs { gasho.c.C, std.mem.Arena } {
+priv fn look_now(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, gasho.c.C, std.mem.Arena } {
     if !d.plugins.wasm.any() { return }
     let sessions = gasho.daemon.sessions.plugin_sessions(mut d)
     look(mut d, move sessions)
@@ -186,6 +186,21 @@ pub fn after_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon
 }
 
 // ---- Sessions the components start (plugin_work.rs launch_for_plugin) --------------------------------------------------
+
+/// plugin_work.rs claude_lists: whether the default account's Claude Code offers the model (also when its list has not
+/// been read).
+priv fn claude_lists(d: gasho.daemon.Daemon, model: str) -> bool {
+    if gasho.sessions.model_catalog.alias(model).is_some() { return true }
+    match gasho.daemon.accounts.capability_catalog(d) {
+        .None => true
+        .Some(all) => {
+            for m in all {
+                if m.value == model { return true }
+            }
+            false
+        }
+    }
+}
 
 /// Starts a session for a plugin's component. A model and an effort level it does not set are those picked in Gasho's
 /// settings, as for the sessions a person starts; one of its own that does not work is told in the warning.
@@ -227,9 +242,11 @@ priv fn launch_for_plugin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho
             .Some(m) => if m == "default" {
                 .None
             } else {
-                // unported: the note for a model the default account's catalog does not have (accounts).
                 match gasho.daemon.sessions.launch_model(.Some(m.clone())) {
-                    .Some(x) => .Some(move x)
+                    .Some(x) => {
+                        if !claude_lists(d, m) { said.push("モデル「$m」は、この working server の Claude Code のモデルの一覧にありません。") }
+                        .Some(move x)
+                    }
                     .None => {
                         said.push("モデル「$m」は、Claude Code に渡せない名前のため、使わずに起動しました。")
                         default_model

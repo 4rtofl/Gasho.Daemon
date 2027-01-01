@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `doctor`'s check of Gasho's entry in agy's hooks file (agy_hooks.rs, the parts doctor reads).
+
+namespace gasho.setup
+
+/// The name of Gasho's entry in agy's hooks file.
+pub const AGY_HOOK_NAME: str = "gasho"
+/// Left in the daemon's state folder by `antigravity-hooks uninstall`.
+pub const AGY_OFF_FILE: str = "antigravity-hooks-off"
+
+/// The hooks file `doctor` reads: GASHO_AGY_HOOKS_FILE, else agy's global one.
+pub fn agy_hooks_file() -> str needs { gasho.c.C, std.mem.Arena } {
+    match gasho.c.env_non_empty("GASHO_AGY_HOOKS_FILE") {
+        .Some(f) => f
+        .None => gasho.util.join(gasho.util.join(gasho.util.join(gasho.util.home_dir(), ".gemini"), "config"), "hooks.json")
+    }
+}
+
+/// `file` as the messages show it: under the home folder, from `~`.
+priv fn agy_shown(file: str, home: str) -> str {
+    let under = "$home/"
+    if !home.is_empty() && file.starts_with(under) { "~/${file[under.len()..file.len()]}" } else { file.clone() }
+}
+
+/// Gasho's entry of the hooks file.
+priv fn agy_hook_entry(program: str) -> gasho.json.Value {
+    let words: Vec<str> = [program.clone(), "antigravity-hook".clone()]
+    let h = gasho.json.object_new()
+    h.set_str("type", "command")
+    h.set_str("command", gasho.session_args.command_of(words))
+    h.set("timeout", gasho.json.num(10))
+    let hooks: Vec<gasho.json.Value> = [h]
+    let group = gasho.json.object_new()
+    group.set_str("matcher", "write_file|edit_file")
+    group.set("hooks", gasho.json.Value.Arr(move hooks))
+    let groups: Vec<gasho.json.Value> = [group]
+    let entry = gasho.json.object_new()
+    entry.set("PreToolUse", gasho.json.Value.Arr(move groups))
+    entry
+}
+
+/// Whether two JSON values are equal, the order of an object's keys aside (serde_json's ==).
+pub fn same_json(a: gasho.json.Value, b: gasho.json.Value) -> bool {
+    match a {
+        .Arr(x) => match b {
+            .Arr(y) => {
+                if x.len() != y.len() { return false }
+                for i in 0..x.len() {
+                    if !same_json(x[i].clone(), y[i].clone()) { return false }
+                }
+                true
+            }
+            _ => false
+        }
+        .Obj(x) => match b {
+            .Obj(y) => {
+                let keys = gasho.js.keys(x)
+                if keys.len() != gasho.js.keys(y).len() { return false }
+                for k in keys {
+                    let other = match y.get_cloned(k) { .Some(v) => v, .None => { return false } }
+                    if !same_json(x.get_cloned(k) ?? gasho.json.Value.Null, other) { return false }
+                }
+                true
+            }
+            _ => false
+        }
+        _ => gasho.json.write(a) == gasho.json.write(b)
+    }
+}
+
+/// Gasho's entry in the hooks file.
+@derive(Copy, Eq)
+pub enum AgyEntry {
+    /// As `program` would write it.
+    Installed
+    /// Not there (nor the file).
+    Missing
+    /// Turned off (`"enabled": false`).
+    TurnedOff
+    /// There, but not as it would be written now (another program, an older form).
+    Other
+    /// The file is not a JSON object.
+    Unreadable
+}
+
+/// Gasho's entry in the hooks file (`text`: None when there is no file).
+pub fn agy_entry_of(text: Option<str>, program: str) -> AgyEntry {
+    let text = match text { .Some(t) => t.clone(), .None => { return .Missing } }
+    if gasho.js.trim(text).is_empty() { return .Missing }
+    let hooks = match try gasho.json.parse(text) {
+        .Ok(v) => if gasho.json.is_object(v) { v } else { return .Unreadable }
+        .Err(_) => { return .Unreadable }
+    }
+    match hooks.get(AGY_HOOK_NAME) {
+        .None => .Missing
+        .Some(e) => {
+            if same_json(e, agy_hook_entry(program)) {
+                .Installed
+            } else if e.get("enabled") is .Some(.Bool(false)) {
+                .TurnedOff
+            } else {
+                .Other
+            }
+        }
+    }
+}
+
+/// `doctor`'s check of the hook, when agy is there (`agy`) or the hooks file has Gasho's entry.
+pub fn agy_check(file: str, state_dir: str, program: str, agy: bool, home: str) -> Option<Check> needs { std.sys.Fs } {
+    let text = gasho.fsx.read_text(file)
+    let entry = agy_entry_of(text, program)
+    let removed = gasho.fsx.exists(gasho.util.join(state_dir, AGY_OFF_FILE))
+    if !agy && entry == .Missing { return .None }
+    let install: Option<str> = .Some("gasho-daemon antigravity-hooks install を実行してください".clone())
+    let shown = agy_shown(file, home)
+    let name = "Antigravity の hook"
+    .Some(match entry {
+        .Installed => check(.Ok, name, "$shown に入っています", .None)
+        .Missing => if removed {
+            check(.Warn, name, "外しています（antigravity-hooks uninstall）。セッションのフォルダーの外への書き込みに確認が出ません", install)
+        } else {
+            check(.Ok, name, "まだ入っていません。Antigravity のセッションを起動するときに入れます", .None)
+        }
+        .TurnedOff => check(.Warn, name, "$shown で切ってあります（enabled: false）。セッションのフォルダーの外への書き込みに確認が出ません", install)
+        .Other => check(.Warn, name, "$shown の gasho の項目が、今の gasho-daemon の書くものと違います", install)
+        .Unreadable => check(.Warn, name, "$shown が JSON のオブジェクトではないので、入れられません", .None)
+    })
+}

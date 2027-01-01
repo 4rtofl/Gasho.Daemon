@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A command run in a pseudo-terminal of its own, for a CLI that asks the person something only on a terminal
+// (accounts/pty.rs: Claude Code's `claude auth login`, which waits for the code its page shows). What it writes is
+// kept, at most MAX_OUTPUT. The thread of the login reads it (`step`).
+
+namespace gasho.accounts
+
+const MAX_OUTPUT: u64 = 262144u64
+
+pub struct Term {
+    fd: i32
+    pid: i32
+    out: std.bytes.Bytes
+    /// Its exit code (-1 when a signal ended it), once it ended.
+    exited: Option<i64>
+    closed: bool
+}
+
+/// Starts `file args…` with `env` alone ("NAME=value" each), in a session of its own whose terminal is a new
+/// pseudo-terminal, wide enough for a long URL to stay on one line (50 by 1000).
+pub fn start_term(file: str, args: Vec<str>, env: Vec<str>) -> Term needs { gasho.c.C } fails { Refused } {
+    let all: Vec<str> = [file.clone()]
+    for a in args { all.push(a.clone()) }
+    let spec = gasho.tn.Spec { cwd: "".clone(), failed: "".clone(), paths: gasho.tn.candidates(file, env), args: all, env: env.clone() }
+    let bytes = match try spec.encode() {
+        .Ok(b) => b
+        .Err(e) => { fail Refused { message: e.message.clone() } }
+    }
+    let pid: i32 = 0i32
+    let fd = gasho.c.C.pty_spawn(bytes, 1000u64, 50u64, mut pid)
+    if fd < 0 { fail Refused { message: gasho.tn.os_error(fd) } }
+    gasho.c.C.fd_nonblock(fd.to_i32(), 1u8)
+    Term { fd: fd.to_i32(), pid: pid, out: std.bytes.Bytes.new(), exited: .None, closed: false }
+}
+
+priv fn take_in(mut t: Term) needs { gasho.c.C } {
+    loop {
+        let buf: Vec<u8> = Vec.filled<u8>(4096, 0)
+        let n = gasho.c.C.fd_read(t.fd, mut buf)
+        if n > 0 {
+            if t.out.len() < MAX_OUTPUT { t.out.push_bytes(buf[0..n.to_u64()]) }
+        } else {
+            // 0 or EIO once no process has the terminal open.
+            if !gasho.tn.is_would_block(n) { t.closed = true }
+            return
+        }
+    }
+}
+
+/// Waits for at most `ms` for what it writes, and notes whether it has ended.
+pub fn Term.step(mut t: Term, ms: i64) needs { gasho.c.C, std.sys.Clock } {
+    if !t.closed {
+        let fds: Vec<i32> = [t.fd]
+        let events: Vec<i32> = [gasho.tn.READ]
+        let _ = gasho.c.C.poll(fds, mut events, ms)
+        take_in(mut t)
+    } else {
+        std.sys.Clock.sleep(std.time.millis(ms))
+    }
+    if t.exited.is_none() {
+        let status = gasho.c.C.waitpid(t.pid, 0u8)
+        if status != -2 {
+            t.exited = .Some(if status < 0 || status >= 65536 { -1i64 } else { status })
+            // What it wrote before it ended.
+            if !t.closed { take_in(mut t) }
+        }
+    }
+}
+
+/// What it wrote so far.
+pub fn Term.output(t: Term) -> str {
+    std.text.from_utf8_lossy(t.out.view_of())
+}
+
+pub fn Term.exit_code(t: Term) -> Option<i64> { t.exited }
+
+/// Types `bytes` into its terminal.
+pub fn Term.write(mut t: Term, bytes: [u8]) -> bool needs { gasho.c.C, std.sys.Clock } {
+    if t.exited.is_some() { return false }
+    let at: u64 = 0
+    let tries: u64 = 0
+    while at < bytes.len() && tries < 500 {
+        let n = gasho.c.C.fd_write(t.fd, bytes[at..bytes.len()])
+        if n > 0 {
+            at += n.to_u64()
+        } else if gasho.tn.is_would_block(n) {
+            tries += 1
+            std.sys.Clock.sleep(std.time.millis(10i64))
+        } else {
+            return false
+        }
+    }
+    at == bytes.len()
+}
+
+/// Stops it and what it started (its session's group), closes the terminal and has it reaped.
+pub fn Term.close(mut t: Term) needs { gasho.c.C } {
+    if t.exited.is_none() {
+        let _ = gasho.c.C.kill(-t.pid, 15i32)
+        gasho.c.C.reap_later(t.pid)
+        t.exited = .Some(-1i64)
+    }
+    if t.fd >= 0 {
+        gasho.c.C.fd_close(t.fd)
+        t.fd = -1i32
+    }
+    t.closed = true
+}

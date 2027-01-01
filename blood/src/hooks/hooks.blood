@@ -16,7 +16,9 @@ pub const MAX_BODY: u64 = 2097152
 /// A Unix socket's path is at most 103 bytes on macOS (107 on Linux).
 pub const MAX_SOCKET_PATH: u64 = 103
 
-pub const HOOK_EVENTS: [str; 9] = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "Notification", "Stop", "StopFailure"]
+/// Events Gasho registers. SessionStart is left out: new sessions are found through `claude agents --json`.
+/// PermissionRequest is held until it is answered, with a timeout of its own.
+pub const HOOK_EVENTS: [str; 9] = ["SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "Notification", "Stop", "StopFailure", "PermissionRequest"]
 
 /// The socket the hooks arrive on, in the state folder; its name has the port of the hooks' URL.
 pub fn socket_of(state_dir: str, port: u16) -> str needs { std.sys.Fs } {

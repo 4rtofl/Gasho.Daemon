@@ -1,0 +1,305 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The API connections (accounts/api.rs, 4rtofl/Gasho.Epic#715): an account of Claude Code that reaches an
+// Anthropic-compatible API at a URL with an API key, instead of a claude.ai login. `gasho-daemon account add-api` saves
+// one; its sessions run with the URL, the key and the model in their environment. The URL and the key stay on the
+// working server: accounts.json keeps the URL, a file of its own (accounts/api-keys/<id>, 0600) the key, and the Gasho
+// server is told only the name and the model.
+
+namespace gasho.accounts
+
+/// The longest name, in characters.
+pub const MAX_NAME: u64 = 64u64
+/// The longest model, in characters.
+pub const MAX_MODEL: u64 = 200u64
+/// The longest URL, in bytes.
+const MAX_URL: u64 = 2048u64
+/// The longest API key, in bytes.
+const MAX_KEY: u64 = 4096u64
+/// The most tokens of a context window an API connection may say.
+pub const MAX_CONTEXT_TOKENS: u64 = 100000000u64
+
+/// What accounts.json keeps of an API connection: all but its key.
+pub struct ApiConn {
+    pub name: str
+    pub url: str
+    pub model: str
+    pub context_tokens: Option<u64>
+}
+
+/// Checks what was given to add one (it comes from another process), as it is kept.
+pub fn checked_api(name: str, url: str, model: str, context_tokens: Option<u64>) -> ApiConn fails { Refused } {
+    let name = match text_of(name, MAX_NAME) {
+        .Some(n) => n
+        .None => { fail Refused { message: "名前は、制御文字を含まない 1〜$MAX_NAME 文字にしてください。" } }
+    }
+    let url = url_of(url)?
+    let model = match text_of(model, MAX_MODEL) {
+        .Some(m) => m
+        .None => { fail Refused { message: "モデル名は、制御文字を含まない 1〜$MAX_MODEL 文字にしてください。" } }
+    }
+    if context_tokens is .Some(n) {
+        if n == 0 || n > MAX_CONTEXT_TOKENS { fail Refused { message: "コンテキストのトークン数は、1〜$MAX_CONTEXT_TOKENS にしてください。" } }
+    }
+    ApiConn { name: name, url: url, model: model, context_tokens: context_tokens }
+}
+
+/// Whether what a file holds can be trusted.
+pub fn ApiConn.is_valid(c: ApiConn) -> bool {
+    match try { checked_api(c.name, c.url, c.model, c.context_tokens)? } {
+        .Ok(k) => k.name == c.name && k.url == c.url && k.model == c.model
+        .Err(_) => false
+    }
+}
+
+/// What its sessions run with besides CLAUDE_CONFIG_DIR: the URL, the key and the model for every model Claude Code may
+/// pick by itself (its subagents', its titles'), and the context window when it was given. "NAME=value" each.
+pub fn ApiConn.env(c: ApiConn, key: str) -> Vec<str> {
+    let env: Vec<str> = []
+    env.push("ANTHROPIC_BASE_URL=${c.url}")
+    env.push("ANTHROPIC_AUTH_TOKEN=$key")
+    for k in ["ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL"] {
+        env.push("$k=${c.model}")
+    }
+    if c.context_tokens is .Some(n) {
+        env.push("CLAUDE_CODE_MAX_CONTEXT_TOKENS=$n")
+        env.push("CLAUDE_CODE_AUTO_COMPACT_WINDOW=$n")
+    }
+    env
+}
+
+/// The logins gasho-daemon's own environment may hold, which a process for an API connection must not take: they would
+/// be sent to its URL, or win over its key.
+pub fn other_logins() -> Vec<str> { ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] }
+
+/// Whether `env` ("NAME=value" each) is an API connection's (it sets the URL).
+pub fn is_api_env(env: Vec<str>) -> bool {
+    for e in env {
+        if e.starts_with("ANTHROPIC_BASE_URL=") { return true }
+    }
+    false
+}
+
+priv fn chars_of(s: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(s) {
+        if b < 0x80u8 || b >= 0xc0u8 { n += 1 }
+    }
+    n
+}
+
+priv fn controls(s: str, spaces_too: bool) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 { return true }
+        if b == 0xc2u8 && i + 1 < s.len() && s.byte(i + 1) < 0xa0u8 { return true }
+        if spaces_too && white_len(s, i) > 0 { return true }
+        i += 1
+    }
+    false
+}
+
+/// A name or a model: trimmed, 1 to `max` characters, without control characters.
+priv fn text_of(text: str, max: u64) -> Option<str> {
+    let t = gasho.js.trim(text)
+    let n = chars_of(t)
+    if n >= 1 && n <= max && !controls(t, false) { .Some(t.clone()) } else { .None }
+}
+
+/// An API key as read from a file or standard input: without the line's end, and nothing but visible characters.
+pub fn key_of(text: str) -> str fails { Refused } {
+    let k = gasho.js.trim(text)
+    if k.is_empty() || k.len() > MAX_KEY || controls(k, true) {
+        fail Refused { message: "API キーは、空白と制御文字を含まない 1〜$MAX_KEY バイトの 1 行にしてください。" }
+    }
+    k.clone()
+}
+
+/// A URL its sessions may send the key to: https, or http to this machine, a private address or a Tailscale address
+/// (where nothing on the way reads it). Without a user name or password, which would be logged and shown with it.
+pub fn url_of(url: str) -> str fails { Refused } {
+    let url = gasho.js.trim(url)
+    if url.len() > MAX_URL || controls(url, true) { fail Refused { message: "URL が正しくありません。" } }
+    let https = false
+    let rest = "".clone()
+    if url.starts_with("https://") {
+        https = true
+        rest = url[8..url.len()].clone()
+    } else if url.starts_with("http://") {
+        rest = url[7..url.len()].clone()
+    } else {
+        fail Refused { message: "URL は https:// か http:// で始めてください。" }
+    }
+    let end: u64 = 0
+    while end < rest.len() && rest.byte(end) != '/' && rest.byte(end) != '?' && rest.byte(end) != '#' { end += 1 }
+    let authority = rest[0..end].clone()
+    if authority.contains("@") { fail Refused { message: "ユーザー名やパスワードを含む URL は使えません。" } }
+    let host = match host_of(authority) {
+        .Some(h) => h
+        .None => { fail Refused { message: "URL が正しくありません。" } }
+    }
+    if !https && !is_near(host) {
+        fail Refused { message: "http の URL は、このマシン・プライベートアドレス・Tailscale のアドレスだけに使えます。ほかは https にしてください。" }
+    }
+    url.clone()
+}
+
+/// The host of `host[:port]` (an IPv6 address in brackets), in lowercase.
+priv fn host_of(authority: str) -> Option<str> {
+    let host = "".clone()
+    let port: Option<str> = .None
+    if authority.starts_with("[") {
+        let r = authority[1..authority.len()].clone()
+        let end: u64 = match try r.find("]") { .Ok(n) => n, .Err(_) => { return .None } }
+        host = r[0..end].clone()
+        let after = r[end + 1..r.len()].clone()
+        if after.starts_with(":") { port = .Some(after[1..after.len()].clone()) }
+    } else {
+        let colon: Option<u64> = .None
+        for i in 0..authority.len() {
+            if authority.byte(i) == ':' { colon = .Some(i) }
+        }
+        match colon {
+            .Some(i) => {
+                host = authority[0..i].clone()
+                port = .Some(authority[i + 1..authority.len()].clone())
+            }
+            .None => host = authority.clone()
+        }
+    }
+    if port is .Some(p) {
+        if p.is_empty() || p.len() > 5 { return .None }
+        for b in std.bytes.of_str(p) {
+            if b < '0' || b > '9' { return .None }
+        }
+    }
+    let host = std.text.ascii_lower_str(host)
+    if host.is_empty() { return .None }
+    if parse_v4(host).is_some() || parse_v6(host).is_some() { return .Some(host) }
+    for b in std.bytes.of_str(host) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
+        if !ok { return .None }
+    }
+    .Some(host)
+}
+
+/// An IPv4 address (four decimal numbers, no leading zeros), as Rust parses one.
+priv fn parse_v4(s: str) -> Option<Vec<u64>> {
+    let parts = s.split(".")
+    if parts.len() != 4 { return .None }
+    let out: Vec<u64> = []
+    for p in parts {
+        if p.is_empty() || p.len() > 3 || (p.len() > 1 && p.byte(0) == '0') { return .None }
+        let n: u64 = 0
+        for b in std.bytes.of_str(p) {
+            if b < '0' || b > '9' { return .None }
+            n = n * 10 + (b - '0').to_u64()
+        }
+        if n > 255 { return .None }
+        out.push(n)
+    }
+    .Some(out)
+}
+
+priv fn hex_group(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 4 { return .None }
+    let n: u64 = 0
+    for b in std.bytes.of_str(s) {
+        let d: u64 = 0
+        if b >= '0' && b <= '9' {
+            d = (b - '0').to_u64()
+        } else if b >= 'a' && b <= 'f' {
+            d = (b - 'a').to_u64() + 10
+        } else if b >= 'A' && b <= 'F' {
+            d = (b - 'A').to_u64() + 10
+        } else {
+            return .None
+        }
+        n = n * 16 + d
+    }
+    .Some(n)
+}
+
+/// The groups of one side of "::" (the last may be an IPv4 address, two groups).
+priv fn groups_of(s: str, v4_allowed: bool) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    if s.is_empty() { return .Some(out) }
+    let parts = s.split(":")
+    for i in 0..parts.len() {
+        if v4_allowed && i + 1 == parts.len() && parts[i].contains(".") {
+            let a = match parse_v4(parts[i]) { .Some(a) => a, .None => { return .None } }
+            out.push(a[0] * 256 + a[1])
+            out.push(a[2] * 256 + a[3])
+        } else {
+            match hex_group(parts[i]) {
+                .Some(g) => out.push(g)
+                .None => { return .None }
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// An IPv6 address, its 8 groups.
+priv fn parse_v6(s: str) -> Option<Vec<u64>> {
+    if !s.contains(":") { return .None }
+    match try s.find("::") {
+        .Ok(at) => {
+            let head = match groups_of(s[0..at].clone(), false) { .Some(h) => h, .None => { return .None } }
+            let tail = match groups_of(s[at + 2..s.len()].clone(), true) { .Some(t) => t, .None => { return .None } }
+            if head.len() + tail.len() > 7 { return .None }
+            let out: Vec<u64> = []
+            for g in head { out.push(g) }
+            let fill = 8 - head.len() - tail.len()
+            for _ in 0..fill { out.push(0u64) }
+            for g in tail { out.push(g) }
+            .Some(out)
+        }
+        .Err(_) => {
+            let all = match groups_of(s, true) { .Some(a) => a, .None => { return .None } }
+            if all.len() == 8 { .Some(all) } else { .None }
+        }
+    }
+}
+
+/// This machine, a private address, or one of Tailscale's (its addresses, and the names of its MagicDNS).
+priv fn is_near(host: str) -> bool {
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".ts.net") { return true }
+    if parse_v4(host) is .Some(a) { return near_v4(a[0], a[1]) }
+    match parse_v6(host) {
+        .Some(g) => {
+            let mapped = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0xffffu64
+            if mapped { return near_v4(g[6] / 256, g[6] % 256) }
+            let loopback = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0 && g[7] == 1
+            // Unique local (fc00::/7, Tailscale's fd7a:115c:a1e0::/48 among them).
+            loopback || (g[0] & 0xfe00u64) == 0xfc00u64
+        }
+        .None => false
+    }
+}
+
+priv fn near_v4(a: u64, b: u64) -> bool {
+    // Tailscale's addresses are in 100.64.0.0/10.
+    let tailscale = a == 100 && (b & 0xc0u64) == 64
+    a == 127 || a == 10 || (a == 172 && b >= 16 && b < 32) || (a == 192 && b == 168) || tailscale
+}
+
+/// Writes the key of an API connection into a file only its owner can read, replacing what was there.
+pub fn write_key(file: str, key: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    gasho.fsx.make_dirs(gasho.util.parent(file), 448u32)?
+    let text = "$key\n"
+    std.sys.Fs.remove(file) catch { _ => {} }
+    gasho.fsx.write_new(file, std.bytes.of_str(text), 384u32)?
+    if (try std.ffi.CStr.from_str(file)) is .Ok(c) {
+        let _ = gasho.c.C.chmod(c, 384u32)
+    }
+}
+
+/// The key kept in `file`.
+pub fn read_key(file: str) -> Option<str> needs { std.sys.Fs } {
+    let text = match gasho.fsx.read_text(file) { .Some(t) => t, .None => { return .None } }
+    match try { key_of(text)? } { .Ok(k) => .Some(k.clone()), .Err(_) => .None }
+}

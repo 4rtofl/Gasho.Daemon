@@ -119,7 +119,7 @@ priv fn run_place(s: State, serial: u64, id: i64) -> Option<u64> {
 }
 
 /// Starts what the daemon part asked for; its end is told with run.exit, also when it does not start.
-fn run_start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, r: gasho.proto.FromHostRun) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+fn run_start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, r: gasho.proto.FromHostRun) needs { std.sys.Random, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } {
     let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
     let plugin = d.plugins.procs[at].plugin.clone()
     let same = run_place(d.plugins, serial, r.id) is .Some(_)

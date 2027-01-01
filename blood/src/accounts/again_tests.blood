@@ -1,0 +1,513 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// accounts/tests/again.rs: logging in to an account that is listed already (4rtofl/Gasho.Epic#1446): its row's login is
+// renewed, and no row is added.
+
+namespace gasho.accounts
+
+priv fn ag_status(b: Book, agent: Agent, id: str) -> gasho.proto.AgentStatus { t_row(b, agent, id).status }
+
+priv fn ag_added(b: Book, agent: Agent) -> str { std.text.join(t_added(b, agent), " ") }
+
+/// The folders kept for the accounts of `agent`, links left out.
+priv fn ag_folders(t: Setup, agent: Agent) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    match try { std.sys.Fs.list(t.path("state/accounts/${agent.name()}"))? } {
+        .Ok(l) => for e in l { if e.kind == std.sys.FileKind.Dir { names.push("${e.name}") } }
+        .Err(_) => {}
+    }
+    names.sort()
+    std.text.join(names, " ")
+}
+
+/// Logs in to Claude Code's account `account` of the organization `org`, always with the same email address.
+priv fn ag_claude_in(mut t: Setup, account: str, org: str, token: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+    t_claude_in(mut t, "id:$account:$org:$token")?
+}
+
+/// The login a session of Claude Code started now with the account `id` has, as its CLI finds it.
+priv fn ag_claude_login(t: Setup, b: Book, id: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let env = b.prepare(.Claude, id)
+    let args: Vec<str> = ["auth".clone(), "token".clone()]
+    match try { account_command(t.path("bin/claude"), args, env)? } {
+        .Ok(o) => o.clone()
+        .Err(_) => "".clone()
+    }
+}
+
+/// "home" of Claude Code, logged in to the account `account` of the organization `org`.
+priv fn ag_home_is(t: Setup, account: str, org: str) needs { std.sys.Fs } {
+    t_write(t.path(".claude.json"), "{\"oauthAccount\":{\"emailAddress\":\"same@example.com\",\"accountUuid\":\"$account\",\"organizationUuid\":\"$org\"}}")
+}
+
+/// Logs in to Codex with what `auth` holds, and waits until the login is over.
+priv fn ag_codex_in(mut t: Setup, auth: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let _ = try std.sys.Fs.remove(t.path("bin/approve"))
+    let u = t_login_start(mut t.book, .Codex)?
+    // In one step: the fake reads it as soon as it is there.
+    t_write(t.path("bin/approving"), auth)
+    if try { std.sys.Fs.rename(t.path("bin/approving"), t.path("bin/approve"))? } is .Ok(_) {} else { assert false }
+    assert t_approved(mut t.book, mut u) is .Ok(_)
+    t_end(move u)
+    assert t_listed(t.book, .Codex).login.is_none()
+}
+
+priv fn ag_codex_auth(user: str, workspace: str, token: str) -> str {
+    "{\"token\":\"$token\",\"user\":\"$user\",\"workspace\":\"$workspace\"}"
+}
+
+priv fn ag_codex_login(t: Setup, id: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    t_read("${t.book.dir(.Codex, id)}/auth.json")
+}
+
+priv fn ag_agy_token(t: Setup, id: str) -> str needs { gasho.c.C, std.mem.Arena } {
+    "${t.book.dir(.Antigravity, id)}/.gemini/antigravity-cli/antigravity-oauth-token"
+}
+
+/// The CLIs were never asked to log out: that could end the login of the row kept.
+priv fn ag_nothing_was_logged_out(t: Setup) needs { std.sys.Fs } {
+    for c in t_calls(t, "claude") { assert !c.starts_with("auth logout") }
+    for c in t_calls(t, "agy") { assert !c.starts_with("logout") }
+}
+
+priv fn ag_logged_in(t: Setup, b: Book, agent: Agent, id: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    logged_in(b.o, agent, b.row(agent, id))
+}
+
+// Rust: accounts::tests::again::logging_in_again_to_an_added_claude_account_renews_its_login_and_adds_no_row
+test "logging in again to an added claude account renews its login and adds no row" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-old")? is .Ok(_)
+        let rows = ag_added(t.book, .Claude)
+        let id = t_added(t.book, .Claude)[0].clone()
+        // What sessions running since before have for a folder.
+        let before = t.book.env(.Claude, id)
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-new")? is .Ok(_)
+        assert ag_added(t.book, .Claude) == rows
+        assert ag_status(t.book, .Claude, id) == .Available
+        assert t_listed(t.book, .Claude).login.is_none()
+        assert ag_claude_login(t, t.book, id).contains("token-new")
+        assert ag_logged_in(t, t.book, .Claude, id)
+        // They have the new login too, and their folder is there.
+        let theirs = t_read("${before[0]["CLAUDE_CONFIG_DIR=".len()..before[0].len()]}/.credentials.json")
+        assert theirs.contains("token-new")
+        assert ag_folders(t, .Claude) == rows
+        ag_nothing_was_logged_out(t)
+        // So it is once gasho-daemon starts again.
+        let again = t.reload()
+        assert ag_claude_login(t, again, id).contains("token-new")
+        assert ag_logged_in(t, again, .Claude, id)
+        assert ag_folders(t, .Claude) == rows
+    }
+}
+
+priv fn ag_kept(t: Setup, b: Book, id: str, other: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    assert b.default_id(.Claude) == id
+    assert b.cvp(id) && !b.cvp(other) && !b.cvp(HOME)
+    // A session keeps its account by its id: the same one, still there, with a login that works.
+    assert b.has(.Claude, id)
+    assert (try { b.usable(.Claude, id)? }) is .Ok(_)
+    assert ag_claude_login(t, b, id).contains("token-new")
+    assert ag_claude_login(t, b, other).contains("token-2")
+}
+
+// Rust: accounts::tests::again::logging_in_again_keeps_the_default_the_cvp_setting_and_the_account_of_the_sessions
+test "logging in again keeps the default the cvp setting and the account of the sessions" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-1")? is .Ok(_)
+        assert ag_claude_in(mut t, "acc-2", "org-1", "token-2")? is .Ok(_)
+        let rows = ag_added(t.book, .Claude)
+        let id = t_added(t.book, .Claude)[0].clone()
+        let other = t_added(t.book, .Claude)[1].clone()
+        assert t_set_default(mut t.book, .Claude, id) is .Ok(_)
+        let saved = t_read(t.path("state/accounts.json")).replace("\"claude\": {", "\"claude\": {\"cvp\":[\"$id\"],")
+        t_write(t.path("state/accounts.json"), saved)
+        t.book = t.reload()
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-new")? is .Ok(_)
+        ag_kept(t, t.book, id, other)
+        ag_kept(t, t.reload(), id, other)
+        assert ag_added(t.book, .Claude) == rows
+    }
+}
+
+priv fn ag_json(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => .Null
+    }
+}
+
+priv fn ag_str(v: gasho.json.Value, k: str, k2: str) -> str {
+    match v.get(k) {
+        .Some(o) => match o.get(k2) {
+            .Some(x) => match x.as_str() { .Some(s) => s.clone(), .None => "".clone() }
+            .None => "".clone()
+        }
+        .None => "".clone()
+    }
+}
+
+// Rust: accounts::tests::again::logging_in_again_keeps_what_the_rows_claude_json_has_and_takes_the_plan_it_shows
+test "logging in again keeps what the rows claude json has and takes the plan it shows" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-old")? is .Ok(_)
+        let id = t_added(t.book, .Claude)[0].clone()
+        let file = t.book.claude_json(id)
+        let projects = "{\"/work\":{\"hasTrustDialogAccepted\":true}}"
+        let own = t_read(file).replace("\"oauthAccount\":{", "\"projects\":$projects,\"oauthAccount\":{").replace("\"planDisplayName\":\"Ultra\"", "\"planDisplayName\":\"Max\"")
+        t_write(file, own)
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-new")? is .Ok(_)
+        let now = ag_json(t_read(file))
+        assert match now.get("projects") { .Some(p) => p.same(ag_json(projects)), .None => false }
+        assert ag_str(now, "oauthAccount", "planDisplayName") == "Ultra"
+        assert t_mode(file) == 384u32
+    }
+}
+
+// Rust: accounts::tests::again::logging_in_to_the_claude_account_of_home_adds_no_row_and_leaves_home_as_it_was
+test "logging in to the claude account of home adds no row and leaves home as it was" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        ag_home_is(t, "acc-1", "org-1")
+        let credentials = t_read(t.path("claude-home/.credentials.json"))
+        let claude_json = t_read(t.path(".claude.json"))
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-new")? is .Ok(_)
+        assert t_added(t.book, .Claude).is_empty()
+        assert t_listed(t.book, .Claude).login.is_none()
+        assert t_read(t.path("claude-home/.credentials.json")) == credentials
+        assert t_read(t.path(".claude.json")) == claude_json
+        assert ag_logged_in(t, t.book, .Claude, HOME)
+        assert ag_folders(t, .Claude) == ""
+        ag_nothing_was_logged_out(t)
+        // Once home is logged out, the login is not thrown away: home is the person's, and is not written.
+        std.sys.Fs.remove(t.path("claude-home/.credentials.json"))?
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-new")? is .Ok(_)
+        let rows = t_added(t.book, .Claude)
+        assert rows.len() == 1
+        assert ag_claude_login(t, t.book, rows[0]).contains("token-new")
+        assert !there(t.path("claude-home/.credentials.json"))
+    }
+}
+
+// Rust: accounts::tests::again::a_claude_account_of_another_organization_or_person_with_the_same_email_address_is_a_row_of_its_own
+test "a claude account of another organization or person with the same email address is a row of its own" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        ag_home_is(t, "acc-1", "org-home")
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-1")? is .Ok(_)
+        assert ag_claude_in(mut t, "acc-1", "org-2", "token-2")? is .Ok(_)
+        assert ag_claude_in(mut t, "acc-2", "org-1", "token-3")? is .Ok(_)
+        let rows = t_added(t.book, .Claude)
+        assert rows.len() == 3
+        let accounts = t_listed(t.book, .Claude).accounts
+        for i in 1..4 { assert accounts[i].email == .Some("same@example.com".clone()) }
+        for i in 0..3 {
+            assert ag_claude_login(t, t.book, rows[i]).contains("token-${i + 1}")
+        }
+    }
+}
+
+// Rust: accounts::tests::again::a_login_whose_account_cannot_be_told_is_a_row_of_its_own
+test "a login whose account cannot be told is a row of its own" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        // Claude Code without the ids in its .claude.json, or with one of the two only.
+        for code in ["good1", "good1", "id:acc-1::token", "id:acc-1::token"] {
+            assert t_claude_in(mut t, code)? is .Ok(_)
+        }
+        assert t_added(t.book, .Claude).len() == 4
+        // A row whose own .claude.json cannot be read, and which was saved without the account's ids.
+        t_write(t.path(".claude.json"), "not JSON")
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-1")? is .Ok(_)
+        assert t_added(t.book, .Claude).len() == 5
+        // Codex before it told the ids.
+        ag_codex_in(mut t, "{\"token\":\"a\"}")?
+        ag_codex_in(mut t, "{\"token\":\"b\"}")?
+        assert t_added(t.book, .Codex).len() == 2
+    }
+}
+
+// Rust: accounts::tests::again::logging_in_again_to_an_added_codex_account_renews_its_login_and_adds_no_row
+test "logging in again to an added codex account renews its login and adds no row" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        ag_codex_in(mut t, ag_codex_auth("user-1", "ws-1", "token-old"))?
+        let rows = ag_added(t.book, .Codex)
+        let id = t_added(t.book, .Codex)[0].clone()
+        assert t_set_default(mut t.book, .Codex, id) is .Ok(_)
+        ag_codex_in(mut t, ag_codex_auth("user-1", "ws-1", "token-new"))?
+        assert ag_added(t.book, .Codex) == rows
+        assert t.book.default_id(.Codex) == id
+        assert ag_status(t.book, .Codex, id) == .Available
+        assert ag_codex_login(t, id).contains("token-new")
+        assert ag_folders(t, .Codex) == rows
+        // Codex tells nothing of a login it no longer takes: the row is known by what it was logged in to.
+        t_write("${t.book.dir(.Codex, id)}/auth.json", "{\"token\":\"expired\"}")
+        ag_codex_in(mut t, ag_codex_auth("user-1", "ws-1", "token-newer"))?
+        assert ag_added(t.book, .Codex) == rows
+        assert ag_codex_login(t, id).contains("token-newer")
+        // Another workspace of the same person, and another person of the same workspace, with the same email address.
+        ag_codex_in(mut t, ag_codex_auth("user-1", "ws-2", "token-2"))?
+        ag_codex_in(mut t, ag_codex_auth("user-2", "ws-1", "token-3"))?
+        assert t_added(t.book, .Codex).len() == 3
+        assert ag_codex_login(t, id).contains("token-newer")
+    }
+}
+
+// Rust: accounts::tests::again::logging_in_to_the_codex_account_of_home_adds_no_row_and_leaves_home_as_it_was
+test "logging in to the codex account of home adds no row and leaves home as it was" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let home = ag_codex_auth("user-1", "ws-1", "token-home")
+        t_write(t.path("codex-home/auth.json"), home)
+        ag_codex_in(mut t, ag_codex_auth("user-1", "ws-1", "token-new"))?
+        assert t_added(t.book, .Codex).is_empty()
+        assert t_read(t.path("codex-home/auth.json")) == home
+        assert ag_logged_in(t, t.book, .Codex, HOME)
+        assert ag_folders(t, .Codex) == ""
+    }
+}
+
+// Rust: accounts::tests::again::logging_in_again_to_an_added_antigravity_account_renews_its_login_and_adds_no_row
+test "logging in again to an added antigravity account renews its login and adds no row" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let id = t_agy_in(mut t, "good-one")?
+        let rows = ag_added(t.book, .Antigravity)
+        t_write(ag_agy_token(t, id), "{\"email\":\"good-one@example.com\",\"token\":\"token-old\"}")
+        assert t_agy_in(mut t, "good-one")? == id
+        assert ag_added(t.book, .Antigravity) == rows
+        assert ag_status(t.book, .Antigravity, id) == .Available
+        assert t_read(ag_agy_token(t, id)).contains(T_SECRET)
+        assert ag_folders(t, .Antigravity) == rows
+        // Its login gone, agy no longer tells whose it was.
+        std.sys.Fs.remove(ag_agy_token(t, id))?
+        assert t_agy_in(mut t, "good-one")? == id
+        assert ag_logged_in(t, t.book, .Antigravity, id)
+        ag_nothing_was_logged_out(t)
+        assert t_agy_in(mut t, "good-two")? != id
+    }
+}
+
+/// The id of the login of Antigravity with `code`, when it adds no row: the row renewed, as the listed one.
+priv fn ag_agy_home(mut t: Setup, code: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let u = t_login_start(mut t.book, .Antigravity)?
+    assert t_code(mut t.book, mut u, code) is .Ok(_)
+    t_end(move u)
+}
+
+// Rust: accounts::tests::again::logging_in_to_the_antigravity_account_of_home_adds_no_row_and_leaves_home_as_it_was
+test "logging in to the antigravity account of home adds no row and leaves home as it was" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let home = "{\"email\":\"good-home@example.com\",\"token\":\"token-home\"}"
+        t_write(ag_agy_token(t, HOME), home)
+        ag_agy_home(mut t, "good-home")?
+        assert t_added(t.book, .Antigravity).is_empty()
+        assert t_read(ag_agy_token(t, HOME)) == home
+        assert ag_logged_in(t, t.book, .Antigravity, HOME)
+        assert ag_folders(t, .Antigravity) == ""
+        ag_nothing_was_logged_out(t)
+    }
+}
+
+const AG_A: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+const AG_B: str = "6f9619ff-8b86-d011-b42d-00c04fc964ff"
+
+/// accounts.json of an older gasho-daemon, which added a row for each login: two rows of one account.
+// Rust: accounts::tests::again::with_two_rows_of_an_account_the_one_logged_out_is_renewed_else_the_default
+test "with two rows of an account the one logged out is renewed else the default" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        for id in [AG_A, AG_B] {
+            let dir = t.path("state/accounts/claude/$id")
+            t_mkdirs(dir)
+            t_write("$dir/.claude.json", "{\"oauthAccount\":{\"accountUuid\":\"acc-1\",\"organizationUuid\":\"org-1\"}}")
+            t_write("$dir/.credentials.json", "{\"email\":\"same@example.com\",\"accessToken\":\"token-$id\"}")
+        }
+        t_write(t.path("state/accounts.json"), "{\"claude\":{\"default\":\"$AG_B\",\"accounts\":[\"$AG_A\",\"$AG_B\"]}}")
+        t.book = t.reload()
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-new")? is .Ok(_)
+        assert ag_added(t.book, .Claude) == "$AG_A $AG_B"
+        assert ag_claude_login(t, t.book, AG_A).contains("token-$AG_A")
+        assert ag_claude_login(t, t.book, AG_B).contains("token-new")
+        std.sys.Fs.remove(t.path("state/accounts/claude/$AG_A/.credentials.json"))?
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-newer")? is .Ok(_)
+        assert ag_added(t.book, .Claude) == "$AG_A $AG_B"
+        assert ag_claude_login(t, t.book, AG_A).contains("token-newer")
+        assert ag_claude_login(t, t.book, AG_B).contains("token-new\"")
+    }
+}
+
+/// macOS: Claude Code keeps an account's login in a Keychain item named after the text of CLAUDE_CONFIG_DIR, not in its
+/// folder.
+// Rust: accounts::tests::again::a_claude_login_kept_out_of_its_folder_is_renewed_too_and_logging_out_takes_all_of_it_away
+test "a claude login kept out of its folder is renewed too and logging out takes all of it away" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let keychain = t.path("bin/keychain")
+        t_mkdirs(keychain)
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-old")? is .Ok(_)
+        let rows = ag_added(t.book, .Claude)
+        let id = t_added(t.book, .Claude)[0].clone()
+        let file = t.book.claude_json(id)
+        for token in ["token-new", "token-newer"] {
+            assert ag_claude_in(mut t, "acc-1", "org-1", token)? is .Ok(_)
+            assert ag_added(t.book, .Claude) == rows
+            assert ag_status(t.book, .Claude, id) == .Available
+            assert ag_claude_login(t, t.book, id).contains(token)
+            assert ag_logged_in(t, t.book, .Claude, id)
+            // The same folder, whatever it is called.
+            let env = t.book.prepare(.Claude, id)
+            let named = "${env[0]["CLAUDE_CONFIG_DIR=".len()..env[0].len()]}/.claude.json"
+            match try { (std.sys.Fs.resolve(named)?, std.sys.Fs.resolve(file)?) } {
+                .Ok(both) => assert "${both.0}" == "${both.1}"
+                .Err(_) => assert false
+            }
+            assert ag_folders(t, .Claude) == rows
+            assert ag_claude_login(t, t.reload(), id).contains(token)
+        }
+        ag_nothing_was_logged_out(t)
+        // Logged out, no login of it is left, nor any name of its folder.
+        assert ag_count(keychain) == 3u64
+        assert t_logout(mut t.book, .Claude, id) is .Ok(_)
+        assert ag_count(keychain) == 0u64
+        assert ag_count(t.path("state/accounts/claude")) == 0u64
+    }
+}
+
+priv fn ag_count(path: str) -> u64 needs { std.sys.Fs } {
+    match try { std.sys.Fs.list(path)? } {
+        .Ok(l) => l.len()
+        .Err(_) => 0u64
+    }
+}
+
+// Rust: accounts::tests::again::a_renewal_that_cannot_be_saved_leaves_the_row_its_login
+test "a renewal that cannot be saved leaves the row its login" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        t_mkdirs(t.path("bin/keychain"))
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-old")? is .Ok(_)
+        let rows = ag_added(t.book, .Claude)
+        let id = t_added(t.book, .Claude)[0].clone()
+        // accounts.json cannot be written.
+        t_mkdirs(t.path("state/accounts.json.tmp"))
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-new")? is .Err(_)
+        assert ag_added(t.book, .Claude) == rows
+        assert ag_claude_login(t, t.book, id).contains("token-old")
+        assert ag_logged_in(t, t.book, .Claude, id)
+        let again = t.reload()
+        assert ag_claude_login(t, again, id).contains("token-old")
+        assert ag_logged_in(t, again, .Claude, id)
+        match t_listed(t.book, .Claude).login {
+            .Some(failed) => {
+                assert failed.error.is_some()
+                let lid: str = failed.login_id.clone()
+                assert (try { t.book.login_cancel(lid)? }) is .Ok(_)
+            }
+            .None => assert false
+        }
+        assert ag_folders(t, .Claude) == rows
+        assert ag_claude_login(t, t.book, id).contains("token-old")
+    }
+}
+
+/// The account `id` added from Gasho is offered `models` from now on ("": Claude Code does not answer).
+priv fn ag_row_offered(t: Setup, id: str, models: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    // The fake finds them by the name its folder is given by now (on macOS, another one after a renewal).
+    let env = t.book.env(.Claude, id)
+    let dir: str = env[0]["CLAUDE_CONFIG_DIR=".len()..env[0].len()].clone()
+    let parts = dir.split("/")
+    let file = "$dir/models-${parts[parts.len() - 1]}.jsonl"
+    if models.is_empty() {
+        let _ = try std.sys.Fs.remove(file)
+    } else {
+        t_write(file, "${gasho.sessions.model_catalog.reply(models)}\n")
+    }
+}
+
+/// How many times Claude Code was asked for the models of an account added from Gasho.
+priv fn ag_reads_of_rows(t: Setup) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0u64
+    for c in t_calls(t, "claude") {
+        if c.starts_with("-p --input-format|") && !c.ends_with("|none") { n += 1u64 }
+    }
+    n
+}
+
+// Rust: accounts::tests::again::logging_in_again_has_the_models_read_again_at_once_and_the_cvp_judged_by_them
+test "logging in again has the models read again at once and the cvp judged by them" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-old")? is .Ok(_)
+        let id = t_added(t.book, .Claude)[0].clone()
+        ag_row_offered(t, id, T_WITHOUT_MYTHOS)
+        let _ = t_read_models(mut t.book, T_NOW)
+        assert t_cvp(t.book, id) == .Some(false)
+        // The same email address and plan, a moment later.
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-new")? is .Ok(_)
+        ag_row_offered(t, id, gasho.sessions.model_catalog.models_2_1_353())
+        assert t_read_models(mut t.book, T_NOW + 1)
+        assert t_cvp(t.book, id) == .Some(true)
+        assert t_saved_cvp(t) == "[\"$id\"]"
+        // Once: then a day later, as before.
+        let reads = ag_reads_of_rows(t)
+        assert !t_read_models(mut t.book, T_NOW + 2)
+        assert ag_reads_of_rows(t) == reads
+        // Its login over, it is out; logged in again, it is judged again.
+        std.sys.Fs.remove("${t.book.dir(.Claude, id)}/.credentials.json")?
+        assert t_read_models(mut t.book, T_NOW + 3)
+        assert t_cvp(t.book, id) == .Some(false)
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-newer")? is .Ok(_)
+        ag_row_offered(t, id, gasho.sessions.model_catalog.models_2_1_353())
+        assert t_read_models(mut t.book, T_NOW + 4)
+        assert t_cvp(t.book, id) == .Some(true)
+    }
+}
+
+// Rust: accounts::tests::again::logging_in_again_keeps_the_cvp_of_the_same_person_while_the_models_cannot_be_read
+test "logging in again keeps the cvp of the same person while the models cannot be read" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        assert ag_claude_in(mut t, "acc-1", "org-1", "token-old")? is .Ok(_)
+        let id = t_added(t.book, .Claude)[0].clone()
+        // The email address the account had, which the person changed since.
+        t_write("${t.book.dir(.Claude, id)}/.credentials.json", "{\"email\":\"before@example.com\"}")
+        ag_row_offered(t, id, gasho.sessions.model_catalog.models_2_1_353())
+        let _ = t_read_models(mut t.book, T_NOW)
+        assert t_cvp(t.book, id) == .Some(true)
+        let n: i64 = 1
+        for token in ["token-new", "token-newer"] {
+            assert ag_claude_in(mut t, "acc-1", "org-1", token)? is .Ok(_)
+            ag_row_offered(t, id, "")
+            let reads = ag_reads_of_rows(t)
+            let _ = t_read_models(mut t.book, T_NOW + n)
+            n += 1
+            assert ag_reads_of_rows(t) == reads + 1u64
+            assert t_listed(t.book, .Claude).accounts[1].email == .Some("same@example.com".clone())
+            assert t_cvp(t.book, id) == .Some(true)
+            assert t_saved_cvp(t) == "[\"$id\"]"
+        }
+    }
+}

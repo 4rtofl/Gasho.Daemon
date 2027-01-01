@@ -1,0 +1,556 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The accounts of Claude Code and Codex saved on this working server (accounts.rs, 4rtofl/Gasho.Daemon#132): several of
+// each, one of them the default, which the sessions started from now on use. Logging in and out goes through the
+// agents' own CLIs; Gasho never handles a token, and tells the Gasho server only an account's email address, plan,
+// whether it is logged in and whether it is the default.
+//
+// The account "home" is the login each agent had before (~/.claude, ~/.codex), used as it is: its sessions start without
+// CLAUDE_CONFIG_DIR (giving it ~/.claude would move .claude.json and, on macOS, the Keychain's item) and with the
+// CODEX_HOME gasho-daemon has, if any. Each account added from Gasho has a folder of its own in the state folder
+// (accounts/<agent>/<id>/), given to its sessions as CLAUDE_CONFIG_DIR or CODEX_HOME. Only its login is its own: every
+// other entry is a symbolic link to the one of "home". A link is added for an entry "home" gains each time a session
+// starts. The list and the default are kept in accounts.json.
+//
+// The state (Book) is the main thread's (book.blood); what runs a CLI is in cli.blood and runs on threads.
+
+namespace gasho.accounts
+
+/// The account each agent had before Gasho saved accounts.
+pub const HOME: str = "home"
+/// The most accounts of an agent, "home" among them.
+pub const MAX_ACCOUNTS: u64 = 20u64
+/// How long a login may wait for the person, from its start.
+pub const LOGIN_TIMEOUT_MS: u64 = 600000u64
+/// How long account.login.start waits for the CLI to give the URL (the Gasho server gives up on an answer after 15 s).
+pub const URL_WAIT_MS: u64 = 10000u64
+/// How long account.login.code waits for the login to end once the code is typed.
+pub const CODE_WAIT_MS: u64 = 30000u64
+/// How long a command that reads or ends a login may take.
+pub const COMMAND_TIMEOUT_MS: u64 = 15000u64
+
+/// What Claude Code's sessions of an account keep apart from "home": its login.
+pub fn claude_own() -> Vec<str> { [".credentials.json", ".claude.json"] }
+
+/// What the person answered Claude Code at its first start, in its .claude.json (Claude Code 2.1.355): an account's
+/// folder without them has its sessions stop at those screens. Only these are ever taken from "home"'s.
+pub fn claude_first_start() -> Vec<str> {
+    [
+        // The theme and the login.
+        "hasCompletedOnboarding",
+        "lastOnboardingVersion",
+        // Claude in Chrome: its first screen, and whether sessions use the browser.
+        "hasCompletedClaudeInChromeOnboarding",
+        "claudeInChromeDefaultEnabled",
+        // Notices seen.
+        "hasSeenAutoModeEntryWarning",
+        "hasSeenAutoModeOutsideReadPrompt",
+        "hasSeenTasksHint",
+        "lastReleaseNotesSeen",
+        "lastClawdEntranceVersion",
+        "hasUsedRemoteControl",
+        // How this machine's Claude Code was installed and is updated: one for every account.
+        "autoUpdates",
+        "autoUpdatesProtectedForNative",
+        "installMethod",
+        // Done once to the plugins and settings, which every account's folder links to.
+        "officialMarketplaceAutoInstallAttempted",
+        "officialMarketplaceAutoInstalled",
+        "opusProMigrationComplete",
+    ]
+}
+
+/// The folders of "home" where gasho-daemon reads Claude Code's conversations and running sessions.
+pub fn claude_read() -> Vec<str> { ["projects", "sessions"] }
+
+/// What Codex's sessions of an account keep apart from "home": its login, and the socket of its app-server.
+pub fn codex_own() -> Vec<str> { ["auth.json", "app-server-control"] }
+
+/// Where agy keeps its login and state, under HOME.
+pub const AGY_DIR: str = ".gemini/antigravity-cli"
+/// What makes agy keep its login in a file under HOME, not in the OS's keyring.
+pub const AGY_FILE_TOKEN_NAME: str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+pub const AGY_FILE_TOKEN_VALUE: str = "1"
+/// What agy shows when it waits for the code its page shows.
+pub const AGY_ASKS: str = "Paste the authorization code"
+/// What Claude Code shows when it waits for the code its page shows.
+pub const CLAUDE_ASKS: str = "Paste code"
+
+/// Where the API connection each conversation last ran with is kept, in the state folder.
+pub const API_CONVERSATIONS: str = "accounts/api-conversations.json"
+/// The empty folder, in the state folder, where an agent is asked for the models it offers.
+pub const CATALOG_DIR: str = "model-catalog"
+/// How long the models Claude Code offers an account are kept before they are asked again.
+pub const CATALOG_MAX_AGE_MS: i64 = 86400000
+/// After an account's models could not be read, how long until they are asked again.
+pub const CATALOG_RETRY_MS: i64 = 3600000
+
+pub const NO_LOGIN: str = "このログインは終わっています。もう一度ログインを始めてください。"
+pub const NO_ACCOUNT: str = "このアカウントは保存されていません。"
+pub const NO_SAVE: str = "アカウントの設定を保存できませんでした。"
+pub const NO_KEY: str = "このセッションの API 接続のキーを読めません。Gasho で API 接続を足し直してください。"
+pub const NO_RENEWAL: str = "アカウントのログインを更新できませんでした。"
+pub const NO_ACCOUNT_FOLDER: str = "アカウントのフォルダーを作れませんでした。"
+
+/// The agents whose accounts are saved.
+@derive(Copy, Eq)
+pub enum Agent {
+    Claude
+    Codex
+    Antigravity
+}
+
+pub fn all_agents() -> Vec<Agent> { [Agent.Claude, Agent.Codex, Agent.Antigravity] }
+
+pub fn agent_of(kind: gasho.proto.AgentKind) -> Option<Agent> {
+    match kind {
+        .Claude => .Some(.Claude)
+        .Codex => .Some(.Codex)
+        .Antigravity => .Some(.Antigravity)
+        _ => .None
+    }
+}
+
+pub fn Agent.name(a: Agent) -> str {
+    match a {
+        .Claude => "claude".clone()
+        .Codex => "codex".clone()
+        .Antigravity => "antigravity".clone()
+    }
+}
+
+pub fn Agent.label(a: Agent) -> str {
+    match a {
+        .Claude => "Claude Code".clone()
+        .Codex => "Codex".clone()
+        .Antigravity => "Antigravity".clone()
+    }
+}
+
+/// A level of an account's folder (relative to it and to "home"'s), with what is its own there: every other entry is a
+/// link to "home"'s.
+pub struct Level {
+    pub dir: str
+    pub own: Vec<str>
+}
+
+pub fn Agent.levels(a: Agent) -> Vec<Level> {
+    match a {
+        .Claude => [Level { dir: "".clone(), own: claude_own() }]
+        .Codex => [Level { dir: "".clone(), own: codex_own() }]
+        // What agy's processes of an account keep apart from "home", at each level of its HOME.
+        .Antigravity => [
+            Level { dir: "".clone(), own: [".gemini"] },
+            Level { dir: ".gemini".clone(), own: ["antigravity-cli"] },
+            Level { dir: AGY_DIR.clone(), own: ["antigravity-oauth-token", "cache"] },
+        ]
+    }
+}
+
+/// The file of an account's login, in its folder.
+pub fn Agent.login_file(a: Agent) -> str {
+    match a {
+        .Claude => ".credentials.json".clone()
+        .Codex => "auth.json".clone()
+        .Antigravity => ".gemini/antigravity-cli/antigravity-oauth-token".clone()
+    }
+}
+
+pub fn Agent.variable(a: Agent) -> str {
+    match a {
+        .Claude => "CLAUDE_CONFIG_DIR".clone()
+        .Codex => "CODEX_HOME".clone()
+        .Antigravity => "HOME".clone()
+    }
+}
+
+/// What its page shows the CLI waiting for, when its login takes a code.
+pub fn Agent.asks(a: Agent) -> str {
+    match a {
+        .Antigravity => AGY_ASKS.clone()
+        _ => CLAUDE_ASKS.clone()
+    }
+}
+
+/// An id of an account added from Gasho: a UUID, which names its folder.
+pub fn is_account_id(id: str) -> bool {
+    if id.len() != 36 { return false }
+    for b in std.bytes.of_str(id) {
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// What the CLI said of an account.
+pub struct AccountState {
+    pub status: gasho.proto.AgentStatus
+    pub email: Option<str>
+    pub plan: Option<str>
+}
+
+pub fn unknown_state() -> AccountState {
+    AccountState { status: .Unknown, email: .None, plan: .None }
+}
+
+pub fn logged_out_state() -> AccountState {
+    AccountState { status: .LoginRequired, email: .None, plan: .None }
+}
+
+pub fn AccountState.same(a: AccountState, b: AccountState) -> bool {
+    a.status == b.status && same_text(a.email, b.email) && same_text(a.plan, b.plan)
+}
+
+pub fn same_text(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .Some(x) => match b { .Some(y) => x == y, .None => false }
+        .None => b.is_none()
+    }
+}
+
+/// A plan as the Gasho server takes it: a short name in lowercase letters (`^[a-z][a-z0-9_-]{0,31}$$`).
+pub fn plan_of(plan: Option<str>) -> Option<str> {
+    let p = match plan { .Some(p) => p.clone(), .None => { return .None } }
+    if p.is_empty() || p.len() > 32 { return .None }
+    let first = p.byte(0)
+    if first < 'a' || first > 'z' { return .None }
+    for b in std.bytes.of_str(p) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok { return .None }
+    }
+    .Some(p)
+}
+
+priv fn has_control(s: str) -> bool {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 { return true }
+        // C1 controls: U+0080..U+009F.
+        if b == 0xc2u8 && i + 1 < s.len() && s.byte(i + 1) < 0xa0u8 { return true }
+        i += 1
+    }
+    false
+}
+
+/// An email address as the Gasho server takes it: at most 320 bytes, with an "@".
+pub fn email_of(email: Option<str>) -> Option<str> {
+    let e = match email { .Some(e) => gasho.js.trim(e), .None => { return .None } }
+    if !e.is_empty() && e.len() <= 320 && e.contains("@") && !has_control(e) { .Some(e.clone()) } else { .None }
+}
+
+priv fn json_of_text(text: str) -> Option<gasho.json.Value> {
+    match try gasho.json.parse(text) { .Ok(v) => .Some(v.clone()), .Err(_) => .None }
+}
+
+/// What `claude auth status --json` says of an account; it exits with 1 when not logged in, and says so all the same.
+pub fn claude_state_of(stdout: str) -> AccountState {
+    let v = match json_of_text(stdout) { .Some(v) => v, .None => { return unknown_state() } }
+    match v.get("loggedIn") {
+        .Some(x) => match x.as_bool() {
+            .Some(true) => AccountState { status: .Available, email: email_of(v.str_at("email")), plan: plan_of(v.str_at("subscriptionType")) }
+            .Some(false) => logged_out_state()
+            .None => unknown_state()
+        }
+        .None => unknown_state()
+    }
+}
+
+/// The plan of Claude Code's account, of which `claude auth status` said `said`: the name Claude Code shows for it, in
+/// lowercase, where that is a plan as the Gasho server takes it. Claude Code says "max" of Ultra as well, and shows
+/// "Ultra". Whether it is "pro" is left to `said` alone: Fable is offered by that.
+pub fn claude_plan(said: str, shown: Option<str>) -> str {
+    let lowered: Option<str> = match shown { .Some(s) => .Some(std.text.ascii_lower_str(s)), .None => .None }
+    match plan_of(lowered) {
+        .Some(p) => if said != "pro" && p != "pro" { p } else { said.clone() }
+        .None => said.clone()
+    }
+}
+
+/// The name Claude Code shows for the plan of the claude.ai account it is signed in with
+/// (`oauthAccount.planDisplayName` of its .claude.json, "Ultra"), if it keeps one.
+pub fn plan_display_name(claude_json: str) -> Option<str> needs { std.sys.Fs } {
+    let text = match gasho.fsx.read_text(claude_json) { .Some(t) => t, .None => { return .None } }
+    let v = match json_of_text(text) { .Some(v) => v, .None => { return .None } }
+    match v.get("oauthAccount") {
+        .Some(a) => a.str_at("planDisplayName")
+        .None => .None
+    }
+}
+
+/// What Codex's account/read answers: a ChatGPT account with its email address and plan, a login with an API key, or
+/// none.
+pub fn codex_state_of(answer: gasho.json.Value) -> AccountState {
+    match answer.get("account") {
+        .Some(account) => {
+            if account.is_null() { return logged_out_state() }
+            if !gasho.json.is_object(account) { return unknown_state() }
+            AccountState { status: .Available, email: email_of(account.str_at("email")), plan: plan_of(account.str_at("planType")) }
+        }
+        .None => unknown_state()
+    }
+}
+
+/// What `agy login --status` says of an account: "Signed in as <email> (Google OAuth)." and 0 when logged in, 1 when
+/// not. It tells no plan.
+pub fn agy_state_of(stdout: str, code: Option<i64>) -> AccountState {
+    match code {
+        .Some(0) => {
+            let email: Option<str> = .None
+            for l in stdout.lines() {
+                let t = gasho.js.trim(l)
+                if email.is_none() && t.starts_with("Signed in as ") {
+                    let rest = t["Signed in as ".len()..t.len()].clone()
+                    let rest = gasho.js.trim(rest)
+                    let end = rest.find(" ") ?? rest.len()
+                    let word = rest[0..end].clone()
+                    let n = word.len()
+                    while n > 0 && word.byte(n - 1) == '.' { n -= 1 }
+                    email = .Some(word[0..n].clone())
+                }
+            }
+            AccountState { status: .Available, email: email_of(email), plan: .None }
+        }
+        .Some(1) => logged_out_state()
+        _ => unknown_state()
+    }
+}
+
+/// The length of the Unicode white space (Rust's char::is_whitespace) at `i`, else 0.
+pub fn white_len(s: str, i: u64) -> u64 {
+    let b = s.byte(i)
+    if b == ' ' || (b >= 0x09u8 && b <= 0x0du8) { return 1 }
+    if b < 0x80u8 { return 0 }
+    if b == 0xc2u8 && i + 1 < s.len() && (s.byte(i + 1) == 0x85u8 || s.byte(i + 1) == 0xa0u8) { return 2 }
+    if i + 2 >= s.len() { return 0 }
+    let c = s.byte(i + 1)
+    let d = s.byte(i + 2)
+    if b == 0xe1u8 && c == 0x9au8 && d == 0x80u8 { return 3 }
+    if b == 0xe2u8 && c == 0x80u8 && ((d >= 0x80u8 && d <= 0x8au8) || d == 0xa8u8 || d == 0xa9u8 || d == 0xafu8) { return 3 }
+    if b == 0xe2u8 && c == 0x81u8 && d == 0x9fu8 { return 3 }
+    if b == 0xe3u8 && c == 0x80u8 && d == 0x80u8 { return 3 }
+    0
+}
+
+/// Picks the URL out of what a CLI wrote to its terminal: the first "https://…" of the text it shows, without its
+/// escape sequences (Claude Code writes the URL as a hyperlink, OSC 8, and in colour).
+pub fn url_in(output: str) -> Option<str> {
+    let text = without_escapes(output)
+    let at: u64 = match try text.find("https://") { .Ok(n) => n, .Err(_) => { return .None } }
+    let end = at
+    while end < text.len() {
+        let b = text.byte(end)
+        if white_len(text, end) > 0 || b < 0x20u8 || b == 0x7fu8 { break }
+        if b == 0xc2u8 && end + 1 < text.len() && text.byte(end + 1) < 0xa0u8 { break }
+        end += 1
+    }
+    let url = text[at..end].clone()
+    if url.len() > "https://".len() && url.len() <= 2048 { .Some(url) } else { .None }
+}
+
+/// `text` without the terminal's escape sequences (CSI, OSC) and carriage returns.
+pub fn without_escapes(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let n = text.len()
+    while i < n {
+        let b = text.byte(i)
+        i += 1
+        if b == 0x1bu8 {
+            if i >= n { break }
+            let next = text.byte(i)
+            if next == '[' {
+                i += 1
+                while i < n {
+                    let c = text.byte(i)
+                    i += 1
+                    if c >= '@' && c <= '~' { break }
+                }
+            } else if next == ']' {
+                i += 1
+                while i < n {
+                    let c = text.byte(i)
+                    i += 1
+                    if c == 0x07u8 { break }
+                    if c == 0x1bu8 && i < n && text.byte(i) == '\\' {
+                        i += 1
+                        break
+                    }
+                }
+            } else {
+                // The character after ESC goes with it.
+                i += 1
+                while i < n && text.byte(i) >= 0x80u8 && text.byte(i) < 0xc0u8 { i += 1 }
+            }
+        } else if b != '\r' {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The last line with something on it, its first 200 characters.
+pub fn last_line(text: str) -> str {
+    let found = "".clone()
+    for l in text.lines() {
+        let t = gasho.js.trim(l)
+        if !t.is_empty() { found = t.clone() }
+    }
+    let i: u64 = 0
+    let chars: u64 = 0
+    while i < found.len() && chars < 200 {
+        i += 1
+        while i < found.len() && found.byte(i) >= 0x80u8 && found.byte(i) < 0xc0u8 { i += 1 }
+        chars += 1
+    }
+    found[0..i].clone()
+}
+
+/// What a login's CLI said last, as it may be logged: its terminal echoes the code typed (`code`), which goes with the
+/// URL's query and whatever looks like a code.
+pub fn said(output: str, code: Option<str>) -> str {
+    let text = without_escapes(output)
+    let text = match code { .Some(c) => if c.is_empty() { text } else { text.replace(c, "…") }, .None => text }
+    redacted(last_line(text))
+}
+
+// ---- the folders of the accounts ---------------------------------------------------------------------------------
+
+priv fn is_own(own: Vec<str>, name: str) -> bool {
+    for o in own {
+        if o == name { return true }
+    }
+    false
+}
+
+/// Whether something is there (symlink_metadata succeeds).
+pub fn there(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(path) { .Ok(_) => true, .Err(_) => false }
+}
+
+/// Whether the link `path` leads to something (Path::exists).
+priv fn leads_somewhere(path: str) -> bool needs { std.sys.Fs } {
+    match try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } { .Ok(_) => true, .Err(_) => false }
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } { .Ok(st) => st.kind == .Dir, .Err(_) => false }
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } { .Ok(st) => st.kind == .File, .Err(_) => false }
+}
+
+/// Makes `dir` hold a link to each entry of `home` but those of `own`, for those it does not have yet, and takes away
+/// its links to entries of `home` that are gone.
+pub fn link_shared(home: str, dir: str, own: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = match try { std.sys.Fs.list(home)? } {
+        .Ok(e) => e
+        .Err(e) => {
+            if gasho.fsx.not_found(e) { return }
+            fail e
+        }
+    }
+    for entry in entries {
+        if is_own(own, entry.name) { continue }
+        let link = gasho.util.join(dir, entry.name)
+        if there(link) { continue }
+        std.sys.Fs.symlink(gasho.util.join(home, entry.name), link)?
+    }
+    let inside = "$home/"
+    for entry in std.sys.Fs.list(dir)? {
+        let path = gasho.util.join(dir, entry.name)
+        let target: Option<str> = match try { std.sys.Fs.read_link(path)? } { .Ok(t) => .Some(t.clone()), .Err(_) => .None }
+        if target is .Some(t) {
+            if (t == home || t.starts_with(inside)) && !leads_somewhere(path) {
+                let _ = try std.sys.Fs.remove(path)
+            }
+        }
+    }
+}
+
+/// Takes from `dir` all but the entries of `own`: what the CLI wrote there besides its login while logging in, which
+/// would hide the entries of "home". Nothing when `dir` is not there.
+pub fn keep_only(dir: str, own: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = match try { std.sys.Fs.list(dir)? } {
+        .Ok(e) => e
+        .Err(e) => {
+            if gasho.fsx.not_found(e) { return }
+            fail e
+        }
+    }
+    for entry in entries {
+        if is_own(own, entry.name) { continue }
+        let path = gasho.util.join(dir, entry.name)
+        match try std.sys.Fs.stat(path) {
+            .Ok(st) => if st.kind == .Dir {
+                std.sys.Fs.remove_tree(path)?
+            } else {
+                std.sys.Fs.remove(path)?
+            },
+            .Err(_) => {}
+        }
+    }
+}
+
+/// The JSON object in `file`; None when it is not there. The error does not tell what the file holds.
+pub fn json_object(file: str) -> Option<gasho.json.Value> needs { std.sys.Fs } fails { gasho.accounts.Refused } {
+    let text = try { std.sys.Fs.read_text(file)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { return .None }
+            fail Refused { message: "cannot read $file" }
+        }
+        std.Malformed { .. } => { fail Refused { message: "cannot read $file stream did not contain valid UTF-8" } }
+    }
+    match json_of_text(text) {
+        .Some(v) => if gasho.json.is_object(v) { .Some(move v) } else { fail Refused { message: "$file is not a JSON object" } }
+        .None => { fail Refused { message: "$file is not a JSON object" } }
+    }
+}
+
+/// Writes the .claude.json `own` of an account's folder: beside it (0600), then put in its place, so that Claude Code
+/// never reads half of it.
+pub fn write_claude_json(own: str, all: gasho.json.Value) needs { std.sys.Fs, std.sys.Random, gasho.c.C } fails { gasho.accounts.Refused } {
+    let tmp = gasho.util.join(gasho.util.parent(own), ".claude.json.${gasho.managed.random_uuid()}.tmp")
+    let text = "${gasho.json.write(all)}\n"
+    match try { gasho.fsx.write_new(tmp, std.bytes.of_str(text), 0o600u32)? } {
+        .Ok(_) => {}
+        .Err(_) => {
+            let _ = try std.sys.Fs.remove(tmp)
+            fail Refused { message: "cannot write $own" }
+        }
+    }
+    match try { std.sys.Fs.rename(tmp, own)? } {
+        .Ok(_) => {}
+        .Err(_) => {
+            let _ = try std.sys.Fs.remove(tmp)
+            fail Refused { message: "cannot write $own" }
+        }
+    }
+}
+
+/// Adds to the .claude.json of an account's folder, `own`, the answers to Claude Code's first start that `home`, that
+/// of "home", has and it does not. What it has stays, and it is written only when an answer is added: Claude Code may
+/// be running with it. Nothing is added when `home` is not there.
+pub fn add_first_start_answers(home: str, own: str) needs { std.sys.Fs, std.sys.Random, gasho.c.C } fails { gasho.accounts.Refused } {
+    let answers = match json_object(home)? { .Some(a) => a, .None => { return } }
+    let all = match json_object(own)? { .Some(a) => a, .None => gasho.json.object_new() }
+    let added = false
+    for name in claude_first_start() {
+        if all.get(name).is_none() {
+            if answers.remove(name) is .Some(answer) {
+                all.set(name, move answer)
+                added = true
+            }
+        }
+    }
+    if !added { return }
+    write_claude_json(own, all)?
+}
+
+/// Why something was not done, in the words told to the person or logged.
+pub struct Refused {
+    pub message: str
+}

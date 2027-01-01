@@ -1,0 +1,1001 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Runs the automations (daemon/automations.rs, 4rtofl/Gasho.Epic#251): every minute, reads GitHub for the repositories
+// they watch and looks at the times of those of a schedule, and for each event not done with yet, starts a session in
+// its folder and sends the prompt; as often, for the sessions that stopped (sessions_stopped.blood). A run keeps the
+// session's reply to it once its turn ends (its Stop). Also answers the Gasho server (automation.set, automation.runs;
+// the Reactions' messages are reactions.blood's) and the control socket, and tells the Gasho server the list and the
+// runs.
+//
+// Where the Rust version awaits, here a step is left (a launch, an input, gh, `claude agents`) and gone on with when its
+// answer comes back to the main loop: the jobs of Runner, told apart by their ticket.
+
+namespace gasho.daemon.sessions
+
+/// How often GitHub and the times are looked at.
+pub const AUTOMATIONS_EVERY_MS: u64 = 60000u64
+/// The runs automation.runs gives when it does not say how many.
+const RUNS_DEFAULT: u64 = 100u64
+pub const NO_SUCH: str = "その自動処理はありません。"
+/// How long after a run its session is looked for, to tell that it ended before its reply (see finish_gone_runs): a
+/// run of an older version, whose session ended long ago, is noted ended without being told again.
+const TELL_ENDED_MS: i64 = 86400000
+
+/// What started a run: what is waited for until it ends, and who is answered.
+pub enum Origin {
+    Look
+    Stops
+    Manual(ReplyTo)
+}
+
+/// A run under way.
+pub struct RunJob {
+    pub ticket: u64
+    pub run: gasho.proto.AutomationRun
+    pub key: str
+    pub origin: Origin
+    pub stage: RunStage
+}
+
+pub enum RunStage {
+    /// The session is starting; `prompt` is sent once it has.
+    Launch { prompt: str }
+    Input { session_id: str }
+}
+
+/// A run waiting its turn: they start one at a time, so that together they keep to the day's limit.
+pub struct Waiting {
+    pub due: Due
+    pub origin: Origin
+}
+
+/// A read of GitHub under way.
+pub struct Looked {
+    pub found: Vec<Found>
+    /// The automations watching each repository, by its name in lower case.
+    pub watching: Map<str, Vec<str>>
+    /// Since when each was read.
+    pub since: Map<str, i64>
+    pub now: i64
+}
+
+pub struct Found {
+    pub automation: str
+    pub active_since: i64
+    pub event: gasho.automations.Event
+}
+
+/// A repository to read, and what was found.
+pub struct RepoRead {
+    pub repo: str
+    pub name: str
+    pub since: i64
+    pub wants: gasho.automations.Wants
+}
+
+pub struct RepoAnswer {
+    pub repo: str
+    pub name: str
+    pub result: Result<gasho.automations.Read, str>
+}
+
+/// What the runner's threads post back (Event.Runner).
+pub enum RunnerEvent {
+    Read(Vec<RepoAnswer>)
+    /// `claude agents --json`, for the status of the session the first waiting run is of.
+    Status(Vec<gasho.sessions.sessions.AgentRow>)
+    /// The answer to a launch or a removal the runner asked for.
+    Replied { ticket: u64, result: gasho.proto.CommandResult }
+}
+
+/// A session the tests' stand-in would have started.
+pub struct StandInStart {
+    pub cwd: str
+    pub name: str
+    pub prompt: str
+    pub chrome: bool
+}
+
+pub struct Runner {
+    /// A look at GitHub is under way: the next one waits for the one after.
+    pub looking: bool
+    /// …and one at the sessions that stopped: apart, for someone waits for those, and GitHub may answer late.
+    pub looking_at_stops: bool
+    pub read: Option<Looked>
+    pub queue: Vec<Waiting>
+    pub jobs: Vec<RunJob>
+    /// The first of `queue` waits for the status of its session.
+    pub checking: bool
+    pub next_ticket: u64
+    /// The list as last sent to the Gasho server: the same is not sent again.
+    pub sent: str
+    /// The sessions of the conversations are started or opened again one at a time (reactions.blood).
+    pub chats: Vec<ChatOp>
+    pub chatting: Option<ChatJob>
+    pub removals: Vec<RemoveJob>
+    /// The automations being made (automation.create) while their conversation's session starts: id → name.
+    pub making: Map<str, str>
+    /// The tests' stand-in for starting a session: what would have been started.
+    pub stand_in: Option<Vec<StandInStart>>
+    /// The tests' stand-in for the sessions of the conversations: those started, those removed, and the automation each
+    /// of those started was said to be the conversation of while it started.
+    pub chat_stand_in: Option<Vec<StandInChat>>
+    pub removed_chats: Vec<str>
+    pub chat_views: Vec<Option<str>>
+    /// The canonical folders of the Reactions' conversations (canonical_roots).
+    pub roots: Vec<str>
+}
+
+pub fn new_runner() -> Runner {
+    Runner {
+        looking: false,
+        looking_at_stops: false,
+        read: .None,
+        queue: Vec.new(),
+        jobs: Vec.new(),
+        checking: false,
+        next_ticket: 1u64,
+        sent: "".clone(),
+        chats: Vec.new(),
+        chatting: .None,
+        removals: Vec.new(),
+        making: Map.new(),
+        stand_in: .None,
+        chat_stand_in: .None,
+        removed_chats: Vec.new(),
+        chat_views: Vec.new(),
+        roots: Vec.new(),
+    }
+}
+
+pub fn runner_ticket(mut d: gasho.daemon.Daemon) -> u64 {
+    let t = d.sessions.run.runner.next_ticket
+    d.sessions.run.runner.next_ticket = t + 1u64
+    t
+}
+
+/// An emoji as automation.add and automation.update give it (`emoji`): absent keeps the one there is (None), null or ""
+/// takes it away (Some(None)).
+priv fn au_emoji_of(v: gasho.json.Value) -> Result<Option<Option<str>>, str> {
+    let e = match v.get("emoji") { .Some(e) => e.clone(), .None => { return .Ok(.None) } }
+    match e {
+        .Null => .Ok(.Some(.None))
+        .Str(s) => {
+            if s.is_empty() { return .Ok(.Some(.None)) }
+            match gasho.automations.check_emoji(s) {
+                .Some(why) => .Err(why.clone())
+                .None => .Ok(.Some(.Some(s.clone())))
+            }
+        }
+        _ => .Err("絵文字は文字で指定してください。".clone())
+    }
+}
+
+/// The session.launch of the control socket that starts the session of the automation `automation`'s run, marked as its
+/// (SessionInfo.reactionId).
+priv fn au_launch_value(automation: str, cwd: str, name: str, chrome: bool) -> gasho.json.Value {
+    let launch = gasho.json.object_new()
+    launch.set_str("op", "session.launch")
+    launch.set_str("cwd", cwd)
+    launch.set_str("name", name)
+    launch.set_str("reactionId", automation)
+    if chrome { launch.set("chrome", .Bool(true)) }
+    launch
+}
+
+pub fn automation_index(d: gasho.daemon.Daemon, id: str) -> Option<u64> {
+    for i in 0..d.sessions.run.automations.automations.len() {
+        if d.sessions.run.automations.automations[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Tells the Gasho server the list, when it has changed since it was last told.
+pub fn emit_automations(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    load_automations(mut d)
+    follow_chat_ids(mut d)
+    if !d.hub.connected() { return }
+    let list: Vec<gasho.json.Value> = Vec.new()
+    let automations: Vec<gasho.proto.Automation> = Vec.new()
+    for a in d.sessions.run.automations.automations {
+        list.push(gasho.proto.Automation.write(a))
+        automations.push(a.clone())
+    }
+    let json = gasho.json.write(.Arr(move list))
+    if d.sessions.run.runner.sent == json { return }
+    d.sessions.run.runner.sent = move json
+    d.hub.send(gasho.proto.DaemonToHub.Automations(gasho.proto.DaemonToHubAutomations { automations: move automations }))
+}
+
+/// Connected again: the Gasho server is told the list again.
+pub fn automations_on_ready(mut d: gasho.daemon.Daemon) {
+    d.sessions.run.runner.sent = "".clone()
+}
+
+/// Tells the Gasho server a run, recorded or ended (automationRun).
+priv fn au_emit_run(mut d: gasho.daemon.Daemon, move run: gasho.proto.AutomationRun) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.sys.Stdio } {
+    if d.hub.connected() {
+        d.hub.send(gasho.proto.DaemonToHub.AutomationRun(gasho.proto.DaemonToHubAutomationRun { run: move run }))
+    }
+}
+
+/// A turn of a session ended (its Stop hook, with Claude's reply): the run that started the session, if it waits for
+/// that, keeps the reply and the time, and is told again.
+pub fn automation_turn_ended(mut d: gasho.daemon.Daemon, session_id: str, payload: gasho.json.Value) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    load_automations(mut d)
+    let reply = payload.str_at("last_assistant_message") ?? "".clone()
+    let run = d.sessions.run.automations.finish_run(session_id, gasho.automations.summary_of(reply), gasho.time.now_ms())
+    if run is .Some(r) {
+        d.sessions.run.automations.save_runs()
+        gasho.util.log("automation ${r.name}: its session $session_id replied")
+        au_emit_run(mut d, r.clone())
+    }
+}
+
+/// The runs whose session ended or was removed before it replied: noted ended then, without a summary, so that they do
+/// not look at work forever. Those of the last TELL_ENDED_MS are told again.
+priv fn au_finish_gone_runs(mut d: gasho.daemon.Daemon) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    let gone: Vec<str> = []
+    for r in d.sessions.run.automations.runs {
+        if r.finished_at.is_some() || r.skipped.is_some() { continue }
+        if r.session_id is .Some(id) {
+            if d.sessions.managed.find(id).is_none() { gone.push(id.clone()) }
+        }
+    }
+    if gone.is_empty() { return }
+    let now = gasho.time.now_ms()
+    let ended: Vec<gasho.proto.AutomationRun> = Vec.new()
+    for id in gone {
+        if d.sessions.run.automations.finish_run(id, .None, now) is .Some(r) { ended.push(r.clone()) }
+    }
+    d.sessions.run.automations.save_runs()
+    for run in ended {
+        if run.at < now - TELL_ENDED_MS { continue }
+        gasho.util.log("automation ${run.name}: its session ended before it replied")
+        au_emit_run(mut d, run.clone())
+    }
+}
+
+// ---- reading GitHub and the times, and starting sessions ------------------------------------------------------
+
+/// Looks at the events once: does nothing while the last look goes on.
+pub fn look_at_automations(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    load_automations(mut d)
+    if d.sessions.run.runner.looking { return }
+    d.sessions.run.runner.looking = true
+    au_finish_gone_runs(mut d)
+    au_due_events(mut d, mut l, gasho.time.now_ms())
+}
+
+/// Looks at the sessions that stopped once: does nothing while the last look goes on.
+pub fn look_at_stops(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    load_automations(mut d)
+    if d.sessions.run.runner.looking_at_stops { return }
+    d.sessions.run.runner.looking_at_stops = true
+    let due = stopped_sessions(mut d, gasho.time.now_ms())
+    for x in move due { d.sessions.run.runner.queue.push(Waiting { due: move x, origin: .Stops }) }
+    au_pump(mut d, mut l)
+}
+
+/// The looks whose runs have all ended are over.
+priv fn au_looks_over(mut d: gasho.daemon.Daemon) {
+    let look = d.sessions.run.runner.read.is_some()
+    let stops = false
+    for w in d.sessions.run.runner.queue {
+        match w.origin {
+            .Look => look = true
+            .Stops => stops = true
+            .Manual(_) => {}
+        }
+    }
+    for j in d.sessions.run.runner.jobs {
+        match j.origin {
+            .Look => look = true
+            .Stops => stops = true
+            .Manual(_) => {}
+        }
+    }
+    if !look { d.sessions.run.runner.looking = false }
+    if !stops { d.sessions.run.runner.looking_at_stops = false }
+}
+
+priv struct AuReadJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    gh: str
+    reads: Vec<RepoRead>
+    now: i64
+}
+
+priv fn au_read_work(move job: AuReadJob) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let AuReadJob { post, gh, reads, now } = move job
+    let answers: Vec<RepoAnswer> = Vec.new()
+    for r in reads {
+        let result = gasho.automations.read_repo(gh, r.name, r.since, now, r.wants)
+        answers.push(RepoAnswer { repo: r.repo.clone(), name: r.name.clone(), result: move result })
+    }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Runner(RunnerEvent.Read(move answers))), { move e => gasho.daemon.drop_event(move e) })
+    gasho.rt.done(move post)
+}
+
+priv fn au_read_lost(move job: AuReadJob) {
+    let AuReadJob { post, gh: _, reads: _, now: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// The events not done with yet that start an enabled automation: the times are looked at here, GitHub on a thread
+/// (au_read_done goes on).
+priv fn au_due_events(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, now: i64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let found: Vec<Found> = Vec.new()
+    let watching: Map<str, Vec<str>> = Map.new()
+    let since_of: Map<str, i64> = Map.new()
+    let repos: Vec<str> = []
+    let names: Map<str, str> = Map.new()
+    let first: Map<str, i64> = Map.new()
+    let wants: Map<str, gasho.automations.Wants> = Map.new()
+    for a in d.sessions.run.automations.automations {
+        if !a.enabled { continue }
+        let t = match gasho.automations.definition(a) { .Some(t) => t, .None => { continue } }
+        match t {
+            .Schedule(s) => {
+                if gasho.automations.latest(s.at, s.days, now) is .Some(at) {
+                    let event = gasho.automations.Event { key: "schedule:$at", kind: .Schedule, at: at }
+                    found.push(Found { automation: a.id.clone(), active_since: a.active_since, event: move event })
+                }
+            }
+            _ => {}
+        }
+        let repo = match gasho.automations.repo_of(t) { .Some(r) => r.clone(), .None => { continue } }
+        let key = gasho.config.lower(repo)
+        if !names.contains_str(key) {
+            repos.push(key.clone())
+            let _ = names.put(key.clone(), repo.clone())
+            let _ = first.put(key.clone(), a.active_since)
+            let _ = wants.put(key.clone(), gasho.automations.Wants {})
+        }
+        if a.active_since < (first.get_cloned_str(key) ?? now) { let _ = first.put(key.clone(), a.active_since) }
+        let w = wants.get_cloned_str(key) ?? gasho.automations.Wants {}
+        match t {
+            .Review(_) | .Comment(_) => w.updates = true
+            .Checks(_) => w.checks = true
+            .ReviewRequest(_) => w.requests = true
+            _ => {}
+        }
+        let _ = wants.put(key.clone(), w)
+        let list: Vec<str> = match watching.remove(key.clone()) { .Some(x) => move x, .None => Vec.new() }
+        list.push(a.id.clone())
+        let _ = watching.put(key.clone(), move list)
+    }
+    repos.sort()
+    let reads: Vec<RepoRead> = Vec.new()
+    for repo in repos {
+        // From the last read (less what the search may list late), or from the first automation's start.
+        let from: i64 = d.sessions.run.automations.events.read.get_cloned_str(repo) ?? (first.get_cloned_str(repo) ?? now)
+        let since = from - gasho.automations.OVERLAP_MS
+        let _ = since_of.put(repo.clone(), since)
+        reads.push(RepoRead { repo: repo.clone(), name: names.get_cloned_str(repo) ?? repo.clone(), since: since, wants: wants.get_cloned_str(repo) ?? gasho.automations.Wants {} })
+    }
+    d.sessions.run.runner.read = .Some(Looked { found: move found, watching: move watching, since: move since_of, now: now })
+    if reads.is_empty() {
+        au_read_done(mut d, mut l, Vec.new())
+        return
+    }
+    let job = AuReadJob { post: gasho.rt.post(l), gh: d.cfg.gh_bin.clone(), reads: move reads, now: now }
+    if !gasho.rt.spawn(mut l, move job, au_read_work, au_read_lost) {
+        d.hub.notes.push("automations: could not start a thread to read GitHub")
+        au_read_done(mut d, mut l, Vec.new())
+    }
+}
+
+/// The first `max` characters.
+priv fn au_chars(s: str, max: u64) -> str {
+    let count: u64 = 0u64
+    let at: u64 = 0u64
+    while at < s.len() {
+        if count == max { return s[0..at].clone() }
+        let c = std.text.decode_char(s, at)
+        at = at + c.len
+        count += 1u64
+    }
+    s.clone()
+}
+
+/// The repositories were read: their times are kept, the errors of reading told, and the events run.
+priv fn au_read_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move answers: Vec<RepoAnswer>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let looked = match std.mem.replace(mut d.sessions.run.runner.read, .None) { .Some(x) => move x, .None => { return } }
+    let Looked { found, watching, since, now } = move looked
+    let errors: Vec<(str, Option<str>)> = Vec.new()
+    for answer in answers {
+        let ids: Vec<str> = watching.get_cloned_str(answer.repo) ?? Vec.new()
+        match answer.result {
+            .Ok(r) => {
+                // Reviews and comments as far back as the events done with are kept (KEPT_MS): those of the issues and
+                // pull requests after a whole page are older than where the read went on from. The checks only from
+                // where the read began: their time is the last check's end, which moves on (a check run again) after
+                // the event was done with, and it would be done again once that is forgotten.
+                let from = since.get_cloned_str(answer.repo) ?? now
+                let back = if from < now - gasho.automations.KEPT_MS { from } else { now - gasho.automations.KEPT_MS }
+                for e in r.events {
+                    let floor = if e.kind == .Checks { from } else { back }
+                    if e.at < floor { continue }
+                    for id in ids {
+                        let i = match automation_index(d, id) { .Some(i) => i, .None => { continue } }
+                        let hits = match d.sessions.run.automations.automations[i].trigger {
+                            .Some(t) => gasho.automations.matches(t, e)
+                            .None => false
+                        }
+                        if hits {
+                            found.push(Found { automation: id.clone(), active_since: d.sessions.run.automations.automations[i].active_since, event: e.clone() })
+                        }
+                    }
+                }
+                let _ = d.sessions.run.automations.events.read.put(answer.repo.clone(), r.until)
+                for id in ids { errors.push((id.clone(), .None)) }
+            }
+            .Err(e) => {
+                gasho.util.log("automations: cannot read ${answer.name} on GitHub: $e")
+                let said = "GitHub を読めません：${au_chars(e, 300u64)}"
+                for id in ids { errors.push((id.clone(), .Some(said.clone()))) }
+            }
+        }
+    }
+    let changed = false
+    for (id, e) in move errors {
+        if automation_index(d, id) is .Some(i) {
+            if d.sessions.run.automations.automations[i].error != e {
+                d.sessions.run.automations.automations[i].error = move e
+                changed = true
+            }
+        }
+    }
+    if changed { d.sessions.run.automations.save_automations() }
+    d.sessions.run.automations.events.prune(now)
+    d.sessions.run.automations.save_events()
+    let due: Vec<Found> = Vec.new()
+    for f in move found {
+        if f.event.at < f.active_since { continue }
+        if d.sessions.run.automations.events.done.contains_str(gasho.automations.Events.key(f.automation, f.event.key)) { continue }
+        // The oldest first (stable).
+        let k: u64 = 0u64
+        while k < due.len() && due[k].event.at <= f.event.at { k += 1u64 }
+        let _ = try due.insert(k, move f)
+    }
+    emit_automations(mut d)
+    for f in move due {
+        d.sessions.run.runner.queue.push(Waiting { due: Due { automation: f.automation.clone(), event: f.event.clone() }, origin: .Look })
+    }
+    au_pump(mut d, mut l)
+}
+
+/// Whether a run that was started by a look is under way.
+priv fn au_starting(d: gasho.daemon.Daemon) -> bool {
+    for j in d.sessions.run.runner.jobs {
+        match j.origin {
+            .Manual(_) => {}
+            _ => { return true }
+        }
+    }
+    false
+}
+
+priv struct AuStatusJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    claude_bin: str
+}
+
+priv fn au_status_work(move job: AuStatusJob) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let AuStatusJob { post, claude_bin } = move job
+    let rows: Vec<gasho.sessions.sessions.AgentRow> = []
+    provide { std.mem.Arena } {
+        let env = gasho.terminals.own_clean_env()
+        match try gasho.sessions.sessions.list_agents(claude_bin, env) {
+            .Ok(r) => rows = move r
+            .Err(_) => {}
+        }
+    }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(Event.Runner(RunnerEvent.Status(move rows))), { move e => gasho.daemon.drop_event(move e) })
+    gasho.rt.done(move post)
+}
+
+priv fn au_status_lost(move job: AuStatusJob) {
+    let AuStatusJob { post, claude_bin: _ } = move job
+    gasho.rt.done(move post)
+}
+
+/// Runs the events waiting, one at a time: each is noted done (before anything else, so that it is run once also if
+/// gasho-daemon stops meanwhile), then its session is started, or why not is recorded.
+pub fn au_pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    while !d.sessions.run.runner.checking && !au_starting(d) && !d.sessions.run.runner.queue.is_empty() {
+        // The person may have answered since the look, or the session have gone on: nothing is to be done for it.
+        if d.sessions.run.runner.queue[0u64].due.event.kind == .Session {
+            let e = d.sessions.run.runner.queue[0u64].due.event.clone()
+            let stands = match still_stopped(mut d, e) {
+                .Told(t) => t
+                .Check(pid) => {
+                    let reg: Option<gasho.sessions.sessions.RegistryInfo> = if gasho.sessions.stubs_c.is_alive(pid) { gasho.sessions.sessions.read_registry(d.cfg.claude_dir, pid) } else { .None }
+                    let said = match reg {
+                        .Some(r) => match r.status { .Some(s) => !s.is_empty(), .None => false }
+                        .None => false
+                    }
+                    if said {
+                        still_stopped_idle(d, e, .Some(gasho.sessions.sessions.session_status(.None, reg)))
+                    } else {
+                        let job = AuStatusJob { post: gasho.rt.post(l), claude_bin: d.cfg.claude_bin.clone() }
+                        if gasho.rt.spawn(mut l, move job, au_status_work, au_status_lost) {
+                            d.sessions.run.runner.checking = true
+                            return
+                        }
+                        false
+                    }
+                }
+            }
+            if !stands {
+                let _ = try d.sessions.run.runner.queue.remove(0u64)
+                continue
+            }
+        }
+        au_proceed(mut d, mut l)
+    }
+    au_looks_over(mut d)
+}
+
+priv fn au_status_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, rows: Vec<gasho.sessions.sessions.AgentRow>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if !d.sessions.run.runner.checking { return }
+    d.sessions.run.runner.checking = false
+    if d.sessions.run.runner.queue.is_empty() { return }
+    let e = d.sessions.run.runner.queue[0u64].due.event.clone()
+    let stands = match still_stopped(mut d, e) {
+        .Told(t) => t
+        .Check(pid) => {
+            let status: Option<gasho.proto.SessionStatus> = .None
+            for r in rows {
+                if r.pid == .Some(pid) {
+                    status = .Some(gasho.sessions.sessions.session_status(.Some(r.clone()), gasho.sessions.sessions.read_registry(d.cfg.claude_dir, pid)))
+                    break
+                }
+            }
+            still_stopped_idle(d, e, status)
+        }
+    }
+    if stands { au_proceed(mut d, mut l) } else { let _ = try d.sessions.run.runner.queue.remove(0u64) }
+    au_pump(mut d, mut l)
+}
+
+/// The first event waiting is done with and its run started.
+priv fn au_proceed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let w = match try d.sessions.run.runner.queue.remove(0u64) { .Ok(w) => move w, .Err(_) => { return } }
+    let Waiting { due, origin } = move w
+    // Paused, changed or removed since the events were read: as it is now.
+    let i = match automation_index(d, due.automation) { .Some(i) => i, .None => { return } }
+    let a = d.sessions.run.automations.automations[i].clone()
+    if !a.enabled || due.event.at < a.active_since { return }
+    let key = gasho.automations.Events.key(a.id, due.event.key)
+    if d.sessions.run.automations.events.done.contains_str(key) { return }
+    let _ = d.sessions.run.automations.events.done.put(move key, due.event.at)
+    d.sessions.run.automations.save_events()
+    start_run(mut d, mut l, move a, due.event.clone(), move origin)
+}
+
+/// Starts the session of an automation (one that is defined) on an event, or records why not, and tells the run.
+pub fn start_run(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move automation: gasho.proto.Automation, move e: gasho.automations.Event, move origin: Origin) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let now = gasho.time.now_ms()
+    let started_today = d.sessions.run.automations.started_since(gasho.automations.midnight(now))
+    let folder: gasho.proto.AutomationFolder = .Unrecognized
+    let prompt = "".clone()
+    if gasho.automations.definition(automation).is_some() {
+        if automation.folder is .Some(f) { folder = f.clone() }
+        if automation.prompt is .Some(p) { prompt = p.clone() }
+    }
+    let run = gasho.proto.AutomationRun {
+        id: gasho.managed.random_hex(8u64),
+        automation_id: automation.id.clone(),
+        name: automation.name.clone(),
+        at: now,
+        event: e.protocol(),
+    }
+    let key = e.key.clone()
+    if started_today >= gasho.automations.DAILY_LIMIT {
+        run.skipped = .Some(.DailyLimit)
+        run.error = .Some("今日はもう ${gasho.automations.DAILY_LIMIT} 個のセッションを起動したので、見送りました。")
+        au_ended(mut d, mut l, move run, key, move origin)
+        return
+    }
+    let cwd = match au_folder(d, folder, e) {
+        .Ok(c) => c.clone()
+        .Err(why) => {
+            run.skipped = .Some(.NoWorktree)
+            run.error = .Some(why.clone())
+            au_ended(mut d, mut l, move run, key, move origin)
+            return
+        }
+    }
+    run.cwd = .Some(cwd.clone())
+    let name = match e.number { .Some(n) => "${automation.name} #$n", .None => automation.name.clone() }
+    let name = au_chars(name, 60u64)
+    let text = gasho.automations.fill(prompt, e)
+    let chrome = automation.chrome == .Some(true)
+    if d.sessions.run.runner.stand_in.is_some() {
+        match std.mem.replace(mut d.sessions.run.runner.stand_in, .None) {
+            .Some(started) => {
+                let started = move started
+                started.push(StandInStart { cwd: move cwd, name: move name, prompt: move text, chrome: chrome })
+                run.session_id = .Some("s${started.len()}")
+                d.sessions.run.runner.stand_in = .Some(move started)
+            }
+            .None => {}
+        }
+        au_ended(mut d, mut l, move run, key, move origin)
+        return
+    }
+    let ticket = runner_ticket(mut d)
+    let request = au_launch_value(automation.id, cwd, name, chrome)
+    let launch = launch_of_request(mut d, request)
+    d.sessions.run.runner.jobs.push(RunJob { ticket: ticket, run: move run, key: move key, origin: move origin, stage: .Launch { prompt: move text } })
+    spawn_flow(mut d, mut l, Flow.Launch { r: move launch, to: .Runner(ticket) })
+}
+
+/// The run ended: recorded, told, and who asked for it answered.
+priv fn au_ended(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move run: gasho.proto.AutomationRun, key: str, move origin: Origin) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let said = match run.session_id {
+        .Some(id) => "started session $id"
+        .None => match run.error { .Some(why) => "not started ($why)", .None => "not started".clone() }
+    }
+    gasho.util.log("automation ${run.name} on $key: $said")
+    d.sessions.run.automations.add_run(run.clone())
+    d.sessions.run.automations.save_runs()
+    d.sessions.run.automations.save_automations()
+    emit_automations(mut d)
+    au_emit_run(mut d, run.clone())
+    match move origin {
+        .Manual(to) => {
+            let result: gasho.proto.CommandResult = match run.session_id {
+                .Some(id) => gasho.proto.CommandResult { ok: true, session_id: .Some(id.clone()), warning: run.error.clone() }
+                .None => failed(run.error ?? "起動できませんでした。".clone())
+            }
+            answer_request(mut d, mut l, move to, move result)
+        }
+        _ => {}
+    }
+}
+
+/// The folder to start in: the automation's own, that of the session that stopped, or the worktree that has the pull
+/// request's branch checked out among those of the registered repositories. Err: why there is none (no worktree is made
+/// for it).
+priv fn au_folder(d: gasho.daemon.Daemon, folder: gasho.proto.AutomationFolder, e: gasho.automations.Event) -> Result<str, str> needs { std.sys.Fs } {
+    match folder {
+        .Path(p) => { return .Ok(p.path.clone()) }
+        _ => {}
+    }
+    let repo: str = match e.repo { .Some(x) => x.clone(), .None => "".clone() }
+    let branch: str = match e.branch { .Some(x) => x.clone(), .None => "".clone() }
+    if e.kind == .Session {
+        let cwd: str = match e.cwd { .Some(x) => x.clone(), .None => "".clone() }
+        return if gasho.fsx.is_dir(cwd) {
+            .Ok(move cwd)
+        } else {
+            .Err("止まったセッションのフォルダーがありません：$cwd")
+        }
+    }
+    if e.fork {
+        return .Err("fork の PR なので、ブランチ $branch の worktree は探しませんでした。")
+    }
+    let lower = gasho.config.lower(repo)
+    let registered = false
+    for r in d.sessions.registered_repos {
+        let same = match r.github { .Some(g) => gasho.config.lower("${g.owner}/${g.name}") == lower, .None => false }
+        if !same { continue }
+        registered = true
+        for w in r.worktrees {
+            if w.branch == .Some(branch.clone()) { return .Ok(w.path.clone()) }
+        }
+    }
+    if !registered { return .Err("$repo のリポジトリが Gasho に登録されていません。") }
+    .Err("ブランチ $branch の worktree がありません。")
+}
+
+/// The answer to a launch, an input, a resume or a removal the runner asked for (ReplyTo.Runner).
+pub fn runner_replied(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ticket: u64, move result: gasho.proto.CommandResult) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    for i in 0..d.sessions.run.runner.jobs.len() {
+        if d.sessions.run.runner.jobs[i].ticket != ticket { continue }
+        let job = match try d.sessions.run.runner.jobs.remove(i) { .Ok(j) => move j, .Err(_) => { return } }
+        au_job_replied(mut d, mut l, move job, move result)
+        au_pump(mut d, mut l)
+        return
+    }
+    if chat_replied(mut d, mut l, ticket, result) { return }
+    removal_replied(mut d, mut l, ticket, move result)
+}
+
+priv fn au_job_replied(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move job: RunJob, move result: gasho.proto.CommandResult) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let RunJob { ticket, run, key, origin, stage } = move job
+    match move stage {
+        .Launch { prompt } => {
+            let id: Option<str> = if result.ok { result.session_id.clone() } else { .None }
+            match move id {
+                .Some(id) => {
+                    let input = SentInput {
+                        request_id: "automation-${gasho.managed.random_hex(8u64)}",
+                        session_id: id.clone(),
+                        text: move prompt,
+                        switches: Switches {},
+                        files: Vec.new(),
+                        from: .Automation,
+                    }
+                    d.sessions.run.runner.jobs.push(RunJob { ticket: ticket, run: move run, key: move key, origin: move origin, stage: .Input { session_id: move id } })
+                    spawn_flow(mut d, mut l, Flow.Input { r: move input, to: .Runner(ticket) })
+                }
+                .None => {
+                    run.skipped = .Some(.LaunchFailed)
+                    run.error = .Some(if result.needs_trust == .Some(true) {
+                        "Claude Code がこのフォルダーをまだ信頼していないので、起動しませんでした。".clone()
+                    } else {
+                        result.error ?? "起動できませんでした。".clone()
+                    })
+                    au_ended(mut d, mut l, move run, key, move origin)
+                }
+            }
+        }
+        .Input { session_id } => {
+            run.session_id = .Some(session_id.clone())
+            if !result.ok { run.error = .Some(result.error ?? "文を送れませんでした。".clone()) }
+            au_ended(mut d, mut l, move run, key, move origin)
+        }
+    }
+}
+
+/// An event of the runner's threads.
+pub fn runner_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: RunnerEvent) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match move e {
+        .Read(answers) => au_read_done(mut d, mut l, move answers)
+        .Status(rows) => au_status_done(mut d, mut l, rows)
+        .Replied { ticket, result } => runner_replied(mut d, mut l, ticket, move result)
+    }
+}
+
+// ---- the Gasho server -----------------------------------------------------------------------------------------
+
+/// Answers automation.set and automation.runs, and the Reactions' messages (reactions.blood); gives back the rest.
+pub fn on_automation_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move m: gasho.proto.HubToDaemon) -> Option<gasho.proto.HubToDaemon> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    load_automations(mut d)
+    let m = match on_reaction_message(mut d, mut l, move m) { .Some(m) => m, .None => { return .None } }
+    let request_id = "".clone()
+    let result: gasho.proto.CommandResult = gasho.proto.CommandResult { ok: true }
+    match m {
+        .AutomationSet(x) => {
+            request_id = x.request_id.clone()
+            if au_toggle(mut d, x.id, x.enabled) is .Err(e) { result = failed(e) }
+        }
+        .AutomationRuns(x) => {
+            request_id = x.request_id.clone()
+            let limit: u64 = match x.limit {
+                .Some(n) => if n < 1i64 { 1u64 } else if n > 500i64 { 500u64 } else { n.to_u64() }
+                .None => RUNS_DEFAULT
+            }
+            result.automation_runs = .Some(d.sessions.run.automations.runs_of(x.id.clone(), limit))
+        }
+        _ => { return .Some(move m) }
+    }
+    d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: move request_id, result: move result }))
+    .None
+}
+
+/// Pauses or resumes the automation `id` (or of that name); resumed, it starts on the events from now on only. A draft is
+/// not resumed: it has nothing to run on.
+priv fn au_toggle(mut d: gasho.daemon.Daemon, id: str, enabled: bool) -> Result<gasho.proto.Automation, str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    let i = match d.sessions.run.automations.find(id) { .Some(i) => i, .None => { return .Err(NO_SUCH.clone()) } }
+    if enabled && d.sessions.run.automations.automations[i].draft == .Some(true) {
+        return .Err(DRAFT_NOT_RUN.clone())
+    }
+    if d.sessions.run.automations.automations[i].enabled != enabled {
+        d.sessions.run.automations.automations[i].enabled = enabled
+        if enabled { d.sessions.run.automations.automations[i].active_since = gasho.time.now_ms() }
+        let how = if enabled { "resumed" } else { "paused" }
+        gasho.util.log("automation ${d.sessions.run.automations.automations[i].name} $how")
+    }
+    let a = d.sessions.run.automations.automations[i].clone()
+    d.sessions.run.automations.save_automations()
+    emit_automations(mut d)
+    .Ok(move a)
+}
+
+// ---- the control socket (`gasho-daemon automation`) -----------------------------------------------------------
+
+priv fn au_answer(mut o: gasho.json.Value) -> str {
+    o.set("ok", .Bool(true))
+    gasho.json.write(o)
+}
+
+priv fn au_one(key: str, a: gasho.proto.Automation) -> str {
+    let o = gasho.json.object_new()
+    o.set(key, gasho.proto.Automation.write(a))
+    au_answer(mut o)
+}
+
+/// An automation.* request of the control socket (control.blood has checked its fields). None: the answer comes later.
+pub fn on_automation_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u64, op: str, req: gasho.json.Value) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    load_automations(mut d)
+    let which = req.str_at("id") ?? "".clone()
+    let given: gasho.json.Value = match req.get("automation") { .Some(v) => v.clone(), .None => .Null }
+    let answer: str = match op {
+        "automation.list" => {
+            let now = gasho.time.now_ms()
+            let list: Vec<gasho.json.Value> = Vec.new()
+            for a in d.sessions.run.automations.automations { list.push(gasho.proto.Automation.write(a)) }
+            let o = gasho.json.object_new()
+            o.set("automations", .Arr(move list))
+            // Always so now; said for the callers that read them (an older skill).
+            o.set("active", .Bool(true))
+            o.set("reviewRequestActive", .Bool(true))
+            o.set("dailyLimit", .UInt(gasho.automations.DAILY_LIMIT))
+            o.set("startedToday", .UInt(d.sessions.run.automations.started_since(gasho.automations.midnight(now))))
+            au_answer(mut o)
+        }
+        "automation.add" => match au_add(mut d, given) {
+            .Ok(a) => au_one("automation", a)
+            .Err(e) => gasho.control.failure(e)
+        }
+        "automation.update" => match au_update(mut d, which, given) {
+            .Ok(a) => au_one("automation", a)
+            .Err(e) => gasho.control.failure(e)
+        }
+        "automation.set" => {
+            let enabled = match req.get("enabled") { .Some(v) => v.as_bool() == .Some(true), .None => false }
+            match au_toggle(mut d, which, enabled) {
+                .Ok(a) => au_one("automation", a)
+                .Err(e) => gasho.control.failure(e)
+            }
+        }
+        "automation.remove" => {
+            if remove_automation(mut d, mut l, which, .Control(id)) is .Err(e) { return .Some(gasho.control.failure(e)) }
+            return .None
+        }
+        "automation.runs" => {
+            let asked = req.str_at("id")
+            let only: Option<str> = .None
+            let missing = false
+            if asked is .Some(x) {
+                match d.sessions.run.automations.find(x) {
+                    .Some(i) => only = .Some(d.sessions.run.automations.automations[i].id.clone())
+                    .None => missing = true
+                }
+            }
+            if missing {
+                gasho.control.failure(NO_SUCH)
+            } else {
+                let limit: u64 = match req.get("limit") {
+                    .Some(v) => match v.as_u64() { .Some(n) => if n < 1u64 { 1u64 } else if n > 500u64 { 500u64 } else { n }, .None => RUNS_DEFAULT }
+                    .None => RUNS_DEFAULT
+                }
+                let list: Vec<gasho.json.Value> = Vec.new()
+                for r in d.sessions.run.automations.runs_of(only, limit) { list.push(gasho.proto.AutomationRun.write(r)) }
+                let o = gasho.json.object_new()
+                o.set("runs", .Arr(move list))
+                au_answer(mut o)
+            }
+        }
+        _ => gasho.control.failure("unknown op: $op")
+    }
+    .Some(move answer)
+}
+
+/// An automation's definition, as automation.add and automation.update give it.
+priv struct AuDefinition {
+    trigger: gasho.proto.AutomationTrigger
+    folder: gasho.proto.AutomationFolder
+    prompt: str
+    chrome: Option<bool>
+}
+
+/// serde's words for a value that is not an object where a tagged enum is read.
+priv fn au_as_serde(message: str, name: str) -> str { message.replace("expected a map", "expected internally tagged enum $name") }
+
+/// The definition's fields (trigger, folder, prompt, chrome), checked with the name: its folders must be there.
+priv fn au_definition(name: str, v: gasho.json.Value) -> Result<AuDefinition, str> needs { std.sys.Fs } {
+    let prompt = v.str_at("prompt") ?? "".clone()
+    let raw: gasho.json.Value = match v.get("trigger") { .Some(x) => x.clone(), .None => .Null }
+    let trigger: gasho.proto.AutomationTrigger = match try gasho.proto.AutomationTrigger.read(move raw) {
+        .Ok(t) => move t
+        .Err(e) => { return .Err("出来事の指定が正しくありません：${au_as_serde(e.message, "AutomationTrigger")}") }
+    }
+    let raw: gasho.json.Value = match v.get("folder") { .Some(x) => x.clone(), .None => .Null }
+    let folder: gasho.proto.AutomationFolder = match try gasho.proto.AutomationFolder.read(move raw) {
+        .Ok(f) => move f
+        .Err(e) => { return .Err("フォルダーの指定が正しくありません：${au_as_serde(e.message, "AutomationFolder")}") }
+    }
+    if gasho.automations.check(name, trigger, folder, prompt) is .Some(why) { return .Err(why.clone()) }
+    match folder {
+        .Path(p) => if !gasho.fsx.is_dir(p.path) { return .Err("フォルダーがありません：${p.path}") }
+        _ => {}
+    }
+    match trigger {
+        .Session(s) => if !gasho.fsx.is_dir(s.r#in) { return .Err("対象のセッションのフォルダーがありません：${s.r#in}") }
+        _ => {}
+    }
+    let chrome: Option<bool> = match v.get("chrome") {
+        .Some(c) => match c {
+            .Null => .None
+            .Bool(b) => if b { .Some(true) } else { .None }
+            _ => { return .Err("chrome は true か false です。".clone()) }
+        }
+        .None => .None
+    }
+    .Ok(AuDefinition { trigger: move trigger, folder: move folder, prompt: move prompt, chrome: chrome })
+}
+
+priv fn au_add(mut d: gasho.daemon.Daemon, v: gasho.json.Value) -> Result<gasho.proto.Automation, str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random, gasho.c.C } {
+    let name = v.str_at("name") ?? "".clone()
+    let definition = match au_definition(name, v) { .Ok(x) => move x, .Err(e) => { return .Err(e.clone()) } }
+    let emoji: Option<str> = match au_emoji_of(v) {
+        .Ok(x) => match x { .Some(e) => e.clone(), .None => .None }
+        .Err(e) => { return .Err(e.clone()) }
+    }
+    let AuDefinition { trigger, folder, prompt, chrome } = move definition
+    let now = gasho.time.now_ms()
+    let a = gasho.proto.Automation {
+        id: gasho.managed.random_hex(4u64),
+        name: move name,
+        emoji: move emoji,
+        trigger: .Some(move trigger),
+        folder: .Some(move folder),
+        prompt: .Some(move prompt),
+        chrome: chrome,
+        enabled: match v.get("enabled") { .Some(x) => x.as_bool() != .Some(false), .None => true },
+        created_at: now,
+        active_since: now,
+    }
+    for x in d.sessions.run.automations.automations {
+        if x.name == a.name { return .Err("同じ名前の自動処理があります：${a.name}") }
+    }
+    d.sessions.run.automations.automations.push(a.clone())
+    d.sessions.run.automations.save_automations()
+    gasho.util.log("automation ${a.name} added")
+    emit_automations(mut d)
+    .Ok(move a)
+}
+
+/// Changes an automation's definition: it starts on the events from now on only, as a new one does. A draft given a
+/// definition is a draft no more, and is enabled. Without a `trigger`, only the name and the emoji of a draft change (it
+/// stays a draft). `emoji`: absent keeps it, null or "" takes it away.
+priv fn au_update(mut d: gasho.daemon.Daemon, id: str, v: gasho.json.Value) -> Result<gasho.proto.Automation, str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C } {
+    let name = v.str_at("name") ?? "".clone()
+    let given = match v.get("trigger") { .Some(t) => !t.is_null(), .None => false }
+    let defined: Option<AuDefinition> = .None
+    if given {
+        match au_definition(name, v) {
+            .Ok(x) => defined = .Some(move x)
+            .Err(e) => { return .Err(e.clone()) }
+        }
+    } else {
+        if gasho.automations.check_name(name) is .Some(why) { return .Err(why.clone()) }
+    }
+    let emoji = match au_emoji_of(v) { .Ok(x) => x.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let i = match d.sessions.run.automations.find(id) { .Some(i) => i, .None => { return .Err(NO_SUCH.clone()) } }
+    for j in 0..d.sessions.run.automations.automations.len() {
+        if j != i && d.sessions.run.automations.automations[j].name == name { return .Err("同じ名前の自動処理があります：$name") }
+    }
+    let a = d.sessions.run.automations.automations[i].clone()
+    match move defined {
+        .Some(x) => {
+            let AuDefinition { trigger, folder, prompt, chrome } = move x
+            if a.draft.is_some() { a.enabled = true }
+            a.draft = .None
+            a.trigger = .Some(move trigger)
+            a.folder = .Some(move folder)
+            a.prompt = .Some(move prompt)
+            a.chrome = chrome
+            a.active_since = gasho.time.now_ms()
+            a.error = .None
+        }
+        .None => if a.draft != .Some(true) {
+            return .Err("出来事・フォルダー・送る文も指定してください。".clone())
+        }
+    }
+    a.name = move name
+    if emoji is .Some(e) { a.emoji = e.clone() }
+    d.sessions.run.automations.automations[i] = a.clone()
+    d.sessions.run.automations.save_automations()
+    gasho.util.log("automation ${a.name} changed")
+    emit_automations(mut d)
+    .Ok(move a)
+}

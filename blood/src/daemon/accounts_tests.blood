@@ -1,0 +1,349 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/accounts.rs and usage.get of daemon/reads.rs: what the Gasho server is told of the accounts, through a whole
+// daemon whose messages are read from its outbox.
+
+namespace gasho.daemon.accounts
+
+const AT_SECRET: str = "sk-ant-oat01-GashoTestSecretToken"
+const AT_ID: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+const AT_CODEX: str = "1f8fad5b-d9cb-469f-a165-70867728950e"
+const AT_AGY: str = "2f8fad5b-d9cb-469f-a165-70867728950e"
+
+priv fn at_config(dir: str, claude_bin: str, codex_bin: str, agy_bin: str) -> gasho.config.DaemonConfig {
+    gasho.config.DaemonConfig {
+        hub_url: "ws://127.0.0.1:1".clone(),
+        server: .None,
+        machine_id: "m".clone(),
+        token: "t".clone(),
+        hook_port: 0u16,
+        hook_secret: .None,
+        claude_dir: "$dir/claude-dir",
+        claude_bin: claude_bin.clone(),
+        codex_bin: codex_bin.clone(),
+        agy_bin: agy_bin.clone(),
+        qwen_bin: "/nonexistent/gasho-test-qwen".clone(),
+        codex_acp_bin: "/nonexistent/gasho-test-codex-acp".clone(),
+        agy_hooks_file: "$dir/agy-hooks.json",
+        agy_home: "$dir/agy-home",
+        codex_home: .Some("$dir/codex-home"),
+        accounts_dir: .None,
+        automations_dir: .None,
+        reactions_dir: "$dir/reactions",
+        poll_interval_ms: 60000u64,
+        state_dir: "$dir/state",
+        plugin_data_dir: "$dir/plugin-data",
+        plugin_cache_dir: "$dir/plugin-cache",
+        run_plugins: false,
+        gh_bin: "gh".clone(),
+        attachments_dir: "$dir/attachments",
+        claude_tmp_dir: "$dir/claude-tmp",
+        hibernate_after_ms: .None,
+        mock_home: .None,
+    }
+}
+
+/// A daemon connected to the Gasho server, which has read its accounts.
+priv fn at_daemon(dir: str, claude_bin: str, codex_bin: str, agy_bin: str) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let d = gasho.daemon.new(at_config(dir, claude_bin, codex_bin, agy_bin))
+    d.accounts.book.o.claude_json = "$dir/.claude.json"
+    let o = d.accounts.book.o.clone()
+    d.accounts.book = gasho.accounts.load(move o)
+    d.hub.on_event(.Ready, std.sys.Clock.now())
+    d.hub.flush_queued()
+    d
+}
+
+priv fn at_here(mut d: gasho.daemon.Daemon) {
+    d.sessions.claude = .Some(gasho.daemon.sessions.ClaudeInfo { status: gasho.proto.AgentStatus.Available })
+}
+
+priv fn at_open() -> gasho.rt.Loop<gasho.daemon.Event> needs { std.sys.Signals, std.sys.Poll, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+    l
+}
+
+priv fn at_close(move l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Signals, std.sys.Poll, std.sys.Net } {
+    gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+}
+
+priv fn at_sent(d: gasho.daemon.Daemon, kind: str, request_id: str) -> Vec<gasho.json.Value> {
+    let all = gasho.hub.outbox_of(d.hub)
+    let out: Vec<gasho.json.Value> = []
+    for i in 0..all.len() {
+        let v = match try gasho.json.parse(all[i]) { .Ok(v) => move v, .Err(_) => { continue } }
+        if v.str_at("type") != .Some(kind.clone()) { continue }
+        if !request_id.is_empty() && v.str_at("requestId") != .Some(request_id.clone()) { continue }
+        out.push(move v)
+    }
+    out
+}
+
+priv fn at_last(d: gasho.daemon.Daemon, kind: str) -> str {
+    let all = at_sent(d, kind, "")
+    if all.is_empty() { return "".clone() }
+    gasho.json.write(all[all.len() - 1].clone())
+}
+
+priv fn at_path(text: str, path: str) -> str {
+    let current = match try gasho.json.parse(text) { .Ok(v) => v.clone(), .Err(_) => gasho.json.Value.Null }
+    for part in path.split(".") {
+        let next: Option<gasho.json.Value> = .None
+        match current {
+            .Arr(a) => for i in 0..a.len() { if "$i" == part { next = .Some(a[i].clone()) } }
+            _ => if current.get(part) is .Some(x) { next = .Some(x.clone()) }
+        }
+        match move next {
+            .Some(x) => current = move x
+            .None => { return "none".clone() }
+        }
+    }
+    gasho.json.write(current)
+}
+
+priv fn at_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, text: str) needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let v = match try gasho.json.parse(text) { .Ok(v) => v.clone(), .Err(_) => gasho.json.Value.Null }
+    match try gasho.proto.HubToDaemon.read(move v) {
+        .Ok(m) => gasho.daemon.on_message(mut d, mut l, m.clone())
+        .Err(_) => assert false
+    }
+}
+
+priv fn at_add(request_id: str, url: str, key: str) -> str {
+    "{\"type\":\"account.api.add\",\"requestId\":\"$request_id\",\"name\":\"Local\",\"url\":\"$url\",\"model\":\"qwen\",\"contextTokens\":32768,\"key\":\"$key\"}"
+}
+
+priv fn at_told(caps: str, want: str) -> bool {
+    at_path(caps, "claudeSubscriptionType") == "\"$want\"" && at_path(caps, "accounts.claude.accounts.0.plan") == "\"$want\""
+}
+
+priv fn at_ask(agent: str, account: str) -> str {
+    let a: str = if agent.is_empty() { "".clone() } else { ",\"agent\":\"$agent\"" }
+    let b: str = if account.is_empty() { "".clone() } else { ",\"account\":\"$account\"" }
+    "{\"type\":\"usage.get\"$a$b}"
+}
+
+/// The main loop until a message of `kind` more than `from` of them is sent; the last one.
+priv fn at_wait(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, kind: str, from: u64) -> str needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    gasho.rt.after(mut l, "test.until", "", 30000u64, 0u64)
+    loop {
+        if at_sent(d, kind, "").len() > from { break }
+        match gasho.rt.next(mut l) {
+            .Event(e) => match move e {
+                .Sessions(x) => gasho.daemon.sessions.on_event(mut d, mut l, move x)
+                .Accounts(x) => on_event(mut d, mut l, x.clone())
+                other => gasho.daemon.drop_event(move other)
+            },
+            .Timer { name, arg } => {
+                if name == "test.until" { break }
+                gasho.daemon.on_timer(mut d, mut l, name, arg)
+            }
+            .Ready(token) => gasho.daemon.sessions.on_fd(mut d, mut l, token)
+            .Signal(_) => {}
+        }
+    }
+    at_last(d, kind)
+}
+
+// Rust: daemon::accounts::tests::the_capabilities_and_a_commands_result_hold_neither_a_login_file_nor_the_code_sent
+test "the capabilities and a commands result hold neither a login file nor the code sent" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-at-")?
+        defer dir.close() catch { _ => {} }
+        let account = "${dir.path()}/state/accounts/claude/$AT_ID"
+        std.sys.Fs.make_dir_all(account)?
+        std.sys.Fs.make_dir_all("${dir.path()}/claude-dir")?
+        let login = "{\"accessToken\":\"$AT_SECRET\"}"
+        std.sys.write_text("$account/.credentials.json", login)?
+        std.sys.write_text("${dir.path()}/claude-dir/.credentials.json", login)?
+        std.sys.write_text("${dir.path()}/state/accounts.json", "{\"claude\":{\"default\":\"$AT_ID\",\"accounts\":[\"$AT_ID\"]}}")?
+        let d = at_daemon(dir.path(), "/bin/false", "/nonexistent/codex", "/nonexistent/agy")
+        at_here(mut d)
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        let capabilities = at_last(d, "capabilities")
+        assert capabilities.contains(AT_ID)
+        assert !capabilities.contains(AT_SECRET)
+        let l = at_open()?
+        defer at_close(move l)
+        at_hub(mut d, mut l, "{\"type\":\"account.login.code\",\"requestId\":\"r\",\"loginId\":\"gone\",\"code\":\"c0de-typed-by-the-person\"}")
+        let results = at_sent(d, "command.result", "r")
+        assert results.len() == 1
+        let result = gasho.json.write(results[0].clone())
+        assert at_path(result, "result.ok") == "false"
+        assert !result.contains("c0de") && !result.contains(AT_SECRET)
+    }
+}
+
+// Rust: daemon::accounts::tests::the_capabilities_tell_an_api_connection_by_its_name_and_model
+test "the capabilities tell an api connection by its name and model" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-at-")?
+        defer dir.close() catch { _ => {} }
+        let d = at_daemon(dir.path(), "/bin/false", "/nonexistent/codex", "/nonexistent/agy")
+        at_here(mut d)
+        let key = "sk-gasho-test-key-not-real"
+        let conn = gasho.accounts.checked_api("Local", "https://api.example.com", "qwen", .Some(32768u64))?
+        let id: str = d.accounts.book.add_api(conn, key)?.clone()
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        let caps = at_last(d, "capabilities")
+        assert at_path(caps, "accounts.claude.accounts.0.id") == "\"home\""
+        let added = match try gasho.json.parse(at_path(caps, "accounts.claude.accounts.1")) { .Ok(v) => v.clone(), .Err(_) => gasho.json.Value.Null }
+        let want = match try gasho.json.parse("{\"id\":\"$id\",\"status\":\"available\",\"default\":false,\"api\":{\"name\":\"Local\",\"model\":\"qwen\"}}") { .Ok(v) => v.clone(), .Err(_) => gasho.json.Value.Null }
+        assert added.same(want)
+        let text = at_path(caps, "accounts.claude.accounts")
+        assert !text.contains(key) && !text.contains("api.example.com")
+    }
+}
+
+// Rust: daemon::accounts::tests::an_api_connection_sent_from_gasho_is_added_and_its_key_is_in_neither_a_result_the_capabilities_nor_the_log
+test "an api connection sent from gasho is added and its key is in neither a result nor the capabilities" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-at-")?
+        defer dir.close() catch { _ => {} }
+        let d = at_daemon(dir.path(), "/bin/false", "/nonexistent/codex", "/nonexistent/agy")
+        at_here(mut d)
+        let key = "sk-gasho-from-the-screen-not-real-5d1f"
+        let l = at_open()?
+        defer at_close(move l)
+        // What `gasho-daemon account add-api` refuses is refused, without saying the URL or the key.
+        at_hub(mut d, mut l, at_add("bad", "http://api.example.com/v1", key))
+        let bad = gasho.json.write(at_sent(d, "command.result", "bad")[0].clone())
+        assert at_path(bad, "result.ok") == "false"
+        at_hub(mut d, mut l, at_add("ok", "https://api.example.com/v1", key))
+        let ok = gasho.json.write(at_sent(d, "command.result", "ok")[0].clone())
+        assert at_path(ok, "result.ok") == "true"
+        let quoted = at_path(ok, "result.account")
+        let id = quoted[1..quoted.len() - 1].clone()
+        assert gasho.accounts.is_account_id(id)
+        // The key is kept in its own file, readable by its owner only.
+        let key_file = "${dir.path()}/state/accounts/api-keys/$id"
+        assert std.sys.Fs.read_text(key_file)? == "$key\n"
+        assert (std.sys.Fs.stat(key_file)?.mode & 511u16) == 384u16
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        let caps = at_last(d, "capabilities")
+        assert at_path(caps, "canAddApiAccount") == "true"
+        assert at_path(caps, "accounts.claude.accounts.1.id") == quoted
+        assert at_path(caps, "accounts.claude.accounts.1.api.name") == "\"Local\""
+        assert at_path(caps, "accounts.claude.accounts.1.api.model") == "\"qwen\""
+        for told in [bad.clone(), ok.clone(), caps.clone()] {
+            assert !told.contains(key) && !told.contains("api.example.com")
+        }
+    }
+}
+
+// Rust: daemon::accounts::tests::the_machine_s_claude_code_plan_is_the_name_home_s_claude_json_shows_and_pro_is_pro_whatever_it_shows
+test "the machine s claude code plan is the name home s claude json shows and pro is pro whatever it shows" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-at-")?
+        defer dir.close() catch { _ => {} }
+        // Claude Code logged in to "home", on the plan in the file `plan`: "max", which it says of Ultra as well.
+        let claude = "${dir.path()}/claude"
+        let plan = "${dir.path()}/plan"
+        gasho.sessions.plan_usage.write_program(claude, "#!/bin/sh\ncase \"$$1 $$2\" in\n\"--version \") echo '2.1.353 (Claude Code)';;\n\"auth status\") printf '{\"loggedIn\":true,\"email\":\"home@example.com\",\"subscriptionType\":\"%s\"}\\n' \"$$(cat '$plan')\";;\nesac\n")?
+        std.sys.write_text(plan, "max")?
+        std.sys.write_text("${dir.path()}/.claude.json", "{\"oauthAccount\":{\"planDisplayName\":\"Ultra\"}}")?
+        let d = at_daemon(dir.path(), claude, "/nonexistent/codex", "/nonexistent/agy")
+        let l = at_open()?
+        defer at_close(move l)
+        for (shown, want) in [("max", "ultra"), ("pro", "pro")] {
+            std.sys.write_text(plan, shown)?
+            gasho.daemon.sessions.refresh_claude(mut d, mut l)
+            let caps = "".clone()
+            for _n in 0..4 {
+                caps = at_wait(mut d, mut l, "capabilities", at_sent(d, "capabilities", "").len())
+                if at_told(caps, want) { break }
+            }
+            assert at_told(caps, want)
+        }
+    }
+}
+
+// Rust: daemon::reads::tests::usage_get_reads_the_limits_of_the_account_it_names
+// Rust: agy_usage::tests::the_cache_tells_again_what_agy_told_within_keep_ms_for_each_account
+test "usage get reads the limits of the account it names" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-at-")?
+        defer dir.close() catch { _ => {} }
+        let root: str = dir.path().clone()
+        // An account of each agent besides home.
+        std.sys.Fs.make_dir_all("$root/state")?
+        std.sys.write_text("$root/state/accounts.json", "{\"claude\":{\"default\":\"home\",\"accounts\":[\"$AT_ID\"]},\"codex\":{\"default\":\"home\",\"accounts\":[\"$AT_CODEX\"]},\"antigravity\":{\"default\":\"home\",\"accounts\":[\"$AT_AGY\"]}}")?
+        for (agent, id) in [("claude", AT_ID), ("codex", AT_CODEX), ("antigravity", AT_AGY)] {
+            std.sys.Fs.make_dir_all("$root/state/accounts/$agent/$id")?
+        }
+        std.sys.Fs.make_dir_all("$root/codex-home")?
+        // Claude Code's get_usage answers 10 for home (no CLAUDE_CONFIG_DIR) and 20 for another account; Codex's
+        // app-server 30 for home and 40 for another (CODEX_HOME).
+        let claude = "$root/claude"
+        gasho.sessions.plan_usage.write_program(claude, "#!/bin/sh\nread a; read b\np=10; [ -n \"$$CLAUDE_CONFIG_DIR\" ] && p=20\necho '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"usage\",\"response\":{\"rate_limits\":{\"seven_day\":{\"utilization\":'$$p'}}}}}'\n")?
+        let codex = "$root/codex"
+        gasho.sessions.plan_usage.write_program(codex, "#!/bin/sh\np=40; [ \"$$CODEX_HOME\" = '$root/codex-home' ] && p=30\nwhile IFS= read -r line; do\n  id=$$(printf '%s' \"$$line\" | sed -n 's/^{\"id\":\\([0-9]*\\),.*/\\1/p')\n  case \"$$line\" in\n    *'\"method\":\"account/rateLimits/read\"'*) echo \"{\\\"id\\\":$$id,\\\"result\\\":{\\\"rateLimits\\\":{\\\"primary\\\":{\\\"usedPercent\\\":$$p}}}}\";;\n    *) [ -n \"$$id\" ] && echo \"{\\\"id\\\":$$id,\\\"result\\\":{}}\";;\n  esac\ndone\n")?
+        // agy tells a quarter used of home's Gemini week; the other account is not logged in.
+        let agy = "$root/agy"
+        gasho.sessions.plan_usage.write_program(agy, "#!/bin/sh\ncase \"$$HOME\" in */accounts/antigravity/*) echo 'Error: Please sign in to view account usage.' >&2; exit 1;; esac\necho '{\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"description\":\"Models within this group: Gemini 4 Neon\",\"buckets\":[{\"window\":\"weekly\",\"remaining_fraction\":0.75,\"reset_time\":\"2026-12-20T10:53:03Z\"},{\"window\":\"5h\",\"remaining_fraction\":1}]}]}}}'\n")?
+        let d = at_daemon(root, claude, codex, agy)
+        at_here(mut d)
+        let l = at_open()?
+        defer at_close(move l)
+        // Without an agent or an account: the default account of Claude Code.
+        let m = at_usage(mut d, mut l, at_ask("", ""))
+        assert at_num(m, "usage.sevenDay.percent") == 10.0
+        assert at_path(m, "usage.account") == "\"home\""
+        assert at_path(m, "agent") == "none" && at_path(m, "account") == "none" && at_path(m, "error") == "none"
+        // The capabilities say an account's can be read.
+        gasho.daemon.sessions.emit_capabilities(mut d)
+        assert at_path(at_last(d, "capabilities"), "canReadAccountUsage") == "true"
+        let m = at_usage(mut d, mut l, at_ask("claude", AT_ID))
+        assert at_num(m, "usage.sevenDay.percent") == 20.0
+        assert at_path(m, "usage.account") == "\"$AT_ID\""
+        assert at_path(m, "agent") == "\"claude\"" && at_path(m, "account") == "\"$AT_ID\""
+        // Each account's is kept apart.
+        assert at_num(at_usage(mut d, mut l, at_ask("", "")), "usage.sevenDay.percent") == 10.0
+        // Codex's, from an app-server of its own for the account (the sessions' app-server is not running).
+        let m = at_usage(mut d, mut l, at_ask("codex", AT_CODEX))
+        assert at_num(m, "codex.primary.percent") == 40.0
+        assert at_path(m, "usage") == "none" && at_path(m, "error") == "none"
+        assert at_path(m, "agent") == "\"codex\"" && at_path(m, "account") == "\"$AT_CODEX\""
+        let m = at_usage(mut d, mut l, at_ask("codex", ""))
+        assert at_num(m, "codex.primary.percent") == 30.0
+        assert at_path(m, "account") == "none"
+        // An account that is not saved is not read.
+        let m = at_usage(mut d, mut l, at_ask("codex", AT_ID))
+        assert at_path(m, "error") == "\"このアカウントは保存されていません。\""
+        // Antigravity's, with no Beta feature to enable (4rtofl/Gasho.Daemon#343).
+        let m = at_usage(mut d, mut l, at_ask("antigravity", ""))
+        assert at_path(m, "antigravity.groups.0.name") == "\"Gemini Models\""
+        assert at_path(m, "antigravity.groups.0.models") == "[\"Gemini 4 Neon\"]"
+        assert at_num(m, "antigravity.groups.0.weekly.percent") == 25.0
+        assert at_num(m, "antigravity.groups.0.fiveHour.percent") == 0.0
+        assert at_path(m, "antigravity.groups.0.fiveHour.resetsAt") == "none"
+        assert at_path(m, "error") == "none" && at_path(m, "usage") == "none"
+        // What agy told is told again for a while, without running it.
+        std.sys.Fs.remove(agy)?
+        assert at_usage(mut d, mut l, at_ask("antigravity", "")) == m
+        // Once it is old, agy is run again (here it is gone: no groups).
+        let _ = d.accounts.waiting.agy_cache.put("home".clone(), gasho.proto.AntigravityUsage { at: gasho.time.now_ms() - gasho.accounts.AGY_KEEP_MS, groups: Vec.new() })
+        let old = at_usage(mut d, mut l, at_ask("antigravity", ""))
+        assert at_path(old, "antigravity.groups") == "[]" && old != m
+        // An account agy cannot read (not logged in, or no agy): no groups, not an error.
+        let m = at_usage(mut d, mut l, at_ask("antigravity", AT_AGY))
+        assert at_path(m, "antigravity.groups") == "[]"
+        assert at_path(m, "account") == "\"$AT_AGY\""
+        assert at_path(m, "error") == "none"
+    }
+}
+
+priv fn at_usage(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, text: str) -> str needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let from = at_sent(d, "usage", "").len()
+    at_hub(mut d, mut l, text)
+    at_wait(mut d, mut l, "usage", from)
+}
+
+priv fn at_num(text: str, path: str) -> f64 {
+    match try gasho.json.parse(at_path(text, path)) {
+        .Ok(v) => v.as_f64() ?? -1.0
+        .Err(_) => -1.0
+    }
+}

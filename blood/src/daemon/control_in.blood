@@ -91,6 +91,10 @@ pub fn on_control(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: u
     let op = request.str_at("op") ?? "".clone()
     if op == gasho.control.SCREEN_CALL_OP {
         gasho.daemon.screen.on_control(mut d, mut l, id, request)
+    } else if op == gasho.control.ORCHESTRATION_CALL_OP {
+        let answer = gasho.daemon.orchestration.orchestration_call(mut d, id, request)
+        gasho.daemon.orchestration.run_jobs(mut d, mut l)
+        answer
     } else if op.starts_with("session.") || op.starts_with("worktree.") || op.starts_with("schedule.") {
         gasho.daemon.sessions.on_control(mut d, mut l, id, op, request)
     } else {

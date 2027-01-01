@@ -1,0 +1,680 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/automations/tests.rs: the automations run by the daemon against a fake gh (a script that prints a file and notes
+// its arguments), with the start of a session recorded in its place (Runner.stand_in). The sessions that stopped are in
+// sessions_stopped_tests.blood.
+
+namespace gasho.daemon.sessions
+
+/// lt_at, with a text's quotes taken off.
+pub fn au_at(v: gasho.json.Value, path: str) -> str {
+    let s = lt_at(v, path)
+    if s.len() >= 2u64 && s.starts_with("\"") { s[1u64..(s.len() - 1u64)].clone() } else { move s }
+}
+
+/// HOME is the test's folder, so that nothing of the person's is read.
+pub fn au_home(dir: str) needs { gasho.c.C, std.mem.Arena } {
+    gasho.c.set_env("HOME", dir)
+}
+
+/// A daemon of the state folder `f.dir`, whose gh prints `dir/answer.json`, with the repository o/r registered (its
+/// worktree /w/1 has the branch feat/1).
+priv fn au_daemon(f: LtFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    au_home(f.dir)
+    let gh = "${f.dir}/gh"
+    if !gasho.fsx.exists(gh) {
+        lt_program(gh, "#!/bin/sh\necho \"$$@\" >> '${f.dir}/gh-calls'\ncat '${f.dir}/answer.json'\n")
+        au_gh(f, "{}")
+    }
+    let d = lt_daemon(f)
+    d.cfg.gh_bin = move gh
+    d.sessions.run.runner.stand_in = .Some(Vec.new())
+    let worktrees: Vec<gasho.proto.RepoWorktree> = Vec.new()
+    worktrees.push(gasho.proto.RepoWorktree { path: "/w/main".clone(), branch: .Some("main".clone()) })
+    worktrees.push(gasho.proto.RepoWorktree { path: "/w/1".clone(), branch: .Some("feat/1".clone()) })
+    let repos: Vec<gasho.proto.RegisteredRepo> = Vec.new()
+    repos.push(gasho.proto.RegisteredRepo {
+        path: "/w/main".clone(),
+        github: .Some(gasho.proto.GitHubRepo { owner: "O".clone(), name: "R".clone(), url: "https://github.com/O/R".clone() }),
+        worktrees: move worktrees,
+    })
+    d.sessions.registered_repos = move repos
+    d
+}
+
+/// What gh answers from now on: `data` of its GraphQL.
+priv fn au_gh(f: LtFix, data: str) needs { std.sys.Fs, gasho.c.C } {
+    lt_write("${f.dir}/answer.json", "{\"data\":$data}")
+}
+
+priv fn au_now() -> i64 needs { std.sys.Clock } { gasho.time.now_ms() }
+
+priv fn au_iso(ms: i64) -> str { gasho.time.iso(ms) }
+
+priv fn au_pr_node(number: i64, branch: str, title: str, updated: str, reviews: str) -> str {
+    "{\"__typename\":\"PullRequest\",\"number\":$number,\"title\":\"$title\",\"url\":\"https://github.com/O/R/pull/$number\",\"updatedAt\":\"$updated\",\"headRefName\":\"$branch\",\"isCrossRepository\":false,\"reviews\":{\"nodes\":[$reviews]},\"comments\":{\"nodes\":[]}}"
+}
+
+/// A pull request updated with these reviews.
+priv fn au_pr(number: i64, branch: str, reviews: str) -> str needs { std.sys.Clock } {
+    "{\"updated\":{\"nodes\":[${au_pr_node(number, branch, "直す", au_iso(au_now()), reviews)}]}}"
+}
+
+priv fn au_review(id: str, body: str, at: i64) -> str {
+    "{\"id\":\"$id\",\"url\":\"https://github.com/O/R/pull/12#r\",\"state\":\"COMMENTED\",\"body\":\"$body\",\"submittedAt\":\"${au_iso(at)}\",\"author\":{\"login\":\"approver\"}}"
+}
+
+const AU_TRIAGE: str = "{\"name\":\"triage\",\"trigger\":{\"type\":\"review\",\"repo\":\"o/r\",\"author\":\"Approver\",\"body\":\"判定: ❌ Reject\"},\"folder\":{\"type\":\"worktree\"},\"prompt\":\"/auto-review-triage {number}\"}"
+
+priv fn au_on(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, op: str, more: str) -> gasho.json.Value needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let sep = if more.is_empty() { "" } else { "," }
+    lt_control(mut d, mut l, fake, "{\"op\":\"$op\"$sep$more}")
+}
+
+priv fn au_add_one(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, automation: str) -> gasho.json.Value needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let r = au_on(mut d, mut l, fake, "automation.add", "\"automation\":$automation")
+    assert r.bool_at("ok") == .Some(true)
+    r.get("automation") ?? gasho.json.Value.Null
+}
+
+/// Until the looks and their runs are over.
+pub fn au_settle(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    for _ in 0..4000u64 {
+        let r = d.sessions.run.runner
+        if !r.looking && !r.looking_at_stops && r.jobs.is_empty() && r.queue.is_empty() && r.chatting.is_none() && r.removals.is_empty() { return }
+        lt_pump(mut d, mut l, fake, 5u64)
+    }
+    assert false
+}
+
+priv fn au_look(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake) needs { gasho.wasm.Shim, std.sys.Env, gasho.wasm.Sys, std.os.Libc, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    look_at_automations(mut d, mut l)
+    au_settle(mut d, mut l, fake)
+}
+
+/// (folder, name, prompt, chrome) of the sessions the stand-in started.
+pub fn au_started(d: gasho.daemon.Daemon) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if d.sessions.run.runner.stand_in is .Some(started) {
+        for s in started { out.push("${s.cwd}|${s.name}|${s.prompt}|${s.chrome}") }
+    }
+    out
+}
+
+priv fn au_runs(d: gasho.daemon.Daemon) -> Vec<gasho.proto.AutomationRun> {
+    d.sessions.run.automations.runs_of(.None, 500u64)
+}
+
+priv fn au_last(d: gasho.daemon.Daemon, kind: str) -> gasho.json.Value {
+    let all = lt_since(d, 0u64, kind)
+    assert !all.is_empty()
+    all[all.len() - 1u64].clone()
+}
+
+priv fn au_id(a: gasho.json.Value) -> str { a.str_at("id") ?? "".clone() }
+
+test "a review that matches starts a session in its pull requests worktree once also after a restart" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let _ = au_add_one(mut d, mut l, fake, AU_TRIAGE)
+        let soon = au_now() + 1000i64
+        au_gh(f, au_pr(12i64, "feat/1", "${au_review("R1", "判定: ✅ Accept", soon)},${au_review("R2", "判定: ❌ Reject です", soon)}"))
+        au_look(mut d, mut l, fake)
+        let got = au_started(d)
+        assert got.len() == 1u64 && got[0u64] == "/w/1|triage #12|/auto-review-triage 12|false"
+        assert lt_read("${f.dir}/gh-calls").contains("updated=repo:o/r updated:>=")
+
+        // The same review again: nothing more, also from a gasho-daemon started again on the same state folder.
+        au_look(mut d, mut l, fake)
+        assert au_started(d).len() == 1u64
+        let d = au_daemon(f)
+        au_look(mut d, mut l, fake)
+        assert au_started(d).is_empty()
+        let r = au_runs(d)
+        assert r.len() == 1u64
+        assert r[0u64].session_id == .Some("s1".clone()) && r[0u64].cwd == .Some("/w/1".clone())
+        assert r[0u64].event.number == .Some(12i64)
+        assert d.sessions.run.automations.automations[0u64].last_run_at.is_some()
+        lt_release(move fake)
+    }
+}
+
+test "a review given while gasho daemon was stopped starts a session once it runs" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let _ = au_add_one(mut d, mut l, fake, AU_TRIAGE)
+        au_look(mut d, mut l, fake)
+        // Given after that read, while no gasho-daemon ran.
+        au_gh(f, au_pr(12i64, "feat/1", au_review("R3", "判定: ❌ Reject", au_now() + 1000i64)))
+        let d = au_daemon(f)
+        au_look(mut d, mut l, fake)
+        assert au_started(d).len() == 1u64
+        lt_release(move fake)
+    }
+}
+
+test "an event without a worktree or over the days limit is let pass and recorded" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let _ = au_add_one(mut d, mut l, fake, AU_TRIAGE)
+        let soon = au_now() + 1000i64
+        au_gh(f, au_pr(13i64, "feat/none", au_review("R4", "判定: ❌ Reject", soon)))
+        au_look(mut d, mut l, fake)
+        assert au_started(d).is_empty()
+        let r = au_runs(d)
+        assert r[0u64].skipped == .Some(.NoWorktree)
+        assert (r[0u64].error ?? "".clone()).contains("feat/none")
+
+        // The sessions started today count up to the limit.
+        for i in 0..gasho.automations.DAILY_LIMIT {
+            let run = r[0u64].clone()
+            run.id = "x$i"
+            run.skipped = .None
+            run.session_id = .Some("x$i")
+            run.at = au_now()
+            d.sessions.run.automations.add_run(move run)
+        }
+        au_gh(f, au_pr(12i64, "feat/1", au_review("R5", "判定: ❌ Reject", soon)))
+        au_look(mut d, mut l, fake)
+        assert au_started(d).is_empty()
+        assert au_runs(d)[0u64].skipped == .Some(.DailyLimit)
+        lt_release(move fake)
+    }
+}
+
+test "a paused automation starts nothing and resumed starts on later events only" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let a = au_add_one(mut d, mut l, fake, AU_TRIAGE)
+        let mark = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"automation.set\",\"requestId\":\"p\",\"id\":\"${au_id(a)}\",\"enabled\":false}")
+        assert au_at(lt_result(d, mark, "p"), "ok") == "true"
+        let soon = au_now() + 1000i64
+        au_gh(f, au_pr(12i64, "feat/1", au_review("R6", "判定: ❌ Reject", soon)))
+        au_look(mut d, mut l, fake)
+        assert au_started(d).is_empty() && au_runs(d).is_empty()
+
+        // Resumed after the review: the review was given while it was paused.
+        std.sys.Clock.sleep(std.time.millis(1100i64))
+        let r = au_on(mut d, mut l, fake, "automation.set", "\"id\":\"triage\",\"enabled\":true")
+        assert (r.get("automation") ?? gasho.json.Value.Null).bool_at("enabled") == .Some(true)
+        au_look(mut d, mut l, fake)
+        assert au_started(d).is_empty()
+        lt_release(move fake)
+    }
+}
+
+test "the list is told and the gasho servers requests are answered whatever the beta features" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let _ = au_add_one(mut d, mut l, fake, AU_TRIAGE)
+        let list = au_on(mut d, mut l, fake, "automation.list", "")
+        assert list.bool_at("active") == .Some(true)
+        assert au_at(list, "automations.0.name") == "triage" && au_at(list, "automations.1") == "null"
+        au_gh(f, au_pr(12i64, "feat/1", au_review("R7", "判定: ❌ Reject", au_now() + 1000i64)))
+        // No Beta feature told (Stable): the list is told all the same, and the Gasho server's requests answered.
+        let told = au_last(d, "automations")
+        assert au_at(told, "automations.0.name") == "triage"
+        au_look(mut d, mut l, fake)
+        assert au_started(d).len() == 1u64
+        let mark = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"automation.runs\",\"requestId\":\"r2\",\"id\":\"${au_at(told, "automations.0.id")}\",\"limit\":10}")
+        assert au_at(lt_result(d, mark, "r2"), "automationRuns.0.sessionId") == "s1"
+        lt_release(move fake)
+    }
+}
+
+test "a schedule runs once for the last time passed in its folder" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let _ = au_add_one(mut d, mut l, fake, "{\"name\":\"morning\",\"trigger\":{\"type\":\"schedule\",\"at\":\"00:00\"},\"folder\":{\"type\":\"path\",\"path\":\"${f.dir}\"},\"prompt\":\"/status-brief\"}")
+        // Added two days before: the last midnight has passed since.
+        d.sessions.run.automations.automations[0u64].active_since = au_now() - 2i64 * 86400000i64
+        au_look(mut d, mut l, fake)
+        au_look(mut d, mut l, fake)
+        let got = au_started(d)
+        assert got.len() == 1u64 && got[0u64] == "${f.dir}|morning|/status-brief|false"
+        // A schedule reads nothing on GitHub.
+        assert !gasho.fsx.exists("${f.dir}/gh-calls")
+        lt_release(move fake)
+    }
+}
+
+test "a session that cannot start is recorded with why" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        // The real start: this daemon cannot make terminals.
+        d.sessions.run.runner.stand_in = .None
+        d.sessions.can_launch = false
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let _ = au_add_one(mut d, mut l, fake, AU_TRIAGE)
+        au_gh(f, au_pr(12i64, "feat/1", au_review("R8", "判定: ❌ Reject", au_now() + 1000i64)))
+        au_look(mut d, mut l, fake)
+        let r = au_runs(d)
+        assert r[0u64].skipped == .Some(.LaunchFailed) && r[0u64].session_id.is_none()
+        assert r[0u64].error.is_some()
+        lt_release(move fake)
+    }
+}
+
+test "an error of github is told on the automation and the read is done again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let _ = au_add_one(mut d, mut l, fake, AU_TRIAGE)
+        lt_write("${f.dir}/answer.json", "{\"errors\":[{\"message\":\"Could not resolve to a Repository\"}]}")
+        au_look(mut d, mut l, fake)
+        let told = au_last(d, "automations")
+        assert au_at(told, "automations.0.error").contains("Could not resolve")
+        assert d.sessions.run.automations.events.read.len() == 0u64
+        au_gh(f, "{}")
+        au_look(mut d, mut l, fake)
+        assert au_at(au_last(d, "automations"), "automations.0.error") == "null"
+        lt_release(move fake)
+    }
+}
+
+// A read of GitHub that lists a whole page goes on from the last one it listed: a review given before that on a pull
+// request of the next page starts a session too, once.
+test "a review on a pull request after a whole page starts a session once" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let _ = au_add_one(mut d, mut l, fake, AU_TRIAGE)
+        // Made an hour ago; the events are of the last 50 minutes, as after gasho-daemon was stopped.
+        let t0 = au_now() - 3000000i64
+        d.sessions.run.automations.automations[0u64].active_since = t0 - 600000i64
+        let page: Vec<str> = []
+        for i in 0..50i64 { page.push(au_pr_node(100i64 + i, "main", "x", au_iso(t0 + 60000i64 + i * 1000i64), "")) }
+        au_gh(f, "{\"updated\":{\"nodes\":[${std.text.join(page, ",")}]}}")
+        au_look(mut d, mut l, fake)
+        assert au_started(d).is_empty()
+
+        au_gh(f, "{\"updated\":{\"nodes\":[${au_pr_node(12i64, "feat/1", "直す", au_iso(t0 + 200000i64), au_review("R1", "判定: ❌ Reject", t0 + 10000i64))}]}}")
+        au_look(mut d, mut l, fake)
+        au_look(mut d, mut l, fake)
+        let got = au_started(d)
+        assert got.len() == 1u64 && got[0u64] == "/w/1|triage #12|/auto-review-triage 12|false"
+        lt_release(move fake)
+    }
+}
+
+// The end of a pull request's checks is read anew each time, and its time moves on when a check ends again (run again)
+// after the event was done with: it does not start a second session once the first time is forgotten, 8 days on.
+test "checks that end again on the same commit do not start a session again days after" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let a = au_add_one(mut d, mut l, fake, "{\"name\":\"ci\",\"trigger\":{\"type\":\"checks\",\"repo\":\"o/r\",\"conclusion\":\"failure\"},\"folder\":{\"type\":\"worktree\"},\"prompt\":\"/fix {number}\"}")
+        let now = au_now()
+        let day = 86400000i64
+        d.sessions.run.automations.automations[0u64].active_since = now - 9i64 * day
+        // Done with when its first check failed, a little over 8 days ago; another one ended 3 minutes later.
+        let _ = d.sessions.run.automations.events.done.put("${au_id(a)} checks:o/r#12@abc:failure", now - 8i64 * day - 60000i64)
+        let _ = d.sessions.run.automations.events.read.put("o/r".clone(), now - 60000i64)
+        au_gh(f, "{\"open\":{\"nodes\":[{\"number\":12,\"title\":\"x\",\"url\":\"https://github.com/O/R/pull/12\",\"headRefName\":\"feat/1\",\"isCrossRepository\":false,\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"abc\",\"statusCheckRollup\":{\"state\":\"FAILURE\",\"contexts\":{\"nodes\":[{\"__typename\":\"CheckRun\",\"completedAt\":\"${au_iso(now - 8i64 * day + 180000i64)}\"}]}}}}]}}]}}")
+        au_look(mut d, mut l, fake)
+        assert au_started(d).is_empty()
+        assert au_runs(d).is_empty()
+        lt_release(move fake)
+    }
+}
+
+/// A pull request updated, opened by `author`, with these reviews requested ((id, of whom, when)); gh is logged in as
+/// "me".
+priv fn au_requests(number: i64, author: str, requests: Vec<str>) -> str needs { std.sys.Clock } {
+    "{\"viewer\":{\"login\":\"me\"},\"updated\":{\"nodes\":[{\"__typename\":\"PullRequest\",\"number\":$number,\"title\":\"Epic\",\"url\":\"https://github.com/O/R/pull/$number\",\"updatedAt\":\"${au_iso(au_now())}\",\"headRefName\":\"feat/1\",\"isCrossRepository\":false,\"author\":{\"login\":\"$author\"},\"reviews\":{\"nodes\":[]},\"comments\":{\"nodes\":[]},\"timelineItems\":{\"nodes\":[${std.text.join(requests, ",")}]}}]}}"
+}
+
+priv fn au_request(id: str, who: str, at: i64) -> str {
+    "{\"id\":\"$id\",\"createdAt\":\"${au_iso(at)}\",\"requestedReviewer\":{\"__typename\":\"User\",\"login\":\"$who\"}}"
+}
+
+priv fn au_one_request(id: str, who: str, at: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(au_request(id, who, at))
+    out
+}
+
+priv fn au_epic(chrome: bool, author: str) -> str {
+    let c = if chrome { ",\"chrome\":true" } else { "" }
+    let a = if author.is_empty() { "".clone() } else { ",\"author\":\"$author\"" }
+    "{\"name\":\"epic-review\",\"trigger\":{\"type\":\"reviewRequest\",\"repo\":\"o/r\",\"reviewer\":\"@me\"$a},\"folder\":{\"type\":\"path\",\"path\":\"/\"},\"prompt\":\"/epic-review {number} {author}\"$c}"
+}
+
+test "a review requested of me starts a session once for each request with claude in chrome" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let a = au_add_one(mut d, mut l, fake, au_epic(true, ""))
+        assert a.bool_at("chrome") == .Some(true)
+        assert au_at(a, "trigger.reviewer") == "@me"
+        let soon = au_now() + 1000i64
+        au_gh(f, au_requests(5i64, "bot", au_one_request("RR1", "me", soon)))
+        au_look(mut d, mut l, fake)
+        let got = au_started(d)
+        assert got.len() == 1u64 && got[0u64] == "/|epic-review #5|/epic-review 5 bot|true"
+        assert lt_read("${f.dir}/gh-calls").contains("withRequests=true")
+        let r = au_runs(d)
+        assert r[0u64].event.kind == .ReviewRequest && r[0u64].event.reviewer == .Some("me".clone()) && r[0u64].event.author == .Some("bot".clone())
+
+        // The same request read again: nothing more. Requested again: once more.
+        au_look(mut d, mut l, fake)
+        assert au_started(d).len() == 1u64
+        let two = au_one_request("RR1", "me", soon)
+        two.push(au_request("RR2", "me", soon + 1i64))
+        au_gh(f, au_requests(5i64, "bot", two))
+        au_look(mut d, mut l, fake)
+        assert au_started(d).len() == 2u64
+        au_look(mut d, mut l, fake)
+        assert au_started(d).len() == 2u64
+        lt_release(move fake)
+    }
+}
+
+test "a review requested of another or on another ones pull request starts nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let _ = au_add_one(mut d, mut l, fake, au_epic(false, "bot"))
+        let soon = au_now() + 1000i64
+        au_gh(f, au_requests(5i64, "bot", au_one_request("RR1", "other", soon)))
+        au_look(mut d, mut l, fake)
+        au_gh(f, au_requests(6i64, "person", au_one_request("RR2", "me", soon)))
+        au_look(mut d, mut l, fake)
+        assert au_started(d).is_empty() && au_runs(d).is_empty()
+        // One that matches, without --chrome: started without Claude in Chrome.
+        au_gh(f, au_requests(7i64, "bot", au_one_request("RR3", "me", soon)))
+        au_look(mut d, mut l, fake)
+        assert au_started(d)[0u64].ends_with("|false")
+        lt_release(move fake)
+    }
+}
+
+test "the reviews requested are read only for an automation of a review requested" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let _ = au_add_one(mut d, mut l, fake, AU_TRIAGE)
+        let list = au_on(mut d, mut l, fake, "automation.list", "")
+        assert list.bool_at("reviewRequestActive") == .Some(true)
+        let soon = au_now() + 1000i64
+        au_gh(f, au_requests(5i64, "bot", au_one_request("RR1", "me", soon)))
+        au_look(mut d, mut l, fake)
+        assert au_started(d).is_empty() && au_runs(d).is_empty()
+        assert lt_read("${f.dir}/gh-calls").contains("withRequests=false")
+
+        let _ = au_add_one(mut d, mut l, fake, au_epic(true, ""))
+        au_look(mut d, mut l, fake)
+        assert au_started(d).len() == 1u64
+        assert lt_read("${f.dir}/gh-calls").contains("withRequests=true")
+        lt_release(move fake)
+    }
+}
+
+test "claude in chrome is put on and taken off an automation" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let a = au_add_one(mut d, mut l, fake, AU_TRIAGE)
+        assert a.get("chrome").is_none()
+        let on = "${AU_TRIAGE[0u64..(AU_TRIAGE.len() - 1u64)]},\"chrome\":true}"
+        let r = au_on(mut d, mut l, fake, "automation.update", "\"id\":\"${au_id(a)}\",\"automation\":$on")
+        assert (r.get("automation") ?? gasho.json.Value.Null).bool_at("chrome") == .Some(true)
+        let r = au_on(mut d, mut l, fake, "automation.update", "\"id\":\"${au_id(a)}\",\"automation\":${AU_TRIAGE}")
+        assert (r.get("automation") ?? gasho.json.Value.Null).get("chrome").is_none()
+        let wrong = "${AU_TRIAGE[0u64..(AU_TRIAGE.len() - 1u64)]},\"chrome\":\"yes\"}"
+        let r = au_on(mut d, mut l, fake, "automation.add", "\"automation\":$wrong")
+        assert r.bool_at("ok") == .Some(false)
+        lt_release(move fake)
+    }
+}
+
+// The session a run starts is marked as the automation's (SessionInfo.reactionId).
+test "the session of a run is launched marked as the automations" {
+    let plain = au_launch_value("a1", "/w/1", "triage #12", false)
+    assert gasho.json.write(plain) == "{\"op\":\"session.launch\",\"cwd\":\"/w/1\",\"name\":\"triage #12\",\"reactionId\":\"a1\"}"
+    assert au_launch_value("a1", "/w/1", "review", true).bool_at("chrome") == .Some(true)
+}
+
+test "a stopped sessions folder that is gone lets the stop pass with why" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let folder = "${f.dir}/work/issue-1"
+        lt_mkdirs(folder)
+        lt_add(mut d, "w1", "t-w1", lt_own_pid(), folder, "w1 の題")
+        d.sessions.tracked.push(new_session("w1", folder))
+        let _ = au_add_one(mut d, mut l, fake, "{\"name\":\"answer-question\",\"trigger\":{\"type\":\"session\",\"in\":\"${f.dir}/work\",\"state\":\"question\"},\"folder\":{\"type\":\"worktree\"},\"prompt\":\"p\"}")
+        std.sys.Fs.remove_tree(folder) catch { _ => {} }
+        let asked = "{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"w1\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":\"どちら？\",\"header\":\"進め方\",\"options\":[{\"label\":\"A 案\"},{\"label\":\"B 案\"}],\"multiSelect\":false}]}}"
+        assert hold_hook(mut d, 1u64, lt_value(asked))
+        d.sessions.tracked[0u64].status = gasho.proto.SessionStatus.Waiting
+        look_at_stops(mut d, mut l)
+        au_settle(mut d, mut l, fake)
+        assert au_started(d).is_empty()
+        let r = au_runs(d)
+        assert r[0u64].skipped == .Some(.NoWorktree)
+        assert (r[0u64].error ?? "".clone()).contains(folder)
+        lt_release(move fake)
+    }
+}
+
+test "an automation of the sessions that stop needs a folder that is there" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let folder = "\"folder\":{\"type\":\"worktree\"},\"prompt\":\"{session}（{title}）が {cwd} で止まった\""
+        let without = "{\"name\":\"answer-any\",\"trigger\":{\"type\":\"session\"},$folder}"
+        let nowhere = "{\"name\":\"answer-any\",\"trigger\":{\"type\":\"session\",\"in\":\"${f.dir}/nowhere\"},$folder}"
+        for wrong in [without, nowhere] {
+            let r = au_on(mut d, mut l, fake, "automation.add", "\"automation\":$wrong")
+            assert r.bool_at("ok") == .Some(false)
+        }
+        assert d.sessions.run.automations.automations.is_empty()
+        lt_release(move fake)
+    }
+}
+
+// 4rtofl/Gasho.Epic#1424
+test "a title that starts the text of a run is sent without its leading symbols" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let by_title = AU_TRIAGE.replace("\"name\":\"triage\"", "\"name\":\"by-title\"").replace("/auto-review-triage {number}", "{title} を見て")
+        let _ = au_add_one(mut d, mut l, fake, by_title)
+        let _ = au_add_one(mut d, mut l, fake, AU_TRIAGE)
+        au_gh(f, "{\"updated\":{\"nodes\":[${au_pr_node(12i64, "feat/1", " !/ 直す", au_iso(au_now()), au_review("R1", "判定: ❌ Reject", au_now() + 1000i64))}]}}")
+        au_look(mut d, mut l, fake)
+        let prompts: Vec<str> = []
+        if d.sessions.run.runner.stand_in is .Some(started) {
+            for s in started { prompts.push(s.prompt.clone()) }
+        }
+        prompts.sort()
+        assert std.text.join(prompts, "|") == "/auto-review-triage 12|直す を見て"
+        lt_release(move fake)
+    }
+}
+
+// 4rtofl/Gasho.Epic#1424
+test "an automation whose text starts with an exclamation mark is listed after a restart" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = au_daemon(f)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        let a = au_add_one(mut d, mut l, fake, AU_TRIAGE.replace("/auto-review-triage {number}", "!git status {number}"))
+        let d = au_daemon(f)
+        let r = au_on(mut d, mut l, fake, "automation.list", "")
+        assert au_at(r, "automations.1") == "null"
+        assert au_at(r, "automations.0.id") == au_id(a)
+        assert au_at(r, "automations.0.prompt") == "!git status {number}"
+        assert au_at(r, "automations.0.enabled") == "true"
+        lt_release(move fake)
+    }
+}
+
+// Rust: launch::tests (4rtofl/Gasho.Epic#1424)
+test "an automation whose text starts with an exclamation mark starts a session that gets it as a message" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        au_home(f.dir)
+        let d = lt_daemon(f)
+        let claude = lt_claude()
+        claude.file = .Some(lt_session_file(f))
+        claude.starts = true
+        let st = std.sync.Shared.new_mutex(move claude)
+        let fake = LtFake.Typing(std.sync.Shared.share(st))
+        let r = lt_control(mut d, mut l, fake, "{\"op\":\"automation.add\",\"automation\":{\"name\":\"朝のまとめ\",\"trigger\":{\"type\":\"schedule\",\"at\":\"09:00\"},\"folder\":{\"type\":\"path\",\"path\":\"${f.folder}\"},\"prompt\":\"!git status を見て\"}}")
+        assert r.bool_at("ok") == .Some(true)
+        let a = r.get("automation") ?? gasho.json.Value.Null
+        // Run from a screen: its session starts, and the text is typed into it.
+        lt_message(mut d, mut l, "{\"type\":\"automation.run\",\"requestId\":\"r\",\"id\":\"${a.str_at("id") ?? "".clone()}\"}")
+        for _ in 0..4000u64 {
+            if !lt_submitted(st).is_empty() || !lt_ran(st).is_empty() { break }
+            lt_pump(mut d, mut l, fake, 5u64)
+        }
+        assert lt_ran(st) == ""
+        assert lt_submitted(st) == " !git status を見て"
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: asleep::tests::a_conversation_a_reaction_started_is_opened_again_as_its_after_its_session_was_removed
+test "a conversation a reaction started is opened again as its after its session was removed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        au_home(f.dir)
+        let d = sa_daemon(f)
+        let x = as_setup(mut d, f)
+        let old = "55555555-2222-3333-4444-777777777777"
+        let other = "66666666-2222-3333-4444-777777777777"
+        as_conversation(f, old, "朝のまとめ")
+        as_conversation(f, other, "前の作業")
+        // The run that started it, as gasho-daemon keeps it (its record of Gasho's session is gone).
+        let at = gasho.time.now_ms() - 3600000i64
+        load_automations(mut d)
+        let run = try gasho.proto.AutomationRun.read(lt_value("{\"id\":\"r1\",\"automationId\":\"a1\",\"name\":\"朝のまとめ\",\"at\":$at,\"event\":{\"kind\":\"schedule\",\"at\":$at},\"cwd\":\"${f.folder}\",\"sessionId\":\"$old\"}"))
+        match move run {
+            .Ok(r) => d.sessions.run.automations.add_run(move r)
+            .Err(_) => assert false
+        }
+        as_with(x.term, { mut s => s.listed_as = old.clone() })
+        assert lt_ok(sa_ask(mut d, mut l, x, "session.resume", old, "", "r1"))
+        let k = d.sessions.managed.index_of(old) ?? 0u64
+        assert d.sessions.managed.list[k].reaction_id == .Some("a1".clone())
+        // One that no run started is a person's.
+        as_with(x.term, { mut s => s.listed_as = other.clone() })
+        let second = sa_ask(mut d, mut l, x, "session.resume", other, "", "r2")
+        if !lt_ok(second) { gasho.util.log(gasho.json.write(second)) }
+        assert lt_ok(second)
+        let k = d.sessions.managed.index_of(other) ?? 0u64
+        assert d.sessions.managed.list[k].session_id == other && d.sessions.managed.list[k].reaction_id.is_none()
+        as_end(move x)
+    }
+}

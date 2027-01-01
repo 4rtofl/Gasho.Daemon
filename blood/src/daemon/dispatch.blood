@@ -40,4 +40,5 @@ pub fn on_timer(mut d: Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: s
     if name.starts_with("screen.") { gasho.daemon.screen.on_timer(mut d, mut l, name, arg) }
     if name.starts_with("accounts.") { gasho.daemon.accounts.on_timer(mut d, mut l, name, arg) }
     if name.starts_with("shells.") { gasho.daemon.shells.on_timer(mut d, mut l, name, arg) }
+    if name.starts_with("updates.") { gasho.daemon.updates.on_timer(mut d, mut l, name) }
 }

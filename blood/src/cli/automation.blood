@@ -1,0 +1,426 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `gasho-daemon automation` (automation_cli.rs, 4rtofl/Gasho.Epic#251): adds, changes, lists, pauses and removes the
+// automations that start a session on an event of GitHub, at a time or on a session that stopped, through the control
+// socket (automation.*), so that the daemon that runs them takes the change at once. A conversation does it for the
+// person: the skill manage-gasho-automations (claude-plugin/skills) tells it how. The screens call them Reactions
+// (4rtofl/Gasho.Epic#823): one made there is a draft until `edit` gives it its event, folder and prompt.
+
+namespace gasho.cli
+
+/// What `gasho-daemon automation` needs: the control socket, the texts, and the folders.
+pub service AutomationIo {
+    fn request(req: str) -> Result<gasho.json.Value, str>
+    fn read_file(f: str) -> Result<str, str>
+    fn read_stdin() -> Result<str, str>
+    /// A folder given as an absolute path (`path.resolve`).
+    fn resolve(p: str) -> str
+    /// The GitHub repository ("owner/name") of the current folder, if it is in one.
+    fn here_repo() -> Option<str>
+}
+
+pub layer AutomationIo.Real(socket: str): AutomationIo needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    fn request(req: str) -> Result<gasho.json.Value, str> {
+        match try gasho.control.request(socket, req, gasho.cli.REQUEST_WAIT_MS) {
+            .Ok(v) => .Ok(v.clone())
+            .Err(e) => .Err(e.message.clone())
+        }
+    }
+
+    fn read_file(f: str) -> Result<str, str> {
+        try { .Ok(std.sys.Fs.read_text(f)?.clone()) } catch {
+            std.sys.IoError { kind } => { .Err("$f: ${gasho.fsx.rust_error(kind)}") }
+            std.Malformed { .. } => { .Err("$f: stream did not contain valid UTF-8") }
+        }
+    }
+
+    fn read_stdin() -> Result<str, str> {
+        match try std.sys.Stdio.read_all_bytes(16777216u64) {
+            .Ok(b) => .Ok(std.text.from_utf8_lossy(b.view_of()))
+            .Err(e) => .Err("$e")
+        }
+    }
+
+    fn resolve(p: str) -> str { gasho.util.resolve(p) }
+
+    fn here_repo() -> Option<str> {
+        match gasho.git.github_repo_of(gasho.util.current_dir()) {
+            .Some(g) => .Some("${g.owner}/${g.name}")
+            .None => .None
+        }
+    }
+}
+
+/// The options given, and the words that are not options.
+priv struct AutomationOpts {
+    values: Map<str, str>
+    worktree: bool
+    /// --chrome (true), --chrome=true or --chrome=false; None when not given.
+    chrome: Option<bool>
+    words: Vec<str>
+}
+
+priv fn au_valued(a: str) -> bool {
+    let valued: [str; 17] = ["--name", "--emoji", "--on", "--repo", "--reviewer", "--author", "--state", "--body", "--conclusion", "--comment-on", "--at", "--days", "--in", "--cwd", "--prompt", "--prompt-file", "--limit"]
+    for i in 0..valued.len() { if valued[i] == a { return true } }
+    false
+}
+
+priv fn au_usage() -> str { "usage: gasho-daemon\n$AUTOMATION_USAGE" }
+
+priv fn au_parse(args: Vec<str>) -> Result<AutomationOpts, str> {
+    let values: Map<str, str> = Map.new()
+    let worktree = false
+    let chrome: Option<bool> = .None
+    let words: Vec<str> = []
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--worktree" {
+            worktree = true
+        } else if a.starts_with("--chrome") {
+            let v = a[8u64..a.len()].clone()
+            let on = if v == "" || v == "=true" {
+                true
+            } else if v == "=false" {
+                false
+            } else {
+                return .Err("--chrome takes no value but =true or =false, not $a")
+            }
+            if chrome.is_some() { return .Err("--chrome is given twice".clone()) }
+            chrome = .Some(on)
+        } else if au_valued(a) {
+            if i + 1u64 >= args.len() { return .Err("$a needs a value") }
+            let key = a[2u64..a.len()].clone()
+            if values.contains_str(key) { return .Err("$a is given twice") }
+            let _ = values.put(key, args[i + 1u64].clone())
+            i += 1u64
+        } else if a.starts_with("--") {
+            return .Err("unknown option: $a\n${au_usage()}")
+        } else {
+            words.push(a)
+        }
+        i += 1u64
+    }
+    .Ok(AutomationOpts { values: move values, worktree: worktree, chrome: chrome, words: move words })
+}
+
+priv fn au_get(o: AutomationOpts, k: str) -> Option<str> { o.values.get_cloned_str(k) }
+
+/// The options each event takes, besides --repo (the option, and the field of the trigger it sets).
+priv fn au_conditions(on: str) -> Option<Vec<(str, str)>> {
+    let out: Vec<(str, str)> = Vec.new()
+    let pairs: [str; 3] = ["", "", ""]
+    match on {
+        "review" => { pairs = ["author", "state", "body"] }
+        "checks" => { pairs = ["conclusion", "", ""] }
+        "comment" => { pairs = ["comment-on", "author", "body"] }
+        "schedule" => { pairs = ["at", "days", ""] }
+        "review-request" => { pairs = ["reviewer", "author", ""] }
+        "session" => { pairs = ["in", "state", "body"] }
+        _ => { return .None }
+    }
+    for i in 0..pairs.len() {
+        let p: str = pairs[i].clone()
+        if p.is_empty() { continue }
+        let field = if p == "comment-on" { "on".clone() } else { p.clone() }
+        out.push((p, field))
+    }
+    .Some(out)
+}
+
+priv fn au_condition_names() -> [str; 9] {
+    ["author", "reviewer", "state", "body", "conclusion", "comment-on", "at", "days", "in"]
+}
+
+const AUTOMATION_EVENTS: str = "review, checks, comment, schedule, review-request or session"
+
+/// The trigger's type in the protocol for the word of --on, and back.
+priv fn au_type_of(on: str) -> str { if on == "review-request" { "reviewRequest".clone() } else { on.clone() } }
+
+priv fn au_on_of(t: str) -> str { if t == "reviewRequest" { "review-request".clone() } else { t.clone() } }
+
+priv fn au_has_condition(o: AutomationOpts, c: str) -> bool { o.values.contains_str(c) }
+
+/// The trigger the options make: from `old` (an automation's, when it is changed) with what they say over it.
+priv fn au_trigger_of(o: AutomationOpts, old: Option<gasho.json.Value>) -> Result<gasho.json.Value, str> needs { AutomationIo } {
+    let old_type: Option<str> = match old { .Some(t) => t.str_at("type"), .None => .None }
+    let on: str = match au_get(o, "on") {
+        .Some(x) => x.clone()
+        .None => match old_type {
+            .Some(t) => au_on_of(t)
+            .None => { return .Err("--on is needed ($AUTOMATION_EVENTS)") }
+        }
+    }
+    let fields = match au_conditions(on) { .Some(f) => f, .None => { return .Err("--on must be $AUTOMATION_EVENTS, not $on") } }
+    let names = au_condition_names()
+    for i in 0..names.len() {
+        let c: str = names[i].clone()
+        if !au_has_condition(o, c) { continue }
+        let mine = false
+        for k in 0..fields.len() { if fields[k].0 == c { mine = true } }
+        if !mine { return .Err("--$c is not a condition of $on") }
+    }
+    // The same event keeps its conditions; another starts without them.
+    let same = old_type == .Some(au_type_of(on))
+    let t: gasho.json.Value = match old {
+        .Some(v) => if same && gasho.json.is_object(v) { v.clone() } else { gasho.json.object_new() }
+        .None => gasho.json.object_new()
+    }
+    t.set_str("type", au_type_of(on))
+    for i in 0..fields.len() {
+        let opt = fields[i].0.clone()
+        let field = fields[i].1.clone()
+        match au_get(o, opt) {
+            .None => {}
+            .Some(v) => {
+                if v.is_empty() {
+                    t.remove_key(field)
+                } else if field == "days" {
+                    let list: Vec<gasho.json.Value> = Vec.new()
+                    for d in v.split(",") { list.push(gasho.json.text(gasho.js.trim(d.clone()))) }
+                    t.set("days", .Arr(move list))
+                } else {
+                    t.set_str(field, v)
+                }
+            }
+        }
+    }
+    if on == "schedule" {
+        t.remove_key("repo")
+        if t.get("at").is_none() { return .Err("schedule needs --at HH:MM".clone()) }
+    } else if on == "session" {
+        if o.values.contains_str("repo") { return .Err("--repo is not a condition of session".clone()) }
+        if au_get(o, "in") is .Some(dir) {
+            if !dir.is_empty() { t.set_str("in", AutomationIo.resolve(dir)) }
+        }
+        if t.get("in").is_none() { return .Err("session needs --in DIR: it starts on the sessions in that folder, or below it".clone()) }
+    } else if au_get(o, "repo") is .Some(repo) {
+        t.set_str("repo", repo)
+    } else if t.get("repo").is_none() {
+        let old_repo: Option<gasho.json.Value> = match old { .Some(x) => x.get("repo"), .None => .None }
+        match old_repo {
+            .Some(r) => t.set("repo", r.clone())
+            .None => match AutomationIo.here_repo() {
+                .Some(r) => t.set_str("repo", r)
+                .None => { return .Err("--repo OWNER/NAME is needed: the current folder is not in a repository of GitHub".clone()) }
+            }
+        }
+    }
+    .Ok(move t)
+}
+
+/// The prompt given (--prompt TEXT, --prompt -, --prompt-file FILE), if any.
+priv fn au_prompt_of(o: AutomationOpts) -> Result<Option<str>, str> needs { AutomationIo } {
+    let p = au_get(o, "prompt")
+    let f = au_get(o, "prompt-file")
+    if p.is_some() && f.is_some() { return .Err("give the prompt once (--prompt or --prompt-file)".clone()) }
+    if p is .Some(p) {
+        if p == "-" {
+            return match AutomationIo.read_stdin() { .Ok(t) => .Ok(.Some(t.clone())), .Err(e) => .Err(e.clone()) }
+        }
+        return .Ok(.Some(p.clone()))
+    }
+    if f is .Some(f) {
+        return match AutomationIo.read_file(f) { .Ok(t) => .Ok(.Some(t.clone())), .Err(e) => .Err(e.clone()) }
+    }
+    .Ok(.None)
+}
+
+/// The folder given (--worktree, --cwd DIR), if any.
+priv fn au_folder_of(o: AutomationOpts) -> Result<Option<gasho.json.Value>, str> needs { AutomationIo } {
+    let cwd = au_get(o, "cwd")
+    if o.worktree && cwd.is_some() { return .Err("give --worktree or --cwd, not both".clone()) }
+    if o.worktree {
+        let f = gasho.json.object_new()
+        f.set_str("type", "worktree")
+        return .Ok(.Some(move f))
+    }
+    match cwd {
+        .Some(dir) => {
+            let f = gasho.json.object_new()
+            f.set_str("type", "path")
+            f.set_str("path", AutomationIo.resolve(dir))
+            .Ok(.Some(move f))
+        }
+        .None => .Ok(.None)
+    }
+}
+
+priv fn au_call(req: gasho.json.Value) -> Result<gasho.json.Value, str> needs { AutomationIo } {
+    let r = match AutomationIo.request(gasho.json.write(req)) { .Ok(v) => v.clone(), .Err(e) => { return .Err(e.clone()) } }
+    if r.bool_at("ok") != .Some(true) { return .Err(r.str_at("error") ?? "no answer".clone()) }
+    .Ok(move r)
+}
+
+priv fn au_op(op: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("op", op)
+    o
+}
+
+priv fn au_list() -> Result<gasho.json.Value, str> needs { AutomationIo } {
+    match au_call(au_op("automation.list")) {
+        .Ok(r) => {
+            let r = move r
+            r.remove_key("ok")
+            .Ok(move r)
+        }
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+priv fn au_field(v: gasho.json.Value, k: str) -> gasho.json.Value {
+    match v.get(k) { .Some(x) => x.clone(), .None => .Null }
+}
+
+priv fn au_only_target(o: AutomationOpts) -> Result<(), str> {
+    if o.values.len() == 0u64 && !o.worktree && o.chrome.is_none() { .Ok(()) } else { .Err(au_usage()) }
+}
+
+priv fn au_target(sub: str, o: AutomationOpts) -> Result<str, str> {
+    if o.words.len() == 1u64 { return .Ok(o.words[0u64].clone()) }
+    .Err("automation $sub needs the automation's id or name\n${au_usage()}")
+}
+
+/// What `gasho-daemon automation <args>` prints, or the error to show.
+pub fn automation_command(args: Vec<str>) -> Result<str, str> needs { AutomationIo } {
+    if args.is_empty() { return .Err(au_usage()) }
+    let sub = args[0u64].clone()
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    let o = match au_parse(rest) { .Ok(o) => move o, .Err(e) => { return .Err(e.clone()) } }
+    let shown: gasho.json.Value = match au_run(sub, o) { .Ok(v) => v.clone(), .Err(e) => { return .Err(e.clone()) } }
+    .Ok(gasho.json.write_pretty(shown))
+}
+
+priv fn au_run(sub: str, o: AutomationOpts) -> Result<gasho.json.Value, str> needs { AutomationIo } {
+    match sub {
+        "list" => {
+            if !o.words.is_empty() || o.values.len() > 0u64 || o.worktree || o.chrome.is_some() { return .Err(au_usage()) }
+            au_list()
+        }
+        "add" => au_add_command(o)
+        "edit" => au_edit_command(o)
+        "pause" | "resume" => {
+            if au_only_target(o) is .Err(e) { return .Err(e.clone()) }
+            let id = match au_target(sub, o) { .Ok(x) => x.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let req = au_op("automation.set")
+            req.set_str("id", id)
+            req.set("enabled", .Bool(sub == "resume"))
+            match au_call(req) { .Ok(r) => .Ok(au_field(r, "automation")), .Err(e) => .Err(e.clone()) }
+        }
+        "remove" => {
+            if au_only_target(o) is .Err(e) { return .Err(e.clone()) }
+            let id = match au_target(sub, o) { .Ok(x) => x.clone(), .Err(e) => { return .Err(e.clone()) } }
+            let req = au_op("automation.remove")
+            req.set_str("id", id)
+            match au_call(req) { .Ok(r) => .Ok(au_field(r, "removed")), .Err(e) => .Err(e.clone()) }
+        }
+        "runs" => {
+            let other = false
+            for k in o.values.keys_view() { if k != "limit" { other = true } }
+            if o.words.len() > 1u64 || o.worktree || o.chrome.is_some() || other { return .Err(au_usage()) }
+            let req = au_op("automation.runs")
+            if !o.words.is_empty() { req.set_str("id", o.words[0u64]) }
+            if au_get(o, "limit") is .Some(l) {
+                let n: Option<u64> = try std.num.parse_u64(l)
+                if n.is_none() { return .Err("--limit must be a whole number, not $l") }
+                req.set("limit", .UInt(n ?? 0u64))
+            }
+            match au_call(req) { .Ok(r) => .Ok(au_field(r, "runs")), .Err(e) => .Err(e.clone()) }
+        }
+        _ => .Err(au_usage())
+    }
+}
+
+priv fn au_add_command(o: AutomationOpts) -> Result<gasho.json.Value, str> needs { AutomationIo } {
+    if !o.words.is_empty() || o.values.contains_str("limit") { return .Err(au_usage()) }
+    let name = match au_get(o, "name") { .Some(x) => x.clone(), .None => { return .Err("--name is needed".clone()) } }
+    let folder: gasho.json.Value = match au_folder_of(o) {
+        .Ok(f) => match f { .Some(f) => f.clone(), .None => { return .Err("give --worktree or --cwd DIR".clone()) } }
+        .Err(e) => { return .Err(e.clone()) }
+    }
+    let prompt: str = match au_prompt_of(o) {
+        .Ok(p) => match p { .Some(p) => p.clone(), .None => { return .Err("give the prompt (--prompt TEXT, --prompt-file FILE or --prompt -)".clone()) } }
+        .Err(e) => { return .Err(e.clone()) }
+    }
+    let trigger: gasho.json.Value = match au_trigger_of(o, .None) { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let a = gasho.json.object_new()
+    a.set_str("name", name)
+    a.set("trigger", move trigger)
+    a.set("folder", move folder)
+    a.set_str("prompt", prompt)
+    if o.chrome == .Some(true) { a.set("chrome", .Bool(true)) }
+    if au_get(o, "emoji") is .Some(e) {
+        if !e.is_empty() { a.set_str("emoji", e) }
+    }
+    let req = au_op("automation.add")
+    req.set("automation", move a)
+    let r: gasho.json.Value = match au_call(req) { .Ok(r) => r.clone(), .Err(e) => { return .Err(e.clone()) } }
+    // Says (on stderr) when the automations do not run yet.
+    if au_list() is .Err(e) { return .Err(e.clone()) }
+    .Ok(au_field(r, "automation"))
+}
+
+priv fn au_find(all: gasho.json.Value, id: str) -> Option<gasho.json.Value> {
+    let list: Vec<gasho.json.Value> = match all.get("automations") {
+        .Some(v) => match v.clone() {
+            .Arr(l) => move l
+            _ => Vec.new()
+        }
+        .None => Vec.new()
+    }
+    for a in list { if a.str_at("id") == .Some(id.clone()) { return .Some(a.clone()) } }
+    for a in list { if a.str_at("name") == .Some(id.clone()) { return .Some(a.clone()) } }
+    .None
+}
+
+priv fn au_edit_command(o: AutomationOpts) -> Result<gasho.json.Value, str> needs { AutomationIo } {
+    let id = match au_target("edit", o) { .Ok(x) => x.clone(), .Err(e) => { return .Err(e.clone()) } }
+    if o.values.contains_str("limit") { return .Err(au_usage()) }
+    let all: gasho.json.Value = match au_list() { .Ok(a) => a.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let old: gasho.json.Value = match au_find(all, id) { .Some(a) => a.clone(), .None => { return .Err("no automation is $id") } }
+    let touches_trigger = o.values.contains_str("on") || o.values.contains_str("repo")
+    let names = au_condition_names()
+    for i in 0..names.len() {
+        let c: str = names[i].clone()
+        if au_has_condition(o, c) { touches_trigger = true }
+    }
+    let folder: Option<gasho.json.Value> = match au_folder_of(o) { .Ok(f) => f.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let prompt: Option<str> = match au_prompt_of(o) { .Ok(p) => p.clone(), .Err(e) => { return .Err(e.clone()) } }
+    let draft = old.bool_at("draft") == .Some(true)
+    let a = gasho.json.object_new()
+    match au_get(o, "name") {
+        .Some(n) => a.set_str("name", n)
+        .None => a.set("name", au_field(old, "name"))
+    }
+    // Absent: the emoji stays; empty: it is taken away.
+    if au_get(o, "emoji") is .Some(e) { a.set_str("emoji", e) }
+    let defines = touches_trigger || folder.is_some() || prompt.is_some() || o.chrome.is_some()
+    // A draft only renamed (or given an emoji) stays a draft; one given a definition is given all of it.
+    if !draft || defines {
+        if draft && (!o.values.contains_str("on") || folder.is_none() || prompt.is_none()) {
+            return .Err("$id is a draft: give it --on EVENT, --worktree or --cwd DIR, and the prompt (--prompt TEXT, --prompt-file FILE or --prompt -) at once")
+        }
+        let trigger: gasho.json.Value = if touches_trigger {
+            match au_trigger_of(o, old.get("trigger")) { .Ok(t) => t.clone(), .Err(e) => { return .Err(e.clone()) } }
+        } else {
+            au_field(old, "trigger")
+        }
+        let chrome = o.chrome ?? (old.bool_at("chrome") == .Some(true))
+        a.set("trigger", move trigger)
+        a.set("folder", match folder { .Some(f) => f.clone(), .None => au_field(old, "folder") })
+        match prompt {
+            .Some(p) => a.set_str("prompt", p)
+            .None => a.set("prompt", au_field(old, "prompt"))
+        }
+        if chrome { a.set("chrome", .Bool(true)) }
+    }
+    let req = au_op("automation.update")
+    req.set("id", au_field(old, "id"))
+    req.set("automation", move a)
+    match au_call(req) { .Ok(r) => .Ok(au_field(r, "automation")), .Err(e) => .Err(e.clone()) }
+}

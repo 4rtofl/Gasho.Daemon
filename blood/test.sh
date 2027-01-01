@@ -22,5 +22,16 @@ mkdir -p out/test
 "$BLOOD" build gasho.daemon.main --release --offline -o out/test/gasho-daemon
 # The shells must not get what the tests' own environment has.
 export GASHO_TEST_LEAK=1
+# The tests get a home of their own, never the person's (what Gasho keeps, ~/.claude, the git config). Blood keeps its
+# cache where it was.
+export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/blood}"
+home=$(mktemp -d /tmp/gasho-test-home.XXXXXX)
+trap 'rm -rf "$home"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir -p -m 700 "$home/run"
+status=0
 # One test reads the time zone.
-TZ=Asia/Tokyo exec "$BLOOD" test "$@"
+env HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_STATE_HOME="$home/.local/state" \
+    XDG_CACHE_HOME="$home/.cache" XDG_RUNTIME_DIR="$home/run" TZ=Asia/Tokyo "$BLOOD" test "$@" || status=$?
+exit $status

@@ -1,0 +1,249 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What gasho-daemon knows of the models a session can give work to (orchestration/profiles.rs, 4rtofl/Gasho.Epic#1735):
+// what each is good at, and for each role the models to try, the best first. It is data, all of it here. The notes say
+// what the makers' own pages and model lists say of a model; one that is not here is offered without a note, never with
+// a guess. What the person changed of it goes over it (Guide; 4rtofl/Gasho.Epic#1736).
+
+namespace gasho.orchestration
+
+/// The shares used from which a model is spared: the person's choice (4rtofl/Gasho.Epic#1737).
+pub const WORKER_LIMIT: i64 = 90
+pub const COMMANDER_LIMIT: i64 = 95
+
+priv fn profile_of(agent: gasho.proto.AgentKind, model: str, move tags: Vec<str>, note: str) -> gasho.proto.OrchestrationProfile {
+    gasho.proto.OrchestrationProfile { agent: agent, model: model.clone(), tags: move tags, note: note.clone() }
+}
+
+priv fn gasho_profiles() -> Vec<gasho.proto.OrchestrationProfile> {
+    let all: Vec<gasho.proto.OrchestrationProfile> = []
+    all.push(profile_of(.Claude, "fable", ["難しい推論".clone(), "長時間の作業".clone(), "深い調査".clone()], "Claude でいちばん能力が高い。要求の高い推論と、何時間も続くエージェントの作業に向く"))
+    all.push(profile_of(.Claude, "opus", ["複雑なコード".clone(), "大きなリファクタリング".clone(), "画像の読み取り".clone()], "長く続くコーディングと知識労働に向く。大きなリファクタリングや、画像を多く使う作業もこなす"))
+    all.push(profile_of(.Claude, "sonnet", ["範囲の決まったコード".clone(), "バグの修正".clone(), "データの分析".clone()], "速さと賢さの釣り合いがよい。範囲のはっきりしたコーディングやバグの修正に向く"))
+    all.push(profile_of(.Claude, "haiku", ["高速".clone(), "低価格".clone(), "分類・抽出".clone()], "いちばん速く安い。量の多い作業や、小さく分けた作業に向く"))
+    all.push(profile_of(.Codex, "gpt-6.3-astra", ["複雑なコード".clone(), "アプリ作り".clone(), "画面作り".clone(), "調査".clone()], "Codex でいちばん能力が高い。要求の高いコーディング・アプリ作り・調査に向き、モックアップからの画面作りもこなす"))
+    all.push(profile_of(.Codex, "gpt-6.2-sol", ["高速".clone(), "日常のコード".clone(), "文章".clone(), "計画".clone()], "速い。日常のコーディングと作業に向く"))
+    all.push(profile_of(.Codex, "gpt-6.2-astra", ["複雑なコード".clone(), "調査".clone()], "前の世代の Astra。複雑なコーディングと調査に向く"))
+    all.push(profile_of(.Codex, "gpt-6-astra", ["複雑なコード".clone()], "前の世代の Astra。複雑なコーディングと専門の作業に向く"))
+    all.push(profile_of(.Codex, "gpt-6.1-sol", ["日常のコード".clone()], "前の世代の Sol。日常のコーディングと作業に向く"))
+    all.push(profile_of(.Codex, "gpt-6.1-terra", ["高効率".clone(), "画像の読み取り".clone(), "画面の操作".clone()], "効率がよい。画像の読み取りと画面の操作が得意"))
+    all.push(profile_of(.Codex, "gpt-6-luna", ["高速".clone(), "低価格".clone(), "要約・抽出".clone()], "速く安い。範囲の決まった作業や、量の多い要約・抽出に向く"))
+    all.push(profile_of(.Antigravity, "gemini-4-carbon", ["長時間の作業".clone(), "複雑なコード".clone(), "知識労働".clone()], "Gemini でいちばん能力が高い。長く続くソフトウェア開発と知識労働に向く"))
+    all.push(profile_of(.Antigravity, "gemini-4-neon", ["リポジトリ全体の編集".clone(), "デバッグ".clone(), "リファクタリング".clone()], "日々の要求の高い作業に向く。リポジトリ全体の編集・デバッグ・リファクタリングをこなす"))
+    all.push(profile_of(.Antigravity, "gemini-4-hydrogen", ["高速".clone(), "日常の作業".clone()], "速い。日々の作業をすばやく片付けるのに向く"))
+    all.push(profile_of(.Antigravity, "gemini-helium", ["高速".clone(), "高効率".clone(), "並列の作業".clone()], "速く効率がよい。範囲を絞った作業や、並列に分けた小さな作業に向く"))
+    all.push(profile_of(.Antigravity, "gemini-pro-orchestrator", ["長時間の作業".clone(), "計画と実行の分担".clone()], "計画の Gemini 4 Carbon と速い実行の Gemini 4 Hydrogen を組にして動く。長く続く作業に向く"))
+    all
+}
+
+priv fn model_of_agent(agent: gasho.proto.AgentKind, model: str) -> gasho.proto.OrchestrationModel {
+    gasho.proto.OrchestrationModel { agent: agent, model: model.clone() }
+}
+
+priv fn role_of(name: str, move recommended: Option<gasho.proto.OrchestrationDefaultsRolesItemRecommended>, move candidates: Vec<gasho.proto.OrchestrationModel>) -> gasho.proto.OrchestrationDefaultsRolesItem {
+    gasho.proto.OrchestrationDefaultsRolesItem { name: name.clone(), recommended: move recommended, candidates: move candidates }
+}
+
+/// The kinds of work: those of a change to code in their order, then the others. The first model and the effort level of
+/// each of the former are the person's choice (4rtofl/Gasho.Epic#1736).
+priv fn gasho_roles() -> Vec<gasho.proto.OrchestrationDefaultsRolesItem> {
+    let all: Vec<gasho.proto.OrchestrationDefaultsRolesItem> = []
+    all.push(role_of("コード調査", .Some(gasho.proto.OrchestrationDefaultsRolesItemRecommended { effort: .Low, hard: .None }), [
+        model_of_agent(.Claude, "opus"),
+        model_of_agent(.Claude, "fable"),
+        model_of_agent(.Codex, "gpt-6.3-astra"),
+        model_of_agent(.Antigravity, "gemini-4-carbon"),
+        model_of_agent(.Codex, "gpt-6.2-astra"),
+        model_of_agent(.Codex, "gpt-6-astra"),
+        model_of_agent(.Codex, "gpt-6.2-sol"),
+        model_of_agent(.Antigravity, "gemini-4-neon"),
+        model_of_agent(.Claude, "sonnet"),
+    ]))
+    all.push(role_of("設計", .Some(gasho.proto.OrchestrationDefaultsRolesItemRecommended { effort: .High, hard: .None }), [
+        model_of_agent(.Antigravity, "gemini-4-neon"),
+        model_of_agent(.Claude, "fable"),
+        model_of_agent(.Codex, "gpt-6.3-astra"),
+        model_of_agent(.Antigravity, "gemini-4-carbon"),
+        model_of_agent(.Claude, "opus"),
+        model_of_agent(.Codex, "gpt-6.2-astra"),
+        model_of_agent(.Codex, "gpt-6-astra"),
+        model_of_agent(.Codex, "gpt-6.2-sol"),
+        model_of_agent(.Claude, "sonnet"),
+    ]))
+    all.push(role_of("設計レビュー", .Some(gasho.proto.OrchestrationDefaultsRolesItemRecommended { effort: .Medium, hard: .None }), [
+        model_of_agent(.Codex, "gpt-6.3-astra"),
+        model_of_agent(.Claude, "opus"),
+        model_of_agent(.Antigravity, "gemini-4-neon"),
+        model_of_agent(.Claude, "fable"),
+        model_of_agent(.Codex, "gpt-6.2-astra"),
+        model_of_agent(.Codex, "gpt-6-astra"),
+        model_of_agent(.Codex, "gpt-6.2-sol"),
+        model_of_agent(.Claude, "sonnet"),
+    ]))
+    all.push(role_of("実装", .Some(gasho.proto.OrchestrationDefaultsRolesItemRecommended { effort: .Medium, hard: .Some(.Xhigh) }), [
+        model_of_agent(.Claude, "opus"),
+        model_of_agent(.Codex, "gpt-6.3-astra"),
+        model_of_agent(.Antigravity, "gemini-4-carbon"),
+        model_of_agent(.Codex, "gpt-6.2-sol"),
+        model_of_agent(.Antigravity, "gemini-4-neon"),
+        model_of_agent(.Claude, "sonnet"),
+        model_of_agent(.Codex, "gpt-6.2-astra"),
+        model_of_agent(.Codex, "gpt-6-astra"),
+        model_of_agent(.Codex, "gpt-6.1-sol"),
+    ]))
+    all.push(role_of("コードレビュー", .Some(gasho.proto.OrchestrationDefaultsRolesItemRecommended { effort: .Medium, hard: .None }), [
+        model_of_agent(.Codex, "gpt-6.3-astra"),
+        model_of_agent(.Claude, "opus"),
+        model_of_agent(.Antigravity, "gemini-4-neon"),
+        model_of_agent(.Claude, "fable"),
+        model_of_agent(.Codex, "gpt-6.2-astra"),
+        model_of_agent(.Codex, "gpt-6-astra"),
+        model_of_agent(.Codex, "gpt-6.2-sol"),
+        model_of_agent(.Claude, "sonnet"),
+    ]))
+    all.push(role_of("UI・フロントエンド", .None, [
+        model_of_agent(.Codex, "gpt-6.3-astra"),
+        model_of_agent(.Claude, "opus"),
+        model_of_agent(.Antigravity, "gemini-4-carbon"),
+        model_of_agent(.Codex, "gpt-6.1-terra"),
+        model_of_agent(.Antigravity, "gemini-4-neon"),
+        model_of_agent(.Claude, "sonnet"),
+    ]))
+    all.push(role_of("軽量作業", .None, [
+        model_of_agent(.Claude, "haiku"),
+        model_of_agent(.Codex, "gpt-6-luna"),
+        model_of_agent(.Antigravity, "gemini-helium"),
+        model_of_agent(.Antigravity, "gemini-4-hydrogen"),
+        model_of_agent(.Codex, "gpt-6.1-terra"),
+        model_of_agent(.Claude, "sonnet"),
+        model_of_agent(.Codex, "gpt-6.2-sol"),
+    ]))
+    all
+}
+
+/// All of the data above, as the Gasho server is told it (capabilities' orchestrationDefaults).
+pub fn defaults() -> gasho.proto.OrchestrationDefaults {
+    gasho.proto.OrchestrationDefaults {
+        models: gasho_profiles(),
+        roles: gasho_roles(),
+        limits: .Some(gasho.proto.OrchestrationDefaultsLimits { worker: WORKER_LIMIT, commander: COMMANDER_LIMIT }),
+    }
+}
+
+/// A kind of work, and the models to give it to, the best first.
+pub struct Role {
+    pub name: str
+    /// Of the candidates without one of their own.
+    pub effort: gasho.proto.OrchestrationEffort
+    /// What "recommended" is for one of Gasho's own, whatever the person changed of it.
+    pub recommended: Option<gasho.proto.OrchestrationDefaultsRolesItemRecommended>
+    pub candidates: Vec<gasho.proto.OrchestrationCandidate>
+}
+
+/// What the orchestration tools go by: the data above, with what the person changed of it over it.
+pub struct Guide {
+    /// The person's first: the first of a model is the one that holds.
+    pub profiles: Vec<gasho.proto.OrchestrationProfile>
+    pub roles: Vec<Role>
+    pub limits: gasho.proto.OrchestrationDefaultsLimits
+    /// What the person starts a session with the orchestration tools with, when they chose that.
+    pub commander: Option<gasho.proto.OrchestrationSettingsCommander>
+}
+
+priv fn known_effort(e: Option<gasho.proto.OrchestrationEffort>) -> Option<gasho.proto.OrchestrationEffort> {
+    match e {
+        .Some(x) => match x {
+            .Unrecognized => .None
+            _ => .Some(x)
+        }
+        .None => .None
+    }
+}
+
+priv fn share_of(set: Option<i64>, own: i64) -> i64 {
+    match set {
+        .Some(p) => if p >= 1 && p <= 100 { p } else { own }
+        .None => own
+    }
+}
+
+pub fn Guide.default_guide() -> Guide {
+    Guide.new(gasho.proto.OrchestrationSettings {})
+}
+
+/// The settings are the same for every working server, and may come from another version's roles and effort levels: a
+/// role that is not Gasho's and has no candidates is one that no model is there for, and an effort level not known here
+/// is as absent.
+pub fn Guide.new(move settings: gasho.proto.OrchestrationSettings) -> Guide {
+    let profiles: Vec<gasho.proto.OrchestrationProfile> = []
+    if settings.models is .Some(m) {
+        for p in m { profiles.push(p.clone()) }
+    }
+    for p in gasho_profiles() { profiles.push(p.clone()) }
+    let roles: Vec<Role> = []
+    for r in gasho_roles() {
+        let candidates: Vec<gasho.proto.OrchestrationCandidate> = []
+        for m in r.candidates {
+            candidates.push(gasho.proto.OrchestrationCandidate { agent: m.agent, account: m.account.clone(), model: m.model.clone() })
+        }
+        roles.push(Role { name: r.name.clone(), effort: .Recommended, recommended: r.recommended.clone(), candidates: candidates })
+    }
+    if settings.roles is .Some(sets) {
+        for set in sets {
+            let at: Option<u64> = .None
+            for i in 0..roles.len() {
+                if roles[i].name == set.name {
+                    at = .Some(i)
+                    break
+                }
+            }
+            let at: u64 = match at {
+                .Some(i) => i
+                .None => {
+                    roles.push(Role { name: set.name.clone(), effort: .Recommended, recommended: .None, candidates: Vec.new() })
+                    roles.len() - 1u64
+                }
+            }
+            if known_effort(set.effort) is .Some(e) { roles[at].effort = e }
+            if set.candidates is .Some(list) {
+                let next: Vec<gasho.proto.OrchestrationCandidate> = []
+                for c in list {
+                    let k = c.clone()
+                    k.effort = known_effort(k.effort)
+                    next.push(move k)
+                }
+                roles[at].candidates = move next
+            }
+        }
+    }
+    let worker: Option<i64> = .None
+    let commander: Option<i64> = .None
+    if settings.limits is .Some(l) {
+        worker = l.worker
+        commander = l.commander
+    }
+    Guide {
+        profiles: profiles,
+        roles: roles,
+        limits: gasho.proto.OrchestrationDefaultsLimits { worker: share_of(worker, WORKER_LIMIT), commander: share_of(commander, COMMANDER_LIMIT) },
+        commander: settings.commander.clone(),
+    }
+}
+
+/// What the model `model` of `agent` is good at, run with `account` (None: the agent's default).
+pub fn Guide.profile(g: Guide, agent: gasho.proto.AgentKind, account: Option<str>, model: str) -> Option<gasho.proto.OrchestrationProfile> {
+    for p in g.profiles {
+        if p.agent == agent && p.account == account && p.model == model { return .Some(p.clone()) }
+    }
+    .None
+}
+
+/// The index of the role called `name`.
+pub fn Guide.role(g: Guide, name: str) -> Option<u64> {
+    for i in 0..g.roles.len() {
+        if g.roles[i].name == name { return .Some(i) }
+    }
+    .None
+}

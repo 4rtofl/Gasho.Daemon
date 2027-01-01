@@ -1,0 +1,177 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// orchestration/handoff/tests.rs.
+
+namespace gasho.orchestration
+
+const MAX_INPUT_UNITS: u64 = 20000
+
+priv fn limit() -> gasho.proto.OrchestrationLimit {
+    gasho.proto.OrchestrationLimit {
+        agent: .Claude,
+        account: .Some("home".clone()),
+        window: gasho.proto.OrchestrationLimitWindow { minutes: .Some(300i64) },
+        kind: .Reached,
+    }
+}
+
+priv fn said(role: str, text: str) -> gasho.daemon.sessions.Said {
+    gasho.daemon.sessions.Said { role: role.clone(), text: text.clone() }
+}
+
+priv fn given(n: u64, state: str, branch: Option<str>) -> Given {
+    Given { id: "s-$n", name: "作業 $n", on: "Codex の gpt-6.2-sol".clone(), state: state.clone(), branch: branch.clone() }
+}
+
+priv fn steps_value(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => move v
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+}
+
+/// Where `part` starts in `text` at or after `from`.
+priv fn found_from(text: str, part: str, from: u64) -> Option<u64> {
+    let t = std.bytes.of_str(text)
+    let p = std.bytes.of_str(part)
+    let i = from
+    while i + p.len() <= t.len() {
+        let same = true
+        for k in 0..p.len() {
+            if t[i + k] != p[k] {
+                same = false
+                break
+            }
+        }
+        if same { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn times_of(text: str, part: str) -> u64 {
+    let n: u64 = 0
+    let from: u64 = 0
+    while found_from(text, part, from) is .Some(at) {
+        n += 1u64
+        from = at + part.len()
+    }
+    n
+}
+
+test "the new session is told what the work is for its steps its subtasks and what was said last" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let text = Story {
+            name: "入口の直し".clone(),
+            limit: limit(),
+            goal: .Some("入口を直してほしい".clone()),
+            steps: .Some(steps_value("{\"steps\":[{\"title\":\"調べる\",\"status\":\"completed\"},{\"title\":\"直す\",\"status\":\"in_progress\"},{\"title\":\"試す\",\"status\":\"pending\"}]}")),
+            subtasks: [given(1u64, "返答を終えている", .None), given(2u64, "作業中", .Some("fix-1a2b3c".clone()))],
+            said: [said("user", "続けて"), said("assistant", "2 つ任せました")],
+        }.told()
+        // No agent takes it for a command.
+        assert text.starts_with("Gasho からの引き継ぎです。")
+        let at: u64 = 0
+        for part in [
+            "「入口の直し」",
+            "Claude Code の 5 時間の利用枠の上限に達しています",
+            "## 当初の目的",
+            "入口を直してほしい",
+            "## 工程",
+            "- 終わった：調べる\n- 作業中：直す\n- これから：試す",
+            "## 任せてあるサブタスク",
+            "- 「作業 2」（Codex の gpt-6.2-sol）：作業中。ブランチ fix-1a2b3c。ID s-2",
+            "- 「作業 1」（Codex の gpt-6.2-sol）：返答を終えている。ID s-1",
+            "orchestration_collect",
+            "## 直近のやりとり",
+            "### 利用者\n\n続けて\n\n### 前のセッション\n\n2 つ任せました",
+        ] {
+            let next = found_from(text, part, at)
+            assert next.is_some()
+            if next is .Some(n) { at = n + part.len() }
+        }
+    }
+}
+
+priv fn repeated(c: str, n: u64) -> str {
+    let out = "".clone()
+    for _ in 0..n { out.push(c) }
+    out
+}
+
+test "what is not known is said so and a long conversation fits in one input" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let nothing: Vec<Given> = []
+        let quiet: Vec<gasho.daemon.sessions.Said> = []
+        let none = Story { name: "x".clone(), limit: limit(), subtasks: move nothing, said: move quiet }.told()
+        assert times_of(none, "（記録がありません）") == 3u64
+        assert times_of(none, "（ありません）") == 1u64
+
+        let steps: Vec<str> = []
+        let work = repeated("工", 100u64)
+        for n in 0..100u64 { steps.push("{\"title\":\"$n$work\",\"status\":\"pending\"}") }
+        let listed = std.text.join(steps, ",")
+        let subtasks: Vec<Given> = []
+        for n in 0..200u64 { subtasks.push(given(n, "作業中", .Some("a-branch".clone()))) }
+        let text = Story {
+            name: repeated("名", 60u64),
+            limit: limit(),
+            goal: .Some("はじめの指示${repeated("目", 30000u64)}"),
+            steps: .Some(steps_value("{\"steps\":[$listed]}")),
+            subtasks: move subtasks,
+            said: [
+                said("user", repeated("古", 30000u64)),
+                said("assistant", repeated("前", 30000u64)),
+                said("user", "最後の指示${repeated("😀", 30000u64)}"),
+                said("assistant", "${repeated("途", 30000u64)}これが結論です"),
+            ],
+        }.told()
+        assert gasho.js.utf16_len(text) < MAX_INPUT_UNITS
+        // The start of what the person said, the end of what the agent came to, and the newest subtasks.
+        for part in ["はじめの指示", "最後の指示", "これが結論です", "「作業 199」", "- ほか "] {
+            assert text.contains(part)
+        }
+        assert !text.contains("「作業 0」")
+    }
+}
+
+priv fn set_steps_entry(name: str, input: str) -> gasho.proto.TranscriptEntry {
+    let v = steps_value("{\"uuid\":\"u\",\"role\":\"assistant\"}")
+    let block = steps_value("{\"type\":\"tool_use\"}")
+    block.set_str("name", name)
+    block.set_str("input", input)
+    let blocks: Vec<gasho.json.Value> = []
+    blocks.push(move block)
+    v.set("blocks", gasho.json.Value.Arr(move blocks))
+    match try gasho.proto.TranscriptEntry.read(move v) {
+        .Ok(e) => move e
+        .Err(_) => {
+            assert false
+            gasho.proto.TranscriptEntry { uuid: "".clone(), role: .User, blocks: Vec.new() }
+        }
+    }
+}
+
+priv fn one_step(title: str) -> str { "{\"steps\":[{\"title\":\"$title\",\"status\":\"in_progress\"}]}" }
+
+test "the steps are those of the last list that was taken" {
+    for name in ["mcp__gasho__set_steps", "mcp_gasho_set_steps"] {
+        let entries: Vec<gasho.proto.TranscriptEntry> = [
+            set_steps_entry(name, one_step("はじめ")),
+            set_steps_entry(name, one_step("いま")),
+            // Refused, and another's tool of that name.
+            set_steps_entry(name, "{\"steps\":[]}"),
+            set_steps_entry("mcp__other__set_steps", one_step("よそ")),
+        ]
+        let last = gasho.daemon.sessions.last_steps(entries.view_of())
+        assert last.is_some()
+        if last is .Some(v) { assert gasho.json.write(v) == gasho.json.write(steps_value(one_step("いま"))) }
+    }
+    let other: Vec<gasho.proto.TranscriptEntry> = [set_steps_entry("Bash", "{\"command\":\"ls\"}")]
+    assert gasho.daemon.sessions.last_steps(other.view_of()).is_none()
+}

@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// account_cli/tests.rs: `gasho-daemon account` with made-up answers of a daemon. Standard input is not read here: the
+// key read from it is given to the request as the command gives it.
+
+namespace gasho.cli
+
+const AC_KEY: str = "sk-gasho-test-not-a-real-key"
+const AC_URL: str = "https://api.example.com"
+
+priv fn ac_args(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in s.split(" ") { out.push(p.clone()) }
+    out
+}
+
+priv fn ac_json(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => .Null
+    }
+}
+
+priv fn ac_asked(a: str) -> AccountAsk {
+    match account_ask(ac_args(a)) {
+        .Ok(x) => x.clone()
+        .Err(_) => AccountAsk { op: "error".clone() }
+    }
+}
+
+// Rust: account_cli::tests::add_api_sends_the_key_read_from_a_file_or_standard_input_and_prints_the_account_without_it
+test "add api sends the key read from a file or standard input and prints the account without it" {
+    provide { std.sys.Host, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-ac-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/k"
+        std.sys.write_text(file, "$AC_KEY\n")?
+        let ask = ac_asked("add-api --name Local --url $AC_URL --model qwen --context-tokens 32768 --key-file $file")
+        let key = match read_account_key(ask) { .Ok(k) => k.clone(), .Err(_) => "".clone() }
+        assert ac_json(account_request(ask, key)).same(ac_json("{\"op\":\"account.add-api\",\"name\":\"Local\",\"url\":\"$AC_URL\",\"model\":\"qwen\",\"key\":\"$AC_KEY\\n\",\"contextTokens\":32768}"))
+        let account = "{\"id\":\"a1\",\"api\":{\"name\":\"Local\",\"model\":\"qwen\"},\"active\":true}"
+        match account_said(ask, ac_json("{\"ok\":true,\"id\":\"a1\",\"active\":true,\"account\":$account}")) {
+            .Ok(out) => assert ac_json(out).same(ac_json(account))
+            .Err(_) => assert false
+        }
+        let stdin = ac_asked("add-api --name=Local --url=http://localhost:8080 --model=qwen --key-stdin")
+        assert stdin.key is .Some(.Stdin)
+        assert ac_json(account_request(stdin, "$AC_KEY\n")).str_at("key") == .Some("$AC_KEY\n")
+    }
+}
+
+// Rust: account_cli::tests::add_api_never_takes_the_key_as_an_argument_and_needs_exactly_one_way_to_read_it
+test "add api never takes the key as an argument and needs exactly one way to read it" {
+    provide { std.sys.Host, std.mem.Arena } {
+        for a in [
+            "add-api --name L --url $AC_URL --model m --key $AC_KEY",
+            "add-api --name L --url $AC_URL --model m --key=$AC_KEY",
+            "add-api --name L --url $AC_URL --model m",
+            "add-api --name L --url $AC_URL --model m --key-file /nonexistent/k --key-stdin",
+            "add-api --name L --url $AC_URL --model m --key-file /nonexistent/none",
+            "add-api --url $AC_URL --model m --key-stdin",
+            "add-api --name L --url $AC_URL --model m --context-tokens many --key-stdin",
+        ] {
+            // Refused before anything is asked of the daemon: by the arguments, or by the key that cannot be read.
+            let why: str = match account_ask(ac_args(a)) {
+                .Ok(ask) => match read_account_key(ask) { .Ok(_) => "".clone(), .Err(e) => e.clone() }
+                .Err(e) => e.clone()
+            }
+            assert !why.is_empty()
+            assert !why.contains(AC_KEY)
+        }
+    }
+}
+
+// Rust: account_cli::tests::list_prints_the_accounts
+test "account list prints the accounts" {
+    let accounts = "[{\"id\":\"home\",\"default\":true,\"status\":\"available\"},{\"id\":\"a1\",\"default\":false,\"status\":\"available\",\"api\":{\"name\":\"Local\",\"model\":\"qwen\"},\"active\":true}]"
+    let ask = ac_asked("list")
+    assert ac_json(account_request(ask, "")).same(ac_json("{\"op\":\"account.list\"}"))
+    match account_said(ask, ac_json("{\"ok\":true,\"accounts\":$accounts}")) {
+        .Ok(out) => assert ac_json(out).same(ac_json(accounts))
+        .Err(_) => assert false
+    }
+}
+
+// Rust: account_cli::tests::remove_names_the_api_connection_and_passes_on_why_the_daemon_refused
+test "account remove names the api connection and passes on why the daemon refused" {
+    let ask = ac_asked("remove a1")
+    assert ac_json(account_request(ask, "")).same(ac_json("{\"op\":\"account.remove\",\"id\":\"a1\"}"))
+    assert account_said(ask, ac_json("{\"ok\":true,\"id\":\"a1\"}")) is .Ok(_)
+    match account_said(ask, ac_json("{\"ok\":false,\"error\":\"この API 接続を使っているセッションがあります\"}")) {
+        .Ok(_) => assert false
+        .Err(e) => assert e.contains("セッション")
+    }
+    assert account_ask(ac_args("remove")) is .Err(_)
+    assert account_ask(ac_args("remove a1 --force")) is .Err(_)
+}

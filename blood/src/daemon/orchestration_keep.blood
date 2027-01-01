@@ -1,0 +1,805 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the orchestration keeps (daemon/orchestration/{delegate,reroute,handoff,limits}.rs): what each subtask was given
+// (subtasks.json), what the person was asked about handing work on (handoffs.json), and what is known of the usage limits.
+// All of it is the main thread's.
+
+namespace gasho.daemon.orchestration
+
+const SUBTASKS_FILE: str = "subtasks.json"
+const HANDOFFS_FILE: str = "handoffs.json"
+/// A subtask that stopped longer ago than this is not given to another model.
+pub const LATE_MS: i64 = 600000
+/// How old what was read may be to go by it; as long, a plan is not asked for again, nor after it did not answer.
+const FRESH_MS: i64 = 300000
+/// How long the models of a limit that a session stopped at are not used when nothing tells when it is reset.
+pub const UNTOLD_MS: i64 = 3600000
+
+// ---- the subtasks being started ---------------------------------------------------------------------------------
+
+pub struct Unstarted {
+    pub number: u64
+    /// The session that gave it.
+    pub by: str
+    pub name: str
+    /// Why it did not start; none while it is starting.
+    pub error: Option<str> = .None
+    /// The answer to orchestration_delegate once it started, until the call takes it.
+    pub answer: Option<gasho.json.Value> = .None
+    /// It ended (with an answer or an error).
+    pub over: bool = false
+    /// The orchestration_delegate call still waits for it.
+    pub waited: bool = true
+}
+
+pub struct Subtasks {
+    pub unstarted: Vec<Unstarted>
+    /// git makes one worktree at a time: two at once can want the same lock.
+    pub worktree_busy: bool
+    pub next_number: u64
+}
+
+pub fn Subtasks.begin(mut s: Subtasks, by: str, name: str) -> u64 {
+    let number = s.next_number
+    s.next_number += 1
+    s.unstarted.push(Unstarted { number: number, by: by.clone(), name: name.clone() })
+    number
+}
+
+pub fn Subtasks.at(s: Subtasks, number: u64) -> Option<u64> {
+    for i in 0..s.unstarted.len() {
+        if s.unstarted[i].number == number { return .Some(i) }
+    }
+    .None
+}
+
+/// Those that `from` gave are `to`'s from now on.
+pub fn Subtasks.hand_on(mut s: Subtasks, from: str, to: str) {
+    for i in 0..s.unstarted.len() {
+        if s.unstarted[i].by == from { s.unstarted[i].by = to.clone() }
+    }
+}
+
+/// Whether one that `by` gave is still starting.
+pub fn Subtasks.starting(s: Subtasks, by: str) -> bool {
+    for u in s.unstarted {
+        if u.by == by && u.error.is_none() && !u.over { return true }
+    }
+    false
+}
+
+/// Whether one that `by` gave did not start, which is yet to be told (take_unstarted).
+pub fn Subtasks.failed(s: Subtasks, by: str) -> bool {
+    for u in s.unstarted {
+        if u.by == by && u.error.is_some() { return true }
+    }
+    false
+}
+
+/// A subtask without a session: its name, and why it did not start (none: still starting).
+pub struct NoSession {
+    pub name: str
+    pub error: Option<str> = .None
+}
+
+/// Those that `by` gave without a session, which failed ones are told once.
+pub fn Subtasks.take_unstarted(mut s: Subtasks, by: str) -> Vec<NoSession> {
+    let told: Vec<NoSession> = []
+    let i: u64 = 0
+    while i < s.unstarted.len() {
+        if s.unstarted[i].by == by && !(s.unstarted[i].over && s.unstarted[i].error.is_none()) {
+            told.push(NoSession { name: s.unstarted[i].name.clone(), error: s.unstarted[i].error.clone() })
+            if s.unstarted[i].error.is_some() {
+                let _ = try s.unstarted.remove(i)
+                continue
+            }
+        }
+        i += 1
+    }
+    told
+}
+
+pub fn Subtasks.remove(mut s: Subtasks, number: u64) {
+    if s.at(number) is .Some(i) { let _ = try s.unstarted.remove(i) }
+}
+
+// ---- what each subtask was given --------------------------------------------------------------------------------
+
+/// What the session of a subtask was given.
+pub struct Given {
+    pub task: gasho.orchestration.Task
+    /// The session's name.
+    pub name: str
+    /// The folder it works in, and of a worktree of its own the branch and the commit it was made at.
+    pub cwd: str
+    pub branch: Option<str> = .None
+    pub base: Option<str> = .None
+    pub on: gasho.proto.OrchestrationModel
+    /// The models it was given to, or tried on, until now: each once.
+    pub tried: Vec<gasho.proto.OrchestrationModel>
+    pub rerouted: Vec<gasho.proto.OrchestrationRerouted>
+    /// The sessions that had it before, and stopped.
+    pub before: Vec<str>
+    /// When the person last refused what the session asked for in its turn now (ms).
+    pub refused_at: Option<i64> = .None
+    /// How the session's last turn ended, once that was looked for.
+    pub outcome: Option<gasho.proto.SessionSubtaskOutcome> = .None
+}
+
+pub fn copy_model(m: gasho.proto.OrchestrationModel) -> gasho.proto.OrchestrationModel {
+    gasho.proto.OrchestrationModel { agent: m.agent, account: m.account.clone(), model: m.model.clone() }
+}
+
+pub fn copy_models(all: Vec<gasho.proto.OrchestrationModel>) -> Vec<gasho.proto.OrchestrationModel> {
+    let out: Vec<gasho.proto.OrchestrationModel> = []
+    for m in all { out.push(copy_model(m)) }
+    out
+}
+
+pub fn copy_rerouted(all: Vec<gasho.proto.OrchestrationRerouted>) -> Vec<gasho.proto.OrchestrationRerouted> {
+    let out: Vec<gasho.proto.OrchestrationRerouted> = []
+    for r in all { out.push(gasho.proto.OrchestrationRerouted { r#from: copy_model(r.r#from), limit: r.limit.clone() }) }
+    out
+}
+
+pub fn Given.copy_of(g: Given) -> Given {
+    let before: Vec<str> = []
+    for b in g.before { before.push(b.clone()) }
+    Given {
+        task: g.task.copy_of(),
+        name: g.name.clone(),
+        cwd: g.cwd.clone(),
+        branch: g.branch.clone(),
+        base: g.base.clone(),
+        on: copy_model(g.on),
+        tried: copy_models(g.tried),
+        rerouted: copy_rerouted(g.rerouted),
+        before: before,
+        refused_at: g.refused_at,
+        outcome: g.outcome,
+    }
+}
+
+priv fn text_or_null_of(v: Option<str>) -> gasho.json.Value {
+    match v { .Some(s) => gasho.json.text(s), .None => gasho.json.Value.Null }
+}
+
+pub fn Given.to_json(g: Given) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("task", g.task.to_json())
+    o.set_str("name", g.name)
+    o.set_str("cwd", g.cwd)
+    o.set("branch", text_or_null_of(g.branch))
+    o.set("base", text_or_null_of(g.base))
+    o.set("on", gasho.proto.OrchestrationModel.write(g.on))
+    let tried: Vec<gasho.json.Value> = []
+    for m in g.tried { tried.push(gasho.proto.OrchestrationModel.write(m)) }
+    o.set("tried", gasho.json.Value.Arr(tried))
+    let rerouted: Vec<gasho.json.Value> = []
+    for r in g.rerouted { rerouted.push(gasho.proto.OrchestrationRerouted.write(r)) }
+    o.set("rerouted", gasho.json.Value.Arr(rerouted))
+    let before: Vec<gasho.json.Value> = []
+    for b in g.before { before.push(gasho.json.text(b)) }
+    o.set("before", gasho.json.Value.Arr(before))
+    o.set("refusedAt", match g.refused_at { .Some(t) => gasho.json.num(t), .None => gasho.json.Value.Null })
+    o.set("outcome", match g.outcome { .Some(x) => gasho.proto.SessionSubtaskOutcome.write(x), .None => gasho.json.Value.Null })
+    o
+}
+
+struct Unread {
+    message: str
+}
+
+priv fn list_at(v: gasho.json.Value, key: str) -> Vec<gasho.json.Value> fails { Unread } {
+    match v.get(key) {
+        .Some(x) => match x {
+            .Arr(a) => a.clone()
+            _ => { fail Unread { message: "$key is no list" } }
+        }
+        .None => { fail Unread { message: "missing field `$key`" } }
+    }
+}
+
+priv fn model_value(v: gasho.json.Value) -> gasho.proto.OrchestrationModel fails { Unread } {
+    match try gasho.proto.OrchestrationModel.read(v.clone()) {
+        .Ok(m) => m
+        .Err(_) => { fail Unread { message: "not a model".clone() } }
+    }
+}
+
+priv fn string_at(v: gasho.json.Value, key: str) -> str fails { Unread } {
+    match v.str_at(key) {
+        .Some(s) => s
+        .None => { fail Unread { message: "missing field `$key`" } }
+    }
+}
+
+priv fn given_of(v: gasho.json.Value) -> Given fails { Unread } {
+    let task_value = match v.get("task") { .Some(t) => t, .None => { fail Unread { message: "missing field `task`".clone() } } }
+    let task = match try gasho.orchestration.Task.read(task_value) {
+        .Ok(t) => move t
+        .Err(e) => { fail Unread { message: e.message.clone() } }
+    }
+    let on_value = match v.get("on") { .Some(x) => x, .None => { fail Unread { message: "missing field `on`".clone() } } }
+    let tried: Vec<gasho.proto.OrchestrationModel> = []
+    for m in list_at(v, "tried")? { tried.push(model_value(m)?) }
+    let rerouted: Vec<gasho.proto.OrchestrationRerouted> = []
+    for r in list_at(v, "rerouted")? {
+        match try gasho.proto.OrchestrationRerouted.read(r.clone()) {
+            .Ok(x) => rerouted.push(move x)
+            .Err(_) => { fail Unread { message: "not a rerouting".clone() } }
+        }
+    }
+    let before: Vec<str> = []
+    for b in list_at(v, "before")? {
+        match b.as_str() { .Some(s) => before.push(s), .None => { fail Unread { message: "not a session id".clone() } } }
+    }
+    let outcome: Option<gasho.proto.SessionSubtaskOutcome> = match v.get("outcome") {
+        .Some(x) => match try gasho.proto.SessionSubtaskOutcome.read(x.clone()) {
+            .Ok(o) => .Some(o)
+            .Err(_) => .None
+        }
+        .None => .None
+    }
+    let name = string_at(v, "name")?
+    let cwd = string_at(v, "cwd")?
+    let on = model_value(on_value)?
+    Given { task: task, name: name, cwd: cwd, branch: v.str_at("branch"), base: v.str_at("base"), on: on, tried: tried, rerouted: rerouted, before: before, refused_at: v.i64_at("refusedAt"), outcome: outcome }
+}
+
+pub struct Reroutes {
+    pub file: str
+    /// By the session's id.
+    pub given: Map<str, Given>
+    /// The sessions that may have stopped at a usage limit: why another model did not go on with the subtask, or none
+    /// while that is being seen to.
+    pub stopped: Map<str, Option<str>>
+    /// How many turns of each session have started: a stop is that of the turn it was seen after.
+    pub turns: Map<str, u64>
+    /// The sessions of which how the last turn ended is being looked for.
+    pub looking: Set<str>
+    /// What could not be read or saved, logged after what is being handled.
+    pub problems: Vec<str>
+    /// Changed since it was saved (run_jobs saves it).
+    pub dirty: bool
+}
+
+pub fn Reroutes.new(state_dir: str) -> Reroutes needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let file = gasho.util.join(state_dir, SUBTASKS_FILE)
+    let given: Map<str, Given> = Map.new()
+    let problems: Vec<str> = []
+    if gasho.fsx.read_text(file) is .Some(text) {
+        match read_given(text) {
+            .Ok(g) => given = move g
+            .Err(e) => problems.push("could not read $file; its subtasks stay on their models $e")
+        }
+    }
+    Reroutes { file: file, given: given, stopped: Map.new(), turns: Map.new(), looking: Set.new(), problems: problems, dirty: false }
+}
+
+priv fn read_given(text: str) -> Result<Map<str, Given>, str> {
+    let v = match try gasho.json.parse(text) { .Ok(v) => v, .Err(e) => { return .Err(e.message) } }
+    let all: Map<str, Given> = Map.new()
+    match v {
+        .Obj(o) => {
+            for k in o.keys_view() {
+                if o.get_cloned_str(k) is .Some(item) {
+                    match try given_of(item) {
+                        .Ok(g) => { let _ = all.insert(k.clone(), move g) }
+                        .Err(e) => { return .Err(e.message) }
+                    }
+                }
+            }
+        }
+        _ => { return .Err("not an object".clone()) }
+    }
+    .Ok(move all)
+}
+
+pub fn Reroutes.save(mut r: Reroutes) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    r.dirty = false
+    let o = gasho.json.object_new()
+    for k in r.given.keys_view() {
+        if r.given.get_view(k) is .Some(g) { o.set(k, g.to_json()) }
+    }
+    let written = try { gasho.terminals.replace_private(r.file, gasho.json.write(o))? }
+    if written is .Err(e) { r.problems.push("could not save ${r.file} ${e.message}") }
+}
+
+/// The session that has the subtask that `id` was given: `id` itself until another went on with it.
+pub fn Reroutes.now(r: Reroutes, id: str) -> str {
+    let best: Option<str> = .None
+    let longest: u64 = 0
+    for k in r.given.keys_view() {
+        if r.given.get_view(k) is .Some(g) {
+            if g.before.contains(id.clone()) && (best.is_none() || g.before.len() >= longest) {
+                best = .Some(k.clone())
+                longest = g.before.len()
+            }
+        }
+    }
+    best ?? id.clone()
+}
+
+/// What the session `id` is as that of a subtask; none for any other.
+pub fn Reroutes.mark(r: Reroutes, id: str) -> Option<gasho.proto.SessionSubtask> {
+    match r.given.get_view(id) {
+        .Some(g) => {
+            let now = r.now(id)
+            let replaced_by: Option<str> = if now != id { .Some(now) } else { .None }
+            .Some(gasho.proto.SessionSubtask {
+                first_session_id: if g.before.is_empty() { id.clone() } else { g.before[0].clone() },
+                outcome: if replaced_by.is_none() { g.outcome } else { .None },
+                replaced_by: replaced_by,
+            })
+        }
+        .None => .None
+    }
+}
+
+pub fn Reroutes.copy_given(r: Reroutes, id: str) -> Option<Given> {
+    match r.given.get_view(id) {
+        .Some(g) => .Some(g.copy_of())
+        .None => .None
+    }
+}
+
+/// The turn of the session `id` that is its last now.
+pub fn Reroutes.turn(r: Reroutes, id: str) -> u64 {
+    r.turns.get_cloned_str(id) ?? 0u64
+}
+
+/// Whether to see to the session `id`, which stopped after `turn`: it has not gone on since, and no one does yet, nor
+/// has.
+pub fn Reroutes.begin(mut r: Reroutes, id: str, turn: u64) -> bool {
+    if r.now(id) != id { return false }
+    let new = r.turn(id) == turn && !r.stopped.contains(id)
+    if new { let _ = r.stopped.put(id.clone(), Option.None) }
+    new
+}
+
+/// The session `id`, which stopped after `turn`, was seen to.
+pub fn Reroutes.seen_to(mut r: Reroutes, id: str, turn: u64, why: Option<str>) {
+    // Not once it has gone on by itself meanwhile: what is kept is of another stop then.
+    if r.turn(id) != turn { return }
+    match why {
+        .None => { let _ = r.stopped.remove(id.clone()) }
+        .Some(w) => { let _ = r.stopped.put(id.clone(), .Some(w.clone())) }
+    }
+}
+
+pub fn Reroutes.keep_refusal(mut r: Reroutes, id: str, at: Option<i64>) {
+    let differs = match r.given.get_view(id) { .Some(g) => g.refused_at != at, .None => false }
+    if !differs { return }
+    if r.given.shift_remove(id.clone()) is .Some(g) {
+        g.refused_at = at
+        let _ = r.given.insert(id.clone(), move g)
+        r.dirty = true
+    }
+}
+
+pub fn Reroutes.keep_outcome(mut r: Reroutes, id: str, outcome: Option<gasho.proto.SessionSubtaskOutcome>) {
+    let differs = match r.given.get_view(id) { .Some(g) => g.outcome != outcome, .None => false }
+    if !differs { return }
+    if r.given.shift_remove(id.clone()) is .Some(g) {
+        g.outcome = outcome
+        let _ = r.given.insert(id.clone(), move g)
+        r.dirty = true
+    }
+}
+
+/// How `turn` of the session `id` ended: kept, unless another one has started since. Whether it was.
+pub fn Reroutes.ended(mut r: Reroutes, id: str, turn: u64, outcome: gasho.proto.SessionSubtaskOutcome) -> bool {
+    let last = r.turn(id) == turn
+    if last { r.keep_outcome(id, .Some(outcome)) }
+    last
+}
+
+/// A turn of the session `id` started.
+pub fn Reroutes.went_on(mut r: Reroutes, id: str) {
+    r.keep_refusal(id, .None)
+    let n = r.turn(id)
+    let _ = r.turns.put(id.clone(), n + 1u64)
+    let _ = r.stopped.remove(id.clone())
+    // Once the turn is counted: how the one before ended is not kept any more from then on (ended).
+    r.keep_outcome(id, .None)
+}
+
+// ---- what the person was asked about handing work on ------------------------------------------------------------
+
+/// What the person is asked, or was.
+pub struct Asked {
+    pub handoff: gasho.proto.SessionHandoff
+    /// Until when (ms): its limit is reset then.
+    pub until: i64
+}
+
+pub fn copy_handoff(h: gasho.proto.SessionHandoff) -> gasho.proto.SessionHandoff {
+    gasho.proto.SessionHandoff { id: h.id.clone(), limit: h.limit.clone(), candidates: copy_models(h.candidates) }
+}
+
+priv fn is_of(a: Asked, limit: gasho.proto.OrchestrationLimit) -> bool {
+    let own = a.handoff.limit.clone()
+    own.agent == limit.agent && own.account == limit.account && own.window.minutes == limit.window.minutes && own.window.name == limit.window.name
+}
+
+pub struct Handoffs {
+    pub file: str
+    pub asked: Map<str, Asked>
+    pub answered: Map<str, Vec<Asked>>
+    /// What the work was for, of the sessions that went on with another's: their first message is Gasho's.
+    pub goals: Map<str, str>
+    /// The session that went on with the work of each.
+    pub next: Map<str, str>
+    /// The sessions whose answer is being seen to.
+    pub going: Set<str>
+    /// The session whose work each new one is being sent, by the new one's id.
+    pub sending: Map<str, str>
+    pub problems: Vec<str>
+}
+
+priv fn asked_value(a: Asked) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("handoff", gasho.proto.SessionHandoff.write(a.handoff))
+    o.set("until", gasho.json.num(a.until))
+    o
+}
+
+priv fn asked_of(v: gasho.json.Value) -> Asked fails { Unread } {
+    let h = match v.get("handoff") { .Some(h) => h, .None => { fail Unread { message: "missing field `handoff`".clone() } } }
+    let handoff = match try gasho.proto.SessionHandoff.read(h) {
+        .Ok(h) => move h
+        .Err(_) => { fail Unread { message: "not a handoff".clone() } }
+    }
+    let until = match v.i64_at("until") { .Some(t) => t, .None => { fail Unread { message: "missing field `until`".clone() } } }
+    Asked { handoff: handoff, until: until }
+}
+
+priv fn empty_handoffs(file: str) -> Handoffs {
+    Handoffs { file: file.clone(), asked: Map.new(), answered: Map.new(), goals: Map.new(), next: Map.new(), going: Set.new(), sending: Map.new(), problems: Vec.new() }
+}
+
+pub fn Handoffs.new(state_dir: str) -> Handoffs needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let file = gasho.util.join(state_dir, HANDOFFS_FILE)
+    let kept = empty_handoffs(file)
+    let problems: Vec<str> = []
+    if gasho.fsx.read_text(file) is .Some(text) {
+        match read_handoffs(file, text) {
+            .Ok(k) => kept = move k
+            .Err(e) => problems.push("could not read $file; it is asked again $e")
+        }
+    }
+    kept.problems = move problems
+    kept
+}
+
+priv fn pairs_of(v: gasho.json.Value, key: str) -> Vec<(str, gasho.json.Value)> {
+    let out: Vec<(str, gasho.json.Value)> = []
+    if v.get(key) is .Some(x) {
+        match x {
+            .Obj(o) => {
+                for k in o.keys_view() {
+                    if o.get_cloned_str(k) is .Some(item) { out.push((k.clone(), item)) }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn read_handoffs(file: str, text: str) -> Result<Handoffs, str> {
+    let v = match try gasho.json.parse(text) { .Ok(v) => v, .Err(e) => { return .Err(e.message) } }
+    if !gasho.json.is_object(v) { return .Err("not an object".clone()) }
+    let h = empty_handoffs(file)
+    for (k, item) in pairs_of(v, "asked") {
+        match try asked_of(item) {
+            .Ok(a) => { let _ = h.asked.insert(k.clone(), move a) }
+            .Err(e) => { return .Err(e.message) }
+        }
+    }
+    for (k, item) in pairs_of(v, "answered") {
+        let all: Vec<Asked> = []
+        match item {
+            .Arr(items) => {
+                for i in items {
+                    match try asked_of(i.clone()) {
+                        .Ok(a) => all.push(move a)
+                        .Err(e) => { return .Err(e.message) }
+                    }
+                }
+            }
+            _ => { return .Err("answered is no list".clone()) }
+        }
+        let _ = h.answered.insert(k.clone(), move all)
+    }
+    for (k, item) in pairs_of(v, "goals") {
+        match item.as_str() {
+            .Some(s) => { let _ = h.goals.insert(k.clone(), s) }
+            .None => { return .Err("a goal is no text".clone()) }
+        }
+    }
+    for (k, item) in pairs_of(v, "next") {
+        match item.as_str() {
+            .Some(s) => { let _ = h.next.insert(k.clone(), s) }
+            .None => { return .Err("a session id is no text".clone()) }
+        }
+    }
+    .Ok(move h)
+}
+
+pub fn Handoffs.save(mut h: Handoffs) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let asked = gasho.json.object_new()
+    for k in h.asked.keys_view() {
+        if h.asked.get_view(k) is .Some(a) { asked.set(k, asked_value(a)) }
+    }
+    let answered = gasho.json.object_new()
+    for k in h.answered.keys_view() {
+        if h.answered.get_view(k) is .Some(all) {
+            let items: Vec<gasho.json.Value> = []
+            for i in 0..all.len() { items.push(asked_value(all[i])) }
+            answered.set(k, gasho.json.Value.Arr(items))
+        }
+    }
+    let goals = gasho.json.object_new()
+    for k in h.goals.keys_view() { goals.set_str(k, h.goals.get_cloned_str(k) ?? "".clone()) }
+    let next = gasho.json.object_new()
+    for k in h.next.keys_view() { next.set_str(k, h.next.get_cloned_str(k) ?? "".clone()) }
+    let o = gasho.json.object_new()
+    o.set("asked", move asked)
+    o.set("answered", move answered)
+    o.set("goals", move goals)
+    o.set("next", move next)
+    let written = try { gasho.terminals.replace_private(h.file, gasho.json.write(o))? }
+    if written is .Err(e) { h.problems.push("could not save ${h.file} ${e.message}") }
+}
+
+/// What the person is asked about the session `id` now.
+pub fn Handoffs.asked_now(h: Handoffs, id: str, now: i64) -> Option<gasho.proto.SessionHandoff> {
+    match h.asked.get_view(id) {
+        .Some(a) => if a.until > now { .Some(copy_handoff(a.handoff)) } else { .None }
+        .None => .None
+    }
+}
+
+/// Whether the person answered for the session `id` under `limit` already: they are asked once for each window until it
+/// is reset, and once more when a session that was near it stops at it.
+pub fn Handoffs.is_answered(h: Handoffs, id: str, limit: gasho.proto.OrchestrationLimit, now: i64) -> bool {
+    match h.answered.get_view(id) {
+        .Some(all) => {
+            for i in 0..all.len() {
+                let reached = all[i].handoff.limit.kind == gasho.proto.OrchestrationLimitKind.Reached
+                if all[i].until > now && is_of(all[i], limit) && (reached || limit.kind == gasho.proto.OrchestrationLimitKind.Near) { return true }
+            }
+            false
+        }
+        .None => false
+    }
+}
+
+/// What is asked of the session `id` is answered.
+pub fn Handoffs.answer(mut h: Handoffs, id: str, now: i64) {
+    if h.asked.shift_remove(id.clone()) is .Some(a) {
+        let all: Vec<Asked> = []
+        if h.answered.shift_remove(id.clone()) is .Some(before) {
+            let list = move before
+            while !list.is_empty() {
+                match try list.remove(0u64) {
+                    .Ok(x) => if x.until > now { all.push(move x) }
+                    .Err(_) => { break }
+                }
+            }
+        }
+        all.push(move a)
+        let _ = h.answered.insert(id.clone(), move all)
+    }
+}
+
+/// Asks the person about the session `id` under a limit, with the models that can go on, unless they answered that; none:
+/// it is under none. Whether that is another thing than before.
+pub fn Handoffs.ask(mut h: Handoffs, id: str, move about: Option<(gasho.proto.OrchestrationLimit, Vec<gasho.proto.OrchestrationModel>)>, now: i64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C } {
+    let before: Option<Asked> = h.asked.shift_remove(id.clone())
+    let after: Option<Asked> = .None
+    if about is .Some(a) {
+        let limit = a.0.clone()
+        if !h.is_answered(id, limit, now) {
+            let id_of: Option<str> = match before {
+                .Some(b) => if b.until > now && is_of(b, limit) && b.handoff.limit.kind == limit.kind { .Some(b.handoff.id.clone()) } else { .None }
+                .None => .None
+            }
+            let handoff_id: str = match move id_of { .Some(x) => move x, .None => "handoff-${gasho.managed.random_hex(8u64)}" }
+            after = .Some(Asked { until: limit.resets_at ?? now + UNTOLD_MS, handoff: gasho.proto.SessionHandoff { id: handoff_id, limit: limit.clone(), candidates: copy_models(a.1) } })
+        }
+    }
+    let was: Option<str> = match before { .Some(b) => .Some(gasho.json.write(gasho.proto.SessionHandoff.write(b.handoff))), .None => .None }
+    let is: Option<str> = match after { .Some(x) => .Some(gasho.json.write(gasho.proto.SessionHandoff.write(x.handoff))), .None => .None }
+    let changed = was != is
+    if move after is .Some(x) { let _ = h.asked.insert(id.clone(), move x) }
+    if changed { h.save() }
+    changed
+}
+
+// ---- the usage limits -------------------------------------------------------------------------------------------
+
+/// A plan: an agent's, and the account (its id) it is of.
+pub struct Plan {
+    pub agent: gasho.accounts.Agent
+    pub account: str
+}
+
+pub fn Plan.copy_of(p: Plan) -> Plan { Plan { agent: p.agent, account: p.account.clone() } }
+
+pub fn Plan.key(p: Plan) -> str { "${p.agent.label()}/${p.account}" }
+
+struct Read {
+    asked_at: i64 = 0
+    at: i64 = 0
+    windows: Vec<gasho.orchestration.Window>
+}
+
+/// A limit that a session stopped at.
+struct Reached {
+    plan: str
+    window: gasho.orchestration.Window
+    /// Until when its models are not used (ms).
+    until: i64
+}
+
+pub struct KnownLimits {
+    pub read: Map<str, Read>
+    pub reached: Vec<Reached>
+}
+
+pub fn KnownLimits.new() -> KnownLimits { KnownLimits { read: Map.new(), reached: Vec.new() } }
+
+/// Takes in the limits of `plan`, read at `at`.
+pub fn KnownLimits.told(mut k: KnownLimits, plan: Plan, move windows: Vec<gasho.orchestration.Window>, at: i64) {
+    let _ = k.read.put(plan.key(), Read { asked_at: at, at: at, windows: move windows })
+}
+
+/// A session stopped at the limit `window` of `plan`, at `at`.
+pub fn KnownLimits.stopped_at(mut k: KnownLimits, plan: Plan, move window: gasho.orchestration.Window, at: i64) {
+    let until = window.resets_at ?? at + UNTOLD_MS
+    k.reached.push(Reached { plan: plan.key(), window: move window, until: until })
+}
+
+priv fn agent_kind_of(a: gasho.accounts.Agent) -> gasho.proto.AgentKind {
+    match a {
+        .Claude => .Claude
+        .Codex => .Codex
+        .Antigravity => .Antigravity
+    }
+}
+
+/// The limit of `plan` that keeps its model `id`, shown as `name`, from being used now: one that a session stopped at or
+/// that was read as used up, or one used up to `from` percent.
+pub fn KnownLimits.on(mut k: KnownLimits, plan: Plan, id: str, name: str, from: i64, now: i64) -> Option<gasho.proto.OrchestrationLimit> {
+    let agent = agent_kind_of(plan.agent)
+    let key = plan.key()
+    let i: u64 = 0
+    while i < k.reached.len() {
+        if k.reached[i].until <= now {
+            let _ = try k.reached.remove(i)
+            continue
+        }
+        i += 1
+    }
+    let best: Option<u64> = .None
+    for j in 0..k.reached.len() {
+        if k.reached[j].plan != key || !k.reached[j].window.models.have(id, name) { continue }
+        let later = match best { .Some(b) => k.reached[j].until >= k.reached[b].until, .None => true }
+        if later { best = .Some(j) }
+    }
+    if best is .Some(b) {
+        return .Some(k.reached[b].window.told(agent, plan.account, .Reached))
+    }
+    match k.read.get_view(key) {
+        .Some(r) => {
+            if now - r.at >= FRESH_MS { return .None }
+            match gasho.orchestration.near(r.windows, id, name, from.to_f64(), now) {
+                .Some(w) => {
+                    let kind: gasho.proto.OrchestrationLimitKind = if r.windows[w].used_up() { .Reached } else { .Near }
+                    .Some(r.windows[w].told(agent, plan.account, kind))
+                }
+                .None => .None
+            }
+        }
+        .None => .None
+    }
+}
+
+/// The plans among `plans` that were not asked for lately, each once: they are taken to be asked for now.
+pub fn KnownLimits.due(mut k: KnownLimits, move plans: Vec<Plan>, now: i64) -> Vec<Plan> {
+    let out: Vec<Plan> = []
+    for p in plans {
+        let key = p.key()
+        let asked_at: i64 = match k.read.get_view(key) { .Some(r) => r.asked_at, .None => 0i64 }
+        if now - asked_at < FRESH_MS { continue }
+        let at: i64 = match k.read.get_view(key) { .Some(r) => r.at, .None => 0i64 }
+        let windows: Vec<gasho.orchestration.Window> = []
+        if k.read.get_view(key) is .Some(r) {
+            for w in 0..r.windows.len() { windows.push(r.windows[w].copy_of()) }
+        }
+        let _ = k.read.put(key, Read { asked_at: now, at: at, windows: windows })
+        out.push(p.copy_of())
+    }
+    out
+}
+
+pub fn KnownLimits.windows(k: KnownLimits, plan: Plan) -> Vec<gasho.orchestration.Window> {
+    let out: Vec<gasho.orchestration.Window> = []
+    if k.read.get_view(plan.key()) is .Some(r) {
+        for w in 0..r.windows.len() { out.push(r.windows[w].copy_of()) }
+    }
+    out
+}
+
+// ---- the models ---------------------------------------------------------------------------------------------------
+
+/// A model a subtask can be started on now.
+pub struct Offer {
+    pub agent: gasho.proto.AgentKind
+    pub model: str
+    pub name: str
+    /// Lowest first; none for a model without effort levels.
+    pub efforts: Vec<str>
+    /// What to ask for when no level is: Claude Code would take the one the person saved for their own sessions. None
+    /// for one not known, and for the other agents, whose subtasks start at their models' own.
+    pub default_effort: Option<str> = .None
+    /// An API connection of Claude Code's: the account that runs it, and no other model.
+    pub account: Option<str> = .None
+}
+
+pub fn Offer.copy_of(o: Offer) -> Offer {
+    let efforts: Vec<str> = []
+    for e in o.efforts { efforts.push(e.clone()) }
+    Offer { agent: o.agent, model: o.model.clone(), name: o.name.clone(), efforts: efforts, default_effort: o.default_effort.clone(), account: o.account.clone() }
+}
+
+pub fn Offer.is(o: Offer, c: gasho.proto.OrchestrationCandidate) -> bool {
+    o.agent == c.agent && o.account == c.account && o.model == c.model
+}
+
+pub fn Offer.same(a: Offer, b: Offer) -> bool {
+    a.agent == b.agent && a.model == b.model && a.name == b.name && a.account == b.account
+}
+
+/// `o`, as the settings and the screens name it.
+pub fn model_of(o: Offer) -> gasho.proto.OrchestrationModel {
+    gasho.proto.OrchestrationModel { agent: o.agent, account: o.account.clone(), model: o.model.clone() }
+}
+
+// ---- all of it --------------------------------------------------------------------------------------------------
+
+pub struct State {
+    /// What the person changed, over what Gasho has; none while nothing was told.
+    pub guide: Option<gasho.orchestration.Guide>
+    pub subtasks: Subtasks
+    pub reroutes: Reroutes
+    pub handoffs: Handoffs
+    pub limits: KnownLimits
+    /// Threads asked for where there is no loop to start them with; run_jobs starts them.
+    pub jobs: Vec<Job>
+    /// The models of the agents other than Claude Code that can be offered, as their lists are read.
+    pub other_models: Vec<Offer>
+    /// The sessions' records changed where they cannot be saved; run_jobs saves them.
+    pub save_managed: bool
+    /// The plans whose limits are being read for the orchestration (Plan.key).
+    pub reading: Set<str>
+}
+
+pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    State {
+        guide: .None,
+        subtasks: Subtasks { unstarted: Vec.new(), worktree_busy: false, next_number: 0u64 },
+        reroutes: Reroutes.new(cfg.state_dir),
+        handoffs: Handoffs.new(cfg.state_dir),
+        limits: KnownLimits.new(),
+        jobs: Vec.new(),
+        other_models: Vec.new(),
+        reading: Set.new(),
+        save_managed: false,
+    }
+}

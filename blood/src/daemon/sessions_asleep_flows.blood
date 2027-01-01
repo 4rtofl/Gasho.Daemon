@@ -58,7 +58,9 @@ priv fn asleep_text(move a: AsleepAsk) -> Option<str> needs { Main } {
     match asleep_ask(move a) { .Text(t) => move t, _ => .None }
 }
 
-priv fn account_of(id: str) -> str needs { Main } { asleep_text(.AccountOf(id.clone())) ?? "home".clone() }
+priv fn picked_for(asked: Option<str>, of: str) -> Result<str, str> needs { Main } {
+    match asleep_ask(.AccountToStart { agent: .None, asked: asked.clone(), of: .Some(of.clone()) }) { .Asleep(.Picked(p)) => move p, _ => .Err(gasho.hibernate.SWITCH_IN_TURN.clone()) }
+}
 
 priv fn conversation_of(id: str) -> Option<ConversationState> needs { Main } {
     match asleep_ask(.Conversation(id.clone())) { .Asleep(.Conversation(c)) => move c, _ => .None }
@@ -74,9 +76,8 @@ priv fn dir_exists(p: str) -> bool needs { std.sys.Fs } {
 }
 
 /// `claude agents --json` of the account, with the reason it cannot be read.
-priv fn list_of(c: Ctx) -> Result<Vec<gasho.sessions.sessions.AgentRow>, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    // unported: the environment of the account (accounts claude_list_env); every account's folder lists the sessions.
-    let env: Vec<str> = []
+priv fn list_of(c: Ctx, id: str) -> Result<Vec<gasho.sessions.sessions.AgentRow>, str> needs { Main, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let env: Vec<str> = match asleep_ask(.ListEnv(id.clone())) { .Asleep(.Env(e)) => move e, _ => Vec.new() }
     match try gasho.sessions.sessions.list_agents(c.claude_bin, env) {
         .Ok(r) => .Ok(move r)
         .Err(e) => .Err("${e.message}")
@@ -256,8 +257,10 @@ priv fn bring_back(c: Ctx, id: str, m: gasho.managed.ManagedSession) -> gasho.pr
     // Its hibernation was called off meanwhile (see hibernate): the Claude Code it has still runs.
     let now: gasho.managed.ManagedSession = match record_of(id) { .Some(r) => move r, .None => { return asleep_result(id) } }
     let h: gasho.managed.Hibernated = match now.hibernated { .Some(h) => h.clone(), .None => { return asleep_result(id) } }
-    // unported: ACCOUNT_GONE (accounts has): an account besides "home" is refused by start_claude.
-    let account = now.account
+    let account: Option<str> = match now.account { .Some(a) => .Some(a.clone()), .None => .None }
+    if account is .Some(a) {
+        if !asleep_yes(.HasAccount(a.clone())) { return wake_failed(id, ACCOUNT_GONE) }
+    }
     let running: Option<(str, i64)> = match asleep_ask(.TakeInterrupted(id.clone())) { .Asleep(.Running(r)) => move r, _ => .None }
     let start = ClaudeStart {
         claude_args: Vec.new(),
@@ -272,7 +275,7 @@ priv fn bring_back(c: Ctx, id: str, m: gasho.managed.ManagedSession) -> gasho.pr
         say("going on with bringing ${m.name} ($id) back in ${r.0}")
         claude_listed(c, r.0, r.1, m.cwd, m.name, start)
     } else {
-        let rows = match list_of(c) {
+        let rows = match list_of(c, id) {
             .Ok(r) => move r
             .Err(e) => {
                 say("could not bring $id back $e")
@@ -356,7 +359,7 @@ priv fn ends_in_time(c: Ctx, pid: i64) -> bool needs { Tty, gasho.c.C } {
 
 /// Whether a Claude Code that is not Gasho's has this hibernated session's conversation open.
 priv fn open_outside(c: Ctx, id: str, pid: i64) -> Result<bool, str> needs { Main, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let rows = match list_of(c) { .Ok(r) => move r, .Err(e) => { return .Err(e) } }
+    let rows = match list_of(c, id) { .Ok(r) => move r, .Err(e) => { return .Err(e) } }
     let own = ask_texts(Ask.OwnPids)
     for r in 0..rows.len() {
         if rows[r].session_id != .Some(id.clone()) { continue }
@@ -391,7 +394,7 @@ priv fn fork_source(c: Ctx, session_id: str, source: gasho.managed.ManagedSessio
         .Err(e) => { return failed(e) }
     }
     // The source's account when none is asked for.
-    let picked = match account_to_start(.None, account, .Some(account_of(session_id))) {
+    let picked = match picked_for(account, session_id) {
         .Ok(a) => a.clone()
         .Err(e) => { return failed(e) }
     }
@@ -524,7 +527,7 @@ priv fn resume_facts(c: Ctx, session_id: str, facts: gasho.sessions.history.Conv
     // A chat's conversation is opened again as a chat, also once its record is gone.
     let chat = yes(Ask.IsChatFolder(facts.cwd.clone()))
     // The account it last ran with, when a session of Gasho's had it.
-    let picked = match account_to_start(.None, account, .Some(account_of(session_id))) {
+    let picked = match picked_for(account, session_id) {
         .Ok(a) => a.clone()
         .Err(e) => { return failed(e) }
     }
@@ -570,6 +573,14 @@ priv fn copy_opt(v: Option<str>) -> Option<str> { match v { .Some(x) => .Some(x.
 /// session.switchAccount once nothing refuses it (see switch_checked): hibernated, and brought back with `account`, or
 /// with the account it had if it cannot.
 pub fn switch_flow(c: Ctx, id: str, move had: Option<str>, account: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    match asleep_ask(.AccountRow(account.clone())) {
+        .Asleep(.Row(o, row)) => if !gasho.accounts.logged_in(o, .Claude, row) { return failed(NOT_LOGGED_IN) }
+        _ => {}
+    }
+    match asleep_ask(.SwitchSettled { id: id.clone(), account: account.clone() }) {
+        .Asleep(.Settled(s)) => if s is .Some(result) { return result.clone() }
+        _ => {}
+    }
     let mode = match ready_to_switch(c, id, .None) {
         .Ok(mode) => mode.clone()
         .Err(why) => { return failed(why) }

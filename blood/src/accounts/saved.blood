@@ -1,0 +1,248 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// accounts.json (accounts.rs Saved): read, cleaned of what cannot be trusted, and written as serde_json writes it.
+
+namespace gasho.accounts
+
+/// What is kept of one agent's accounts.
+pub struct SavedAgent {
+    pub default: str
+    /// The accounts besides "home", in order.
+    pub accounts: Vec<str>
+    /// The accounts among `accounts` that are API connections (Claude Code's only), by id.
+    pub api: Map<str, ApiConn>
+    /// The accounts last judged to be in the Cyber Verification Program (Claude Code's only, not its API connections),
+    /// "home" among them maybe. Sorted.
+    pub cvp: Vec<str>
+    /// Whose login each of `accounts` has, by id, where that was told when it was saved (again.blood).
+    pub identities: Map<str, Vec<str>>
+    /// The other names an account's folder is or was given to its sessions by, by id, the one given now last: links to
+    /// it, beside it (Claude Code's only; again.blood).
+    pub names: Map<str, Vec<str>>
+}
+
+pub struct Saved {
+    pub claude: SavedAgent
+    pub codex: SavedAgent
+    pub antigravity: SavedAgent
+}
+
+pub fn default_saved_agent() -> SavedAgent {
+    SavedAgent { default: HOME.clone(), accounts: Vec.new(), api: Map.new(), cvp: Vec.new(), identities: Map.new(), names: Map.new() }
+}
+
+pub fn default_saved() -> Saved {
+    Saved { claude: default_saved_agent(), codex: default_saved_agent(), antigravity: default_saved_agent() }
+}
+
+pub fn has_id(list: Vec<str>, id: str) -> bool {
+    for x in list {
+        if x == id { return true }
+    }
+    false
+}
+
+pub fn without_id(list: Vec<str>, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in list {
+        if x != id { out.push(x.clone()) }
+    }
+    out
+}
+
+pub fn sorted_keys_of(keys: Vec<str>) -> Vec<str> {
+    let out = keys.clone()
+    out.sort()
+    out
+}
+
+priv fn string_list(v: gasho.json.Value) -> Vec<str> fails { Refused } {
+    match v {
+        .Arr(all) => {
+            let out: Vec<str> = []
+            for x in all {
+                match x.as_str() {
+                    .Some(s) => out.push(s.clone())
+                    .None => { fail Refused { message: "invalid type: expected a string" } }
+                }
+            }
+            out
+        }
+        _ => { fail Refused { message: "invalid type: expected a sequence" } }
+    }
+}
+
+priv fn list_map(v: gasho.json.Value) -> Map<str, Vec<str>> fails { Refused } {
+    match v {
+        .Obj(m) => {
+            let out: Map<str, Vec<str>> = Map.new()
+            for k in m.keys() {
+                if m.get_cloned_str(k) is .Some(x) { let _ = out.put(k.clone(), string_list(x)?) }
+            }
+            out
+        }
+        _ => { fail Refused { message: "invalid type: expected a map" } }
+    }
+}
+
+priv fn conn_of(v: gasho.json.Value) -> ApiConn fails { Refused } {
+    let name = v.str_at("name")
+    let url = v.str_at("url")
+    let model = v.str_at("model")
+    let tokens: Option<u64> = match v.get("contextTokens") {
+        .Some(t) => if t.is_null() {
+            .None
+        } else {
+            match t.as_u64() {
+                .Some(n) => .Some(n)
+                .None => { fail Refused { message: "invalid value: contextTokens" } }
+            }
+        }
+        .None => .None
+    }
+    match name {
+        .Some(n) => match url {
+            .Some(u) => match model {
+                .Some(m) => ApiConn { name: n.clone(), url: u.clone(), model: m.clone(), context_tokens: tokens }
+                .None => { fail Refused { message: "missing field `model`" } }
+            }
+            .None => { fail Refused { message: "missing field `url`" } }
+        }
+        .None => { fail Refused { message: "missing field `name`" } }
+    }
+}
+
+priv fn agent_of_value(v: gasho.json.Value) -> SavedAgent fails { Refused } {
+    if !gasho.json.is_object(v) { fail Refused { message: "invalid type: expected struct SavedAgent" } }
+    let a = default_saved_agent()
+    match v.str_at("default") {
+        .Some(d) => a.default = d.clone()
+        .None => { fail Refused { message: "missing field `default`" } }
+    }
+    if v.get("accounts") is .Some(x) { a.accounts = string_list(x)? }
+    if v.get("api") is .Some(x) {
+        match x {
+            .Obj(m) => {
+                for k in m.keys() {
+                    if m.get_cloned_str(k) is .Some(c) { let _ = a.api.put(k.clone(), conn_of(c)?) }
+                }
+            }
+            _ => { fail Refused { message: "invalid type: expected a map" } }
+        }
+    }
+    if v.get("cvp") is .Some(x) {
+        let all = string_list(x)?
+        for id in sorted_keys_of(all) {
+            if !has_id(a.cvp, id) { a.cvp.push(id.clone()) }
+        }
+    }
+    if v.get("identities") is .Some(x) { a.identities = list_map(x)? }
+    if v.get("names") is .Some(x) { a.names = list_map(x)? }
+    a
+}
+
+/// The accounts kept in `text`, or why it cannot be read.
+pub fn parse_saved(text: str) -> Saved fails { Refused } {
+    let v = match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => { fail Refused { message: "not JSON" } }
+    }
+    if !gasho.json.is_object(v) { fail Refused { message: "invalid type: expected struct Saved" } }
+    let s = default_saved()
+    if v.get("claude") is .Some(x) { s.claude = agent_of_value(x)? }
+    if v.get("codex") is .Some(x) { s.codex = agent_of_value(x)? }
+    if v.get("antigravity") is .Some(x) { s.antigravity = agent_of_value(x)? }
+    s
+}
+
+/// What can be trusted of a file read: ids that name a folder of their own, each once, at most MAX_ACCOUNTS with
+/// "home", and a default among them.
+pub fn cleaned_agent(agent: Agent, move a: SavedAgent) -> SavedAgent {
+    let seen: Vec<str> = []
+    for id in a.accounts {
+        if is_account_id(id) && !has_id(seen, id) && seen.len() + 1 < MAX_ACCOUNTS { seen.push(id.clone()) }
+    }
+    let api: Map<str, ApiConn> = Map.new()
+    for id in a.api.keys() {
+        if a.api.get_cloned_str(id) is .Some(conn) {
+            if agent == Agent.Claude && has_id(seen, id) && conn.is_valid() { let _ = api.put(id.clone(), conn.clone()) }
+        }
+    }
+    let default = a.default.clone()
+    if default != HOME && (!has_id(seen, default) || api.contains_str(default)) { default = HOME.clone() }
+    let cvp: Vec<str> = []
+    for id in a.cvp {
+        if agent == Agent.Claude && (id == HOME || has_id(seen, id)) && !api.contains_str(id) { cvp.push(id.clone()) }
+    }
+    let identities: Map<str, Vec<str>> = Map.new()
+    for id in a.identities.keys() {
+        if has_id(seen, id) && !api.contains_str(id) {
+            if a.identities.get_cloned_str(id) is .Some(x) { let _ = identities.put(id.clone(), x.clone()) }
+        }
+    }
+    let names: Map<str, Vec<str>> = Map.new()
+    for id in a.names.keys() {
+        let kept: Vec<str> = []
+        if a.names.get_cloned_str(id) is .Some(all) {
+            for n in all {
+                if is_account_id(n) && !has_id(seen, n) { kept.push(n.clone()) }
+            }
+        }
+        if agent == Agent.Claude && has_id(seen, id) && !kept.is_empty() { let _ = names.put(id.clone(), move kept) }
+    }
+    SavedAgent { default: default, accounts: seen, api: move api, cvp: cvp, identities: move identities, names: move names }
+}
+
+pub fn cleaned(move s: Saved) -> Saved {
+    let Saved { claude, codex, antigravity } = move s
+    Saved { claude: cleaned_agent(.Claude, move claude), codex: cleaned_agent(.Codex, move codex), antigravity: cleaned_agent(.Antigravity, move antigravity) }
+}
+
+priv fn text_list(list: Vec<str>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = []
+    for x in list { out.push(gasho.json.Value.Str(x.clone())) }
+    gasho.json.Value.Arr(move out)
+}
+
+priv fn lists_value(m: Map<str, Vec<str>>) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    for k in sorted_keys_of(m.keys()) {
+        if m.get_cloned_str(k) is .Some(x) { o.set(k, text_list(x)) }
+    }
+    o
+}
+
+priv fn agent_value(a: SavedAgent) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("default", a.default)
+    o.set("accounts", text_list(a.accounts))
+    if !a.api.is_empty() {
+        let api = gasho.json.object_new()
+        for k in sorted_keys_of(a.api.keys()) {
+            if a.api.get_cloned_str(k) is .Some(c) {
+                let conn = gasho.json.object_new()
+                conn.set_str("name", c.name)
+                conn.set_str("url", c.url)
+                conn.set_str("model", c.model)
+                if c.context_tokens is .Some(n) { conn.set("contextTokens", gasho.json.Value.Int(n.to_i64())) }
+                api.set(k, move conn)
+            }
+        }
+        o.set("api", move api)
+    }
+    if !a.cvp.is_empty() { o.set("cvp", text_list(sorted_keys_of(a.cvp))) }
+    if !a.identities.is_empty() { o.set("identities", lists_value(a.identities)) }
+    if !a.names.is_empty() { o.set("names", lists_value(a.names)) }
+    o
+}
+
+/// The text of accounts.json.
+pub fn saved_text(s: Saved) -> str {
+    let o = gasho.json.object_new()
+    o.set("claude", agent_value(s.claude))
+    o.set("codex", agent_value(s.codex))
+    o.set("antigravity", agent_value(s.antigravity))
+    "${gasho.json.write_pretty(o)}\n"
+}

@@ -59,10 +59,30 @@ priv fn start_failed(error: str) -> Started {
     .Failed(StartFailed { error: error.clone() })
 }
 
-/// A subtask goes no further than the session that gave it (orchestration/access.rs Subtask::claude_args).
-/// unported: the orchestration (orchestration/access.rs).
-priv fn with_subtask_args(mut args: Vec<str>, sub: gasho.managed.Subtask) -> bool {
-    false
+/// A subtask goes no further than the session that gave it, whatever mode it was last in (resume_args).
+priv fn with_subtask_args(args: Vec<str>, sub: gasho.managed.Subtask) -> Vec<str> {
+    let kept = gasho.orchestration.subtask_claude_args(sub)
+    let out: Vec<str> = []
+    let last: Vec<str> = []
+    let k: u64 = 0
+    while k < args.len() {
+        if args[k] == "--permission-mode" && last.is_empty() {
+            last.push(args[k].clone())
+            if k + 1u64 < args.len() { last.push(args[k + 1u64].clone()) }
+            k += 2u64
+            continue
+        }
+        out.push(args[k].clone())
+        k += 1u64
+    }
+    // One that gives subtasks itself is the person's to let go further: it is opened again as they left it.
+    if sub.commander && !last.is_empty() {
+        for a in last { out.push(a.clone()) }
+        for i in 2..kept.len() { out.push(kept[i].clone()) }
+    } else {
+        for a in kept { out.push(a.clone()) }
+    }
+    out
 }
 
 /// Starts `claude --remote-control=<rc_name> [claude_args…]` in `dir` in a new terminal, and waits until Claude Code's
@@ -71,10 +91,7 @@ pub fn start_claude(c: Ctx, dir: str, rc_name: str, o: ClaudeStart, terminal: Op
     let terminal = match terminal { .Some(t) => t, .None => gasho.managed.terminal_name(rc_name, .None) }
     let claude_args = o.claude_args.clone()
     if o.chrome { claude_args.push("--chrome".clone()) }
-    if o.options.subtask.is_some() {
-        // unported: a subtask's arguments (orchestration/access.rs)
-        return start_failed("unported: the sessions of subtasks (orchestration)")
-    }
+    if o.options.subtask is .Some(sub) { claude_args = with_subtask_args(claude_args, sub) }
     // Until `claude agents` lists it, nothing says that the folder of a conversation being opened again is in use.
     let resume_at: u64 = claude_args.len()
     for i in 0..claude_args.len() {
@@ -83,10 +100,13 @@ pub fn start_claude(c: Ctx, dir: str, rc_name: str, o: ClaudeStart, terminal: Op
             break
         }
     }
-    let account = match o.account { .Some(a) => a.clone(), .None => "home".clone() }
-    if account != "home" { return start_failed("unported: the accounts of Claude Code (accounts)") }
+    // Its account (its CLAUDE_CONFIG_DIR, none for "home"): a switch of the default changes only the sessions started
+    // from now on.
+    let (changes, memory): (Vec<str>, Option<str>) = match Main.ask(Ask.Asleep(AsleepAsk.StartAccount { account: match o.account { .Some(a) => .Some(a.clone()), .None => .None }, dir: dir.clone() })) {
+        .Asleep(.Start(env, memory)) => (move env, move memory)
+        _ => (Vec.new(), Option.None)
+    }
     // Claude Code does not start with a folder it cannot use: it then uses its default one.
-    let changes: Vec<str> = []
     match try gasho.sessions.claude_tmp.prepare_claude_tmp(c.claude_tmp_dir, gasho.sessions.claude_tmp.uid()) {
         .Ok(_) => changes.push("CLAUDE_CODE_TMPDIR=${c.claude_tmp_dir}")
         .Err(e) => say("cannot use ${c.claude_tmp_dir} for Claude Code's temporary files; starting it with its default folder ${e.message}")
@@ -104,7 +124,10 @@ pub fn start_claude(c: Ctx, dir: str, rc_name: str, o: ClaudeStart, terminal: Op
         _ => gasho.session_args.session_commands(c.native_host)
     }
     // Its status line reports the context window and the plan's usage limits to gasho-daemon.
+    // A subtask of another agent's session runs none of the folder's commands (Subtask::claude_args).
+    let foreign = match o.options.subtask { .Some(s) => s.foreign, .None => false }
     let user = gasho.session_args.user_status_line(dir, c.claude_dir)
+    if foreign { user = .None }
     let more = gasho.json.object_new()
     // A chat reads the files attached to it, which its hook alone holds it to.
     let reads = o.chat
@@ -119,7 +142,15 @@ pub fn start_claude(c: Ctx, dir: str, rc_name: str, o: ClaudeStart, terminal: Op
     more.set("hooks", move hooks)
     // Fast mode is this session's own: it starts off, and Gasho turns it on for this session only.
     more.set("fastModePerSessionOptIn", gasho.json.Value.Bool(true))
-    // unported: an account's memory folder (accounts claude_memory_dir); "home" has none to tell.
+    // It would go on by itself once its usage limit is reset, beside the session that went on with its work
+    // (orchestration, reroute).
+    if o.options.subtask is .Some(s) {
+        if !s.commander { more.set("autoContinueAtUsageLimit", gasho.json.Value.Bool(false)) }
+    }
+    // An account's session writes its memory in "home"'s folder itself: through its own, Claude Code asks each time. A
+    // confined subtask goes on being asked, as the session that gave it could not write there.
+    let confined = match o.options.subtask { .Some(s) => gasho.orchestration.subtask_confined(s), .None => false }
+    if !confined && memory is .Some(m) { more.set_str(gasho.accounts.MEMORY_SETTING, m) }
     let status = gasho.session_args.status_line_launch(c.hook_socket, c.hook_secret.clone(), user, commands.status_line, move more)
     for k in status.env.keys_view() {
         match status.env.get_cloned_str(k) { .Some(v) => changes.push("$k=$v"), .None => {} }
@@ -139,7 +170,11 @@ pub fn start_claude(c: Ctx, dir: str, rc_name: str, o: ClaudeStart, terminal: Op
         tools = tools.without_screen()
         tools.orchestration = false
     }
-    if tools.orchestration { return start_failed("unported: the orchestration tools (daemon/orchestration)") }
+    let reaction: Option<str> = if o.chat { .None } else { match Main.ask(Ask.ReactionRule(dir.clone())) { .Text(t) => t.clone(), _ => .None } }
+    if reaction.is_some() {
+        tools = tools.without_screen()
+        tools.orchestration = false
+    }
     let screen_key: Option<str> = .None
     let mcp: Option<gasho.session_args.GashoMcp> = match c.mcp_program {
         .Some(p) => {
@@ -167,8 +202,11 @@ pub fn start_claude(c: Ctx, dir: str, rc_name: str, o: ClaudeStart, terminal: Op
         }
         for a in gasho.sessions.chat.claude_chat_args(chat, reads) { args.push(a.clone()) }
     } else {
-        // unported: a Reaction's conversation (automations reaction_rule).
-        for a in gasho.session_args.agent_worktree_args(c.plugin_dir.clone(), mcp) { args.push(a.clone()) }
+        let extra = match reaction {
+            .Some(rule) => gasho.session_args.reaction_args(c.plugin_dir.clone(), mcp, rule.clone())
+            .None => gasho.session_args.agent_worktree_args(c.plugin_dir.clone(), mcp)
+        }
+        for a in extra { args.push(a.clone()) }
     }
     let pid = match Tty.start_terminal(gasho.terminals.TerminalStart { name: terminal.clone(), cwd: dir.clone(), file: c.claude_bin.clone(), args: move args, env: move env }) {
         .Ok(pid) => pid
@@ -212,7 +250,7 @@ pub fn claude_listed(c: Ctx, terminal: str, pid: i64, dir: str, rc_name: str, o:
     let list_started: Option<u64> = .None
     // Claude Code's file can have the session id before its state, while a dialog may still be drawn.
     let id_without_status = false
-    let account = match o.account { .Some(a) => a.clone(), .None => "home".clone() }
+    let account = match o.account { .Some(a) => a.clone(), .None => "".clone() }
     while Tty.now() < deadline {
         let step = if id_without_status || Tty.now() - begun >= LAUNCH_FAST_FOR_MS { LAUNCH_STEP_MS } else { LAUNCH_FAST_STEP_MS }
         Tty.sleep(step)

@@ -21,6 +21,7 @@ const CHAT_NO_ORCHESTRATION: str = "チャットのセッションでは、オ�
 pub const NO_TERMINAL: str = "この working server では、セッションの端末を用意できないので、セッションを起動できません。gasho-daemon の doctor で確かめてください。"
 const NOT_TOLD: str = "このセッションは前の gasho-daemon が起動したため、「回答を簡略化」をまだ Claude に伝えられません。休止から再開すると効きます。"
 pub const MCP_DECLINED: str = "このフォルダーの .mcp.json にある MCP サーバーは、使わない設定にして起動しました（Claude Code の確認に「使わない」と答えました）。使うときは、端末で claude を起動して /mcp から有効にしてください。"
+const HANDED_ON: str = "このセッションの作業は、利用枠の上限のため、ほかのセッションに引き継いでいます。続きは、引き継いだセッションに送ってください。"
 const CODEX_NO_CHROME: str = "Claude in Chrome（--chrome）は、Claude Code のセッションでだけ使えます。"
 
 pub struct LaunchRequest {
@@ -105,7 +106,13 @@ priv fn launch_claude(c: Ctx, move r: LaunchRequest) -> gasho.proto.CommandResul
             options.g2rusl = options.g2rusl || parent.g2rusl
         }
     }
-    let account = match r.account { .Some(a) => a.clone(), .None => "home".clone() }
+    let account: str = match Main.ask(Ask.Asleep(AsleepAsk.AccountToStart { agent: r.agent, asked: match r.account { .Some(a) => .Some(a.clone()), .None => .None }, of: .None })) {
+        .Asleep(.Picked(p)) => match p {
+            .Ok(a) => a.clone()
+            .Err(e) => { return failed(e) }
+        }
+        _ => { return failed(NO_TERMINAL) }
+    }
     let chat = (r.profile is .Some(.Chat)) || yes(Ask.IsChatFolder(r.cwd.clone()))
     if chat && r.chrome { return failed("チャットのセッションは、Claude in Chrome つきでは起動できません。") }
     if options.orchestration && chat { return failed(CHAT_NO_ORCHESTRATION) }
@@ -211,7 +218,8 @@ priv fn no_goal(body: str) -> Option<str> {
 
 /// `input_from`: an input into a session started from Gasho, with the switches to make first.
 pub fn input_flow(c: Ctx, move r: SentInput) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
-    // unported: HANDED_ON (orchestration: the session whose work went on in another one).
+    // It would work beside the one that went on with its work, in the same folder: only the person has it do so.
+    if !(r.from is .Screen) && yes(Ask.Orchestration(gasho.daemon.orchestration.Ask.HandedTo(r.session_id.clone()))) { return failed(HANDED_ON) }
     let left_fields: Vec<gasho.proto.SwitchField> = []
     let left_why: Vec<str> = []
     if r.switches.goal {
@@ -219,6 +227,13 @@ pub fn input_flow(c: Ctx, move r: SentInput) -> gasho.proto.CommandResult needs 
             r.switches.goal = false
             left_fields.push(.Goal)
             left_why.push(why.clone())
+        }
+    }
+    if r.switches.orchestration == .Some(true) {
+        if text_of(Ask.Orchestration(gasho.daemon.orchestration.Ask.Refused(r.session_id.clone()))) is .Some(why) {
+            r.switches.orchestration = .None
+            left_fields.push(.Orchestration)
+            left_why.push(gasho.orchestration.not_given(why))
         }
     }
     let result = send_input(c, r)
@@ -384,6 +399,17 @@ priv fn expired_warning(id: str) -> Option<str> needs { Main } {
     .Some("保存してから 24 時間を過ぎた入力 ${dropped.len()} 件（「$head$more」など）は、送らずに捨てました。必要なら送り直してください。")
 }
 
+/// The text of what a strict base64 decoder says of `clean` (the spaces and the padding taken out).
+priv fn base64_error(clean: str) -> str {
+    let b = std.bytes.of_str(clean)
+    for i in 0..b.len() {
+        let c = b[i]
+        let ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'
+        if !ok { return "Invalid symbol $c, offset $i." }
+    }
+    "Invalid input length: ${b.len()}"
+}
+
 /// Saves files sent with an input into the session's attachment folder; returns their paths.
 pub fn save_attachments(c: Ctx, session_id: str, files: Vec<gasho.proto.InputFile>) -> Result<Vec<str>, str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     save_attachments_in(c.attachments_dir, session_id, files)
@@ -419,7 +445,7 @@ pub fn save_attachments_in(root: str, session_id: str, files: Vec<gasho.proto.In
         // Any padding, and trailing bits that are not zero, are accepted.
         let data = match try std.enc.base64_decode_vec_with(std.bytes.of_str(clean), .StandardNoPad, .Lenient) {
             .Ok(d) => move d
-            .Err(_) => { return .Err("Invalid symbol in the file".clone()) }
+            .Err(_) => { return .Err(base64_error(clean)) }
         }
         match try { gasho.fsx.write_new(file, data, 0o600u32)? } {
             .Ok(_) => {}
@@ -529,7 +555,7 @@ pub fn remove_flow(c: Ctx, session_id: str) -> gasho.proto.CommandResult needs {
 /// Ends a session's Claude Code with SIGTERM, which keeps its conversation, and closes its terminal. One that does not
 /// end in time is killed with its terminal.
 pub fn end_claude(c: Ctx, m: gasho.managed.ManagedSession, session_id: str) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let env: Vec<str> = []
+    let env = list_env(match m.account { .Some(a) => .Some(a.clone()), .None => .None })
     let ours = false
     match try gasho.sessions.sessions.list_agents(c.claude_bin, env) {
     .Err(_) => {}
@@ -578,7 +604,7 @@ pub fn remove_claude_tmp(c: Ctx, session_id: str, pid: i64) needs { Main, Tty, s
 
 /// Ends Claude Codes started outside Gasho (session.end).
 pub fn end_flow(c: Ctx, session_ids: Vec<str>) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let env: Vec<str> = []
+    let env = list_env(.None)
     let all: Vec<gasho.sessions.sessions.AgentRow> = match try gasho.sessions.sessions.list_agents(c.claude_bin, env) {
         .Ok(r) => move r
         .Err(e) => { return failed(e.message) }

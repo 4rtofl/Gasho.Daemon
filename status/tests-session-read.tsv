@@ -1,4 +1,4 @@
-busy::tests::a_chat_a_subtask_and_a_reactions_conversation_are_not_given_the_orchestration_tools_and_the_text_goes	unported	orchestration の道具を渡すところ（give_orchestration・orchestration の鍵）が未移植
+busy::tests::a_chat_a_subtask_and_a_reactions_conversation_are_not_given_the_orchestration_tools_and_the_text_goes	ported	blood/src/daemon/orchestration_asleep_tests.blood "a chat a subtask and a reactions conversation are not given the orchestration tools and the text goes"
 busy::tests::a_decision_this_version_does_not_know_allows_as_typescript_does	ported	blood/src/daemon/sessions_busy_tests.blood "a decision this version does not know allows as typescript does"
 busy::tests::a_hook_has_only_its_sessions_screen_read_again_and_another_sessions_dialog_shows_at_the_next_read_of_all	ported	blood/src/daemon/sessions_launch_tests.blood（a hook has only its sessions screen read again and another sessions dialog shows at the next read of all）
 busy::tests::a_message_waiting_while_the_list_of_background_tasks_is_left_open_closes_it_first_even_while_the_session_is_busy	ported	blood/src/daemon/sessions_stopping_cases_tests.blood "a message waiting while the list of background tasks is left open closes it first even while the session is busy idle"
@@ -151,7 +151,7 @@ daemon::pins::tests::pins_that_cannot_be_saved_are_logged_and_kept_and_are_saved
 daemon::pins::tests::tabs_pinned_and_unpinned_at_once_are_saved_as_they_are_kept	skipped	4 スレッドから同時に保存する場面。Blood の固定の一覧は主スレッドだけが触る
 daemon::pins::tests::the_earliest_pinned_are_let_go_past_the_most_kept	ported	blood/src/sessions/pins_tests.blood "the earliest pinned are let go past the most kept"
 daemon::reads::tests::github_s_issues_and_pull_requests_are_read_and_said	ported	blood/src/daemon/files_tests.blood "GitHub's issues and pull requests are read and said"
-daemon::reads::tests::usage_get_reads_the_limits_of_the_account_it_names	unported	home 以外のアカウント・Codex・Antigravity の使用量はアカウントと各エージェントの担当
+daemon::reads::tests::usage_get_reads_the_limits_of_the_account_it_names	ported	blood/src/daemon/accounts_tests.blood "usage get reads the limits of the account it names"
 daemon::said::tests::a_conversation_ends_cut_until_something_is_said_after_the_mark_of_it	ported	blood/src/daemon/sessions_tests.blood "a conversation ends cut until something is said after the mark of it"
 daemon::said::tests::a_session_of_claude_code_is_read_from_the_end_of_its_transcript	ported	blood/src/daemon/sessions_tests.blood "a session of claude code is read from the end of its transcript"
 daemon::said::tests::of_codexs_conversation_what_the_person_and_the_agent_said_is_kept	ported	blood/src/daemon/sessions_tests.blood "of codexs conversation what the person and the agent said is kept"

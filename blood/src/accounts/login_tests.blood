@@ -1,0 +1,559 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// accounts/tests.rs, what is read of the CLIs and the logins.
+
+namespace gasho.accounts
+
+// Rust: accounts::tests::the_url_is_read_from_what_claude_auth_login_writes_without_its_escape_sequences
+test "the url is read from what claude auth login writes without its escape sequences" {
+    assert url_in(T_CLAUDE_LOGIN_OUTPUT) == .Some("https://claude.ai/oauth/authorize?code=true&state=abc".clone())
+    assert url_in("Opening browser to sign in…\r\n").is_none()
+    assert url_in("visit: https://\r\n").is_none()
+    assert without_escapes("\u{1b}[1mbold\u{1b}[0m \u{1b}]0;title\u{1b}\\x\r\n") == "bold x\n"
+}
+
+priv fn state_is(s: AccountState, status: gasho.proto.AgentStatus, email: Option<str>, plan: Option<str>) -> bool {
+    s.status == status && same_text(s.email, email) && same_text(s.plan, plan)
+}
+
+priv fn codex_says(text: str) -> AccountState {
+    match try gasho.json.parse(text) {
+        .Ok(v) => codex_state_of(v)
+        .Err(_) => unknown_state()
+    }
+}
+
+// Rust: accounts::tests::what_the_clis_say_of_an_account_keeps_only_its_login_email_address_and_plan
+test "what the clis say of an account keeps only its login email address and plan" {
+    assert state_is(claude_state_of(r#"{"loggedIn":true,"authMethod":"claude.ai","email":"a@example.com","orgName":"x","subscriptionType":"max"}"#), .Available, .Some("a@example.com".clone()), .Some("max".clone()))
+    assert claude_state_of(r#"{"loggedIn":false,"email":"a@example.com"}"#).status == .LoginRequired
+    assert claude_state_of("oops").status == .Unknown
+    // What the Gasho server would not take is left out.
+    let odd = claude_state_of(r#"{"loggedIn":true,"email":"not an address","subscriptionType":"Max Plan"}"#)
+    assert odd.email.is_none() && odd.plan.is_none()
+    assert state_is(codex_says(r#"{"account":{"type":"chatgpt","email":"c@example.com","planType":"plus","workspaceName":null}}"#), .Available, .Some("c@example.com".clone()), .Some("plus".clone()))
+    assert state_is(codex_says(r#"{"account":{"type":"apiKey"}}"#), .Available, .None, .None)
+    assert codex_says(r#"{"account":null,"requiresOpenaiAuth":true}"#).status == .LoginRequired
+    assert codex_says("{}").status == .Unknown
+    assert plan_of(.Some("team_2".clone())) == .Some("team_2".clone())
+    assert plan_of(.Some("2x".clone())).is_none()
+    assert plan_of(.Some("a".repeat(33))).is_none()
+}
+
+// Rust: accounts::tests::a_file_read_keeps_only_ids_of_folders_each_once_and_a_default_among_them
+test "a file read keeps only ids of folders each once and a default among them" {
+    provide { gasho.c.C, std.mem.Arena } {
+        let a = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        let text = "{\"claude\":{\"default\":\"../etc\",\"accounts\":[\"$a\",\"$a\",\"../etc\",\"home\"]},\"codex\":{\"default\":\"$a\",\"accounts\":[]}}"
+        match try { parse_saved(text)? } {
+            .Ok(s) => {
+                let saved = cleaned(move s)
+                assert saved.claude.accounts.len() == 1 && saved.claude.accounts[0] == a
+                assert saved.claude.default == HOME
+                assert saved.codex.default == HOME
+            }
+            .Err(_) => assert false
+        }
+        match try { parse_saved("{}")? } {
+            .Ok(s) => assert saved_text(s) == saved_text(default_saved())
+            .Err(_) => assert false
+        }
+    }
+}
+
+priv fn t_link(path: str) -> str needs { std.sys.Fs } {
+    match try { std.sys.Fs.read_link(path)? } {
+        .Ok(p) => p.clone()
+        .Err(_) => "".clone()
+    }
+}
+
+// Rust: accounts::tests::an_accounts_folder_links_to_every_entry_of_home_but_its_own_login
+test "an accounts folder links to every entry of home but its own login" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-acc-")?
+        defer dir.close() catch { _ => {} }
+        let home = "${dir.path()}/home"
+        let acc = "${dir.path()}/acc"
+        t_mkdirs("$home/projects")
+        t_write("$home/settings.json", "{}")
+        t_write("$home/.credentials.json", "home's")
+        t_mkdirs(acc)
+        t_write("$acc/.credentials.json", "its own")
+        // Written by the CLI while logging in: it would hide home's.
+        t_mkdirs("$acc/projects/x")
+        t_write("$acc/.claude.json", "{}")
+        keep_only(acc, claude_own())?
+        link_shared(home, acc, claude_own())?
+        assert t_link("$acc/projects") == "$home/projects"
+        assert t_link("$acc/settings.json") == "$home/settings.json"
+        assert t_read("$acc/.credentials.json") == "its own"
+        assert is_file("$acc/.claude.json")
+        // An entry home gains is linked the next time; one it loses is unlinked.
+        t_mkdirs("$home/skills")
+        std.sys.Fs.remove("$home/settings.json")?
+        link_shared(home, acc, claude_own())?
+        assert t_link("$acc/skills") == "$home/skills"
+        assert !there("$acc/settings.json")
+        // home's own files are untouched.
+        assert t_read("$home/.credentials.json") == "home's"
+    }
+}
+
+// Rust: accounts::tests::home_is_the_login_there_was_before_and_starts_without_a_folder_of_its_own
+test "home is the login there was before and starts without a folder of its own" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        assert t.book.default_id(.Claude) == HOME
+        // Claude Code's "home" is given no CLAUDE_CONFIG_DIR; Codex's keeps the CODEX_HOME gasho-daemon had.
+        assert t.book.prepare(.Claude, HOME).is_empty()
+        let env = t.book.prepare(.Codex, HOME)
+        assert env.len() == 1 && env[0] == "CODEX_HOME=${t.root}/codex-home"
+        assert t_refresh(mut t.book, .Claude)
+        assert t_refresh(mut t.book, .Codex)
+        let claude = t_listed(t.book, .Claude)
+        assert claude.accounts.len() == 1
+        let a = claude.accounts[0].clone()
+        assert a.api.is_none() && a.cvp == .Some(false) && a.default && a.email == .Some("home@example.com".clone())
+        assert a.id == HOME && a.model_catalog.is_none() && a.plan == .Some("max".clone()) && a.status == .Available
+        assert claude.login.is_none()
+        assert t_row(t.book, .Codex, HOME).email == .Some("codex@example.com".clone())
+        // Nothing changed: a refresh says so.
+        assert !t_refresh(mut t.book, .Claude)
+    }
+}
+
+priv fn t_shows(file: str, name: str) needs { std.sys.Fs } {
+    t_write(file, "{\"oauthAccount\":{\"planDisplayName\":\"$name\"}}")
+}
+
+priv fn t_plan(mut b: Book, id: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let _ = t_refresh(mut b, .Claude)
+    t_row(b, .Claude, id).plan
+}
+
+const T_ID: str = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+/// An account of Claude Code saved before, logged in with `email`.
+priv fn t_saved_row(t: Setup, email: str) -> str needs { std.sys.Fs } {
+    let dir = t.path("state/accounts/claude/$T_ID")
+    t_mkdirs(dir)
+    t_write("$dir/.credentials.json", "{\"email\":\"$email\"}")
+    dir
+}
+
+// Rust: accounts::tests::a_claude_account_s_plan_is_the_name_its_claude_json_shows_and_pro_is_pro_whatever_it_shows
+test "a claude account s plan is the name its claude json shows and pro is pro whatever it shows" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        // An account added from Gasho, logged in, whose .claude.json shows Ultra: `claude auth status` says "max" of it.
+        let dir = t_saved_row(t, "ultra@example.com")
+        t_shows("$dir/.claude.json", "Ultra")
+        t_write(t.path("state/accounts.json"), "{\"claude\":{\"default\":\"home\",\"accounts\":[\"$T_ID\"]}}")
+        let b = t.reload()
+        assert t_plan(mut b, T_ID) == .Some("ultra".clone())
+        // "home" has no .claude.json: its plan is what `claude auth status` says.
+        assert t_plan(mut b, HOME) == .Some("max".clone())
+        // A name that is not a plan as the Gasho server takes it leaves that too.
+        t_shows(t.path(".claude.json"), "Max 20x")
+        assert t_plan(mut b, HOME) == .Some("max".clone())
+        // Pro is "pro" whatever .claude.json shows, and only Pro is: Fable is offered by it.
+        t_write("$dir/plan", "pro")
+        assert t_plan(mut b, T_ID) == .Some("pro".clone())
+        t_shows(t.path(".claude.json"), "Pro")
+        assert t_plan(mut b, HOME) == .Some("max".clone())
+    }
+}
+
+priv fn t_login_why(b: Book, agent: Agent) -> bool {
+    match t_listed(b, agent).login { .Some(l) => l.error.is_some(), .None => false }
+}
+
+// Rust: accounts::tests::a_claude_login_relays_the_url_and_the_code_saves_the_account_and_switching_changes_only_new_sessions
+test "a claude login relays the url and the code saves the account and switching changes only new sessions" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let u = t_login_start(mut t.book, .Claude)?
+        assert u.shown.url == "https://claude.ai/oauth/authorize?code=true&state=abc"
+        assert u.shown.needs_code && u.shown.user_code.is_none()
+        assert match t_listed(t.book, .Claude).login { .Some(l) => l.login_id == u.shown.login_id && l.url == u.shown.url, .None => false }
+        assert t_listed(t.book, .Claude).accounts.len() == 1
+        // A code it does not take: it asks again, and the login goes on.
+        match t_code(mut t.book, mut u, "wrong") {
+            .Ok(_) => assert false
+            .Err(e) => assert e.contains("コードが通りませんでした")
+        }
+        assert t_login_why(t.book, .Claude)
+        assert t_code(mut t.book, mut u, "good1") is .Ok(_)
+        t_end(move u)
+        let listed = t_listed(t.book, .Claude)
+        assert listed.login.is_none()
+        assert listed.accounts.len() == 2
+        let added = listed.accounts[1].clone()
+        assert is_account_id(added.id)
+        assert added.email == .Some("good1@example.com".clone())
+        assert added.status == .Available && !added.default
+        // Its folder holds its own login, and links to the rest of home's.
+        let dir = t.path("state/accounts/claude/${added.id}")
+        assert is_file("$dir/.credentials.json")
+        assert t_link("$dir/projects") == t.path("claude-home/projects")
+        assert !there("$dir/backups")
+        // Its folder, those above it and the state folder are the owner's alone.
+        for d in [dir.clone(), t.path("state/accounts/claude"), t.path("state/accounts"), t.path("state")] {
+            assert t_mode(d) == 448u32
+        }
+        // home's login is as it was.
+        assert t_read(t.path("claude-home/.credentials.json")) == "{\"email\":\"home@example.com\",\"accessToken\":\"$T_SECRET\"}"
+        // Logging in and reading its state name the same CLAUDE_CONFIG_DIR, written the same way.
+        let calls = t_calls(t, "claude")
+        assert t_has(calls, "auth login|$dir")
+        assert t_has(calls, "auth status|$dir")
+        assert t_set_default(mut t.book, .Claude, added.id) == .Ok(true)
+        assert t_mode(t.path("state/accounts.json")) == 384u32
+        assert t_set_default(mut t.book, .Claude, added.id) == .Ok(false)
+        let env = t.book.prepare(.Claude, added.id)
+        assert env.len() == 1 && env[0] == "CLAUDE_CONFIG_DIR=$dir"
+        // Kept for the next start of gasho-daemon.
+        let again = t.reload()
+        assert again.default_id(.Claude) == added.id
+        assert is_dir(dir)
+        assert t_set_default(mut t.book, .Claude, "nope") is .Err(_)
+    }
+}
+
+/// Logs a new account of Claude Code in with the code `code`; its id ("" when it was not added).
+pub fn t_claude_in(mut t: Setup, code: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let u = t_login_start(mut t.book, .Claude)?
+    let r = t_code(mut t.book, mut u, code)
+    t_end(move u)
+    r
+}
+
+// Rust: accounts::tests::logging_out_forgets_an_added_account_with_its_folder_and_home_stays_logged_out
+test "logging out forgets an added account with its folder and home stays logged out" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        assert t_claude_in(mut t, "good2")? is .Ok(_)
+        let id = t_added(t.book, .Claude)[0].clone()
+        assert t_set_default(mut t.book, .Claude, id) is .Ok(_)
+        // The default logged out: home becomes the default.
+        assert t_logout(mut t.book, .Claude, id) == .Ok(true)
+        assert t.book.default_id(.Claude) == HOME
+        assert t_listed(t.book, .Claude).accounts.len() == 1
+        assert !there(t.path("state/accounts/claude/$id"))
+        assert t.reload().default_id(.Claude) == HOME
+        // Its links went with it, not what they point to.
+        assert is_dir(t.path("claude-home/projects"))
+        // It was logged out with the CLAUDE_CONFIG_DIR it logged in with.
+        assert t_has(t_calls(t, "claude"), "auth logout|${t.path("state/accounts/claude/$id")}")
+        assert t_logout(mut t.book, .Claude, HOME) == .Ok(false)
+        // home is never given a CLAUDE_CONFIG_DIR, also to log out.
+        let _ = t_refresh(mut t.book, .Claude)
+        assert t_has(t_calls(t, "claude"), "auth logout|none")
+        let home = t_row(t.book, .Claude, HOME)
+        assert home.status == .LoginRequired
+        assert !there(t.path("claude-home/.credentials.json"))
+        assert t_logout(mut t.book, .Claude, "nope") is .Err(_)
+    }
+}
+
+priv fn t_dir_count(path: str) -> u64 needs { std.sys.Fs } {
+    match try { std.sys.Fs.list(path)? } {
+        .Ok(l) => l.len()
+        .Err(_) => 0u64
+    }
+}
+
+// Rust: accounts::tests::a_claude_login_that_fails_or_is_given_up_saves_nothing
+test "a claude login that fails or is given up saves nothing" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let u = t_login_start(mut t.book, .Claude)?
+        let first: str = u.shown.login_id.clone()
+        match t_code(mut t.book, mut u, "fail") {
+            .Ok(_) => assert false
+            .Err(e) => assert e.contains("もう一度ログインを始めて")
+        }
+        // It stays listed with why, and takes no more codes.
+        assert t_login_why(t.book, .Claude)
+        assert t_code(mut t.book, mut u, "good") is .Err(_)
+        t_end(move u)
+        assert (try { t.book.login_cancel(first)? }) is .Ok(_)
+        assert t_listed(t.book, .Claude).login.is_none()
+        let one = t_login_start(mut t.book, .Claude)?
+        // Another login gives the one under way up.
+        let next = match try { t_login_start(mut t.book, .Claude)? } {
+            .Ok(n) => move n
+            .Err(_) => {
+                t_end(move one)
+                assert false
+                return
+            }
+        }
+        assert one.shown.login_id != next.shown.login_id
+        assert t_code(mut t.book, mut one, "good") is .Err(_)
+        let second: str = next.shown.login_id.clone()
+        assert (try { t.book.login_cancel(second)? }) is .Ok(_)
+        assert (try { t.book.login_cancel(second)? }) is .Err(_)
+        t_end(move one)
+        t_end(move next)
+        assert t_listed(t.book, .Claude).accounts.len() == 1
+        assert t_dir_count(t.path("state/accounts/claude")) == 0u64
+    }
+}
+
+// Rust: accounts::tests::a_codex_login_gives_the_device_code_and_saves_the_account_once_codex_says_it_is_done
+test "a codex login gives the device code and saves the account once codex says it is done" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let u = t_login_start(mut t.book, .Codex)?
+        assert u.shown.url == "https://auth.openai.com/codex/device"
+        assert u.shown.user_code == .Some("ABCD-1234".clone())
+        assert !u.shown.needs_code
+        assert t_code(mut t.book, mut u, "x") is .Err(_)
+        // The end of another login is not this one's.
+        assert u.proc.wait_codex(200u64).is_none()
+        assert t_listed(t.book, .Codex).login.is_some()
+        t_write(t.path("bin/approve"), "")
+        assert t_approved(mut t.book, mut u) is .Ok(_)
+        t_end(move u)
+        let listed = t_listed(t.book, .Codex)
+        assert listed.login.is_none() && listed.accounts.len() == 2
+        let added = listed.accounts[1].clone()
+        let _ = t_refresh(mut t.book, .Codex)
+        let now = t_row(t.book, .Codex, added.id)
+        assert now.email == .Some("codex@example.com".clone())
+        assert now.plan == .Some("plus".clone())
+        let dir = t.path("state/accounts/codex/${added.id}")
+        assert is_file("$dir/auth.json")
+        // What the app-server wrote besides the login is home's again.
+        assert !there("$dir/state_5.sqlite")
+        assert t_link("$dir/config.toml") == t.path("codex-home/config.toml")
+        assert t_set_default(mut t.book, .Codex, added.id) is .Ok(_)
+        let env = t.book.default_env(.Codex)
+        assert env.len() == 1 && env[0] == "CODEX_HOME=$dir"
+        assert t_logout(mut t.book, .Codex, added.id) == .Ok(true)
+        assert !there(dir)
+        assert is_file(t.path("codex-home/auth.json"))
+    }
+}
+
+// Rust: accounts::tests::a_codex_login_given_up_saves_nothing
+test "a codex login given up saves nothing" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let u = t_login_start(mut t.book, .Codex)?
+        assert (try { t.book.login_cancel(u.shown.login_id)? }) is .Ok(_)
+        assert t_listed(t.book, .Codex).login.is_none()
+        t_write(t.path("bin/approve"), "")
+        t_end(move u)
+        assert t_listed(t.book, .Codex).accounts.len() == 1
+        assert t.book.take_changed()
+    }
+}
+
+// Rust: accounts::tests::the_folders_of_logins_gasho_daemon_stopped_during_are_taken_away_at_its_start
+test "the folders of logins gasho daemon stopped during are taken away at its start" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let stray = t.path("state/accounts/claude/$T_ID")
+        t_mkdirs(stray)
+        let other = t.path("state/accounts/claude/keep-me")
+        t_mkdirs(other)
+        let _b = t.reload()
+        assert !there(stray)
+        assert there(other)
+    }
+}
+
+priv fn t_told(b: Book) -> str {
+    gasho.json.write(gasho.proto.MachineAccounts.write(b.machine(true, true, true)))
+}
+
+// Rust: accounts::tests::what_is_told_of_the_accounts_never_holds_what_their_login_files_hold
+test "what is told of the accounts never holds what their login files hold" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let told: Vec<str> = []
+        let u = t_login_start(mut t.book, .Claude)?
+        told.push(gasho.json.write(gasho.proto.AccountLogin.write(u.shown.clone())))
+        match t_code(mut t.book, mut u, "wrong") { .Ok(_) => assert false, .Err(e) => told.push(e.clone()) }
+        assert t_code(mut t.book, mut u, "good3") is .Ok(_)
+        t_end(move u)
+        let c = t_login_start(mut t.book, .Codex)?
+        told.push(gasho.json.write(gasho.proto.AccountLogin.write(c.shown.clone())))
+        t_write(t.path("bin/approve"), "")
+        assert t_approved(mut t.book, mut c) is .Ok(_)
+        t_end(move c)
+        let _ = t_refresh(mut t.book, .Claude)
+        let _ = t_refresh(mut t.book, .Codex)
+        told.push(t_told(t.book))
+        match t_set_default(mut t.book, .Claude, "nope") { .Ok(_) => assert false, .Err(e) => told.push(e.clone()) }
+        told.push(t_read(t.path("state/accounts.json")))
+        // The files hold it; what is told has their email addresses, not it.
+        let claude = t_added(t.book, .Claude)[0].clone()
+        let codex = t_added(t.book, .Codex)[0].clone()
+        assert t_read(t.path("state/accounts/claude/$claude/.credentials.json")).contains(T_SECRET)
+        assert t_read(t.path("state/accounts/codex/$codex/auth.json")).contains(T_SECRET)
+        assert told[3].contains("good3@example.com") && told[3].contains("codex@example.com")
+        for said in told {
+            assert !said.contains(T_SECRET) && !said.contains("accessToken")
+        }
+    }
+}
+
+// Rust: accounts::tests::what_a_login_s_cli_said_is_logged_without_the_code_typed_into_it_nor_the_url_s_query
+test "what a login s cli said is logged without the code typed into it nor the url s query" {
+    let typed = "${T_CLAUDE_LOGIN_OUTPUT}s3cret-c0de#st4te\r\n"
+    assert said(typed, .Some("s3cret-c0de#st4te".clone())) == "Paste code here if prompted > …"
+    // A short code, which does not look like one, all the same.
+    assert said("Paste code > abc\r\nabc", .Some("abc".clone())) == "…"
+    assert said(T_CLAUDE_LOGIN_OUTPUT, .None) == "Paste code here if prompted >"
+    assert said("visit https://claude.ai/oauth/authorize?code=true&state=abc\r\n", .None) == "visit https://claude.ai/oauth/authorize?…"
+}
+
+priv fn t_used(b: Book, id: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    match try { read_codex_limits_of(b.o, b.env(.Codex, id))? } {
+        .Ok(r) => match r.get("rateLimits") {
+            .Some(l) => match l.get("primary") {
+                .Some(p) => match p.get("usedPercent") { .Some(x) => gasho.json.write(x.clone()), .None => "null".clone() }
+                .None => "null".clone()
+            }
+            .None => "null".clone()
+        }
+        .Err(e) => e.message.clone()
+    }
+}
+
+// Rust: accounts::tests::the_usage_limits_of_a_codex_account_are_read_with_its_own_codex_home
+test "the usage limits of a codex account are read with its own codex home" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let id = "00000000-0000-4000-8000-000000000001"
+        t_write(t.path("state/accounts.json"), "{\"codex\":{\"default\":\"home\",\"accounts\":[\"$id\"]}}")
+        let other = t.path("state/accounts/codex/$id")
+        t_mkdirs(other)
+        let b = t.reload()
+        t_write(t.path("codex-home/used"), "12")
+        t_write("$other/used", "34")
+        assert t_used(b, HOME) == "12"
+        assert t_used(b, id) == "34"
+        std.sys.Fs.remove("$other/used")?
+        assert t_used(b, id) == "null"
+        assert b.has(.Codex, id)
+        assert !b.has(.Claude, id)
+    }
+}
+
+// Rust: accounts::tests::what_agy_login_status_says_keeps_only_its_login_and_email_address
+test "what agy login status says keeps only its login and email address" {
+    assert state_is(agy_state_of("Signed in as a@example.com (Google OAuth).\n", .Some(0)), .Available, .Some("a@example.com".clone()), .None)
+    assert agy_state_of("", .Some(1)).status == .LoginRequired
+    assert agy_state_of("", .None).status == .Unknown
+    assert agy_state_of("Signed in.\n", .Some(0)).email.is_none()
+    assert url_in(T_AGY_LOGIN_OUTPUT) == .Some("https://accounts.google.com/o/oauth2/auth?access_type=offline&code_challenge=abc&state=def".clone())
+}
+
+/// Logs a new account of Antigravity in with the code `code`; its id.
+pub fn t_agy_in(mut t: Setup, code: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let u = t_login_start(mut t.book, .Antigravity)?
+    assert u.shown.needs_code && u.shown.user_code.is_none()
+    assert u.shown.url.starts_with("https://accounts.google.com/o/oauth2/auth?")
+    assert t_code(mut t.book, mut u, code) is .Ok(_)
+    t_end(move u)
+    let rows = t_listed(t.book, .Antigravity).accounts
+    rows[rows.len() - 1].id.clone()
+}
+
+// Rust: accounts::tests::an_antigravity_login_saves_an_account_whose_home_links_to_everything_of_home_but_its_login
+test "an antigravity login saves an account whose home links to everything of home but its login" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        // "home" runs with the HOME gasho-daemon has, without anything of Gasho's.
+        assert t.book.prepare(.Antigravity, HOME).is_empty()
+        let id = t_agy_in(mut t, "good-one")?
+        let dir = t.path("state/accounts/antigravity/$id")
+        let env = t.book.prepare(.Antigravity, id)
+        assert env.len() == 2 && env[0] == "HOME=$dir" && env[1] == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"
+        let cli = "$dir/.gemini/antigravity-cli"
+        // Its own: the login and cache/; what agy wrote besides them while logging in is gone.
+        assert is_file("$cli/antigravity-oauth-token") && t_link("$cli/antigravity-oauth-token") == ""
+        assert is_dir("$cli/cache") && t_link("$cli/cache") == ""
+        assert !there("$cli/log")
+        assert !there("$cli/installation_id")
+        let home = t.path("agy-home")
+        assert t_link("$cli/conversations") == "$home/.gemini/antigravity-cli/conversations"
+        assert t_link("$dir/.gemini/config") == "$home/.gemini/config"
+        assert t_link("$dir/.gitconfig") == "$home/.gitconfig"
+        // home's login is untouched.
+        assert t_read("$home/.gemini/antigravity-cli/antigravity-oauth-token").contains("agy-home@")
+        assert t_refresh(mut t.book, .Antigravity)
+        let listed = t_listed(t.book, .Antigravity).accounts
+        assert listed.len() == 2
+        assert listed[0].id == HOME && listed[0].email == .Some("agy-home@example.com".clone()) && listed[0].default
+        assert listed[1].id == id && listed[1].email == .Some("good-one@example.com".clone()) && !listed[1].default
+        // The login was asked in the account's own HOME, with its login kept in the file.
+        assert t_has(t_calls(t, "agy"), "login --no-browser|$dir|1")
+        // A second account; the default switches to it, and the new agy start with it.
+        let other = t_agy_in(mut t, "good-two")?
+        assert other != id
+        assert t_set_default(mut t.book, .Antigravity, other) == .Ok(true)
+        assert t.book.default_id(.Antigravity) == other
+        assert t.book.default_env(.Antigravity)[0] == "HOME=${t.path("state/accounts/antigravity/$other")}"
+        assert t_read(t.path("state/accounts.json")).contains("\"antigravity\"")
+        // Nothing told holds a login.
+        assert !t_told(t.book).contains(T_SECRET)
+    }
+}
+
+// Rust: accounts::tests::an_antigravity_code_agy_does_not_take_ends_the_login_and_saves_nothing
+test "an antigravity code agy does not take ends the login and saves nothing" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let u = t_login_start(mut t.book, .Antigravity)?
+        let login: str = u.shown.login_id.clone()
+        assert t_code(mut t.book, mut u, "bad-code-4/0AbCdEf") is .Err(_)
+        // agy does not ask again: the login has ended, and stays listed with why.
+        assert t_listed(t.book, .Antigravity).accounts.len() == 1
+        assert t_login_why(t.book, .Antigravity)
+        assert t_code(mut t.book, mut u, "good") is .Err(_)
+        t_end(move u)
+        assert (try { t.book.login_cancel(login)? }) is .Ok(_)
+        assert t_dir_count(t.path("state/accounts/antigravity")) == 0u64
+    }
+}
+
+// Rust: accounts::tests::logging_antigravity_out_forgets_an_added_account_and_logs_home_out_of_its_file
+test "logging antigravity out forgets an added account and logs home out of its file" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let id = t_agy_in(mut t, "good-one")?
+        assert t_set_default(mut t.book, .Antigravity, id) is .Ok(_)
+        assert t_logout(mut t.book, .Antigravity, id) == .Ok(true)
+        assert !there(t.path("state/accounts/antigravity/$id"))
+        assert t.book.default_id(.Antigravity) == HOME
+        // agy fails to log "home" out of a keyring there is not: it is logged out of its file then.
+        assert t_logout(mut t.book, .Antigravity, HOME) == .Ok(false)
+        assert !there(t.path("agy-home/.gemini/antigravity-cli/antigravity-oauth-token"))
+        let home = t.path("agy-home")
+        assert t_has(t_calls(t, "agy"), "logout |$home|none")
+        assert t_has(t_calls(t, "agy"), "logout |$home|1")
+        let _ = t_refresh(mut t.book, .Antigravity)
+        assert t_row(t.book, .Antigravity, HOME).status == .LoginRequired
+    }
+}

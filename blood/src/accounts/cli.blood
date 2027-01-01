@@ -1,0 +1,339 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What runs the agents' CLIs for the accounts (accounts.rs read_state, command, codex_read; accounts/again.rs
+// identity, same_account): blocking, run on threads. Each takes a snapshot of the book and gives what it found.
+
+namespace gasho.accounts
+
+/// One account as a thread is to ask it.
+pub struct Row {
+    pub id: str
+    /// What its processes run with besides gasho-daemon's own environment, cleaned (Book.env).
+    pub env: Vec<str>
+    pub claude_json: str
+    /// Whose login it had when it was saved.
+    pub identity: Option<Vec<str>>
+    /// An API connection, which has no login.
+    pub api: bool
+}
+
+pub struct ReadState {
+    pub id: str
+    pub state: AccountState
+}
+
+/// The account `id` of `agent` as a thread is to ask it.
+pub fn Book.row(b: Book, agent: Agent, id: str) -> Row needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    Row {
+        id: id.clone()
+        env: b.env(agent, id)
+        claude_json: if agent == Agent.Claude { b.claude_json(id) } else { "".clone() }
+        identity: b.agent_saved(agent).identities.get_cloned_str(id)
+        api: agent == Agent.Claude && b.is_api(id)
+    }
+}
+
+/// The accounts of `agent` that have a login to read (not the API connections).
+pub fn Book.rows_to_read(b: Book, agent: Agent) -> Vec<Row> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let out: Vec<Row> = []
+    for id in b.ids(agent) {
+        if !(agent == Agent.Claude && b.is_api(id)) { out.push(b.row(agent, id)) }
+    }
+    out
+}
+
+/// gasho-daemon's own environment, cleaned, with `env`, as the agents' commands for accounts run with: the same as the
+/// sessions', not gasho-daemon's own (which may hold another CLAUDE_CONFIG_DIR).
+pub fn cli_env(env: Vec<str>) -> Vec<str> needs { gasho.c.C } {
+    gasho.proc.with_env(gasho.terminals.own_clean_env(), env)
+}
+
+/// Runs a command of an agent's CLI with `cli_env(env)` alone and no colors, in a group of its own.
+pub fn account_command(bin: str, args: Vec<str>, env: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.proc.RunError } {
+    let all = env.clone()
+    all.push("NO_COLOR=1".clone())
+    let o = gasho.proc.Run { timeout_ms: COMMAND_TIMEOUT_MS, max_buffer: 8388608u64, env: .Some(cli_env(all)), own_group: true }
+    gasho.proc.run(bin, args, o)?.stdout
+}
+
+/// A read of Codex's (account/read, account/rateLimits/read), from an app-server of its own on stdio for the account's
+/// CODEX_HOME.
+pub fn codex_read(bin: str, env: Vec<str>, method: str, move params: gasho.json.Value) -> gasho.json.Value needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
+    let rpc = start_rpc(bin, cli_env(env))?
+    let r = try rpc.request(method, move params, COMMAND_TIMEOUT_MS)
+    rpc.close()
+    match move r {
+        .Ok(v) => v.clone()
+        .Err(e) => { fail Refused { message: e.message.clone() } }
+    }
+}
+
+/// What Codex's app-server says of an account (account/read).
+priv fn codex_server_state(o: Options, id: str, env: Vec<str>) -> AccountState needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    match try { codex_read(o.codex_bin, env, "account/read", gasho.json.object_new())? } {
+        .Ok(answer) => codex_state_of(answer)
+        .Err(e) => {
+            gasho.util.log("could not read Codex's account $id ${redacted(e.message)}")
+            unknown_state()
+        }
+    }
+}
+
+/// Whether codex-acp is to be used for Codex's accounts: the setting codex-acp is on and it is found.
+priv fn codex_acp_wanted(o: Options) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    gasho.settings.read(o.state_dir).codex_acp && gasho.machine.found(o.codex_acp_bin)
+}
+
+/// Logs that codex-acp cannot be used (its ACP client is not written), where it would be.
+pub fn note_codex_acp(o: Options, env: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if !codex_acp_wanted(o) { return }
+    match try { open_codex_acp(env)? } {
+        .Ok(_) => {}
+        .Err(e) => gasho.util.log("could not start codex-acp for an account; Codex's app-server is used ${redacted(e.message)}")
+    }
+}
+
+/// What the CLI says of an account.
+pub fn read_state(o: Options, agent: Agent, row: Row) -> AccountState needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    match agent {
+        .Claude => {
+            let st = match try { account_command(o.claude_bin, ["auth", "status", "--json"], row.env)? } {
+                .Ok(out) => claude_state_of(out)
+                .Err(e) => claude_state_of(e.stdout)
+            }
+            if st.plan is .Some(said) {
+                let shown = plan_display_name(row.claude_json)
+                st.plan = .Some(claude_plan(said.clone(), shown))
+            }
+            st
+        }
+        .Codex => {
+            note_codex_acp(o, row.env)
+            codex_server_state(o, row.id, row.env)
+        }
+        .Antigravity => match try { account_command(o.agy_bin, ["login", "--status"], row.env)? } {
+            .Ok(out) => agy_state_of(out, .Some(0i64))
+            .Err(e) => agy_state_of(e.stdout, e.code)
+        }
+    }
+}
+
+/// Reads every account of `rows` again (`refresh`).
+pub fn read_states(o: Options, agent: Agent, rows: Vec<Row>) -> Vec<ReadState> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let out: Vec<ReadState> = []
+    for row in rows {
+        out.push(ReadState { id: row.id.clone(), state: read_state(o, agent, row) })
+    }
+    out
+}
+
+/// Whether the account of `row` is logged in now, as its CLI says (not as it was last read). An API connection has no
+/// login: saved, it is.
+pub fn logged_in(o: Options, agent: Agent, row: Row) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    if row.api { return true }
+    read_state(o, agent, row).status == gasho.proto.AgentStatus.Available
+}
+
+/// Codex's answer to account/rateLimits/read for an account, from an app-server of its own on stdio. It takes no
+/// params, as the sessions' app-server is asked (codex_sessions.rs).
+pub fn read_codex_limits_of(o: Options, env: Vec<str>) -> gasho.json.Value needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
+    codex_read(o.codex_bin, env, "account/rateLimits/read", gasho.json.Value.Null)?
+}
+
+/// What `agy usage --json` printed for an account of Antigravity, or why it printed nothing (agy is not there, or the
+/// account is not logged in: it then ends with 1).
+pub fn read_agy_usage_of(o: Options, env: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { Refused } {
+    match try { account_command(o.agy_bin, ["usage", "--json"], env)? } {
+        .Ok(out) => out.clone()
+        .Err(e) => { fail Refused { message: gasho.js.trim(if e.stderr.is_empty() { e.message.clone() } else { e.stderr.clone() }) } }
+    }
+}
+
+priv fn ids_of(values: Vec<Option<str>>) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for v in values {
+        match v {
+            .Some(s) if !s.is_empty() => out.push(s.clone())
+            _ => { return .None }
+        }
+    }
+    .Some(out)
+}
+
+/// Whose login the account of `row` has now; None when that cannot be told.
+pub fn identity_of(o: Options, agent: Agent, row: Row) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    match agent {
+        .Claude => {
+            let own = match try { json_object(row.claude_json)? } { .Ok(x) => x.clone(), .Err(_) => { return .None } }
+            let own = match own { .Some(v) => v, .None => { return .None } }
+            let account = match own.get("oauthAccount") { .Some(a) => a, .None => { return .None } }
+            ids_of([account.str_at("accountUuid"), account.str_at("organizationUuid")])
+        }
+        .Codex => {
+            // The workspace is told to clients of the experimental API only.
+            let answer = match try { codex_read(o.codex_bin, row.env, "account/read", gasho.json.object_new())? } {
+                .Ok(a) => a.clone()
+                .Err(_) => { return .None }
+            }
+            let workspace: Option<str> = match answer.get("workspaceRouting") {
+                .Some(w) => w.str_at("chatgptAccountId")
+                .None => .None
+            }
+            ids_of([answer.str_at("userId"), workspace])
+        }
+        .Antigravity => match read_state(o, agent, row).email {
+            .Some(email) => .Some([std.text.ascii_lower_str(email)])
+            .None => .None
+        }
+    }
+}
+
+priv fn same_identity(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// The account listed that has a login of `new`: one added from Gasho first (of several, saved by an older
+/// gasho-daemon, one that is logged out, else the default), else "home" while it is logged in. `rows` are the accounts
+/// added from Gasho that are no API connections.
+pub fn same_account(o: Options, agent: Agent, new: Vec<str>, rows: Vec<Row>, default: str, home: Row) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let same: Vec<str> = []
+    let found: Vec<u64> = []
+    for i in 0..rows.len() {
+        let told = identity_of(o, agent, rows[i])
+        let theirs = match told { .Some(t) => Option<Vec<str>>.Some(t), .None => rows[i].identity.clone() }
+        if theirs is .Some(t) {
+            if same_identity(t, new) {
+                same.push(rows[i].id.clone())
+                found.push(i)
+            }
+        }
+    }
+    if same.len() > 1 {
+        for i in found {
+            if !logged_in(o, agent, rows[i]) { return .Some(rows[i].id.clone()) }
+        }
+        if has_id(same, default) { return .Some(default.clone()) }
+    }
+    if !same.is_empty() { return .Some(same[0].clone()) }
+    let is_home = match identity_of(o, agent, home) {
+        .Some(t) => same_identity(t, new)
+        .None => false
+    }
+    if is_home && logged_in(o, agent, home) { .Some(HOME.clone()) } else { .None }
+}
+
+// ---- logging out ---------------------------------------------------------------------------------------------------
+
+/// The commands of a logout, as a thread is to run them.
+pub struct LogoutJob {
+    pub agent: Agent
+    pub id: str
+    pub env: Vec<str>
+    /// The environments of the older names of its folder.
+    pub older: Vec<Vec<str>>
+    pub o: Options
+}
+
+/// What the commands of a logout did.
+pub struct LogoutRan {
+    pub agent: Agent
+    pub id: str
+    /// Why the CLI could not log it out (as it said, not redacted).
+    pub error: Option<str>
+}
+
+/// The logout of `agent`'s account `id`: what is to be run.
+pub fn Book.logout_begin(b: Book, agent: Agent, id: str) -> LogoutJob needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Refused } {
+    if !b.has(agent, id) { fail Refused { message: NO_ACCOUNT.clone() } }
+    // Forced, a logout would forget one that sessions use: `account remove` refuses that.
+    if agent == Agent.Claude && b.is_api(id) {
+        fail Refused { message: "API 接続はログアウトできません。working server で gasho-daemon account remove $id を使って消してください。" }
+    }
+    let names = b.folder_names(agent, id)
+    let older: Vec<Vec<str>> = []
+    for i in 0..names.len() - 1 {
+        older.push(["${agent.variable()}=${b.dir(agent, names[i])}"])
+    }
+    LogoutJob { agent: agent, id: id.clone(), env: b.env(agent, id), older: older, o: b.o.clone() }
+}
+
+pub fn run_logout(job: LogoutJob) -> LogoutRan needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let o = job.o.clone()
+    let (bin, args): (str, Vec<str>) = match job.agent {
+        .Claude => (o.claude_bin.clone(), ["auth".clone(), "logout".clone()])
+        .Codex => (o.codex_bin.clone(), ["logout".clone()])
+        .Antigravity => (o.agy_bin.clone(), ["logout".clone()])
+    }
+    if job.agent == Agent.Codex { note_codex_acp(o, job.env) }
+    let error: Option<str> = .None
+    if (try account_command(bin, args, job.env)) is .Err(e) { error = .Some(e.message.clone()) }
+    // agy logs "home" out of the OS's keyring first, and fails where there is none even when its login is the file: then
+    // the file's is taken away.
+    if job.agent == Agent.Antigravity && job.id == HOME && error.is_some() {
+        if (try account_command(bin, args, ["$AGY_FILE_TOKEN_NAME=$AGY_FILE_TOKEN_VALUE"])) is .Ok(_) { error = .None }
+    }
+    if error is .None || job.id != HOME {
+        // The logins it had under the other names of its folder: on macOS, each is an item of the Keychain.
+        if error is .Some(e) {
+            gasho.util.log("${job.agent.label()} did not log ${job.id} out; its folder is taken away ${redacted(e)}")
+        }
+        for env in job.older {
+            if (try account_command(bin, args, env)) is .Err(e) {
+                gasho.util.log("${job.agent.label()} did not log ${job.id} out of an older login ${redacted(e.message)}")
+            }
+        }
+    }
+    LogoutRan { agent: job.agent, id: job.id.clone(), error: error }
+}
+
+/// Forgets what was logged out. Gives whether the default changed (to "home").
+pub fn Book.logout_apply(mut b: Book, ran: LogoutRan) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } fails { Refused } {
+    let agent = ran.agent
+    let id = ran.id.clone()
+    if ran.error is .Some(e) {
+        // A folder of Gasho's is taken away all the same: its login goes with it.
+        if id == HOME {
+            gasho.util.log("could not log ${agent.label()} out ${redacted(e)}")
+            fail Refused { message: "${agent.label()} からログアウトできませんでした。" }
+        }
+    }
+    let was_default = b.default_id(agent) == id
+    if id == HOME {
+        let _ = b.states.put(state_key(agent, id), logged_out_state())
+        if agent == Agent.Claude {
+            // Logged in again, also as the same person, its models are read again and tell of the program.
+            let _ = b.catalogs.remove(id.clone())
+            let _ = b.judge_cvp(id, false)
+        }
+    } else {
+        let names = b.folder_names(agent, id)
+        let a = b.agent_saved(agent)
+        a.accounts = without_id(a.accounts, id)
+        a.cvp = without_id(a.cvp, id)
+        let _ = a.identities.remove(id.clone())
+        let _ = a.names.remove(id.clone())
+        if a.default == id { a.default = HOME.clone() }
+        match try { b.change(agent, move a)? } {
+            .Ok(_) => {}
+            .Err(e) => {
+                gasho.util.log(e.message)
+                fail Refused { message: NO_SAVE.clone() }
+            }
+        }
+        let _ = b.states.remove(state_key(agent, id))
+        for i in 1..names.len() {
+            let _ = try std.sys.Fs.remove(b.dir(agent, names[i]))
+        }
+        let dir = b.dir(agent, id)
+        match try { std.sys.Fs.remove_tree(dir)? } { .Ok(_) => {}, .Err(e) => gasho.util.log("cannot remove $dir ${e.kind}") }
+    }
+    gasho.util.log("logged ${agent.label()} out of $id")
+    b.changed = true
+    was_default && id != HOME
+}

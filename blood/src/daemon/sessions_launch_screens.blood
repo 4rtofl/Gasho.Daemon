@@ -117,8 +117,7 @@ pub fn probe_at(mut d: gasho.daemon.Daemon, unanswered: Vec<str>) -> Option<Prob
             pending: d.sessions.managed.pending(m.session_id),
             flushing: d.sessions.launch.flushing.contains(m.terminal),
             unanswered: unanswered.contains(m.terminal),
-            // unported: the API connections (accounts).
-            api: false,
+            api: match m.account { .Some(a) => d.accounts.book.is_api(a), .None => false },
         })
     }
     let i = match gasho.sessions.models.probe_target(d.sessions.models.clone(), d.sessions.launch.probing, now, all) { .Some(i) => i, .None => { return .None } }
@@ -167,14 +166,14 @@ layer Picker.Session(c: view Ctx, move terminal: str, pid: i64): gasho.sessions.
     }
 }
 
-priv fn current_status_of(claude_dir: str, claude_bin: str, pid: i64) -> Option<gasho.proto.SessionStatus> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+priv fn current_status_of(claude_dir: str, claude_bin: str, pid: i64) -> Option<gasho.proto.SessionStatus> needs { Main, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     if gasho.managed.is_alive(pid) {
         if gasho.sessions.sessions.read_registry(claude_dir, pid) is .Some(reg) {
             let has = match reg.status { .Some(s) => !s.is_empty(), .None => false }
             if has { return .Some(gasho.sessions.sessions.session_status(.None, .Some(reg.clone()))) }
         }
     }
-    let env: Vec<str> = []
+    let env = list_env(.None)
     let rows = match try gasho.sessions.sessions.list_agents(claude_bin, env) {
         .Ok(r) => move r
         .Err(_) => { return .None }
@@ -258,7 +257,7 @@ pub fn sweep_keeps(mut d: gasho.daemon.Daemon) -> Option<Vec<str>> needs { std.s
 /// removed.
 pub fn sweep_flow(c: Ctx) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     if !yes(Ask.SweepStart) { return }
-    let env: Vec<str> = []
+    let env = list_env(.None)
     match try gasho.sessions.sessions.list_agents(c.claude_bin, env) {
         .Ok(rows) => {
             let started: Vec<Option<i64>> = []

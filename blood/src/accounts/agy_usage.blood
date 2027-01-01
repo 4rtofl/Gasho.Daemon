@@ -1,0 +1,92 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The usage limits of an account of Antigravity, as `agy usage --json` tells them (agy_usage.rs, 4rtofl/Gasho.Epic#1053),
+// for usage.get with agent antigravity. Only the JSON's fields are read, never the words agy prints for the person, but
+// for the names of a group's models, which agy tells only in the group's description.
+
+namespace gasho.accounts
+
+/// What agy told is told again for this long: the limits change slowly.
+pub const AGY_KEEP_MS: i64 = 30000
+/// What the Gasho server passes on: names of up to 80 UTF-16 units, up to 20 groups of up to 50 models each.
+pub const AGY_NAME_UNITS: u64 = 80u64
+pub const AGY_GROUPS: u64 = 20u64
+pub const AGY_MODELS: u64 = 50u64
+
+priv fn cut_name(name: str) -> str {
+    gasho.js.utf16_take(name, AGY_NAME_UNITS)
+}
+
+/// The names of a group's models, from its description: what follows its first colon, split at the commas.
+priv fn models_of(description: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let d = match description { .Some(d) => d.clone(), .None => { return out } }
+    let at: u64 = match try d.find(":") { .Ok(n) => n, .Err(_) => { return out } }
+    let tail: str = d[at + 1..d.len()].clone()
+    for m in tail.split(",") {
+        let t = gasho.js.trim(m)
+        if !t.is_empty() && out.len() < AGY_MODELS { out.push(cut_name(t)) }
+    }
+    out
+}
+
+/// A bucket's limit: the share used is what does not remain.
+priv fn usage_window(bucket: gasho.json.Value) -> Option<gasho.proto.PlanUsageWindow> needs { std.sys.Clock } {
+    let remaining = match bucket.get("remaining_fraction") {
+        .Some(v) => match v.as_f64() { .Some(f) => f, .None => { return .None } }
+        .None => { return .None }
+    }
+    if remaining != remaining || remaining > 1.0e300 || remaining < -1.0e300 { return .None }
+    let clamped = if remaining < 0.0 { 0.0 } else if remaining > 1.0 { 1.0 } else { remaining }
+    let resets_at: Option<i64> = match bucket.str_at("reset_time") { .Some(t) => gasho.js.date_parse(t), .None => .None }
+    .Some(gasho.proto.PlanUsageWindow { percent: (1.0 - clamped) * 100.0, resets_at: resets_at })
+}
+
+priv fn group_of(g: gasho.json.Value) -> Option<gasho.proto.AntigravityUsageGroup> needs { std.sys.Clock } {
+    let name = match g.str_at("name") { .Some(n) => gasho.js.trim(n), .None => { return .None } }
+    if name.is_empty() { return .None }
+    let five: Option<gasho.proto.PlanUsageWindow> = .None
+    let weekly: Option<gasho.proto.PlanUsageWindow> = .None
+    if g.get("buckets") is .Some(list) {
+        match list {
+            .Arr(all) => {
+                for b in all {
+                    match b.str_at("window") ?? "".clone() {
+                        "5h" => if five.is_none() { five = usage_window(b) }
+                        "weekly" => if weekly.is_none() { weekly = usage_window(b) }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if five.is_none() && weekly.is_none() { return .None }
+    .Some(gasho.proto.AntigravityUsageGroup { five_hour: five, models: models_of(g.str_at("description")), name: cut_name(name), weekly: weekly })
+}
+
+/// The groups in what `agy usage --json` printed: none when it is not that JSON.
+pub fn agy_usage_of(stdout: str, now: i64) -> gasho.proto.AntigravityUsage needs { std.sys.Clock } {
+    let groups: Vec<gasho.proto.AntigravityUsageGroup> = []
+    if (try gasho.json.parse(stdout)) is .Ok(v) {
+        let list: Option<gasho.json.Value> = match v.get("command") {
+            .Some(c) => match c.get("data") { .Some(d) => d.get("groups"), .None => .None }
+            .None => .None
+        }
+        if list is .Some(l) {
+            match l {
+                .Arr(all) => {
+                    for g in all {
+                        if groups.len() < AGY_GROUPS {
+                            if group_of(g) is .Some(x) { groups.push(x.clone()) }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    gasho.proto.AntigravityUsage { at: now, groups: groups }
+}

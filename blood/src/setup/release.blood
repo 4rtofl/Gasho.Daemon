@@ -1,0 +1,403 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The releases of gasho-daemon as gasho.4rtofl.org/daemon/ gives them (release.rs; #24), for the update (#26):
+//
+//   <base>/latest.json                       the latest release's manifest.json (404 while there are pre-releases only)
+//   <base>/<version>/manifest.json           { version, platforms: { <machine>: { file, sha256, size } } }
+//   <base>/<version>/<file>                  the tarball of a machine: a redirect to GitHub, which redirects again
+//
+// <base> is GASHO_DAEMON_RELEASES. A tarball is downloaded beside the versions, checked against its size and SHA-256 in
+// the manifest, and unpacked; nothing is put in place before all of it is checked. These block: the update runs them on
+// a thread of its own.
+
+namespace gasho.release
+
+/// How long reading a manifest may take.
+const JSON_TIMEOUT_MS: u64 = 60000
+/// How long downloading a tarball may take, redirects included.
+pub const DOWNLOAD_TIMEOUT_MS: u64 = 600000
+/// A manifest is a few hundred bytes; past this it is no manifest.
+const JSON_LIMIT: u64 = 1048576
+/// A tarball is a few MB; a manifest that says more is not believed.
+const TARBALL_LIMIT: u64 = 1073741824
+
+pub struct Bad {
+    pub message: str
+}
+
+/// The tarball of a machine, as the manifest gives it.
+@derive(Eq)
+pub struct Asset {
+    pub file: str
+    pub sha256: str
+    pub size: u64
+}
+
+/// A release's manifest.json. The platforms are in the order of their names (a BTreeMap).
+@derive(Eq)
+pub struct Manifest {
+    pub version: str
+    pub platforms: Vec<Platform>
+}
+
+@derive(Eq)
+pub struct Platform {
+    pub name: str
+    pub asset: Asset
+}
+
+pub fn Manifest.platform(m: Manifest, name: str) -> Option<Asset> {
+    for p in m.platforms {
+        if p.name == name { return .Some(p.asset.clone()) }
+    }
+    .None
+}
+
+priv fn user_agent() -> str {
+    "gasho-daemon/${gasho.daemon.DAEMON_VERSION}"
+}
+
+/// What GET `url` gave: the body, or None for 404.
+priv fn get_text(url: str) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { Bad } {
+    let request = gasho.http.Request { url: url.clone(), headers: [gasho.http.Header { name: "User-Agent".clone(), value: user_agent() }], timeout_ms: JSON_TIMEOUT_MS, max_body: JSON_LIMIT }
+    let res = try { gasho.http.request(request)? } catch {
+        gasho.net.Bad { message } => { fail Bad { message: "$url を読めませんでした：$message" } }
+    }
+    if res.status == 404 { return .None }
+    if res.status != 200 { fail Bad { message: "$url を読めませんでした：HTTP ${res.status}" } }
+    let text = match try std.text.from_utf8_slice(res.body.view_of()) {
+        .Ok(t) => t
+        .Err(_) => { fail Bad { message: "$url を読めませんでした：stream did not contain valid UTF-8" } }
+    }
+    .Some(text)
+}
+
+/// A file name in the release's folder: part of a URL and of a path.
+priv fn plain_name(file: str) -> bool {
+    if file.is_empty() || file.starts_with(".") { return false }
+    for b in std.bytes.of_str(file) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_hex64(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for b in std.bytes.of_str(s) {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// Reads a manifest.json. `version`, when given, is the version it must say.
+pub fn parse_manifest(text: str, version: Option<str>) -> Manifest fails { Bad } {
+    let v = try { gasho.json.parse(text)? } catch {
+        gasho.json.Bad { message } => { fail Bad { message: "manifest.json が JSON ではありません：$message" } }
+    }
+    let said = v.str_at("version") ?? "".clone()
+    if !gasho.install.is_version(said) { fail Bad { message: "manifest.json に版がありません。" } }
+    if version is .Some(want) {
+        if said != want { fail Bad { message: "manifest.json の版が $want ではなく $said でした。" } }
+    }
+    let platforms: Vec<Platform> = []
+    if v.get("platforms") is .Some(.Obj(o)) {
+        let names = gasho.js.keys(o)
+        names.sort()
+        for name in names {
+            let p = o.get_cloned(name) ?? gasho.json.Value.Null
+            let file = p.str_at("file") ?? "".clone()
+            let sha256 = p.str_at("sha256") ?? "".clone()
+            let size: Option<u64> = match p.get("size") {
+                .Some(s) => s.as_u64()
+                .None => .None
+            }
+            let plain = plain_name(file)
+            let hex = is_hex64(sha256)
+            match size {
+                .Some(size) => {
+                    if plain && hex && size > 0 && size <= TARBALL_LIMIT {
+                        platforms.push(Platform { name: name.clone(), asset: Asset { file: file, sha256: sha256, size: size } })
+                    } else {
+                        fail Bad { message: "manifest.json の $name の書き方が正しくありません。" }
+                    }
+                }
+                .None => { fail Bad { message: "manifest.json の $name の書き方が正しくありません。" } }
+            }
+        }
+    }
+    Manifest { version: said, platforms: move platforms }
+}
+
+/// Where the latest release is told: <base>/latest.json.
+pub fn latest_url(base: str) -> str {
+    "$base/latest.json"
+}
+
+/// The latest release's version (latest_url), or None while there is none.
+pub fn latest_version(base: str) -> Option<str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { Bad } {
+    let url = latest_url(base)
+    let text = match get_text(url)? {
+        .Some(t) => t
+        .None => { return .None }
+    }
+    let m = try { parse_manifest(text, .None)? } catch {
+        Bad { message } => { fail Bad { message: "$url: $message" } }
+    }
+    .Some(m.version.clone())
+}
+
+/// The manifest of `version` (<base>/<version>/manifest.json).
+pub fn manifest(base: str, version: str) -> Manifest needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } fails { Bad } {
+    let url = "$base/$version/manifest.json"
+    let text = match get_text(url)? {
+        .Some(t) => t
+        .None => { fail Bad { message: "gasho-daemon $version のリリースがありません（$url が 404）。" } }
+    }
+    try { parse_manifest(text, .Some(version.clone()))? } catch {
+        Bad { message } => { fail Bad { message: "$url: $message" } }
+    }
+}
+
+/// The URL of a release's tarball.
+pub fn asset_url(base: str, version: str, asset: Asset) -> str {
+    "$base/$version/${asset.file}"
+}
+
+priv fn failed(url: str, e: str) -> Bad {
+    Bad { message: "$url を取れませんでした：$e" }
+}
+
+/// Downloads `url` into `to` (a new file), following redirects, and checks it against `asset`'s size and SHA-256. A
+/// download that is cut off, longer or shorter, or whose SHA-256 differs fails; the caller removes `to`.
+pub fn download(url: str, asset: Asset, to: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, gasho.native.Native, gasho.c.C } fails { Bad } {
+    download_telling(url, asset, to, { _ => {} })?
+}
+
+/// `download`, with `told` hearing how many bytes have come each time some have.
+pub fn download_telling(url: str, asset: Asset, to: str, told: (u64) -> ()) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, gasho.native.Native, gasho.c.C } fails { Bad } {
+    let deadline = gasho.net.after_ms(DOWNLOAD_TIMEOUT_MS)
+    let at = url.clone()
+    let hops: u64 = 0
+    loop {
+        let u = try { gasho.http.parse_url(at)? } catch {
+            gasho.net.Bad { message } => { fail failed(url, message) }
+        }
+        let conn = try { gasho.http.open(u, deadline)? } catch {
+            gasho.net.Bad { message } => { fail failed(url, message) }
+        }
+        let next = fetch(mut conn, u, url, asset, to, deadline, told)
+        conn.close()
+        match next {
+            .Done => { break }
+            .Moved(to_url) => {
+                if hops >= 10 { fail failed(url, "too many redirects") }
+                hops += 1
+                at = to_url
+            }
+            .Failed(message) => { fail Bad { message: message } }
+        }
+    }
+    let sum = sha256_file(to)?
+    if sum != asset.sha256 {
+        fail Bad { message: "$url の SHA-256 が manifest.json と合いません（$sum、manifest.json は ${asset.sha256}）。" }
+    }
+}
+
+enum Fetched {
+    Done
+    Moved(str)
+    Failed(str)
+}
+
+priv fn location_of(u: gasho.http.Url, to: str) -> str {
+    if to.contains("://") { return to.clone() }
+    let scheme = if u.tls { "https" } else { "http" }
+    if to.starts_with("//") { return "$scheme:$to" }
+    if to.starts_with("/") { return "$scheme://${u.authority}$to" }
+    let cut = std.bytes.rfind_byte(std.bytes.of_str(u.target), '/') ?? 0
+    "$scheme://${u.authority}${u.target[0..(cut + 1)]}$to"
+}
+
+/// The head of an answer: the status and the header's values by lower-case name, and where the body starts.
+struct Head {
+    status: u64
+    location: Option<str>
+    length: Option<u64>
+    chunked: bool
+    body_at: u64
+}
+
+priv fn parse_head(raw: [u8], split: u64) -> Option<Head> {
+    let text = std.text.from_utf8_lossy(raw[0..split])
+    let lines = std.text.split(text, "\r\n")
+    let head = Head { status: 0u64, location: .None, length: .None, chunked: false, body_at: split + 4 }
+    let first = true
+    for line in lines {
+        let l = line.clone()
+        if first {
+            first = false
+            let parts = std.text.split(l, " ")
+            if parts.len() < 2 { return .None }
+            let n: Option<u64> = try std.num.parse_u64(parts[1].clone())
+            head.status = n ?? 0
+        } else {
+            let cut: Option<u64> = try l.find(":")
+            if cut is .Some(c) {
+                let name = gasho.config.lower(l[0..c].clone())
+                let value = gasho.js.trim(l[(c + 1)..l.len()].clone())
+                if name == "location" {
+                    head.location = .Some(value.clone())
+                } else if name == "content-length" {
+                    let n: Option<u64> = try std.num.parse_u64(value)
+                    head.length = n
+                } else if name == "transfer-encoding" {
+                    head.chunked = gasho.config.lower(value).contains("chunked")
+                }
+            }
+        }
+    }
+    if head.status == 0 { return .None }
+    .Some(move head)
+}
+
+/// The bytes of a body going into the file, counted against the size of the manifest.
+struct Sink {
+    got: u64
+}
+
+priv fn Sink.take(mut s: Sink, fd: std.os.Fd, bytes: [u8], url: str, asset: Asset, to: str, told: (u64) -> ()) -> Option<str> needs { std.sys.Fs } {
+    s.got += bytes.len()
+    if s.got > asset.size {
+        return .Some("$url が manifest.json の大きさ（${asset.size} バイト）より大きいので、やめました。")
+    }
+    match try std.sys.Fs.write_all(fd, bytes) {
+        .Ok(_) => {}
+        .Err(e) => { return .Some("$to: ${gasho.fsx.rust_error(e.kind)}") }
+    }
+    told(s.got)
+    .None
+}
+
+/// One request on a connection: a redirect, or the body written to `to`.
+priv fn fetch(mut conn: gasho.net.Conn, u: gasho.http.Url, url: str, asset: Asset, to: str, deadline: u64, told: (u64) -> ()) -> Fetched needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, gasho.native.Native } {
+    // The bytes as the release has them (accept-encoding: identity): the SHA-256 is theirs.
+    let ask = "GET ${u.target} HTTP/1.1\r\nHost: ${u.authority}\r\nUser-Agent: ${user_agent()}\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+    match try conn.send_all(std.bytes.of_str(ask)) {
+        .Ok(_) => {}
+        .Err(e) => { return .Failed(failed(url, e.message).message.clone()) }
+    }
+    let rx = std.bytes.Bytes.new()
+    let split: u64 = 0
+    loop {
+        if gasho.http.find_head_end(rx.view_of()) is .Some(i) {
+            split = i
+            break
+        }
+        if rx.len() > 262144 { return .Failed(failed(url, "the answer's headers are too large").message.clone()) }
+        match try conn.recv(mut rx, deadline) {
+            .Ok(got) => {
+                if got != .Data {
+                    return .Failed(failed(url, if got == .Timeout { "timed out" } else { "the server closed the connection without answering" }).message.clone())
+                }
+            }
+            .Err(e) => { return .Failed(failed(url, e.message).message.clone()) }
+        }
+    }
+    let head = match parse_head(rx.view_of(), split) {
+        .Some(h) => h
+        .None => { return .Failed(failed(url, "not an HTTP answer").message.clone()) }
+    }
+    let s = head.status
+    if s == 301 || s == 302 || s == 303 || s == 307 || s == 308 {
+        if head.location is .Some(l) { return .Moved(location_of(u, l)) }
+    }
+    if s == 404 { return .Failed("$url がありません（404）。") }
+    if s != 200 { return .Failed(failed(url, "HTTP $s").message.clone()) }
+    let fd = match try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .CreateNew, 0o666u32) {
+        .Ok(fd) => fd
+        .Err(e) => { return .Failed("$to: ${gasho.fsx.rust_error(e.kind)}") }
+    }
+    let sink = Sink { got: 0u64 }
+    let why = body(mut conn, mut rx, mut sink, fd, head, url, asset, to, deadline, told)
+    std.sys.Fs.close(move fd) catch { _ => {} }
+    if why is .Some(w) { return .Failed(w) }
+    if sink.got != asset.size {
+        return .Failed("$url の大きさが ${sink.got} バイトで、manifest.json の ${asset.size} バイトと合いません。")
+    }
+    .Done
+}
+
+/// Copies the body of the answer into the file; why it could not.
+priv fn body(mut conn: gasho.net.Conn, mut rx: std.bytes.Bytes, mut sink: Sink, fd: std.os.Fd, head: Head, url: str, asset: Asset, to: str, deadline: u64, told: (u64) -> ()) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, gasho.native.Native } {
+    let cut = "途中で切れました（"
+    if head.chunked {
+        loop {
+            match try gasho.http.dechunk(rx.view_of()[head.body_at..rx.len()], asset.size + 1) {
+                .Ok(d) => {
+                    if d is .Some(data) {
+                        return sink.take(fd, data.view_of(), url, asset, to, told)
+                    }
+                }
+                .Err(e) => { return .Some(failed(url, e.message).message.clone()) }
+            }
+            match try conn.recv(mut rx, deadline) {
+                .Ok(got) => {
+                    if got != .Data { return .Some(failed(url, "$cut${sink.got} バイト）：unexpected end of file").message.clone()) }
+                }
+                .Err(e) => { return .Some(failed(url, "$cut${sink.got} バイト）：${e.message}").message.clone()) }
+            }
+        }
+    }
+    let seen: u64 = 0
+    let first = rx.view_of()[head.body_at..rx.len()]
+    let n = if head.length is .Some(l) { std.num.min(l, first.len()) } else { first.len() }
+    if n > 0 {
+        seen += n
+        if sink.take(fd, first[0..n], url, asset, to, told) is .Some(w) { return .Some(w) }
+    }
+    loop {
+        if head.length is .Some(l) {
+            if seen >= l { break }
+        }
+        let more = std.bytes.Bytes.new()
+        match try conn.recv(mut more, deadline) {
+            .Ok(got) => {
+                if got == .Closed {
+                    if head.length.is_some() {
+                        return .Some(failed(url, "$cut${sink.got} バイト）：unexpected end of file").message.clone())
+                    }
+                    break
+                }
+                if got == .Timeout { return .Some(failed(url, "$cut${sink.got} バイト）：timed out").message.clone()) }
+            }
+            .Err(e) => { return .Some(failed(url, "$cut${sink.got} バイト）：${e.message}").message.clone()) }
+        }
+        let k = if head.length is .Some(l) { std.num.min(l - seen, more.len()) } else { more.len() }
+        seen += k
+        if k > 0 {
+            if sink.take(fd, more.view_of()[0..k], url, asset, to, told) is .Some(w) { return .Some(w) }
+        }
+    }
+    .None
+}
+
+/// The SHA-256 of a file, in hex.
+pub fn sha256_file(path: str) -> str needs { gasho.c.C } fails { Bad } {
+    let got = gasho.tn.result_text(gasho.c.C.sha256_file(std.bytes.of_str(path)))
+    if got.starts_with("+") { return got[1..got.len()].clone() }
+    fail Bad { message: "$path: ${got[1..got.len()]}" }
+}
+
+/// Unpacks a release's tarball (gzipped) into `into`, an empty folder. Entries that would land outside it are refused
+/// by the tar crate.
+pub fn unpack(tarball: str, into: str) needs { gasho.c.C } fails { Bad } {
+    let n = gasho.c.C.untar_gz(std.bytes.of_str(tarball), std.bytes.of_str(into))
+    if n == 0 { return }
+    let why = gasho.tn.result_text(n)
+    let rest = why[1..why.len()].clone()
+    if why.starts_with("o") { fail Bad { message: "$tarball: $rest" } }
+    fail Bad { message: "$tarball を展開できませんでした：$rest" }
+}

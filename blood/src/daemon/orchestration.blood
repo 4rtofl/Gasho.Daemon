@@ -1,0 +1,957 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The orchestration tools (daemon/orchestration.rs and orchestration/), the part that runs on the main thread: what the
+// daemon knows and keeps. What waits (for a session to start, for a screen, for git) runs on threads
+// (orchestration_flows.blood), which ask this for what only the main thread has.
+
+namespace gasho.daemon.orchestration
+
+const CHAT_NO_ORCHESTRATION: str = "チャットのセッションでは、オーケストレーションを使えません。"
+const SUBTASK_NO_ORCHESTRATION: str = "ほかのセッションから任された作業のセッションでは、オーケストレーションを使えません。"
+const QWEN_NO_ORCHESTRATION: str = "Qwen Code のセッションでは、オーケストレーションを使えません。"
+const REACTION_NO_ORCHESTRATION: str = "Reaction の会話では、オーケストレーションを使えません。"
+const UNKNOWN_CALLER: str = "Gasho が、このセッションを見分けられないか、このセッションはオーケストレーションを使う設定で始まっていません。"
+const MAX_PROMPT: u64 = 19000
+/// How much of the replies one answer has, in characters: an agent cuts a tool's answer that is longer than what it
+/// takes (Codex at some 10,000 tokens). They share it, but each has at least the second.
+const REPLIES: u64 = 12000
+const REPLY_AT_LEAST: u64 = 1500
+/// One that has not answered is taken to have stopped once nothing has happened in it for this long: its turn may be
+/// about to start.
+const SILENT_MS: i64 = 30000
+/// Whether the person stopped it is not told: Codex marks a turn that stopped with its app-server alike.
+const CUT: str = "ターンが途中で中断され、作業は終わっていません。利用者が止めた場合もあるので、やり直す前に、利用者に確かめてください。reply があれば、中断するまでの途中の返答です。"
+const REFUSED: str = "利用者が許可（または質問への答え）を断り、そのあとの返答がないまま止まりました。作業は終わっていません。やり直す前に、利用者に確かめてください。reply があれば、断られるまでの途中の返答です。"
+/// How much of the error that a turn ended with is told: it may be a whole page that a server answered with.
+pub const MAX_ERROR: u64 = 500
+const SILENT: str = "返答がないまま止まっています。Gasho の画面で、このセッションの様子を確かめてください。"
+const LEVELS_NAMES: str = "low・medium・high・xhigh・max"
+/// The roles whose first model can go on with the work of a session with the orchestration tools.
+const SAID: u64 = 12
+
+// ---- the sessions -------------------------------------------------------------------------------------------------
+
+/// Whether the orchestration tools that the session `id` has answer, or the person has switched them off; none for one
+/// without them.
+pub fn orchestration(d: gasho.daemon.Daemon, id: str) -> Option<bool> {
+    // The sessions of Codex and the agents over ACP are not ported.
+    match d.sessions.managed.find(id) {
+        .Some(k) => if d.sessions.managed.list[k].orchestration { .Some(!d.sessions.managed.list[k].switched.off) } else { .None }
+        .None => .None
+    }
+}
+
+pub fn orchestrates(d: gasho.daemon.Daemon, id: str) -> bool {
+    match orchestration(d, id) { .Some(on) => on, .None => false }
+}
+
+/// Why the session `id` is not given the orchestration tools with an input, whatever it does now.
+pub fn orchestration_refused(mut d: gasho.daemon.Daemon, id: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let k = match d.sessions.managed.find(id) { .Some(k) => k, .None => { return .None } }
+    if d.sessions.managed.list[k].is_chat() { return .Some(CHAT_NO_ORCHESTRATION.clone()) }
+    if subtask_of(d, id).is_some() { return .Some(SUBTASK_NO_ORCHESTRATION.clone()) }
+    let cwd = d.sessions.managed.list[k].cwd.clone()
+    match gasho.automations.reaction_of_folder(d.cfg, cwd) {
+        .Some(_) => .Some(REACTION_NO_ORCHESTRATION.clone())
+        .None => .None
+    }
+}
+
+fn copy_subtask(s: gasho.managed.Subtask) -> gasho.managed.Subtask {
+    gasho.managed.Subtask { access: s.access, isolation: s.isolation, foreign: s.foreign, elsewhere: s.elsewhere, base: s.base.clone(), commander: s.commander }
+}
+
+/// What the session `id` is kept to, as a subtask that another session gave or as one that went on with another's work.
+pub fn kept_to(d: gasho.daemon.Daemon, id: str) -> Option<gasho.managed.Subtask> {
+    match d.sessions.managed.find(id) {
+        .Some(k) => match d.sessions.managed.list[k].subtask {
+            .Some(s) => .Some(copy_subtask(s))
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+/// What the session `id` is kept to, as a subtask that another session gave.
+pub fn subtask_of(d: gasho.daemon.Daemon, id: str) -> Option<gasho.managed.Subtask> {
+    match kept_to(d, id) {
+        .Some(k) => if k.commander { .None } else { .Some(copy_subtask(k)) }
+        .None => .None
+    }
+}
+
+/// Whether Gasho has the session `id`, started by it.
+pub fn is_known(d: gasho.daemon.Daemon, id: str) -> bool {
+    d.sessions.managed.find(id).is_some() || gasho.daemon.sessions.codex_has(d, id) || gasho.daemon.sessions.acp_has(d, id)
+}
+
+pub fn session_info(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.SessionInfo> needs { std.sys.Clock } {
+    for i in gasho.daemon.sessions.plugin_sessions(mut d) {
+        if i.session_id == id { return .Some(i.clone()) }
+    }
+    .None
+}
+
+/// The session that went on with the subtask of `id`, or with its work, if one did.
+pub fn handed_to(d: gasho.daemon.Daemon, id: str) -> Option<str> {
+    let now = d.orchestration.reroutes.now(id)
+    let next: Option<str> = if now != id { .Some(now) } else { d.orchestration.handoffs.next.get_cloned_str(id) }
+    match move next {
+        .Some(n) => if is_known(d, n) { .Some(n) } else { .None }
+        .None => .None
+    }
+}
+
+/// Keeps what the session `id` was given, and no longer what sessions that are gone were.
+pub fn keep_given(mut d: gasho.daemon.Daemon, id: str, move given: Given) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let gone: Vec<str> = []
+    for k in d.orchestration.reroutes.given.keys_view() {
+        if !is_known(d, k) { gone.push(k.clone()) }
+    }
+    for g in gone { let _ = d.orchestration.reroutes.given.shift_remove(g.clone()) }
+    let _ = d.orchestration.reroutes.given.shift_remove(id.clone())
+    let _ = d.orchestration.reroutes.given.insert(id.clone(), move given)
+    d.orchestration.reroutes.save()
+}
+
+// ---- as the screens are told the sessions ---------------------------------------------------------------------------
+
+/// What the screens are told of the orchestration: the subtask each session has, what it was passed over for, and what
+/// the person is asked about it.
+pub fn with_orchestration(d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) needs { std.sys.Clock } {
+    let now = gasho.time.now_ms()
+    for k in 0..sessions.len() {
+        let id = sessions[k].session_id.clone()
+        let mark = d.orchestration.reroutes.mark(id)
+        let goes_on = state_of(sessions[k]).is_some()
+        sessions[k].subtask = match move mark {
+            .Some(s) => {
+                // Kept of the turn before one that goes on now.
+                if goes_on { s.outcome = .None }
+                .Some(move s)
+            }
+            .None => .None
+        }
+        sessions[k].rerouted = match d.orchestration.reroutes.given.get_view(id) {
+            .Some(g) => if g.rerouted.is_empty() { .None } else { .Some(copy_rerouted(g.rerouted)) }
+            .None => .None
+        }
+        sessions[k].handoff = d.orchestration.handoffs.asked_now(id, now)
+    }
+}
+
+/// Looks for how the turns of the subtasks ended, among the sessions as they are sent.
+pub fn see_subtasks(mut d: gasho.daemon.Daemon, sessions: Vec<gasho.proto.SessionInfo>) {
+    for i in sessions {
+        let id = i.session_id.clone()
+        let subtask = match i.subtask { .Some(s) => s, .None => { continue } }
+        if subtask.replaced_by.is_some() { continue }
+        if state_of(i).is_some() {
+            d.orchestration.reroutes.keep_outcome(id, .None)
+        } else if subtask.outcome.is_none() && !d.orchestration.reroutes.looking.contains(id) {
+            d.orchestration.reroutes.looking.insert(id.clone())
+            d.orchestration.jobs.push(Job.SeeOutcome { id: id })
+        }
+    }
+}
+
+// ---- how a subtask goes ---------------------------------------------------------------------------------------------
+
+/// How a subtask goes.
+pub enum SubState {
+    Working
+    /// It goes on once the person has answered this.
+    Waiting(str)
+    /// Its turn ended, with this reply.
+    Done(str)
+    /// Its turn was cut before its end, for this reason, with this reply until then.
+    Cut(str, Option<str>)
+    Failed(str)
+}
+
+pub fn SubState.copy_of(s: SubState) -> SubState {
+    match s {
+        .Working => .Working
+        .Waiting(a) => .Waiting(a.clone())
+        .Done(a) => .Done(a.clone())
+        .Cut(a, b) => .Cut(a.clone(), b.clone())
+        .Failed(a) => .Failed(a.clone())
+    }
+}
+
+pub fn SubState.is_working(s: SubState) -> bool { match s { .Working => true, _ => false } }
+
+pub fn SubState.is_waiting(s: SubState) -> bool { match s { .Waiting(_) => true, _ => false } }
+
+/// What the person is asked, in short.
+priv fn what_is_asked(r: gasho.proto.PermissionRequestInfo) -> str {
+    match r.questions {
+        .Some(q) => {
+            let all: Vec<str> = []
+            for one in q { all.push(one.question.clone()) }
+            "質問：${std.text.join(all, " / ")}"
+        }
+        .None => {
+            if r.plan.is_some() { return "計画の承認を求めています".clone() }
+            let summary: str = match r.summary { .Some(s) => s.clone(), .None => "".clone() }
+            if summary.is_empty() { "${r.tool_name} を使う許可を求めています" } else { "${r.tool_name} を使う許可を求めています：$summary" }
+        }
+    }
+}
+
+/// How the session goes, as far as its status says; none when its turn ended, or has not begun.
+pub fn state_of(info: gasho.proto.SessionInfo) -> Option<SubState> {
+    if info.permission_requests is .Some(all) {
+        if !all.is_empty() { return .Some(.Waiting(what_is_asked(all[0]))) }
+    }
+    match info.status {
+        .Waiting => .Some(.Waiting(match info.waiting_for { .Some(w) => w.clone(), .None => "利用者の答えを待っています".clone() }))
+        // `gasho-daemon session wait`: it goes on by itself.
+        .Idle => {
+            let pending: i64 = info.pending_inputs ?? 0i64
+            if info.awaiting.is_none() && pending == 0i64 { .None } else { .Some(.Working) }
+        }
+        _ => .Some(.Working)
+    }
+}
+
+/// How a session whose status says nothing goes, by what was said in it, each message as it was said: its reply is the
+/// last one, without what the agent said on the way to it.
+pub fn state_by(said: Vec<gasho.daemon.sessions.Said>, last_activity_at: i64, now: i64) -> SubState {
+    let k = said.len()
+    while k > 0u64 {
+        k -= 1
+        let text = gasho.js.trim(said[k].text)
+        if !text.is_empty() {
+            if said[k].role == "assistant" { return .Done(text.clone()) }
+            break
+        }
+    }
+    if now - last_activity_at < SILENT_MS { .Working } else { .Failed(SILENT.clone()) }
+}
+
+/// Whether the agent said nothing from `at` (ms) on. What it said before it asked for what was refused is no answer.
+pub fn is_silent_since(said: Vec<gasho.daemon.sessions.Said>, at: i64) -> bool {
+    for m in said {
+        if m.role == "assistant" {
+            if m.at is .Some(t) {
+                if t.to_i64() >= at { return false }
+            }
+        }
+    }
+    true
+}
+
+pub struct Part {
+    pub told: str
+    pub cut: Option<str> = .None
+}
+
+/// Where each character (a Unicode scalar value) of `s` starts, and where it ends.
+fn char_starts(s: str) -> Vec<u64> {
+    let b = std.bytes.of_str(s)
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < b.len() {
+        out.push(i)
+        let (_, n) = gasho.js.decode(b, i)
+        i += n
+    }
+    out.push(b.len())
+    out
+}
+
+/// `max` characters of `reply` from its character `from` on.
+priv fn chars_part(reply: str, starts: Vec<u64>, from: u64, max: u64) -> str {
+    let all = starts.len() - 1u64
+    if from >= all { return "".clone() }
+    let end = if max >= all || from + max > all { all } else { from + max }
+    reply[starts[from]..starts[end]].clone()
+}
+
+/// How the rest of a reply of the session `id` is read, from its character `from` on.
+priv fn read_on(id: str, from: u64) -> str {
+    let call = "{\"sessions\":[${gasho.json.write(gasho.json.text(id))}],\"replyFrom\":$from}"
+    "続きは、${gasho.orchestration.COLLECT} に $call を渡すと読めます。"
+}
+
+/// What is told at once of a reply of the session `id`, `max` characters of it, and how the rest of it is read, if it is
+/// longer: its beginning and its end, or what comes after its first `from` characters.
+pub fn part_of(reply: str, from: Option<u64>, max: u64, id: str) -> Part {
+    let starts = char_starts(reply)
+    let all = starts.len() - 1u64
+    match from {
+        .None => {
+            if all <= max { return Part { told: reply.clone() } }
+            let begins = max / 2u64
+            let ends = max - begins
+            let left = all - max
+            let told = "${chars_part(reply, starts, 0u64, begins)}\n\n（…ここで $left 文字を省いています…）\n\n${chars_part(reply, starts, all - ends, ends)}"
+            let cut = "長いので、全 $all 文字のうち、途中の $left 文字を省いています。${read_on(id, begins)}"
+            Part { told: told, cut: .Some(cut) }
+        }
+        .Some(at) => {
+            let to = if at > all { at } else { at + max }
+            let cut: Option<str> = if to < all { .Some("全 $all 文字のうち、$to 文字目までです。${read_on(id, to)}") } else { .None }
+            Part { told: chars_part(reply, starts, at, max), cut: cut }
+        }
+    }
+}
+
+/// The sessions of all the subtasks that the session `me` gave, or the one whose work it is being sent, with what each
+/// is kept to.
+pub struct GivenBy {
+    pub info: gasho.proto.SessionInfo
+    pub kept: gasho.managed.Subtask
+}
+
+pub fn given_by(mut d: gasho.daemon.Daemon, me: str) -> Vec<GivenBy> needs { std.sys.Clock } {
+    let before: Option<str> = d.orchestration.handoffs.sending.get_cloned_str(me)
+    let out: Vec<GivenBy> = []
+    for i in gasho.daemon.sessions.plugin_sessions(mut d) {
+        let by: str = match i.launched_by { .Some(p) => p.session_id.clone(), .None => { continue } }
+        // It had another id before /clear.
+        let renamed = match d.sessions.managed.find(by) { .Some(k) => d.sessions.managed.list[k].session_id == me, .None => false }
+        let is_before = match before { .Some(b) => b == by, .None => false }
+        if !(by == me || is_before || renamed) { continue }
+        let kept = match subtask_of(d, i.session_id) { .Some(k) => move k, .None => { continue } }
+        out.push(GivenBy { info: i.clone(), kept: kept })
+    }
+    out
+}
+
+/// The subtasks that the session `me` gave, oldest first. Of one that went on in another session after a usage limit,
+/// that one.
+pub fn subtasks_of(mut d: gasho.daemon.Daemon, me: str) -> Vec<GivenBy> needs { std.sys.Clock } {
+    let found = given_by(mut d, me)
+    let out: Vec<GivenBy> = []
+    for f in move found {
+        if d.orchestration.reroutes.now(f.info.session_id) != f.info.session_id { continue }
+        let at = f.info.started_at ?? 0i64
+        let k: u64 = 0
+        while k < out.len() && (out[k].info.started_at ?? 0i64) <= at { k += 1 }
+        let _ = try out.insert(k, move f)
+    }
+    out
+}
+
+/// Whether the session `id`, whose turn ended, said nothing more once the person had refused what it asked for. Also
+/// when what was said in it cannot be read: the person is asked then.
+pub fn was_refused(mut d: gasho.daemon.Daemon, id: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let at: i64 = match d.orchestration.reroutes.given.get_view(id) {
+        .Some(g) => match g.refused_at { .Some(t) => t, .None => { return false } }
+        .None => { return false }
+    }
+    let said = match gasho.daemon.sessions.said_in(mut d, id, REPLIES) { .Ok(s) => move s, .Err(_) => Vec.new() }
+    is_silent_since(said, at)
+}
+
+/// The usage limit that the last turn of the session `id` of Claude Code stopped at, as its transcript tells it now.
+pub fn limit_hit_now(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.orchestration.Hit> needs { std.sys.Fs, std.sys.Clock } {
+    match gasho.daemon.sessions.claude_error(mut d, id) {
+        .Some(e) => gasho.orchestration.claude_hit(e)
+        .None => .None
+    }
+}
+
+/// How the subtask of the session `id`, whose turn ended, goes: as far as a usage limit has to do with it.
+pub fn after_limit(mut d: gasho.daemon.Daemon, id: str) -> Option<SubState> needs { std.sys.Fs, std.sys.Clock } {
+    if d.orchestration.reroutes.stopped.get_view(id) is .Some(why) {
+        return .Some(match why { .Some(w) => .Failed(w.clone()), .None => .Working })
+    }
+    let turn = d.orchestration.reroutes.turn(id)
+    let hit = match limit_hit_now(mut d, id) { .Some(h) => move h, .None => { return .None } }
+    if d.orchestration.reroutes.begin(id, turn) {
+        d.orchestration.jobs.push(Job.SeeTo { id: id.clone(), turn: turn, hit: .Some(move hit) })
+    }
+    .Some(.Working)
+}
+
+/// Whether the session `id` still is as it stopped after `turn`: no other turn started, nor will one with an input that
+/// waits for it.
+pub fn is_as_it_stopped(mut d: gasho.daemon.Daemon, id: str, turn: u64) -> bool needs { std.sys.Clock } {
+    let info = session_info(mut d, id)
+    if d.orchestration.reroutes.turn(id) != turn { return false }
+    match info {
+        .Some(i) => (i.pending_inputs ?? 0i64) == 0i64
+        .None => false
+    }
+}
+
+/// How the session goes whose status says nothing (state_of): how its last turn ended, or that it goes on after a usage
+/// limit or has yet to begin.
+pub fn state_at_end(mut d: gasho.daemon.Daemon, id: str, since: i64) -> SubState needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if after_limit(mut d, id) is .Some(s) { return s.copy_of() }
+    let said = match gasho.daemon.sessions.each_said_in(mut d, id, REPLIES) {
+        .Ok(s) => move s
+        .Err(e) => { return .Failed(e.clone()) }
+    }
+    let until_then: Option<str> = {
+        let copy: Vec<gasho.daemon.sessions.Said> = []
+        for m in said { copy.push(gasho.daemon.sessions.Said { id: m.id.clone(), role: m.role.clone(), text: m.text.clone(), at: m.at }) }
+        let all = gasho.daemon.sessions.joined(move copy)
+        if !all.is_empty() && all[all.len() - 1].role == "assistant" { .Some(all[all.len() - 1].text.clone()) } else { .None }
+    }
+    if was_refused(mut d, id) { return .Cut(REFUSED.clone(), until_then) }
+    if gasho.daemon.sessions.was_turn_cut(mut d, id) { return .Cut(CUT.clone(), until_then) }
+    if gasho.daemon.sessions.turn_error(mut d, id) is .Some(error) {
+        let why = "ターンがエラーで終わり、作業は終わっていません（エラー：${gasho.util.clip(error, MAX_ERROR)}）。reply があれば、エラーになるまでの途中の返答です。"
+        // Claude Code has the error as the last of what it said.
+        let own: Option<str> = match until_then {
+            .Some(t) => {
+                let trimmed = gasho.js.trim(error)
+                let left: str = if !trimmed.is_empty() && t.ends_with(trimmed) { t[0..(t.len() - trimmed.len())].clone() } else { t.clone() }
+                let left = gasho.js.trim_end(left).clone()
+                if left.is_empty() { .None } else { .Some(left) }
+            }
+            .None => .None
+        }
+        return .Cut(why, own)
+    }
+    state_by(said, since, gasho.time.now_ms())
+}
+
+/// orchestration_collect's answer, but for what git tells of the worktrees (the thread adds it). `unstarted`: the
+/// subtasks without a session, with why (none: still starting). `from`: how much of the reply was read before.
+pub fn told(found: Vec<GivenBy>, states: Vec<SubState>, unstarted: Vec<NoSession>, from: Option<u64>, changes: Vec<Option<gasho.json.Value>>, change_errors: Vec<Option<str>>) -> gasho.json.Value needs { std.sys.Clock } {
+    let replies: u64 = 0
+    for s in states {
+        match s {
+            .Done(_) => replies += 1
+            .Cut(_, r) => if r.is_some() { replies += 1 }
+            _ => {}
+        }
+    }
+    let share = REPLIES / (if replies == 0u64 { 1u64 } else { replies })
+    let each = if share > REPLY_AT_LEAST { share } else { REPLY_AT_LEAST }
+    let waits = false
+    for s in states { if s.is_waiting() { waits = true } }
+    let subtasks: Vec<gasho.json.Value> = []
+    for k in 0..found.len() {
+        let o = gasho.json.object_new()
+        o.set_str("session", found[k].info.session_id)
+        o.set("name", match found[k].info.name { .Some(n) => gasho.json.text(n), .None => gasho.json.Value.Null })
+        o.set("agent", gasho.proto.AgentKind.write(found[k].info.agent ?? gasho.proto.AgentKind.Claude))
+        o.set("model", match found[k].info.model { .Some(m) => gasho.json.text(m), .None => gasho.json.Value.Null })
+        if found[k].info.rerouted is .Some(r) { o.set("rerouted", passed(r)) }
+        let reply: Option<str> = .None
+        match states[k] {
+            .Working => o.set_str("status", "working")
+            .Waiting(reason) => {
+                o.set_str("status", "waiting")
+                o.set_str("reason", reason)
+            }
+            .Failed(error) => {
+                o.set_str("status", "failed")
+                o.set_str("error", error)
+            }
+            .Cut(why, until_then) => {
+                o.set_str("status", "failed")
+                o.set_str("error", why)
+                reply = until_then.clone()
+            }
+            .Done(all) => {
+                o.set_str("status", "done")
+                reply = .Some(all.clone())
+            }
+        }
+        if reply is .Some(r) {
+            let p = part_of(r, from, each, found[k].info.session_id)
+            o.set_str("reply", p.told)
+            if p.cut is .Some(c) { o.set_str("replyCut", c) }
+        }
+        if changes[k] is .Some(c) { o.set("changes", c.clone()) }
+        if change_errors[k] is .Some(e) { o.set_str("changesError", e) }
+        subtasks.push(move o)
+    }
+    for u in unstarted {
+        let o = gasho.json.object_new()
+        o.set_str("name", u.name)
+        match u.error {
+            .None => o.set_str("status", "working")
+            .Some(e) => {
+                o.set_str("status", "failed")
+                o.set_str("error", e)
+            }
+        }
+        subtasks.push(move o)
+    }
+    let answer = gasho.json.object_new()
+    answer.set("subtasks", gasho.json.Value.Arr(subtasks))
+    if waits {
+        answer.set_str("note", "確認待ちのものは、利用者が Gasho の画面で答えるまで進みません。利用者に伝えてください。ほかのサブタスクを待つなら、sessions にその ID だけを渡してください。")
+    }
+    answer
+}
+
+/// The models passed over until a subtask came to its own, for the session that gives it.
+pub fn passed(rerouted: Vec<gasho.proto.OrchestrationRerouted>) -> gasho.json.Value needs { std.sys.Clock } {
+    let all: Vec<gasho.json.Value> = []
+    for r in rerouted {
+        let o = gasho.json.object_new()
+        o.set("from", gasho.proto.OrchestrationModel.write(r.r#from))
+        o.set_str("reason", gasho.orchestration.reason_of(r.limit))
+        all.push(move o)
+    }
+    gasho.json.Value.Arr(all)
+}
+
+// ---- the models ---------------------------------------------------------------------------------------------------
+
+/// What the orchestration tools go by from their next call: what the person changed, over what Gasho has.
+pub fn on_settings(mut d: gasho.daemon.Daemon, move settings: gasho.proto.OrchestrationSettings) {
+    d.orchestration.guide = .Some(gasho.orchestration.Guide.new(move settings))
+}
+
+/// The settings are forgotten with the connection: the next one tells them again.
+pub fn forget_settings(mut d: gasho.daemon.Daemon) {
+    d.orchestration.guide = .None
+}
+
+pub fn guide_of(d: gasho.daemon.Daemon) -> gasho.orchestration.Guide {
+    match d.orchestration.guide {
+        .Some(g) => copy_guide(g)
+        .None => gasho.orchestration.Guide.default_guide()
+    }
+}
+
+priv fn copy_guide(g: gasho.orchestration.Guide) -> gasho.orchestration.Guide {
+    let profiles: Vec<gasho.proto.OrchestrationProfile> = []
+    for p in g.profiles { profiles.push(p.clone()) }
+    let roles: Vec<gasho.orchestration.Role> = []
+    for r in g.roles {
+        let candidates: Vec<gasho.proto.OrchestrationCandidate> = []
+        for c in r.candidates { candidates.push(c.clone()) }
+        roles.push(gasho.orchestration.Role { name: r.name.clone(), effort: r.effort, recommended: r.recommended.clone(), candidates: candidates })
+    }
+    gasho.orchestration.Guide {
+        profiles: profiles,
+        roles: roles,
+        limits: gasho.proto.OrchestrationDefaultsLimits { worker: g.limits.worker, commander: g.limits.commander },
+        commander: g.commander.clone(),
+    }
+}
+
+/// Claude Code is found and logged in here, and can be started.
+priv fn claude_can_launch(d: gasho.daemon.Daemon) -> bool {
+    d.sessions.can_launch && d.sessions.claude.is_some()
+}
+
+priv fn claude_available(d: gasho.daemon.Daemon) -> bool {
+    if !d.sessions.can_launch { return false }
+    match d.sessions.claude { .Some(c) => c.status == gasho.proto.AgentStatus.Available, .None => false }
+}
+
+/// The models a subtask can be started on now: those that the agents found and logged in here list, with their default
+/// accounts, and the API connections of Claude Code's.
+pub fn offered(d: gasho.daemon.Daemon) -> Vec<Offer> {
+    let out: Vec<Offer> = []
+    if claude_can_launch(d) {
+        if claude_available(d) {
+            match d.accounts.book.catalog(d.accounts.book.default_id(.Claude)) {
+                .Some(models) => {
+                    for m in models {
+                        let efforts: Vec<str> = []
+                        if m.effort_levels is .Some(levels) {
+                            for e in levels { efforts.push(gasho.proto.EffortLevel.name(e)) }
+                        }
+                        let default_effort: Option<str> = match m.resolved_model {
+                            .Some(id) => match gasho.sessions.model_catalog.default_effort(id) {
+                                .Some(e) => .Some(gasho.proto.EffortLevel.name(e))
+                                .None => .None
+                            }
+                            .None => .None
+                        }
+                        out.push(Offer { agent: .Claude, model: m.value.clone(), name: m.display_name.clone(), efforts: efforts, default_effort: default_effort })
+                    }
+                }
+                // Not read yet: the /model picker's, which take any effort level (Claude Code sets one they have).
+                .None => {
+                    let pro = match d.sessions.claude {
+                        .Some(c) => match c.subscription_type { .Some(s) => s == "pro", .None => false }
+                        .None => false
+                    }
+                    if d.sessions.models is .Some(picker) {
+                        for m in picker.options {
+                            if pro && m.id == "fable" { continue }
+                            out.push(Offer { agent: .Claude, model: m.id.clone(), name: m.name.clone(), efforts: gasho.orchestration.efforts() })
+                        }
+                    }
+                }
+            }
+            // It stands for another of them.
+            let kept: Vec<Offer> = []
+            for o in move out { if o.model != "default" { kept.push(move o) } }
+            out = move kept
+        }
+        let machine = d.accounts.book.machine(true, false, false)
+        if machine.claude is .Some(list) {
+            for a in list.accounts {
+                if a.api is .Some(api) {
+                    out.push(Offer { agent: .Claude, model: api.model.clone(), name: api.name.clone(), efforts: Vec.new(), account: .Some(a.id.clone()) })
+                }
+            }
+        }
+    }
+    for o in d.orchestration.other_models { out.push(o.copy_of()) }
+    out
+}
+
+/// `on` as it is offered, also by the name that Claude Code's sessions say their model as ("Opus 5.5"); when it is not
+/// offered, as far as it is known.
+pub fn offer_for(d: gasho.daemon.Daemon, on: gasho.proto.OrchestrationModel) -> Offer {
+    for o in offered(d) {
+        if o.agent == on.agent && o.account == on.account && (o.model == on.model || o.name == on.model) { return o.copy_of() }
+    }
+    Offer { agent: on.agent, name: on.model.clone(), model: on.model.clone(), efforts: Vec.new(), account: on.account.clone() }
+}
+
+/// The plan that a model offered draws on: none for one whose limits are not read.
+pub fn plan_of(d: gasho.daemon.Daemon, o: Offer) -> Option<Plan> {
+    if o.account.is_some() { return .None }
+    let agent: gasho.accounts.Agent = match o.agent {
+        .Claude => .Claude
+        .Codex => .Codex
+        .Antigravity => .Antigravity
+        _ => { return .None }
+    }
+    .Some(Plan { agent: agent, account: d.accounts.book.default_id(agent) })
+}
+
+pub fn limit_on(mut d: gasho.daemon.Daemon, o: Offer, from: i64) -> Option<gasho.proto.OrchestrationLimit> needs { std.sys.Clock } {
+    let plan = match plan_of(d, o) { .Some(p) => move p, .None => { return .None } }
+    d.orchestration.limits.on(plan, o.model, o.name, from, gasho.time.now_ms())
+}
+
+/// The effort level that `role` has for `offer` alone, if any: it goes before the role's.
+pub fn own_effort(role: gasho.orchestration.Role, offer: Offer) -> Option<gasho.proto.OrchestrationEffort> {
+    for c in role.candidates {
+        if offer.is(c) { return c.effort }
+    }
+    .None
+}
+
+/// The indexes in `offered` of the models to give work of `role` to, the best first.
+pub fn candidates(role: gasho.orchestration.Role, offered: Vec<Offer>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in role.candidates {
+        for i in 0..offered.len() {
+            if offered[i].is(c) {
+                out.push(i)
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn named(o: Offer) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set("agent", gasho.proto.AgentKind.write(o.agent))
+    m.set_str("model", o.model)
+    if o.account is .Some(a) { m.set_str("account", a) }
+    m
+}
+
+/// The limit that keeps each of `offered` from being used, for the sessions that stop at `from` percent.
+pub fn limits_of(mut d: gasho.daemon.Daemon, offered: Vec<Offer>, from: i64) -> Vec<Option<gasho.proto.OrchestrationLimit>> needs { std.sys.Clock } {
+    let out: Vec<Option<gasho.proto.OrchestrationLimit>> = []
+    for o in offered { out.push(limit_on(mut d, o, from)) }
+    out
+}
+
+/// orchestration_roster's answer. `limits`: of each offered, in their order.
+pub fn roster(guide: gasho.orchestration.Guide, offered: Vec<Offer>, limits: Vec<Option<gasho.proto.OrchestrationLimit>>) -> gasho.json.Value needs { std.sys.Clock } {
+    let models: Vec<gasho.json.Value> = []
+    for i in 0..offered.len() {
+        let m = named(offered[i])
+        m.set_str("name", offered[i].name)
+        let efforts: Vec<gasho.json.Value> = []
+        for e in offered[i].efforts { efforts.push(gasho.json.text(e)) }
+        m.set("efforts", gasho.json.Value.Arr(efforts))
+        let account: Option<str> = offered[i].account.clone()
+        if guide.profile(offered[i].agent, account, offered[i].model) is .Some(p) {
+            let tags: Vec<gasho.json.Value> = []
+            for t in p.tags { tags.push(gasho.json.text(t)) }
+            m.set("tags", gasho.json.Value.Arr(tags))
+            m.set_str("note", p.note)
+        }
+        let good_at: Vec<gasho.json.Value> = []
+        for r in guide.roles {
+            for c in candidates(r, offered) {
+                if offered[c].same(offered[i]) {
+                    good_at.push(gasho.json.text(r.name))
+                    break
+                }
+            }
+        }
+        m.set("roles", gasho.json.Value.Arr(good_at))
+        models.push(move m)
+    }
+    let roles: Vec<gasho.json.Value> = []
+    for r in guide.roles {
+        let all: Vec<gasho.json.Value> = []
+        for i in candidates(r, offered) {
+            let c = named(offered[i])
+            if own_effort(r, offered[i]) is .Some(e) { c.set("effort", gasho.proto.OrchestrationEffort.write(e)) }
+            if limits[i] is .Some(l) { c.set_str("limit", gasho.orchestration.reason_of(l)) }
+            all.push(move c)
+        }
+        let role = gasho.json.object_new()
+        role.set_str("role", r.name)
+        role.set("effort", gasho.proto.OrchestrationEffort.write(r.effort))
+        role.set("candidates", gasho.json.Value.Arr(all))
+        if r.recommended is .Some(levels) { role.set("recommended", gasho.proto.OrchestrationDefaultsRolesItemRecommended.write(levels)) }
+        roles.push(move role)
+    }
+    let o = gasho.json.object_new()
+    o.set("roles", gasho.json.Value.Arr(roles))
+    o.set("models", gasho.json.Value.Arr(models))
+    o.set("maxTasks", gasho.json.num(gasho.orchestration.MAX_TASKS.to_i64()))
+    o
+}
+
+/// `answer` with the agents whose models could not be read, if any.
+pub fn with_unread(move answer: gasho.json.Value, unread: Vec<gasho.json.Value>) -> gasho.json.Value {
+    if !unread.is_empty() {
+        let all: Vec<gasho.json.Value> = []
+        for u in unread { all.push(u.clone()) }
+        answer.set("unread", gasho.json.Value.Arr(all))
+    }
+    answer
+}
+
+// ---- which model ------------------------------------------------------------------------------------------------
+
+/// The session that gives the subtasks, and what it may do.
+pub struct Giver {
+    pub session_id: str
+    pub cwd: str
+    pub agent: gasho.proto.AgentKind
+    pub access: gasho.managed.Access
+    /// It is itself kept to what an agent of another kind may do.
+    pub foreign: bool
+    /// The subtask works in another folder than the session.
+    pub elsewhere: bool
+}
+
+pub fn Giver.copy_of(g: Giver) -> Giver {
+    Giver { session_id: g.session_id.clone(), cwd: g.cwd.clone(), agent: g.agent, access: g.access, foreign: g.foreign, elsewhere: g.elsewhere }
+}
+
+pub fn Giver.parent(g: Giver) -> gasho.proto.SessionParent {
+    gasho.proto.SessionParent { session_id: g.session_id.clone(), cwd: g.cwd.clone() }
+}
+
+pub fn Giver.keeps(g: Giver, isolation: gasho.managed.Isolation, agent: gasho.proto.AgentKind, base: Option<str>) -> gasho.managed.Subtask {
+    gasho.managed.Subtask {
+        access: g.access,
+        isolation: isolation,
+        foreign: g.foreign || agent != g.agent || g.elsewhere,
+        elsewhere: g.elsewhere,
+        base: base.clone(),
+        commander: false,
+    }
+}
+
+/// Whether the session may touch folders other than its own without asking: as confined as one started elsewhere would
+/// be (`foreign`, antigravity).
+pub fn Giver.leaves_its_folder(g: Giver) -> bool {
+    g.access == gasho.managed.Access.Auto && g.agent != gasho.proto.AgentKind.Antigravity && !g.foreign
+}
+
+pub fn held_to_its_folder(folder: str) -> str {
+    "このセッションの設定では、フォルダーの外を利用者の確認なしには触れないため、別のフォルダーの作業は任せられません（$folder）。変更が要るなら、そのリポジトリでオーケストレーションを On にしたセッションを起動するよう、利用者に頼んでください。調べものやレビューなら、folder を渡さず、指示文にパスを書いて試せます（このセッションと任せた先の設定によっては、読めないことがあります）。"
+}
+
+pub struct Pick {
+    pub offer: Offer
+    pub effort: Option<str> = .None
+    /// The level that the person fixed for the model or its role.
+    pub fixed: Option<str> = .None
+    pub rerouted: Vec<gasho.proto.OrchestrationRerouted>
+    /// The limit that a model asked for by name is near.
+    pub limit: Option<gasho.proto.OrchestrationLimit> = .None
+}
+
+priv fn levels() -> Vec<str> { ["none", "minimal", "low", "medium", "high", "xhigh", "max"] }
+
+/// antigravity.rs level_for: the level among `choices` nearest to `effort` of `order`.
+pub fn level_for(order: Vec<str>, effort: str, choices: Vec<str>) -> Option<str> {
+    if effort == "none" {
+        let off = order.contains("none".clone()) && choices.contains("none".clone())
+        return if off { .Some("none".clone()) } else { .None }
+    }
+    let wanted: u64 = 0
+    if effort == "max" {
+        wanted = order.len() - 1u64
+    } else {
+        let found = false
+        for i in 0..order.len() {
+            if order[i] == effort {
+                wanted = i
+                found = true
+                break
+            }
+        }
+        if !found { return .None }
+    }
+    // The nearest below (or the same), else the lowest it has.
+    let k = wanted + 1u64
+    while k > 0u64 {
+        k -= 1
+        if order[k] != "none" && choices.contains(order[k].clone()) { return .Some(order[k].clone()) }
+    }
+    for l in order {
+        if l != "none" && choices.contains(l.clone()) { return .Some(l.clone()) }
+    }
+    .None
+}
+
+/// The level nearest to `effort` that a model with `choices` has.
+pub fn nearest(effort: str, choices: Vec<str>) -> Option<str> {
+    match level_for(levels(), effort, choices) {
+        .Some(l) => .Some(l.clone())
+        .None => level_for(levels(), "minimal", choices)
+    }
+}
+
+priv fn effort_word(e: gasho.proto.OrchestrationEffort) -> Option<str> {
+    match e {
+        .Recommended => .None
+        .Unrecognized => .None
+        _ => .Some(gasho.proto.OrchestrationEffort.name(e))
+    }
+}
+
+fn none_left(role: str, limited: Vec<gasho.proto.OrchestrationRerouted>) -> str needs { std.sys.Clock } {
+    if limited.is_empty() {
+        return "役割「$role」の候補に、いま使えるモデルがありません。orchestration_roster で選んで、agent と model を渡してください。"
+    }
+    let first: Option<u64> = .None
+    for i in 0..limited.len() {
+        if limited[i].limit.resets_at is .Some(t) {
+            let sooner = match first { .Some(s) => t < (limited[s].limit.resets_at ?? 0i64), .None => true }
+            if sooner { first = .Some(i) }
+        }
+    }
+    let when: str = match first {
+        .Some(s) => "${gasho.orchestration.called(limited[s].r#from)}（${gasho.orchestration.local_time(limited[s].limit.resets_at ?? 0i64)}）"
+        .None => "分かりません".clone()
+    }
+    let reasons: Vec<str> = []
+    for r in limited { reasons.push("${gasho.orchestration.called(r.r#from)}：${gasho.orchestration.reason_of(r.limit)}") }
+    "役割「$role」の候補は、利用枠のため、いまどれも使えません。いちばん早くリセットされるのは $when です。${std.text.join(reasons, "。")}"
+}
+
+priv fn was_tried(tried: Vec<gasho.proto.OrchestrationModel>, o: Offer) -> bool {
+    for m in tried {
+        if m.agent == o.agent && m.account == o.account && m.model == o.model { return true }
+    }
+    false
+}
+
+priv fn of_agent(agent: Option<gasho.proto.AgentKind>, o: Offer) -> bool {
+    match agent { .Some(a) => a == o.agent, .None => true }
+}
+
+/// The model for `task` among those offered: the one it names, else the first candidate of its role (of its agent's,
+/// when it names one) that is not one of those `tried` nor under a usage limit. Its effort level is the one fixed for its
+/// role, else the one it asks for, else the one recommended for its role, else the model's own as far as it has to be
+/// asked for (Offer.default_effort).
+pub fn pick(mut d: gasho.daemon.Daemon, task: gasho.orchestration.Task, tried: Vec<gasho.proto.OrchestrationModel>) -> Result<Pick, str> needs { std.sys.Clock } {
+    let guide = guide_of(d)
+    let all = offered(d)
+    let from = guide.limits.worker
+    let role_at: Option<u64> = match task.role {
+        .Some(name) => match guide.role(name) {
+            .Some(i) => .Some(i)
+            .None => { return .Err("この役割はありません：$name（orchestration_roster の role から選んでください）") }
+        }
+        .None => .None
+    }
+    let rerouted: Vec<gasho.proto.OrchestrationRerouted> = []
+    let picked: Option<u64> = .None
+    if task.account is .Some(account) {
+        for i in 0..all.len() {
+            if of_agent(task.agent, all[i]) && all[i].account == .Some(account.clone()) {
+                picked = .Some(i)
+                break
+            }
+        }
+        if picked.is_none() { return .Err("この account のモデルは、いま使えません：$account") }
+    } else if task.model is .Some(model) {
+        let agent: gasho.proto.AgentKind = match task.agent {
+            .Some(a) => a
+            .None => { return .Err("model は、agent と一緒に渡してください。".clone()) }
+        }
+        for i in 0..all.len() {
+            if all[i].agent == agent && all[i].model == model && all[i].account.is_none() {
+                picked = .Some(i)
+                break
+            }
+        }
+        if picked.is_none() { return .Err("このモデルは、いま使えるモデルにありません：$model（orchestration_roster で確かめてください）") }
+    } else if role_at is .Some(r) {
+        let limited: Vec<gasho.proto.OrchestrationRerouted> = []
+        for i in candidates(guide.roles[r], all) {
+            let limit = limit_on(mut d, all[i], from)
+            if !of_agent(task.agent, all[i]) { continue }
+            match move limit {
+                .Some(l) => limited.push(gasho.proto.OrchestrationRerouted { r#from: model_of(all[i]), limit: l })
+                .None => {
+                    if was_tried(tried, all[i]) { continue }
+                    picked = .Some(i)
+                    break
+                }
+            }
+        }
+        if picked.is_none() {
+            let name = guide.roles[r].name.clone()
+            return .Err(none_left(name, limited))
+        }
+        for x in limited {
+            let was = false
+            for m in tried { if m.agent == x.r#from.agent && m.account == x.r#from.account && m.model == x.r#from.model { was = true } }
+            if !was { rerouted.push(gasho.proto.OrchestrationRerouted { r#from: copy_model(x.r#from), limit: x.limit.clone() }) }
+        }
+    } else {
+        return .Err("role か、agent と model を渡してください。".clone())
+    }
+    let offer = all[picked ?? 0u64].copy_of()
+    if task.effort is .Some(e) {
+        if !gasho.orchestration.efforts().contains(e.clone()) { return .Err("この effort はありません：$e（$LEVELS_NAMES のどれか）") }
+    }
+    let limit: Option<gasho.proto.OrchestrationLimit> = if task.by_role().is_none() { limit_on(mut d, offer, from) } else { .None }
+    if limit is .Some(l) {
+        if l.kind == gasho.proto.OrchestrationLimitKind.Reached {
+            return .Err("${gasho.orchestration.reason_of(l)}。モデルを指定した委譲なので、ほかのモデルには替えていません。リセットのあとに任せ直すか、ほかのモデルか役割を選んでください。")
+        }
+    }
+    let fixed: Option<str> = .None
+    let recommended: Option<str> = .None
+    if role_at is .Some(r) {
+        let level = own_effort(guide.roles[r], offer) ?? guide.roles[r].effort
+        fixed = effort_word(level)
+        if guide.roles[r].recommended is .Some(rec) {
+            recommended = .Some(gasho.proto.OrchestrationLevel.name(rec.effort))
+        }
+    }
+    let wanted: Option<str> = match fixed {
+        .Some(f) => .Some(f.clone())
+        .None => match task.effort {
+            .Some(e) => .Some(e.clone())
+            .None => match recommended {
+                .Some(r) => .Some(r.clone())
+                .None => offer.default_effort.clone()
+            }
+        }
+    }
+    let effort: Option<str> = match wanted {
+        .Some(w) => nearest(w, offer.efforts)
+        .None => .None
+    }
+    .Ok(Pick { offer: offer, effort: effort, fixed: fixed, rerouted: rerouted, limit: limit })
+}

@@ -1,0 +1,367 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Updates of gasho-daemon from Gasho (daemon/trial.rs): what the daemon tells the updater (the inputs still to type,
+// how to end) and the trial of a version an update started (serveOnTrial).
+//
+// A version on trial is confirmed once it has been up for TRIAL_MS after its start, and its hook server answers.
+// Until then a panic, a failure to start or a start that does not end in TRIAL_START_LIMIT ends it with why
+// (last-error.json), and its next start goes back to the version before (start_on_trial, which the command runs before
+// anything else); a stop (SIGTERM, a restart of the machine) is not a failure, and the next start tries it again.
+//
+// Rust's Arc<Updater> awaits its work; here the updater lives on the main thread, which threads report to, and the
+// waits are timers of the loop ("updates.*"). A panic of Blood traps the process, so it cannot be recorded with why:
+// the next start still goes back (start_on_trial counts the starts).
+
+namespace gasho.daemon.updates
+
+/// The file in the state folder where an older gasho-daemon kept the release channel the Gasho server said last.
+/// There is no channel now (4rtofl/Gasho.Daemon#343): it is removed, unread.
+pub const OLD_CHANNEL_FILE: str = "release-channel"
+
+/// How long after starting the folders of versions no longer used are removed (see Updater::prune_with).
+pub const PRUNE_VERSIONS_MS: u64 = 120000
+/// How long a version on trial may take to start: past it, the start is taken to hang.
+pub const TRIAL_START_LIMIT_MS: u64 = 300000
+/// How long an update waits for the inputs still to be typed, before it gives up.
+const WAIT_INPUTS_MS: u64 = 300000
+const WAIT_POLL_MS: u64 = 1000
+/// How long the hook server of a version on trial has to answer.
+const TRIAL_ANSWER_MS: u64 = 10000
+
+pub struct State {
+    /// Before `start_updates` (and in the tests of the daemon's other parts): one that cannot be updated, not `started`.
+    pub updater: gasho.selfupdate.Updater
+    pub started: bool = false
+    /// The update that waits for the inputs still to be typed: its version and until when.
+    pub waiting: Option<Waiting> = .None
+    /// The version on trial whose hook server is being asked.
+    pub asking: bool = false
+    /// The process ends with this code once what is being handled is done.
+    pub quit: Option<u8> = .None
+    /// What the Gasho server is told of updates: the updater's info as it is now, or as from a clone without one.
+    pub info: gasho.proto.DaemonUpdateInfo
+}
+
+pub struct Waiting {
+    pub version: str
+    pub until: u64
+    /// The step "wait" has been told.
+    pub said: bool
+}
+
+pub fn new() -> State {
+    let setup = gasho.selfupdate.UpdateSetup { install: gasho.install.Install.Repo { program: "".clone() }, layout: gasho.install.layout_in(""), service: false, service_file: .None }
+    State { updater: gasho.selfupdate.new_updater(move setup, "", "", "", 0i64), info: gasho.selfupdate.repo_info() }
+}
+
+/// What the threads of this part post back (gasho.daemon.Event.Updates).
+pub enum Event {
+    /// The version is installed; it is being checked now.
+    Checking { version: str }
+    /// install_and_check ended: why it failed, or None.
+    Installed { version: str, error: Option<str> }
+    /// The hook server of the version on trial answered (None), or why not.
+    TrialAnswered { problem: Option<str> }
+}
+
+/// Removes what an older gasho-daemon kept of the release channel.
+pub fn forget_channel(state_dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let files: Vec<str> = [OLD_CHANNEL_FILE.clone(), "$OLD_CHANNEL_FILE.tmp"]
+    for file in files {
+        match try std.sys.Fs.remove(gasho.util.join(state_dir, file)) {
+            .Ok(_) => gasho.util.log("removed $file: there is no release channel now")
+            .Err(e) => if !gasho.fsx.not_found(e) { gasho.util.log("could not remove $file: ${gasho.fsx.rust_error(e.kind)}") }
+        }
+    }
+}
+
+/// The setup of this process: how it was installed and runs.
+pub fn this_setup() -> gasho.selfupdate.UpdateSetup needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let layout = gasho.install.layout_of()
+    let install = gasho.install.this_install(layout)
+    let service_file: Option<str> = match install {
+        .Managed { .. } => gasho.setup.service_file(gasho.util.home_dir())
+        .Repo { .. } => .None
+    }
+    gasho.selfupdate.UpdateSetup { install: install, layout: layout, service: gasho.selfupdate.run_as_service(), service_file: service_file }
+}
+
+/// Makes the updater, with how this gasho-daemon was installed and runs, and reads its state (Updater.load).
+pub fn start_updates(mut d: gasho.daemon.Daemon, move setup: gasho.selfupdate.UpdateSetup) needs { std.sys.Fs, gasho.c.C, std.sys.Clock, std.mem.Arena } {
+    let trial_ms = gasho.selfupdate.trial_ms_of(gasho.c.env("GASHO_DAEMON_PROBATION_MS"))
+    let u = gasho.selfupdate.new_updater(move setup, gasho.daemon.DAEMON_VERSION, gasho.selfupdate.node_of(), gasho.install.releases_base(), trial_ms)
+    u.load(gasho.time.now_ms())
+    d.updates.info = u.info()
+    d.updates.updater = move u
+    d.updates.started = true
+}
+
+/// Before the daemon starts: on trial, a start that takes too long ends it with why. Not on trial, the service's file
+/// of the form before is rewritten (Updater::settle_service), and the folders of versions no longer used are removed a
+/// while later.
+pub fn begin_trial(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if !d.updates.started { return }
+    if !d.updates.updater.on_trial() {
+        d.updates.updater.settle_service()
+        gasho.rt.after(mut l, "updates.prune", "", PRUNE_VERSIONS_MS, 0u64)
+        return
+    }
+    gasho.util.log("on trial: confirmed ${(d.updates.updater.trial_ms + 500) / 1000} s after it has started, if all is well")
+    gasho.rt.after(mut l, "updates.limit", "", TRIAL_START_LIMIT_MS, 0u64)
+}
+
+/// The daemon has started: on trial, it is confirmed once it has been up for a while and its hook server answers.
+pub fn trial_started(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Clock } {
+    if !d.updates.updater.on_trial() { return }
+    let ms = d.updates.updater.trial_ms
+    gasho.rt.cancel(mut l, "updates.limit", "")
+    gasho.rt.after(mut l, "updates.confirm", "", if ms > 0 { ms.to_u64() } else { 0u64 }, 0u64)
+}
+
+/// Why this version is ending on trial goes to last-error.json, for the version before to show once it has gone back.
+priv fn record(d: gasho.daemon.Daemon, why: str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    d.updates.updater.record_failure(why, gasho.time.now_ms())
+}
+
+/// The daemon could not start. Returns how gasho-daemon ends.
+pub fn failed_to_start(d: gasho.daemon.Daemon, why: str) -> u8 needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    record(d, why)
+    1u8
+}
+
+/// On trial, why it fails: recorded, said on stderr, and the daemon ends with 1.
+priv fn fail_trial(mut d: gasho.daemon.Daemon, why: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    record(d, why)
+    std.sys.Stdio.eprintln("${gasho.time.iso(gasho.time.now_ms())} [gasho-daemon] stopped on trial: $why")
+    d.updates.quit = .Some(1u8)
+}
+
+/// A stop by the service manager, kill or Ctrl+C.
+pub fn stopping(d: gasho.daemon.Daemon) needs { std.sys.Fs, gasho.c.C } {
+    d.updates.updater.stopped_on_trial()
+}
+
+/// Reads what the Gasho server is told of updates anew, and tells it.
+priv fn changed(mut d: gasho.daemon.Daemon) needs { gasho.c.C } {
+    if d.updates.started { d.updates.info = d.updates.updater.info() }
+    gasho.daemon.sessions.emit_capabilities(mut d)
+}
+
+/// The server's daemon.update, answered with whether it began.
+pub fn on_update_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, request_id: str, version: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Process, gasho.native.Native, std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let result = start_update(mut d, mut l, version)
+    d.hub.send(gasho.proto.DaemonToHub.CommandResult(gasho.proto.DaemonToHubCommandResult { request_id: request_id.clone(), result: result }))
+}
+
+/// A failure to start, before the daemon has its updater: on trial as the service, why goes to last-error.json.
+pub fn record_start_failure(why: str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if !gasho.selfupdate.run_as_service() { return }
+    let layout = gasho.install.layout_of()
+    let managed = match gasho.install.this_install(layout) { .Managed { .. } => true, .Repo { .. } => false }
+    if managed { gasho.selfupdate.record_failure(layout, gasho.daemon.DAEMON_VERSION, why, gasho.time.now_ms()) }
+}
+
+/// Where the versions are (daemon.status `home`).
+pub fn home(d: gasho.daemon.Daemon) -> Option<str> {
+    if d.updates.started { .Some(d.updates.updater.setup.layout.root.clone()) } else { .None }
+}
+
+/// Inputs still to be typed into sessions, the one being typed included: they are not kept over a restart.
+/// (Those waiting for Codex's and the other agents' threads count too once those agents are ported.)
+pub fn inputs_to_type(d: gasho.daemon.Daemon) -> u64 {
+    let n = d.sessions.launch.flushing.len()
+    for i in 0..d.sessions.managed.list.len() {
+        // A hibernated session's inputs are saved with it, unless it is coming back and they are about to be typed.
+        let id = d.sessions.managed.list[i].session_id.clone()
+        if d.sessions.managed.list[i].hibernated.is_some() && !gasho.daemon.sessions.is_waking(d, id) { continue }
+        n += d.sessions.managed.pending_inputs(id)
+    }
+    n
+}
+
+/// What the thread of an update is given.
+priv struct Job {
+    job: gasho.selfupdate.Installing
+    post: gasho.rt.Post<gasho.daemon.Event>
+}
+
+priv fn install_thread(move j: Job) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    provide { std.mem.Arena } {
+        let Job { job, post } = move j
+        let version = job.version.clone()
+        let lost: Option<str> = .None
+        let result = try {
+            gasho.selfupdate.install_and_check(job, || {
+                let _ = gasho.rt.send(post, gasho.daemon.Event.Updates(Event.Checking { version: version.clone() }), { move e => gasho.daemon.drop_event(move e) })
+            })?
+        }
+        let error: Option<str> = match result {
+            .Ok(_) => .None
+            .Err(e) => .Some(e.message.clone())
+        }
+        let _ = gasho.rt.send(post, gasho.daemon.Event.Updates(Event.Installed { version: version.clone(), error: error }), { move e => gasho.daemon.drop_event(move e) })
+        gasho.rt.done(move post)
+    }
+}
+
+priv fn lost_job(move j: Job) {
+    let Job { job, post } = move j
+    let _ = job
+    gasho.rt.done(move post)
+}
+
+priv struct Ask {
+    socket: str
+    post: gasho.rt.Post<gasho.daemon.Event>
+}
+
+/// Asks the hook server on its socket (any answer counts). Not on the port, where another program may answer.
+/// GET / on the hooks' socket, through the C calls: this thread may not reach std.sys.Unix. Whether an answer came.
+priv fn answers(socket: str) -> bool needs { gasho.c.C, std.sys.Clock } {
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), 5000u64)
+    if fd < 0 { return false }
+    let fd32 = fd.to_i32()
+    if !gasho.tn.write_all(fd32, std.bytes.of_str("GET / HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")) {
+        gasho.c.C.fd_close(fd32)
+        return false
+    }
+    let end = std.sys.Clock.now() + 10000000000u64
+    let buf = Vec.filled<u8>(4096, 0)
+    let out = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < end {
+        let fds: Vec<i32> = [fd32]
+        let events: Vec<i32> = [gasho.tn.READ]
+        let _ = gasho.c.C.poll(fds, mut events, 100i64)
+        if events[0] == 0 { continue }
+        let n = gasho.c.C.fd_read(fd32, mut buf)
+        if n <= 0 { break }
+        out.push_bytes(buf[0..n.to_u64()])
+        if gasho.http.find_head_end(out.view_of()).is_some() { break }
+    }
+    gasho.c.C.fd_close(fd32)
+    gasho.http.find_head_end(out.view_of()).is_some()
+}
+
+priv fn ask_thread(move a: Ask) needs { gasho.c.C, std.sys.Clock } {
+    let Ask { socket, post } = move a
+    let problem: Option<str> = if answers(socket) { .None } else { .Some("hooks の待ち受け（$socket）が答えませんでした：接続できないか、答えがありません") }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Updates(Event.TrialAnswered { problem: problem }), { move e => gasho.daemon.drop_event(move e) })
+    gasho.rt.done(move post)
+}
+
+priv fn lost_ask(move a: Ask) {
+    let Ask { socket, post } = move a
+    let _ = socket
+    gasho.rt.done(move post)
+}
+
+/// daemon.update: begins an update to `version`.
+pub fn start_update(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, version: str) -> gasho.proto.CommandResult needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Process, gasho.native.Native, std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let result = d.updates.updater.start(version, gasho.time.now_ms())
+    if result.ok {
+        let job = Job { job: d.updates.updater.installing(version), post: gasho.rt.post(l) }
+        if !gasho.rt.spawn(mut l, move job, { move j => install_thread(move j) }, { move j => lost_job(move j) }) {
+            d.updates.updater.fail_update(version, "could not start a thread", gasho.time.now_ms())
+        }
+    }
+    changed(mut d)
+    result
+}
+
+/// The inputs are typed: switches to the version and ends in EXIT_DELAY_MS.
+priv fn switch_if_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let (version, until, said) = match d.updates.waiting {
+        .Some(w) => (w.version.clone(), w.until, w.said)
+        .None => { return }
+    }
+    let n = inputs_to_type(d)
+    if n > 0 && std.sys.Clock.now() < until {
+        if !said {
+            d.updates.updater.step(version, .Wait, gasho.time.now_ms())
+            d.updates.waiting = .Some(Waiting { version: version.clone(), until: until, said: true })
+            changed(mut d)
+        }
+        gasho.rt.after(mut l, "updates.wait", "", WAIT_POLL_MS, 0u64)
+        return
+    }
+    d.updates.waiting = .None
+    if n > 0 {
+        d.updates.updater.fail_update(version, gasho.selfupdate.waiting_too_long(n), gasho.time.now_ms())
+    } else {
+        match try { d.updates.updater.switch_over(version, gasho.time.now_ms())? } {
+            .Ok(_) => gasho.rt.after(mut l, "updates.exit", "", gasho.selfupdate.EXIT_DELAY_MS, 0u64)
+            .Err(e) => d.updates.updater.fail_update(version, e.message, gasho.time.now_ms())
+        }
+    }
+    changed(mut d)
+}
+
+pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    match move e {
+        .Checking { version } => {
+            d.updates.updater.step(version, .Check, gasho.time.now_ms())
+            changed(mut d)
+        }
+        .Installed { version, error } => {
+            match error {
+                .Some(why) => {
+                    d.updates.updater.fail_update(version, why, gasho.time.now_ms())
+                }
+                .None => {
+                    d.updates.waiting = .Some(Waiting { version: version.clone(), until: std.sys.Clock.now() + WAIT_INPUTS_MS * 1000000u64, said: false })
+                }
+            }
+            changed(mut d)
+            switch_if_ready(mut d, mut l)
+        }
+        .TrialAnswered { problem } => {
+            if !d.updates.asking { return }
+            d.updates.asking = false
+            gasho.rt.cancel(mut l, "updates.answer", gasho.hooks.socket_of(d.cfg.state_dir, d.cfg.hook_port))
+            match problem {
+                .Some(why) => fail_trial(mut d, why)
+                .None => confirm(mut d, mut l)
+            }
+        }
+    }
+}
+
+priv fn confirm(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if d.updates.updater.confirm(gasho.time.now_ms()) {
+        d.updates.updater.settle_service()
+        gasho.rt.after(mut l, "updates.prune", "", PRUNE_VERSIONS_MS, 0u64)
+    }
+    changed(mut d)
+}
+
+/// A timer of this part ("updates.").
+pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str) needs { std.sys.Unix, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    if name == "updates.prune" {
+        let processes = gasho.selfupdate.list_processes()
+        if processes is .Some(ps) {
+            if !d.updates.updater.prune_with(ps, gasho.time.now_ms()).is_empty() { changed(mut d) }
+        }
+    } else if name == "updates.limit" {
+        fail_trial(mut d, "起動が${TRIAL_START_LIMIT_MS / 60000}分のうちに終わりませんでした。")
+    } else if name == "updates.confirm" {
+        let socket = gasho.hooks.socket_of(d.cfg.state_dir, d.cfg.hook_port)
+        d.updates.asking = true
+        let ask = Ask { socket: socket.clone(), post: gasho.rt.post(l) }
+        if !gasho.rt.spawn(mut l, move ask, { move a => ask_thread(move a) }, { move a => lost_ask(move a) }) {
+            d.updates.asking = false
+            fail_trial(mut d, "hooks の待ち受け（$socket）が答えませんでした：could not start a thread")
+            return
+        }
+        gasho.rt.after(mut l, "updates.answer", socket, TRIAL_ANSWER_MS, 0u64)
+    } else if name == "updates.answer" {
+        if !d.updates.asking { return }
+        d.updates.asking = false
+        fail_trial(mut d, "hooks の待ち受け（${gasho.hooks.socket_of(d.cfg.state_dir, d.cfg.hook_port)}）が答えませんでした：deadline has elapsed")
+    } else if name == "updates.wait" {
+        switch_if_ready(mut d, mut l)
+    } else if name == "updates.exit" {
+        d.updates.quit = .Some(gasho.selfupdate.UPDATE_EXIT_CODE.to_u8())
+    }
+}

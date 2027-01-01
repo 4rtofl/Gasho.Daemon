@@ -1,0 +1,255 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of hooks.rs of `hooks install`: what it writes into Claude Code's settings, and the way back to the HTTP
+// hooks when `current` goes to a version without `hooks relay`.
+
+namespace gasho.hooks
+
+priv fn parsed(text: str) -> gasho.json.Value {
+    gasho.json.parse(text) catch { _ => gasho.json.Value.Null }
+}
+
+priv fn at(v: gasho.json.Value, key: str) -> gasho.json.Value { v.get(key) ?? gasho.json.Value.Null }
+
+priv fn nth(v: gasho.json.Value, i: u64) -> gasho.json.Value {
+    match v {
+        .Arr(a) => if i < a.len() { a[i].clone() } else { gasho.json.Value.Null }
+        _ => gasho.json.Value.Null
+    }
+}
+
+priv fn len_of(v: gasho.json.Value) -> u64 {
+    match v {
+        .Arr(a) => a.len()
+        _ => 0u64
+    }
+}
+
+priv fn text_of(file: str) -> str needs { std.sys.Fs } { gasho.fsx.read_text(file) ?? "".clone() }
+
+priv fn installed(file: str, program: str, port: u16) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    match try { install_hooks(file, program, port)? } {
+        .Ok(b) => b.clone()
+        .Err(e) => "error: ${e.message}"
+    }
+}
+
+priv fn events(text: str, port: u16, form: HookForm) -> str {
+    std.text.join(installed_hook_events(text, port, form), " ")
+}
+
+priv fn put_command(event: str, command: str, mut o: gasho.json.Value) {
+    let h = gasho.json.object_new()
+    h.set_str("type", "command")
+    h.set_str("command", command)
+    let g = gasho.json.object_new()
+    g.set("hooks", gasho.json.Value.Arr([h]))
+    o.set(event, gasho.json.Value.Arr([g]))
+}
+
+priv fn of(url: str, session: str) -> str needs { std.sys.Fs } {
+    let s: Option<str> = if session.is_empty() { .None } else { .Some(session.clone()) }
+    relay_socket(url, s, "/state") ?? "none".clone()
+}
+
+test "the relays URL names the socket it goes to" {
+    provide { std.sys.SystemFs } {
+        let default = "/state/hooks-7741.sock"
+        assert of("http://127.0.0.1:7741/hooks", "") == default
+        assert of("http://127.0.0.1:7741/hooks", "/other/hooks-7741.sock") == "/other/hooks-7741.sock"
+        assert of("http://127.0.0.1:7741/hooks", "/other/hooks-7811.sock") == default
+        assert of("http://127.0.0.1:x/hooks", "") == "none"
+        assert of("https://example.com/hooks", "") == "none"
+    }
+}
+
+// hooks.test.ts:152
+test "installed hook events lists the events sent to Gasho so an install without PermissionRequest can be told apart" {
+    let program = "/h/d/current/gasho-daemon"
+    let relay = "{\"type\":\"command\",\"command\":${gasho.json.write(gasho.json.Value.Str(relay_command(program, 7741u16)))}}"
+    let other_port = gasho.json.write(gasho.json.Value.Str(relay_command(program, 7811u16)))
+    let http = "{\"type\":\"http\",\"url\":\"http://127.0.0.1:7741/hooks\"}"
+    let text = "{\"hooks\":{\"Stop\":[{\"hooks\":[$relay]}],\"PreToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"x\"}]}],\"Notification\":[{\"hooks\":[$relay]}],\"PostToolUse\":[{\"hooks\":[$http]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":$other_port}]}]}}"
+    assert events(text, 7741u16, .Command) == "Stop Notification"
+    assert events(text, 7741u16, .Http) == "PostToolUse"
+    let o = gasho.json.object_new()
+    o.set("hooks", hooks_config(program, 7741u16))
+    assert events(gasho.json.write(o), 7741u16, .Command).contains("PermissionRequest")
+    assert installed_hook_events("not json", 7741u16, .Command).is_empty()
+}
+
+test "hooks config runs the relay with no secret in it" {
+    let c = hooks_config("/h/it's/gasho-daemon", 7741u16)
+    assert gasho.json.write(at(c, "Stop")) == "[{\"hooks\":[{\"type\":\"command\",\"command\":\"'/h/it'\\\\''s/gasho-daemon' 'hooks' 'relay' 'http://127.0.0.1:7741/hooks'\",\"timeout\":5}]}]"
+    assert nth(at(nth(at(c, "PermissionRequest"), 0u64), "hooks"), 0u64).i64_at("timeout") == .Some(3600i64)
+    if c is .Obj(o) {
+        let events: Vec<str> = []
+        for e in HOOK_EVENTS { events.push(e.clone()) }
+        assert std.text.join(gasho.js.keys(o), " ") == std.text.join(events, " ")
+    } else {
+        assert false
+    }
+}
+
+test "install hooks replaces Gashos own HTTP ones too and keeps the rest" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-hk-")?
+        defer t.close() catch { _ => {} }
+        let built = "/src/Gasho.Daemon/target/release/gasho-daemon"
+        let now = "/h/d/current/gasho-daemon"
+        // No file yet, nor its folder: written without a backup.
+        let file = gasho.util.join(t.path(), ".claude/settings.json")
+        assert installed(file, built, 7741u16) == ""
+        let first = text_of(file)
+        assert first.starts_with("{\n  \"hooks\": {\n    \"SessionEnd\": [")
+        assert first.ends_with("}\n")
+        assert installed_hook_events(first, 7741u16, .Command).len() == 9
+        assert installed_hook_events(first, 7742u16, .Command).is_empty()
+        // Someone else's hooks and setting stay; Gasho's earlier ones are replaced, not added to.
+        let v = parsed(first)
+        v.set_str("model", "opus")
+        let hooks = at(v, "hooks")
+        let done = parsed("{\"hooks\":[{\"type\":\"command\",\"command\":\"say done\"}]}")
+        let stop = at(hooks, "Stop")
+        hooks.set("Stop", gasho.json.Value.Arr([done, nth(stop, 0u64)]))
+        hooks.set("PermissionRequest", parsed("[{\"hooks\":[{\"type\":\"http\",\"url\":\"http://127.0.0.1:7741/hooks\",\"timeout\":3600,\"headers\":{\"x-gasho-secret\":\"s3\"}}]}]"))
+        let pre = at(hooks, "PreToolUse")
+        hooks.set("PreToolUse", gasho.json.Value.Arr([nth(pre, 0u64), parsed("{\"hooks\":[{\"type\":\"http\",\"url\":\"http://127.0.0.1:7741/hooks\"}]}")]))
+        v.set("hooks", hooks)
+        let written = gasho.js.stringify_pretty(v)
+        std.sys.write_text(file, written)?
+        let backup = installed(file, now, 7741u16)
+        assert backup.contains("settings.json.gasho-backup-")
+        assert text_of(backup) == written
+        let text = text_of(file)
+        let after = parsed(text)
+        assert after.str_at("model") == .Some("opus".clone())
+        let stop = at(at(after, "hooks"), "Stop")
+        assert len_of(stop) == 2
+        assert nth(at(nth(stop, 0u64), "hooks"), 0u64).str_at("command") == .Some("say done".clone())
+        assert nth(at(nth(stop, 1u64), "hooks"), 0u64).str_at("command") == .Some(relay_command(now, 7741u16))
+        let ours = hooks_config(now, 7741u16)
+        for event in HOOK_EVENTS {
+            let groups = at(at(after, "hooks"), event)
+            let from: u64 = if event == "Stop" { 1u64 } else { 0u64 }
+            let want = at(ours, event)
+            assert len_of(groups) - from == len_of(want)
+            for i in 0..len_of(want) {
+                assert gasho.json.write(nth(groups, i + from)) == gasho.json.write(nth(want, i))
+            }
+        }
+        assert installed_hook_events(text, 7741u16, .Http).is_empty()
+        assert !text.contains("s3")
+    }
+}
+
+test "relay programs gives the program of each relays hook unquoted" {
+    let v = gasho.json.object_new()
+    v.set("hooks", hooks_config("/h/it's/gasho-daemon", 7741u16))
+    let hooks = at(v, "hooks")
+    hooks.set("Stop", at(hooks_config("/other/gasho-daemon", 7741u16), "Stop"))
+    hooks.set("Notification", at(hooks_config("/third", 7742u16), "Notification"))
+    v.set("hooks", hooks)
+    assert std.text.join(relay_programs(gasho.json.write(v), 7741u16), " ") == "/h/it's/gasho-daemon /other/gasho-daemon"
+    let h = gasho.json.object_new()
+    h.set("hooks", http_hooks_config(7741u16, .None))
+    assert relay_programs(gasho.json.write(h), 7741u16).is_empty()
+    assert relay_programs("not json", 7741u16).is_empty()
+}
+
+/// A folder of `versions` with a gasho-daemon that prints `usage` as its usage, as `help` makes it.
+priv fn version_with(dir: str, usage: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let program = gasho.install.binary_in(dir)
+    gasho.fsx.make_dirs(gasho.util.parent(program), 0o777u32) catch { _ => {} }
+    gasho.testhost.write_program(program, "#!/bin/sh\ncat >&2 <<'EOF'\n$usage\nEOF\nexit 1\n")
+}
+
+test "a version relays when its usage lists hooks relay" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-hk-")?
+        defer t.close() catch { _ => {} }
+        let a = gasho.util.join(t.path(), "a")
+        version_with(a, "  hooks install [--settings FILE]\n  hooks relay URL   pass a hook")
+        assert version_relays(a)
+        // 1.11 and before.
+        let b = gasho.util.join(t.path(), "b")
+        version_with(b, "  hooks install [--settings FILE]")
+        assert !version_relays(b)
+        // The TypeScript one (no gasho-daemon in the folder), or none.
+        assert !version_relays(gasho.util.join(t.path(), "none"))
+    }
+}
+
+priv fn back(file: str, port: u16) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    match try { hooks_back_to_http(file, port, .Some("s3".clone()))? } {
+        .Ok(b) => b ?? "none".clone()
+        .Err(e) => "error: ${e.message}"
+    }
+}
+
+test "hooks back to HTTP puts the HTTP ones with the secret in place of the relays and keeps the rest" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-hk-")?
+        defer t.close() catch { _ => {} }
+        // Kept with dotfiles: the link stays, the file it links to is written.
+        let real = gasho.util.join(t.path(), "dotfiles-settings.json")
+        let file = gasho.util.join(t.path(), "settings.json")
+        std.sys.Fs.symlink(real, file)?
+        assert back(file, 7741u16) == "none"
+        let _ = installed(file, "/h/d/current/gasho-daemon", 7741u16)
+        let v = parsed(text_of(file))
+        v.set_str("model", "opus")
+        let hooks = at(v, "hooks")
+        let done = parsed("{\"hooks\":[{\"type\":\"command\",\"command\":\"say done\"}]}")
+        hooks.set("Stop", gasho.json.Value.Arr([done, nth(at(hooks, "Stop"), 0u64)]))
+        v.set("hooks", hooks)
+        let written = gasho.js.stringify_pretty(v)
+        std.sys.write_text(real, written)?
+        let backup = back(file, 7741u16)
+        assert text_of(backup) == written
+        assert std.sys.Fs.stat(file)?.kind == .Symlink
+        let text = text_of(real)
+        let after = parsed(text)
+        assert after.str_at("model") == .Some("opus".clone())
+        assert nth(at(nth(at(at(after, "hooks"), "Stop"), 0u64), "hooks"), 0u64).str_at("command") == .Some("say done".clone())
+        let http = http_hooks_config(7741u16, .Some("s3".clone()))
+        assert gasho.json.write(at(http, "Stop")).contains("\"x-gasho-secret\":\"s3\"")
+        for event in HOOK_EVENTS {
+            let groups = at(at(after, "hooks"), event)
+            let from: u64 = if event == "Stop" { 1u64 } else { 0u64 }
+            let want = at(http, event)
+            assert len_of(groups) - from == len_of(want)
+            for i in 0..len_of(want) {
+                assert gasho.json.write(nth(groups, i + from)) == gasho.json.write(nth(want, i))
+            }
+        }
+        assert installed_hook_events(text, 7741u16, .Command).is_empty()
+        // HTTP ones already: nothing to do, and no backup.
+        assert back(file, 7741u16) == "none"
+    }
+}
+
+// Gone back (or updated) to a version without `hooks relay`: its hooks would fail at each hook, so they are the HTTP ones
+// again; to one with it, they stay.
+test "the hooks go back to HTTP when current goes to a version without the relay" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-hk-")?
+        defer t.close() catch { _ => {} }
+        let layout = gasho.install.layout_in(t.path())
+        version_with(gasho.install.version_dir(layout, "1.11.2"), "  hooks install [--settings FILE]")
+        version_with(gasho.install.version_dir(layout, "1.12.0"), "  hooks relay URL")
+        let file = gasho.util.join(t.path(), "settings.json")
+        let _ = installed(file, gasho.install.binary_in(layout.current), 7741u16)
+        match try { gasho.selfupdate.switch_to(layout, "1.12.0")? } { .Ok(_) => {}, .Err(_) => assert false }
+        fit_hooks(layout, file, 7741u16, .None)
+        assert installed_hook_events(text_of(file), 7741u16, .Command).len() == 9
+        match try { gasho.selfupdate.switch_to(layout, "1.11.2")? } { .Ok(_) => {}, .Err(_) => assert false }
+        fit_hooks(layout, file, 7741u16, .Some("s3".clone()))
+        let text = text_of(file)
+        assert installed_hook_events(text, 7741u16, .Command).is_empty()
+        assert installed_hook_events(text, 7741u16, .Http).len() == 9
+        assert text.contains("s3")
+    }
+}
