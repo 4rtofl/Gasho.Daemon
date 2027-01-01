@@ -1,0 +1,180 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// wasmtime through wasm-shim/ (../../wasm-shim/include/gasho_wasm.h): the calls, and the events read as values.
+
+namespace gasho.wasm
+
+pub shareable extern service Shim {
+    fn host_new(config: [u8]) -> u64 = "gsw_host_new"
+    fn host_free(h: u64) = "gsw_host_free"
+    fn event_fd(h: u64) -> i32 = "gsw_event_fd"
+    fn next_len(h: u64) -> u64 = "gn_shim_next"
+    fn result_copy(mut out: [u8]) -> u64 = "gn_result_copy"
+    fn compile(h: u64, tag: u64, wasm: [u8]) -> i32 = "gsw_compile"
+    fn load_file(h: u64, path: std.ffi.CStr) -> u64 = "gsw_component_load_file"
+    fn serialize_len(h: u64, component: u64) -> u64 = "gn_shim_serialize"
+    fn info_len(h: u64, component: u64) -> u64 = "gn_shim_info"
+    fn component_free(h: u64, component: u64) = "gsw_component_free"
+    fn key_len(h: u64) -> u64 = "gn_shim_key"
+    fn error_len() -> u64 = "gn_shim_error"
+    fn instantiate(h: u64, component: u64, config: [u8]) -> u64 = "gsw_instantiate"
+    fn call(h: u64, inst: u64, call: u64, iface: std.ffi.CStr, func: std.ffi.CStr, args: [u8], limit_ms: u64) -> i32 = "gsw_call"
+    fn drop_resource(h: u64, inst: u64, call: u64, handle: u64) -> i32 = "gsw_drop"
+    fn reply(h: u64, inst: u64, req: u64, value: [u8]) -> i32 = "gsw_reply"
+    fn reply_trap(h: u64, inst: u64, req: u64, message: std.ffi.CStr) -> i32 = "gsw_reply_trap"
+    fn stream_new(h: u64, inst: u64) -> u64 = "gsw_stream_new"
+    fn stream_write(h: u64, inst: u64, stream: u64, data: [u8]) -> i32 = "gsw_stream_write"
+    fn stream_close(h: u64, inst: u64, stream: u64) -> i32 = "gsw_stream_close"
+    fn stream_ack(h: u64, inst: u64, stream: u64) -> i32 = "gsw_stream_ack"
+    fn stream_drop(h: u64, inst: u64, stream: u64) -> i32 = "gsw_stream_drop"
+    fn future_new(h: u64, inst: u64) -> u64 = "gsw_future_new"
+    fn future_resolve(h: u64, inst: u64, future: u64, value: [u8]) -> i32 = "gsw_future_resolve"
+    fn close(h: u64, inst: u64) -> i32 = "gsw_close"
+}
+
+/// A gsw_host: the engine, its threads and its queue of events. A handle; `free` it once.
+@derive(Copy)
+pub struct Engine {
+    pub h: u64
+}
+
+/// The bytes the library's result buffer holds.
+priv fn result_bytes(len: u64) -> Vec<u8> needs { Shim } {
+    let out = Vec.filled<u8>(len, 0)
+    let _ = Shim.result_copy(mut out)
+    out
+}
+
+/// Why the last call of this thread failed.
+pub fn last_error() -> str needs { Shim } {
+    let n = Shim.error_len()
+    if n == std.u64.MAX { return "".clone() }
+    std.text.from_utf8_lossy(result_bytes(n))
+}
+
+/// A new engine, its epoch advancing every `gasho.wasm.TICK_MS`.
+pub fn Engine.new() -> Engine needs { Shim } fails { gasho.wasm.Fail } {
+    let config = "{\"epochTickMs\":${gasho.wasm.TICK_MS}}"
+    let h = Shim.host_new(std.bytes.of_str(config))
+    if h == 0 { fail gasho.wasm.Fail { message: last_error() } }
+    Engine { h: h }
+}
+
+pub fn Engine.free(e: Engine) needs { Shim } {
+    Shim.host_free(e.h)
+}
+
+pub fn Engine.event_fd(e: Engine) -> i32 needs { Shim } {
+    Shim.event_fd(e.h)
+}
+
+/// The next event, if one is queued.
+pub fn Engine.next_event(e: Engine) -> Option<gasho.wasm.Ev> needs { Shim } {
+    let n = Shim.next_len(e.h)
+    if n == std.u64.MAX { return .None }
+    let bytes = result_bytes(n)
+    match try gasho.json.parse_bytes(bytes) {
+        .Ok(v) => .Some(gasho.wasm.read_event(v))
+        .Err(_) => .None
+    }
+}
+
+/// The 16 hex digits naming the folder of the compiled code of this engine.
+pub fn Engine.compat_key(e: Engine) -> str needs { Shim } {
+    let n = Shim.key_len(e.h)
+    if n == std.u64.MAX { return "".clone() }
+    std.text.from_utf8_lossy(result_bytes(n))
+}
+
+pub fn Engine.compile(e: Engine, tag: u64, wasm: [u8]) -> bool needs { Shim } {
+    Shim.compile(e.h, tag, wasm) == 0
+}
+
+/// A component from compiled code; 0 when it cannot be loaded.
+pub fn Engine.load_file(e: Engine, path: str) -> u64 needs { Shim, std.mem.Arena } {
+    let p = std.ffi.CStr.from_str(path) catch { _ => { return 0u64 } }
+    Shim.load_file(e.h, p)
+}
+
+pub fn Engine.serialize(e: Engine, component: u64) -> Option<Vec<u8>> needs { Shim } {
+    let n = Shim.serialize_len(e.h, component)
+    if n == std.u64.MAX { return .None }
+    .Some(result_bytes(n))
+}
+
+/// The imports and exports of a component, as gsw_component_info gives them.
+pub fn Engine.info(e: Engine, component: u64) -> gasho.json.Value needs { Shim } {
+    let n = Shim.info_len(e.h, component)
+    if n == std.u64.MAX { return gasho.json.Value.Null }
+    let bytes = result_bytes(n)
+    gasho.json.parse_bytes(bytes) catch { _ => gasho.json.Value.Null }
+}
+
+pub fn Engine.component_free(e: Engine, component: u64) needs { Shim } {
+    Shim.component_free(e.h, component)
+}
+
+/// A store and an instance: "instantiated" later. 0 on failure.
+pub fn Engine.instantiate(e: Engine, component: u64, config: gasho.json.Value) -> u64 needs { Shim } {
+    Shim.instantiate(e.h, component, std.bytes.of_str(gasho.json.write(config)))
+}
+
+/// Calls an export; "done" comes with `call` unless this gives false.
+pub fn Engine.call(e: Engine, inst: u64, call: u64, iface: str, func: str, args: [u8], limit_ms: u64) -> bool needs { Shim, std.mem.Arena } {
+    let i = std.ffi.CStr.from_str(iface) catch { _ => { return false } }
+    let f = std.ffi.CStr.from_str(func) catch { _ => { return false } }
+    Shim.call(e.h, inst, call, i, f, args, limit_ms) == 0
+}
+
+pub fn Engine.drop_resource(e: Engine, inst: u64, call: u64, handle: u64) -> bool needs { Shim } {
+    Shim.drop_resource(e.h, inst, call, handle) == 0
+}
+
+/// The answer of a request: the JSON of the function's result.
+pub fn Engine.reply(e: Engine, inst: u64, req: u64, value: gasho.json.Value) needs { Shim } {
+    let _ = Shim.reply(e.h, inst, req, std.bytes.of_str(gasho.json.write(value)))
+}
+
+/// The answer of a function without a result.
+pub fn Engine.reply_unit(e: Engine, inst: u64, req: u64) needs { Shim } {
+    let _ = Shim.reply(e.h, inst, req, [])
+}
+
+pub fn Engine.reply_trap(e: Engine, inst: u64, req: u64, message: str) needs { Shim, std.mem.Arena } {
+    let m = std.ffi.CStr.from_str(message) catch { _ => { return } }
+    let _ = Shim.reply_trap(e.h, inst, req, m)
+}
+
+pub fn Engine.close(e: Engine, inst: u64) needs { Shim } {
+    let _ = Shim.close(e.h, inst)
+}
+
+pub fn Engine.stream_new(e: Engine, inst: u64) -> u64 needs { Shim } {
+    Shim.stream_new(e.h, inst)
+}
+
+pub fn Engine.stream_write(e: Engine, inst: u64, stream: u64, data: [u8]) needs { Shim } {
+    let _ = Shim.stream_write(e.h, inst, stream, data)
+}
+
+pub fn Engine.stream_close(e: Engine, inst: u64, stream: u64) needs { Shim } {
+    let _ = Shim.stream_close(e.h, inst, stream)
+}
+
+pub fn Engine.stream_ack(e: Engine, inst: u64, stream: u64) needs { Shim } {
+    let _ = Shim.stream_ack(e.h, inst, stream)
+}
+
+pub fn Engine.stream_drop(e: Engine, inst: u64, stream: u64) needs { Shim } {
+    let _ = Shim.stream_drop(e.h, inst, stream)
+}
+
+pub fn Engine.future_new(e: Engine, inst: u64) -> u64 needs { Shim } {
+    Shim.future_new(e.h, inst)
+}
+
+pub fn Engine.future_resolve(e: Engine, inst: u64, future: u64, value: gasho.json.Value) needs { Shim } {
+    let _ = Shim.future_resolve(e.h, inst, future, std.bytes.of_str(gasho.json.write(value)))
+}

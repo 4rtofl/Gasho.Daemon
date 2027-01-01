@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.wasm.tree
+
+priv fn j1(s: str) -> gasho.json.Value {
+    match try gasho.json.parse(s) {
+        .Ok(v) => move v
+        .Err(_) => gasho.json.Value.Null
+    }
+}
+
+priv fn text1(s: str) -> str {
+    "{\"part\":{\"tag\":\"text\",\"val\":{\"text\":\"$s\",\"style\":\"normal\",\"tone\":\"neutral\",\"max-lines\":null,\"selectable\":true}},\"key\":null}"
+}
+
+priv fn column1(children: str) -> str {
+    "{\"part\":{\"tag\":\"stack\",\"val\":{\"direction\":\"column\",\"gap\":\"medium\",\"align\":\"stretch\",\"spread\":false,\"children\":[$children]}},\"key\":\"root\"}"
+}
+
+priv fn tree1(nodes: str) -> gasho.json.Value {
+    j1("{\"nodes\":[$nodes]}")
+}
+
+/// The failure's words, or "" when it was taken.
+priv fn why1(t: gasho.json.Value, empty: bool) -> str {
+    match try check(t, empty) {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+priv fn deep1(n: u64) -> gasho.json.Value {
+    let s = text1("a")
+    for i in 1..n {
+        let under = i - 1
+        s.push(",")
+        s.push(column1("$under"))
+    }
+    tree1(s)
+}
+
+// Rust: a_tree_is_jcos_json
+test "a tree is jco's json" {
+    let t = text1("意味")
+    let c = column1("0,1")
+    let tree = tree1("$t,{\"part\":{\"tag\":\"divider\"},\"key\":null},$c")
+    let got = check(tree, false)?
+    let want = "{\"nodes\":[{\"part\":{\"tag\":\"text\",\"val\":{\"text\":\"意味\",\"style\":\"normal\",\"tone\":\"neutral\",\"selectable\":true}}},{\"part\":{\"tag\":\"divider\"}},{\"part\":{\"tag\":\"stack\",\"val\":{\"direction\":\"column\",\"gap\":\"medium\",\"align\":\"stretch\",\"spread\":false,\"children\":[0,1]}},\"key\":\"root\"}]}"
+    assert gasho.json.write(got) == want
+}
+
+// Rust: a_tree_that_names_a_later_node_holds_one_twice_or_is_too_large_is_an_error
+test "a tree that names a later node, holds one twice or is too large is an error" {
+    let a = text1("a")
+    let ahead = column1("1")
+    assert why1(tree1("$ahead,$a"), false).contains("前でない node 1")
+    let itself = column1("0")
+    assert why1(tree1(itself), false) != ""
+    let c0 = column1("0")
+    let c01 = column1("0,1")
+    assert why1(tree1("$a,$c0,$c01"), false).contains("2 か所")
+    let many = a.clone()
+    for _ in 0..MAX_NODES {
+        many.push(",")
+        many.push(a)
+    }
+    assert why1(tree1(many), false).contains("多すぎ")
+    let half = MAX_JSON / 2
+    let big = ""
+    for _ in 0..half {
+        big.push("あ")
+    }
+    assert why1(tree1(text1(big)), false).contains("大きすぎ")
+    assert why1(tree1(""), false) == EMPTY_TREE
+    let none = check(tree1(""), true)?
+    assert gasho.json.write(none) == "{\"nodes\":[]}"
+}
+
+// Rust: a_tree_is_64_nodes_deep_at_most
+test "a tree is 64 nodes deep at most" {
+    assert why1(deep1(64), false) == ""
+    assert why1(deep1(65), false) == "画面の木の入れ子が深すぎます（65 段。64 段まで）。"
+}
+
+priv fn event1(s: str) -> str {
+    match try event_from_json(j1(s)) {
+        .Ok(v) => gasho.json.write(v)
+        .Err(e) => "error: ${e.message}"
+    }
+}
+
+// Rust: events_from_the_screens (tree.rs)
+test "events from the screens" {
+    let form = event1(r#"{"action":"send","key":"f","value":{"tag":"form","val":[["q",{"tag":"text","val":"x"}],["on",{"tag":"flag","val":true}]]}}"#)
+    assert form == r#"{"action":"send","key":"f","value":{"tag":"form","val":[["q",{"tag":"text","val":"x"}],["on",{"tag":"flag","val":true}]]}}"#
+    assert event1(r#"{"action":"retry","value":{"tag":"none"}}"#) == r#"{"action":"retry","key":null,"value":{"tag":"none"}}"#
+    let dropped = event1(r#"{"action":"drop","value":{"tag":"drop","val":{"tag":"session","val":{"machine":"m","sessionId":"s"}}}}"#)
+    assert dropped == r#"{"action":"drop","key":null,"value":{"tag":"drop","val":{"tag":"session","val":{"machine":"m","session-id":"s"}}}}"#
+    assert event1(r#"{"action":"x","value":{"tag":"what"}}"#) == "error: この形の値は受けられません。"
+}
+
+// The words of the other refusals of tree.rs's event_from_json.
+test "a screen's event that is not one is refused in words" {
+    assert event1(r#"{"action":"a"}"#) == "error: value がありません。"
+    assert event1(r#"{"value":{"tag":"none"}}"#) == "error: action がありません。"
+    assert event1(r#"{"action":"a","value":{"tag":"form"}}"#) == "error: form の値がありません。"
+    assert event1(r#"{"action":"a","value":{"tag":"form","val":[["q"]]}}"#) == "error: form の値の形が正しくありません。"
+    assert event1(r#"{"action":"a","value":{"tag":"form","val":[[1,{"tag":"text"}]]}}"#) == "error: form の値の名前がありません。"
+    assert event1(r#"{"action":"a","value":{"tag":"form","val":[["q",{"tag":"x"}]]}}"#) == "error: フォームの値の形が正しくありません。"
+    assert event1(r#"{"action":"a","value":{"tag":"move"}}"#) == "error: move の値がありません。"
+    assert event1(r#"{"action":"a","value":{"tag":"move","val":{"card":"c","fromColumn":"a","toColumn":"b","index":4294967296}}}"#) == "error: index がありません。"
+    assert event1(r#"{"action":"a","value":{"tag":"drop","val":{"tag":"session"}}}"#) == "error: drop の値がありません。"
+    assert event1(r#"{"action":"a","value":{"tag":"drop","val":{"tag":"x","val":{}}}}"#) == "error: drop の値の形が正しくありません。"
+    assert event1(r#"{"action":"a","value":{"tag":"drop","val":{"tag":"worktree","val":{"machine":"m"}}}}"#) == "error: path がありません。"
+}
+
+// The protocol's types write their fields in their own order (PluginTree: nodes; a node: key, part).
+test "a drawn tree is sent as the protocol's type" {
+    let d = of_view(REVISION, tree1(column1("")))?
+    let sent = protocol_tree(move d)?
+    let text = gasho.json.write(gasho.proto.PluginAnyTree.write(sent))
+    assert text == r#"{"nodes":[{"key":"root","part":{"tag":"stack","val":{"align":"stretch","children":[],"direction":"column","gap":"medium","spread":false}}}]}"#
+}

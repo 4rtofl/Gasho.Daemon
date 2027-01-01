@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The events of the shim, read from their JSON.
+
+namespace gasho.wasm
+
+/// A failure of a call, an instance or a request to a component.
+pub struct Fail {
+    pub message: str
+}
+
+/// Why wasmtime failed (gasho_wasm.h's WHY).
+pub struct Trap {
+    pub exceeded: bool
+    pub cut: bool
+    pub copied: bool
+    /// The guest's code trapped.
+    pub guest: bool
+    pub root_cause: str
+    pub message: str
+    /// The call's arguments could not be taken: the instance goes on.
+    pub args: bool
+    /// The instance was closed.
+    pub closed: bool
+}
+
+/// A request of a guest's import, to be answered with Engine.reply (unless cancelled).
+pub struct Request {
+    pub inst: u64
+    pub req: u64
+    /// The number of the call whose task group the import came from.
+    pub call: Option<u64>
+    pub iface: str
+    pub func: str
+    pub args: Vec<gasho.json.Value>
+}
+
+pub enum Ev {
+    Compiled { tag: u64, component: u64, error: Option<str> }
+    Instantiated { inst: u64, error: Option<Trap> }
+    Request { request: gasho.wasm.Request }
+    Cancel { inst: u64, req: u64 }
+    Done { inst: u64, call: u64, ok: gasho.json.Value, error: Option<Trap> }
+    Ended { inst: u64, error: Option<Trap> }
+    Drop { inst: u64, ty: str, rep: u64 }
+    Log { inst: u64, stream: str, line: str }
+    StreamTaken { inst: u64, stream: u64 }
+    StreamClosed { inst: u64, stream: u64 }
+    StreamData { inst: u64, stream: u64, data: str }
+    StreamEnd { inst: u64, stream: u64 }
+    Unknown
+}
+
+priv fn ev_num(v: gasho.json.Value, key: str) -> u64 {
+    match v.get(key) {
+        .Some(n) => n.as_u64() ?? 0u64
+        .None => 0u64
+    }
+}
+
+priv fn ev_flag(v: gasho.json.Value, key: str) -> bool {
+    v.bool_at(key) ?? false
+}
+
+priv fn ev_text(v: gasho.json.Value, key: str) -> str {
+    v.str_at(key) ?? "".clone()
+}
+
+pub fn read_trap(v: gasho.json.Value) -> Trap {
+    Trap {
+        exceeded: ev_flag(v, "exceeded")
+        cut: ev_flag(v, "cut")
+        copied: ev_flag(v, "copied")
+        guest: ev_flag(v, "guest")
+        root_cause: ev_text(v, "rootCause")
+        message: ev_text(v, "message")
+        args: ev_flag(v, "args")
+        closed: ev_flag(v, "closed")
+    }
+}
+
+priv fn ev_why(v: gasho.json.Value) -> Option<Trap> {
+    match v.get("error") {
+        .Some(e) => if e.is_null() { .None } else { .Some(read_trap(e)) }
+        .None => .None
+    }
+}
+
+pub fn read_event(v: gasho.json.Value) -> Ev {
+    let kind = ev_text(v, "ev")
+    let inst = ev_num(v, "inst")
+    match kind {
+        "compiled" => Ev.Compiled { tag: ev_num(v, "tag"), component: ev_num(v, "component"), error: v.str_at("error") }
+        "instantiated" => Ev.Instantiated { inst: inst, error: ev_why(v) }
+        "request" => {
+            let call: Option<u64> = match v.get("call") {
+                .Some(c) => c.as_u64()
+                .None => Option.None
+            }
+            let args = match v.get("args") {
+                .Some(.Arr(a)) => a.clone()
+                _ => Vec.new()
+            }
+            Ev.Request { request: gasho.wasm.Request { inst: inst, req: ev_num(v, "req"), call: call, iface: ev_text(v, "iface"), func: ev_text(v, "func"), args: args } }
+        }
+        "cancel" => Ev.Cancel { inst: inst, req: ev_num(v, "req") }
+        "done" => {
+            let ok = v.get("ok") ?? gasho.json.Value.Null
+            Ev.Done { inst: inst, call: ev_num(v, "call"), ok: ok, error: ev_why(v) }
+        }
+        "ended" => Ev.Ended { inst: inst, error: ev_why(v) }
+        "drop" => Ev.Drop { inst: inst, ty: ev_text(v, "type"), rep: ev_num(v, "rep") }
+        "log" => Ev.Log { inst: inst, stream: ev_text(v, "stream"), line: ev_text(v, "line") }
+        "stream-taken" => Ev.StreamTaken { inst: inst, stream: ev_num(v, "stream") }
+        "stream-closed" => Ev.StreamClosed { inst: inst, stream: ev_num(v, "stream") }
+        "stream-data" => Ev.StreamData { inst: inst, stream: ev_num(v, "stream"), data: ev_text(v, "data") }
+        "stream-end" => Ev.StreamEnd { inst: inst, stream: ev_num(v, "stream") }
+        _ => .Unknown
+    }
+}

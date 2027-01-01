@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The components a host was given, checked against their SHA-256, and their compiled code, kept on disk (cache.rs).
+
+namespace gasho.wasm
+
+/// Why a component was not taken: its bytes are not those its SHA-256 names.
+pub const SHA256_MISMATCH: str = "component の SHA-256 が合いません。"
+pub const SHA256_SHAPE: str = "SHA-256 の形が正しくありません。"
+
+/// The SHA-256 of `bytes`, as 64 lowercase hex digits.
+pub fn sha256_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    let out = std.bytes.Bytes.new()
+    for i in 0..32 {
+        out.push_byte(std.enc.hex_digit_lower((digest[i].to_u64()) / 16))
+        out.push_byte(std.enc.hex_digit_lower((digest[i].to_u64()) % 16))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Whether `s` can name a component: 64 lowercase hex digits.
+pub fn is_sha256(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64 {
+        let b = s.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// Components and their compiled code, under one folder: `<sha256>.wasm`, and `compiled/<engine>/<sha256>.cwasm`.
+pub struct ComponentCache {
+    pub dir: str
+}
+
+pub fn ComponentCache.new(dir: str) -> ComponentCache {
+    ComponentCache { dir: dir.clone() }
+}
+
+pub fn ComponentCache.wasm_path(c: ComponentCache, sha256: str) -> str {
+    "${c.dir}/$sha256.wasm"
+}
+
+/// The bytes of the component of `sha256` that were kept, checked again; dropped when no longer right.
+pub fn ComponentCache.kept(c: ComponentCache, sha256: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let path = c.wasm_path(sha256)
+    let bytes = match try std.sys.Fs.read(path) {
+        .Ok(b) => b
+        .Err(_) => { return .None }
+    }
+    if sha256_hex(bytes) != sha256 {
+        std.sys.Fs.remove(path) catch { _ => {} }
+        return .None
+    }
+    .Some(move bytes)
+}
+
+/// Keeps `bytes`, once checked against `sha256`.
+pub fn ComponentCache.keep(c: ComponentCache, sha256: str, bytes: [u8]) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { gasho.wasm.Fail } {
+    if !is_sha256(sha256) { fail gasho.wasm.Fail { message: SHA256_SHAPE.clone() } }
+    if sha256_hex(bytes) != sha256 { fail gasho.wasm.Fail { message: SHA256_MISMATCH.clone() } }
+    write_atomic(c.wasm_path(sha256), bytes)?
+}
+
+pub fn ComponentCache.compiled_path(c: ComponentCache, key: str, sha256: str) -> str {
+    "${c.dir}/compiled/$key/$sha256.cwasm"
+}
+
+/// Whether the compiled code of `sha256` for the engine of `key` is in the cache.
+pub fn ComponentCache.has_compiled(c: ComponentCache, key: str, sha256: str) -> bool needs { std.sys.Fs } {
+    is_sha256(sha256) && gasho.fsx.exists(c.compiled_path(key, sha256))
+}
+
+/// The component from its compiled code in the cache; 0 when there is none (a broken one is removed).
+pub fn ComponentCache.load_compiled(c: ComponentCache, engine: gasho.wasm.Engine, sha256: str) -> u64 needs { Shim, std.sys.Fs, std.mem.Arena } {
+    let key = engine.compat_key()
+    if !c.has_compiled(key, sha256) { return 0 }
+    let path = c.compiled_path(key, sha256)
+    let component = engine.load_file(path)
+    if component == 0 {
+        std.sys.Fs.remove(path) catch { _ => {} }
+    }
+    component
+}
+
+/// Keeps the compiled code of a component just compiled.
+pub fn ComponentCache.keep_compiled(c: ComponentCache, engine: gasho.wasm.Engine, sha256: str, component: u64) needs { Shim, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if engine.serialize(component) is .Some(code) {
+        let _ = try write_atomic(c.compiled_path(engine.compat_key(), sha256), code)
+    }
+}
+
+/// Writes `bytes` to `path` through a file beside it, so that no one reads it half written.
+pub fn write_atomic(path: str, bytes: [u8]) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { gasho.wasm.Fail } {
+    let dir = std.path.parent(path) catch { _ => "/".clone() }
+    let name_at: u64 = 0
+    let b = std.bytes.of_str(path)
+    for i in 0..b.len() {
+        if b[i] == '/' { name_at = i + 1 }
+    }
+    let name = path[name_at..path.len()].clone()
+    match try std.sys.Fs.make_dir_all(dir) {
+        .Ok(_) => {}
+        .Err(e) => { fail gasho.wasm.Fail { message: "$e" } }
+    }
+    let tmp = "$dir/.$name.${gasho.c.C.getpid()}.tmp"
+    match try gasho.fsx.replace(path, tmp, bytes, 420u32) {
+        .Ok(_) => {}
+        .Err(e) => { fail gasho.wasm.Fail { message: "$e" } }
+    }
+}

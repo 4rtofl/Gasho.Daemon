@@ -1,0 +1,512 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// A view's tree of plugin API 2.2 (interface parts-2, revision 2; Rust: wasm-host/src/tree_2.rs), as gasho.wasm.tree
+/// has those of revision 1: the checks (`check`), its JSON (protocol's PluginTree2), and the screens' events.
+namespace gasho.wasm.tree2
+
+/// The revision of the parts these are.
+pub const REVISION: u32 = 2
+
+/// The nodes `part` holds. Every field of parts-2.wit that names a node is here (the tests read them there).
+pub fn children(part: gasho.json.Value) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let kind = gasho.wasm.tree.case_of(part)
+    let v = gasho.wasm.tree.at(part, "val")
+    match kind {
+        "stack" | "popover" | "group" => ids(mut out, v, "children")
+        "split" => {
+            one(mut out, v, "main")
+            one(mut out, v, "side")
+        }
+        "scroll" => one(mut out, v, "child")
+        "section" => {
+            ids(mut out, v, "trailing")
+            ids(mut out, v, "children")
+        }
+        "card" => {
+            one(mut out, v, "menu")
+            ids(mut out, v, "children")
+        }
+        "empty" => ids(mut out, v, "actions")
+        "callout" | "dialog" => {
+            ids(mut out, v, "children")
+            ids(mut out, v, "actions")
+        }
+        "tabs" => {
+            for t in gasho.wasm.tree.items_at(v, "tabs") {
+                one(mut out, t, "child")
+            }
+        }
+        "disclosure" => {
+            ids(mut out, v, "trailing")
+            ids(mut out, v, "children")
+        }
+        "form" => {
+            ids(mut out, v, "children")
+            ids(mut out, v, "trailing")
+        }
+        "rows" => gasho.wasm.tree.push_ids(mut out, v)
+        "row" => {
+            ids(mut out, v, "meta")
+            ids(mut out, v, "trailing")
+            ids(mut out, v, "children")
+            one(mut out, v, "menu")
+        }
+        "table" => {
+            for r in gasho.wasm.tree.items_at(v, "rows") {
+                gasho.wasm.tree.push_ids(mut out, r)
+            }
+        }
+        "board" => {
+            for c in gasho.wasm.tree.items_at(v, "columns") {
+                ids(mut out, c, "trailing")
+                ids(mut out, c, "cards")
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+priv fn ids(mut out: Vec<u64>, v: gasho.json.Value, key: str) {
+    gasho.wasm.tree.push_ids(mut out, gasho.wasm.tree.at(v, key))
+}
+
+priv fn one(mut out: Vec<u64>, v: gasho.json.Value, key: str) {
+    gasho.wasm.tree.push_id(mut out, gasho.wasm.tree.at(v, key))
+}
+
+/// The node that a press on `part` opens (card.menu, row.menu).
+priv fn menu_of(part: gasho.json.Value) -> Option<u64> {
+    let kind = gasho.wasm.tree.case_of(part)
+    if kind == "card" || kind == "row" {
+        gasho.wasm.tree.at(gasho.wasm.tree.at(part, "val"), "menu").as_u64()
+    } else {
+        .None
+    }
+}
+
+/// Holds the node `c`: a node is held at most once.
+priv fn hold(mut held: Vec<bool>, c: u64) fails { gasho.wasm.tree.Refused } {
+    if held[c] {
+        fail gasho.wasm.tree.refused("画面の木の node $c が、2 か所に入っています。")
+    }
+    held[c] = true
+}
+
+/// The tree as JSON, once checked: each part holds only nodes before it, a node is held at most once (the head of the
+/// tree holds some too), what a card or a row opens is a menu or a popover, it is no larger than MAX_NODES and
+/// MAX_JSON, and no deeper than MAX_DEPTH (also under the head). A tree with no node says that there is nothing to show.
+pub fn check(tree: gasho.json.Value) -> gasho.json.Value fails { gasho.wasm.tree.Refused } {
+    let nodes = gasho.wasm.tree.items_at(tree, "nodes")
+    let n = nodes.len()
+    gasho.wasm.tree.too_many(n)?
+    let held = Vec.filled(n, false)
+    // How many nodes are inside one another in each, itself among them: those it holds are before it.
+    let depth: Vec<u64> = Vec.filled(n, 1)
+    let actions: Vec<u64> = []
+    ids(mut actions, gasho.wasm.tree.at(tree, "header"), "actions")
+    for c in actions {
+        if c >= n {
+            fail gasho.wasm.tree.refused("画面の木の header が、無い node $c を指しています。")
+        }
+        hold(mut held, c)?
+    }
+    for i in 0..n {
+        let part = gasho.wasm.tree.at(nodes[i], "part")
+        for c in children(part) {
+            if c >= i {
+                fail gasho.wasm.tree.refused("画面の木の node $i が、前でない node $c を指しています。")
+            }
+            hold(mut held, c)?
+            let under = depth[c] + 1
+            let mine = depth[i]
+            depth[i] = gasho.wasm.tree.too_deep(std.num.max(mine, under))?
+        }
+        if menu_of(part) is .Some(m) {
+            let opens = gasho.wasm.tree.case_of(gasho.wasm.tree.at(nodes[m], "part"))
+            if opens != "menu" && opens != "popover" {
+                fail gasho.wasm.tree.refused("画面の木の node $i の menu が、menu か popover でない node $m を指しています。")
+            }
+        }
+    }
+    gasho.wasm.tree.in_size(to_json(tree))?
+}
+
+priv fn rec(v: gasho.json.Value, fields: str) -> gasho.json.Value {
+    gasho.wasm.tree.record(v, fields)
+}
+
+priv fn mapped(mut o: gasho.json.Value, key: str, f: gasho.json.Value -> gasho.json.Value) {
+    gasho.wasm.tree.map_at(mut o, key, f)
+}
+
+priv fn each2(v: gasho.json.Value, f: gasho.json.Value -> gasho.json.Value) -> gasho.json.Value {
+    gasho.wasm.tree.each_of(v, f)
+}
+
+priv fn variant(t: str, move val: gasho.json.Value) -> gasho.json.Value {
+    gasho.wasm.tree.tag(t, move val)
+}
+
+priv fn icon_json(v: gasho.json.Value) -> gasho.json.Value {
+    rec(v, "name tone label")
+}
+
+priv fn session_json(v: gasho.json.Value) -> gasho.json.Value {
+    rec(v, "machine session-id")
+}
+
+priv fn worktree_json(v: gasho.json.Value) -> gasho.json.Value {
+    rec(v, "machine path")
+}
+
+priv fn target_json(t: gasho.json.Value) -> gasho.json.Value {
+    let kind = gasho.wasm.tree.case_of(t)
+    let v = gasho.wasm.tree.at(t, "val")
+    match kind {
+        "page" => variant("page", rec(v, "id params"))
+        "panel" => variant("panel", rec(v, "id params"))
+        "session-panel" => {
+            let o = rec(v, "session panel params")
+            mapped(mut o, "session", session_json)
+            variant("session-panel", move o)
+        }
+        "worktree-view" => {
+            let o = rec(v, "worktree view params")
+            mapped(mut o, "worktree", worktree_json)
+            variant("worktree-view", move o)
+        }
+        "session" => variant("session", session_json(v))
+        // url and gasho: a string.
+        other => variant(other, v.clone())
+    }
+}
+
+priv fn press_json(p: gasho.json.Value) -> gasho.json.Value {
+    let kind = gasho.wasm.tree.case_of(p)
+    let v = gasho.wasm.tree.at(p, "val")
+    if kind == "open" {
+        variant("open", target_json(v))
+    } else {
+        variant(kind, move v)
+    }
+}
+
+priv fn confirmation_json(v: gasho.json.Value) -> gasho.json.Value {
+    rec(v, "text detail button")
+}
+
+priv fn shortcut_json(v: gasho.json.Value) -> gasho.json.Value {
+    rec(v, "key hold-ms")
+}
+
+priv fn menu_entry_json(e: gasho.json.Value) -> gasho.json.Value {
+    let kind = gasho.wasm.tree.case_of(e)
+    let v = gasho.wasm.tree.at(e, "val")
+    match kind {
+        "item" => {
+            let o = rec(v, "label press icon hint checked danger disabled confirm")
+            mapped(mut o, "press", press_json)
+            mapped(mut o, "confirm", confirmation_json)
+            variant("item", move o)
+        }
+        "heading" => variant("heading", v.clone())
+        "text" => variant("text", rec(v, "text tone"))
+        _ => gasho.wasm.tree.bare("divider")
+    }
+}
+
+priv fn picker_option_json(v: gasho.json.Value) -> gasho.json.Value {
+    rec(v, "value label hint group icon image color checked disabled")
+}
+
+priv fn submit_json(v: gasho.json.Value) -> gasho.json.Value {
+    let o = rec(v, "label action style icon disabled confirm")
+    mapped(mut o, "confirm", confirmation_json)
+    o
+}
+
+priv fn tab2_json(v: gasho.json.Value) -> gasho.json.Value {
+    let o = rec(v, "id label icon badge child")
+    mapped(mut o, "icon", icon_json)
+    o
+}
+
+priv fn option2_json(v: gasho.json.Value) -> gasho.json.Value {
+    rec(v, "value label hint group disabled")
+}
+
+priv fn column2_json(v: gasho.json.Value) -> gasho.json.Value {
+    rec(v, "label numeric")
+}
+
+priv fn board_column2_json(v: gasho.json.Value) -> gasho.json.Value {
+    let o = rec(v, "id title icon hint count width trailing cards")
+    mapped(mut o, "icon", icon_json)
+    o
+}
+
+/// [url, press] of a markdown's link.
+priv fn link_pair_json(v: gasho.json.Value) -> gasho.json.Value {
+    let pair = gasho.wasm.tree.items(v.clone())
+    let made: Vec<gasho.json.Value> = []
+    if pair.len() == 2 {
+        made.push(pair[0].clone())
+        made.push(press_json(pair[1]))
+    }
+    gasho.json.Value.Arr(move made)
+}
+
+priv fn menu_entries(v: gasho.json.Value) -> gasho.json.Value {
+    each2(v, menu_entry_json)
+}
+
+priv fn picker_options(v: gasho.json.Value) -> gasho.json.Value {
+    each2(v, picker_option_json)
+}
+
+priv fn submits_json(v: gasho.json.Value) -> gasho.json.Value {
+    each2(v, submit_json)
+}
+
+priv fn tabs2_json(v: gasho.json.Value) -> gasho.json.Value {
+    each2(v, tab2_json)
+}
+
+priv fn options2_json(v: gasho.json.Value) -> gasho.json.Value {
+    each2(v, option2_json)
+}
+
+priv fn columns2_json(v: gasho.json.Value) -> gasho.json.Value {
+    each2(v, column2_json)
+}
+
+priv fn board_columns2_json(v: gasho.json.Value) -> gasho.json.Value {
+    each2(v, board_column2_json)
+}
+
+priv fn links_json(v: gasho.json.Value) -> gasho.json.Value {
+    each2(v, link_pair_json)
+}
+
+priv fn part_json(part: gasho.json.Value) -> gasho.json.Value {
+    let kind = gasho.wasm.tree.case_of(part)
+    let v = gasho.wasm.tree.at(part, "val")
+    match kind {
+        "divider" => gasho.wasm.tree.bare("divider")
+        "stack" => variant("stack", rec(v, "direction gap align spread children"))
+        "split" => variant("split", rec(v, "main side side-first side-width main-width narrow"))
+        "scroll" => variant("scroll", rec(v, "max-height follow-end child"))
+        "section" => {
+            let o = rec(v, "title icon trailing children")
+            mapped(mut o, "icon", icon_json)
+            variant("section", move o)
+        }
+        "card" => {
+            let o = rec(v, "tone press menu selected tooltip children")
+            mapped(mut o, "press", press_json)
+            variant("card", move o)
+        }
+        "text" => variant("text", rec(v, "text style tone max-lines selectable"))
+        "markdown" => {
+            let o = rec(v, "text images links on-task")
+            mapped(mut o, "links", links_json)
+            variant("markdown", move o)
+        }
+        "code" => variant("code", rec(v, "text language max-lines from-end tones"))
+        "image" => {
+            let o = rec(v, "src alt max-width round press")
+            mapped(mut o, "press", press_json)
+            variant("image", move o)
+        }
+        "badge" => {
+            let o = rec(v, "label tone icon image color tooltip press on-remove")
+            mapped(mut o, "press", press_json)
+            variant("badge", move o)
+        }
+        "icon" => variant("icon", icon_json(v))
+        "time" => variant("time", rec(v, "at format"))
+        "progress" => variant("progress", rec(v, "label value tone"))
+        "empty" => {
+            let o = rec(v, "title body icon actions")
+            mapped(mut o, "icon", icon_json)
+            variant("empty", move o)
+        }
+        "callout" => {
+            let o = rec(v, "tone icon title body children actions")
+            mapped(mut o, "icon", icon_json)
+            variant("callout", move o)
+        }
+        "button" => {
+            let o = rec(v, "label press style icon tooltip badge pressed busy disabled confirm shortcut")
+            mapped(mut o, "press", press_json)
+            mapped(mut o, "confirm", confirmation_json)
+            mapped(mut o, "shortcut", shortcut_json)
+            variant("button", move o)
+        }
+        "link" => {
+            let o = rec(v, "label icon press")
+            mapped(mut o, "press", press_json)
+            variant("link", move o)
+        }
+        "menu" => {
+            let o = rec(v, "label icon style tooltip disabled entries")
+            mapped(mut o, "entries", menu_entries)
+            variant("menu", move o)
+        }
+        "picker" => {
+            let o = rec(v, "label icon style tooltip disabled placeholder options multiple on-pick on-search on-open on-create busy more error")
+            mapped(mut o, "options", picker_options)
+            variant("picker", move o)
+        }
+        "popover" => variant("popover", rec(v, "label icon style tooltip disabled on-open stay-open children"))
+        "tabs" => {
+            let o = rec(v, "tabs selected on-change")
+            mapped(mut o, "tabs", tabs2_json)
+            variant("tabs", move o)
+        }
+        "disclosure" => {
+            let o = rec(v, "summary icon image trailing open on-toggle children")
+            mapped(mut o, "icon", icon_json)
+            variant("disclosure", move o)
+        }
+        "dialog" => variant("dialog", rec(v, "title wide children actions on-close"))
+        "form" => {
+            let o = rec(v, "children submits trailing submit-on disabled busy reset")
+            mapped(mut o, "submits", submits_json)
+            variant("form", move o)
+        }
+        "field" => variant("field", rec(v, "name label kind value placeholder hint error max-length min max disabled autofocus keep-draft on-change on-edit"))
+        "select" => {
+            let o = rec(v, "name label options value hint error disabled on-change")
+            mapped(mut o, "options", options2_json)
+            variant("select", move o)
+        }
+        "checkbox" => variant("checkbox", rec(v, "name label checked switch hint disabled on-change"))
+        "row" => {
+            let o = rec(v, "icon title wrap subtitle meta trailing children press menu selected tooltip")
+            mapped(mut o, "icon", icon_json)
+            mapped(mut o, "press", press_json)
+            variant("row", move o)
+        }
+        "table" => {
+            let o = rec(v, "columns rows")
+            mapped(mut o, "columns", columns2_json)
+            variant("table", move o)
+        }
+        "board" => {
+            let o = rec(v, "columns on-move")
+            mapped(mut o, "columns", board_columns2_json)
+            variant("board", move o)
+        }
+        "terminal" => {
+            let o = rec(v, "session on-exit")
+            mapped(mut o, "session", session_json)
+            variant("terminal", move o)
+        }
+        "transcript" => variant("transcript", session_json(v))
+        "message-input" => {
+            let o = rec(v, "session placeholder pickers autofocus on-sent")
+            mapped(mut o, "session", session_json)
+            variant("message-input", move o)
+        }
+        "group" => {
+            let o = rec(v, "id title subtitle tooltip icon collapsed children on-drop launch")
+            mapped(mut o, "icon", icon_json)
+            mapped(mut o, "launch", worktree_json)
+            variant("group", move o)
+        }
+        "session-item" => variant("session-item", session_json(v))
+        "worktree-item" => variant("worktree-item", worktree_json(v))
+        "worktree-tab" => {
+            let o = rec(v, "view params label icon badge tooltip")
+            mapped(mut o, "icon", icon_json)
+            variant("worktree-tab", move o)
+        }
+        // diff and rows: a string or a list, as it is.
+        other => variant(other, v.clone())
+    }
+}
+
+priv fn node2_json(n: gasho.json.Value) -> gasho.json.Value {
+    let o = rec(n, "part key hints")
+    mapped(mut o, "part", part_json)
+    // Named by none most of the time.
+    if gasho.wasm.tree.items_at(n, "hints").len() == 0 {
+        o.remove_key("hints")
+    }
+    o
+}
+
+priv fn header_json(h: gasho.json.Value) -> gasho.json.Value {
+    let o = rec(h, "title subtitle icon back actions")
+    mapped(mut o, "icon", icon_json)
+    mapped(mut o, "back", target_json)
+    o
+}
+
+/// The tree as JSON (protocol's PluginTree2), unchecked.
+pub fn to_json(tree: gasho.json.Value) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("nodes", each2(gasho.wasm.tree.at(tree, "nodes"), node2_json))
+    let header = gasho.wasm.tree.at(tree, "header")
+    if !header.is_null() {
+        o.set("header", header_json(header))
+    }
+    o.set("fill", gasho.wasm.tree.at(tree, "fill"))
+    o
+}
+
+priv fn texts_of(val: gasho.json.Value) -> Option<gasho.json.Value> {
+    match val {
+        .Arr(a) => {
+            let out: Vec<gasho.json.Value> = []
+            for i in 0..a.len() {
+                match a[i].as_str() {
+                    .Some(s) => { out.push(gasho.json.Value.Str(s.clone())) }
+                    .None => { return .None }
+                }
+            }
+            .Some(gasho.json.Value.Arr(move out))
+        }
+        _ => .None
+    }
+}
+
+/// An event from a screen (protocol's PluginUiEvent), as the WIT's ui-event.
+pub fn event_from_json(v: gasho.json.Value) -> gasho.json.Value fails { gasho.wasm.tree.Refused } {
+    let value = match v.get("value") {
+        .Some(x) => move x
+        .None => { fail gasho.wasm.tree.refused("value がありません。") }
+    }
+    let val = gasho.wasm.tree.at(value, "val")
+    let made = match value.str_at("tag") ?? "".clone() {
+        "texts" => {
+            let texts = match texts_of(val) {
+                .Some(t) => move t
+                .None => { fail gasho.wasm.tree.refused("texts の値の形が正しくありません。") }
+            }
+            variant("texts", move texts)
+        }
+        "task" => {
+            let index = match gasho.wasm.tree.u32_at(val, "index") {
+                .Some(n) => n
+                .None => { fail gasho.wasm.tree.refused("index がありません。") }
+            }
+            let checked = match val.bool_at("checked") {
+                .Some(b) => b
+                .None => { fail gasho.wasm.tree.refused("checked がありません。") }
+            }
+            let o = gasho.json.object_new()
+            o.set("index", gasho.json.Value.UInt(index))
+            o.set("checked", gasho.json.Value.Bool(checked))
+            variant("task", move o)
+        }
+        // The others are those of revision 1.
+        _ => { return gasho.wasm.tree.event_from_json(v)? }
+    }
+    gasho.wasm.tree.ui_event(v, move made)?
+}

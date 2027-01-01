@@ -1,0 +1,110 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The screens a part asks something of (screens.rs). What a handler asks of the screen its event came from is kept for
+// its answer. What is asked later (ui-host.screen-of) is gathered for SCREEN_GATHER_MS, view by view.
+
+namespace gasho.wasm
+
+/// The most that is asked of a screen in one message.
+pub const MAX_ACTIONS: u64 = 100
+/// The same, in bytes of JSON.
+pub const MAX_ACTION_BYTES: u64 = 262144
+pub const SCREEN_GATHER_MS: u64 = 30
+
+/// A permission of gasho-plugin.json that the plugin has not (its name comes after).
+pub const NO_PERMISSION: str = "gasho-plugin.json の permissions に、この操作の権限がありません："
+
+/// What was asked of a screen, as the protocol's PluginScreenAction, in order.
+pub struct Actions {
+    pub actions: Vec<gasho.json.Value>
+    bytes: u64
+}
+
+pub fn Actions.new() -> Actions {
+    Actions { actions: Vec.new(), bytes: 0 }
+}
+
+pub fn Actions.push(mut a: Actions, move action: gasho.json.Value) {
+    // Its comma, or its bracket, counts too.
+    let bytes = a.bytes + gasho.json.write(action).len() + 1
+    if a.actions.len() < MAX_ACTIONS && bytes < MAX_ACTION_BYTES {
+        a.actions.push(move action)
+        a.bytes = bytes
+    }
+}
+
+/// Where a screen's actions go.
+pub enum To {
+    /// The answer of the event of this call.
+    Answer { key: u64 }
+    /// The view `instance`, whenever.
+    Later { instance: str }
+}
+
+pub struct Screen {
+    pub to: To
+    /// Those of gasho-plugin.json.
+    pub permissions: Vec<str>
+}
+
+pub struct Screens {
+    /// By the key of `To.Answer`.
+    answers: Map<u64, Actions>
+    /// By the view's instance, while gathered.
+    later: Map<str, Actions>
+}
+
+pub fn Screens.new() -> Screens {
+    Screens { answers: Map.new(), later: Map.new() }
+}
+
+/// Asks `action` of a screen. Some(instance): start a timer of SCREEN_GATHER_MS for it.
+pub fn Screens.push(mut s: Screens, screen: Screen, move action: gasho.json.Value) -> Option<str> {
+    match screen.to {
+        .Answer { key } => {
+            let a = s.answers.remove(key) ?? Actions.new()
+            a.push(move action)
+            let _ = s.answers.put(key, move a)
+            .None
+        }
+        .Later { instance } => {
+            let first = !s.later.contains(instance)
+            let a = s.later.remove(instance.clone()) ?? Actions.new()
+            a.push(move action)
+            let _ = s.later.put(instance.clone(), move a)
+            if first { .Some(instance.clone()) } else { .None }
+        }
+    }
+}
+
+/// The gather time of the view `instance` is over: what to tell its screen, when anything.
+pub fn Screens.flush(mut s: Screens, instance: str) -> Option<Vec<gasho.json.Value>> {
+    match s.later.remove(instance.clone()) {
+        .Some(a) => {
+            let Actions { actions, bytes: _ } = move a
+            if actions.is_empty() { .None } else { .Some(move actions) }
+        }
+        .None => .None
+    }
+}
+
+/// What was asked of the screen of the event `key` so far; forgotten.
+pub fn Screens.taken(mut s: Screens, key: u64) -> Vec<gasho.json.Value> {
+    match s.answers.remove(key) {
+        .Some(a) => {
+            let Actions { actions, bytes: _ } = move a
+            actions
+        }
+        .None => Vec.new()
+    }
+}
+
+/// Fails, saying which permission is missing.
+pub fn Screen.permitted(s: Screen, permission: str) -> Option<str> {
+    for p in s.permissions {
+        if p == permission { return .None }
+    }
+    .Some("$NO_PERMISSION$permission")
+}

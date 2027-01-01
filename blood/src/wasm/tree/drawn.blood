@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the hosts do with a tree of either revision (Rust: views.rs's Tree, Drawn and Event; tree_of in
+// plugin-host/src/main.rs and daemon/src/wasm_plugins.rs).
+namespace gasho.wasm.tree
+
+/// A tree for a screen (plugin.view.tree), checked.
+pub struct Drawn {
+    pub revision: u32
+    /// The protocol's PluginTree, or PluginTree2.
+    pub tree: gasho.json.Value
+}
+
+priv fn drawn(revision: u32, tree: gasho.json.Value, empty: bool) -> Drawn fails { Refused } {
+    if revision == REVISION {
+        Drawn { revision: REVISION, tree: check(tree, empty)? }
+    } else {
+        Drawn { revision: gasho.wasm.tree2.REVISION, tree: gasho.wasm.tree2.check(tree)? }
+    }
+}
+
+/// The tree of a view, checked; `revision` is that of the parts the plugin draws with.
+pub fn of_view(revision: u32, tree: gasho.json.Value) -> Drawn fails { Refused } {
+    drawn(revision, tree, false)?
+}
+
+/// The tree of the contributions, checked: with no node where the plugin adds nothing.
+pub fn of_contributions(revision: u32, tree: gasho.json.Value) -> Drawn fails { Refused } {
+    drawn(revision, tree, true)?
+}
+
+/// Reads the protocol's PluginUiEvent for a part that draws with the parts of `revision`, as its WIT's ui-event.
+pub fn read_event(revision: u32, event: gasho.json.Value) -> gasho.json.Value fails { Refused } {
+    if revision == REVISION {
+        event_from_json(event)?
+    } else {
+        gasho.wasm.tree2.event_from_json(event)?
+    }
+}
+
+/// The tree as the protocol's type of its revision (to send: writing it gives the fields in the protocol's order).
+pub fn protocol_tree(move d: Drawn) -> gasho.proto.PluginAnyTree fails { Refused } {
+    let Drawn { revision, tree } = move d
+    if revision == gasho.wasm.tree2.REVISION {
+        match try gasho.proto.PluginTree2.read(move tree) {
+            .Ok(t) => gasho.proto.PluginAnyTree.V1(move t)
+            .Err(e) => { fail refused(e.message) }
+        }
+    } else {
+        match try gasho.proto.PluginTree.read(move tree) {
+            .Ok(t) => gasho.proto.PluginAnyTree.V0(move t)
+            .Err(e) => { fail refused(e.message) }
+        }
+    }
+}

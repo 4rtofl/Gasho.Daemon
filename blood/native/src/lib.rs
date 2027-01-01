@@ -6,6 +6,10 @@
 //! NFC, behind a C ABI. Handles are pointers passed as u64; 0 is failure. Strings come as (ptr, len) of UTF-8. A result
 //! too long for the caller's buffer is kept in the handle's (or thread's) buffer: `gn_result_*` reads it.
 
+// The exports of the shim are kept in this library only if it is referred to.
+pub use gasho_wasm_shim as _shim;
+
+mod shim;
 mod pty;
 mod term;
 

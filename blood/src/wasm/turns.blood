@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The turns of a host's components to be compiled: one at a time, the smallest of those that wait next (turns.rs). The
+// host asks with a tag of its own; `next` names the one whose turn it is.
+
+namespace gasho.wasm
+
+struct Waiting {
+    size: u64
+    serial: u64
+    tag: u64
+}
+
+pub struct Turns {
+    /// The tag that has the turn.
+    taken: Option<u64>
+    serial: u64
+    waiting: Vec<Waiting>
+}
+
+pub fn Turns.new() -> Turns {
+    Turns { taken: .None, serial: 0, waiting: Vec.new() }
+}
+
+/// Asks for a turn for something of `size`: true when it is `tag`'s at once.
+pub fn Turns.ask(mut t: Turns, size: u64, tag: u64) -> bool {
+    if t.taken is .None {
+        t.taken = .Some(tag)
+        return true
+    }
+    t.serial += 1
+    t.waiting.push(Waiting { size: size, serial: t.serial, tag: tag })
+    false
+}
+
+/// `tag` no longer waits (a turn it has is given up with `done`).
+pub fn Turns.forget(mut t: Turns, tag: u64) {
+    let i: u64 = 0
+    while i < t.waiting.len() {
+        if t.waiting[i].tag == tag {
+            let _ = try t.waiting.remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// How many wait.
+pub fn Turns.count_waiting(t: Turns) -> u64 {
+    t.waiting.len()
+}
+
+/// The turn of `tag` is over: the tag whose turn it is now, the smallest (then the first asked).
+pub fn Turns.done(mut t: Turns, tag: u64) -> Option<u64> {
+    if t.taken is .Some(now) {
+        if now != tag {
+            t.forget(tag)
+            return .None
+        }
+    }
+    let best: Option<u64> = .None
+    for i in 0..t.waiting.len() {
+        if best is .Some(b) {
+            if t.waiting[i].size < t.waiting[b].size || (t.waiting[i].size == t.waiting[b].size && t.waiting[i].serial < t.waiting[b].serial) {
+                best = .Some(i)
+            }
+        } else {
+            best = .Some(i)
+        }
+    }
+    if best is .Some(i) {
+        let next = t.waiting[i].tag
+        let _ = try t.waiting.remove(i)
+        t.taken = .Some(next)
+        return .Some(next)
+    }
+    t.taken = .None
+    .None
+}

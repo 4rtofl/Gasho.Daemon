@@ -1,0 +1,601 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The trees of revision 2, held against parts-2.wit itself: a part added there and forgotten here fails.
+namespace gasho.wasm.tree2
+
+priv const WIT_PATH: str = "../wasm-host/wit/parts-2.wit"
+
+priv fn j2(s: str) -> gasho.json.Value {
+    match try gasho.json.parse(s) {
+        .Ok(v) => move v
+        .Err(_) => gasho.json.Value.Null
+    }
+}
+
+priv struct Body {
+    name: str
+    lines: Vec<str>
+}
+
+/// The body of each `kind` ("record", "variant", "enum") of the WIT: its name, and its lines without the comments.
+priv fn wit(text: str, kind: str) -> Vec<Body> {
+    let out: Vec<Body> = []
+    let inside = false
+    let prefix = "$kind "
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("//") || line.is_empty() {
+            continue
+        }
+        if line.starts_with(prefix) && line.ends_with(" {") {
+            let name = line[prefix.len()..line.len() - 2].clone()
+            out.push(Body { name: move name, lines: [] })
+            inside = true
+        } else if line == "}" {
+            inside = false
+        } else if inside {
+            let last = out.len() - 1
+            let trimmed = if line.ends_with(",") { line[0..line.len() - 1].clone() } else { line.clone() }
+            out[last].lines.push(move trimmed)
+        }
+    }
+    out
+}
+
+/// "a" of "a: x" or "a(x)".
+priv fn head_of(f: str) -> str {
+    let stop = f.len()
+    for i in 0..f.len() {
+        let c = f.byte(i)
+        if c == ':' || c == '(' {
+            stop = i
+            break
+        }
+    }
+    f[0..stop].clone()
+}
+
+priv fn icon_w() -> str {
+    r#"{"name":"check","tone":"success","label":"済み"}"#.clone()
+}
+
+priv fn session_w() -> str {
+    r#"{"machine":"m","session-id":"s"}"#.clone()
+}
+
+priv fn worktree_w() -> str {
+    r#"{"machine":"m","path":"/w"}"#.clone()
+}
+
+priv fn params_w() -> str {
+    r#"[["n","17"]]"#.clone()
+}
+
+priv fn action_w() -> str {
+    r#"{"tag":"action","val":"go"}"#.clone()
+}
+
+priv fn confirm_w() -> str {
+    r#"{"text":"消しますか","detail":"戻せません","button":"消す"}"#.clone()
+}
+
+priv fn pw(t: str, val: str) -> str {
+    "{\"tag\":\"$t\",\"val\":$val}"
+}
+
+priv fn menu_w() -> str {
+    let press = action_w()
+    let confirm = confirm_w()
+    pw("menu", "{\"label\":\"menu\",\"icon\":\"ellipsis\",\"style\":\"ghost\",\"tooltip\":\"ほか\",\"disabled\":false,\"entries\":[{\"tag\":\"item\",\"val\":{\"label\":\"item\",\"press\":$press,\"icon\":\"x\",\"hint\":\"hint\",\"checked\":true,\"danger\":true,\"disabled\":false,\"confirm\":$confirm}},{\"tag\":\"heading\",\"val\":\"heading\"},{\"tag\":\"text\",\"val\":{\"text\":\"text\",\"tone\":\"danger\"}},{\"tag\":\"divider\"}]}")
+}
+
+priv fn split_w(main: u64, side: u64, narrow: str) -> str {
+    pw("split", "{\"main\":$main,\"side\":$side,\"side-first\":true,\"side-width\":240,\"main-width\":480,\"narrow\":\"$narrow\"}")
+}
+
+priv fn section_w(trailing: str, children: str) -> str {
+    let icon = icon_w()
+    pw("section", "{\"title\":\"section\",\"icon\":$icon,\"trailing\":[$trailing],\"children\":[$children]}")
+}
+
+priv fn card_w(menu: str, children: str) -> str {
+    let press = action_w()
+    pw("card", "{\"tone\":\"merged\",\"press\":$press,\"menu\":$menu,\"selected\":true,\"tooltip\":\"tooltip\",\"children\":[$children]}")
+}
+
+priv fn callout_w(children: str, actions: str) -> str {
+    let icon = icon_w()
+    pw("callout", "{\"tone\":\"warning\",\"icon\":$icon,\"title\":\"title\",\"body\":\"body\",\"children\":[$children],\"actions\":[$actions]}")
+}
+
+priv fn disclosure_w(trailing: str, children: str) -> str {
+    let icon = icon_w()
+    pw("disclosure", "{\"summary\":\"summary\",\"icon\":$icon,\"image\":\"https://example.com/a.png\",\"trailing\":[$trailing],\"open\":true,\"on-toggle\":\"toggle\",\"children\":[$children]}")
+}
+
+priv fn dialog_w(children: str, actions: str) -> str {
+    pw("dialog", "{\"title\":\"dialog\",\"wide\":true,\"children\":[$children],\"actions\":[$actions],\"on-close\":\"close\"}")
+}
+
+priv fn form_w(children: str, trailing: str) -> str {
+    let confirm = confirm_w()
+    pw("form", "{\"children\":[$children],\"submits\":[{\"label\":\"送る\",\"action\":\"send\",\"style\":\"primary\",\"icon\":\"send\",\"disabled\":false,\"confirm\":$confirm}],\"trailing\":[$trailing],\"submit-on\":\"mod-enter\",\"disabled\":false,\"busy\":true,\"reset\":true}")
+}
+
+priv fn row_w(meta: str, trailing: str, children: str, menu: str) -> str {
+    let icon = icon_w()
+    pw("row", "{\"icon\":$icon,\"title\":\"row\",\"wrap\":true,\"subtitle\":\"subtitle\",\"meta\":[$meta],\"trailing\":[$trailing],\"children\":[$children],\"press\":{\"tag\":\"copy\",\"val\":\"copied\"},\"menu\":$menu,\"selected\":false,\"tooltip\":\"tooltip\"}")
+}
+
+priv fn board_w(trailing: str, cards: str) -> str {
+    let icon = icon_w()
+    pw("board", "{\"columns\":[{\"id\":\"todo\",\"title\":\"Todo\",\"icon\":$icon,\"hint\":\"hint\",\"count\":12,\"width\":280,\"trailing\":[$trailing],\"cards\":[$cards]}],\"on-move\":\"move\"}")
+}
+
+priv struct Holder {
+    name: str
+    part: str
+}
+
+priv fn holder(mut out: Vec<Holder>, name: str, move part: str) {
+    out.push(Holder { name: name.clone(), part: move part })
+}
+
+/// A part for each field of the WIT that names nodes, which holds `at` (and nothing else) there.
+priv fn holders(at: u64) -> Vec<Holder> {
+    let a = "$at"
+    let before = if at == 0 { 4294967295u64 } else { at - 1 }
+    let icon = icon_w()
+    let tree = worktree_w()
+    let h: Vec<Holder> = []
+    holder(mut h, "stack.children", pw("stack", "{\"direction\":\"column\",\"gap\":\"medium\",\"align\":\"stretch\",\"spread\":false,\"children\":[$a]}"))
+    holder(mut h, "split.main", split_w(at, before, "side-above"))
+    holder(mut h, "split.side", split_w(before, at, "side-above"))
+    holder(mut h, "scroll-area.child", pw("scroll", "{\"max-height\":320,\"follow-end\":true,\"child\":$a}"))
+    holder(mut h, "section.trailing", section_w(a, ""))
+    holder(mut h, "section.children", section_w("", a))
+    holder(mut h, "card.menu", card_w(a, ""))
+    holder(mut h, "card.children", card_w("null", a))
+    holder(mut h, "empty.actions", pw("empty", "{\"title\":\"empty\",\"body\":\"body\",\"icon\":$icon,\"actions\":[$a]}"))
+    holder(mut h, "callout.children", callout_w(a, ""))
+    holder(mut h, "callout.actions", callout_w("", a))
+    holder(mut h, "popover.children", pw("popover", "{\"label\":\"popover\",\"icon\":\"plus\",\"style\":\"secondary\",\"tooltip\":\"tooltip\",\"disabled\":true,\"on-open\":\"open\",\"stay-open\":true,\"children\":[$a]}"))
+    holder(mut h, "tab.child", pw("tabs", "{\"tabs\":[{\"id\":\"a\",\"label\":\"A\",\"icon\":$icon,\"badge\":\"3\",\"child\":$a}],\"selected\":\"a\",\"on-change\":\"tab\"}"))
+    holder(mut h, "disclosure.trailing", disclosure_w(a, ""))
+    holder(mut h, "disclosure.children", disclosure_w("", a))
+    holder(mut h, "dialog.children", dialog_w(a, ""))
+    holder(mut h, "dialog.actions", dialog_w("", a))
+    holder(mut h, "form.children", form_w(a, ""))
+    holder(mut h, "form.trailing", form_w("", a))
+    holder(mut h, "part.rows", pw("rows", "[$a]"))
+    holder(mut h, "row.meta", row_w(a, "", "", "null"))
+    holder(mut h, "row.trailing", row_w("", a, "", "null"))
+    holder(mut h, "row.children", row_w("", "", a, "null"))
+    holder(mut h, "row.menu", row_w("", "", "", a))
+    holder(mut h, "table.rows", pw("table", "{\"columns\":[{\"label\":\"c\",\"numeric\":true}],\"rows\":[[$a]]}"))
+    holder(mut h, "board-column.trailing", board_w(a, ""))
+    holder(mut h, "board-column.cards", board_w("", a))
+    holder(mut h, "group.children", pw("group", "{\"id\":\"g\",\"title\":\"G\",\"subtitle\":\"m\",\"tooltip\":\"tooltip\",\"icon\":$icon,\"collapsed\":true,\"children\":[$a],\"on-drop\":\"drop\",\"launch\":$tree}"))
+    h
+}
+
+priv fn node_w(part: str) -> str {
+    "{\"part\":$part,\"key\":null,\"hints\":[]}"
+}
+
+priv fn head_w(actions: str) -> str {
+    let icon = icon_w()
+    let params = params_w()
+    "{\"title\":\"title\",\"subtitle\":\"subtitle\",\"icon\":$icon,\"back\":{\"tag\":\"page\",\"val\":{\"id\":\"list\",\"params\":$params}},\"actions\":[$actions]}"
+}
+
+/// A tree of these parts, with `header` ("null" for none).
+priv fn nodes_w(parts: Vec<str>, header: str, fill: bool) -> gasho.json.Value {
+    let s = ""
+    for i in 0..parts.len() {
+        if i > 0 {
+            s.push(",")
+        }
+        s.push(node_w(parts[i]))
+    }
+    j2("{\"nodes\":[$s],\"header\":$header,\"fill\":$fill}")
+}
+
+priv fn why2(t: gasho.json.Value) -> str {
+    match try check(t) {
+        .Ok(_) => "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+priv fn text_w(s: str) -> str {
+    pw("text", "{\"text\":\"$s\",\"style\":\"normal\",\"tone\":\"neutral\",\"max-lines\":1,\"selectable\":true}")
+}
+
+priv fn column_w(children: str) -> str {
+    pw("stack", "{\"direction\":\"column\",\"gap\":\"medium\",\"align\":\"stretch\",\"spread\":false,\"children\":[$children]}")
+}
+
+priv fn parts2(a: str, b: str) -> Vec<str> {
+    let v: Vec<str> = []
+    v.push(a.clone())
+    v.push(b.clone())
+    v
+}
+
+// Rust: every_place_that_holds_nodes_is_counted
+test "every place that holds nodes is counted" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text(WIT_PATH)?
+        let in_wit: std.Set<str> = std.Set.new()
+        let bodies = wit(text, "record")
+        for b in wit(text, "variant") {
+            bodies.push(Body { name: b.name.clone(), lines: b.lines.clone() })
+        }
+        for b in bodies {
+            for f in b.lines {
+                if f.contains("node-id") {
+                    let name = head_of(f)
+                    let record = b.name.clone()
+                    let _ = in_wit.insert("$record.$name")
+                }
+            }
+        }
+        assert in_wit.remove("view-header.actions")
+        let hs = holders(5)
+        assert in_wit.len() == hs.len()
+        for h in hs {
+            assert in_wit.contains(h.name)
+            let held = children(j2(h.part))
+            held.sort()
+            if h.name.starts_with("split") {
+                assert held.len() == 2 && held[0] == 4 && held[1] == 5
+            } else {
+                assert held.len() == 1 && held[0] == 5
+            }
+        }
+    }
+    // Each of them, held once more by the head of the tree, or not before the part.
+    let count = holders(1).len()
+    for i in 0..count {
+        let ok = tree_of_holder(i, 1, "null")
+        assert why2(ok) == ""
+        let twice = tree_of_holder(i, 1, head_w("1"))
+        assert why2(twice).contains("2 か所")
+        for ahead in [2u64, 3, 4294967295] {
+            assert why2(tree_of_holder(i, ahead, "null")).contains("前でない")
+        }
+    }
+}
+
+/// [a menu, a menu, the `i`th holder of `at`].
+priv fn tree_of_holder(i: u64, at: u64, header: str) -> gasho.json.Value {
+    let v = parts2(menu_w(), menu_w())
+    v.push(holders(at)[i].part.clone())
+    nodes_w(v, header, false)
+}
+
+// Rust: a_bad_tree_is_an_error
+test "a bad tree is an error" {
+    let t = nodes_w(parts2(text_w("a"), column_w("0")), head_w("2"), false)
+    assert why2(t).contains("無い node 2")
+    let t2 = nodes_w(parts2(text_w("a"), column_w("0")), head_w("0"), false)
+    assert why2(t2).contains("2 か所")
+    let three = parts2(text_w("a"), column_w("0"))
+    three.push(column_w("0,1"))
+    assert why2(nodes_w(three, "null", false)).contains("2 か所")
+
+    let popover = ""
+    for h in holders(0) {
+        if h.name == "popover.children" {
+            popover = h.part.clone()
+        }
+    }
+    for h in holders(0) {
+        if h.name.ends_with(".menu") {
+            let e = why2(nodes_w(parts2(text_w("a"), h.part), "null", false))
+            assert e.contains("menu か popover")
+            let one = h.part.replace("\"menu\":0", "\"menu\":1")
+            for opens in parts2(menu_w(), popover) {
+                let v = parts2(column_w(""), opens)
+                v.push(one.clone())
+                let said = why2(nodes_w(v, "null", false))
+                assert said == ""
+            }
+        }
+    }
+
+    let limit = gasho.wasm.tree.MAX_NODES
+    assert why2(dividers(limit)) == ""
+    assert why2(dividers(limit + 1)).contains("多すぎ")
+    assert gasho.wasm.tree.MAX_JSON == 4194304
+    let e = why2(long_text(gasho.wasm.tree.MAX_JSON))
+    assert e.contains("大きすぎ")
+    assert why2(long_text(gasho.wasm.tree.MAX_JSON - 1000)) == ""
+}
+
+priv fn dividers(n: u64) -> gasho.json.Value {
+    let s = ""
+    for i in 0..n {
+        if i > 0 {
+            s.push(",")
+        }
+        s.push(r#"{"part":{"tag":"divider"}}"#)
+    }
+    j2("{\"nodes\":[$s],\"fill\":false}")
+}
+
+priv fn long_text(n: u64) -> gasho.json.Value {
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0..n {
+        bytes.push_byte('a')
+    }
+    let s = bytes.to_str() catch { _ => "".clone() }
+    let parts: Vec<str> = []
+    parts.push(text_w(s))
+    nodes_w(parts, "null", false)
+}
+
+// Rust: a_tree_is_64_nodes_deep_at_most_under_the_head_too
+test "a tree is 64 nodes deep at most under the head too" {
+    assert why2(deep2(64)) == ""
+    let said = "画面の木の入れ子が深すぎます（65 段。64 段まで）。"
+    assert why2(deep2(65)) == said
+    // What the head holds, beside a root that is not deep.
+    let t = deep2(65)
+    let s = gasho.json.write(t)
+    let extra = node_w(text_w("b"))
+    let head = head_w("64")
+    let with_b = s.replace("],\"header\":null", ",$extra],\"header\":$head")
+    assert why2(j2(with_b)) == said
+}
+
+priv fn deep2(n: u64) -> gasho.json.Value {
+    let parts: Vec<str> = []
+    parts.push(text_w("a"))
+    for i in 1..n {
+        let under = i - 1
+        parts.push(column_w("$under"))
+    }
+    nodes_w(parts, "null", false)
+}
+
+// Rust: a_tree_with_no_node_is_sent
+test "a tree with no node is sent" {
+    let got = check(j2(r#"{"nodes":[],"header":null,"fill":false}"#))?
+    assert gasho.json.write(got) == r#"{"nodes":[],"fill":false}"#
+    let headed = check(j2(r#"{"nodes":[],"header":{"title":"t","subtitle":null,"icon":null,"back":null,"actions":[]},"fill":false}"#))?
+    assert gasho.json.write(headed) == r#"{"nodes":[],"header":{"title":"t","actions":[]},"fill":false}"#
+}
+
+/// Every part, each with all it may have, and every value of every enum.
+priv fn all_parts() -> gasho.json.Value {
+    let parts: Vec<str> = []
+    for h in holders(1) {
+        parts.push(h.part.clone())
+    }
+    parts.push(menu_w())
+    parts.push(r#"{"tag":"divider"}"#.clone())
+    let styles = ["normal", "muted", "strong", "small", "heading", "mono"]
+    let tones = ["neutral", "accent", "success", "warning", "danger", "merged"]
+    for i in 0..6 {
+        let style = styles[i]
+        let tone = tones[i]
+        parts.push(pw("text", "{\"text\":\"text\",\"style\":\"$style\",\"tone\":\"$tone\",\"max-lines\":2,\"selectable\":true}"))
+    }
+    let directions = ["column", "row", "row", "row"]
+    let gaps = ["none", "small", "medium", "large"]
+    let aligns = ["start", "center", "end", "stretch"]
+    for i in 0..4 {
+        let d = directions[i]
+        let g = gaps[i]
+        let a = aligns[i]
+        parts.push(pw("stack", "{\"direction\":\"$d\",\"gap\":\"$g\",\"align\":\"$a\",\"spread\":true,\"children\":[]}"))
+    }
+    for narrow in ["side-above", "side-below", "main-only", "side-only"] {
+        parts.push(pw("split", "{\"main\":0,\"side\":1,\"side-first\":false,\"side-width\":1,\"main-width\":null,\"narrow\":\"$narrow\"}"))
+    }
+    let session = session_w()
+    let tree = worktree_w()
+    let params = params_w()
+    let targets: Vec<str> = []
+    targets.push("{\"tag\":\"page\",\"val\":{\"id\":\"page\",\"params\":$params}}")
+    targets.push("{\"tag\":\"panel\",\"val\":{\"id\":\"panel\",\"params\":$params}}")
+    targets.push("{\"tag\":\"session-panel\",\"val\":{\"session\":$session,\"panel\":\"panel\",\"params\":$params}}")
+    targets.push("{\"tag\":\"worktree-view\",\"val\":{\"worktree\":$tree,\"view\":\"view\",\"params\":$params}}")
+    targets.push("{\"tag\":\"session\",\"val\":$session}")
+    targets.push(r#"{"tag":"url","val":"https://example.com/"}"#.clone())
+    targets.push(r#"{"tag":"gasho","val":"home"}"#.clone())
+    for target in targets {
+        parts.push(pw("link", "{\"label\":\"link\",\"icon\":\"link\",\"press\":{\"tag\":\"open\",\"val\":$target}}"))
+    }
+    let confirm = confirm_w()
+    for style in ["primary", "secondary", "ghost", "danger"] {
+        parts.push(pw("button", "{\"label\":\"button\",\"press\":{\"tag\":\"copy\",\"val\":\"text\"},\"style\":\"$style\",\"icon\":\"copy\",\"tooltip\":\"tooltip\",\"badge\":\"3\",\"pressed\":false,\"busy\":true,\"disabled\":true,\"confirm\":$confirm,\"shortcut\":{\"key\":\"r\",\"hold-ms\":800}}"))
+    }
+    let press = action_w()
+    let icon = icon_w()
+    parts.push(pw("markdown", "{\"text\":\"# a\",\"images\":[[\"https://example.com/a.png\",\"gasho-asset:m/00\"]],\"links\":[[\"https://example.com/\",$press]],\"on-task\":\"task\"}"))
+    parts.push(pw("code", r#"{"text":"a\nb","language":"rust","max-lines":10,"from-end":true,"tones":[[1,"danger"]]}"#))
+    parts.push(pw("diff", r#""--- a\n+++ b\n""#))
+    parts.push(pw("image", "{\"src\":\"https://example.com/a.png\",\"alt\":\"alt\",\"max-width\":100,\"round\":true,\"press\":$press}"))
+    parts.push(pw("badge", "{\"label\":\"bug\",\"tone\":\"neutral\",\"icon\":\"bug\",\"image\":\"https://example.com/a.png\",\"color\":\"#d73a4a\",\"tooltip\":\"tooltip\",\"press\":$press,\"on-remove\":\"remove\"}"))
+    parts.push(pw("icon", icon))
+    for format in ["relative", "date", "date-time", "time-of-day", "remaining", "elapsed"] {
+        parts.push(pw("time", "{\"at\":1700000000000,\"format\":\"$format\"}"))
+    }
+    parts.push(pw("progress", r#"{"label":"label","value":0.5,"tone":"accent"}"#))
+    parts.push(pw("picker", r##"{"label":"picker","icon":"tag","style":"ghost","tooltip":"tooltip","disabled":false,"placeholder":"探す","options":[{"value":"v","label":"l","hint":"hint","group":"group","icon":"user","image":"https://example.com/a.png","color":"#d73a4a","checked":true,"disabled":false}],"multiple":true,"on-pick":"pick","on-search":"search","on-open":"open","on-create":"create","busy":false,"more":true,"error":"error"}"##))
+    for on in ["button", "enter", "mod-enter"] {
+        parts.push(pw("form", "{\"children\":[],\"submits\":[],\"trailing\":[],\"submit-on\":\"$on\",\"disabled\":false,\"busy\":false,\"reset\":false}"))
+    }
+    for kind in ["text", "multiline", "number", "search", "date"] {
+        parts.push(pw("field", "{\"name\":\"name\",\"label\":\"label\",\"kind\":\"$kind\",\"value\":\"value\",\"placeholder\":\"placeholder\",\"hint\":\"hint\",\"error\":\"error\",\"max-length\":100,\"min\":0.5,\"max\":10.5,\"disabled\":false,\"autofocus\":true,\"keep-draft\":true,\"on-change\":\"change\",\"on-edit\":\"edit\"}"))
+    }
+    parts.push(pw("select", r#"{"name":"name","label":"label","options":[{"value":"v","label":"l","hint":"hint","group":"group","disabled":false}],"value":"v","hint":"hint","error":"error","disabled":false,"on-change":"change"}"#))
+    parts.push(pw("checkbox", r#"{"name":"name","label":"label","checked":true,"switch":true,"hint":"hint","disabled":false,"on-change":"change"}"#))
+    parts.push(pw("terminal", "{\"session\":$session,\"on-exit\":\"exit\"}"))
+    parts.push(pw("transcript", session))
+    parts.push(pw("message-input", "{\"session\":$session,\"placeholder\":\"placeholder\",\"pickers\":true,\"autofocus\":true,\"on-sent\":\"sent\"}"))
+    parts.push(pw("session-item", session))
+    parts.push(pw("worktree-item", tree))
+    parts.push(pw("worktree-tab", "{\"view\":\"view\",\"params\":$params,\"label\":\"label\",\"icon\":$icon,\"badge\":\"3\",\"tooltip\":\"tooltip\"}"))
+
+    let s = ""
+    for i in 0..parts.len() {
+        if i > 0 {
+            s.push(",")
+            s.push(node_w(parts[i]))
+        } else {
+            let first = parts[0].clone()
+            s.push("{\"part\":$first,\"key\":\"key\",\"hints\":[[\"name\",\"value\"]]}")
+        }
+    }
+    // A card and a row with all they may have.
+    let s2 = s.replace("\"menu\":null", "\"menu\":0").replace("\"menu\":1,", "\"menu\":0,")
+    let head = head_w("0")
+    j2("{\"nodes\":[$s2],\"header\":$head,\"fill\":true}")
+}
+
+priv struct Seen {
+    objects: Vec<Vec<str>>
+    strings: std.Set<str>
+}
+
+priv fn each(v: gasho.json.Value, mut seen: Seen) {
+    match v {
+        .Arr(a) => {
+            for i in 0..a.len() {
+                each(a[i], mut seen)
+            }
+        }
+        .Obj(o) => {
+            let keys: Vec<str> = []
+            for k in o.keys_view() {
+                keys.push(k.clone())
+            }
+            keys.sort()
+            seen.objects.push(move keys)
+            let values = o.values_view()
+            for i in 0..values.len() {
+                each(values[i], mut seen)
+            }
+        }
+        .Str(s) => {
+            let _ = seen.strings.insert(s.clone())
+        }
+        _ => {}
+    }
+}
+
+priv fn has_object(seen: Seen, keys: Vec<str>) -> bool {
+    for o in seen.objects {
+        if o.len() == keys.len() {
+            let same = true
+            for i in 0..keys.len() {
+                if o[i] != keys[i] {
+                    same = false
+                }
+            }
+            if same {
+                return true
+            }
+        }
+    }
+    false
+}
+
+// Rust: the_json_is_that_of_the_wit_and_of_the_protocol
+test "the json is that of the wit and of the protocol" {
+    provide { std.sys.SystemFs } {
+        let json = to_json(all_parts())
+        let seen = Seen { objects: [], strings: std.Set.new() }
+        each(json, mut seen)
+        let text = std.sys.Fs.read_text(WIT_PATH)?
+        // What the person does (ui-event) goes the other way.
+        for b in wit(text, "record") {
+            if b.name == "ui-event" || b.name == "task-change" || b.name == "card-move" {
+                continue
+            }
+            let keys: Vec<str> = []
+            for f in b.lines {
+                keys.push(gasho.wasm.tree.camel(head_of(f)))
+            }
+            keys.sort()
+            assert has_object(seen, keys)
+        }
+        for b in wit(text, "enum") {
+            for c in b.lines {
+                assert seen.strings.contains(c)
+            }
+        }
+        for b in wit(text, "variant") {
+            if b.name == "event-value" || b.name == "field-value" || b.name == "dropped" {
+                continue
+            }
+            for c in b.lines {
+                let head = head_of(c)
+                assert seen.strings.contains(head)
+            }
+        }
+        match try gasho.proto.PluginTree2.read(json.clone()) {
+            .Ok(read) => {
+                assert gasho.proto.PluginTree2.write(read).same(json)
+            }
+            .Err(e) => {
+                assert e.message == ""
+            }
+        }
+    }
+}
+
+// Rust: a_group_has_its_subtitle_its_tooltip_and_where_it_starts_a_session
+test "a group has its subtitle, its tooltip and where it starts a session" {
+    let tree = worktree_w()
+    let full = pw("group", "{\"id\":\"g\",\"title\":\"G\",\"subtitle\":\"m\",\"tooltip\":\"m:/w\",\"icon\":null,\"collapsed\":false,\"children\":[],\"on-drop\":null,\"launch\":$tree}")
+    let bare = pw("group", "{\"id\":\"g\",\"title\":\"G\",\"subtitle\":null,\"tooltip\":null,\"icon\":null,\"collapsed\":false,\"children\":[],\"on-drop\":null,\"launch\":null}")
+    assert val_of(full) == r#"{"id":"g","title":"G","subtitle":"m","tooltip":"m:/w","collapsed":false,"children":[],"launch":{"machine":"m","path":"/w"}}"#
+    assert val_of(bare) == r#"{"id":"g","title":"G","collapsed":false,"children":[]}"#
+}
+
+/// The "val" of the JSON of the part, as the only node.
+priv fn val_of(part: str) -> str {
+    let v: Vec<str> = []
+    v.push(part.clone())
+    let json = to_json(nodes_w(v, "null", false))
+    let nodes = gasho.wasm.tree.items_at(json, "nodes")
+    gasho.json.write(gasho.wasm.tree.at(gasho.wasm.tree.at(nodes[0], "part"), "val"))
+}
+
+priv fn event2(value: str) -> str {
+    let v = j2("{\"action\":\"a\",\"key\":\"k\",\"value\":$value}")
+    match try event_from_json(v) {
+        .Ok(out) => gasho.json.write(out)
+        .Err(e) => "error: ${e.message}"
+    }
+}
+
+priv fn event_of(value: str) -> str {
+    "{\"action\":\"a\",\"key\":\"k\",\"value\":$value}"
+}
+
+// Rust: events_from_the_screens (tree_2/tests.rs)
+test "events of revision 2 from the screens" {
+    assert event2(r#"{"tag":"texts","val":["x","y"]}"#) == event_of(r#"{"tag":"texts","val":["x","y"]}"#)
+    assert event2(r#"{"tag":"task","val":{"index":2,"checked":true}}"#) == event_of(r#"{"tag":"task","val":{"index":2,"checked":true}}"#)
+    assert event2(r#"{"tag":"none"}"#) == event_of(r#"{"tag":"none"}"#)
+    let form = r#"{"tag":"form","val":[["q",{"tag":"text","val":"x"}],["on",{"tag":"flag","val":true}]]}"#
+    assert event2(form) == event_of(form)
+    let moved = r#"{"tag":"move","val":{"card":"c","fromColumn":"a","toColumn":"b","index":1}}"#
+    assert event2(moved) == event_of(r#"{"tag":"move","val":{"card":"c","from-column":"a","to-column":"b","index":1}}"#)
+    let dropped = r#"{"tag":"drop","val":{"tag":"worktree","val":{"machine":"m","path":"/w"}}}"#
+    assert event2(dropped) == event_of(dropped)
+    for bad in [r#"{"tag":"texts","val":["x",1]}"#, r#"{"tag":"texts"}"#, r#"{"tag":"task","val":{"index":-1,"checked":true}}"#, r#"{"tag":"task","val":{"index":1}}"#, r#"{"tag":"what"}"#] {
+        assert event2(bad).starts_with("error: ")
+    }
+    // A part of revision 1 is not given them.
+    let texts = j2(r#"{"action":"a","value":{"tag":"texts","val":[]}}"#)
+    assert (try gasho.wasm.tree.event_from_json(texts)).is_err()
+}
