@@ -7,7 +7,7 @@ use std::fs::{DirBuilder, File, Metadata, Permissions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Makes `dir`, and the folders above it that are not there, for this user alone (0700). One that is there stays as
 /// it is.
@@ -146,7 +146,7 @@ pub fn remove_link(link: &Path) -> io::Result<()> {
 }
 
 /// Where a path leads, without its links.
-pub fn real_path(path: &Path) -> io::Result<PathBuf> {
+pub fn real_path(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     std::fs::canonicalize(path)
 }
 
@@ -163,4 +163,111 @@ pub fn id_at(path: &Path) -> io::Result<(u64, u64)> {
 /// The permissions of a file, as chmod takes them.
 pub fn mode_of(m: &Metadata) -> u32 {
     m.permissions().mode() & 0o7777
+}
+
+/// Makes `link`, which leads to what is at `target`, a file or a folder; one relative starts at the folder of `link`.
+pub fn link(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Makes `dir` with the permissions of `m`, another folder's; fails when it is there already.
+pub fn create_dir_as(dir: &Path, m: &Metadata) -> io::Result<()> {
+    DirBuilder::new().mode(mode_of(m)).create(dir)
+}
+
+/// Lets everybody read the file `path`, and run it if `run` (0755, else 0644): one unpacked from an archive.
+pub fn make_program_if(path: &Path, run: bool) -> io::Result<()> {
+    std::fs::set_permissions(path, Permissions::from_mode(if run { 0o755 } else { 0o644 }))
+}
+
+/// `path` as people write it: as it is here.
+pub fn plain(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+/// What tells a file from one made at its path later: its inode, which may be used again, and when it was made.
+pub fn mark_of(path: &Path) -> Option<String> {
+    let m = std::fs::metadata(path).ok()?;
+    Some(format!("{}-{}.{:09}", m.ino(), m.mtime(), m.mtime_nsec()))
+}
+
+/// A folder for what needs a short path (a socket).
+pub fn short_temp() -> PathBuf {
+    "/tmp".into()
+}
+
+/// As `real_path`, without holding up what else the thread does.
+#[cfg(feature = "tokio")]
+pub async fn real_path_async(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    tokio::fs::canonicalize(path).await
+}
+
+/// A path as a program of Unix writes it (git), as paths are written here.
+pub fn native(path: &str) -> String {
+    path.to_string()
+}
+
+/// A path that a file of git's has.
+pub fn path_of_bytes(bytes: &[u8]) -> Option<PathBuf> {
+    Some(std::ffi::OsStr::from_bytes(bytes).into())
+}
+
+/// The folder above all.
+pub fn root() -> &'static str {
+    "/"
+}
+
+/// Whether no file here can have the name `name`, or it is a path.
+pub fn bad_name(name: &str) -> bool {
+    name.contains('/')
+}
+
+/// Another text once the file `m` is of is written anew (its size, when it was written and changed) or replaced (its
+/// inode).
+pub fn stamp_of(m: &Metadata) -> String {
+    format!(
+        "{:x}-{:x}-{:x}-{}.{:09}-{}.{:09}",
+        m.dev(),
+        m.ino(),
+        m.size(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec()
+    )
+}
+
+/// The regular file `path` of `dir`, each part opened in the one before it, none of them a symbolic link: what somebody
+/// puts there meanwhile cannot lead outside.
+pub fn open_inside(dir: &Path, path: &Path) -> io::Result<File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let mut at = File::open(dir)?;
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let name = CString::new(name.as_bytes())?;
+        // Not blocking: a FIFO waits for a writer when it is opened.
+        let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        if parts.peek().is_some() {
+            flags |= libc::O_DIRECTORY;
+        }
+        // SAFETY: openat(2) with an open folder and a NUL-terminated name; it returns a descriptor of ours, or -1.
+        let fd = unsafe { libc::openat(at.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fd was just opened, and nothing else owns it.
+        at = unsafe { File::from_raw_fd(fd) };
+    }
+    if !at.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(at)
+}
+
+/// The path of a folder that is never there, for a setting that takes one.
+pub fn no_folder() -> String {
+    "/dev/null".into()
 }

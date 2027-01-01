@@ -20,6 +20,7 @@ mod account_cli;
 mod accounts;
 mod acp_relay;
 mod acp_rpc;
+mod agent_commands;
 mod agy_hooks;
 mod agy_usage;
 mod antigravity;
@@ -170,17 +171,6 @@ The hooks send {SECRET_ENV} (if set) as daemon.env has it when they run; the dae
     )
 }
 
-/// This machine's name (`os.hostname()`).
-pub(crate) fn hostname() -> String {
-    let mut buf = [0u8; 256];
-    // SAFETY: gethostname writes at most `buf.len()` bytes into `buf`.
-    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
-        return String::new();
-    }
-    let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..end]).into_owned()
-}
-
 /// The state folder: beside the registration.
 fn state_dir() -> PathBuf {
     credentials_path().parent().map(Path::to_path_buf).unwrap_or_default()
@@ -258,24 +248,12 @@ fn service_text(how: &Install, layout: &Layout, command: &str) -> Result<String,
     ))
 }
 
-/// The name of the user running this (`os.userInfo().username`).
-fn user_name() -> String {
-    // SAFETY: getpwuid returns a pointer into static storage (or null), read at once here.
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() || (*pw).pw_name.is_null() {
-            return std::env::var("USER").unwrap_or_default();
-        }
-        std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned()
-    }
-}
-
 /// On Linux, a user service stops when its user logs out, unless lingering is on.
 fn linger_hint() {
     if !cfg!(target_os = "linux") {
         return;
     }
-    let user = user_name();
+    let user = gasho_os::machine::user_name().unwrap_or_else(|| std::env::var("USER").unwrap_or_default());
     let linger = std::process::Command::new("loginctl")
         .args(["show-user", &user, "-p", "Linger", "--value"])
         .stderr(std::process::Stdio::null())
@@ -303,7 +281,7 @@ fn service_install(install: &Install, layout: &Layout, command: &str) -> Result<
     // The copy launchd starts (macOS): current's gasho-daemon, or this one when current has none (the TypeScript one).
     let current = install::binary_in(&layout.current);
     let program = if install::executable(&current) {
-        std::fs::canonicalize(&current).unwrap_or(current)
+        gasho_os::fs::real_path(&current).unwrap_or(current)
     } else {
         this_program()
     };
@@ -348,7 +326,7 @@ async fn wait_listening(wait: std::time::Duration, older: bool) -> bool {
     let socket = hooks::hook_socket_of(&state_dir(), port);
     let until = tokio::time::Instant::now() + wait;
     loop {
-        if tokio::net::UnixStream::connect(&socket).await.is_ok()
+        if gasho_os::ipc::LocalStream::connect(&socket).await.is_ok()
             || (older && tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok())
         {
             return true;
@@ -488,14 +466,14 @@ async fn install_release(args: &[String], env_code: Option<String>, layout: &Lay
 /// current's gasho-daemon, which puts a copy of itself there and runs it. Before the trial (start_on_trial): a start
 /// counted before it would be counted again by the copy, and taken for a failure. Returns only when it runs as it is.
 fn run_from_service_copy(layout: &Layout) {
-    use std::os::unix::process::CommandExt;
+    use gasho_os::process::replace;
     let program = this_program();
     let args = || std::env::args_os().skip(1);
     if !install::is_service_copy(&program, layout) {
         match install::place_service_copy(&program, layout) {
             Ok(None) => {}
             Ok(Some(copy)) => {
-                let e = std::process::Command::new(&copy).args(args()).exec();
+                let e = replace(std::process::Command::new(&copy).args(args()));
                 log!(
                     "could not run {}: {e}; running from the version's folder",
                     copy.display()
@@ -513,7 +491,7 @@ fn run_from_service_copy(layout: &Layout) {
         install::CopyStart::Replace(current) => {
             match install::place_service_copy(&current, layout) {
                 Ok(_) => {
-                    let e = std::process::Command::new(&layout.service_copy).args(args()).exec();
+                    let e = replace(std::process::Command::new(&layout.service_copy).args(args()));
                     log!("could not run {}: {e}", layout.service_copy.display());
                 }
                 Err(e) => log!(
@@ -523,17 +501,18 @@ fn run_from_service_copy(layout: &Layout) {
                 ),
             }
             // From its version's folder: macOS still takes the copy for the program launchd started.
-            let e = std::process::Command::new(&current).args(args()).exec();
+            let e = replace(std::process::Command::new(&current).args(args()));
             log!(
                 "could not run {}: {e}; running {DAEMON_VERSION} as it is",
                 current.display()
             );
         }
         install::CopyStart::TypeScript(cli) => {
-            let e = std::process::Command::new(self_update::node_of())
-                .arg(&cli)
-                .args(args())
-                .exec();
+            let e = replace(
+                std::process::Command::new(self_update::node_of())
+                    .arg(&cli)
+                    .args(args()),
+            );
             log!(
                 "could not run {} on Node.js: {e}; running {DAEMON_VERSION} as it is",
                 cli.display()
@@ -548,15 +527,15 @@ fn run_from_service_copy(layout: &Layout) {
 /// Where it cannot be locked, gasho-daemon goes on without, and says so in the log. A version before the lock is found
 /// by its sockets (Daemon::start_hooks).
 fn lock_state(state_dir: &Path) -> Result<(), String> {
+    use gasho_os::fs::OpenPrivate;
     use std::fs::TryLockError;
-    use std::os::unix::fs::OpenOptionsExt;
     let path = state_dir.join("daemon.lock");
     let locked = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(0o600)
+        .private()
         .open(&path)
         .map_err(TryLockError::Error)
         .and_then(|file| file.try_lock().map(|()| file));
@@ -584,6 +563,7 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
     if let Some(state_dir) = credentials_path().parent() {
         tools::own_bin_on_path(state_dir);
     }
+    #[cfg(unix)]
     match util::raise_open_files() {
         Ok(Some((from, to))) => log!("raised the limit of open files from {from} to {to}"),
         Ok(None) => {}
@@ -593,15 +573,10 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
     let counted = matches!(install, Install::Managed { .. }) && service;
     let rt = runtime()?;
     rt.block_on(async {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
-        let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+        let mut told = gasho_os::process::Told::new().map_err(|e| e.to_string())?;
         let on_stop = layout.clone();
         tokio::spawn(async move {
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = int.recv() => {}
-            }
+            told.to_end().await;
             // On trial, a stop is no failure: the next start tries this version again.
             if counted {
                 self_update::stopped_on_trial(&on_stop, DAEMON_VERSION);
@@ -716,6 +691,8 @@ fn env_file_path() -> Option<PathBuf> {
 }
 
 fn main() -> ExitCode {
+    // Before all else: it may be a mock's command, whose arguments are an agent's.
+    let mock = mock_agents::args_as_command();
     // agy runs it at each write of a file, and lets the write through if it fails: before anything that could.
     if std::env::args().nth(1).as_deref() == Some(agy_hooks::HOOK_WORDS[0]) {
         agy_hooks::hook_main();
@@ -730,7 +707,7 @@ fn main() -> ExitCode {
     }
     // For `install` and `register`; no command hands it on to what it starts.
     let env_code = config::take_code();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = mock.unwrap_or_else(|| std::env::args().skip(1).collect());
     // How this copy was installed (built from a clone, or by `gasho-daemon install`): the command to suggest and what a
     // service runs.
     let layout = layout_of();

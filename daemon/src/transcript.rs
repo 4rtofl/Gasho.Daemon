@@ -430,7 +430,7 @@ fn sent_of(input: Option<&Value>, cwd: Option<&str>, meta: &mut TranscriptMeta) 
     let remembered = meta.sent_files.get_or_insert_with(IndexSet::new);
     for f in &files {
         // A path kept as the call gave it (not absolute) cannot be found, so is never read.
-        if !f.path.starts_with('/') {
+        if !std::path::Path::new(&f.path).is_absolute() {
             continue;
         }
         remembered.shift_remove(&f.path);

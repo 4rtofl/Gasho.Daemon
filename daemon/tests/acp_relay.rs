@@ -7,6 +7,8 @@
 // What gasho-daemon says to the relay is written here as it goes over the socket (the relay's protocol 1), so that a
 // change of it is seen: a relay outlives the gasho-daemon that started it, and the next version must still speak to
 // it.
+#![cfg(unix)]
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;

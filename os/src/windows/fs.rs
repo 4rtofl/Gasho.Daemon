@@ -11,7 +11,7 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    GetFileInformationByHandle,
+    GetFileInformationByHandle, GetFinalPathNameByHandleW,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
@@ -230,7 +230,7 @@ fn point(link: &Path, target: &Path) -> io::Result<()> {
 
 /// Where a path leads, without its links: as people write it ("C:\…"), not as canonicalize does ("\\?\C:\…"), which
 /// many programs do not take.
-pub fn real_path(path: &Path) -> io::Result<PathBuf> {
+pub fn real_path(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     std::fs::canonicalize(path).map(|p| plain(&p))
 }
 
@@ -275,4 +275,121 @@ pub fn id_at(path: &Path) -> io::Result<(u64, u64)> {
 /// write.
 pub fn mode_of(m: &Metadata) -> u32 {
     if m.permissions().readonly() { 0o400 } else { 0o600 }
+}
+
+/// Makes `link`, which leads to what is at `target`, a file or a folder; one relative starts at the folder of `link`.
+pub fn link(target: &Path, link: &Path) -> io::Result<()> {
+    if whole(target, link)?.is_dir() {
+        link_dir(target, link)
+    } else {
+        link_file(target, link)
+    }
+}
+
+/// Makes `dir`; fails when it is there already. Who may enter it is who may enter the folder it is in.
+pub fn create_dir_as(dir: &Path, _: &Metadata) -> io::Result<()> {
+    std::fs::create_dir(dir)
+}
+
+/// A file unpacked from an archive: whether it runs is said by its name here.
+pub fn make_program_if(path: &Path, _run: bool) -> io::Result<()> {
+    make_program(path)
+}
+
+/// What tells a file from one made at its path later: its number, which may be used again, and when it was made.
+pub fn mark_of(path: &Path) -> Option<String> {
+    use std::os::windows::fs::MetadataExt;
+    let made = std::fs::symlink_metadata(path).ok()?.creation_time();
+    Some(format!("{}-{made}", id_at(path).ok()?.1))
+}
+
+/// A folder for what needs a short path (a socket).
+pub fn short_temp() -> PathBuf {
+    std::env::temp_dir()
+}
+
+/// As `real_path`, without holding up what else the thread does.
+#[cfg(feature = "tokio")]
+pub async fn real_path_async(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    tokio::fs::canonicalize(path).await.map(|p| plain(&p))
+}
+
+/// A path as a program of Unix writes it (git: "C:/…"), as paths are written here.
+pub fn native(path: &str) -> String {
+    path.replace('/', r"\")
+}
+
+/// A path that a file of git's has.
+pub fn path_of_bytes(bytes: &[u8]) -> Option<PathBuf> {
+    std::str::from_utf8(bytes).ok().map(|t| native(t).into())
+}
+
+/// The folder above all of the system's disk.
+pub fn root() -> &'static str {
+    static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| format!(r"{}\", std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())))
+}
+
+/// Whether no file here can have the name `name`, or it is a path. A device's name (NUL, COM1) is the device also with
+/// an ending.
+pub fn bad_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let numbered = |of: &str| {
+        stem.strip_prefix(of)
+            .is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| matches!(c, '0'..='9' | '¹' | '²' | '³')))
+    };
+    name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        || name.ends_with(['.', ' '])
+        || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || numbered("COM")
+        || numbered("LPT")
+}
+
+/// Another text once the file `m` is of is written anew (its size, when it was written) or replaced (when it was made).
+pub fn stamp_of(m: &Metadata) -> String {
+    use std::os::windows::fs::MetadataExt;
+    format!("{:x}-{:x}-{:x}", m.file_size(), m.last_write_time(), m.creation_time())
+}
+
+/// The regular file `path` of `dir`, no part of it a link: where the file that was opened is, is asked of Windows once
+/// it is open, so that what somebody puts there meanwhile cannot lead outside.
+pub fn open_inside(dir: &Path, path: &Path) -> io::Result<File> {
+    if path
+        .components()
+        .any(|c| !matches!(c, Component::Normal(n) if !bad_name(&n.to_string_lossy())))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let whole = std::fs::canonicalize(dir)?.join(path);
+    let file = OpenOptions::new().read(true).without_following().open(&whole)?;
+    let is = place_of(&file)?;
+    let same = is.to_string_lossy().to_lowercase() == whole.to_string_lossy().to_lowercase();
+    if !same || !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
+/// Where an open file is, as canonicalize writes it.
+fn place_of(file: &File) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut text = vec![0u16; 32_768];
+    // SAFETY: an open file, and a buffer as long as said.
+    let n =
+        unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), text.as_mut_ptr(), text.len() as u32, 0) } as usize;
+    if n == 0 || n >= text.len() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(std::ffi::OsString::from_wide(&text[..n]).into())
+}
+
+/// The path of a folder that is never there, for a setting that takes one: a file's, as anybody can make a folder in
+/// the one above all ("/dev/null" there).
+pub fn no_folder() -> String {
+    std::env::current_exe().map_or_else(|_| "NUL".into(), |p| p.to_string_lossy().into_owned())
 }

@@ -140,14 +140,74 @@ impl Telling {
     }
 }
 
+/// Whether this user may run the file `path`.
+fn runs(path: &std::path::Path) -> bool {
+    path.is_file() && super::fs::can_run(path)
+}
+
 /// The program `name` as a whole path: as it is when it has a "/", else the first of its name in the folders of `path`
 /// (PATH).
 pub fn find_program(name: &str, path: Option<&std::ffi::OsStr>) -> Option<std::path::PathBuf> {
     if name.contains('/') {
-        return super::fs::is_program(name.as_ref()).then(|| name.into());
+        return runs(name.as_ref()).then(|| name.into());
     }
     std::env::split_paths(path?)
         .filter(|d| d.is_absolute())
         .map(|d| d.join(name))
-        .find(|f| super::fs::is_program(f))
+        .find(|f| runs(f))
+}
+
+/// What runs `line`, as the person types it into their shell `shell` (else sh), started as a login one.
+pub fn shell_command(shell: Option<&str>, line: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(shell.unwrap_or("/bin/sh"));
+    c.arg("-lc").arg(line);
+    c
+}
+
+/// The process group a process is in.
+pub fn group_of(pid: i32) -> Option<i32> {
+    // SAFETY: only asks.
+    let group = unsafe { libc::getpgid(pid) };
+    (group > 0).then_some(group)
+}
+
+/// What runs `line` of an agent's settings: each shell that may be there, in the order Claude Code looks for them, bash
+/// and sh.
+pub fn agent_shells(line: &std::ffi::OsStr) -> Vec<std::process::Command> {
+    ["bash", "/bin/sh"]
+        .map(|shell| {
+            let mut c = std::process::Command::new(shell);
+            c.arg("-c").arg(line);
+            c
+        })
+        .into()
+}
+
+/// This process's standard input and output as files, which nothing else may read or write from here on.
+pub fn stdio() -> (std::fs::File, std::fs::File) {
+    use std::os::fd::FromRawFd;
+    // SAFETY: both stay open for the life of this process.
+    unsafe { (std::fs::File::from_raw_fd(0), std::fs::File::from_raw_fd(1)) }
+}
+
+/// Sets `told` when this process is told to end (SIGTERM, SIGHUP or SIGINT), which does not end it from here on.
+pub fn when_told(told: &'static std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::{AtomicPtr, Ordering};
+    static TOLD: AtomicPtr<std::sync::atomic::AtomicBool> = AtomicPtr::new(std::ptr::null_mut());
+    extern "C" fn on_signal(_: libc::c_int) {
+        // SAFETY: null, or the flag below, which lives for ever and is only changed as an atomic one.
+        if let Some(told) = unsafe { TOLD.load(Ordering::SeqCst).as_ref() } {
+            told.store(true, Ordering::SeqCst);
+        }
+    }
+    TOLD.store(std::ptr::from_ref(told).cast_mut(), Ordering::SeqCst);
+    for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // SAFETY: the handler only sets an atomic flag.
+        unsafe { libc::signal(sig, on_signal as *const () as libc::sighandler_t) };
+    }
+}
+
+/// What starts the program `name`.
+pub fn program(name: &str) -> std::path::PathBuf {
+    name.into()
 }

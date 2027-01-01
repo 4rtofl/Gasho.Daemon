@@ -182,15 +182,14 @@ fn put(out: &mut Vec<u8>, tag: &str, data: Option<&[u8]>) {
 }
 
 fn real(p: &Path) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStringExt;
-    std::fs::canonicalize(p).ok().map(|p| p.into_os_string().into_vec())
+    let real = gasho_os::fs::real_path(p).ok()?;
+    Some(real.as_os_str().as_encoded_bytes().to_vec())
 }
 
 /// A path written in a file of git's, relative to `base`.
 fn path_in(base: &Path, text: &[u8]) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
     let text = text.trim_ascii();
-    (!text.is_empty()).then(|| base.join(std::ffi::OsStr::from_bytes(text)))
+    (!text.is_empty()).then(|| gasho_os::fs::path_of_bytes(text).map(|p| base.join(p)))?
 }
 
 /// The git folder of the repository `repo` and its common folder (they differ in a linked worktree): its `.git`
@@ -271,9 +270,8 @@ fn fingerprint(repo: &Path) -> Option<Fingerprint> {
     };
     names.sort();
     for name in names {
-        use std::os::unix::ffi::OsStrExt;
         let d = common.join("worktrees").join(&name);
-        put(&mut layout, "worktree", Some(name.as_bytes()));
+        put(&mut layout, "worktree", Some(name.as_encoded_bytes()));
         put(&mut layout, "HEAD", std::fs::read(d.join("HEAD")).ok().as_deref());
         let gitdir = std::fs::read(d.join("gitdir")).ok();
         put(&mut layout, "gitdir", gitdir.as_deref());
@@ -318,7 +316,7 @@ impl RegisteredRepos {
         self.paths = match saved {
             Some(serde_json::Value::Array(a)) => a
                 .into_iter()
-                .filter_map(|p| p.as_str().filter(|p| p.starts_with('/')).map(str::to_string))
+                .filter_map(|p| p.as_str().filter(|p| Path::new(p).is_absolute()).map(str::to_string))
                 .collect(),
             _ => Vec::new(),
         };
@@ -350,14 +348,13 @@ impl RegisteredRepos {
     /// Writes repos.json (0600, in a 0700 folder) as repos.ts does: the list, indented by two spaces. A save that fails
     /// leaves the list saved before. Callers hold the daemon's lock of the list, so one write runs at a time.
     async fn save(&self) {
-        use std::os::unix::fs::DirBuilderExt;
         let text = format!(
             "{}\n",
             serde_json::to_string_pretty(&self.paths).unwrap_or_else(|_| "[]".into())
         );
         let write = || -> std::io::Result<()> {
             if let Some(dir) = self.file.parent() {
-                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+                gasho_os::fs::create_private_dir_all(dir)?;
             }
             crate::terminal::replace_private(&self.file, &text)
         };
@@ -476,7 +473,7 @@ impl RegisteredRepos {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

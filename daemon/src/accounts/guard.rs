@@ -5,7 +5,6 @@
 // What keeps the accounts' logins to the person's user on the working server (4rtofl/Gasho.Epic#497; the threat model is
 // docs/accounts.md): the modes of the state folder, of the accounts' folders and of accounts.json, and what of a CLI's
 // words may be logged.
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::log;
@@ -57,10 +56,23 @@ pub fn too_wide(state_dir: &Path) -> Vec<TooWide> {
     guarded
         .into_iter()
         .filter_map(|(path, want)| {
-            let mode = std::fs::symlink_metadata(&path).ok()?.permissions().mode() & 0o777;
+            let mode = mode_at(&path)?;
             (mode & !want != 0).then_some(TooWide { path, mode, want })
         })
         .collect()
+}
+
+/// The permissions of what is at `path`, as chmod takes them.
+#[cfg(unix)]
+fn mode_at(path: &Path) -> Option<u32> {
+    Some(gasho_os::fs::mode_of(&std::fs::symlink_metadata(path).ok()?) & 0o777)
+}
+
+/// Who may open what is at `path`, told as a mode: this user alone, or others too.
+#[cfg(windows)]
+fn mode_at(path: &Path) -> Option<u32> {
+    std::fs::symlink_metadata(path).ok()?;
+    Some(if gasho_os::fs::is_private(path).ok()? { 0 } else { 0o077 })
 }
 
 /// Narrows what `too_wide` finds, at each start of gasho-daemon (one installed before the modes were kept, or a folder
@@ -68,7 +80,11 @@ pub fn too_wide(state_dir: &Path) -> Vec<TooWide> {
 /// tells.
 pub fn narrow(state_dir: &Path) {
     for w in too_wide(state_dir) {
-        match std::fs::set_permissions(&w.path, std::fs::Permissions::from_mode(w.want)) {
+        let narrowed = match w.want {
+            DIR_MODE => gasho_os::fs::make_private_dir(&w.path),
+            _ => gasho_os::fs::make_private(&w.path),
+        };
+        match narrowed {
             Ok(()) => log!("{} was {:o}; it is {:o} now", w.path.display(), w.mode, w.want),
             Err(e) => log!(
                 "{} is {:o} and cannot be made {:o} {e}",
@@ -142,7 +158,7 @@ fn code_like(w: &str) -> bool {
                 .all(|g| g.len() >= 4 && g.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

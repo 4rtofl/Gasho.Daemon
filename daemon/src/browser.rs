@@ -36,7 +36,7 @@ mod run;
 mod tab;
 mod view;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 use chromium::Download;
@@ -504,12 +504,13 @@ impl Browsers {
 /// as it was. (As terminal.rs's replace_private, which is the sessions', not the browser's to use.)
 fn replace(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+
+    use gasho_os::fs::OpenPrivate;
     let new = file.with_file_name(format!(".new-{}", unique()));
     let mut out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .private()
         .open(&new)?;
     out.write_all(text.as_bytes())
         .and_then(|()| std::fs::rename(&new, file))
@@ -520,11 +521,8 @@ fn replace(file: &Path, text: &str) -> std::io::Result<()> {
 
 /// Makes a browser's folder, which only this user may read: a session's cookies are in it.
 fn new_folder(dir: &Path, session: &str) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt;
-    let mut builder = std::fs::DirBuilder::new();
-    builder.mode(0o700);
     let profiles = dir.join("profiles");
-    builder.recursive(true).create(&profiles)?;
+    gasho_os::fs::create_private_dir_all(&profiles)?;
     let hash = Sha256::digest(session.as_bytes());
     let name: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
     // A session that had this ID before may have kept its folder under another (rekey).
@@ -535,7 +533,7 @@ fn new_folder(dir: &Path, session: &str) -> std::io::Result<PathBuf> {
         })
         .find(|f| !f.exists())
         .unwrap_or_else(|| profiles.join(&name));
-    builder.recursive(false).create(&folder)?;
+    gasho_os::fs::create_private_dir(&folder)?;
     std::fs::write(folder.join(SESSION_FILE), session)?;
     Ok(folder)
 }

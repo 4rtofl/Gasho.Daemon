@@ -10,7 +10,6 @@
 use std::collections::HashSet;
 use std::fs::{DirBuilder, File, FileTimes};
 use std::io::Read;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -97,7 +96,7 @@ impl Assets {
             return used(&f);
         }
         // The images of private repositories: for this user alone.
-        let made = DirBuilder::new().recursive(true).mode(0o700).create(&dir);
+        let made = gasho_os::fs::create_private_dir_all(&dir);
         if let Err(e) = made
             .map_err(Into::into)
             .and_then(|()| cache::write_atomic(&path, bytes))

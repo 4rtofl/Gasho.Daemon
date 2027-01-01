@@ -83,14 +83,16 @@ pub fn parse_args(args: &[String], env_code: Option<String>) -> Result<InstallAr
 
 /// Whether `dir` holds a whole release: gasho-daemon that may be run, gasho-terminal-host and claude-plugin/.
 pub fn whole_release(dir: &Path) -> bool {
-    crate::install::executable(&binary_in(dir)) && dir.join(TERMINAL_HOST).is_file() && dir.join(PLUGIN_DIR).is_dir()
+    crate::install::executable(&binary_in(dir))
+        && dir.join(gasho_os::fs::program_file(TERMINAL_HOST)).is_file()
+        && dir.join(PLUGIN_DIR).is_dir()
 }
 
 /// Copies a file, a folder (with what is in it) or a link, keeping the mode of files.
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
-        return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
+        return gasho_os::fs::link(&std::fs::read_link(from)?, to);
     }
     if meta.is_dir() {
         std::fs::create_dir(to)?;
@@ -128,7 +130,7 @@ fn link_to_program(dir: &Path, rel: &Path) -> std::io::Result<()> {
     // From the link's folder up to the version's folder.
     let up = rel.parent().map_or(0, |p| p.components().count());
     let target = (0..up).fold(PathBuf::new(), |p, _| p.join("..")).join(PROGRAM);
-    std::os::unix::fs::symlink(target, &link)
+    gasho_os::fs::link_file(&target, &link)
 }
 
 /// Makes the links through which the TypeScript gasho-daemon reaches the release's gasho-daemon: TS_SKILLS_LINK and
@@ -213,15 +215,14 @@ pub fn link_bin(layout: &Layout, home: &Path) -> std::io::Result<BinLink> {
     std::fs::create_dir_all(&dir)?;
     let tmp = dir.join(format!(".{PROGRAM}.{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(&target, &tmp)?;
+    gasho_os::fs::link_file(&target, &tmp)?;
     std::fs::rename(&tmp, &link)?;
     Ok(BinLink::Linked(link))
 }
 
 /// Whether `dir` is one of the folders of a PATH.
 pub fn on_path(dir: &Path, path: &str) -> bool {
-    path.split(':')
-        .any(|d| !d.is_empty() && Path::new(d.trim_end_matches('/')) == dir)
+    std::env::split_paths(path).any(|d| !d.as_os_str().is_empty() && d.components().eq(dir.components()))
 }
 
 /// The files a login bash looks for, in its order. It reads the first one there, and none of the others.
@@ -293,7 +294,7 @@ pub fn add_line(file: &Path, line: &str) -> std::io::Result<bool> {
 /// Writes `text` over the service's file, which stays as it was when it cannot be written: emptied, the service would
 /// not start at the next login. Through a link (a unit kept with dotfiles), the file it links to is replaced.
 fn replace_service_file(file: &Path, text: &str) -> std::io::Result<()> {
-    let real = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let real = gasho_os::fs::real_path(file).unwrap_or_else(|_| file.to_path_buf());
     self_update::write_whole(&real, text.as_bytes())
 }
 
@@ -329,8 +330,7 @@ pub fn place_copy_for(layout: &Layout, text: &str, program: &Path) -> Result<(),
 
 /// Has the service manager read the service's file again and (re)start the daemon with it.
 pub fn activate(file: &Path) -> Result<(), String> {
-    // SAFETY: getuid(2) cannot fail.
-    let uid = unsafe { libc::getuid() };
+    let uid = gasho_os::machine::uid();
     run_steps(&setup::activate_commands(&file.to_string_lossy(), uid), None)
 }
 
@@ -478,5 +478,5 @@ pub fn managed(version: &str) -> Install {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

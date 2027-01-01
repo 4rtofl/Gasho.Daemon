@@ -16,6 +16,9 @@ use std::ptr::{null, null_mut};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
@@ -23,8 +26,8 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateEventW,
-    EVENT_MODIFY_STATE, INFINITE, OpenEventW, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SetEvent,
-    TerminateProcess, WaitForSingleObject,
+    EVENT_MODIFY_STATE, INFINITE, OpenEventW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, QueryFullProcessImageNameW, SetEvent, TerminateProcess, WaitForSingleObject,
 };
 
 use super::security::Private;
@@ -349,4 +352,118 @@ pub fn git_bash() -> Option<PathBuf> {
         .map(|d| Path::new(&d).join(r"Git\bin\bash.exe"));
     let own = std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join(r"Programs\Git\bin\bash.exe"));
     beside.into_iter().chain(installed).chain(own).find(|b| b.is_file())
+}
+
+/// PowerShell, the shell of Windows' own terminal: 7 (pwsh) when it is installed, else the one Windows comes with.
+pub fn power_shell() -> PathBuf {
+    let path = std::env::var_os("PATH");
+    find_program("pwsh", path.as_deref()).unwrap_or_else(|| {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+    })
+}
+
+/// What runs `line`, as the person types it into PowerShell (`shell`, SHELL, is of another system's programs), and says
+/// what it says in UTF-8.
+pub fn shell_command(_shell: Option<&str>, line: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(power_shell());
+    c.args(["-NoLogo", "-NonInteractive", "-Command"])
+        .arg(format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8; {line}"));
+    c
+}
+
+/// The process group a process leads: of another that is in one, none is told.
+pub fn group_of(pid: i32) -> Option<i32> {
+    group(pid).map(|_| pid)
+}
+
+/// What runs `line` of an agent's settings: each shell that may be there, in the order Claude Code looks for them, Git
+/// Bash and PowerShell.
+pub fn agent_shells(line: &OsStr) -> Vec<std::process::Command> {
+    let mut all = Vec::new();
+    if let Some(bash) = git_bash() {
+        let mut c = std::process::Command::new(bash);
+        c.arg("-c").arg(line);
+        all.push(c);
+    }
+    for shell in ["pwsh.exe", "powershell.exe"] {
+        let mut c = std::process::Command::new(shell);
+        c.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(line);
+        all.push(c);
+    }
+    all
+}
+
+/// This process's standard input and output as files, which nothing else may read or write from here on.
+pub fn stdio() -> (std::fs::File, std::fs::File) {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    let (input, output) = (std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle());
+    // SAFETY: both stay open for the life of this process.
+    unsafe {
+        (
+            std::fs::File::from_raw_handle(input),
+            std::fs::File::from_raw_handle(output),
+        )
+    }
+}
+
+/// Sets `told` when this process is told to end.
+pub fn when_told(told: &'static std::sync::atomic::AtomicBool) {
+    if let Ok(telling) = Telling::new() {
+        std::thread::spawn(move || {
+            telling.wait();
+            told.store(true, std::sync::atomic::Ordering::SeqCst);
+            // The event stays for as long as the process does.
+            std::mem::forget(telling);
+        });
+    }
+}
+
+/// What starts the program `name`: the file it is, for std looks for no ending but .exe.
+pub fn program(name: &str) -> PathBuf {
+    find_program(name, std::env::var_os("PATH").as_deref()).unwrap_or_else(|| name.into())
+}
+
+/// The processes there are: each one's number, and the one that started it.
+fn processes() -> io::Result<Vec<(u32, u32)>> {
+    // SAFETY: a snapshot of the processes; it is a handle of ours, or an error.
+    let all = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
+    // SAFETY: a struct of numbers and a text.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    let mut found = Vec::new();
+    // SAFETY: an open snapshot, and an entry that says how long it is.
+    let mut more = unsafe { Process32FirstW(all.as_raw_handle(), &mut entry) };
+    while more != 0 {
+        found.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(all.as_raw_handle(), &mut entry) };
+    }
+    Ok(found)
+}
+
+/// The process that started this one: 0 when it is not told.
+pub fn parent() -> i32 {
+    let me = std::process::id();
+    let all = processes().unwrap_or_default();
+    all.iter().find(|(pid, _)| *pid == me).map_or(0, |(_, p)| *p as i32)
+}
+
+/// The files of the programs that run, a line each. What runs for another user is not told.
+pub fn running_programs() -> io::Result<String> {
+    let mut lines = String::new();
+    for (pid, _) in processes()? {
+        // SAFETY: only asks; the handle is closed below.
+        let Ok(p) = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }) else {
+            continue;
+        };
+        let mut text = vec![0u16; 32_768];
+        let mut n = text.len() as u32;
+        // SAFETY: an open process, and a buffer as long as said.
+        if unsafe { QueryFullProcessImageNameW(p.as_raw_handle(), 0, text.as_mut_ptr(), &mut n) } != 0 {
+            lines.push_str(&String::from_utf16_lossy(&text[..n as usize]));
+            lines.push('\n');
+        }
+    }
+    Ok(lines)
 }

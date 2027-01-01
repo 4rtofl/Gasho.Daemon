@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use serde_json::{Map, Value, json};
 
+use crate::agent_commands::{hook, hook_or_denied};
 use crate::log;
 pub use crate::mcp::Tools;
 use crate::util::{Run, run};
@@ -236,7 +237,7 @@ pub fn status_line_launch(
 ) -> (Vec<String>, IndexMap<String, String>) {
     let mut status_line = Map::new();
     status_line.insert("type".into(), json!("command"));
-    status_line.insert("command".into(), json!(command_of(relay)));
+    status_line.insert("command".into(), json!(crate::agent_commands::status_line(relay)));
     if let Some(u) = user {
         if let Some(p) = &u.padding {
             status_line.insert("padding".into(), Value::Number(p.clone()));
@@ -270,7 +271,7 @@ pub fn guard_hooks(command: &[String]) -> Map<String, Value> {
     let mut hooks = Map::new();
     hooks.insert(
         "PreToolUse".into(),
-        json!([{ "matcher": GUARD_MATCHER, "hooks": [{ "type": "command", "command": command_of(command), "timeout": 10 }] }]),
+        json!([{ "matcher": GUARD_MATCHER, "hooks": [hook(command, 10)] }]),
     );
     hooks
 }
@@ -278,15 +279,14 @@ pub fn guard_hooks(command: &[String]) -> Map<String, Value> {
 /// The PreToolUse hook of a chat that is given Read (chat::claude_chat_args): it lets the chat read the files attached
 /// to it, in its folder of `attachments`, and no other, running `command` (its words). It stands in for guard_hooks: a
 /// chat has none of those tools. Claude Code goes on with its own rules when a hook fails, and they let the files of
-/// the session's folder be read without asking (2.1.352); `|| exit 2` denies the call instead.
+/// the session's folder be read without asking (2.1.352): a hook that fails denies the call instead (hook_or_denied).
 pub fn chat_read_hooks(command: &[String], attachments: &Path) -> Map<String, Value> {
     let mut words = command.to_vec();
     words.push(attachments.to_string_lossy().into_owned());
-    let command = format!("{} || exit 2", command_of(&words));
     let mut hooks = Map::new();
     hooks.insert(
         "PreToolUse".into(),
-        json!([{ "matcher": "Read", "hooks": [{ "type": "command", "command": command, "timeout": 10 }] }]),
+        json!([{ "matcher": "Read", "hooks": [hook_or_denied(&words, 10)] }]),
     );
     hooks
 }
@@ -305,7 +305,7 @@ pub fn question_hooks(command: &[String], socket: &Path) -> Map<String, Value> {
     let mut hooks = Map::new();
     hooks.insert(
         "PermissionRequest".into(),
-        json!([{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": command_of(&words), "timeout": PERMISSION_TIMEOUT_S }] }]),
+        json!([{ "matcher": "AskUserQuestion", "hooks": [hook(&words, PERMISSION_TIMEOUT_S)] }]),
     );
     hooks
 }
@@ -317,10 +317,7 @@ pub fn prompt_hooks(command: &[String], socket: &Path) -> Map<String, Value> {
     let mut words = command.to_vec();
     words.push(socket.to_string_lossy().into_owned());
     let mut hooks = Map::new();
-    hooks.insert(
-        "UserPromptSubmit".into(),
-        json!([{ "hooks": [{ "type": "command", "command": command_of(&words), "timeout": 10 }] }]),
-    );
+    hooks.insert("UserPromptSubmit".into(), json!([{ "hooks": [hook(&words, 10)] }]));
     hooks
 }
 

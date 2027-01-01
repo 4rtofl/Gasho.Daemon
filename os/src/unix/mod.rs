@@ -13,4 +13,9 @@ pub mod tty;
 #[cfg(feature = "tokio")]
 pub mod unix_socket {
     pub use tokio::net::{UnixListener, UnixStream};
+
+    /// Whether a program listens on `socket`. Blocks.
+    pub fn listens(socket: &std::path::Path) -> bool {
+        std::os::unix::net::UnixStream::connect(socket).is_ok()
+    }
 }

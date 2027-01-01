@@ -16,8 +16,6 @@
 // Where gasho-daemon stops on the way, the row is listed and gone on with, or it is not and accounts.json says into which
 // one it went (SavedAgent::merged): its folder is then seen to at the next start (clear_merged), and its id, which a
 // screen or a setting may still have, leads to the one kept while that is the same account.
-use std::os::unix::fs::{MetadataExt, symlink};
-
 use super::again::Identity;
 use super::*;
 
@@ -61,7 +59,7 @@ fn names_in(p: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
 }
 
 fn private_dir(p: &Path) -> std::io::Result<()> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p)
+    gasho_os::fs::create_private_dir_all(p)
 }
 
 /// Moves what a row's folder holds of its own.
@@ -105,7 +103,7 @@ impl Moving {
 
     /// Whether `p` leads into the row's folder: what is moved there would be taken away with it.
     fn leads_back(&self, p: &Path) -> bool {
-        std::fs::canonicalize(p).is_ok_and(|p| p.starts_with(&self.real))
+        gasho_os::fs::real_path(p).is_ok_and(|p| p.starts_with(&self.real))
     }
 
     /// Moves `from` to `to`; what has the name there already stays, and `from` goes to `aside`.
@@ -155,8 +153,8 @@ impl Moving {
     fn move_new(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         let m = std::fs::symlink_metadata(from)?;
         if m.is_symlink() {
-            symlink(self.target_of(from)?, to)?;
-            return std::fs::remove_file(from);
+            gasho_os::fs::link(&self.target_of(from)?, to)?;
+            return gasho_os::fs::remove_link(from);
         }
         if m.is_dir() {
             // Not over a folder either: it fails unless that is empty.
@@ -164,9 +162,7 @@ impl Moving {
                 Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {}
                 done => return done,
             }
-            std::fs::DirBuilder::new()
-                .mode(m.permissions().mode() & 0o7777)
-                .create(to)?;
+            gasho_os::fs::create_dir_as(to, &m)?;
             for name in names_in(from)? {
                 self.move_new(&from.join(&name), &to.join(&name))?;
             }
@@ -190,7 +186,7 @@ impl Moving {
     fn target_of(&self, from: &Path) -> std::io::Result<PathBuf> {
         let target = std::fs::read_link(from)?;
         if target.is_relative()
-            && let Ok(real) = std::fs::canonicalize(from)
+            && let Ok(real) = gasho_os::fs::real_path(from)
             && !real.starts_with(&self.real)
         {
             return Ok(real);
@@ -201,8 +197,8 @@ impl Moving {
 
 fn same_file(a: &Path, b: &Path) -> bool {
     let of = |p: &Path| {
-        let m = std::fs::symlink_metadata(p).ok().filter(|m| m.is_file())?;
-        Some((m.dev(), m.ino()))
+        std::fs::symlink_metadata(p).ok().filter(|m| m.is_file())?;
+        gasho_os::fs::id_at(p).ok()
     };
     of(a).is_some_and(|a| Some(a) == of(b))
 }
@@ -239,7 +235,7 @@ impl Accounts {
     fn moving(&self, row: &str, keep: &str) -> std::io::Result<Moving> {
         let dir = self.dir(Agent::Claude, row);
         Ok(Moving {
-            real: std::fs::canonicalize(&dir)?,
+            real: gasho_os::fs::real_path(&dir)?,
             row: dir,
             home: self.home_dir(Agent::Claude),
             keep: self.dir(Agent::Claude, keep),
@@ -357,7 +353,7 @@ impl Accounts {
             let of = |p: &str| own.get("projects")?.get(p)?.get("hasTrustDialogAccepted")?.as_bool();
             folder.to_str().and_then(of) == Some(true)
         };
-        let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+        let real = gasho_os::fs::real_path(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         said(cwd) || said(&real) || memory::repository_of_worktree(&real).is_some_and(|r| said(&r))
     }
 

@@ -437,7 +437,7 @@ fn why(failed: Option<&ExecError>, errors: &[Value]) -> RefsFailed {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};

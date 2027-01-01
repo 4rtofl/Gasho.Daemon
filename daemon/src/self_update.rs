@@ -138,8 +138,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .filter(|d| !d.as_os_str().is_empty())
-        .map(|d| d.join(name))
-        .find(|f| f.is_file() && crate::install::executable(f))
+        .find_map(|d| gasho_os::process::find_program(&d.join(name).to_string_lossy(), None))
 }
 
 /// `Date.now().toString(36)`.
@@ -254,10 +253,8 @@ pub fn switch_to(layout: &Layout, version: &str) -> std::io::Result<()> {
     let mut tmp = layout.current.clone().into_os_string();
     tmp.push(format!(".{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
-    let _ = std::fs::remove_file(&tmp);
     let versions = layout.versions.file_name().unwrap_or_default();
-    std::os::unix::fs::symlink(Path::new(versions).join(version), &tmp)?;
-    std::fs::rename(&tmp, &layout.current)
+    gasho_os::fs::replace_link_dir(&Path::new(versions).join(version), &layout.current, &tmp)
 }
 
 /// The version `current` links to, if it links to one.
@@ -515,18 +512,18 @@ pub fn record_failure(layout: &Layout, version: &str, message: &str, now: i64) {
 pub fn versions_in(layout: &Layout, processes: &str) -> std::collections::HashSet<String> {
     let mut used = std::collections::HashSet::new();
     let mut dirs = vec![layout.versions.clone()];
-    if let Ok(real) = std::fs::canonicalize(&layout.versions)
+    if let Ok(real) = gasho_os::fs::real_path(&layout.versions)
         && real != layout.versions
     {
         dirs.push(real);
     }
     for dir in dirs {
-        let prefix = format!("{}/", dir.display());
+        let prefix = format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR);
         for line in processes.split('\n') {
             let mut from = 0;
             while let Some(at) = line[from..].find(&prefix) {
                 let start = from + at + prefix.len();
-                let version = line[start..].split('/').next().unwrap_or("");
+                let version = line[start..].split(std::path::is_separator).next().unwrap_or("");
                 if is_version(version) {
                     used.insert(version.to_string());
                 }
@@ -537,6 +534,13 @@ pub fn versions_in(layout: &Layout, processes: &str) -> std::collections::HashSe
     used
 }
 
+#[cfg(windows)]
+async fn list_processes() -> Option<String> {
+    let all = tokio::task::spawn_blocking(gasho_os::process::running_programs).await;
+    all.ok()?.ok()
+}
+
+#[cfg(unix)]
 async fn list_processes() -> Option<String> {
     let o = Run {
         cwd: Some(Path::new("/")),
@@ -555,8 +559,7 @@ pub fn run_as_service() -> bool {
         return cgroup.split('\n').any(|l| l.ends_with(&format!("/{SYSTEMD_UNIT}")));
     }
     if cfg!(target_os = "macos") {
-        // SAFETY: getppid(2) has no arguments and cannot fail.
-        let parent = unsafe { libc::getppid() };
+        let parent = gasho_os::process::parent();
         return std::env::var("XPC_SERVICE_NAME").as_deref() == Ok(LAUNCHD_LABEL) && parent == 1;
     }
     false
@@ -1043,5 +1046,5 @@ impl Updater {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

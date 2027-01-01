@@ -7,12 +7,12 @@
 // person uses. It keeps its sandbox: where the working server does not let it have one, it does not start, and the
 // person is told.
 use std::collections::VecDeque;
-use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gasho_os::ipc::{OwnedReadHalf, OwnedWriteHalf};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -83,8 +83,6 @@ pub async fn start(
     if cfg!(target_os = "macos") {
         bar_mail(data).map_err(failed)?;
     }
-    let (ours, theirs) = std::os::unix::net::UnixStream::pair().map_err(failed)?;
-    let fd = theirs.as_raw_fd();
     let mut data_arg = std::ffi::OsString::from("--user-data-dir=");
     data_arg.push(data);
     let mut cmd = tokio::process::Command::new(program);
@@ -97,21 +95,8 @@ pub async fn start(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .process_group(0)
         .kill_on_drop(true);
-    // SAFETY: only fcntl and dup2, which are async-signal-safe, run between fork and exec.
-    unsafe {
-        cmd.pre_exec(move || {
-            // Out of the way first: it may be 3 or 4 itself. It reads from 3 and writes to 4, both ends of one socket.
-            let high = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10);
-            if high < 0 || libc::dup2(high, 3) < 0 || libc::dup2(high, 4) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn().map_err(failed)?;
-    drop(theirs);
+    let (mut child, read, write) = spawn_with_pipes(&mut cmd).map_err(failed)?;
     let group = child.id().map_or(0, |p| p as i32);
     let said = Arc::new(Mutex::new(VecDeque::new()));
     let reading = child.stderr.take().map(|e| {
@@ -128,8 +113,6 @@ pub async fn start(
             }
         })
     });
-    ours.set_nonblocking(true).map_err(failed)?;
-    let (read, write) = tokio::net::UnixStream::from_std(ours).map_err(failed)?.into_split();
     let (cdp, events) = Cdp::over(read, write);
     let chromium = Chromium { cdp, child, group };
     let hello = chromium
@@ -147,17 +130,51 @@ pub async fn start(
     Ok((chromium, events))
 }
 
+/// Starts `cmd` in a group of its own, which reads from its file descriptor 3 and writes to 4: what it writes, and what
+/// it reads.
+#[cfg(unix)]
+fn spawn_with_pipes(
+    cmd: &mut tokio::process::Command,
+) -> std::io::Result<(tokio::process::Child, OwnedReadHalf, OwnedWriteHalf)> {
+    use std::os::fd::AsRawFd;
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+    let fd = theirs.as_raw_fd();
+    // SAFETY: only fcntl and dup2, which are async-signal-safe, run between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            // Out of the way first: it may be 3 or 4 itself. It reads from 3 and writes to 4, both ends of one socket.
+            let high = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10);
+            if high < 0 || libc::dup2(high, 3) < 0 || libc::dup2(high, 4) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = gasho_os::process::spawn_group_async(cmd)?;
+    drop(theirs);
+    ours.set_nonblocking(true)?;
+    let (read, write) = tokio::net::UnixStream::from_std(ours)?.into_split();
+    Ok((child, read, write))
+}
+
+/// Windows has no file descriptors to hand a program but its own three: not done yet (docs/windows.md).
+#[cfg(windows)]
+fn spawn_with_pipes(
+    _: &mut tokio::process::Command,
+) -> std::io::Result<(tokio::process::Child, OwnedReadHalf, OwnedWriteHalf)> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// `path` with `shim` first. In `shim` is an xdg-open that does nothing: a link to another program (mailto:) has
 /// Chromium run xdg-open, which would open that program on the working server. (macOS has no such command: bar_mail.)
 fn with_shim(shim: &Path, path: &str) -> std::io::Result<String> {
-    use std::os::unix::fs::PermissionsExt;
     let file = shim.join("xdg-open");
     if !file.exists() {
         std::fs::create_dir_all(shim)?;
         // Written whole before it has its name: another session's Chromium may start now.
         let new = shim.join(format!(".xdg-open-{}", super::unique()));
         std::fs::write(&new, "#!/bin/sh\nexit 0\n")?;
-        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
+        gasho_os::fs::make_program(&new)?;
         std::fs::rename(&new, &file)?;
     }
     Ok(format!("{}:{path}", shim.display()))
@@ -237,8 +254,7 @@ impl Chromium {
         let _ = self.child.wait().await;
         // The others of the group are not ours to wait for: they are gone when the group is.
         for _ in 0..50 {
-            // SAFETY: signal 0 only asks whether the group is there.
-            if self.group <= 1 || unsafe { libc::kill(-self.group, 0) } != 0 {
+            if self.group <= 1 || !gasho_os::process::group_alive(self.group) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -248,8 +264,7 @@ impl Chromium {
 
     fn kill(&self) {
         if self.group > 1 {
-            // SAFETY: the group is the one this process made for it.
-            unsafe { libc::kill(-self.group, libc::SIGKILL) };
+            gasho_os::process::signal_group(self.group, gasho_os::process::SIGKILL);
         }
     }
 }
@@ -261,5 +276,5 @@ impl Drop for Chromium {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

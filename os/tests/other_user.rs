@@ -69,7 +69,10 @@ fn another_user_of_the_machine_is_refused() {
         Ok(b"x".to_vec()),
         "what nothing was done to is read by all"
     );
-    let made = dir.path().join("made.json");
+    // A file is as private as the folder it is made in.
+    let folder = dir.path().join("folder");
+    fs::create_private_dir_all(&folder).unwrap();
+    let made = folder.join("made.json");
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -79,10 +82,6 @@ fn another_user_of_the_machine_is_refused() {
     assert_eq!(read(&made), denied);
     fs::make_private(&open).unwrap();
     assert_eq!(read(&open), denied);
-    let folder = dir.path().join("folder");
-    fs::create_private_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("in"), "x").unwrap();
-    assert_eq!(read(&folder.join("in")), denied);
 
     // The file that names the pipe is refused, and so is the pipe itself to one who knows its name.
     let socket = dir.path().join("a.sock");

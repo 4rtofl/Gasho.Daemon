@@ -52,3 +52,9 @@ pub fn max_memory() -> u64 {
     // Bytes on macOS, KiB on Linux.
     if cfg!(target_os = "macos") { rss } else { rss * 1024 }
 }
+
+/// The number of the user running this.
+pub fn uid() -> u32 {
+    // SAFETY: getuid only answers.
+    unsafe { libc::getuid() }
+}

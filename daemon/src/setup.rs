@@ -79,7 +79,7 @@ async fn probe(cmd: &str, args: &[&str]) -> Option<String> {
 /// Whether something listens on `socket` (the daemon's hook server, so the daemon is running).
 async fn listening(socket: &Path) -> bool {
     matches!(
-        tokio::time::timeout(Duration::from_secs(2), tokio::net::UnixStream::connect(socket)).await,
+        tokio::time::timeout(Duration::from_secs(2), gasho_os::ipc::LocalStream::connect(socket)).await,
         Ok(Ok(_))
     )
 }
@@ -190,7 +190,7 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
         )),
         Ok(creds) => {
             let name = if creds.name.is_empty() {
-                crate::hostname()
+                gasho_os::machine::hostname()
             } else {
                 creds.name.clone()
             };
@@ -437,7 +437,7 @@ fn runnable(program: &str) -> bool {
     if program.is_empty() {
         return false;
     }
-    if program.contains('/') {
+    if program.contains(std::path::is_separator) {
         return crate::install::executable(Path::new(program)) && Path::new(program).is_file();
     }
     crate::self_update::which(program).is_some()
@@ -912,7 +912,7 @@ pub fn cellar_node(node: &str) -> Option<(String, String)> {
 }
 
 pub fn realpath(file: &str) -> Option<String> {
-    std::fs::canonicalize(file)
+    gasho_os::fs::real_path(file)
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -1017,5 +1017,5 @@ pub fn copy_plist_of(text: &str, layout: &Layout) -> Option<String> {
     (input(&managed_argv(&node, layout)) == text).then(|| input(&copy_argv(layout)))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

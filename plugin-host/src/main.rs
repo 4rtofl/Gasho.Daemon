@@ -5,20 +5,20 @@
 // gasho-plugin-host: runs the hub parts of plugins of plugin API 2 (WebAssembly components of world
 // gasho:plugin/hub-plugin) beside gasho-hub, which starts it as a child process while an enabled plugin has one
 // (4rtofl/Gasho.Epic#1176). The two say HubToPluginHost and PluginHostToHub to each other, one message per line of JSON
-// over the Unix socket this process has at fd 3, as gasho-daemon and `node daemon.js` do (protocol.ts;
+// over the Unix socket this process has at fd 3 (on Windows, its standard input and output: channel.rs), as gasho-daemon and `node daemon.js` do (protocol.ts;
 // docs/plugin-host.md tells the rest). It ends, stopping its parts, when the socket closes or on SIGTERM. Its log, and
 // the parts', goes to stderr, one line each.
 //
 //   gasho-plugin-host --cache-dir <folder>    serve gasho-hub over fd 3
 //   gasho-plugin-host check <hub.wasm>       run a hub part once (CI: the signed binary runs wasmtime's code)
 //   gasho-plugin-host --version
+mod channel;
 mod check;
 mod imports;
 mod parts;
 mod send;
 mod world;
 
-use std::os::fd::FromRawFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -68,7 +68,7 @@ fn main() -> ExitCode {
             }
         },
         Some("--cache-dir") if args.len() == 2 => {
-            if let Err(e) = check_fd_3() {
+            if let Err(e) = channel::check() {
                 log!("{e}");
                 return ExitCode::FAILURE;
             }
@@ -79,7 +79,11 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            match rt.block_on(serve(PathBuf::from(&args[1]))) {
+            let served = rt.block_on(serve(PathBuf::from(&args[1])));
+            // On Windows, a read of the standard input may still wait, and would keep this process.
+            #[cfg(windows)]
+            rt.shutdown_background();
+            match served {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     log!("{e}");
@@ -94,54 +98,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// Fails, saying why, unless fd 3 is a Unix stream socket, as gasho-hub gives it: before anything is made or written
-/// there (another fd 3, a file or a pipe of what started this process, is not written to).
-fn check_fd_3() -> Result<(), String> {
-    const STARTED: &str = "gasho-hub starts gasho-plugin-host with its Unix socket at fd 3";
-    // SAFETY: fstat only fills the struct it is given.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(3, &mut st) } != 0 {
-        let e = std::io::Error::last_os_error();
-        return Err(format!("fd 3 is not open ({e}): {STARTED}"));
-    }
-    let socket = st.st_mode & libc::S_IFMT == libc::S_IFSOCK;
-    // SAFETY: getsockname and getsockopt only fill what they are given, within the lengths given.
-    let unix_stream = socket
-        && unsafe {
-            let mut addr: libc::sockaddr_storage = std::mem::zeroed();
-            let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-            let mut kind: libc::c_int = 0;
-            let mut kind_len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-            libc::getsockname(3, (&raw mut addr).cast(), &mut len) == 0
-                && i32::from(addr.ss_family) == libc::AF_UNIX
-                && libc::getsockopt(
-                    3,
-                    libc::SOL_SOCKET,
-                    libc::SO_TYPE,
-                    (&raw mut kind).cast(),
-                    &mut kind_len,
-                ) == 0
-                && kind == libc::SOCK_STREAM
-        };
-    if !unix_stream {
-        return Err(format!("fd 3 is not a Unix socket: {STARTED}"));
-    }
-    Ok(())
-}
-
-/// Serves gasho-hub over the socket at fd 3 until it closes (or SIGTERM).
+/// Serves gasho-hub over the socket at fd 3 (channel.rs) until it closes, or this process is told to end (SIGTERM).
 async fn serve(cache_dir: PathBuf) -> Result<(), String> {
-    // SAFETY: fd 3 is the socket gasho-hub gave this process (check_fd_3 said so); nothing else here owns it.
-    let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(3) };
-    socket
-        .set_nonblocking(true)
-        .map_err(|e| format!("fd 3 is not the socket of gasho-hub: {e}"))?;
-    let socket = tokio::net::UnixStream::from_std(socket).map_err(|e| format!("fd 3: {e}"))?;
-    let (reader, mut writer) = socket.into_split();
+    let (reader, mut writer) = channel::open()?;
     let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
     let writing = tokio::spawn(async move {
         while let Some(line) = out_rx.recv().await {
-            if writer.write_all(line.as_bytes()).await.is_err() {
+            if writer.write_all(line.as_bytes()).await.is_err() || writer.flush().await.is_err() {
                 break;
             }
         }
@@ -157,15 +120,14 @@ async fn serve(cache_dir: PathBuf) -> Result<(), String> {
     });
     let parts = HubParts::new(cache_dir, send.clone());
     let mut lines = BufReader::new(reader);
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .map_err(|e| format!("SIGTERM: {e}"))?;
+    let mut told = gasho_os::process::Told::new().map_err(|e| format!("SIGTERM: {e}"))?;
     let mut buf = Vec::new();
     loop {
         buf.clear();
         let mut line = (&mut lines).take(MAX_LINE as u64 + 1);
         let read = tokio::select! {
             r = line.read_until(b'\n', &mut buf) => r,
-            _ = term.recv() => break,
+            () = told.to_end() => break,
         };
         match read {
             Ok(0) | Err(_) => break,

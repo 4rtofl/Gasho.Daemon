@@ -6,6 +6,8 @@
 // (HubToPluginHost, PluginHostToHub), with the tests' hub part (plugin-host/probe, built for wasm32-wasip3 by CI and
 // named by GASHO_HUB_PROBE). Without it the tests pass, saying so; in CI it is there (CI is set), and they fail without
 // it.
+#![cfg(unix)]
+
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

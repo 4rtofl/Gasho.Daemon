@@ -187,13 +187,12 @@ fn near_v4(a: Ipv4Addr) -> bool {
 
 /// Writes the key of an API connection into a file only its owner can read, replacing what was there.
 pub fn write_key(file: &Path, key: &str) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     if let Some(dir) = file.parent() {
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        gasho_os::fs::create_private_dir_all(dir)?;
     }
     crate::terminal::write_private(file, &format!("{key}\n"))?;
     // One left there keeps its mode when opened.
-    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
+    gasho_os::fs::make_private(file)
 }
 
 /// The key kept in `file`.

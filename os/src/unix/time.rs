@@ -18,7 +18,7 @@ pub fn seconds(tm: &mut libc::tm) -> i64 {
     (unsafe { libc::mktime(tm) }) as i64
 }
 
-/// How many seconds the local time at `secs` is before UTC (after it, when negative).
+/// How many seconds the local time at `secs` is ahead of UTC (behind it, when negative).
 pub fn offset(secs: i64) -> Option<i64> {
     // A c_long, which is i64 on the 64-bit machines gasho-daemon is for.
     local(secs).map(|tm| tm.tm_gmtoff)

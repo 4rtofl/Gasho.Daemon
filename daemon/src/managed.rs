@@ -1092,21 +1092,13 @@ pub const NO_EXPANSION: &str = "--expand-environment=no";
 
 /// Whether a process runs (`process.kill(pid, 0)`).
 pub fn is_alive(pid: i64) -> bool {
-    let Ok(pid) = i32::try_from(pid) else { return false };
-    if pid <= 0 {
-        return false;
-    }
-    // SAFETY: kill(2) with signal 0 only checks that the process exists and may be signalled.
-    unsafe { libc::kill(pid, 0) == 0 }
+    i32::try_from(pid).is_ok_and(gasho_os::process::is_alive)
 }
 
 /// Sends a signal to a process; nothing happens if it has ended.
 pub fn signal(pid: i64, sig: i32) {
-    if let Ok(pid) = i32::try_from(pid)
-        && pid > 0
-    {
-        // SAFETY: kill(2) only sends a signal.
-        unsafe { libc::kill(pid, sig) };
+    if let Ok(pid) = i32::try_from(pid) {
+        gasho_os::process::signal(pid, sig);
     }
 }
 

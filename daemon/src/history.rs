@@ -6,7 +6,7 @@
 // conversationFacts and pastConversations of transcript.ts. Codex's are its threads (codex_sessions.rs), listed with
 // them here.
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::LazyLock;
 
 use gasho_protocol::{AgentKind, Int, PastConversation};
@@ -143,7 +143,7 @@ pub async fn conversation_facts(file: &Path) -> std::io::Result<Option<Conversat
     let Some(cwd) = all
         .iter()
         .filter_map(|r| r.get("cwd").and_then(Value::as_str))
-        .find(|c| c.starts_with('/'))
+        .find(|c| Path::new(c).is_absolute())
         .map(String::from)
     else {
         return Ok(None);
@@ -251,10 +251,10 @@ pub fn in_folder(cwd: &str, folder: &str, subfolders: bool) -> bool {
     if cwd == folder {
         return true;
     }
-    let prefix = if folder.ends_with('/') {
+    let prefix = if folder.ends_with(MAIN_SEPARATOR) {
         folder.to_string()
     } else {
-        format!("{folder}/")
+        format!("{folder}{MAIN_SEPARATOR}")
     };
     subfolders && cwd.starts_with(&prefix)
 }

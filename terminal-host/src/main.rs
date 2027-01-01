@@ -20,7 +20,6 @@ mod prompt_hook;
 mod pty;
 mod question_hook;
 mod screen;
-mod shell;
 mod statusline_relay;
 mod worktree_guard;
 

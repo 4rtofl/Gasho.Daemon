@@ -65,3 +65,9 @@ pub fn max_memory() -> u64 {
         m.PeakWorkingSetSize as u64
     }
 }
+
+/// The number of the user running this: Windows has none, and Node.js's process.getuid, which Claude Code names its
+/// temporary folder after, is not there either (it takes 0 then).
+pub fn uid() -> u32 {
+    0
+}

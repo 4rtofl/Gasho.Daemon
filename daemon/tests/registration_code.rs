@@ -6,6 +6,8 @@
 // server runs them, in a home of its own: scripts/install.sh, filled in as a release fills it in, and this build's
 // gasho-daemon. A small server stands in for the Gasho server, and scripts first on PATH for what gasho-daemon starts:
 // they write down what they were started with, and this machine's launchd and systemd are not touched.
+#![cfg(unix)]
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::symlink;

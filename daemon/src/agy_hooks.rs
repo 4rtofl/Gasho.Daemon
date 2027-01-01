@@ -205,7 +205,7 @@ pub fn real_path(path: &Path) -> PathBuf {
             Component::Normal(part) => {
                 out.push(part);
                 if there {
-                    match std::fs::canonicalize(&out) {
+                    match gasho_os::fs::real_path(&out) {
                         Ok(real) => out = real,
                         Err(_) => there = false,
                     }
@@ -421,5 +421,5 @@ fn change(file: &Path, edit: impl FnOnce(&mut Map<String, Value>) -> bool) -> Re
     Ok(Changed::Written { backup })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

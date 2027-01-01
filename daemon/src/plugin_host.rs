@@ -8,12 +8,12 @@
 // other, one message per line of JSON, over a Unix socket the process has at fd 3. The process ends its plugin's `stop`
 // when the socket closes, so it also ends when gasho-daemon is gone.
 use std::collections::HashMap;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gasho_os::ipc::{OwnedReadHalf, OwnedWriteHalf};
 use gasho_protocol::{FromHost, Int, LocalWire, MachineWire, SessionWire, ToHost, ToHostCode};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -109,20 +109,52 @@ pub struct Init {
 pub fn find_node() -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
-        .map(|d| d.join("node"))
-        .find(|f| is_executable(f))
-}
-
-fn is_executable(f: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .map(|d| d.join(gasho_os::fs::program_file("node")))
+        .find(|f| gasho_os::fs::is_program(f))
 }
 
 fn signal(pid: Option<u32>, sig: i32) {
     if let Some(pid) = pid {
-        // SAFETY: kill(2) of our child; it only sends a signal.
-        unsafe { libc::kill(pid as i32, sig) };
+        gasho_os::process::signal(pid as i32, sig);
     }
+}
+
+/// Starts `cmd` with one end of a socket as its file descriptor 3: what comes out of the other, and what goes in.
+#[cfg(unix)]
+fn spawn_with_socket(
+    cmd: &mut tokio::process::Command,
+) -> std::io::Result<(tokio::process::Child, OwnedReadHalf, OwnedWriteHalf)> {
+    let (parent, child_end) = std::os::unix::net::UnixStream::pair()?;
+    let child_fd = child_end.as_raw_fd();
+    // SAFETY: only dup2 and fcntl, which are async-signal-safe, run between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            if child_fd == 3 {
+                // Already there: only the close-on-exec flag goes.
+                let flags = libc::fcntl(3, libc::F_GETFD);
+                if flags < 0 || libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            } else if libc::dup2(child_fd, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = cmd.spawn()?;
+    // The process has its own; ours would keep the socket open after it ended.
+    drop(child_end);
+    parent.set_nonblocking(true)?;
+    let (reader, writer) = tokio::net::UnixStream::from_std(parent)?.into_split();
+    Ok((child, reader, writer))
+}
+
+/// Windows has no file descriptors to hand a program but its own three: not done yet (docs/windows.md).
+#[cfg(windows)]
+fn spawn_with_socket(
+    _: &mut tokio::process::Command,
+) -> std::io::Result<(tokio::process::Child, OwnedReadHalf, OwnedWriteHalf)> {
+    Err(std::io::Error::other("this kind of plugin does not run on Windows yet"))
 }
 
 /// Logs each line a process writes, with the plugin's name before it.
@@ -162,8 +194,6 @@ impl HostProcess {
         events: mpsc::UnboundedSender<HostEvent>,
     ) -> Result<Arc<HostProcess>, String> {
         let node = find_node().ok_or_else(|| NO_NODE.to_string())?;
-        let (parent, child_end) = std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
-        let child_fd = child_end.as_raw_fd();
         let mut cmd = tokio::process::Command::new(&node);
         cmd.arg(MAX_OLD_SPACE)
             .arg(code_file)
@@ -171,27 +201,8 @@ impl HostProcess {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // SAFETY: only dup2 and fcntl, which are async-signal-safe, run between fork and exec.
-        unsafe {
-            cmd.pre_exec(move || {
-                if child_fd == 3 {
-                    // Already there: only the close-on-exec flag goes.
-                    let flags = libc::fcntl(3, libc::F_GETFD);
-                    if flags < 0 || libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                } else if libc::dup2(child_fd, 3) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", node.display()))?;
-        // The process has its own; ours would keep the socket open after it ended.
-        drop(child_end);
-        parent.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let socket = tokio::net::UnixStream::from_std(parent).map_err(|e| e.to_string())?;
-        let (mut reader, mut writer) = socket.into_split();
+        let (mut child, mut reader, mut writer) =
+            spawn_with_socket(&mut cmd).map_err(|e| format!("{}: {e}", node.display()))?;
         let prefix = format!("plugin {id}: ");
         log_lines(child.stdout.take(), prefix.clone());
         log_lines(child.stderr.take(), prefix.clone());
@@ -515,11 +526,11 @@ impl HostProcess {
         if self.exited_within(STOP).await {
             return;
         }
-        signal(self.pid, libc::SIGTERM);
+        signal(self.pid, gasho_os::process::SIGTERM);
         if self.exited_within(STOP).await {
             return;
         }
-        signal(self.pid, libc::SIGKILL);
+        signal(self.pid, gasho_os::process::SIGKILL);
         self.exited_within(STOP).await;
     }
 
@@ -659,7 +670,7 @@ pub(crate) mod testing {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::testing::*;
     use super::*;

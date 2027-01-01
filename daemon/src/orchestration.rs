@@ -287,5 +287,5 @@ pub fn list() -> Vec<Value> {
     ]
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod tests;

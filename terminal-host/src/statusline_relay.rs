@@ -20,8 +20,6 @@ use std::time::{Duration, Instant};
 use gasho_os::ipc::blocking::LocalStream;
 use serde_json::Value;
 
-use crate::shell;
-
 /// The variables meant for the relay alone, not for the user's command (OWN in statusline-relay.ts). An older
 /// gasho-daemon gave its sessions the URL.
 const OWN: [&str; 5] = [
@@ -138,10 +136,10 @@ fn connect(socket: &Path, limit: Option<Duration>) -> io::Result<LocalStream> {
         .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
 }
 
-/// Runs the user's status line command as Claude Code would (shell.rs), with the JSON on its stdin and the relay's
+/// Runs the user's status line command as Claude Code would, with the JSON on its stdin and the relay's
 /// stdout and stderr. Returns its exit code (1 when a signal ended it), or 0 when it could not be started.
 fn run_user_command(command: &OsStr, input: &[u8]) -> i32 {
-    for mut cmd in shell::running(command) {
+    for mut cmd in gasho_os::process::agent_shells(command) {
         cmd.stdin(Stdio::piped());
         for k in OWN {
             cmd.env_remove(k);

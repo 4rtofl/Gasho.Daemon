@@ -8,10 +8,10 @@
 use std::fs;
 use std::io::Write;
 use std::net::IpAddr;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use gasho_os::fs::OpenPrivate;
 use gasho_protocol::{DeviceKind, PairRequest, PairResponse};
 use serde::{Deserialize, Serialize};
 
@@ -61,12 +61,12 @@ pub fn load_credentials(file: &Path) -> Result<Credentials, String> {
 /// registration before. Through a link, the file it links to is replaced.
 pub fn save_credentials(file: &Path, c: &Credentials) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        gasho_os::fs::create_private_dir_all(dir)?;
     }
     let mut text = serde_json::to_string_pretty(c).map_err(std::io::Error::other)?;
     text.push('\n');
     // A link to a file not there yet is written through too.
-    let file = fs::canonicalize(file).unwrap_or_else(|_| match (fs::read_link(file), file.parent()) {
+    let file = gasho_os::fs::real_path(file).unwrap_or_else(|_| match (fs::read_link(file), file.parent()) {
         (Ok(to), Some(dir)) => dir.join(to),
         _ => file.to_path_buf(),
     });
@@ -79,10 +79,12 @@ pub fn save_credentials(file: &Path, c: &Credentials) -> std::io::Result<()> {
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .private()
         .open(&tmp)?;
     f.write_all(text.as_bytes())
         .and_then(|()| f.sync_all())
+        // Wherever it is kept (GASHO_DAEMON_CONFIG), it is this user's alone.
+        .and_then(|()| gasho_os::fs::make_private(&tmp))
         .and_then(|()| fs::rename(&tmp, &file))
         .inspect_err(|_| {
             let _ = fs::remove_file(&tmp);
@@ -597,7 +599,7 @@ pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 

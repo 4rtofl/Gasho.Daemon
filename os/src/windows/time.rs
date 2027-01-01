@@ -13,11 +13,14 @@ pub fn local(secs: i64) -> Option<libc::tm> {
 
 /// The seconds since 1970 of a local time; its fields are put right.
 pub fn seconds(tm: &mut libc::tm) -> i64 {
-    // SAFETY: mktime reads and writes the tm alone.
-    unsafe { libc::mktime(tm) }
+    unsafe extern "C" {
+        fn _mktime64(tm: *mut libc::tm) -> i64;
+    }
+    // SAFETY: mktime, as the C library has it: it reads and writes the tm alone.
+    unsafe { _mktime64(tm) }
 }
 
-/// How many seconds the local time at `secs` is before UTC (after it, when negative).
+/// How many seconds the local time at `secs` is ahead of UTC (behind it, when negative).
 pub fn offset(secs: i64) -> Option<i64> {
     let tm = local(secs)?;
     // The days from 1970 to a date of the Gregorian calendar (Howard Hinnant's days_from_civil).

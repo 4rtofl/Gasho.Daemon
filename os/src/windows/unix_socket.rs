@@ -72,6 +72,28 @@ fn address(path: &Path) -> io::Result<SOCKADDR_UN> {
     Ok(a)
 }
 
+/// A new socket connected to `path`.
+fn connected(path: &Path) -> io::Result<OwnedSocket> {
+    let a = address(path)?;
+    // Windows says "refused" for a path where nothing is.
+    path.symlink_metadata()?;
+    let s = new_socket()?;
+    // SAFETY: the address is as long as said. The other end is on this machine: it answers at once.
+    let r = unsafe {
+        connect(
+            s.as_raw_socket() as SOCKET,
+            (&raw const a).cast(),
+            size_of::<SOCKADDR_UN>() as i32,
+        )
+    };
+    if r == 0 { Ok(s) } else { Err(last()) }
+}
+
+/// Whether a program listens on `socket`. Blocks.
+pub fn listens(socket: &Path) -> bool {
+    connected(socket).is_ok()
+}
+
 pub struct UnixStream(TcpStream);
 
 impl UnixStream {
@@ -82,23 +104,7 @@ impl UnixStream {
     }
 
     pub async fn connect(path: impl AsRef<Path>) -> io::Result<UnixStream> {
-        let path = path.as_ref();
-        let a = address(path)?;
-        // Windows says "refused" for a path where nothing is.
-        path.symlink_metadata()?;
-        let s = new_socket()?;
-        // SAFETY: the address is as long as said. The other end is on this machine: it answers at once.
-        let r = unsafe {
-            connect(
-                s.as_raw_socket() as SOCKET,
-                (&raw const a).cast(),
-                size_of::<SOCKADDR_UN>() as i32,
-            )
-        };
-        if r != 0 {
-            return Err(last());
-        }
-        UnixStream::over(s)
+        UnixStream::over(connected(path.as_ref())?)
     }
 }
 

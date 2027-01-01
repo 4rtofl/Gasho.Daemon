@@ -451,5 +451,5 @@ impl Drop for CloseOnDrop {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod tests;

@@ -331,15 +331,8 @@ pub fn reason_of(limit: &OrchestrationLimit) -> String {
 }
 
 /// "12/25 21:42", on the clock of the machine.
-// libc's time_t is deprecated on musl only to say it will be 64-bit there, as it is on the 64-bit machines it is for.
-#[allow(deprecated)]
 pub fn local_time(ms: i64) -> Option<String> {
-    let secs = ms.div_euclid(1000) as libc::time_t;
-    // SAFETY: localtime_r writes into `tm`, which lives on this stack; both pointers are valid.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
-        return None;
-    }
+    let tm = gasho_os::time::local(ms.div_euclid(1000))?;
     Some(format!(
         "{}/{} {}:{:02}",
         tm.tm_mon + 1,

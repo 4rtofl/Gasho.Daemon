@@ -5,6 +5,8 @@
 // statusline.test.ts (4rtofl/Gasho.Legacy 8720bef): `gasho-terminal-host statusline-relay` run as Claude Code runs a
 // status line command, against an HTTP server on a Unix socket standing in for gasho-daemon's hook server. The environment
 // is what status_line_launch (daemon/src/session_args.rs) gives a session.
+#![cfg(unix)]
+
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
