@@ -9,7 +9,13 @@ const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{ .default_target = defaultTarget(b) });
-    const optimize = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
+    // With a preferred mode, standardOptimizeOption gives it for every --release=…: keep fast and small as asked for.
+    const preferred = b.standardOptimizeOption(.{ .preferred_optimize_mode = .safe });
+    const optimize: std.builtin.Optimize = switch (b.graph.release_mode) {
+        .fast => .fast,
+        .small => .small,
+        else => preferred,
+    };
     const release = optimize != .debug;
 
     const embed = embedded(b);
