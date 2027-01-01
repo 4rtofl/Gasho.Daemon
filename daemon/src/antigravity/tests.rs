@@ -50,6 +50,8 @@ struct Setup {
     steps: Arc<AtomicBool>,
     /// The agent's command is gone: its process cannot start.
     missing: Arc<AtomicBool>,
+    /// Gasho's hook is in agy's hooks file, and on.
+    hook_on: Arc<AtomicBool>,
     /// The agent the sessions run.
     flavor: &'static Flavor,
     /// The setting acp-relay: its sessions' agents run in relays (acp_relay.rs), which run in this process.
@@ -81,6 +83,7 @@ impl Setup {
             visuals: Arc::default(),
             steps: Arc::default(),
             missing: Arc::default(),
+            hook_on: Arc::new(AtomicBool::new(true)),
             flavor: &ANTIGRAVITY,
             relay_on: Arc::default(),
             speaks: Arc::new(Mutex::new(Speaks::this())),
@@ -144,7 +147,7 @@ impl Setup {
         let commands = self.commands.clone();
         let (turns, ended) = (self.turns.clone(), self.ended.clone());
         let (visuals, steps) = (self.visuals.clone(), self.steps.clone());
-        let missing = self.missing.clone();
+        let (missing, hook_on) = (self.missing.clone(), self.hook_on.clone());
         AgyOptions {
             flavor: self.flavor,
             file: self.file.clone(),
@@ -173,7 +176,7 @@ impl Setup {
                 ..Tools::default()
             }),
             screen_keys: None,
-            start: Arc::new(move |cwd, chat, _account, instructions, handler| {
+            start: Arc::new(move |cwd, chat, _account, instructions, read_only, handler| {
                 if missing.load(Ordering::SeqCst) {
                     return Err("command not found".into());
                 }
@@ -184,8 +187,12 @@ impl Setup {
                 if chat {
                     args.extend(["--agent".to_string(), crate::chat::AGY_CHAT_AGENT.to_string()]);
                 }
+                if read_only {
+                    args.push(READ_ONLY.to_string());
+                }
                 Ok(agy.connect_in(cwd, &args, handler))
             }),
+            hook_on: Arc::new(move || hook_on.load(Ordering::SeqCst)),
             describe: Arc::new(|_| Box::pin(async { Some(Folder::default()) })),
             changed: Arc::new(|| {}),
             event: Arc::new(move |e| events.lock().unwrap().push(e)),
@@ -203,13 +210,16 @@ impl Setup {
                     let on = self.relay_on.clone();
                     Arc::new(move || on.load(Ordering::SeqCst))
                 },
-                command: Arc::new(|cwd, chat, _account, instructions| {
+                command: Arc::new(|cwd, chat, _account, instructions, read_only| {
                     let mut args = vec!["acp".to_string()];
                     if !instructions.is_empty() {
                         args.extend(["--append-system-prompt".to_string(), instructions.to_string()]);
                     }
                     if chat {
                         args.extend(["--agent".to_string(), crate::chat::AGY_CHAT_AGENT.to_string()]);
+                    }
+                    if read_only {
+                        args.push(READ_ONLY.to_string());
                     }
                     Ok(AgentCommand {
                         bin: "agy".into(),
@@ -269,6 +279,9 @@ impl Setup {
     }
 }
 
+/// The word the stand-in is started with where agy's hooks are told to refuse its writes.
+const READ_ONLY: &str = "(read-only)";
+
 fn blank() -> AgyOptions {
     AgyOptions {
         flavor: &super::ANTIGRAVITY,
@@ -278,7 +291,8 @@ fn blank() -> AgyOptions {
         mcp: None,
         mcp_tools: Arc::new(Tools::default),
         screen_keys: None,
-        start: Arc::new(|_, _, _, _, _| Err("none".into())),
+        start: Arc::new(|_, _, _, _, _, _| Err("none".into())),
+        hook_on: Arc::new(|| false),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
@@ -1270,7 +1284,7 @@ async fn an_agy_that_ends_right_after_starting_a_conversation_is_kept_as_hiberna
     let mut o = blank();
     o.file = s.file.clone();
     o.describe = Arc::new(|_| Box::pin(async { Some(Folder::default()) }));
-    o.start = Arc::new(|_, _, _, _, handler| {
+    o.start = Arc::new(|_, _, _, _, _, handler| {
         let (client, agent) = tokio::io::duplex(1 << 16);
         let (client_read, client_write) = tokio::io::split(client);
         let (agent_read, mut agent_write) = tokio::io::split(agent);
@@ -3027,6 +3041,118 @@ async fn a_subtask_whose_mode_cannot_be_set_works_only_in_one_that_asks() {
         .unwrap();
     assert_eq!(mode_of(&s, &id), "default");
     assert!(warning.unwrap().contains("既定のモードのまま"));
+}
+
+// ---- a subtask that is to change nothing, of a session in auto (4rtofl/Gasho.Daemon#610) ----
+
+/// Starts one: agy is told so of its process.
+async fn start_reading(s: &Setup) -> String {
+    let options = StartOptions {
+        subtask: Some(Subtask {
+            access: Access::Auto,
+            isolation: Isolation::Read,
+            foreign: false,
+            elsewhere: false,
+            base: None,
+            commander: false,
+        }),
+        ..StartOptions::default()
+    };
+    let (id, warning) = s
+        .sessions
+        .start(&s.cwd, None, None, None, None, None, false, &options, None)
+        .await
+        .unwrap();
+    assert_eq!(warning, None);
+    assert!(last_start(s).contains(&READ_ONLY.to_string()));
+    id
+}
+
+/// Hibernates the session, used once, and wakes it once `meanwhile` is done: in a process of its own.
+async fn opened_again(s: &mut Setup, id: &str, meanwhile: impl FnOnce(&Setup)) {
+    sent(s, id, "調べて", &AgySwitch::default()).await;
+    s.sessions.hibernate_idle(0).await;
+    until(|| s.agy.world.lock().unwrap().running == 0).await;
+    meanwhile(s);
+    s.start_again().await;
+    let before = s.agy.world.lock().unwrap().starts.len();
+    s.sessions.wake(id);
+    until(|| s.info(id).hibernation.is_none()).await;
+    assert_eq!(s.agy.world.lock().unwrap().starts.len(), before + 1);
+}
+
+#[tokio::test]
+async fn a_subtask_that_changes_nothing_is_in_auto_with_its_writes_refused_also_when_it_is_opened_again() {
+    let mut s = Setup::new();
+    let id = start_reading(&s).await;
+    assert_eq!(mode_of(&s, &id), "auto");
+    opened_again(&mut s, &id, |_| {}).await;
+    assert_eq!(mode_of(&s, &id), "auto");
+    assert!(last_start(&s).contains(&READ_ONLY.to_string()));
+
+    // A session that is no such subtask is told nothing of the kind.
+    s.launch().await;
+    assert!(!last_start(&s).contains(&READ_ONLY.to_string()));
+}
+
+#[tokio::test]
+async fn without_gashos_hook_a_subtask_that_changes_nothing_is_in_the_mode_that_asks() {
+    let mut s = Setup::new();
+    s.hook_on.store(false, Ordering::SeqCst);
+    let id = start_reading(&s).await;
+    assert_eq!(mode_of(&s, &id), "default");
+
+    // Put in, then taken out while it hibernated: also where agy keeps the mode it was last in.
+    s.hook_on.store(true, Ordering::SeqCst);
+    opened_again(&mut s, &id, |_| {}).await;
+    assert_eq!(mode_of(&s, &id), "auto");
+    opened_again(&mut s, &id, |s| {
+        s.hook_on.store(false, Ordering::SeqCst);
+        s.agy.world.lock().unwrap().conversations.get_mut(&id).unwrap().mode = "auto".into();
+    })
+    .await;
+    assert_eq!(mode_of(&s, &id), "default");
+}
+
+#[tokio::test]
+async fn a_subtask_that_changes_nothing_leaves_plan_for_auto_only_while_gashos_hook_is_there() {
+    let s = Setup::new();
+    let id = start_reading(&s).await;
+    for (hook, mode) in [(true, "auto"), (false, "default")] {
+        s.hook_on.store(hook, Ordering::SeqCst);
+        sent(&s, &id, "計画して", &plan(true)).await;
+        assert_eq!(planning(&s, &id), ("plan".into(), Some(true)));
+        sent(&s, &id, "進めて", &plan(false)).await;
+        assert_eq!(planning(&s, &id), (mode.into(), None));
+    }
+}
+
+#[tokio::test]
+async fn in_a_relay_a_subtask_that_changes_nothing_goes_on_in_auto_but_not_one_whose_agy_was_not_told_so() {
+    let mut s = Setup::relayed(&ANTIGRAVITY);
+    let id = start_reading(&s).await;
+    s.stop().await;
+    s.start_again().await;
+    assert_eq!(mode_of(&s, &id), "auto");
+    sent(&s, &id, "計画して", &plan(true)).await;
+    sent(&s, &id, "進めて", &plan(false)).await;
+    assert_eq!(planning(&s, &id), ("auto".into(), None));
+
+    // As a gasho-daemon from before #610 started it and kept it: its agy goes on in the relay.
+    s.agy.switch(&id, "default");
+    until(|| s.sessions.access(&id) == Access::Ask).await;
+    s.stop().await;
+    let mut kept: Value = serde_json::from_str(&std::fs::read_to_string(&s.file).unwrap()).unwrap();
+    assert_eq!(
+        kept[0].as_object_mut().unwrap().remove("writesRefused"),
+        Some(json!(true))
+    );
+    std::fs::write(&s.file, kept.to_string()).unwrap();
+    s.start_again().await;
+    sent(&s, &id, "計画して", &plan(true)).await;
+    sent(&s, &id, "進めて", &plan(false)).await;
+    assert_eq!(planning(&s, &id), ("default".into(), None));
+    assert_eq!(s.agy.world.lock().unwrap().starts.len(), 1);
 }
 
 // ---- what an input switches: Plan and the orchestration tools (4rtofl/Gasho.Daemon#585) ----

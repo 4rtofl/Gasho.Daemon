@@ -175,6 +175,12 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 | HubToClient snapshot.sentAt | `events` の INTEGER 列（`now()`。int64 の ms） | Gasho.Hub go/internal/store の SentTimes |
 | DbWriteFailure.since・at | `now()`（int64 の ms） | Gasho.Hub go/internal/relay/writes.go |
 
+## ソフトの導入（4rtofl/Gasho.Epic#2163）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| SetupInstall.startedAt | `now_ms()` | daemon/src/daemon/tools.rs |
+
 ## 未信頼のフォルダーの確認（4rtofl/Gasho.Epic#2185）
 
 | 型.フィールド | 根拠 | 箇所 |

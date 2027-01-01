@@ -263,11 +263,13 @@ pub struct AgyImage {
 
 /// Starts the agent (`agy acp`) in a folder, connected to a handler; `true`: as a chat (chat.rs: its agent and hook
 /// written into the folder first). With the account of Antigravity the session runs with (AgentAccount.id; the default
-/// when None). The text: the rule to start it with, for a flavor that takes it so (empty for none).
-pub type Start = Arc<dyn Fn(&str, bool, Option<&str>, &str, Handler) -> Result<Arc<AcpRpc>, String> + Send + Sync>;
+/// when None). The text: the rule to start it with, for a flavor that takes it so (empty for none). The last `bool`: its
+/// hooks are told to refuse its writes (Subtask::writes_refused).
+pub type Start =
+    Arc<dyn Fn(&str, bool, Option<&str>, &str, bool, Handler) -> Result<Arc<AcpRpc>, String> + Send + Sync>;
 
 /// What `start` runs, for a relay to run it, from the same arguments (but the handler).
-pub type Command = Arc<dyn Fn(&str, bool, Option<&str>, &str) -> Result<AgentCommand, String> + Send + Sync>;
+pub type Command = Arc<dyn Fn(&str, bool, Option<&str>, &str, bool) -> Result<AgentCommand, String> + Send + Sync>;
 
 /// The agents in relays (acp_relay.rs), with the setting acp-relay.
 pub struct AgyRelay {
@@ -304,6 +306,8 @@ pub struct AgyOptions {
     pub screen_keys: Option<Arc<dyn crate::session_args::ScreenKeys>>,
     /// Starts `agy acp` in a folder, connected to `handler`, as a chat or not.
     pub start: Start,
+    /// Whether Gasho's hook is in agy's hooks file and on (agy_hooks::installed).
+    pub hook_on: Arc<dyn Fn() -> bool + Send + Sync>,
     pub describe: Arc<dyn Fn(String) -> BoxFuture<'static, Option<Folder>> + Send + Sync>,
     pub changed: Arc<dyn Fn() + Send + Sync>,
     pub event: Arc<dyn Fn(HookEvent) + Send + Sync>,
@@ -534,6 +538,10 @@ struct Saved {
     /// It is a subtask that another session gave: what it is kept to, its mode for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     subtask: Option<Subtask>,
+    /// The hooks of its agy were told to refuse its writes (Subtask::writes_refused): not where a gasho-daemon from
+    /// before #610 started it, in a relay.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    writes_refused: bool,
     /// The account of Antigravity it runs with (4rtofl/Gasho.Daemon#231), while accounts of Antigravity are managed:
     /// that of its start, kept while it hibernates and wakes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1574,6 +1582,7 @@ impl AgySessions {
         chat: bool,
         account: Option<&str>,
         instructions: &str,
+        read_only: bool,
     ) -> Result<(Option<String>, Arc<AcpRpc>, Option<String>), String> {
         let resolved = self
             .o
@@ -1583,7 +1592,7 @@ impl AgySessions {
             .filter(|s| !s.is_empty());
         let used = resolved.as_deref().or(account);
         if let Some(r) = self.o.relay.as_ref().filter(|r| (r.on)()) {
-            let command = (r.command)(cwd, chat, used, instructions)?;
+            let command = (r.command)(cwd, chat, used, instructions, read_only)?;
             match r.relays.start(self.o.flavor.name, command, self.handler()).await {
                 Ok((name, rpc)) => return Ok((Some(name), rpc, resolved)),
                 Err(e) => log!("{} runs as gasho-daemon's child: {e}", self.o.flavor.name),
@@ -1591,7 +1600,7 @@ impl AgySessions {
         }
         Ok((
             None,
-            (self.o.start)(cwd, chat, used, instructions, self.handler())?,
+            (self.o.start)(cwd, chat, used, instructions, read_only, self.handler())?,
             resolved,
         ))
     }
@@ -1628,7 +1637,7 @@ impl AgySessions {
             }
         }
         // In no folder of a session's: each session says its own.
-        let (relay, rpc, _) = self.spawn_agent("/", chat, account, "").await?;
+        let (relay, rpc, _) = self.spawn_agent("/", chat, account, "", false).await?;
         let closing = CloseOnDrop::new(&rpc);
         // What it says of a session before the session is known here is kept for it (take_early).
         self.lock().early.push(Early {
@@ -1873,7 +1882,7 @@ impl AgySessions {
     /// The models of an agent that says them only as a conversation opens: one in which nothing is said is opened in a
     /// process started for it, and closed.
     async fn read_opened_models(&self, folder: &str, account: Option<&str>) -> Result<(), String> {
-        let rpc = (self.o.start)(folder, false, account, "", Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
+        let rpc = (self.o.start)(folder, false, account, "", false, Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
         // Closed also when the reading is given up on (its future dropped by a timeout).
         let _closing = CloseOnDrop::new(&rpc);
         let opened = async {
@@ -2647,13 +2656,16 @@ impl AgySessions {
             &instructions
         };
         let shared = self.o.flavor.shared;
+        let writes_refused = self.writes_refused(options.subtask.as_ref());
         // A shared process (Flavor::shared) is the account's, initialized already; else the session's own.
         let (starting, relay, rpc, caps, resolved) = if shared {
             let (starting, caps) = self.process(account.as_deref(), chat).await?;
             let rpc = starting.rpc();
             (Some(starting), self.relay_of(&rpc), rpc, Some(caps), None)
         } else {
-            let (relay, rpc, resolved) = self.spawn_agent(cwd, chat, account.as_deref(), given).await?;
+            let (relay, rpc, resolved) = self
+                .spawn_agent(cwd, chat, account.as_deref(), given, writes_refused)
+                .await?;
             // agy says nothing before it is asked: what it says from initialize on is kept until the session is added.
             self.lock().early.push(Early {
                 rpc: Some(rpc.clone()),
@@ -2744,6 +2756,7 @@ impl AgySessions {
             profile: chat.then(|| crate::chat::word_of(&SessionProfile::Chat).to_string()),
             tools,
             subtask: options.subtask.clone(),
+            writes_refused,
             account,
             relay: RelayKept::named(relay, resolved.clone()),
             ..Saved::default()
@@ -2902,14 +2915,30 @@ impl AgySessions {
         Ok(())
     }
 
+    /// Whether the hooks of the agy of a session kept to `subtask` are to be told to refuse its writes.
+    fn writes_refused(&self, subtask: Option<&Subtask>) -> bool {
+        subtask.is_some_and(|t| t.writes_refused(self.o.flavor.kind))
+    }
+
+    /// The mode the session is kept to as a subtask. That its writes are refused takes both an agy told so and the hook.
+    fn kept_mode(&self, id: &str) -> Option<&'static str> {
+        let (subtask, told) = {
+            let inner = self.lock();
+            let saved = &inner.sessions.get(id)?.saved;
+            (saved.subtask.clone()?, saved.writes_refused)
+        };
+        // Not under the lock: it reads agy's hooks file.
+        Some(subtask.acp_mode(self.o.flavor.kind, told && (self.o.hook_on)()))
+    }
+
     /// Puts the session in the flavor's mode (agy's "auto"; a subtask, in the one it is kept to), unless it is a chat
     /// (which keeps the web-only agent's) or is in it already. Refused when agy offers no such mode, will not switch to
     /// it (agy's "auto" needs the sandbox of its terminal), or says after the switch that it is in another one.
     async fn set_mode(&self, id: &str, serial: u64) -> Result<(), String> {
+        let kept = self.kept_mode(id);
         let mode = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
-            let kept = s.saved.subtask.as_ref().map(|t| t.acp_mode(self.o.flavor.kind));
             let Some(mode) = kept.or(self.o.flavor.mode) else {
                 return Ok(());
             };
@@ -2923,6 +2952,7 @@ impl AgySessions {
 
     /// Puts the session in Plan, or back in the mode it was in before.
     async fn set_plan(&self, id: &str, serial: u64, on: bool) -> Result<(), String> {
+        let kept = self.kept_mode(id);
         let mode = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
@@ -2930,8 +2960,8 @@ impl AgySessions {
                 PLAN.to_string()
             } else if !s.saved.plan {
                 return Ok(());
-            } else if let Some(sub) = &s.saved.subtask {
-                sub.acp_mode(self.o.flavor.kind).to_string()
+            } else if let Some(mode) = kept {
+                mode.to_string()
             } else {
                 // Not known of one that was in Plan already when Gasho first heard of its mode: one that asks.
                 s.saved.before_plan.clone().unwrap_or_else(|| "default".into())
@@ -3125,7 +3155,7 @@ impl AgySessions {
     }
 
     async fn open(self: &Arc<Self>, id: &str, serial: u64) -> Result<(), String> {
-        let (cwd, fresh, chat, tools, late, account) = {
+        let (cwd, fresh, chat, tools, late, account, writes_refused) = {
             let mut inner = self.lock();
             let s = inner.session(id, serial).ok_or(NO_SESSION)?;
             (
@@ -3135,6 +3165,7 @@ impl AgySessions {
                 s.saved.tools,
                 s.saved.orchestration_late,
                 s.saved.account.clone(),
+                self.writes_refused(s.saved.subtask.as_ref()),
             )
         };
         if !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
@@ -3155,7 +3186,7 @@ impl AgySessions {
                 (self.relay_of(&rpc), rpc, Some(starting), Some(caps), None)
             })
         } else {
-            self.spawn_agent(&cwd, chat, account.as_deref(), &instructions)
+            self.spawn_agent(&cwd, chat, account.as_deref(), &instructions, writes_refused)
                 .await
                 .map(|(relay, rpc, resolved)| (relay, rpc, None, None, resolved))
         };
@@ -3165,6 +3196,7 @@ impl AgySessions {
         };
         let before = self.lock().session(id, serial).and_then(|s| {
             s.saved.relay = RelayKept::named(relay, resolved.clone());
+            s.saved.writes_refused = writes_refused;
             s.running_account = resolved;
             s.rpc.replace(rpc.clone())
         });
@@ -4768,7 +4800,7 @@ impl AgySessions {
             .as_deref()
             .filter(|c| std::path::Path::new(c).is_dir())
             .unwrap_or("/");
-        let rpc = (self.o.start)(dir, false, account.as_deref(), "", handler)?;
+        let rpc = (self.o.start)(dir, false, account.as_deref(), "", false, handler)?;
         let _closing = CloseOnDrop::new(&rpc);
         let read = async {
             rpc.request("initialize", hello(self.o.flavor, &self.o.version), Some(OPEN_TIMEOUT))
@@ -4970,7 +5002,7 @@ impl AgySessions {
                 "/"
             };
             // Only listed, with the default account: no conversation goes on in it.
-            let rpc = (self.o.start)(dir, false, None, "", Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
+            let rpc = (self.o.start)(dir, false, None, "", false, Arc::new(|_: &Arc<AcpRpc>, _| {}))?;
             // Closed also when the listing is given up on (its future dropped by a timeout).
             closing = Some(CloseOnDrop::new(&rpc));
             rpc

@@ -34,6 +34,7 @@ mod sessions_sent;
 pub(crate) mod starting;
 mod stopped;
 mod stopping;
+mod tools;
 mod trial;
 pub(crate) mod wasm_parts;
 
@@ -310,6 +311,8 @@ pub struct Daemon {
     pub(crate) browsers: Arc<crate::browser::Browsers>,
     /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
+    /// The installations of the agents, Git and the GitHub CLI asked for from Gasho (daemon/tools.rs).
+    pub(crate) tools: tools::Tools,
     /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
     github_refs: crate::github_refs::GitHubRefs,
     /// Resolves bare `#number` references from conversation context using Haiku (github_ref_resolve.rs).
@@ -455,6 +458,7 @@ fn failed(error: &str) -> CommandResult {
         queued: None,
         scheduled_id: None,
         session_id: None,
+        setup_tools: None,
         skills: None,
         trust_warnings: None,
         unapplied: None,
@@ -588,6 +592,7 @@ impl Daemon {
             shells,
             browsers,
             accounts,
+            tools: tools::Tools::default(),
             github_refs: crate::github_refs::GitHubRefs::default(),
             github_ref_resolver,
             awaiting: awaiting::Awaiting::default(),
@@ -1873,6 +1878,7 @@ impl Daemon {
             can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
             can_check_worktrees: Some(true),
+            can_set_up_tools: Some(true),
             can_resume: Some(true),
             claude_subscription_type: s.claude.as_ref().and_then(|c| c.subscription_type.clone()),
             features: Some(INPUT_FEATURES.to_vec()),
@@ -1898,6 +1904,8 @@ impl Daemon {
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };
+        // The installations and logins of the agents, Git and the GitHub CLI (tools.rs).
+        let Some(m) = self.on_setup_message(m) else { return };
         let Some(m) = self.on_automation_message(m) else {
             return;
         };
@@ -2055,6 +2063,12 @@ impl Daemon {
             | H::AccountLogout { .. }
             | H::AccountDefaultSet { .. }
             | H::AccountApiAdd { .. } => return,
+            // Answered by on_setup_message.
+            H::SetupGet { .. }
+            | H::SetupInstall { .. }
+            | H::SetupGit { .. }
+            | H::SetupGithubLogin { .. }
+            | H::SetupGithubLoginCancel { .. } => return,
             // Answered by on_automation_message.
             H::AutomationSet { .. }
             | H::AutomationRuns { .. }

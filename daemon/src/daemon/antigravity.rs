@@ -158,20 +158,25 @@ pub(super) fn accounts_codex_acp(cfg: &DaemonConfig) -> crate::accounts::CodexAc
 
 /// The environment an agent of `kind` runs with, as gasho-daemon starts it or a relay does (acp_relay.rs): gasho-daemon's
 /// own (`own`), with its account's (`account_env`, the account's HOME or CODEX_HOME). agy's hooks are told they run in a
-/// session of Gasho's (Gasho's hook asks about writes outside the session's folder only in its sessions); a process of
-/// codex-acp's chats runs its threads as a chat of Codex runs over the app-server (chat.rs).
+/// session of Gasho's (Gasho's hook asks about writes outside the session's folder only in its sessions), and whether to
+/// refuse its writes (`read_only`); a process of codex-acp's chats runs its threads as a chat of Codex runs over the
+/// app-server (chat.rs).
 pub(crate) fn agent_env(
     kind: AgentKind,
     own: Vec<(String, String)>,
     account_env: &[(String, String)],
     chat: bool,
+    read_only: bool,
 ) -> Vec<(String, String)> {
     let mut env = own;
     env.extend(account_env.iter().cloned());
     match kind {
         AgentKind::Codex if chat => env.push(crate::chat::codex_acp_chat_env()),
         AgentKind::Codex | AgentKind::Qwen => {}
-        _ => env.push((crate::agy_hooks::SESSION_ENV.into(), "1".into())),
+        _ => {
+            let session = if read_only { crate::agy_hooks::READ_SESSION } else { "1" };
+            env.push((crate::agy_hooks::SESSION_ENV.into(), session.into()));
+        }
     }
     env
 }
@@ -226,7 +231,8 @@ pub(super) fn acp_parts(
         move |cwd: &str,
               chat: bool,
               account: Option<&str>,
-              instructions: &str|
+              instructions: &str,
+              read_only: bool|
               -> Result<(AgentCommand, Vec<(String, String)>), String> {
             let args = if codex {
                 Vec::new()
@@ -244,7 +250,13 @@ pub(super) fn acp_parts(
                 vec!["acp".to_string()]
             };
             let account_env = if qwen { Vec::new() } else { account_env(account)? };
-            let env = agent_env(flavor.kind, own_clean_env().into_iter().collect(), &account_env, chat);
+            let env = agent_env(
+                flavor.kind,
+                own_clean_env().into_iter().collect(),
+                &account_env,
+                chat,
+                read_only,
+            );
             Ok((
                 AgentCommand {
                     bin: bin.clone(),
@@ -313,9 +325,10 @@ pub(super) fn acp_parts(
                       chat: bool,
                       account: Option<&str>,
                       instructions: &str,
+                      read_only: bool,
                       handler: crate::acp_rpc::Handler|
                       -> Result<Arc<AcpRpc>, String> {
-                    let (c, account_env) = commands(cwd, chat, account, instructions)?;
+                    let (c, account_env) = commands(cwd, chat, account, instructions, read_only)?;
                     #[cfg(test)]
                     if codex
                         && let Some((_, fake, starts)) =
@@ -332,14 +345,12 @@ pub(super) fn acp_parts(
                         .find(|(b, _)| *b == c.bin)
                         .map(|(_, f)| f.clone())
                     {
-                        // The tests see the HOME of an account added from Gasho as one more word.
+                        // The tests see the HOME of an account added from Gasho, and what agy's hooks are told of a
+                        // session whose writes they refuse, as one more word each.
                         let mut args = c.args.clone();
-                        args.extend(
-                            account_env
-                                .iter()
-                                .filter(|(k, _)| k == "HOME")
-                                .map(|(k, v)| format!("{k}={v}")),
-                        );
+                        let home = account_env.iter().filter(|(k, _)| k == "HOME");
+                        let refused = c.env.iter().filter(|(_, v)| v == crate::agy_hooks::READ_SESSION);
+                        args.extend(home.chain(refused).map(|(k, v)| format!("{k}={v}")));
                         return Ok(fake.connect_in(cwd, &args, handler));
                     }
                     let _ = account_env;
@@ -347,6 +358,10 @@ pub(super) fn acp_parts(
                     AcpRpc::spawn(flavor.name, &c.bin, &words, cwd, &c.env, handler)
                 },
             )
+        },
+        hook_on: {
+            let file = cfg.agy_hooks_file.clone();
+            Arc::new(move || crate::agy_hooks::installed(&file, &agy_hook_program()))
         },
         // With the setting acp-relay (on unless it is turned off), in a relay of its own (acp_relay.rs).
         relay: Some(AgyRelay {
@@ -362,8 +377,8 @@ pub(super) fn acp_parts(
                 let state_dir = cfg.state_dir.clone();
                 Arc::new(move || crate::settings::read(&state_dir).acp_relay)
             },
-            command: Arc::new(move |cwd, chat, account, instructions| {
-                commands(cwd, chat, account, instructions).map(|(c, _)| c)
+            command: Arc::new(move |cwd, chat, account, instructions, read_only| {
+                commands(cwd, chat, account, instructions, read_only).map(|(c, _)| c)
             }),
         }),
         resolve_account: (flavor.kind == AgentKind::Antigravity).then(|| {

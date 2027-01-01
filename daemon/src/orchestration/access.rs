@@ -196,10 +196,20 @@ impl Subtask {
         }
     }
 
+    /// Whether Gasho's hook of Antigravity is to refuse its writes (agy_hooks.rs), so that it can go on without asking.
+    pub fn writes_refused(&self, agent: AgentKind) -> bool {
+        agent == AgentKind::Antigravity && self.reads_only() && self.access == Access::Auto
+    }
+
     /// The mode its session over ACP is put in (Antigravity, Qwen Code, Codex over codex-acp). None of them has one that
-    /// refuses each change and still works on: a subtask that is to change nothing asks about each.
-    pub fn acp_mode(&self, agent: AgentKind) -> &'static str {
-        let access = if self.reads_only() { Access::Ask } else { self.access };
+    /// refuses each change and still works on: a subtask that is to change nothing asks about each, unless its writes
+    /// are `refused` otherwise (writes_refused).
+    pub fn acp_mode(&self, agent: AgentKind, refused: bool) -> &'static str {
+        let access = if self.reads_only() && !refused {
+            Access::Ask
+        } else {
+            self.access
+        };
         match (agent, access) {
             (AgentKind::Codex, Access::Edit | Access::Auto) => "agent",
             (AgentKind::Codex, _) => "read-only",

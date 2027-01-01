@@ -90,6 +90,7 @@ mod terminal;
 mod token_days;
 mod tokens;
 mod tool_hold;
+mod tools;
 mod transcript;
 mod turn_titles;
 mod turns;
@@ -579,6 +580,10 @@ fn lock_state(state_dir: &Path) -> Result<(), String> {
 /// `run`: the trial first (see the top of this file), then the daemon. A stop by the service manager, kill or Ctrl+C
 /// is taken from before the start is counted, so that one right after it is not taken for a failure.
 fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
+    // Before the runtime, whose threads read the environment.
+    if let Some(state_dir) = credentials_path().parent() {
+        tools::own_bin_on_path(state_dir);
+    }
     match util::raise_open_files() {
         Ok(Some((from, to))) => log!("raised the limit of open files from {from} to {to}"),
         Ok(None) => {}

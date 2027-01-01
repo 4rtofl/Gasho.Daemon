@@ -136,6 +136,7 @@ Claude Code の hook と status line の報告は、state のフォルダーの 
 
 - 判定：書き込むファイル（`toolCall.args.Path`。相対なら `cwd` から、リンクは実体）が `workspacePaths`（空なら `cwd`）のどれの下にもなければ `force_ask` を返し、Gasho の画面に確認を出す。中なら `allow`（`agy` の決まりに任せる）
 - Gasho の外の `agy`：Gasho が起動する `agy acp` にだけ `GASHO_AGY_SESSION=1` を付ける（hook はこれを受け継ぐ）。付いていなければ、いつも `allow` を返すので、動きは変わらない
+- ファイルを変えない作業を任された子（#610）：auto の司令塔が `read` で任せた子の `agy acp` には、`GASHO_AGY_SESSION=read` を付ける（`agy` はセッションごとに別のプロセスなので、ほかのセッションには届かない）。hook は、どこへの書き込みにも理由つきの `deny` を返し、理由は子に伝わる
 - `agy` は、hook が失敗すると（終了コードが 0 でない、JSON でない、時間切れ、コマンドが無い）書き込みを通す。そのため hook は daemon につながず、何を読んでも Gasho のセッションなら答えを出して 0 で終わる。gasho-daemon を消したり、`antigravity-hook` の無い版に戻したりすると、コマンドが失敗して前の動き（`/tmp` は確認なし）に戻るだけ
 - 入れ方：daemon が Antigravity のセッションを起動するとき、項目が無ければ入れ（元のファイルは `hooks.json.bak`）、その起動の `warning` で一度知らせる。ほかの名前の項目は変えない
 - 外し方：`gasho-daemon antigravity-hooks uninstall`。state のフォルダーに `antigravity-hooks-off` を置き、daemon は入れ直さない（起動のたびに `warning` で知らせる）。`agy` の `/hooks` で切った項目（`"enabled": false`）も上書きしない。`antigravity-hooks install` で、どちらも入れ直す。`antigravity-hooks print` で中身を見られ、`doctor` が状態を示す
@@ -289,7 +290,7 @@ Gasho が起動するセッション（4rtofl/Gasho.Epic#702）に、同じ MCP 
 | フォルダーの中は聞かない | Claude Code の acceptEdits、Codex の workspace-write、Antigravity の accept-edits | Claude Code は acceptEdits、Codex は workspace-write（ネットワークなし）、Antigravity は accept-edits、Qwen Code は auto-edit |
 | 安全なコマンドも聞かない | Claude Code の auto・bypassPermissions、Codex の danger-full-access、Antigravity の auto | Claude Code・Antigravity・Qwen Code は auto、Codex は workspace-write |
 
-- `read` の子は、Claude Code では書き込みの道具を外し、Codex では read-only のサンドボックスで承認を求めずに動かす。Claude Code の Bash からの書き込みは、auto のときは指示文だけで止めている。Antigravity と Qwen Code には書き込みを拒むモードが無いので、変更のたびに利用者に聞く default と指示文にする
+- `read` の子は、Claude Code では書き込みの道具を外し、Codex では read-only のサンドボックスで承認を求めずに動かす。Claude Code の Bash からの書き込みは、auto のときは指示文だけで止めている。Antigravity と Qwen Code には書き込みを拒むモードが無いので、変更のたびに利用者に聞く default と指示文にする。ただし、司令塔が auto なら、Antigravity の子も auto で動かし、書き込みの道具（`write_file`・`edit_file`）を Gasho の hook で拒む（#610。上の「Antigravity の hook」）。コマンドからの書き込みは、Claude Code と同じく指示文だけで止めている。hook を外しているか切っているときと、hook を入れられないときは、default のままにする。モードは、子の起動・休止からの再開・Plan をオフにしたときに決めるので、動いている途中で hook を外すと、次に決めるまで書き込みを拒めない
 - `worktree` の子にコミットまで頼むのは、auto で動いている Claude Code だけ。ほかの子は、最後のコミットが利用者の確認で止まるか、止まらないことを確かめられていないので、コミットせずに変更を残して終えるよう頼む。worktree の git のデータは元のリポジトリの `.git` にあり、Codex のサンドボックスでは書き込めず、Antigravity のサンドボックスからは見えない。書き込める範囲を `.git` まで広げることはしない
 - 司令塔と違うエージェントの子は、利用者がそのエージェントに前もって許可したものを使えない（司令塔が上の 3 段までのとき）。Claude Code は `--restricted` で設定を読まずに起動し、Codex は利用者の MCP サーバーとアプリを外す。外せない許可（Codex の `rules`、Antigravity と Qwen Code の許可の一覧、フォルダーにあるそのエージェントの設定、設定 codex-acp）があれば、起動せずに理由を返す
 

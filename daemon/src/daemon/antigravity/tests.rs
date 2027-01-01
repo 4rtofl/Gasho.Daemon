@@ -1481,8 +1481,8 @@ async fn subtasks_that_change_nothing_run_side_by_side_in_the_folder_of_the_sess
             (c.cwd.as_str(), c.model.as_str()),
             (f.folder.as_str(), "gemini-4-carbon")
         );
-        // The giver runs commands without asking (agy's "auto"); one that is to change nothing asks about each.
-        assert_eq!(c.mode, "default");
+        // As its giver, it runs commands without asking (agy's "auto"): Gasho's hook refuses its writes.
+        assert_eq!(c.mode, "auto");
         let listed = || {
             d.antigravity
                 .sessions()
@@ -1499,6 +1499,7 @@ async fn subtasks_that_change_nothing_run_side_by_side_in_the_folder_of_the_sess
         );
         assert_eq!(listed().status, gasho_protocol::SessionStatus::Busy);
     }
+    assert_eq!(told_to_refuse_writes(&f), [false, true, true]);
     // No subtask can give subtasks of its own.
     for n in &f.agy.received("session/new")[1..] {
         assert_eq!(
@@ -1507,6 +1508,92 @@ async fn subtasks_that_change_nothing_run_side_by_side_in_the_folder_of_the_sess
         );
     }
     assert_eq!(worktrees(&f).len(), 1);
+}
+
+/// Whether the hooks of each agy started were told to refuse its writes, in the order they started.
+fn told_to_refuse_writes(f: &Fixture) -> Vec<bool> {
+    let told = format!("{}={}", crate::agy_hooks::SESSION_ENV, crate::agy_hooks::READ_SESSION);
+    let w = f.agy.world.lock().unwrap();
+    w.starts.iter().map(|(_, args)| args.contains(&told)).collect()
+}
+
+// 4rtofl/Gasho.Daemon#610
+#[test]
+fn only_the_hooks_of_antigravity_are_told_of_the_session_they_run_in() {
+    let told = |kind, read_only| {
+        let env = super::agent_env(kind, Vec::new(), &[], false, read_only);
+        env.into_iter()
+            .find(|(k, _)| k == crate::agy_hooks::SESSION_ENV)
+            .map(|(_, v)| v)
+    };
+    assert_eq!(told(AgentKind::Antigravity, false).as_deref(), Some("1"));
+    assert_eq!(
+        told(AgentKind::Antigravity, true).as_deref(),
+        Some(crate::agy_hooks::READ_SESSION)
+    );
+    for kind in [AgentKind::Qwen, AgentKind::Codex] {
+        assert_eq!(told(kind, false), None);
+    }
+}
+
+// 4rtofl/Gasho.Daemon#610
+#[tokio::test]
+async fn a_subtask_that_changes_nothing_has_its_writes_refused_again_after_hibernating_and_is_not_forked() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "コード調査" }]);
+    let given = delegated(&d, &key, task).await;
+    let id = given[0]["session"].as_str().unwrap();
+    ended(&d, id, "done").await;
+
+    let d = f.restart(d).await;
+    d.antigravity.wake(id);
+    until(|| told_of(&d, id).hibernation.is_none()).await;
+    assert_eq!(f.agy.conversation(id).unwrap().mode, "auto");
+    assert_eq!(told_to_refuse_writes(&f), [false, true, true]);
+
+    // No copy of it goes on without that: Gasho forks no session of Antigravity.
+    let r = d.fork(id, None, None, None).await;
+    assert_eq!(
+        r.error.as_deref(),
+        Some("Antigravity のセッションは、フォークできません。")
+    );
+    assert_eq!(d.antigravity.sessions().len(), 2);
+}
+
+// 4rtofl/Gasho.Daemon#610
+#[tokio::test]
+async fn while_gashos_hook_is_taken_out_or_turned_off_or_cannot_be_put_in_a_subtask_that_changes_nothing_asks() {
+    let mut f = Fixture::new();
+    f.mcp_program = Some("/opt/gasho/current/gasho-daemon".into());
+    let (d, mut sent) = f.daemon(Some(AgentStatus::Available));
+    let (_, key) = giver(&f, &d, &mut sent).await;
+    let file = f.tmp.path().join("agy-hooks.json");
+    let off = f.tmp.path().join(crate::agy_hooks::OFF_FILE);
+    let mode = async || {
+        let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "コード調査" }]);
+        let given = delegated(&d, &key, task).await;
+        f.agy.conversation(given[0]["session"].as_str().unwrap()).unwrap().mode
+    };
+    assert_eq!(mode().await, "auto");
+
+    // As `antigravity-hooks uninstall` leaves it.
+    crate::agy_hooks::uninstall(&file).unwrap();
+    std::fs::write(&off, "").unwrap();
+    assert_eq!(mode().await, "default");
+    std::fs::remove_file(&off).unwrap();
+
+    // Turned off in agy's `/hooks`.
+    let mut entry = crate::agy_hooks::hook_entry(&super::agy_hook_program());
+    entry["enabled"] = json!(false);
+    std::fs::write(&file, json!({ "gasho": entry }).to_string()).unwrap();
+    assert_eq!(mode().await, "default");
+
+    // A file it cannot be put into.
+    std::fs::write(&file, "[]").unwrap();
+    assert_eq!(mode().await, "default");
 }
 
 #[tokio::test]
@@ -1694,6 +1781,8 @@ async fn a_subtask_goes_no_further_than_the_mode_the_session_that_gives_it_is_in
             }
         }
         assert_eq!(mode_of(&told[1]), looks);
+        // It asks the person about its writes, as before.
+        assert!(!told_to_refuse_writes(&f).contains(&true), "{mode}");
     }
 }
 

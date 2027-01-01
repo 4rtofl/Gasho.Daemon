@@ -6051,6 +6051,130 @@ impl ::std::convert::From<&CatalogPluginWasm> for CatalogPluginWasm {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "machine",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "setup.get"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machine",
+///        "requestId",
+///        "tool",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "termsAccepted": {
+///          "type": "boolean"
+///        },
+///        "tool": {
+///          "$ref": "#/definitions/SetupToolId"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "setup.install"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "email",
+///        "machine",
+///        "name",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "email": {
+///          "type": "string"
+///        },
+///        "machine": {
+///          "type": "string"
+///        },
+///        "name": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "setup.git"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "machine",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "setup.github.login"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
+///        "loginId",
+///        "machine",
+///        "requestId",
+///        "type"
+///      ],
+///      "properties": {
+///        "loginId": {
+///          "type": "string"
+///        },
+///        "machine": {
+///          "type": "string"
+///        },
+///        "requestId": {
+///          "type": "string"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "setup.github.login.cancel"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "agent",
 ///        "machine",
 ///        "requestId",
@@ -7813,6 +7937,47 @@ pub enum ClientToHub {
         #[serde(rename = "requestId")]
         request_id: ::std::string::String,
     },
+    #[serde(rename = "setup.get")]
+    SetupGet {
+        machine: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "setup.install")]
+    SetupInstall {
+        machine: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+        #[serde(
+            rename = "termsAccepted",
+            default,
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        terms_accepted: ::std::option::Option<bool>,
+        tool: SetupToolId,
+    },
+    #[serde(rename = "setup.git")]
+    SetupGit {
+        email: ::std::string::String,
+        machine: ::std::string::String,
+        name: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "setup.github.login")]
+    SetupGithubLogin {
+        machine: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
+    #[serde(rename = "setup.github.login.cancel")]
+    SetupGithubLoginCancel {
+        #[serde(rename = "loginId")]
+        login_id: ::std::string::String,
+        machine: ::std::string::String,
+        #[serde(rename = "requestId")]
+        request_id: ::std::string::String,
+    },
     #[serde(rename = "account.login.start")]
     AccountLoginStart {
         agent: AgentKind,
@@ -8643,7 +8808,7 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///      }
 ///    },
 ///    "login": {
-///      "description": "account.login.start: the login, with the URL to open.",
+///      "description": "account.login.start, setup.github.login: the login, with the URL to open.",
 ///      "$ref": "#/definitions/AccountLogin"
 ///    },
 ///    "needsTrust": {
@@ -8674,6 +8839,13 @@ impl ::std::convert::From<&CodexLimits> for CodexLimits {
 ///    "sessionId": {
 ///      "description": "session.launch, session.fork, session.resume, session.handoff (with `to`), session.trustFolder (with `trust`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
 ///      "type": "string"
+///    },
+///    "setupTools": {
+///      "description": "setup.get: every tool. setup.install, setup.git: the one it was about, also when it was refused for what it is.",
+///      "type": "array",
+///      "items": {
+///        "$ref": "#/definitions/SetupTool"
+///      }
 ///    },
 ///    "skills": {
 ///      "description": "session.skills: what can be typed after \"/\", by name.",
@@ -8775,7 +8947,7 @@ pub struct CommandResult {
     ///account.logout without `force`: not logged out, because these sessions run with the account (their ids).
     #[serde(rename = "inUse", default, skip_serializing_if = "::std::option::Option::is_none")]
     pub in_use: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
-    ///account.login.start: the login, with the URL to open.
+    ///account.login.start, setup.github.login: the login, with the URL to open.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub login: ::std::option::Option<AccountLogin>,
     ///session.launch without `trust`: Claude Code asked whether to trust the folder, so nothing was started. `trustWarnings`: what Claude Code pointed out about the folder's own settings while asking (as it wrote it, in English), such as permissions the folder allows in advance.
@@ -8812,6 +8984,13 @@ pub struct CommandResult {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub session_id: ::std::option::Option<::std::string::String>,
+    ///setup.get: every tool. setup.install, setup.git: the one it was about, also when it was refused for what it is.
+    #[serde(
+        rename = "setupTools",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub setup_tools: ::std::option::Option<::std::vec::Vec<SetupTool>>,
     ///session.skills: what can be typed after "/", by name.
     #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
     pub skills: ::std::option::Option<::std::vec::Vec<SkillInfo>>,
@@ -11186,6 +11365,46 @@ impl ::std::convert::From<&GitHubRepo> for GitHubRepo {
         value.clone()
     }
 }
+///Who Git says made a commit, in the working server's global configuration (`git config --global`).
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "Who Git says made a commit, in the working server's global configuration (`git config --global`).",
+///  "type": "object",
+///  "properties": {
+///    "email": {
+///      "type": "string"
+///    },
+///    "name": {
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct GitIdentity {
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub email: ::std::option::Option<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub name: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&GitIdentity> for GitIdentity {
+    fn from(value: &GitIdentity) -> Self {
+        value.clone()
+    }
+}
+impl ::std::default::Default for GitIdentity {
+    fn default() -> Self {
+        Self {
+            email: Default::default(),
+            name: Default::default(),
+        }
+    }
+}
 ///A branch or tag that points at a commit.
 ///
 /// <details><summary>JSON schema</summary>
@@ -12109,6 +12328,27 @@ impl ::std::convert::TryFrom<::std::string::String> for GitRefKind {
 ///    {
 ///      "type": "object",
 ///      "required": [
+///        "machine",
+///        "tool",
+///        "type"
+///      ],
+///      "properties": {
+///        "machine": {
+///          "type": "string"
+///        },
+///        "tool": {
+///          "$ref": "#/definitions/SetupTool"
+///        },
+///        "type": {
+///          "type": "string",
+///          "const": "setup.tool"
+///        }
+///      },
+///      "additionalProperties": false
+///    },
+///    {
+///      "type": "object",
+///      "required": [
 ///        "id",
 ///        "type"
 ///      ],
@@ -13008,6 +13248,11 @@ pub enum HubToClient {
     },
     #[serde(rename = "worktree.removed")]
     WorktreeRemoved { machine: ::std::string::String },
+    #[serde(rename = "setup.tool")]
+    SetupTool {
+        machine: ::std::string::String,
+        tool: SetupTool,
+    },
     #[serde(rename = "machine.removed")]
     MachineRemoved { id: ::std::string::String },
     #[serde(rename = "transcript.page")]
@@ -14193,6 +14438,10 @@ impl ::std::convert::From<&MachineHookEvent> for MachineHookEvent {
 ///      "description": "Whether gasho-daemon answers account.cvp.set: only one of before 4rtofl/Gasho.Epic#1442 does, which the Gasho server still passes on. A newer one reads the state of the Cyber Verification Program itself (AgentAccount.cvp).",
 ///      "type": "boolean"
 ///    },
+///    "canSetUpTools": {
+///      "description": "Whether gasho-daemon answers setup.get, setup.install, setup.git, setup.github.login and setup.github.login.cancel, and sends setup.tool (4rtofl/Gasho.Epic#2163). Absent from an older one.",
+///      "type": "boolean"
+///    },
 ///    "canSwitchAccount": {
 ///      "description": "Whether gasho-daemon goes on with a running session of Claude Code with another account (session.switchAccount). Absent from an older one.",
 ///      "type": "boolean"
@@ -14558,6 +14807,13 @@ pub struct MachineInfo {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub can_set_account_cvp: ::std::option::Option<bool>,
+    ///Whether gasho-daemon answers setup.get, setup.install, setup.git, setup.github.login and setup.github.login.cancel, and sends setup.tool (4rtofl/Gasho.Epic#2163). Absent from an older one.
+    #[serde(
+        rename = "canSetUpTools",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub can_set_up_tools: ::std::option::Option<bool>,
     ///Whether gasho-daemon goes on with a running session of Claude Code with another account (session.switchAccount). Absent from an older one.
     #[serde(
         rename = "canSwitchAccount",
@@ -30852,6 +31108,312 @@ pub struct SessionWorktree {
 impl ::std::convert::From<&SessionWorktree> for SessionWorktree {
     fn from(value: &SessionWorktree) -> Self {
         value.clone()
+    }
+}
+///An installation asked for with setup.install, until the tool is installed.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "An installation asked for with setup.install, until the tool is installed.",
+///  "type": "object",
+///  "required": [
+///    "startedAt",
+///    "state"
+///  ],
+///  "properties": {
+///    "error": {
+///      "description": "Why it failed, for the person: only when `state` is \"failed\".",
+///      "type": "string"
+///    },
+///    "startedAt": {
+///      "description": "When it was asked for (ms since the epoch, the working server's clock).",
+///      "$ref": "#/definitions/Int"
+///    },
+///    "state": {
+///      "$ref": "#/definitions/SetupInstallState"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct SetupInstall {
+    ///Why it failed, for the person: only when `state` is "failed".
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    ///When it was asked for (ms since the epoch, the working server's clock).
+    #[serde(rename = "startedAt")]
+    pub started_at: crate::int::Int,
+    pub state: SetupInstallState,
+}
+impl ::std::convert::From<&SetupInstall> for SetupInstall {
+    fn from(value: &SetupInstall) -> Self {
+        value.clone()
+    }
+}
+///How far an installation is. waiting: another one is under way (they go one at a time, since several write the same shell's settings). downloading: its installer, or the program itself, is being fetched. installing: the installer runs. checking: the program installed is asked its version. failed: it ended without it (SetupInstall.error); it can be asked for again.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "How far an installation is. waiting: another one is under way (they go one at a time, since several write the same shell's settings). downloading: its installer, or the program itself, is being fetched. installing: the installer runs. checking: the program installed is asked its version. failed: it ended without it (SetupInstall.error); it can be asked for again.",
+///  "type": "string",
+///  "enum": [
+///    "waiting",
+///    "downloading",
+///    "installing",
+///    "checking",
+///    "failed"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SetupInstallState {
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "downloading")]
+    Downloading,
+    #[serde(rename = "installing")]
+    Installing,
+    #[serde(rename = "checking")]
+    Checking,
+    #[serde(rename = "failed")]
+    Failed,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SetupInstallState {
+    fn from(value: &SetupInstallState) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SetupInstallState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Waiting => f.write_str("waiting"),
+            Self::Downloading => f.write_str("downloading"),
+            Self::Installing => f.write_str("installing"),
+            Self::Checking => f.write_str("checking"),
+            Self::Failed => f.write_str("failed"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SetupInstallState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "waiting" => Ok(Self::Waiting),
+            "downloading" => Ok(Self::Downloading),
+            "installing" => Ok(Self::Installing),
+            "checking" => Ok(Self::Checking),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SetupInstallState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SetupInstallState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SetupInstallState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///A tool on a working server, as setup.get answers and setup.tool tells it. Nothing of it is kept by the Gasho server: a screen asks for it (setup.get) when it opens and when the working server connects again.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "A tool on a working server, as setup.get answers and setup.tool tells it. Nothing of it is kept by the Gasho server: a screen asks for it (setup.get) when it opens and when the working server connects again.",
+///  "type": "object",
+///  "required": [
+///    "id",
+///    "installed"
+///  ],
+///  "properties": {
+///    "canLogin": {
+///      "description": "It can be logged in from Gasho: an agent with account.login.start, the GitHub CLI with setup.github.login. Absent for Git and for Qwen Code, which is signed in only from its own screen (`/auth`) or its settings.",
+///      "type": "boolean"
+///    },
+///    "githubLogin": {
+///      "description": "The GitHub CLI: the login under way, or the one that failed (AccountLogin.error) until it is given up.",
+///      "$ref": "#/definitions/AccountLogin"
+///    },
+///    "id": {
+///      "$ref": "#/definitions/SetupToolId"
+///    },
+///    "identity": {
+///      "description": "Git: what its global configuration has.",
+///      "$ref": "#/definitions/GitIdentity"
+///    },
+///    "install": {
+///      "description": "The installation under way, or the last one while it failed.",
+///      "$ref": "#/definitions/SetupInstall"
+///    },
+///    "installed": {
+///      "description": "gasho-daemon finds it. An installed one is never installed again.",
+///      "type": "boolean"
+///    },
+///    "login": {
+///      "description": "Whether it is logged in. Of an agent: with its default account, which new sessions use (MachineInfo.accounts has them all; one added with account.login.start is made the default with account.default.set). Of Qwen Code: whether a way to sign in is chosen in its settings. Of the GitHub CLI: to github.com. Absent while it is not installed, and for Git.",
+///      "$ref": "#/definitions/AgentStatus"
+///    },
+///    "manualCommand": {
+///      "description": "It is not installed, and gasho-daemon cannot do it alone: the command the person runs on the working server as its administrator, which installs it (Git) or a program its installer needs. Then ask again.",
+///      "type": "string"
+///    },
+///    "version": {
+///      "description": "Its version, when it told it.",
+///      "type": "string"
+///    }
+///  },
+///  "additionalProperties": false
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct SetupTool {
+    ///It can be logged in from Gasho: an agent with account.login.start, the GitHub CLI with setup.github.login. Absent for Git and for Qwen Code, which is signed in only from its own screen (`/auth`) or its settings.
+    #[serde(rename = "canLogin", default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub can_login: ::std::option::Option<bool>,
+    ///The GitHub CLI: the login under way, or the one that failed (AccountLogin.error) until it is given up.
+    #[serde(
+        rename = "githubLogin",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub github_login: ::std::option::Option<AccountLogin>,
+    pub id: SetupToolId,
+    ///Git: what its global configuration has.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub identity: ::std::option::Option<GitIdentity>,
+    ///The installation under way, or the last one while it failed.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub install: ::std::option::Option<SetupInstall>,
+    ///gasho-daemon finds it. An installed one is never installed again.
+    pub installed: bool,
+    ///Whether it is logged in. Of an agent: with its default account, which new sessions use (MachineInfo.accounts has them all; one added with account.login.start is made the default with account.default.set). Of Qwen Code: whether a way to sign in is chosen in its settings. Of the GitHub CLI: to github.com. Absent while it is not installed, and for Git.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub login: ::std::option::Option<AgentStatus>,
+    ///It is not installed, and gasho-daemon cannot do it alone: the command the person runs on the working server as its administrator, which installs it (Git) or a program its installer needs. Then ask again.
+    #[serde(
+        rename = "manualCommand",
+        default,
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub manual_command: ::std::option::Option<::std::string::String>,
+    ///Its version, when it told it.
+    #[serde(default, skip_serializing_if = "::std::option::Option::is_none")]
+    pub version: ::std::option::Option<::std::string::String>,
+}
+impl ::std::convert::From<&SetupTool> for SetupTool {
+    fn from(value: &SetupTool) -> Self {
+        value.clone()
+    }
+}
+///What gasho-daemon installs and logs in on its working server (canSetUpTools, 4rtofl/Gasho.Epic#2163): the agents, Git and the GitHub CLI.
+///
+/// <details><summary>JSON schema</summary>
+///
+/// ```json
+///{
+///  "description": "What gasho-daemon installs and logs in on its working server (canSetUpTools, 4rtofl/Gasho.Epic#2163): the agents, Git and the GitHub CLI.",
+///  "type": "string",
+///  "enum": [
+///    "claude",
+///    "codex",
+///    "antigravity",
+///    "qwen",
+///    "git",
+///    "gh"
+///  ]
+///}
+/// ```
+/// </details>
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum SetupToolId {
+    #[serde(rename = "claude")]
+    Claude,
+    #[serde(rename = "codex")]
+    Codex,
+    #[serde(rename = "antigravity")]
+    Antigravity,
+    #[serde(rename = "qwen")]
+    Qwen,
+    #[serde(rename = "git")]
+    Git,
+    #[serde(rename = "gh")]
+    Gh,
+    /// A value this version does not know (sent by a newer peer): read, never written.
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+impl ::std::convert::From<&Self> for SetupToolId {
+    fn from(value: &SetupToolId) -> Self {
+        value.clone()
+    }
+}
+impl ::std::fmt::Display for SetupToolId {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Claude => f.write_str("claude"),
+            Self::Codex => f.write_str("codex"),
+            Self::Antigravity => f.write_str("antigravity"),
+            Self::Qwen => f.write_str("qwen"),
+            Self::Git => f.write_str("git"),
+            Self::Gh => f.write_str("gh"),
+            Self::Unrecognized => "<unrecognized>".fmt(f),
+        }
+    }
+}
+impl ::std::str::FromStr for SetupToolId {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "claude" => Ok(Self::Claude),
+            "codex" => Ok(Self::Codex),
+            "antigravity" => Ok(Self::Antigravity),
+            "qwen" => Ok(Self::Qwen),
+            "git" => Ok(Self::Git),
+            "gh" => Ok(Self::Gh),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for SetupToolId {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<&::std::string::String> for SetupToolId {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SetupToolId {
+    type Error = self::error::ConversionError;
+    fn try_from(value: ::std::string::String) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///The order of the items at the top of the sidebar and the ones put away in 「その他のツール」 (ServerInfo.sidebarItems, 4rtofl/Gasho.Epic#768), the same for every browser and screen. The items' ids are "home", "devices", "plugins", "automations", and a plugin's "plugin:<plugin id>:<item id>"; 「設定」 (and a phone's 「アカウント」) is never in them and stays last. An item not in `order` (a plugin installed since) goes right after the item before it in the default order; an id in `order` that no screen shows now (a plugin removed, an item of one screen only) is kept. Both empty: the default order, every item shown.
