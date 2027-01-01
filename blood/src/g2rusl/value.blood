@@ -1,0 +1,551 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// value.rs: the values of a text. A number is always finite: what has no answer (a division by 0, a missing field) is
+// `None`, which goes on through the calculation and is written "—".
+//
+// `Value` owns what it holds: it is what a state keeps and an app reads. While a text is calculated, lists, records and
+// texts live in a `Heap` and a `Val` names them, so that reading a name copies no list (the Rust version shares them).
+
+namespace gasho.g2rusl
+
+pub enum Value {
+    /// Nothing there.
+    None
+    Flag(bool)
+    Number(f64)
+    Text(str)
+    List(Vec<Value>)
+    /// Values by name, in the order they are written.
+    Record(Vec<Field>)
+}
+
+pub struct Field {
+    name: str
+    value: Value
+}
+
+/// A value of one thing: what an option, a shape or a point of a plot holds.
+pub enum Scalar {
+    None
+    Flag(bool)
+    Number(f64)
+    Text(str)
+}
+
+/// A number, or None when it is not finite. -0 is 0: it is written so.
+pub fn Value.number(n: f64) -> Value {
+    if n.is_finite() {
+        Value.Number(n + 0.0)
+    } else {
+        Value.None
+    }
+}
+
+pub fn Value.text(t: str) -> Value {
+    Value.Text(t.clone())
+}
+
+/// A list, unless it is nested deeper than VALUE_DEPTH.
+pub fn Value.list(move items: Vec<Value>) -> Option<Value> {
+    let depth: u64 = 0
+    for i in 0..items.len() {
+        depth = std.num.max(depth, items[i].depth())
+    }
+    if depth + 1 > gasho.g2rusl.limits.VALUE_DEPTH {
+        return .None
+    }
+    .Some(Value.List(move items))
+}
+
+/// A record, unless it is nested deeper than VALUE_DEPTH. Of a name written twice, the later value is taken.
+pub fn Value.record(move fields: Vec<Field>) -> Option<Value> {
+    let kept: Vec<Field> = Vec.with_capacity(fields.len())
+    for f in move fields {
+        let found = false
+        for i in 0..kept.len() {
+            if kept[i].name == f.name {
+                kept[i].value = f.value.clone()
+                found = true
+                break
+            }
+        }
+        if !found {
+            kept.push(move f)
+        }
+    }
+    let depth: u64 = 0
+    for i in 0..kept.len() {
+        depth = std.num.max(depth, kept[i].value.depth())
+    }
+    if depth + 1 > gasho.g2rusl.limits.VALUE_DEPTH {
+        return .None
+    }
+    .Some(Value.Record(move kept))
+}
+
+pub fn Value.depth(v: Value) -> u64 {
+    match v {
+        .List(items) => {
+            let depth: u64 = 0
+            for i in 0..items.len() {
+                depth = std.num.max(depth, items[i].depth())
+            }
+            depth + 1
+        }
+        .Record(fields) => {
+            let depth: u64 = 0
+            for i in 0..fields.len() {
+                depth = std.num.max(depth, fields[i].value.depth())
+            }
+            depth + 1
+        }
+        _ => 0
+    }
+}
+
+pub fn Value.as_number(v: Value) -> Option<f64> {
+    match v {
+        .Number(n) => .Some(n)
+        _ => .None
+    }
+}
+
+pub fn Value.as_text(v: Value) -> Option<str> {
+    match v {
+        .Text(t) => .Some(t.clone())
+        _ => .None
+    }
+}
+
+/// A copy of the items of a list.
+pub fn Value.as_list(v: Value) -> Option<Vec<Value>> {
+    match v {
+        .List(items) => {
+            let out: Vec<Value> = Vec.with_capacity(items.len())
+            for i in 0..items.len() {
+                out.push(items[i].clone())
+            }
+            .Some(move out)
+        }
+        _ => .None
+    }
+}
+
+pub fn Value.is_none(v: Value) -> bool {
+    match v {
+        .None => true
+        _ => false
+    }
+}
+
+pub fn Value.same(a: Value, b: Value) -> bool {
+    match a {
+        .None => b.is_none()
+        .Flag(x) => match b { .Flag(y) => x == y, _ => false }
+        .Number(x) => match b { .Number(y) => x == y, _ => false }
+        .Text(x) => match b { .Text(y) => x == y, _ => false }
+        .List(x) => match b {
+            .List(y) => {
+                if x.len() != y.len() { return false }
+                for i in 0..x.len() {
+                    if !x[i].same(y[i]) { return false }
+                }
+                true
+            }
+            _ => false
+        }
+        .Record(x) => match b {
+            .Record(y) => {
+                if x.len() != y.len() { return false }
+                for i in 0..x.len() {
+                    if x[i].name != y[i].name || !x[i].value.same(y[i].value) { return false }
+                }
+                true
+            }
+            _ => false
+        }
+    }
+}
+
+pub fn Scalar.same(a: Scalar, b: Scalar) -> bool {
+    match a {
+        .None => match b { .None => true, _ => false }
+        .Flag(x) => match b { .Flag(y) => x == y, _ => false }
+        .Number(x) => match b { .Number(y) => x == y, _ => false }
+        .Text(x) => match b { .Text(y) => x == y, _ => false }
+    }
+}
+
+pub fn Scalar.value(s: Scalar) -> Value {
+    match s {
+        .None => Value.None
+        .Flag(b) => Value.Flag(b)
+        .Number(n) => Value.number(n)
+        .Text(t) => Value.Text(t.clone())
+    }
+}
+
+/// A number as JSON has it: 3 and not 3.0, as an app in another language writes it.
+pub fn number_json(n: f64) -> gasho.json.Value {
+    if n.is_finite() && n.abs() < 9000000000000000.0 && n == n.floor() {
+        gasho.json.num(n.to_i64())
+    } else if n.is_finite() {
+        gasho.json.Value.Float(n)
+    } else {
+        gasho.json.Value.Null
+    }
+}
+
+pub fn Scalar.json(s: Scalar) -> gasho.json.Value {
+    match s {
+        .None => gasho.json.Value.Null
+        .Flag(b) => gasho.json.Value.Bool(b)
+        .Number(n) => number_json(n)
+        .Text(t) => gasho.json.text(t)
+    }
+}
+
+// ---- While a text is calculated ------------------------------------------------------------------------------------
+
+/// A value in a Heap.
+@derive(Copy)
+pub enum Val {
+    None
+    Flag(bool)
+    Number(f64)
+    Text(u64)
+    List(u64)
+    Record(u64)
+}
+
+pub struct ListData {
+    items: Vec<Val>
+    depth: u64
+}
+
+pub struct RecData {
+    names: Vec<str>
+    values: Vec<Val>
+    depth: u64
+}
+
+/// The lists, records and texts of one calculation.
+pub struct Heap {
+    texts: Vec<str>
+    lists: Vec<ListData>
+    records: Vec<RecData>
+}
+
+pub fn Heap.new() -> Heap {
+    Heap { texts: Vec.new(), lists: Vec.new(), records: Vec.new() }
+}
+
+pub fn val_number(n: f64) -> Val {
+    if n.is_finite() {
+        Val.Number(n + 0.0)
+    } else {
+        Val.None
+    }
+}
+
+pub fn Val.as_number(v: Val) -> Option<f64> {
+    match v {
+        .Number(n) => .Some(n)
+        _ => .None
+    }
+}
+
+pub fn Val.is_none(v: Val) -> bool {
+    match v {
+        .None => true
+        _ => false
+    }
+}
+
+pub fn Val.is_text(v: Val) -> bool {
+    match v {
+        .Text(_) => true
+        _ => false
+    }
+}
+
+pub fn Heap.text(mut h: Heap, move t: str) -> Val {
+    h.texts.push(move t)
+    Val.Text(h.texts.len() - 1)
+}
+
+/// The text of a text value; "" of another.
+pub fn Heap.str_of(h: Heap, v: Val) -> str {
+    match v {
+        .Text(i) => h.texts[i].clone()
+        _ => "".clone()
+    }
+}
+
+pub fn Heap.len_of_text(h: Heap, v: Val) -> u64 {
+    match v {
+        .Text(i) => h.texts[i].len()
+        _ => 0
+    }
+}
+
+pub fn Heap.depth_of(h: Heap, v: Val) -> u64 {
+    match v {
+        .List(i) => h.lists[i].depth
+        .Record(i) => h.records[i].depth
+        _ => 0
+    }
+}
+
+/// A list, unless it is nested deeper than VALUE_DEPTH.
+pub fn Heap.list(mut h: Heap, move items: Vec<Val>) -> Option<Val> {
+    let depth: u64 = 0
+    for v in items {
+        depth = std.num.max(depth, h.depth_of(v))
+    }
+    if depth + 1 > gasho.g2rusl.limits.VALUE_DEPTH {
+        return .None
+    }
+    h.lists.push(ListData { items: move items, depth: depth + 1 })
+    .Some(Val.List(h.lists.len() - 1))
+}
+
+pub fn Heap.empty_list(mut h: Heap) -> Val {
+    h.lists.push(ListData { items: Vec.new(), depth: 1 })
+    Val.List(h.lists.len() - 1)
+}
+
+/// A record, unless it is nested deeper than VALUE_DEPTH. Of a name written twice, the later value is taken.
+pub fn Heap.record(mut h: Heap, names: Vec<str>, values: Vec<Val>) -> Option<Val> {
+    let kept_names: Vec<str> = Vec.with_capacity(names.len())
+    let kept: Vec<Val> = Vec.with_capacity(values.len())
+    for i in 0..names.len() {
+        let found = false
+        for j in 0..kept_names.len() {
+            if kept_names[j] == names[i] {
+                kept[j] = values[i]
+                found = true
+                break
+            }
+        }
+        if !found {
+            kept_names.push(names[i].clone())
+            kept.push(values[i])
+        }
+    }
+    let depth: u64 = 0
+    for v in kept {
+        depth = std.num.max(depth, h.depth_of(v))
+    }
+    if depth + 1 > gasho.g2rusl.limits.VALUE_DEPTH {
+        return .None
+    }
+    h.records.push(RecData { names: move kept_names, values: move kept, depth: depth + 1 })
+    .Some(Val.Record(h.records.len() - 1))
+}
+
+/// The value of a field of a record, or None.
+pub fn Heap.get(h: Heap, v: Val, name: str) -> Option<Val> {
+    match v {
+        .Record(i) => {
+            for j in 0..h.records[i].names.len() {
+                if h.records[i].names[j] == name {
+                    return .Some(h.records[i].values[j])
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+pub fn Heap.field_count(h: Heap, v: Val) -> u64 {
+    match v {
+        .Record(i) => h.records[i].names.len()
+        _ => 0
+    }
+}
+
+/// The items of a list; none of another value.
+pub fn Heap.items(h: Heap, v: Val) -> Vec<Val> {
+    match v {
+        .List(i) => h.lists[i].items.clone()
+        _ => Vec.new()
+    }
+}
+
+pub fn Heap.list_len(h: Heap, v: Val) -> u64 {
+    match v {
+        .List(i) => h.lists[i].items.len()
+        _ => 0
+    }
+}
+
+pub fn Val.is_list(v: Val) -> bool {
+    match v {
+        .List(_) => true
+        _ => false
+    }
+}
+
+/// Whether a condition holds: not nothing, false, 0, an empty text or an empty list.
+pub fn Heap.holds(h: Heap, v: Val) -> bool {
+    match v {
+        .None => false
+        .Flag(b) => b
+        .Number(n) => n != 0.0
+        .Text(i) => !h.texts[i].is_empty()
+        .List(i) => !h.lists[i].items.is_empty()
+        .Record(_) => true
+    }
+}
+
+pub fn Heap.scalar(h: Heap, v: Val) -> Scalar {
+    match v {
+        .Flag(b) => Scalar.Flag(b)
+        .Number(n) => Scalar.Number(n)
+        .Text(i) => Scalar.Text(h.texts[i].clone())
+        _ => Scalar.None
+    }
+}
+
+pub fn Heap.load(mut h: Heap, v: Value) -> Val {
+    match v {
+        .None => Val.None
+        .Flag(b) => Val.Flag(b)
+        .Number(n) => Val.Number(n)
+        .Text(t) => h.text(t.clone())
+        .List(items) => {
+            let out: Vec<Val> = Vec.with_capacity(items.len())
+            for i in 0..items.len() {
+                let x = h.load(items[i])
+                out.push(x)
+            }
+            h.list(move out) ?? Val.None
+        }
+        .Record(fields) => {
+            let names: Vec<str> = Vec.with_capacity(fields.len())
+            let out: Vec<Val> = Vec.with_capacity(fields.len())
+            for i in 0..fields.len() {
+                names.push(fields[i].name.clone())
+                let x = h.load(fields[i].value)
+                out.push(x)
+            }
+            h.record(names, out) ?? Val.None
+        }
+    }
+}
+
+/// The value of a scalar in the heap.
+pub fn Heap.load_scalar(mut h: Heap, s: Scalar) -> Val {
+    match s {
+        .None => Val.None
+        .Flag(b) => Val.Flag(b)
+        .Number(n) => val_number(n)
+        .Text(t) => h.text(t.clone())
+    }
+}
+
+/// A copy with the same places: a Val of this one is one of the copy.
+pub fn Heap.duplicate(h: Heap) -> Heap {
+    let texts: Vec<str> = Vec.with_capacity(h.texts.len())
+    for i in 0..h.texts.len() {
+        texts.push(h.texts[i].clone())
+    }
+    let lists: Vec<ListData> = Vec.with_capacity(h.lists.len())
+    for i in 0..h.lists.len() {
+        let items: Vec<Val> = Vec.with_capacity(h.lists[i].items.len())
+        for x in h.lists[i].items {
+            items.push(x)
+        }
+        lists.push(ListData { items: move items, depth: h.lists[i].depth })
+    }
+    let records: Vec<RecData> = Vec.with_capacity(h.records.len())
+    for i in 0..h.records.len() {
+        let names: Vec<str> = Vec.with_capacity(h.records[i].names.len())
+        for j in 0..h.records[i].names.len() {
+            names.push(h.records[i].names[j].clone())
+        }
+        let values: Vec<Val> = Vec.with_capacity(h.records[i].values.len())
+        for x in h.records[i].values {
+            values.push(x)
+        }
+        records.push(RecData { names: move names, values: move values, depth: h.records[i].depth })
+    }
+    Heap { texts: move texts, lists: move lists, records: move records }
+}
+
+/// Whether `v` holds more than `left` values, a shared one as often as it is held: what `store` would write out.
+fn holds_over(h: Heap, v: Val, mut left: u64) -> bool {
+    if left == 0 {
+        return true
+    }
+    left -= 1
+    match v {
+        .List(i) => {
+            for x in h.lists[i].items {
+                if holds_over(h, x, mut left) {
+                    return true
+                }
+            }
+            false
+        }
+        .Record(i) => {
+            for x in h.records[i].values {
+                if holds_over(h, x, mut left) {
+                    return true
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+/// Whether the value is too large to be kept apart from its Heap.
+pub fn Heap.too_large(h: Heap, v: Val) -> bool {
+    let left = gasho.g2rusl.limits.STEPS
+    holds_over(h, v, mut left)
+}
+
+/// The value apart from its Heap. A Value shares nothing, so that lists of lists of the same list would be written out
+/// without end: what is over STEPS values is nothing.
+pub fn Heap.store(h: Heap, v: Val) -> Value {
+    let left = gasho.g2rusl.limits.STEPS
+    store_within(h, v, mut left)
+}
+
+fn store_within(h: Heap, v: Val, mut left: u64) -> Value {
+    if left == 0 {
+        return Value.None
+    }
+    left -= 1
+    match v {
+        .None => Value.None
+        .Flag(b) => Value.Flag(b)
+        .Number(n) => Value.Number(n)
+        .Text(i) => Value.Text(h.texts[i].clone())
+        .List(i) => {
+            let out: Vec<Value> = Vec.new()
+            for x in h.lists[i].items {
+                if left == 0 {
+                    break
+                }
+                out.push(store_within(h, x, mut left))
+            }
+            Value.List(move out)
+        }
+        .Record(i) => {
+            let out: Vec<Field> = Vec.new()
+            for j in 0..h.records[i].names.len() {
+                if left == 0 {
+                    break
+                }
+                out.push(Field { name: h.records[i].names[j].clone(), value: store_within(h, h.records[i].values[j], mut left) })
+            }
+            Value.Record(move out)
+        }
+    }
+}

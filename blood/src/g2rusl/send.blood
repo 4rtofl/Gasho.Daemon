@@ -1,0 +1,202 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// send.rs: what a card may not send, whatever its text or the person's values make of it: a card is an agent's, and is
+// to reach no file, network or command.
+
+namespace gasho.g2rusl
+
+/// Why a text is not sent from a card: what would do more with it than read its words. An app says it in the person's
+/// language.
+@derive(Copy, Eq)
+pub enum RefusedSend {
+    /// "!…": gasho-daemon runs it in the shell.
+    Shell
+    /// "/name …": a command of the agent's.
+    Command
+    /// "@name": the agent reads the file, or what else is named so.
+    File
+}
+
+/// Of a text that sends it (D21): the message.
+pub fn RefusedSend.message(r: RefusedSend) -> str {
+    match r {
+        .Shell => "送る文が「!」で始まるので、シェルのコマンドとして実行されます。"
+        .Command => "送る文が「/」と名前で始まるので、エージェントのコマンドとして実行されます。"
+        .File => "送る文に「@」で始まる名前があるので、エージェントがそのファイルなどを読み込みます。"
+    }
+}
+
+/// And how to mend it.
+pub fn RefusedSend.hint(r: RefusedSend) -> str {
+    match r {
+        .Shell => "カードからコマンドは流せません。頼むことを、言葉で書き始めます"
+        .Command => "/compact や /model は、カードからは送れません。してほしいことを、「/」の前に言葉を置いて書きます"
+        .File => "「@」を付けずに、名前だけを書きます（@src/main.rs は src/main.rs）"
+    }
+}
+
+/// Whether `c` parts words: a space of Rust's or of JavaScript's, which gasho-daemon trims by.
+fn send_space(c: u32) -> bool {
+    is_white(c) || c == 65279
+}
+
+/// Whether nothing is seen of `c`. Some of these are dropped on the way to the agent (U+FEFF by gasho-daemon, ESC by its
+/// paste), so that what is after them starts the text: the spaces, the controls, and what Unicode has fonts ignore
+/// (Default_Ignorable_Code_Point).
+fn unseen(c: u32) -> bool {
+    send_space(c) || is_control(c) || c == 0xad || c == 0x34f || c == 0x61c || (c >= 0x115f && c <= 0x1160) || (c >= 0x17b4 && c <= 0x17b5) || (c >= 0x180b && c <= 0x180f) || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0x3164 || (c >= 0xfe00 && c <= 0xfe0f) || c == 0xffa0 || (c >= 0xfff0 && c <= 0xfffb) || (c >= 0x1bca0 && c <= 0x1bca3) || (c >= 0x1d173 && c <= 0x1d17a) || (c >= 0xe0000 && c <= 0xe0fff)
+}
+
+/// What the start of a text is, as far as it is read.
+@derive(Copy, Eq)
+pub enum Opening {
+    /// Nothing is seen yet.
+    Blank
+    /// "/" alone.
+    Slash
+    /// "/" and a name, which may go on.
+    Named
+    Refused(RefusedSend)
+    /// Words: nothing after them runs.
+    Words
+}
+
+/// A place in the order of the openings, to hold a set of them in a word.
+pub fn Opening.bit(o: Opening) -> u64 {
+    match o {
+        .Blank => 1
+        .Slash => 2
+        .Named => 4
+        .Refused(r) => match r {
+            .Shell => 8
+            .Command => 16
+            .File => 32
+        }
+        .Words => 64
+    }
+}
+
+pub fn opening_of_bit(bit: u64) -> Opening {
+    match bit {
+        1 => Opening.Blank
+        2 => Opening.Slash
+        4 => Opening.Named
+        8 => Opening.Refused(RefusedSend.Shell)
+        16 => Opening.Refused(RefusedSend.Command)
+        32 => Opening.Refused(RefusedSend.File)
+        _ => Opening.Words
+    }
+}
+
+/// Whether what comes after may still tell.
+pub fn Opening.is_open(o: Opening) -> bool {
+    o == Opening.Blank || o == Opening.Slash || o == Opening.Named
+}
+
+/// Reads on.
+pub fn Opening.read(o: Opening, text: str) -> Opening {
+    let at = o
+    let i: u64 = 0
+    while i < text.len() {
+        let ch = ch_at(text, i)
+        i += ch.len
+        let c = ch.c
+        match at {
+            .Blank => {
+                if !unseen(c) {
+                    at = if c == '!' {
+                        Opening.Refused(RefusedSend.Shell)
+                    } else if c == '/' {
+                        Opening.Slash
+                    } else {
+                        Opening.Words
+                    }
+                }
+            }
+            .Slash | .Named => {
+                // A space ends the name; what is not seen may be dropped from it.
+                if at == Opening.Named && send_space(c) {
+                    at = Opening.Refused(RefusedSend.Command)
+                } else if unseen(c) && !send_space(c) {
+                } else if is_alnum(c) || c == '_' || c == ':' || c == '.' || c == '-' {
+                    at = Opening.Named
+                } else {
+                    at = Opening.Words
+                }
+            }
+            .Refused(_) | .Words => { break }
+        }
+    }
+    at
+}
+
+/// Why a text that ends here is not sent.
+pub fn Opening.end(o: Opening) -> Option<RefusedSend> {
+    match o {
+        .Refused(why) => .Some(why)
+        .Named => .Some(RefusedSend.Command)
+        _ => .None
+    }
+}
+
+/// Whether an "@" in `text` names something to read, as Claude Code finds it: one that starts a word, and one before a
+/// quote wherever it is. What is not seen may be dropped on the way, so it hides neither.
+fn names_file(text: str) -> bool {
+    let all = chars_of(text)
+    let starts = true
+    for i in 0..all.len() {
+        let c = all[i]
+        if c == '@' {
+            let named = starts && i + 1 < all.len() && !send_space(all[i + 1])
+            let quoted = false
+            let j = i + 1
+            while j < all.len() {
+                if send_space(all[j]) || !unseen(all[j]) {
+                    quoted = all[j] == '"'
+                    break
+                }
+                j += 1
+            }
+            if named || quoted {
+                return true
+            }
+        }
+        starts = unseen(c)
+    }
+    false
+}
+
+/// `text` as a Send has it: from the first character that is seen. The end only loses its spaces: what is not seen there
+/// may be a part of a letter, as of an emoji.
+pub fn send_trimmed(text: str) -> str {
+    let i: u64 = 0
+    while i < text.len() {
+        let c = ch_at(text, i)
+        if !unseen(c.c) {
+            break
+        }
+        i += c.len
+    }
+    let end = text.len()
+    while end > i {
+        let c = ch_before(text, end)
+        if !send_space(c.c) {
+            break
+        }
+        end -= c.len
+    }
+    text[i..end].clone()
+}
+
+/// Why `text` is not to be sent from a card, or None. gasho-daemon runs an input that starts with "!" in the shell, and
+/// an agent runs one that starts with "/" and a name as its command; a path ("/home/a/b") is neither. It also reads the
+/// file an "@" names anywhere in it. `check` finds what it can (D21), but what is sent may be made of what the person
+/// writes, so an app asks this right before it sends.
+pub fn refused_send(text: str) -> Option<RefusedSend> {
+    match Opening.Blank.read(text).end() {
+        .Some(r) => .Some(r)
+        .None => if names_file(text) { .Some(RefusedSend.File) } else { .None }
+    }
+}

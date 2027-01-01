@@ -1,0 +1,145 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// reach.rs: what changes with what: through every name a value uses, whichever of them is declared first.
+
+namespace gasho.g2rusl
+
+/// The names a value or a part uses, its functions' too. Those given inside of it (`given`) are among them: a name may be
+/// both.
+pub struct Used {
+    names: Set<u64>
+    given: Set<u64>
+}
+
+pub fn Used.new() -> Used {
+    Used { names: Set.new(), given: Set.new() }
+}
+
+pub fn Used.expr(mut u: Used, doc: Document, e: u64) {
+    let left: Vec<u64> = [e]
+    while true {
+        let x: u64 = match pop_last(mut left) {
+            .Some(v) => v
+            .None => { break }
+        }
+        match doc.exprs[x].kind {
+            .Name(name) => {
+                let _ = u.names.insert(name)
+            }
+            .Call(call) => {
+                if call.function.is_none() {
+                    let _ = u.names.insert(call.name)
+                }
+            }
+            .Lambda(l) => {
+                for p in l.parameters {
+                    let _ = u.given.insert(p)
+                }
+                if l.part {
+                    u.element(doc, l.body)
+                }
+            }
+            _ => {}
+        }
+        for under in doc.under(x) {
+            left.push(under)
+        }
+    }
+}
+
+pub fn Used.element(mut u: Used, doc: Document, el: u64) {
+    for a in doc.elements[el].attributes {
+        u.expr(doc, a.value)
+    }
+    if doc.elements[el].item is .Some(it) {
+        let _ = u.given.insert(it.item)
+        let _ = u.given.insert(it.index)
+    }
+    for child in doc.elements[el].children {
+        match child {
+            .Words { text: _, span: _ } => {}
+            .Part(e) => u.element(doc, e)
+            .Value(e) => u.expr(doc, e)
+        }
+    }
+}
+
+/// The last of a Vec, taken from it.
+pub fn pop_last(mut v: Vec<u64>) -> Option<u64> {
+    if v.is_empty() {
+        return .None
+    }
+    let x = v[v.len() - 1]
+    let _ = v.try_pop()
+    .Some(x)
+}
+
+/// By name: whether it changes with one of the declarations `from` takes. A name a function gives itself is taken for the
+/// declared one of the same name: it may only be said to change where it does not.
+pub fn reached(doc: Document, from: Keyword -> bool) -> Vec<bool> {
+    // By name: the declarations that use it.
+    let users: Vec<Vec<u64>> = Vec.new()
+    let out: Vec<bool> = Vec.new()
+    for _ in 0..doc.names.all.len() {
+        users.push(Vec.new())
+        out.push(false)
+    }
+    let left: Vec<u64> = Vec.new()
+    for d in doc.declarations {
+        let used = Used.new()
+        used.expr(doc, d.value)
+        for name in used.names.items_view() {
+            users[name].push(d.name)
+        }
+        if from(d.keyword) {
+            left.push(d.name)
+        }
+    }
+    while pop_last(mut left) is .Some(name) {
+        if !out[name] {
+            out[name] = true
+            for u in users[name] {
+                left.push(u)
+            }
+        }
+    }
+    out
+}
+
+/// What a text reads from the app (`live`), as `check` sees it: nothing of it is known yet.
+pub struct Unread {
+    any: bool
+    /// By name: whether it hangs on it.
+    names: Vec<bool>
+    declared: Vec<bool>
+}
+
+pub fn Unread.new(doc: Document) -> Unread {
+    let declared: Vec<bool> = Vec.new()
+    for _ in 0..doc.names.all.len() {
+        declared.push(false)
+    }
+    let any = false
+    for d in doc.declarations {
+        declared[d.name] = true
+        if d.keyword == Keyword.Live {
+            any = true
+        }
+    }
+    Unread { any: any, names: reached(doc) { k => k == Keyword.Live }, declared: declared }
+}
+
+/// Whether what is `used` may hang on it. What a name given around it is, is not known.
+pub fn Unread.is_in(u: Unread, used: Used) -> bool {
+    if !u.any {
+        return false
+    }
+    for name in used.names.items_view() {
+        if u.names[name] || (!u.declared[name] && !used.given.contains(name)) {
+            return true
+        }
+    }
+    false
+}

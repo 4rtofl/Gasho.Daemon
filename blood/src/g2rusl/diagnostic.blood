@@ -1,0 +1,329 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// diagnostic.rs: what `check` tells the agent about its text: where, what and how to mend it.
+
+namespace gasho.g2rusl
+
+@derive(Copy, Eq)
+pub enum Level {
+    /// The text cannot be used.
+    Error
+    /// It can, but the card would be better otherwise.
+    Warning
+}
+
+pub fn Level.word(l: Level) -> str {
+    match l {
+        .Error => "error"
+        .Warning => "warning"
+    }
+}
+
+pub struct Diagnostic {
+    level: Level
+    /// "S…" the syntax, "T…" names and types, "D…" the rules of use. A code never changes its meaning.
+    code: str
+    /// From 1.
+    line: u64
+    /// In characters, from 1.
+    column: u64
+    /// In characters: what to underline.
+    length: u64
+    message: str
+    /// The line it is in (a part of a long one).
+    excerpt: str
+    /// Where `excerpt` starts in the line, in characters from 0.
+    excerpt_from: u64
+    /// How to mend it.
+    hint: str
+}
+
+/// What `check` found. `program` is there when nothing is an error.
+pub struct Checked {
+    program: Option<Program>
+    /// The errors first, each level in the order of the text.
+    diagnostics: Vec<Diagnostic>
+}
+
+/// The diagnostics as the agent reads them: the line, a mark under the place, and how to mend it.
+pub fn Checked.report(c: Checked) -> str {
+    let all: Vec<str> = Vec.new()
+    for i in 0..c.diagnostics.len() {
+        all.push(c.diagnostics[i].report())
+    }
+    std.text.join(all, "\n")
+}
+
+pub fn Diagnostic.report(d: Diagnostic) -> str {
+    let level = match d.level {
+        .Error => "誤り"
+        .Warning => "警告"
+    }
+    let col = if d.column > 0 { d.column - 1 } else { 0 }
+    let before = if col > d.excerpt_from { col - d.excerpt_from } else { 0 }
+    let all = chars_of(d.excerpt)
+    let space = ""
+    let i: u64 = 0
+    while i < before && i < all.len() {
+        let c = all[i]
+        if c == '\t' {
+            space.push("\t")
+        } else if wide_char(c) {
+            space.push("　")
+        } else {
+            space.push(" ")
+        }
+        i += 1
+    }
+    let take = std.num.clamp(d.length, 1, 40)
+    let under = ""
+    let j: u64 = before
+    while j < all.len() && j < before + take {
+        under.push(if wide_char(all[j]) { "＾" } else { "^" })
+        j += 1
+    }
+    if under.is_empty() {
+        under.push("^")
+    }
+    let number = "${d.line}"
+    let pad = ""
+    for _ in number.len()..5 {
+        pad.push(" ")
+    }
+    "$level ${d.code} ${d.line}:${d.column} ${d.message}\n$pad$number | ${d.excerpt}\n      | $space$under\n  直し方：${d.hint}"
+}
+
+/// A diagnostic as serde writes it.
+pub fn Diagnostic.json(d: Diagnostic) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("level", d.level.word())
+    m.set_str("code", d.code)
+    m.set("line", gasho.json.Value.UInt(d.line))
+    m.set("column", gasho.json.Value.UInt(d.column))
+    m.set("length", gasho.json.Value.UInt(d.length))
+    m.set_str("message", d.message)
+    m.set_str("excerpt", d.excerpt)
+    m.set("excerpt_from", gasho.json.Value.UInt(d.excerpt_from))
+    m.set_str("hint", d.hint)
+    m
+}
+
+/// A diagnostic before its line and column are known.
+pub struct Problem {
+    level: Level
+    code: str
+    span: Span
+    message: str
+    hint: str
+}
+
+/// The characters of a message or a hint: the text's own words may be in it.
+const MESSAGE_CHARS: u64 = 400
+
+pub fn Problem.error(code: str, span: Span, message: str, hint: str) -> Problem {
+    Problem { level: Level.Error, code: code.clone(), span: span, message: clipped(message, MESSAGE_CHARS), hint: clipped(hint, MESSAGE_CHARS) }
+}
+
+pub fn Problem.warning(code: str, span: Span, message: str, hint: str) -> Problem {
+    let p = Problem.error(code, span, message, hint)
+    p.level = Level.Warning
+    p
+}
+
+pub fn Problem.hinted(move p: Problem, hint: str) -> Problem {
+    p.hint = clipped(hint, MESSAGE_CHARS)
+    p
+}
+
+/// Whether it says the same of the same place.
+pub fn Problem.same(p: Problem, other: Problem) -> bool {
+    p.code == other.code && p.span.at == other.span.at && p.message == other.message
+}
+
+fn is_boundary(s: str, at: u64) -> bool {
+    at >= s.len() || (s.byte(at) & 192) != 128
+}
+
+/// With its place in `source`. A place outside of it is its end.
+pub fn Problem.locate(p: Problem, source: str) -> Diagnostic {
+    // Up to this many characters of a line, from a little before the place.
+    let width: u64 = 160
+    let before: u64 = 60
+    let at = std.num.min(p.span.at, source.len())
+    while !is_boundary(source, at) {
+        at -= 1
+    }
+    let start = at
+    while start > 0 && source.byte(start - 1) != '\n' {
+        start -= 1
+    }
+    let end = at
+    while end < source.len() && source.byte(end) != '\n' {
+        end += 1
+    }
+    let until = std.num.min(at + p.span.len, end)
+    while !is_boundary(source, until) {
+        until -= 1
+    }
+    let column = count_chars(source[start..at])
+    let line_end = end
+    while line_end > start && source.byte(line_end - 1) == '\r' {
+        line_end -= 1
+    }
+    let line = source[start..line_end].clone()
+    let from = if count_chars(line) <= width { 0 } else if column > before { column - before } else { 0 }
+    let line_number: u64 = 1
+    for i in 0..start {
+        if source.byte(i) == '\n' {
+            line_number += 1
+        }
+    }
+    let length = if until > at { count_chars(source[at..until]) } else { 0 }
+    let a = char_offset(line, from)
+    let b = char_offset(line, from + width)
+    Diagnostic {
+        level: p.level,
+        code: p.code.clone(),
+        line: line_number,
+        column: 1 + column,
+        length: std.num.max(length, 1),
+        message: p.message.clone(),
+        excerpt: line[a..b].clone(),
+        excerpt_from: from,
+        hint: p.hint.clone(),
+    }
+}
+
+/// Whether a problem is to be added: once, and a text wrong all over has more than anyone reads. The warnings leave
+/// room for the errors, so that a text with an error always has one.
+pub fn keeps(problems: Vec<Problem>, problem: Problem) -> bool {
+    let most = match problem.level {
+        .Error => 2 * gasho.g2rusl.limits.PROBLEMS
+        .Warning => gasho.g2rusl.limits.PROBLEMS
+    }
+    if problems.len() >= most {
+        return false
+    }
+    for i in 0..problems.len() {
+        if problems[i].same(problem) {
+            return false
+        }
+    }
+    true
+}
+
+/// Adds a problem that `keeps` takes.
+pub fn add_problem(mut problems: Vec<Problem>, move problem: Problem) {
+    if keeps(problems, problem) {
+        problems.push(move problem)
+    }
+}
+
+/// Whether `a` goes before `b`: the errors first, each level in the order of the text.
+fn goes_before(a: Problem, b: Problem) -> bool {
+    if a.level != b.level {
+        return a.level == Level.Error
+    }
+    a.span.at < b.span.at
+}
+
+/// The diagnostics of a text's problems: each once, the errors first, and no more than DIAGNOSTICS.
+pub fn locate_all(source: str, move problems: Vec<Problem>) -> Vec<Diagnostic> {
+    // A stable sort of the places.
+    let order: Vec<u64> = Vec.new()
+    for i in 0..problems.len() {
+        let at = order.len()
+        while at > 0 && goes_before(problems[i], problems[order[at - 1]]) {
+            at -= 1
+        }
+        order.push(i)
+        let j = order.len() - 1
+        while j > at {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[at] = i
+    }
+    let kept: Vec<u64> = Vec.new()
+    let out: Vec<Diagnostic> = Vec.new()
+    for i in order {
+        if kept.len() >= gasho.g2rusl.limits.DIAGNOSTICS {
+            break
+        }
+        let seen = false
+        for k in kept {
+            if problems[k].same(problems[i]) {
+                seen = true
+                break
+            }
+        }
+        if !seen {
+            kept.push(i)
+            out.push(problems[i].locate(source))
+        }
+    }
+    out
+}
+
+/// The name of `all` nearest to `name`, if one is near enough to be what was meant.
+pub fn near(name: str, all: Vec<str>) -> Option<str> {
+    // A name this long is no slip of a known one, and comparing it would take long.
+    let longest: u64 = 40
+    if count_chars(name) > longest {
+        return .None
+    }
+    let wanted = lower_chars(name)
+    let best: Option<u64> = .None
+    let least: u64 = 3
+    for i in 0..all.len() {
+        if count_chars(all[i]) > longest {
+            continue
+        }
+        let other = lower_chars(all[i])
+        let d = distance(wanted, other)
+        // Of a short name, all of it would be "near": at least half of it is to be the same.
+        if d < least && d * 2 <= std.num.max(wanted.len(), other.len()) {
+            least = d
+            best = .Some(i)
+        }
+    }
+    match best {
+        .Some(i) => .Some(all[i].clone())
+        .None => .None
+    }
+}
+
+fn lower_chars(s: str) -> Vec<u32> {
+    let all = chars_of(s)
+    for i in 0..all.len() {
+        all[i] = lower_of(all[i])
+    }
+    all
+}
+
+fn distance(a: Vec<u32>, b: Vec<u32>) -> u64 {
+    let row: Vec<u64> = Vec.new()
+    for j in 0..b.len() + 1 {
+        row.push(j)
+    }
+    for i in 0..a.len() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let cost = diagonal + if a[i] != b[j] { 1 } else { 0 }
+            diagonal = row[j + 1]
+            row[j + 1] = std.num.min(cost, std.num.min(row[j] + 1, diagonal + 1))
+        }
+    }
+    row[b.len()]
+}
+
+/// "〜 のことですか", or `otherwise`.
+pub fn perhaps(name: str, all: Vec<str>, otherwise: str) -> str {
+    match near(name, all) {
+        .Some(n) => "$n のことですか"
+        .None => otherwise.clone()
+    }
+}

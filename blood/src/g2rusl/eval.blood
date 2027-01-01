@@ -1,0 +1,749 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// eval.rs: calculates the expressions. It counts its steps, a long list or text as many, so that it always ends; and it
+// has no answer (`Val.None`) where JavaScript has NaN, Infinity or undefined.
+
+namespace gasho.g2rusl
+
+@derive(Copy)
+struct Local {
+    name: u64
+    value: Val
+    /// The state it is given as.
+    state: Option<u64>
+}
+
+/// Where the locals are to go back to.
+@derive(Copy)
+pub struct Mark {
+    locals: u64
+    frame: u64
+}
+
+pub struct Evaluator {
+    heap: Heap
+    /// By name.
+    globals: Vec<Val>
+    /// By name: the lambda it is declared as.
+    functions: Vec<Option<u64>>
+    /// By name: which of the states it is, in the order they are declared.
+    states: Vec<Option<u64>>
+    /// By slot: the value each state has in this calculation.
+    slot_values: Vec<Val>
+    locals: Vec<Local>
+    /// The first of the locals that are seen: a function sees only its own.
+    frame: u64
+    steps: u64
+    depth: u64
+}
+
+/// The characters of a text one step goes over.
+const TEXT_STEP: u64 = 16
+
+pub fn Evaluator.new(doc: Document) -> Evaluator {
+    let functions: Vec<Option<u64>> = Vec.new()
+    let states: Vec<Option<u64>> = Vec.new()
+    let globals: Vec<Val> = Vec.new()
+    for _ in 0..doc.names.all.len() {
+        functions.push(.None)
+        states.push(.None)
+        globals.push(Val.None)
+    }
+    let count: u64 = 0
+    for i in 0..doc.declarations.len() {
+        let name = doc.declarations[i].name
+        functions[name] = if doc.lambda_of(i).is_some() { .Some(doc.declarations[i].value) } else { .None }
+        if doc.declarations[i].keyword == Keyword.State {
+            states[name] = .Some(count)
+            count += 1
+        }
+    }
+    Evaluator { heap: Heap.new(), globals: globals, functions: functions, states: states, slot_values: Vec.new(), locals: Vec.new(), frame: 0, steps: 0, depth: 0 }
+}
+
+pub fn Evaluator.declare(mut ev: Evaluator, name: u64, value: Val) {
+    ev.globals[name] = value
+}
+
+/// The function a name is declared as.
+pub fn Evaluator.function(ev: Evaluator, doc: Document, name: u64) -> Option<Lambda> {
+    match ev.functions[name] {
+        .Some(e) => match doc.exprs[e].kind {
+            .Lambda(l) => .Some(l.clone())
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+pub fn Evaluator.spend(mut ev: Evaluator, steps: u64, span: Span) fails { Halt } {
+    ev.steps = ev.steps + std.num.min(steps, 4294967295)
+    if ev.steps > gasho.g2rusl.limits.STEPS {
+        fail Halt { span: span, reason: StopReason.Steps { most: gasho.g2rusl.limits.STEPS } }
+    }
+}
+
+priv fn Evaluator.local(ev: Evaluator, name: u64) -> Option<Local> {
+    let i = ev.locals.len()
+    while i > ev.frame {
+        i -= 1
+        if ev.locals[i].name == name {
+            return .Some(ev.locals[i])
+        }
+    }
+    .None
+}
+
+/// The state `e` is, when it is only its name (or that of what it is given as).
+pub fn Evaluator.state_of(ev: Evaluator, doc: Document, e: u64) -> Option<u64> {
+    let name: u64 = match doc.exprs[e].kind {
+        .Name(n) => n
+        _ => { return .None }
+    }
+    match ev.local(name) {
+        .Some(l) => l.state
+        .None => if ev.states[name].is_some() { .Some(name) } else { .None }
+    }
+}
+
+/// Which of the states `name` is.
+pub fn Evaluator.slot(ev: Evaluator, name: u64) -> Option<u64> {
+    ev.states[name]
+}
+
+pub fn Evaluator.mark(ev: Evaluator) -> Mark {
+    Mark { locals: ev.locals.len(), frame: ev.frame }
+}
+
+pub fn Evaluator.back(mut ev: Evaluator, mark: Mark) {
+    while ev.locals.len() > mark.locals {
+        let _ = ev.locals.try_pop()
+    }
+    ev.frame = mark.frame
+}
+
+pub fn Evaluator.bind(mut ev: Evaluator, name: u64, value: Val) {
+    ev.locals.push(Local { name: name, value: value, state: .None })
+}
+
+/// Goes into a function with what the call gives it, until `back`.
+pub fn Evaluator.enter(mut ev: Evaluator, doc: Document, lambda: Lambda, arguments: Vec<u64>) fails { Halt } {
+    let given: Vec<Local> = Vec.new()
+    for i in 0..std.num.min(lambda.parameters.len(), arguments.len()) {
+        let argument = arguments[i]
+        let value = ev.value(doc, argument)?
+        given.push(Local { name: lambda.parameters[i], value: value, state: ev.state_of(doc, argument) })
+    }
+    ev.frame = ev.locals.len()
+    for l in given {
+        ev.locals.push(l)
+    }
+}
+
+pub fn Evaluator.value(mut ev: Evaluator, doc: Document, e: u64) -> Val fails { Halt } {
+    let span = doc.exprs[e].span
+    ev.spend(1, span)?
+    if ev.depth >= gasho.g2rusl.limits.CALLS {
+        fail Halt { span: span, reason: StopReason.Calls }
+    }
+    ev.depth += 1
+    let out = try ev.calculate(doc, e)
+    ev.depth -= 1
+    match out {
+        .Ok(v) => v
+        .Err(h) => fail h
+    }
+}
+
+priv fn Evaluator.calculate(mut ev: Evaluator, doc: Document, e: u64) -> Val fails { Halt } {
+    let span = doc.exprs[e].span
+    match doc.exprs[e].kind {
+        .Lost | .Lambda(_) => Val.None
+        .Literal(v) => ev.heap.load(v)
+        .Template(parts) => {
+            let out = "".clone()
+            for p in parts {
+                let v = ev.value(doc, p)?
+                ev.write(v, doc.exprs[p].span, mut out)?
+            }
+            ev.heap.text(move out)
+        }
+        .List(items) => {
+            let all: Vec<Val> = Vec.with_capacity(items.len())
+            for i in items {
+                let v = ev.value(doc, i)?
+                all.push(v)
+            }
+            ev.list(move all, span)?
+        }
+        .Record(fields) => {
+            let names: Vec<str> = Vec.with_capacity(fields.len())
+            let values: Vec<Val> = Vec.with_capacity(fields.len())
+            for f in fields {
+                names.push(f.name.clone())
+                let v = ev.value(doc, f.value)?
+                values.push(v)
+            }
+            // A name written twice is looked for among those before it.
+            ev.spend(values.len() * values.len() / TEXT_STEP, span)?
+            match ev.heap.record(names, values) {
+                .Some(v) => v
+                .None => fail too_nested(span)
+            }
+        }
+        .Name(name) => match ev.local(name) {
+            .Some(l) => l.value
+            .None => ev.globals[name]
+        }
+        .Field { of, name } => {
+            let v = ev.value(doc, of)?
+            ev.field(v, name, span)?
+        }
+        .Index { of, by } => {
+            let a = ev.value(doc, of)?
+            let b = ev.value(doc, by)?
+            match b {
+                .Text(_) => {
+                    let name = ev.heap.str_of(b)
+                    ev.field(a, name, span)?
+                }
+                .Number(n) => {
+                    if a.is_list() && n >= 0.0 && n == n.floor() && n < ev.heap.list_len(a).to_f64() {
+                        ev.heap.items(a)[n.to_u64()]
+                    } else {
+                        Val.None
+                    }
+                }
+                _ => Val.None
+            }
+        }
+        .Not(of) => {
+            let v = ev.value(doc, of)?
+            Val.Flag(!ev.heap.holds(v))
+        }
+        .Negate(of) => {
+            let v = ev.value(doc, of)?
+            match v.as_number() {
+                .Some(n) => val_number(0.0 - n)
+                .None => Val.None
+            }
+        }
+        .If { cond, then, otherwise } => {
+            let t = ev.value(doc, cond)?
+            let holds = ev.heap.holds(t)
+            ev.value(doc, if holds { then } else { otherwise })?
+        }
+        .Binary { operator, left, right } => ev.binary(doc, operator, left, right, span)?
+        .Call(call) => ev.call(doc, call, span)?
+        .Method { of, name, arguments } => {
+            let v = ev.value(doc, of)?
+            ev.method(doc, v, name, arguments, span)?
+        }
+    }
+}
+
+priv fn Evaluator.list(mut ev: Evaluator, move items: Vec<Val>, span: Span) -> Val fails { Halt } {
+    ev.spend(items.len() / TEXT_STEP, span)?
+    match ev.heap.list(move items) {
+        .Some(v) => v
+        .None => fail too_nested(span)
+    }
+}
+
+/// Counts looking for a field in each of `values`: a record's are gone through one by one.
+pub fn Evaluator.look_for(mut ev: Evaluator, values: Vec<Val>, span: Span) fails { Halt } {
+    for value in values {
+        ev.spend(1 + ev.heap.field_count(value) / TEXT_STEP, span)?
+    }
+}
+
+/// `of.name`; of a list, that of each of its items.
+priv fn Evaluator.field(mut ev: Evaluator, of: Val, name: str, span: Span) -> Val fails { Halt } {
+    ev.look_for([of], span)?
+    if name == "length" {
+        match of {
+            .List(_) => { return val_number(ev.heap.list_len(of).to_f64()) }
+            .Text(_) => {
+                ev.spend(ev.heap.len_of_text(of) / TEXT_STEP, span)?
+                return val_number(count_chars(ev.heap.str_of(of)).to_f64())
+            }
+            .None => { return Val.Number(0.0) }
+            _ => {}
+        }
+    }
+    match of {
+        .List(_) => {
+            let items = ev.heap.items(of)
+            ev.look_for(items, span)?
+            let out: Vec<Val> = Vec.with_capacity(items.len())
+            for x in items {
+                out.push(ev.heap.get(x, name) ?? Val.None)
+            }
+            ev.list(move out, span)?
+        }
+        _ => ev.heap.get(of, name) ?? Val.None
+    }
+}
+
+priv fn Evaluator.binary(mut ev: Evaluator, doc: Document, operator: Operator, left: u64, right: u64, span: Span) -> Val fails { Halt } {
+    let a = ev.value(doc, left)?
+    if operator == Operator.And || operator == Operator.Or {
+        let holds = ev.heap.holds(a)
+        if (operator == Operator.And && !holds) || (operator == Operator.Or && holds) {
+            return a
+        }
+        return ev.value(doc, right)?
+    }
+    let b = ev.value(doc, right)?
+    if operator == Operator.Equal {
+        return Val.Flag(ev.same(a, b, span)?)
+    }
+    if operator == Operator.Unequal {
+        return Val.Flag(!ev.same(a, b, span)?)
+    }
+    if operator == Operator.Add && (a.is_text() || b.is_text()) {
+        let out = "".clone()
+        ev.write(a, doc.exprs[left].span, mut out)?
+        ev.write(b, doc.exprs[right].span, mut out)?
+        return ev.heap.text(move out)
+    }
+    let x: Option<f64> = a.as_number()
+    let y: Option<f64> = b.as_number()
+    if x is .Some(m) && y is .Some(n) {
+        match operator {
+            .AtMost => Val.Flag(m <= n)
+            .AtLeast => Val.Flag(m >= n)
+            .Less => Val.Flag(m < n)
+            .More => Val.Flag(m > n)
+            .Add => val_number(m + n)
+            .Subtract => val_number(m - n)
+            .Multiply => val_number(m * n)
+            .Divide => val_number(m / n)
+            .Remainder => val_number(m % n)
+            .Or | .And | .Equal | .Unequal => Val.None
+        }
+    } else if operator.compares() {
+        // Nothing is neither less nor more than anything.
+        Val.Flag(false)
+    } else {
+        Val.None
+    }
+}
+
+/// Whether two values are the same, all through. Values of two kinds are not.
+pub fn Evaluator.same(mut ev: Evaluator, a: Val, b: Val, span: Span) -> bool fails { Halt } {
+    ev.spend(1, span)?
+    match a {
+        .List(x) => match b {
+            .List(y) => {
+                if x == y {
+                    return true
+                }
+                let p = ev.heap.items(a)
+                let q = ev.heap.items(b)
+                if p.len() != q.len() {
+                    return false
+                }
+                for i in 0..p.len() {
+                    if !ev.same(p[i], q[i], span)? {
+                        return false
+                    }
+                }
+                true
+            }
+            _ => false
+        }
+        .Record(x) => match b {
+            .Record(y) => {
+                if x == y {
+                    return true
+                }
+                let count = ev.heap.field_count(b)
+                if ev.heap.field_count(a) != count {
+                    return false
+                }
+                let names = ev.heap.records[x].names.clone()
+                let values = ev.heap.records[x].values.clone()
+                for i in 0..names.len() {
+                    ev.spend(count / TEXT_STEP, span)?
+                    let other: Val = match ev.heap.get(b, names[i]) {
+                        .Some(v) => v
+                        .None => { return false }
+                    }
+                    if !ev.same(values[i], other, span)? {
+                        return false
+                    }
+                }
+                true
+            }
+            _ => false
+        }
+        .Text(x) => match b {
+            .Text(y) => {
+                ev.spend(std.num.min(ev.heap.len_of_text(a), ev.heap.len_of_text(b)) / TEXT_STEP, span)?
+                ev.heap.str_of(a) == ev.heap.str_of(b)
+            }
+            _ => false
+        }
+        .None => b.is_none()
+        .Flag(x) => match b { .Flag(y) => x == y, _ => false }
+        .Number(x) => match b { .Number(y) => x == y, _ => false }
+    }
+}
+
+/// Adds a value as words has it.
+priv fn Evaluator.write(mut ev: Evaluator, value: Val, span: Span, mut out: str) fails { Halt } {
+    let before = out.len()
+    match value {
+        .None | .Record(_) => out.push(NOTHING)
+        .Flag(b) => out.push(if b { "はい" } else { "いいえ" })
+        .Number(n) => out.push(plain_number(n))
+        .Text(_) => out.push(ev.heap.str_of(value))
+        .List(_) => ev.join(value, "、", span, mut out)?
+    }
+    ev.spend((out.len() - before) / TEXT_STEP, span)?
+}
+
+priv fn Evaluator.join(mut ev: Evaluator, value: Val, between: str, span: Span, mut out: str) fails { Halt } {
+    let items = ev.heap.items(value)
+    for i in 0..items.len() {
+        ev.spend(1 + between.len() / TEXT_STEP, span)?
+        if i > 0 {
+            out.push(between)
+        }
+        ev.write(items[i], span, mut out)?
+    }
+}
+
+pub fn Evaluator.written(mut ev: Evaluator, value: Val, span: Span) -> str fails { Halt } {
+    if value.is_text() {
+        return ev.heap.str_of(value)
+    }
+    let out = "".clone()
+    ev.write(value, span, mut out)?
+    out
+}
+
+pub fn Evaluator.format(ev: Evaluator, value: Val, span: Span) -> Format fails { Halt } {
+    match Format.read(ev.heap.store(value)) {
+        .Some(f) => f
+        .None => fail long_unit(span)
+    }
+}
+
+/// A value as JSON.
+pub fn Evaluator.json(mut ev: Evaluator, value: Val, span: Span) -> gasho.json.Value fails { Halt } {
+    ev.spend(1, span)?
+    match value {
+        .None => gasho.json.Value.Null
+        .Flag(b) => gasho.json.Value.Bool(b)
+        .Number(n) => number_json(n)
+        .Text(_) => {
+            ev.spend(ev.heap.len_of_text(value) / TEXT_STEP, span)?
+            gasho.json.text(ev.heap.str_of(value))
+        }
+        .List(_) => {
+            let out: Vec<gasho.json.Value> = Vec.new()
+            for x in ev.heap.items(value) {
+                let j = ev.json(x, span)?
+                out.push(move j)
+            }
+            gasho.json.Value.Arr(move out)
+        }
+        .Record(i) => {
+            let out = gasho.json.object_new()
+            let names = ev.heap.records[i].names.clone()
+            let values = ev.heap.records[i].values.clone()
+            for k in 0..names.len() {
+                ev.spend(names[k].len() / TEXT_STEP, span)?
+                let j = ev.json(values[k], span)?
+                out.set(names[k], move j)
+            }
+            out
+        }
+    }
+}
+
+priv fn Evaluator.call(mut ev: Evaluator, doc: Document, call: CallExpr, span: Span) -> Val fails { Halt } {
+    if ev.function(doc, call.name) is .Some(lambda) {
+        if lambda.part {
+            return Val.None
+        }
+        let mark = ev.mark()
+        ev.enter(doc, lambda, call.arguments)?
+        let out = try ev.value(doc, lambda.body)
+        ev.back(mark)
+        return match out {
+            .Ok(v) => v
+            .Err(h) => fail h
+        }
+    }
+    let function: gasho.g2rusl.catalog.Function = match call.function {
+        .Some(f) => f
+        .None => { return Val.None }
+    }
+    let given: Vec<Val> = Vec.with_capacity(call.arguments.len())
+    for a in call.arguments {
+        let v = ev.value(doc, a)?
+        given.push(v)
+    }
+    ev.known(function, given, span)?
+}
+
+fn given_number(given: Vec<Val>, i: u64) -> Option<f64> {
+    if i < given.len() { given[i].as_number() } else { .None }
+}
+
+fn given_value(given: Vec<Val>, i: u64) -> Val {
+    if i < given.len() { given[i] } else { Val.None }
+}
+
+priv fn Evaluator.known(mut ev: Evaluator, function: gasho.g2rusl.catalog.Function, given: Vec<Val>, span: Span) -> Val fails { Halt } {
+    let first = given_value(given, 0)
+    if first.is_list() {
+        ev.spend(ev.heap.list_len(first), span)?
+    }
+    let items = ev.heap.items(first)
+    match function {
+        .Sum => {
+            let sum = 0.0
+            for v in items {
+                if v.as_number() is .Some(n) {
+                    sum += n
+                }
+            }
+            val_number(sum)
+        }
+        .Avg => {
+            let sum = 0.0
+            let count: u64 = 0
+            for v in items {
+                if v.as_number() is .Some(n) {
+                    sum += n
+                    count += 1
+                }
+            }
+            val_number(sum / count.to_f64())
+        }
+        .Count => match first {
+            .List(_) => val_number(ev.heap.list_len(first).to_f64())
+            _ => Val.Number(if ev.heap.holds(first) { 1.0 } else { 0.0 })
+        }
+        .Min | .Max => {
+            let best: Option<f64> = .None
+            for v in given {
+                let all: Vec<Val> = if v.is_list() { ev.heap.items(v) } else { [v] }
+                ev.spend(all.len(), span)?
+                for x in all {
+                    if x.as_number() is .Some(n) {
+                        best = .Some(match best {
+                            .Some(b) => if function == gasho.g2rusl.catalog.Function.Min {
+                                std.num.min(b, n)
+                            } else {
+                                std.num.max(b, n)
+                            }
+                            .None => n
+                        })
+                    }
+                }
+            }
+            match best {
+                .Some(b) => val_number(b)
+                .None => Val.None
+            }
+        }
+        .Round => {
+            let places: Option<f64> = if given.len() > 1 { given_number(given, 1) } else { .Some(0.0) }
+            if given_number(given, 0) is .Some(n) && places is .Some(p) {
+                val_number(round_to(n, p))
+            } else {
+                Val.None
+            }
+        }
+        .Floor | .Ceil | .Abs | .Sqrt | .Sin | .Cos => {
+            match given_number(given, 0) {
+                .Some(n) => val_number(match function {
+                    .Floor => n.floor()
+                    .Ceil => n.ceil()
+                    .Abs => n.abs()
+                    .Sqrt => std.num.max(n, 0.0).sqrt()
+                    .Sin => turn_sin(n)
+                    _ => turn_cos(n)
+                })
+                .None => Val.None
+            }
+        }
+        .Clamp => {
+            if given_number(given, 0) is .Some(n) && given_number(given, 1) is .Some(least) && given_number(given, 2) is .Some(most) {
+                val_number(std.num.min(std.num.max(n, least), most))
+            } else {
+                Val.None
+            }
+        }
+        .Pow => {
+            if given_number(given, 0) is .Some(n) && given_number(given, 1) is .Some(by) {
+                val_number(std.f64.pow(n, by))
+            } else {
+                Val.None
+            }
+        }
+        .Mix => {
+            if given_number(given, 0) is .Some(a) && given_number(given, 1) is .Some(b) && given_number(given, 2) is .Some(at) {
+                val_number(a + (b - a) * at)
+            } else {
+                Val.None
+            }
+        }
+        .Join => {
+            let between = given_value(given, 1)
+            let sep = if between.is_text() { ev.heap.str_of(between) } else { "、" }
+            let out = "".clone()
+            ev.join(first, sep, span, mut out)?
+            ev.heap.text(move out)
+        }
+        .Includes => {
+            let looked = given_value(given, 1)
+            match first {
+                .List(_) => {
+                    for item in items {
+                        if ev.same(item, looked, span)? {
+                            return Val.Flag(true)
+                        }
+                    }
+                    Val.Flag(false)
+                }
+                .Text(_) => {
+                    let w = ev.written(looked, span)?
+                    ev.spend(ev.heap.len_of_text(first) / TEXT_STEP, span)?
+                    Val.Flag(ev.heap.str_of(first).contains(w))
+                }
+                _ => Val.Flag(false)
+            }
+        }
+        .Format => {
+            let format = ev.format(given_value(given, 1), span)?
+            let out = join_pieces(format_number(given_number(given, 0), format))
+            ev.spend(out.len() / TEXT_STEP, span)?
+            ev.heap.text(move out)
+        }
+        .Range => {
+            let step: Option<f64> = if given.len() > 2 { given_number(given, 2) } else { .Some(1.0) }
+            if given_number(given, 0) is .Some(from) && given_number(given, 1) is .Some(to) && step is .Some(s) {
+                ev.range(from, to, s, span)?
+            } else {
+                ev.list(Vec.new(), span)?
+            }
+        }
+    }
+}
+
+/// `from`, `from + step`, … before `to`. Each is made from its number, so that an error does not add up.
+priv fn Evaluator.range(mut ev: Evaluator, from: f64, to: f64, step: f64, span: Span) -> Val fails { Halt } {
+    let out: Vec<Val> = Vec.new()
+    let i: u64 = 0
+    while true {
+        let at = from + i.to_f64() * step
+        let before = if step > 0.0 { at < to } else { step < 0.0 && at > to }
+        if !before {
+            break
+        }
+        if out.len() >= gasho.g2rusl.limits.SEQUENCE {
+            fail Halt { span: span, reason: StopReason.Range { most: gasho.g2rusl.limits.SEQUENCE } }
+        }
+        ev.spend(1, span)?
+        out.push(val_number(at))
+        i += 1
+    }
+    ev.list(move out, span)?
+}
+
+fn argument_lambda(doc: Document, arguments: Vec<u64>, i: u64) -> Option<Lambda> {
+    if i >= arguments.len() {
+        return .None
+    }
+    match doc.exprs[arguments[i]].kind {
+        .Lambda(l) => .Some(l.clone())
+        _ => .None
+    }
+}
+
+priv fn Evaluator.method(mut ev: Evaluator, doc: Document, of: Val, name: str, arguments: Vec<u64>, span: Span) -> Val fails { Halt } {
+    let items = ev.heap.items(of)
+    let out: Vec<Val> = Vec.new()
+    if name == "scan" {
+        let next: Lambda = match argument_lambda(doc, arguments, 1) {
+            .Some(l) => l
+            .None => { return Val.None }
+        }
+        if arguments.is_empty() {
+            return Val.None
+        }
+        if items.len() > gasho.g2rusl.limits.SEQUENCE {
+            fail Halt { span: span, reason: StopReason.Scan { most: gasho.g2rusl.limits.SEQUENCE } }
+        }
+        let before = ev.value(doc, arguments[0])?
+        out.push(before)
+        for item in items {
+            before = ev.apply(doc, next, [before, item])?
+            out.push(before)
+        }
+        return ev.list(move out, span)?
+    }
+    let each: Lambda = match argument_lambda(doc, arguments, 0) {
+        .Some(l) => l
+        .None => { return Val.None }
+    }
+    for i in 0..items.len() {
+        let item = items[i]
+        let made = ev.apply(doc, each, [item, val_number(i.to_f64())])?
+        if name == "filter" {
+            if ev.heap.holds(made) {
+                out.push(item)
+            }
+        } else {
+            out.push(made)
+        }
+    }
+    ev.list(move out, span)?
+}
+
+/// `x => …` of a list, where the names around it are seen.
+priv fn Evaluator.apply(mut ev: Evaluator, doc: Document, lambda: Lambda, given: Vec<Val>) -> Val fails { Halt } {
+    if lambda.part {
+        return Val.None
+    }
+    let mark = ev.mark()
+    for i in 0..std.num.min(lambda.parameters.len(), given.len()) {
+        ev.bind(lambda.parameters[i], given[i])
+    }
+    let out = try ev.value(doc, lambda.body)
+    ev.back(mark)
+    match out {
+        .Ok(v) => v
+        .Err(h) => fail h
+    }
+}
+
+/// A unit over UNIT.
+pub fn long_unit(span: Span) -> Halt {
+    Halt { span: span, reason: StopReason.Unit { most: gasho.g2rusl.limits.UNIT } }
+}
+
+fn too_nested(span: Span) -> Halt {
+    Halt { span: span, reason: StopReason.Nesting { most: gasho.g2rusl.limits.VALUE_DEPTH } }
+}
+
+fn turned_degrees(degrees: f64) -> f64 {
+    (degrees % 360.0) * (3.141592653589793 / 180.0)
+}
+
+/// sin and cos of degrees, to 12 digits: cos(90) is 0, and a text is the same on every machine.
+fn turn_sin(degrees: f64) -> f64 {
+    (turned_degrees(degrees).sin() * 1000000000000.0).round() / 1000000000000.0
+}
+
+fn turn_cos(degrees: f64) -> f64 {
+    (turned_degrees(degrees).cos() * 1000000000000.0).round() / 1000000000000.0
+}

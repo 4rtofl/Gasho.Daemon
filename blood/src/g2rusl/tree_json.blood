@@ -1,0 +1,677 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// tree.rs: the tree as serde writes it: a node is {"part": {"tag", "val"}, "key"}, names in camelCase, and what is absent
+// is left out.
+
+namespace gasho.g2rusl
+
+pub fn json_of_card(p: gasho.g2rusl.tree.Card) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("title", p.title)
+    if p.caption is .Some(x) {
+        m.set_str("caption", x)
+    }
+    if p.source is .Some(x) {
+        m.set_str("source", x)
+    }
+    if p.theme is .Some(x) {
+        m.set_str("theme", x.word())
+    }
+    m.set("children", ids_json(p.children))
+    m
+}
+
+pub fn json_of_stack(p: gasho.g2rusl.tree.Stack) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("direction", p.direction.word())
+    m.set_str("gap", p.gap.word())
+    m.set_str("align", p.align.word())
+    m.set("spread", gasho.json.Value.Bool(p.spread))
+    m.set("children", ids_json(p.children))
+    m
+}
+
+pub fn json_of_section(p: gasho.g2rusl.tree.Section) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("title", p.title)
+    m.set("children", ids_json(p.children))
+    m
+}
+
+pub fn json_of_disclosure(p: gasho.g2rusl.tree.Disclosure) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("summary", p.summary)
+    m.set("open", gasho.json.Value.Bool(p.open))
+    m.set("children", ids_json(p.children))
+    m
+}
+
+pub fn json_of_text(p: gasho.g2rusl.tree.Text) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("text", p.text)
+    m.set_str("style", p.style.word())
+    m.set_str("tone", p.tone.word())
+    m
+}
+
+pub fn json_of_shown(p: gasho.g2rusl.tree.Shown) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("label", p.label)
+    m.set_str("text", p.text)
+    let pieces: Vec<gasho.json.Value> = Vec.new()
+    for i in 0..p.pieces.len() {
+        pieces.push(p.pieces[i].json())
+    }
+    m.set("pieces", gasho.json.Value.Arr(move pieces))
+    if p.number is .Some(x) {
+        m.set("number", gasho.json.Value.Float(x))
+    }
+    match p.format {
+        .Some(f) => {
+            let j = f.json()
+            m.set("format", move j)
+        }
+        .None => {}
+    }
+    m.set_str("tone", p.tone.word())
+    if p.note is .Some(x) {
+        m.set_str("note", x)
+    }
+    m
+}
+
+pub fn json_of_badge(p: gasho.g2rusl.tree.Badge) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("label", p.label)
+    m.set_str("tone", p.tone.word())
+    if p.icon is .Some(x) {
+        m.set_str("icon", x)
+    }
+    m
+}
+
+pub fn json_of_callout(p: gasho.g2rusl.tree.Callout) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("tone", p.tone.word())
+    if p.title is .Some(x) {
+        m.set_str("title", x)
+    }
+    m.set_str("body", p.body)
+    m
+}
+
+pub fn json_of_progress(p: gasho.g2rusl.tree.Progress) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("label", p.label)
+    if p.value is .Some(x) {
+        m.set("value", gasho.json.Value.Float(x))
+    }
+    m
+}
+
+pub fn json_of_code(p: gasho.g2rusl.tree.Code) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("text", p.text)
+    if p.language is .Some(x) {
+        m.set_str("language", x)
+    }
+    m
+}
+
+pub fn json_of_diff(p: gasho.g2rusl.tree.Diff) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("text", p.text)
+    m
+}
+
+pub fn json_of_time(p: gasho.g2rusl.tree.Time) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("at", p.at)
+    m.set_str("format", p.format.word())
+    m
+}
+
+pub fn json_of_link(p: gasho.g2rusl.tree.Link) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("label", p.label)
+    m.set_str("url", p.url)
+    m
+}
+
+pub fn json_of_rows(p: gasho.g2rusl.tree.Rows) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set("children", ids_json(p.children))
+    m
+}
+
+pub fn json_of_row(p: gasho.g2rusl.tree.Row) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("title", p.title)
+    if p.subtitle is .Some(x) {
+        m.set_str("subtitle", x)
+    }
+    if p.icon is .Some(x) {
+        m.set_str("icon", x)
+    }
+    m.set("trailing", ids_json(p.trailing))
+    m
+}
+
+pub fn json_of_slider(p: gasho.g2rusl.tree.Slider) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("name", p.name)
+    m.set_str("label", p.label)
+    m.set("min", gasho.json.Value.Float(p.min))
+    m.set("max", gasho.json.Value.Float(p.max))
+    m.set("step", gasho.json.Value.Float(p.step))
+    if p.unit is .Some(x) {
+        m.set_str("unit", x)
+    }
+    m.set("value", gasho.json.Value.Float(p.value))
+    m.set("assumed", gasho.json.Value.Bool(p.assumed))
+    m
+}
+
+pub fn json_of_field(p: gasho.g2rusl.tree.Field) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("name", p.name)
+    m.set_str("label", p.label)
+    m.set_str("kind", p.kind.word())
+    m.set_str("value", p.value)
+    if p.placeholder is .Some(x) {
+        m.set_str("placeholder", x)
+    }
+    m.set("assumed", gasho.json.Value.Bool(p.assumed))
+    m
+}
+
+pub fn json_of_choosable(p: gasho.g2rusl.tree.Choosable) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set("value", p.value.json())
+    m.set_str("label", p.label)
+    if p.note is .Some(x) {
+        m.set_str("note", x)
+    }
+    if p.badge is .Some(x) {
+        m.set_str("badge", x)
+    }
+    if p.tone is .Some(x) {
+        m.set_str("tone", x.word())
+    }
+    if p.color is .Some(x) {
+        m.set_str("color", x.written())
+    }
+    m
+}
+
+pub fn json_of_choices(p: gasho.g2rusl.tree.Choices) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("name", p.name)
+    m.set_str("label", p.label)
+    let options: Vec<gasho.json.Value> = Vec.new()
+    for i in 0..p.options.len() {
+        options.push(json_of_choosable(p.options[i]))
+    }
+    m.set("options", gasho.json.Value.Arr(move options))
+    m.set("value", p.value.json())
+    m.set("takesOther", gasho.json.Value.Bool(p.takes_other))
+    if p.other is .Some(x) {
+        m.set_str("other", x)
+    }
+    m.set("assumed", gasho.json.Value.Bool(p.assumed))
+    if p.omitted != 0 {
+        m.set("omitted", gasho.json.Value.UInt(p.omitted))
+    }
+    m
+}
+
+pub fn json_of_checkbox(p: gasho.g2rusl.tree.Checkbox) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("name", p.name)
+    m.set_str("label", p.label)
+    m.set("checked", gasho.json.Value.Bool(p.checked))
+    m.set("switch", gasho.json.Value.Bool(p.switch))
+    m
+}
+
+pub fn json_of_checklist(p: gasho.g2rusl.tree.Checklist) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("name", p.name)
+    m.set_str("label", p.label)
+    let options: Vec<gasho.json.Value> = Vec.new()
+    for i in 0..p.options.len() {
+        options.push(json_of_choosable(p.options[i]))
+    }
+    m.set("options", gasho.json.Value.Arr(move options))
+    let value: Vec<gasho.json.Value> = Vec.new()
+    for i in 0..p.value.len() {
+        value.push(p.value[i].json())
+    }
+    m.set("value", gasho.json.Value.Arr(move value))
+    if p.omitted != 0 {
+        m.set("omitted", gasho.json.Value.UInt(p.omitted))
+    }
+    m
+}
+
+pub fn json_of_step(p: gasho.g2rusl.tree.Step) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("name", p.name)
+    m.set_str("label", p.label)
+    m.set("min", gasho.json.Value.Float(p.min))
+    m.set("max", gasho.json.Value.Float(p.max))
+    if p.unit is .Some(x) {
+        m.set_str("unit", x)
+    }
+    m.set("value", gasho.json.Value.Float(p.value))
+    m
+}
+
+pub fn json_of_play(p: gasho.g2rusl.tree.Play) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("name", p.name)
+    m.set_str("label", p.label)
+    m.set("on", gasho.json.Value.Bool(p.on))
+    m
+}
+
+pub fn json_of_send(p: gasho.g2rusl.tree.Send) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("label", p.label)
+    m.set_str("text", p.text)
+    m.set_str("style", p.style.word())
+    m.set("enabled", gasho.json.Value.Bool(p.enabled))
+    m.set("starts", gasho.json.Value.Bool(p.starts))
+    m
+}
+
+pub fn json_of_reset(p: gasho.g2rusl.tree.Reset) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("label", p.label)
+    m.set("enabled", gasho.json.Value.Bool(p.enabled))
+    m
+}
+
+pub fn json_of_press(p: gasho.g2rusl.tree.Press) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("name", p.name)
+    m.set("value", p.value.json())
+    m.set("on", gasho.json.Value.Bool(p.on))
+    m
+}
+
+pub fn json_of_paint(p: gasho.g2rusl.tree.Paint) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("fill", p.fill.written())
+    m.set_str("stroke", p.stroke.written())
+    m.set("width", gasho.json.Value.Float(p.width))
+    if !p.dash.is_empty() {
+        m.set("dash", floats_json(p.dash))
+    }
+    m
+}
+
+fn floats_json(all: Vec<f64>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for x in all {
+        out.push(gasho.json.Value.Float(x))
+    }
+    gasho.json.Value.Arr(move out)
+}
+
+fn ids_json(all: Vec<u64>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = Vec.new()
+    for x in all {
+        out.push(gasho.json.Value.UInt(x))
+    }
+    gasho.json.Value.Arr(move out)
+}
+
+pub fn json_of_canvas(p: gasho.g2rusl.tree.Canvas) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set("width", gasho.json.Value.Float(p.width))
+    m.set("height", gasho.json.Value.Float(p.height))
+    m.set_str("label", p.label)
+    let all_shapes: Vec<gasho.json.Value> = Vec.new()
+    for i in 0..p.shapes.len() {
+        all_shapes.push(json_of_shape(p.shapes[i]))
+    }
+    m.set("shapes", gasho.json.Value.Arr(move all_shapes))
+    if p.omitted != 0 {
+        m.set("omitted", gasho.json.Value.UInt(p.omitted))
+    }
+    m
+}
+
+pub fn json_of_scene(p: gasho.g2rusl.tree.Scene) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set("width", gasho.json.Value.Float(p.width))
+    m.set("height", gasho.json.Value.Float(p.height))
+    m.set("size", gasho.json.Value.Float(p.size))
+    m.set("yaw", gasho.json.Value.Float(p.yaw))
+    m.set("pitch", gasho.json.Value.Float(p.pitch))
+    m.set_str("label", p.label)
+    let all_solids: Vec<gasho.json.Value> = Vec.new()
+    for i in 0..p.solids.len() {
+        all_solids.push(json_of_solid(p.solids[i]))
+    }
+    m.set("solids", gasho.json.Value.Arr(move all_solids))
+    if p.omitted != 0 {
+        m.set("omitted", gasho.json.Value.UInt(p.omitted))
+    }
+    m
+}
+
+pub fn json_of_series(p: gasho.g2rusl.tree.Series) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("kind", p.kind.word())
+    m.set_str("color", p.color.written())
+    m.set("dash", gasho.json.Value.Bool(p.dash))
+    if p.label is .Some(x) {
+        m.set_str("label", x)
+    }
+    let all_points: Vec<gasho.json.Value> = Vec.new()
+    for i in 0..p.points.len() {
+        all_points.push(json_of_plot_point(p.points[i]))
+    }
+    m.set("points", gasho.json.Value.Arr(move all_points))
+    m
+}
+
+pub fn json_of_plot_point(p: gasho.g2rusl.tree.PlotPoint) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set("x", p.x.json())
+    if p.y is .Some(x) {
+        m.set("y", gasho.json.Value.Float(x))
+    }
+    m
+}
+
+pub fn json_of_plot(p: gasho.g2rusl.tree.Plot) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set("height", gasho.json.Value.Float(p.height))
+    if p.min is .Some(x) {
+        m.set("min", gasho.json.Value.Float(x))
+    }
+    if p.max is .Some(x) {
+        m.set("max", gasho.json.Value.Float(x))
+    }
+    if p.unit is .Some(x) {
+        m.set_str("unit", x)
+    }
+    m.set_str("label", p.label)
+    let all_series: Vec<gasho.json.Value> = Vec.new()
+    for i in 0..p.series.len() {
+        all_series.push(json_of_series(p.series[i]))
+    }
+    m.set("series", gasho.json.Value.Arr(move all_series))
+    if p.omitted != 0 {
+        m.set("omitted", gasho.json.Value.UInt(p.omitted))
+    }
+    m
+}
+
+pub fn json_of_note(p: gasho.g2rusl.tree.Note) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set("pitch", gasho.json.Value.Float(p.pitch))
+    m.set("at", gasho.json.Value.Float(p.at))
+    m.set("length", gasho.json.Value.Float(p.length))
+    m.set_str("wave", p.wave.word())
+    m.set("volume", gasho.json.Value.Float(p.volume))
+    m.set("fade", gasho.json.Value.Bool(p.fade))
+    m
+}
+
+pub fn json_of_sound(p: gasho.g2rusl.tree.Sound) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("name", p.name)
+    m.set_str("label", p.label)
+    m.set("on", gasho.json.Value.Bool(p.on))
+    m.set("loop", gasho.json.Value.Bool(p.repeats))
+    if p.length is .Some(x) {
+        m.set("length", gasho.json.Value.Float(x))
+    }
+    let notes: Vec<gasho.json.Value> = Vec.new()
+    for i in 0..p.notes.len() {
+        notes.push(json_of_note(p.notes[i]))
+    }
+    m.set("notes", gasho.json.Value.Arr(move notes))
+    if p.omitted != 0 {
+        m.set("omitted", gasho.json.Value.UInt(p.omitted))
+    }
+    m
+}
+
+fn put_float(mut m: gasho.json.Value, name: str, v: f64) {
+    m.set(name, gasho.json.Value.Float(v))
+}
+
+pub fn json_of_shape(s: gasho.g2rusl.tree.Shape) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    match s.form {
+        .Group { x, y, scale, shapes } => {
+            m.set_str("kind", "group")
+            put_float(mut m, "x", x)
+            put_float(mut m, "y", y)
+            put_float(mut m, "scale", scale)
+            let all: Vec<gasho.json.Value> = Vec.new()
+            for i in 0..shapes.len() {
+                all.push(json_of_shape(shapes[i]))
+            }
+            m.set("shapes", gasho.json.Value.Arr(move all))
+        }
+        .Path { d, points, close, x, y, paint } => {
+            m.set_str("kind", "path")
+            if d is .Some(t) {
+                m.set_str("d", t)
+            }
+            if !points.is_empty() {
+                let all: Vec<gasho.json.Value> = Vec.new()
+                for p in points {
+                    let o = gasho.json.object_new()
+                    put_float(mut o, "x", p.x)
+                    put_float(mut o, "y", p.y)
+                    all.push(move o)
+                }
+                m.set("points", gasho.json.Value.Arr(move all))
+            }
+            m.set("close", gasho.json.Value.Bool(close))
+            put_float(mut m, "x", x)
+            put_float(mut m, "y", y)
+            m.set("paint", json_of_paint(paint))
+        }
+        .Line { x1, y1, x2, y2, arrow, paint } => {
+            m.set_str("kind", "line")
+            put_float(mut m, "x1", x1)
+            put_float(mut m, "y1", y1)
+            put_float(mut m, "x2", x2)
+            put_float(mut m, "y2", y2)
+            m.set("arrow", gasho.json.Value.Bool(arrow))
+            m.set("paint", json_of_paint(paint))
+        }
+        .Circle { x, y, r, ry, paint } => {
+            m.set_str("kind", "circle")
+            put_float(mut m, "x", x)
+            put_float(mut m, "y", y)
+            put_float(mut m, "r", r)
+            put_float(mut m, "ry", ry)
+            m.set("paint", json_of_paint(paint))
+        }
+        .Rect { x, y, w, h, radius, paint } => {
+            m.set_str("kind", "rect")
+            put_float(mut m, "x", x)
+            put_float(mut m, "y", y)
+            put_float(mut m, "w", w)
+            put_float(mut m, "h", h)
+            put_float(mut m, "radius", radius)
+            m.set("paint", json_of_paint(paint))
+        }
+        .Label { x, y, size, align, weight, fill, text } => {
+            m.set_str("kind", "label")
+            put_float(mut m, "x", x)
+            put_float(mut m, "y", y)
+            put_float(mut m, "size", size)
+            m.set_str("align", align.word())
+            m.set_str("weight", weight.word())
+            m.set_str("fill", fill.written())
+            m.set_str("text", text)
+        }
+        .Tag { x, y, text } => {
+            m.set_str("kind", "tag")
+            put_float(mut m, "x", x)
+            put_float(mut m, "y", y)
+            m.set_str("text", text)
+        }
+    }
+    put_float(mut m, "rotate", s.rotate)
+    put_float(mut m, "opacity", s.opacity)
+    match s.press {
+        .Some(p) => m.set("press", json_of_press(p))
+        .None => {}
+    }
+    m
+}
+
+pub fn json_of_solid(s: gasho.g2rusl.tree.Solid) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    match s.form {
+        .Body { x, y, z, turn_x, turn_y, turn_z, scale, solids } => {
+            m.set_str("kind", "body")
+            put_float(mut m, "x", x)
+            put_float(mut m, "y", y)
+            put_float(mut m, "z", z)
+            put_float(mut m, "turnX", turn_x)
+            put_float(mut m, "turnY", turn_y)
+            put_float(mut m, "turnZ", turn_z)
+            put_float(mut m, "scale", scale)
+            let all: Vec<gasho.json.Value> = Vec.new()
+            for i in 0..solids.len() {
+                all.push(json_of_solid(solids[i]))
+            }
+            m.set("solids", gasho.json.Value.Arr(move all))
+        }
+        .Sphere { x, y, z, r, color } => {
+            m.set_str("kind", "sphere")
+            put_float(mut m, "x", x)
+            put_float(mut m, "y", y)
+            put_float(mut m, "z", z)
+            put_float(mut m, "r", r)
+            m.set_str("color", color.written())
+        }
+        .Box { x, y, z, w, h, d, color } => {
+            m.set_str("kind", "box")
+            put_float(mut m, "x", x)
+            put_float(mut m, "y", y)
+            put_float(mut m, "z", z)
+            put_float(mut m, "w", w)
+            put_float(mut m, "h", h)
+            put_float(mut m, "d", d)
+            m.set_str("color", color.written())
+        }
+        .Tube { x1, y1, z1, x2, y2, z2, r, r2, color } => {
+            m.set_str("kind", "tube")
+            put_float(mut m, "x1", x1)
+            put_float(mut m, "y1", y1)
+            put_float(mut m, "z1", z1)
+            put_float(mut m, "x2", x2)
+            put_float(mut m, "y2", y2)
+            put_float(mut m, "z2", z2)
+            put_float(mut m, "r", r)
+            put_float(mut m, "r2", r2)
+            m.set_str("color", color.written())
+        }
+        .Surface { heights, w, d, x, y, z, color, color2 } => {
+            m.set_str("kind", "surface")
+            let rows: Vec<gasho.json.Value> = Vec.new()
+            for i in 0..heights.len() {
+                rows.push(floats_json(heights[i]))
+            }
+            m.set("heights", gasho.json.Value.Arr(move rows))
+            put_float(mut m, "w", w)
+            put_float(mut m, "d", d)
+            put_float(mut m, "x", x)
+            put_float(mut m, "y", y)
+            put_float(mut m, "z", z)
+            m.set_str("color", color.written())
+            m.set_str("color2", color2.written())
+        }
+        .Mark { x, y, z, text } => {
+            m.set_str("kind", "mark")
+            put_float(mut m, "x", x)
+            put_float(mut m, "y", y)
+            put_float(mut m, "z", z)
+            m.set_str("text", text)
+        }
+    }
+    put_float(mut m, "opacity", s.opacity)
+    match s.press {
+        .Some(p) => m.set("press", json_of_press(p))
+        .None => {}
+    }
+    m
+}
+
+fn tagged(tag: str, move val: gasho.json.Value) -> gasho.json.Value {
+    let m = gasho.json.object_new()
+    m.set_str("tag", tag)
+    m.set("val", move val)
+    m
+}
+
+pub fn part_json(p: gasho.g2rusl.tree.Part) -> gasho.json.Value {
+    match p {
+        .Card(x) => tagged("card", json_of_card(x))
+        .Stack(x) => tagged("stack", json_of_stack(x))
+        .Section(x) => tagged("section", json_of_section(x))
+        .Disclosure(x) => tagged("disclosure", json_of_disclosure(x))
+        .Text(x) => tagged("text", json_of_text(x))
+        .Value(x) => tagged("value", json_of_shown(x))
+        .Badge(x) => tagged("badge", json_of_badge(x))
+        .Callout(x) => tagged("callout", json_of_callout(x))
+        .Progress(x) => tagged("progress", json_of_progress(x))
+        .Code(x) => tagged("code", json_of_code(x))
+        .Diff(x) => tagged("diff", json_of_diff(x))
+        .Time(x) => tagged("time", json_of_time(x))
+        .Link(x) => tagged("link", json_of_link(x))
+        .Rows(x) => tagged("rows", json_of_rows(x))
+        .Row(x) => tagged("row", json_of_row(x))
+        .Slider(x) => tagged("slider", json_of_slider(x))
+        .Field(x) => tagged("field", json_of_field(x))
+        .Select(x) => tagged("select", json_of_choices(x))
+        .Segment(x) => tagged("segment", json_of_choices(x))
+        .Choice(x) => tagged("choice", json_of_choices(x))
+        .Checkbox(x) => tagged("checkbox", json_of_checkbox(x))
+        .Checklist(x) => tagged("checklist", json_of_checklist(x))
+        .Step(x) => tagged("step", json_of_step(x))
+        .Play(x) => tagged("play", json_of_play(x))
+        .Send(x) => tagged("send", json_of_send(x))
+        .Reset(x) => tagged("reset", json_of_reset(x))
+        .Canvas(x) => tagged("canvas", json_of_canvas(x))
+        .Scene(x) => tagged("scene", json_of_scene(x))
+        .Plot(x) => tagged("plot", json_of_plot(x))
+        .Sound(x) => tagged("sound", json_of_sound(x))
+        .Figure(json) => tagged("figure", json.clone())
+        .Divider => {
+            let m = gasho.json.object_new()
+            m.set_str("tag", "divider")
+            m
+        }
+    }
+}
+
+pub fn tree_json(t: gasho.g2rusl.tree.Tree) -> gasho.json.Value {
+    let nodes: Vec<gasho.json.Value> = Vec.new()
+    for i in 0..t.nodes.len() {
+        let m = gasho.json.object_new()
+        m.set("part", part_json(t.nodes[i].part))
+        if t.nodes[i].key is .Some(k) {
+            m.set_str("key", k)
+        }
+        nodes.push(move m)
+    }
+    let out = gasho.json.object_new()
+    out.set("nodes", gasho.json.Value.Arr(move nodes))
+    out
+}

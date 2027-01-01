@@ -1,0 +1,1028 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// types/rules.rs: the rules of the parts: what an attribute may be beyond its type, and how the parts are used together.
+
+namespace gasho.g2rusl
+
+/// What a Send may say that starts a piece of work: nouns before して or する, and verbs before て.
+const WORKS: [str; 18] = [
+    "実装",
+    "修正",
+    "マージ",
+    "削除",
+    "デプロイ",
+    "リリース",
+    "コミット",
+    "リファクタ",
+    "リファクタリング",
+    "再起動",
+    "変更",
+    "更新",
+    "追加",
+    "作成",
+    "着手",
+    "起動",
+    "ロールバック",
+    "インストール",
+]
+const VERBS: [str; 12] = [
+    "直し",
+    "消し",
+    "作っ",
+    "始め",
+    "流し",
+    "戻し",
+    "書き換え",
+    "置き換え",
+    "取り除い",
+    "組み込ん",
+    "上げ",
+    "ようにし",
+]
+
+/// The bits of `Opening.bit` that may still be told otherwise.
+const OPEN_BITS: u64 = 7
+
+fn starts_at(text: str, at: u64, word: str) -> bool {
+    if at + word.len() > text.len() {
+        return false
+    }
+    for i in 0..word.len() {
+        if text.byte(at + i) != word.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// What follows "〜して" when it asks: not "〜しています", "〜してある".
+fn asks(text: str, at: u64) -> bool {
+    if at >= text.len() || !is_alnum(ch_at(text, at).c) {
+        return true
+    }
+    let words: Vec<str> = ["ください", "下さい", "ほしい", "欲しい", "くれ", "もら", "いただ", "頂", "おいて", "進め"]
+    for w in words {
+        if starts_at(text, at, w) {
+            return true
+        }
+    }
+    false
+}
+
+fn find_work(text: str, word: str, ends: Vec<str>) -> Option<str> {
+    let at: u64 = 0
+    while at + word.len() <= text.len() {
+        if starts_at(text, at, word) {
+            let after = at + word.len()
+            for end in ends {
+                if starts_at(text, after, end) && asks(text, after + end.len()) {
+                    return .Some("$word$end")
+                }
+            }
+            at += word.len()
+        } else {
+            at += 1
+        }
+    }
+    .None
+}
+
+/// The words in `text` that ask for work to be started, if any do.
+pub fn asks_for_work(text: str) -> Option<str> {
+    let work_ends: Vec<str> = ["して", "を進めて", "を始めて", "する", "を頼む", "をお願いします", "お願いします"]
+    for i in 0..WORKS.len() {
+        if find_work(text, WORKS[i], work_ends) is .Some(found) {
+            return .Some(found.clone())
+        }
+    }
+    let verb_ends: Vec<str> = ["て", "で"]
+    for i in 0..VERBS.len() {
+        if find_work(text, VERBS[i], verb_ends) is .Some(found) {
+            return .Some(found.clone())
+        }
+    }
+    .None
+}
+
+priv struct Command {
+    letter: u8
+    takes: u64
+}
+
+fn complete(command: Option<Command>, numbers: u64) -> bool {
+    match command {
+        .None => true
+        .Some(c) => if c.takes == 0 { numbers == 0 } else { numbers > 0 && numbers % c.takes == 0 }
+    }
+}
+
+fn skip_white(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() {
+        let c = ch_at(text, at)
+        if !is_white(c.c) {
+            break
+        }
+        at += c.len
+    }
+    at
+}
+
+/// Whether `d` is a path as SVG writes it: commands with as many numbers as each takes, from an M.
+pub fn is_path(d: str) -> bool {
+    let at = skip_white(d, 0)
+    let command: Option<Command> = .None
+    let numbers: u64 = 0
+    if !(at < d.len() && (d.byte(at) == 'M' || d.byte(at) == 'm')) {
+        return false
+    }
+    while at < d.len() {
+        let c = d.byte(at)
+        let upper = if c >= 'a' && c <= 'z' { c - 32 } else { c }
+        let takes: Option<u64> = match upper {
+            'M' | 'L' | 'T' => .Some(2)
+            'H' | 'V' => .Some(1)
+            'C' => .Some(6)
+            'S' | 'Q' => .Some(4)
+            'A' => .Some(7)
+            'Z' => .Some(0)
+            _ => .None
+        }
+        match takes {
+            .Some(t) => {
+                if !complete(command, numbers) {
+                    return false
+                }
+                command = .Some(Command { letter: c, takes: t })
+                numbers = 0
+                at += 1
+            }
+            .None => {
+                // The flags of an arc may be written without a space after them.
+                let arc = match command {
+                    .Some(x) => x.letter == 'A' || x.letter == 'a'
+                    .None => false
+                }
+                let flag = arc && (numbers % 7 == 3 || numbers % 7 == 4)
+                let length: u64 = if flag {
+                    if c == '0' || c == '1' { 1 } else { 0 }
+                } else {
+                    number_length(d, at)
+                }
+                if length == 0 {
+                    return false
+                }
+                at += length
+                numbers += 1
+            }
+        }
+        at = skip_white(d, at)
+        if at < d.len() && d.byte(at) == ',' {
+            at = skip_white(d, at + 1)
+        }
+    }
+    complete(command, numbers)
+}
+
+fn digits_from(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() && text.byte(at) >= '0' && text.byte(at) <= '9' {
+        at += 1
+    }
+    at - from
+}
+
+fn byte_in(text: str, at: u64, a: u8, b: u8) -> bool {
+    at < text.len() && (text.byte(at) == a || text.byte(at) == b)
+}
+
+/// The length of the number `text` has at `from`; 0 when it does not.
+fn number_length(text: str, from: u64) -> u64 {
+    let at = from
+    if byte_in(text, at, '+', '-') {
+        at += 1
+    }
+    let whole = digits_from(text, at)
+    at += whole
+    let fraction: u64 = 0
+    if at < text.len() && text.byte(at) == '.' {
+        fraction = digits_from(text, at + 1)
+        at += 1 + fraction
+    }
+    if whole + fraction == 0 {
+        return 0
+    }
+    if byte_in(text, at, 'e', 'E') {
+        let sign: u64 = if byte_in(text, at + 1, '+', '-') { 1 } else { 0 }
+        let exponent = digits_from(text, std.num.min(at + 1 + sign, text.len()))
+        if exponent > 0 {
+            at += 1 + sign + exponent
+        }
+    }
+    at - from
+}
+
+/// The literals a value ends in: each of a condition's two.
+fn literal_ends(doc: Document, e: u64, mut out: Vec<u64>) {
+    match doc.exprs[e].kind {
+        .If { cond: _, then, otherwise } => {
+            literal_ends(doc, then, mut out)
+            literal_ends(doc, otherwise, mut out)
+        }
+        _ => out.push(e)
+    }
+}
+
+/// What the attribute may be, by what it takes and by its part.
+pub fn Checker.attribute(mut c: Checker, doc: Document, el: u64, takes: gasho.g2rusl.catalog.Attribute, value: u64, ty: Type) {
+    let span = doc.exprs[value].span
+    let name = takes.name.clone()
+    let el_name = doc.elements[el].name.clone()
+    let place = "<$el_name> の $name "
+    match takes.takes {
+        .Word(id) => {
+            c.want(ty, gasho.g2rusl.catalog.Takes.Text, span, place)
+            let words = gasho.g2rusl.catalog.words(id)
+            let all: Vec<u64> = Vec.new()
+            literal_ends(doc, value, mut all)
+            for e in all {
+                if doc.literal_text(e) is .Some(word) && !contains_text(words, word) {
+                    let s = shown_name(word)
+                    let message = "$name に「$s」はありません。"
+                    if c.unhinted("T11", doc.exprs[e].span, message) is .Some(problem) {
+                        let joined = std.text.join(words, "・")
+                        let otherwise = "$joined から選びます"
+                        let hint = c.perhaps(word, words, doc.exprs[e].span, otherwise)
+                        c.tell(problem.clone().hinted(hint))
+                    }
+                }
+            }
+        }
+        .Color => {
+            c.want(ty, gasho.g2rusl.catalog.Takes.Text, span, place)
+            let all: Vec<u64> = Vec.new()
+            literal_ends(doc, value, mut all)
+            for e in all {
+                if doc.literal_text(e) is .Some(word) && gasho.g2rusl.tree.Color.read(word).is_none() {
+                    let names: Vec<str> = Vec.new()
+                    for i in 0..gasho.g2rusl.tree.COLOR_NAMES.len() {
+                        names.push(gasho.g2rusl.tree.COLOR_NAMES[i].clone())
+                    }
+                    let joined = std.text.join(names, "・")
+                    let s = shown_name(word)
+                    c.error("T11", doc.exprs[e].span, "$name に「$s」という色はありません。", "$joined か、#rrggbb で書きます")
+                }
+            }
+        }
+        .Any => {}
+        other => c.want(ty, other, span, place)
+    }
+    if (el_name == "Series" || el_name == "Path") && name == "points" && !c.is_point_list(ty) {
+        c.error("T13", span, "points の 1 つずつに、x と y が要ります。", "並び.map(p => ({ x: 数, y: 数 })) の形にします")
+    } else if el_name == "Surface" && name == "heights" {
+        let rows = match ty {
+            .List(l) => {
+                let of = c.lists[l].of
+                match of {
+                    .List(row) => {
+                        let item = c.lists[row].of
+                        item == Type.Number || item == Type.Any || item == Type.Nothing
+                    }
+                    .Any | .Nothing => true
+                    _ => false
+                }
+            }
+            _ => true
+        }
+        if !rows {
+            c.error("T13", span, "heights には、数の並びの並びを渡します。", "並び.map(z => 並び.map(x => 高さ)) の形にします")
+        }
+    } else if el_name == "Path" && name == "d" {
+        if doc.literal_text(value) is .Some(d) && !is_path(d) {
+            c.error("T13", span, "d が SVG の道筋として読めません。", "M から始め、M L H V C S Q T A Z と、それぞれに要るだけの数で書きます")
+        }
+    } else if el_name == "Note" && name == "pitch" {
+        let wrong = match doc.literal_of(value) {
+            .Some(v) => match v {
+                .Number(_) | .Text(_) => gasho.g2rusl.tree.pitch(v).is_none()
+                _ => true
+            }
+            .None => ty.kind() == 5 || ty.kind() == 6 || ty == Type.Flag
+        }
+        if wrong {
+            c.error("T14", span, "音の高さが読めません。", "\"C4\"・\"F#3\" のような音名か、20〜12000 の周波数（Hz）で書きます")
+        }
+    } else if el_name == "Link" && name == "href" {
+        if doc.literal_text(value) is .Some(h) && !h.starts_with("https://") {
+            c.error("D05", span, "リンクは https:// だけです。", "https:// で始まる URL にします")
+        }
+    }
+}
+
+fn contains_text(all: Vec<str>, w: str) -> bool {
+    for a in all {
+        if a == w {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Checker.is_point_list(c: Checker, ty: Type) -> bool {
+    match ty {
+        .List(l) => match c.lists[l].of {
+            .Any | .Nothing => true
+            .Record(r) => c.field_type(r, "x").is_some() && c.field_type(r, "y").is_some()
+            _ => false
+        }
+        _ => true
+    }
+}
+
+/// The declaration of the state `el` binds, seen here.
+pub fn Checker.bound_declaration(c: Checker, doc: Document, el: u64) -> Option<u64> {
+    let bind: u64 = match doc.elements[el].value_of("bind") {
+        .Some(e) => e
+        .None => { return .None }
+    }
+    match c.state_of(doc, bind) {
+        .Some(state) => c.declared(state)
+        .None => .None
+    }
+}
+
+fn element_number(doc: Document, el: u64, name: str) -> Option<f64> {
+    match doc.elements[el].value_of(name) {
+        .Some(e) => doc.literal_number(e)
+        .None => .None
+    }
+}
+
+fn attribute_span(doc: Document, el: u64, name: str) -> Option<Span> {
+    match doc.elements[el].attribute(name) {
+        .Some(i) => .Some(doc.elements[el].attributes[i].span)
+        .None => .None
+    }
+}
+
+/// The rules of one part.
+pub fn Checker.part_rules(mut c: Checker, doc: Document, el: u64, part: gasho.g2rusl.catalog.Part, place: Place) {
+    let bound = c.bound_declaration(doc, el)
+    let el_span = doc.elements[el].span
+    let pn = part.name.clone()
+    match pn {
+        "Slider" | "Step" => {
+            let min = element_number(doc, el, "min")
+            let max = element_number(doc, el, "max")
+            let at = attribute_span(doc, el, "min")
+            if min is .Some(lo) && max is .Some(hi) && at is .Some(span) {
+                if lo >= hi {
+                    let a = display_f64(lo)
+                    let b = display_f64(hi)
+                    c.error("D02", span, "min（$a）が max（$b）より小さくありません。", "min に小さいほう、max に大きいほうを書きます")
+                } else if bound is .Some(d) {
+                    let value = doc.declarations[d].value
+                    if doc.literal_number(value) is .Some(first) && (first < lo || first > hi) {
+                        let name = doc.text(doc.declarations[d].name)
+                        let f = display_f64(first)
+                        let a = display_f64(lo)
+                        let b = display_f64(hi)
+                        c.error("D02", doc.exprs[value].span, "「$name」の初めの値 $f が、<$pn> の範囲（$a〜$b）の外です。", "初めの値を範囲に入れるか、min・max を広げます")
+                    }
+                }
+            }
+        }
+        "Canvas" | "Scene" => {
+            let width = element_number(doc, el, "width")
+            let height = element_number(doc, el, "height")
+            let at = attribute_span(doc, el, "height")
+            let tall = gasho.g2rusl.limits.TALL
+            if width is .Some(w) && height is .Some(h) && at is .Some(span) && h > std.num.max(w, 1.0) * tall {
+                let a = display_f64(h)
+                let b = display_f64(w)
+                let t = display_f64(tall)
+                c.error("D02", span, "<$pn> の height（$a）が、width（$b）の $t 倍を超えています。", too_tall())
+            }
+        }
+        "Choice" | "Select" | "Segment" => c.options(doc, el, part, bound)
+        "Sound" => {
+            if bound is .Some(d) {
+                let value = doc.declarations[d].value
+                let on = match doc.literal_of(value) {
+                    .Some(v) => v.same(Value.Flag(true))
+                    .None => false
+                }
+                if on {
+                    let name = doc.text(doc.declarations[d].name)
+                    c.error("D17", doc.exprs[value].span, "音は、利用者が押すまで鳴らせません。", "state $name = false から始めます")
+                }
+            }
+        }
+        "Send" => c.send(doc, el)
+        "Path" => {
+            if doc.elements[el].value_of("d").is_none() && doc.elements[el].value_of("points").is_none() && !doc.cut {
+                c.error("T12", el_span, "<Path> に d か points が要ります。", "d=\"M0 0 L10 10\" か points={並び} と書きます")
+            }
+        }
+        _ => {}
+    }
+    if (part.group == gasho.g2rusl.catalog.Group.Draw || part.group == gasho.g2rusl.catalog.Group.Solid) && doc.elements[el].attribute("bind").is_some() && doc.elements[el].attribute("value").is_none() {
+        c.error("T12", el_span, "<$pn> を押したときの value がありません。", "value={…} に、state に入れる値を書きます")
+    }
+    if part.group == gasho.g2rusl.catalog.Group.Figure {
+        c.figure(doc, el, part, place)
+    }
+}
+
+/// The values of the options, when each is written as a text.
+fn option_texts(doc: Document, options: Vec<u64>) -> Option<Vec<str>> {
+    let out: Vec<str> = Vec.new()
+    for o in options {
+        let value: u64 = match doc.elements[o].value_of("value") {
+            .Some(v) => v
+            .None => { return .None }
+        }
+        match doc.literal_text(value) {
+            .Some(t) => out.push(t.clone())
+            .None => { return .None }
+        }
+    }
+    .Some(out)
+}
+
+pub fn Checker.options(mut c: Checker, doc: Document, el: u64, part: gasho.g2rusl.catalog.Part, bound: Option<u64>) {
+    // What is repeated, or shown on a condition, is counted and looked at when it is drawn.
+    let options: Vec<u64> = match written_options(doc, el) {
+        .Some(o) => o
+        .None => { return }
+    }
+    let count = options.len()
+    if part.name == "Choice" && !(count >= 2 && count <= 5) && !doc.cut {
+        c.error("D03", doc.elements[el].span, "Choice の選択肢は 2〜5 個です（$count 個あります）。", options_hint(count))
+    }
+    let values: Option<Vec<str>> = option_texts(doc, options)
+    let d: u64 = match bound {
+        .Some(x) => x
+        .None => { return }
+    }
+    let values: Vec<str> = match values {
+        .Some(v) => v
+        .None => { return }
+    }
+    let value = doc.declarations[d].value
+    if doc.literal_text(value) is .Some(first) && !first.is_empty() && count > 0 && !contains_text(values, first) {
+        let name = doc.text(doc.declarations[d].name)
+        let s = shown_name(first)
+        let span = doc.exprs[value].span
+        if c.unhinted("D03", span, "「$name」の初めの値「$s」が、選択肢にありません。") is .Some(problem) {
+            let hint = c.perhaps(first, values, span, "選んでいない状態で始めるなら \"\" にします")
+            c.tell(problem.clone().hinted(hint))
+        }
+    }
+}
+
+fn starts_work(doc: Document, el: u64) -> bool {
+    match doc.elements[el].value_of("starts") {
+        .Some(v) => match doc.literal_of(v) {
+            .Some(x) => !x.same(Value.Flag(false))
+            .None => true
+        }
+        .None => false
+    }
+}
+
+fn primary_send(doc: Document, el: u64) -> bool {
+    match doc.elements[el].value_of("style") {
+        .Some(v) => match doc.literal_text(v) {
+            .Some(t) => t == "primary"
+            .None => false
+        }
+        .None => true
+    }
+}
+
+pub fn Checker.send(mut c: Checker, doc: Document, el: u64) {
+    c.sends.push(el)
+    let count = c.sends.len()
+    let span = doc.elements[el].span
+    let most = gasho.g2rusl.limits.SENDS
+    if count > most {
+        c.error("D04", span, "会話に送るボタンは $most つまでです。", "選ぶものは Choice にまとめ、送るボタンは 1 つにします")
+        // Its text is not looked through: there may be as many as there are steps.
+        return
+    }
+    let primaries: u64 = 0
+    let starters: u64 = 0
+    for e in c.sends {
+        if primary_send(doc, e) {
+            primaries += 1
+        }
+        if starts_work(doc, e) {
+            starters += 1
+        }
+    }
+    if primary_send(doc, el) && primaries > 1 {
+        c.error("D04", span, "主のボタンは 1 つだけです。", "もう片方に style=\"secondary\" を付けます")
+    }
+    if starts_work(doc, el) && starters > 1 {
+        c.error("D04", span, "引いて送るもの（starts）は 1 つだけです。", "もう片方の starts を外します")
+    }
+    let text: u64 = match doc.elements[el].value_of("text") {
+        .Some(t) => t
+        .None => { return }
+    }
+    if c.refused(doc, text) is .Some(why) {
+        c.error("D21", doc.exprs[text].span, why.message(), why.hint())
+    }
+    if !starts_work(doc, el) {
+        let said = c.said(doc, text)
+        if asks_for_work(said) is .Some(work) {
+            c.warn("D16", span, "「$work」と頼む文が、1 回押すだけで送れます。", "作業を始める文なら starts を付けます（引いて送る形になります）")
+        }
+    }
+}
+
+/// Why the text `e` makes would not be sent, by what is written of it.
+pub fn Checker.refused(c: Checker, doc: Document, e: u64) -> Option<RefusedSend> {
+    let known: Map<u64, u64> = Map.new()
+    let openings = c.openings(doc, e, Opening.Blank.bit(), 0, mut known)
+    let bit: u64 = 1
+    while bit <= 64 {
+        if openings & bit != 0 {
+            if opening_of_bit(bit).end() is .Some(r) {
+                return .Some(r)
+            }
+        }
+        bit = bit * 2
+    }
+    .None
+}
+
+/// How a text may start that has started as one of `from` (bits of `Opening.bit`) and goes on with `e`, by what is
+/// written: a value that is calculated is taken for words, as `program.check` tries what comes of it. `known` has what
+/// was found of a name.
+pub fn Checker.openings(c: Checker, doc: Document, e: u64, from: u64, depth: u64, mut known: Map<u64, u64>) -> u64 {
+    let open = from & OPEN_BITS
+    let out = from - open
+    if open == 0 {
+        return out
+    }
+    let depth = depth + 1
+    let words = Opening.Words.bit()
+    // Names go through as many others as there are.
+    if depth > gasho.g2rusl.limits.CALLS {
+        return out | words
+    }
+    let read: u64 = match doc.exprs[e].kind {
+        .Literal(v) => match v {
+            .Text(text) => {
+                let all: u64 = 0
+                let bit: u64 = 1
+                while bit <= 4 {
+                    if open & bit != 0 {
+                        all = all | opening_of_bit(bit).read(text).bit()
+                    }
+                    bit = bit * 2
+                }
+                all
+            }
+            _ => words
+        }
+        .Template(parts) => {
+            let at = open
+            for part in parts {
+                at = c.openings(doc, part, at, depth, mut known)
+            }
+            at
+        }
+        .Binary { operator, left, right } => {
+            if operator == Operator.Add {
+                let at = c.openings(doc, left, open, depth, mut known)
+                c.openings(doc, right, at, depth, mut known)
+            } else if operator == Operator.Or || operator == Operator.And {
+                let a = c.openings(doc, left, open, depth, mut known)
+                let b = c.openings(doc, right, open, depth, mut known)
+                a | b
+            } else {
+                words
+            }
+        }
+        .If { cond: _, then, otherwise } => {
+            let a = c.openings(doc, then, open, depth, mut known)
+            let b = c.openings(doc, otherwise, open, depth, mut known)
+            a | b
+        }
+        .Name(_) | .Call(_) => match c.behind(doc, e) {
+            .Some(b) => {
+                let key = b.name * 8 + open
+                if known.lookup(key) is .Some(found) {
+                    found
+                } else {
+                    // Of a function that calls itself (an error of its own), while it is looked at.
+                    known.insert(key, words)
+                    let found = c.openings(doc, b.value, open, depth, mut known)
+                    known.insert(key, found)
+                    found
+                }
+            }
+            .None => words
+        }
+        _ => words
+    }
+    out | read
+}
+
+pub struct Behind {
+    name: u64
+    value: u64
+}
+
+/// The value a name is declared as, or what a function of the text gives.
+pub fn Checker.behind(c: Checker, doc: Document, e: u64) -> Option<Behind> {
+    match doc.exprs[e].kind {
+        .Name(name) => {
+            if c.local(name).is_some() {
+                return .None
+            }
+            match c.declared(name) {
+                .Some(d) => {
+                    let keyword = doc.declarations[d].keyword
+                    if keyword == Keyword.Let || keyword == Keyword.Data {
+                        .Some(Behind { name: name, value: doc.declarations[d].value })
+                    } else {
+                        .None
+                    }
+                }
+                .None => .None
+            }
+        }
+        .Call(call) => match c.own_function(doc, call.name) {
+            .Some(l) => if l.part { .None } else { .Some(Behind { name: call.name, value: l.body }) }
+            .None => .None
+        }
+        _ => .None
+    }
+}
+
+/// The words written in `e`, and in the values it names.
+pub fn Checker.said(c: Checker, doc: Document, e: u64) -> str {
+    let out = ""
+    let s = out.clone()
+    let seen: Set<u64> = Set.new()
+    let left: Vec<u64> = [e]
+    while pop_last(mut left) is .Some(x) {
+        if doc.literal_text(x) is .Some(text) {
+            s.push(text)
+            // What is between two pieces is a value: it does not end a sentence, and "。" would.
+            s.push("。")
+        }
+        match doc.exprs[x].kind {
+            .Name(name) => {
+                if seen.insert(name) {
+                    if c.declared(name) is .Some(d) {
+                        let keyword = doc.declarations[d].keyword
+                        if keyword == Keyword.Let || keyword == Keyword.Data {
+                            left.push(doc.declarations[d].value)
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        for u in doc.under(x) {
+            left.push(u)
+        }
+    }
+    s
+}
+
+pub fn Checker.figure(mut c: Checker, doc: Document, el: u64, part: gasho.g2rusl.catalog.Part, place: Place) {
+    let data: Option<u64> = match part.name {
+        "BarChart" | "DonutChart" => doc.elements[el].value_of("data")
+        "FunnelChart" => doc.elements[el].value_of("stages")
+        _ => .None
+    }
+    let count: Option<u64> = match data {
+        .Some(e) => c.numbers(doc, e)
+        .None => .None
+    }
+    let span = doc.elements[el].span
+    if count is .Some(n) && n <= 3 {
+        c.warn("D06", span, "数が $n つだけの図です。", "3 つ以下なら文か Value で書きます")
+    }
+    if !place.source && doc.elements[el].attribute("source").is_none() {
+        c.warn("D07", span, "数の出どころ（source）がありません。", "コマンド・ファイル・URL を source に書きます")
+    }
+}
+
+/// How many numbers a written list of records has.
+pub fn Checker.numbers(mut c: Checker, doc: Document, e: u64) -> Option<u64> {
+    let x = e
+    match doc.exprs[e].kind {
+        .Name(name) => {
+            match c.declared(name) {
+                .Some(d) => { x = doc.declarations[d].value }
+                .None => { return .None }
+            }
+        }
+        _ => {}
+    }
+    match doc.exprs[x].kind {
+        .List(items) => {
+            if !c.spend_on(items.len() * FIELDS_STEP, doc.exprs[x].span) {
+                return .None
+            }
+            let count: u64 = 0
+            for item in items {
+                match doc.exprs[item].kind {
+                    .Record(fields) => {
+                        for f in fields {
+                            if doc.literal_number(f.value).is_some() {
+                                count += 1
+                            }
+                        }
+                    }
+                    _ => { return .None }
+                }
+            }
+            .Some(count)
+        }
+        _ => .None
+    }
+}
+
+priv struct Unused {
+    span: Span
+    part: str
+    name: str
+}
+
+/// The rules of the parts together, once all of them are followed.
+pub fn Checker.rules(mut c: Checker, doc: Document, root: u64) {
+    if c.over {
+        return
+    }
+    if doc.elements[root].attribute("theme") is .Some(i) && !c.art && !doc.lost {
+        c.warn("D20", doc.elements[root].attributes[i].span, "theme（地の色）は、絵・立体・音のあるカードだけに付きます。", "theme を消します。ほかのカードは、画面の地の色のまま出ます")
+    }
+    if c.sends.len() >= 2 && c.inputs.is_empty() {
+        let span = doc.elements[c.sends[1]].span
+        c.warn("D04", span, "選択肢ごとにボタンを並べています。", "Choice と Send 1 つにすると、送る前に見比べられます")
+    }
+    c.other_choices(doc, root)
+    // What could not be read, or names nothing, may be where a name is meant.
+    let astray = false
+    for i in 0..c.problems.len() {
+        if c.problems[i].code == "T01" || c.problems[i].code == "T10" {
+            astray = true
+            break
+        }
+    }
+    if doc.lost || astray {
+        return
+    }
+    let reached = c.uses.reached(doc, root)
+    let said: Set<u64> = Set.new()
+    let unused: Vec<Unused> = Vec.new()
+    for i in 0..c.inputs.len() {
+        let el = c.inputs[i].element
+        let state = c.inputs[i].state
+        let sound = doc.elements[el].name == "Sound"
+        if !sound && !reached.contains(state) && said.insert(state) {
+            unused.push(Unused { span: c.inputs[i].span, part: doc.elements[el].name.clone(), name: doc.text(state) })
+        }
+    }
+    let send = !c.sends.is_empty()
+    for u in unused {
+        let name = u.name.clone()
+        let part = u.part.clone()
+        let hint = if send { "Send の text に $${$name} を入れるか、計算に使います" } else { "計算に使うか、Send で会話に送ります" }
+        c.error("D10", u.span, "<$part> の「$name」を動かしても、何も変わりません。", hint)
+    }
+    let bound: Set<u64> = Set.new()
+    for i in 0..c.inputs.len() {
+        let _ = bound.insert(c.inputs[i].state)
+    }
+    for d in doc.declarations {
+        if !reached.contains(d.name) && !bound.contains(d.name) {
+            let name = doc.text(d.name)
+            c.warn("D11", d.span, "「$name」を使っていません。", "要らなければ消します")
+        }
+    }
+}
+
+priv struct FoundChain {
+    span: Span
+    state: u64
+    last: str
+}
+
+/// Finds where a Choice's options are told apart with one of them left for last: whatever the person writes for
+/// 「その他」 is taken for that one.
+pub fn Checker.other_choices(mut c: Checker, doc: Document, root: u64) {
+    let choices: Map<u64, Vec<str>> = Map.new()
+    for i in 0..c.inputs.len() {
+        let el = c.inputs[i].element
+        if doc.elements[el].name != "Choice" {
+            continue
+        }
+        let state = c.inputs[i].state
+        let text = match c.globals[state] {
+            .Some(g) => g.ty == Type.Text
+            .None => false
+        }
+        if !text {
+            continue
+        }
+        if written_options(doc, el) is .Some(all) {
+            if option_texts(doc, all) is .Some(options) {
+                choices.insert(state, options.clone())
+            }
+        }
+    }
+    if choices.is_empty() {
+        return
+    }
+    let found: Vec<FoundChain> = Vec.new()
+    for d in doc.declarations {
+        chains(doc, d.value, choices, mut found)
+    }
+    element_chains(doc, root, choices, mut found)
+    for f in found {
+        let name = doc.text(f.state)
+        let last = f.last.clone()
+        c.warn("D19", f.span, "「$name」で「その他」を選ぶと、「$last」のときの値になります。", "$name == \"$last\" も条件に書き、最後に、どれでもないときの値を書きます")
+    }
+}
+
+/// The options of a part when each is written there, not repeated nor shown on a condition.
+pub fn written_options(doc: Document, el: u64) -> Option<Vec<u64>> {
+    let out: Vec<u64> = Vec.new()
+    for child in doc.elements[el].children {
+        match child {
+            .Words { text: _, span: _ } => {}
+            .Part(e) => {
+                if doc.elements[e].name != "Option" {
+                    return .None
+                }
+                out.push(e)
+            }
+            .Value(_) => { return .None }
+        }
+    }
+    .Some(out)
+}
+
+/// How to mend a Choice that has not 2 to 5 options.
+pub fn options_hint(count: u64) -> str {
+    if count > 5 {
+        "Select を使います"
+    } else {
+        "選択肢を足すか、選ばせずに Send だけにします"
+    }
+}
+
+/// How to mend a drawing that is higher than TALL.
+pub fn too_tall() -> str {
+    let t = display_f64(gasho.g2rusl.limits.TALL)
+    "height を width の $t 倍までにします。長い一覧は、絵でなく Rows か DataTable で書きます"
+}
+
+fn element_chains(doc: Document, el: u64, choices: Map<u64, Vec<str>>, mut found: Vec<FoundChain>) {
+    for a in doc.elements[el].attributes {
+        // How the chosen one is made to stand out: another choice is simply not it.
+        let takes: Option<gasho.g2rusl.catalog.Takes> = match doc.elements[el].part {
+            .Some(p) => match p.attribute(a.name) {
+                .Some(x) => .Some(x.takes)
+                .None => .None
+            }
+            .None => .None
+        }
+        let word_or_color = match takes {
+            .Some(t) => match t {
+                .Word(_) | .Color => true
+                _ => false
+            }
+            .None => false
+        }
+        let look = word_or_color || a.name == "opacity" || a.name == "width" || a.name == "dash" || a.name == "radius" || a.name == "size"
+        if !look {
+            chains(doc, a.value, choices, mut found)
+        }
+    }
+    for child in doc.elements[el].children {
+        match child {
+            .Part(e) => element_chains(doc, e, choices, mut found)
+            .Value(e) => chains(doc, e, choices, mut found)
+            .Words { text: _, span: _ } => {}
+        }
+    }
+}
+
+priv struct Compared {
+    name: u64
+    option: str
+}
+
+/// `state == "option"`, in either order.
+fn compared_option(doc: Document, e: u64) -> Option<Compared> {
+    let one: u64 = 0
+    let two: u64 = 0
+    match doc.exprs[e].kind {
+        .Binary { operator, left, right } => {
+            if operator != Operator.Equal {
+                return .None
+            }
+            one = left
+            two = right
+        }
+        _ => { return .None }
+    }
+    if name_of(doc, one) is .Some(n) {
+        return match doc.literal_text(two) {
+            .Some(t) => .Some(Compared { name: n, option: t.clone() })
+            .None => .None
+        }
+    }
+    if name_of(doc, two) is .Some(n) {
+        return match doc.literal_text(one) {
+            .Some(t) => .Some(Compared { name: n, option: t.clone() })
+            .None => .None
+        }
+    }
+    .None
+}
+
+fn name_of(doc: Document, e: u64) -> Option<u64> {
+    match doc.exprs[e].kind {
+        .Name(n) => .Some(n)
+        _ => .None
+    }
+}
+
+fn chains(doc: Document, e: u64, choices: Map<u64, Vec<str>>, mut found: Vec<FoundChain>) {
+    match doc.exprs[e].kind {
+        .Lambda(l) => {
+            if l.part {
+                element_chains(doc, l.body, choices, mut found)
+            }
+        }
+        _ => {}
+    }
+    let state: Option<u64> = .None
+    match doc.exprs[e].kind {
+        .If { cond, then: _, otherwise: _ } => {
+            if compared_option(doc, cond) is .Some(k) && choices.contains(k.name) {
+                state = .Some(k.name)
+            }
+        }
+        _ => {}
+    }
+    let state: u64 = match state {
+        .Some(s) => s
+        .None => {
+            for u in doc.under(e) {
+                chains(doc, u, choices, mut found)
+            }
+            return
+        }
+    }
+    let told: Vec<str> = Vec.new()
+    let last = e
+    while true {
+        let next: u64 = 0
+        let then_part: u64 = 0
+        match doc.exprs[last].kind {
+            .If { cond, then, otherwise } => {
+                match compared_option(doc, cond) {
+                    .Some(k) => {
+                        if k.name != state {
+                            break
+                        }
+                        told.push(k.option.clone())
+                    }
+                    .None => { break }
+                }
+                then_part = then
+                next = otherwise
+            }
+            _ => { break }
+        }
+        chains(doc, then_part, choices, mut found)
+        last = next
+    }
+    chains(doc, last, choices, mut found)
+    if choices.get_cloned(state) is .Some(options) {
+        let left: Vec<str> = Vec.new()
+        for o in options {
+            if !contains_text(told, o) {
+                left.push(o.clone())
+            }
+        }
+        if left.len() == 1 {
+            found.push(FoundChain { span: doc.exprs[e].span, state: state, last: left[0].clone() })
+        }
+    }
+}

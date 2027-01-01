@@ -1,0 +1,287 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// look.rs: looks at a drawing's words as they are placed: whether they can be read. The app's fonts are not known here,
+// so the width of a letter is a guess, and all of it is only warned of.
+
+namespace gasho.g2rusl
+
+/// How wide a letter is, of its size: one of two columns, and one of one.
+const WIDE: f64 = 1.0
+const NARROW: f64 = 0.58
+/// The width of the narrowest screen a drawing is shown in, and the smallest letters that are read there.
+const SCREEN: f64 = 340.0
+const SMALLEST: f64 = 9.0
+/// The size of a Tag's words, what is around them, and its height.
+const TAG_SIZE: f64 = 11.0
+const TAG_AROUND: f64 = 14.0
+const TAG_HEIGHT: f64 = 20.0
+
+/// The characters of a drawing's words a warning has: which ones they are is enough.
+const QUOTED: u64 = 40
+
+/// Where a group puts what it holds.
+@derive(Copy)
+struct Frame {
+    x: f64
+    y: f64
+    scale: f64
+    /// In radians.
+    angle: f64
+    opacity: f64
+}
+
+@derive(Copy)
+struct Spot {
+    x: f64
+    y: f64
+}
+
+fn frame_place(f: Frame, x: f64, y: f64) -> Spot {
+    let sin = f.angle.sin()
+    let cos = f.angle.cos()
+    Spot { x: f.x + f.scale * (x * cos - y * sin), y: f.y + f.scale * (x * sin + y * cos) }
+}
+
+/// A shape that is filled: its middle, half its width and height, and its color.
+@derive(Copy)
+struct Floor {
+    at: Spot
+    half_w: f64
+    half_h: f64
+    color: gasho.g2rusl.tree.Rgb
+}
+
+struct Placed {
+    text: str
+    left: f64
+    right: f64
+    top: f64
+    bottom: f64
+}
+
+struct Looker {
+    theme: gasho.g2rusl.tree.Theme
+    width: f64
+    height: f64
+    floors: Vec<Floor>
+    boxes: Vec<Placed>
+}
+
+/// What is warned of while the drawings are looked at: a place once.
+pub struct Looked {
+    seen: Set<str>
+}
+
+pub fn Looked.new() -> Looked {
+    Looked { seen: Set.new() }
+}
+
+/// Adds what is hard to read in the drawings of `tree`. `when` says with what values it is so.
+pub fn look(tree: gasho.g2rusl.tree.Tree, when: str, mut seen: Looked, mut problems: Vec<Problem>) {
+    let theme = tree.theme()
+    for i in 0..tree.nodes.len() {
+        match tree.nodes[i].part {
+            .Canvas(canvas) => {
+                let looker = Looker { theme: theme, width: canvas.width, height: canvas.height, floors: Vec.new(), boxes: Vec.new() }
+                looker.shapes(canvas.shapes, Frame { x: 0.0, y: 0.0, scale: 1.0, angle: 0.0, opacity: 1.0 }, when, mut seen, mut problems)
+            }
+            _ => {}
+        }
+    }
+}
+
+fn mix_part(under: u8, over: u8, opacity: f64) -> u8 {
+    std.num.clamp((under.to_f64() * (1.0 - opacity) + over.to_f64() * opacity).round(), 0.0, 255.0).to_u8()
+}
+
+pub fn blend(under: gasho.g2rusl.tree.Rgb, over: gasho.g2rusl.tree.Rgb, opacity: f64) -> gasho.g2rusl.tree.Rgb {
+    gasho.g2rusl.tree.Rgb { r: mix_part(under.r, over.r, opacity), g: mix_part(under.g, over.g, opacity), b: mix_part(under.b, over.b, opacity) }
+}
+
+fn light_part(v: u8) -> f64 {
+    let v = v.to_f64() / 255.0
+    if v <= 0.03928 {
+        v / 12.92
+    } else {
+        std.f64.pow((v + 0.055) / 1.055, 2.4)
+    }
+}
+
+fn light(c: gasho.g2rusl.tree.Rgb) -> f64 {
+    0.2126 * light_part(c.r) + 0.7152 * light_part(c.g) + 0.0722 * light_part(c.b)
+}
+
+/// WCAG's contrast of two colors: 1 to 21.
+pub fn contrast(a: gasho.g2rusl.tree.Rgb, b: gasho.g2rusl.tree.Rgb) -> f64 {
+    let x = light(a)
+    let y = light(b)
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}
+
+fn words_width(text: str, size: f64) -> f64 {
+    let sum = 0.0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = ch_at(text, i)
+        sum += if wide_char(c.c) { WIDE } else { NARROW }
+        i += c.len
+    }
+    sum * size
+}
+
+fn looker_say(mut seen: Looked, mut problems: Vec<Problem>, code: str, at: Span, message: str, hint: str) {
+    let a = at.at
+    let n = at.len
+    if seen.seen.insert("$code:$a:$n") {
+        problems.push(Problem.warning(code, at, message, hint))
+    }
+}
+
+priv fn Looker.under(l: Looker, x: f64, y: f64) -> gasho.g2rusl.tree.Rgb {
+    let i = l.floors.len()
+    while i > 0 {
+        i -= 1
+        let f = l.floors[i]
+        if (x - f.at.x).abs() <= f.half_w && (y - f.at.y).abs() <= f.half_h {
+            return f.color
+        }
+    }
+    l.theme.colors()[0]
+}
+
+priv fn Looker.shapes(mut l: Looker, shapes: Vec<gasho.g2rusl.tree.Shape>, frame: Frame, when: str, mut seen: Looked, mut problems: Vec<Problem>) {
+    for i in 0..shapes.len() {
+        let opacity = frame.opacity * shapes[i].opacity
+        if opacity <= 0.0 {
+            continue
+        }
+        let at = shapes[i].at
+        match shapes[i].form {
+            .Group { x, y, scale, shapes: inner } => {
+                let p = frame_place(frame, x, y)
+                let angle = frame.angle + shapes[i].rotate * (3.141592653589793 / 180.0)
+                l.shapes(inner, Frame { x: p.x, y: p.y, scale: frame.scale * scale, angle: angle, opacity: opacity }, when, mut seen, mut problems)
+            }
+            .Circle { x, y, r, ry, paint } => l.floor(frame, x, y, r, ry, paint.fill, opacity)
+            .Rect { x, y, w, h, radius: _, paint } => {
+                let hw = w / 2.0
+                let hh = h / 2.0
+                l.floor(frame, x + hw, y + hh, hw, hh, paint.fill, opacity)
+            }
+            .Label { x, y, size, align, weight: _, fill, text } => {
+                let size = size * frame.scale.abs()
+                let wide = words_width(text, size)
+                let p = frame_place(frame, x, y)
+                let left: f64 = match align {
+                    .Start => p.x
+                    .Center => p.x - wide / 2.0
+                    .End => p.x - wide
+                }
+                l.words(at, text, size, left, p.y, wide, size * 1.2, when, mut seen, mut problems)
+                l.color(at, text, fill, opacity, left + wide / 2.0, p.y, when, mut seen, mut problems)
+            }
+            .Tag { x, y, text } => {
+                let wide = words_width(text, TAG_SIZE * frame.scale.abs()) + TAG_AROUND
+                let p = frame_place(frame, x, y)
+                l.words(at, text, TAG_SIZE * frame.scale.abs(), p.x - wide / 2.0, p.y, wide, TAG_HEIGHT, when, mut seen, mut problems)
+            }
+            .Path { d: _, points: _, close: _, x: _, y: _, paint: _ } => {}
+            .Line { x1: _, y1: _, x2: _, y2: _, arrow: _, paint: _ } => {}
+        }
+    }
+}
+
+priv fn Looker.floor(mut l: Looker, frame: Frame, x: f64, y: f64, half_w: f64, half_h: f64, fill: gasho.g2rusl.tree.Color, opacity: f64) {
+    let color: gasho.g2rusl.tree.Rgb = match fill.rgb(l.theme) {
+        .Some(c) => c
+        .None => { return }
+    }
+    let at = frame_place(frame, x, y)
+    let scale = frame.scale.abs()
+    let mixed = blend(l.under(at.x, at.y), color, opacity)
+    l.floors.push(Floor { at: at, half_w: half_w * scale, half_h: half_h * scale, color: mixed })
+}
+
+/// `{x:.1}` of Rust, for a number of 0 and more that is small: the exact binary value, half to even.
+fn one_decimal(x: f64) -> str {
+    let bits = x.to_bits()
+    let exponent = ((bits >> 52) & 2047).to_i64() - 1075
+    let mantissa = if (bits >> 52) & 2047 == 0 { bits & 4503599627370495 } else { (bits & 4503599627370495) | 4503599627370496 }
+    let tenths: u64 = 0
+    if exponent >= 0 {
+        tenths = (mantissa << exponent.to_u64()) * 10
+    } else {
+        let shift = (0 - exponent).to_u64()
+        if shift < 64 {
+            let full = mantissa * 10
+            let q = full >> shift
+            let rest = full - (q << shift)
+            let half = 1u64 << (shift - 1)
+            tenths = if rest > half || (rest == half && q % 2 == 1) { q + 1 } else { q }
+        }
+    }
+    let a = tenths / 10
+    let b = tenths % 10
+    "$a.$b"
+}
+
+/// Words of `size` in a box: its left, its middle, its width and its height.
+priv fn Looker.words(mut l: Looker, at: Span, text: str, size: f64, left: f64, middle: f64, wide: f64, high: f64, when: str, mut seen: Looked, mut problems: Vec<Problem>) {
+    if text.is_empty() {
+        return
+    }
+    let quoted = clipped(text, QUOTED)
+    let box = Placed { text: text.clone(), left: left, right: left + wide, top: middle - high / 2.0, bottom: middle + high / 2.0 }
+    let width = l.width
+    let height = l.height
+    if box.left < -1.0 || box.right > width + 1.0 || box.top < -1.0 || box.bottom > height + 1.0 {
+        let w = display_f64(width)
+        let h = display_f64(height)
+        looker_say(mut seen, mut problems, "D13", at, "「$quoted」が絵の外にはみ出します（$when）。", "絵は $w×$h です。中に寄せるか、size を小さくします")
+    }
+    let shown = size * std.num.min(SCREEN / width, 1.0)
+    if shown < SMALLEST {
+        let s = one_decimal(shown)
+        looker_say(mut seen, mut problems, "D15", at, "「$quoted」は、幅の狭い画面で文字が小さすぎます（${s}px）。", "Canvas の width を 400 前後にするか、size を上げます")
+    }
+    for i in 0..l.boxes.len() {
+        let across = std.num.min(box.right, l.boxes[i].right) - std.num.max(box.left, l.boxes[i].left)
+        let down = std.num.min(box.bottom, l.boxes[i].bottom) - std.num.max(box.top, l.boxes[i].top)
+        if across > 2.0 && down > 2.0 {
+            let other = clipped(l.boxes[i].text, QUOTED)
+            looker_say(mut seen, mut problems, "D14", at, "「$quoted」と「$other」が重なります（$when）。", "どちらかの x か y をずらします")
+            break
+        }
+    }
+    l.boxes.push(move box)
+}
+
+priv fn Looker.color(l: Looker, at: Span, text: str, fill: gasho.g2rusl.tree.Color, opacity: f64, x: f64, y: f64, when: str, mut seen: Looked, mut problems: Vec<Problem>) {
+    if text.is_empty() {
+        return
+    }
+    let own: gasho.g2rusl.tree.Rgb = match fill.rgb(l.theme) {
+        .Some(c) => c
+        .None => { return }
+    }
+    let below = l.under(x, y)
+    // What is let through is meant to be quiet, but not to be gone.
+    let least = if opacity < 1.0 { 1.4 } else { 3.0 }
+    if contrast(blend(below, own, opacity), below) >= least {
+        return
+    }
+    let roles = l.theme.colors()
+    let hint = if contrast(roles[0], below) > contrast(roles[1], below) {
+        "fill=\"bg\" にします"
+    } else {
+        "fill=\"ink\" にします"
+    }
+    let color = "#".clone()
+    gasho.g2rusl.tree.hex_byte(mut color, below.r)
+    gasho.g2rusl.tree.hex_byte(mut color, below.g)
+    gasho.g2rusl.tree.hex_byte(mut color, below.b)
+    let quoted = clipped(text, QUOTED)
+    looker_say(mut seen, mut problems, "D12", at, "「$quoted」の色が、下の色（$color）と近くて読みにくいです（$when）。", hint)
+}

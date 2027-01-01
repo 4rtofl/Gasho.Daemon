@@ -1,0 +1,1613 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// tests/behavior.rs: what a text does as its values change, and the rules of use that an agent is told of. The helpers
+// of tests/common are here too.
+
+namespace gasho.g2rusl
+
+// ---- tests/common ----------------------------------------------------------------------------------------------------
+
+/// The program of a text without errors.
+fn t_program(source: str) -> Program fails { std.NotFound } {
+    let Checked { program, diagnostics } = check(source)
+    if program.is_none() {
+        for i in 0..diagnostics.len() {
+            let r = diagnostics[i].report()
+            t_note(r)
+        }
+        t_note(source.clone())
+    }
+    program.get()?
+}
+
+fn t_note(text: str) {}
+
+fn t_run(p: Program, mut state: State) -> gasho.g2rusl.tree.Tree fails { Stopped } {
+    p.run(mut state, Now.new())?
+}
+
+/// The tree a text starts with.
+fn t_first(source: str) -> gasho.g2rusl.tree.Tree fails { Stopped, std.NotFound } {
+    let p = t_program(source)?
+    let state = p.start()
+    p.run(mut state, Now.new())?
+}
+
+fn t_codes(checked: Checked, level: Level) -> str {
+    let out: Vec<str> = Vec.new()
+    for i in 0..checked.diagnostics.len() {
+        if checked.diagnostics[i].level == level {
+            out.push(checked.diagnostics[i].code.clone())
+        }
+    }
+    std.text.join(out, " ")
+}
+
+/// The codes of a text's errors, in order.
+fn t_errors(source: str) -> str {
+    t_codes(check(source), Level.Error)
+}
+
+fn t_warnings(source: str) -> str {
+    t_codes(check(source), Level.Warning)
+}
+
+fn t_has(codes: str, code: str) -> bool {
+    let all = codes.split(" ")
+    for i in 0..all.len() {
+        if all[i].clone() == code {
+            return true
+        }
+    }
+    false
+}
+
+/// The Value of this label: its text, and its number.
+fn t_shown(tree: gasho.g2rusl.tree.Tree, label: str) -> str {
+    for i in 0..tree.nodes.len() {
+        match tree.nodes[i].part {
+            .Value(p) => {
+                if p.label == label {
+                    return p.text.clone()
+                }
+            }
+            _ => {}
+        }
+    }
+    "no Value of $label"
+}
+
+fn t_shown_number(tree: gasho.g2rusl.tree.Tree, label: str) -> Option<f64> {
+    for i in 0..tree.nodes.len() {
+        match tree.nodes[i].part {
+            .Value(p) => {
+                if p.label == label {
+                    return p.number
+                }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// A card of `body` after `declarations`.
+fn t_card(declarations: str, body: str) -> str {
+    "$declarations\n<Card title=\"t\">$body</Card>"
+}
+
+/// The text of `{expression}` in a card.
+fn t_text_of(declarations: str, expression: str) -> str fails { Stopped, std.NotFound } {
+    let tree = t_first(t_card(declarations, "<Value label=\"v\" value={$expression} />"))?
+    t_shown(tree, "v")
+}
+
+// ---- behavior --------------------------------------------------------------------------------------------------------
+
+fn t_number(state: State, name: str) -> Option<f64> {
+    state.get(name).and_then() { move v => v.as_number() }
+}
+
+fn t_text(state: State, name: str) -> str {
+    match state.get(name) {
+        .Some(v) => match v {
+            .Text(t) => t.clone()
+            _ => "(not a text)"
+        }
+        .None => "(none)"
+    }
+}
+
+fn t_outcome(r: Result<(), Refused>) -> str {
+    match r {
+        .Ok(_) => "ok"
+        .Err(e) => match e {
+            .Unknown => "unknown"
+            .Kind => "kind"
+            .TooLong => "too long"
+        }
+    }
+}
+
+fn t_set(mut state: State, name: str, value: Value) -> str {
+    t_outcome(try state.set_value(name, value))
+}
+
+fn t_num(mut state: State, name: str, value: f64) -> str {
+    t_set(mut state, name, Value.Number(value))
+}
+
+fn t_str(mut state: State, name: str, value: str) -> str {
+    t_set(mut state, name, Value.text(value))
+}
+
+fn t_flag(mut state: State, name: str, value: bool) -> str {
+    t_set(mut state, name, Value.Flag(value))
+}
+
+fn t_texts(values: Vec<str>) -> Value {
+    let out: Vec<Value> = Vec.new()
+    for v in values {
+        out.push(Value.text(v.clone()))
+    }
+    Value.list(move out) ?? Value.None
+}
+
+fn t_same_value(state: State, name: str, value: Value) -> bool {
+    match state.get(name) {
+        .Some(v) => v.same(value)
+        .None => false
+    }
+}
+
+fn t_state_is(state: State, expected: str) -> bool fails { gasho.json.Bad } {
+    json_differs(gasho.json.parse(expected)?, state.json(), "").is_empty()
+}
+
+fn t_tree_text(tree: gasho.g2rusl.tree.Tree) -> str {
+    gasho.json.write(gasho.g2rusl.tree_json(tree))
+}
+
+const T_ESTIMATE_FILE: str = "../g2rusl/fixtures/good/estimate.g2"
+const T_SEQ_FILE: str = "../g2rusl/fixtures/good/seq.g2"
+const T_SUN_FILE: str = "../g2rusl/fixtures/good/sun.g2"
+const T_LIVE_FILE: str = "../g2rusl/fixtures/good/live.g2"
+
+test "several errors are told at once" {
+    let text = "const runs = 3\nstate plan = \"\"\n<Card title=\"x\">\n  <Buton>a</Buton>\n  <Choice bind={pln} label=\"案\"><Option value=\"a\" /><Option value=\"b\" /></Choice>\n  <Send text=\"はい\" color=\"red\">送る</Send>\n</Card>"
+    let found = t_errors(text)
+    for code in ["S06", "T08", "T10", "T09"] {
+        assert t_has(found, code)
+    }
+    let report = check(text).report()
+    assert report.contains("誤り T10 5:17 「pln」という state がありません。")
+    assert report.contains("plan のことですか")
+}
+
+test "a value reaches what is calculated and the words" {
+    provide { std.sys.SystemFs } {
+        let program = t_program(std.sys.Fs.read_text(T_ESTIMATE_FILE)?)?
+        let state = program.start()
+        let before = t_run(program, mut state)?
+        assert t_shown(before, "今") == "17 時間 30 分"
+        assert t_num(mut state, "prs", 60.0) == "ok"
+        assert t_num(mut state, "drafts", 100.0) == "ok"
+        let after = t_run(program, mut state)?
+        assert t_shown(after, "今") == "35 時間"
+        assert t_shown_number(after, "今") == .Some(126000.0)
+        // The words say what the parts do.
+        let said = describe(after)
+        for i in 0..after.nodes.len() {
+            match after.nodes[i].part {
+                .Value(p) => {
+                    let label = p.label.clone()
+                    let text = p.text.clone()
+                    assert said.contains("$label：$text")
+                }
+                _ => {}
+            }
+        }
+        assert said.contains("1 日の PR の実行：60 回\n")
+        state.reset()
+        let again = t_run(program, mut state)?
+        assert t_tree_text(again) == t_tree_text(before)
+    }
+}
+
+/// The Choice of `options`, a text of `state n`.
+fn t_choice(options: Vec<str>, rest: str) -> str {
+    let all = "".clone()
+    for o in options {
+        all.push("<Option value=\"$o\" />")
+    }
+    t_card("state n = \"\"", "<Choice bind={n} label=\"n\">$all</Choice>$rest<Text>{n}</Text>")
+}
+
+fn t_says(rest: str) -> str {
+    t_warnings(t_choice(["a", "b", "c"], "<Text>{$rest}</Text>"))
+}
+
+test "a ternary that forgets the other choice is warned of" {
+    assert t_says(r#"n == "a" ? "1" : n == "b" ? "2" : "3""#) == "D19"
+    assert t_says(r#""a" == n ? "1" : n == "c" ? "2" : "3""#) == "D19"
+    // Each is asked for, and what is none of them is said.
+    assert t_says(r#"n == "a" ? "1" : n == "b" ? "2" : n == "c" ? "3" : "ほか""#) == ""
+    // Only one is told apart from the others.
+    assert t_says(r#"n == "a" ? "1" : "2""#) == ""
+    // How the chosen one looks: "その他" looks as one that is not chosen.
+    let tone = r#"<Badge tone={n == "a" ? "success" : n == "b" ? "warning" : "danger"}>x</Badge>"#
+    assert t_warnings(t_choice(["a", "b", "c"], tone.clone())) == ""
+    // A Select has no "その他".
+    let select = t_choice(["a", "b"], r#"<Text>{n == "a" ? "1" : "2"}</Text>"#).replace("Choice", "Select")
+    assert t_warnings(select) == ""
+}
+
+test "what is written for other is the value" {
+    let program = t_program(t_choice(["a", "b"], ""))?
+    let state = program.start()
+    let set = try state.set_other("n", "別の案")
+    assert t_outcome(set) == "ok"
+    let tree = t_run(program, mut state)?
+    match tree.nodes[0].part {
+        .Choice(p) => {
+            assert p.takes_other
+            assert p.other == .Some("別の案".clone())
+        }
+        _ => { assert false }
+    }
+    assert describe(tree).ends_with("  ・その他：別の案（今の選択）\n別の案")
+    assert t_state_is(state, r#"{"n":{"other":"別の案"}}"#)?
+}
+
+test "a chosen value that is gone goes back to the first" {
+    for part in ["Select", "Segment"] {
+        let source = t_card(
+            "data all = [\"a\", \"b\", \"c\"]\nstate most = 3\nstate pick = \"a\"\nlet some = all.filter((x, i) => i < most)",
+            "<Slider bind={most} label=\"most\" min={1} max={3} />
+             <$part bind={pick} label=\"pick\"><Each of={some} as=\"x\"><Option value={x} /></Each></$part>
+             <Value label=\"now\" value={pick} />")
+        let program = t_program(source)?
+        let state = program.start()
+        assert t_str(mut state, "pick", "c") == "ok"
+        assert t_shown(t_run(program, mut state)?, "now") == "c"
+        assert t_num(mut state, "most", 2.0) == "ok"
+        // The tree is already of the first value, and so is the state.
+        assert t_shown(t_run(program, mut state)?, "now") == "a"
+        assert t_text(state, "pick") == "a"
+        // It does not come back by itself.
+        assert t_num(mut state, "most", 3.0) == "ok"
+        assert t_shown(t_run(program, mut state)?, "now") == "a"
+    }
+}
+
+/// Whether each Checklist of a tree offers all that is chosen in it.
+fn t_offers_all(tree: gasho.g2rusl.tree.Tree) -> Vec<bool> {
+    let out: Vec<bool> = Vec.new()
+    for i in 0..tree.nodes.len() {
+        match tree.nodes[i].part {
+            .Checklist(p) => {
+                let all = true
+                for j in 0..p.value.len() {
+                    let found = false
+                    for k in 0..p.options.len() {
+                        if p.options[k].value.same(p.value[j]) {
+                            found = true
+                        }
+                    }
+                    all = all && found
+                }
+                out.push(all)
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn t_sent(tree: gasho.g2rusl.tree.Tree) -> str {
+    for i in 0..tree.nodes.len() {
+        match tree.nodes[i].part {
+            .Send(p) => { return p.text.clone() }
+            _ => {}
+        }
+    }
+    "(no Send)"
+}
+
+test "what is gone from a checklist is no longer chosen" {
+    // Whether the person has chosen them or the text has.
+    let firsts: Vec<str> = ["[]", "[\"a\", \"c\"]"]
+    for i in 0..firsts.len() {
+        let chosen = i == 0
+        let first = firsts[i].clone()
+        let program = t_program(t_card(
+            "data all = [\"a\", \"b\", \"c\"]\nstate most = 3\nstate picks = $first\nlet some = all.filter((x, i) => i < most)",
+            r#"<Slider bind={most} label="most" min={1} max={3} />
+             <Checklist bind={picks} label="picks"><Each of={some} as="x"><Option value={x} /></Each></Checklist>
+             <Value label="count" value={count(picks)} />
+             <Send text={`${join(picks)} にします`}>送る</Send>"#))?
+        let state = program.start()
+        if chosen {
+            assert t_set(mut state, "picks", t_texts(["a", "c"])) == "ok"
+        }
+        let tree = t_run(program, mut state)?
+        assert t_shown(tree, "count") == "2"
+        assert t_sent(tree) == "a、c にします"
+        assert t_num(mut state, "most", 2.0) == "ok"
+        // Only what is gone is taken out, from the tree and from the state.
+        let tree = t_run(program, mut state)?
+        assert t_shown(tree, "count") == "1"
+        assert t_sent(tree) == "a にします"
+        assert t_same_value(state, "picks", t_texts(["a"]))
+        // What the person chose does not come back by itself. What the text did is of the text, as long as they leave it.
+        assert t_num(mut state, "most", 3.0) == "ok"
+        let back = if chosen { "a にします" } else { "a、c にします" }
+        assert t_sent(t_run(program, mut state)?) == back
+    }
+}
+
+/// A value is gone when nothing bound to its state offers it: not when it is in another list, on a shape, or left out.
+test "what another part offers is not gone" {
+    let groups = t_card(
+        "data groups = [{ name: \"画面\", of: [\"a\", \"b\"] }, { name: \"API\", of: [\"c\"] }]\nstate picks = []",
+        "<Each of={groups} as=\"g\">
+           <Checklist bind={picks} label={g.name}><Each of={g.of} as=\"x\"><Option value={x} /></Each></Checklist>
+         </Each>
+         <Text>{join(picks)}</Text>")
+    let map = t_card(
+        "state picks = []",
+        "<Checklist bind={picks} label=\"picks\"><Option value=\"a\" /></Checklist>
+         <Canvas width={400} height={200} label=\"l\"><Circle x={99} y={99} r={9} bind={picks} value=\"c\" /></Canvas>
+         <Text>{join(picks)}</Text>")
+    for source in [groups, map] {
+        let program = t_program(source.clone())?
+        let state = program.start()
+        assert t_set(mut state, "picks", t_texts(["a", "c", "x"])) == "ok"
+        let _ = t_run(program, mut state)?
+        assert t_same_value(state, "picks", t_texts(["a", "c"]))
+    }
+
+    let many = t_card(
+        "state picks = []",
+        "<Checklist bind={picks} label=\"n\"><Each of={range(0, 230)} as=\"i\"><Option value={i} /></Each></Checklist><Text>{join(picks)}</Text>")
+    let program = t_program(many)?
+    let state = program.start()
+    let two = Value.list([Value.Number(1.0), Value.Number(220.0)]) ?? Value.None
+    assert t_set(mut state, "picks", two.clone()) == "ok"
+    let _ = t_run(program, mut state)?
+    assert t_same_value(state, "picks", two)
+}
+
+/// So with one value: it goes back to the first only when nothing bound to its state offers it.
+test "what another part offers stays chosen" {
+    for part in ["Select", "Segment", "Choice"] {
+        // A Choice is to have its options written.
+        let options = if part == "Choice" {
+            "<Option value={g.of[0]} /><Option value={g.of[1]} />"
+        } else {
+            "<Each of={g.of} as=\"x\"><Option value={x} /></Each>"
+        }
+        let groups = t_card(
+            "data groups = [{ name: \"画面\", of: [\"a\", \"b\"] }, { name: \"API\", of: [\"c\", \"d\"] }]\nstate pick = \"a\"",
+            "<Each of={groups} as=\"g\"><$part bind={pick} label={g.name}>$options</$part></Each><Text>{pick}</Text>")
+        let map = t_card(
+            "state pick = \"a\"",
+            "<$part bind={pick} label=\"pick\"><Option value=\"a\" /><Option value=\"b\" /></$part>
+             <Canvas width={400} height={200} label=\"l\"><Circle x={99} y={99} r={9} bind={pick} value=\"c\" /></Canvas>
+             <Text>{pick}</Text>")
+        for source in [groups, map] {
+            let program = t_program(source.clone())?
+            let state = program.start()
+            let sets: Vec<str> = ["c", "b", "x"]
+            let kepts: Vec<str> = ["c", "b", "a"]
+            for i in 0..3u64 {
+                let set = sets[i].clone()
+                let kept = kepts[i].clone()
+                assert t_str(mut state, "pick", set) == "ok"
+                let tree = t_run(program, mut state)?
+                assert t_text(state, "pick") == kept
+                assert describe(tree).ends_with("\n$kept")
+            }
+        }
+    }
+}
+
+/// Options may hang on what is chosen, so that taking one out takes out the next: it still settles.
+test "a checklist settles whatever its options hang on" {
+    let source = t_card(
+        "state picks = []",
+        "<Checklist bind={picks} label=\"n\"><Each of={range(0, count(picks) - 1)} as=\"i\"><Option value={i} /></Each></Checklist><Text>{join(picks)}</Text>")
+    let program = t_program(source)?
+    for chosen in 0..40u64 {
+        let state = program.start()
+        let picks: Vec<Value> = Vec.new()
+        for i in 0..chosen {
+            picks.push(Value.Number(i.to_f64()))
+        }
+        assert t_set(mut state, "picks", Value.list(move picks) ?? Value.None) == "ok"
+        let tree = t_run(program, mut state)?
+        let all = t_offers_all(tree)
+        assert all.len() == 1 && all[0]
+        // And it stays as it is.
+        let again = t_run(program, mut state)?
+        assert t_tree_text(again) == t_tree_text(tree)
+    }
+}
+
+/// A range is of numbers, not of places in a drawing: it is not held where a drawing is.
+fn t_ranges(tree: gasho.g2rusl.tree.Tree) -> str {
+    let out: Vec<f64> = Vec.new()
+    match tree.nodes[0].part {
+        .Slider(p) => {
+            out.push(p.min)
+            out.push(p.max)
+            out.push(p.value)
+        }
+        _ => {}
+    }
+    match tree.nodes[1].part {
+        .Step(p) => {
+            out.push(p.min)
+            out.push(p.max)
+            out.push(p.value)
+        }
+        _ => {}
+    }
+    let all: Vec<str> = Vec.new()
+    for n in out {
+        all.push(display_f64(n))
+    }
+    std.text.join(all, " ")
+}
+
+fn t_range_of(max: str) -> str {
+    let slider = "<Slider bind={n} label=\"n\" min={0} max={$max} /><Text>{n}</Text>"
+    t_errors(t_card("state n = 1", slider))
+}
+
+test "a range is as it is written" {
+    let source = t_card(
+        "state yen = 30000000\nstate bytes = -20000000000",
+        "<Slider bind={yen} label=\"yen\" min={0} max={100000000} step={1000000} />
+         <Step bind={bytes} label=\"bytes\" min={-30000000000} max={0} />
+         <Value label=\"now\" value={yen} /><Value label=\"size\" value={bytes} />")
+    let program = t_program(source)?
+    let state = program.start()
+    let tree = t_run(program, mut state)?
+    assert t_ranges(tree) == "0 100000000 30000000 -30000000000 0 -20000000000"
+    assert t_num(mut state, "yen", 100000000.0) == "ok"
+    let tree = t_run(program, mut state)?
+    assert t_ranges(tree).starts_with("0 100000000 100000000 ")
+    assert t_shown_number(tree, "now") == .Some(100000000.0)
+
+    // Beyond the whole numbers there are, it is said, and not held in silence.
+    assert t_range_of("9007199254740991") == ""
+    assert t_range_of("9007199254740994") == "D09"
+    assert t_range_of("1e300") == "D09"
+}
+
+fn t_turned(degrees: str) -> f64 fails { Stopped, std.NotFound } {
+    let shape = "<Rect x={9} y={9} w={9} h={9} rotate={$degrees} />"
+    let tree = t_first(t_card("", "<Canvas width={400} height={200} label=\"l\">$shape</Canvas>"))?
+    match tree.nodes[0].part {
+        .Canvas(canvas) => canvas.shapes[0].rotate
+        _ => 12345.0
+    }
+}
+
+/// A turn is no place either: a clock that has gone on for long still turns.
+test "a turn goes on however far it is" {
+    assert t_turned("720")? == 720.0
+    assert t_turned("360 * 1000000 + 30")? == 30.0
+    assert t_turned("-360 * 1000000 - 30")? == -30.0
+}
+
+fn t_sends(declarations: str, text: str, more: str) -> str {
+    let body = "<Send text=$text>送る</Send>$more"
+    let checked = check(t_card(declarations, body.clone()))
+    for i in 0..checked.diagnostics.len() {
+        if checked.diagnostics[i].code == "D21" && checked.diagnostics[i].hint.is_empty() {
+            return "D21 without a hint"
+        }
+    }
+    t_errors(t_card(declarations, body))
+}
+
+fn t_first_diagnostic_part(source: str, hint: bool) -> str {
+    let checked = check(source)
+    if hint { checked.diagnostics[0].hint.clone() } else { checked.diagnostics[0].message.clone() }
+}
+
+fn t_refused(text: str) -> str {
+    match refused_send(text) {
+        .Some(r) => match r {
+            .Shell => "shell"
+            .Command => "command"
+            .File => "file"
+        }
+        .None => "none"
+    }
+}
+
+/// gasho-daemon runs an input that starts with "!" in the shell, and an agent one that starts with "/" and a name as
+/// its command.
+test "a send does not start a command" {
+    // As it is written: also in what is not shown first.
+    for text in [
+        "\"!ls\"",
+        "\"  !ls\"",
+        "{`!ls`}",
+        r"{` \n!ls`}",
+        "{\"!\" + \"ls\"}",
+        "{1 > 2 ? \"!ls\" : \"はい\"}",
+        "{say}",
+        r"{` ${say}`}",
+        "\"\u{feff}!ls\"",
+        "\"\u{1b}!ls\"",
+        "{`\u{200b}$${say}`}",
+        "\"/compact\"",
+        "\" /model opus\"",
+        "\"\u{feff}/clear\"",
+        r"{`/model ${say}`}",
+        "{\"/\" + \"compact\"}",
+        "{1 > 2 ? \"/clear\" : \"はい\"}",
+    ] {
+        assert t_sends("let say = \"!ls\"", text.clone(), "<Text>{say}</Text>") == "D21"
+    }
+    // How to mend it is told apart.
+    let shell = t_card("", "<Send text=\"!ls\">送る</Send>")
+    let command = t_card("", "<Send text=\"/compact\">送る</Send>")
+    assert t_first_diagnostic_part(shell.clone(), false).contains("「!」")
+    assert t_first_diagnostic_part(command.clone(), false).contains("「/」")
+    assert t_first_diagnostic_part(shell, true) != t_first_diagnostic_part(command, true)
+    let hidden = "state on = false"
+    let shown = "<Checkbox bind={on} label=\"on\" /><If test={on}><Send text=\"!ls\" style=\"secondary\">x</Send></If>"
+    assert t_sends(hidden, "\"はい\"", shown) == "D21"
+    // As a value makes it.
+    let select = "<Select bind={n} label=\"n\"><Option value=\"a\" /><Option value=\"!ls\" /></Select>"
+    assert t_sends("state n = \"a\"", "{n}", select) == "D21"
+    let field = "<Field bind={n} label=\"n\" />"
+    assert t_sends("state n = \"\"", r"{`${n}!ls`}", field.clone()) == "D21"
+    assert t_sends("state n = \"\"", r"{`${n}/compact`}", field) == "D21"
+    let names = "<Select bind={n} label=\"n\"><Option value=\"a/b\" /><Option value=\"clear\" /></Select>"
+    assert t_sends("state n = \"a/b\"", r"{`/${n}`}", names) == "D21"
+    // One said elsewhere, a wide one and a path are words.
+    for text in [
+        "\"ls!\"",
+        "\"！ls\"",
+        r"{`案 !${1}`}",
+        "\"/home/rg/x を見て\"",
+        r#"{`/home${"/rg"}`}"#,
+        "\"案 /compact\"",
+    ] {
+        assert t_sends("", text.clone(), "") == ""
+    }
+
+    // What the person writes is only known when it is sent: the app asks the same.
+    let written = t_card("state n = \"\"", "<Field bind={n} label=\"n\" /><Send text={n}>送る</Send>")
+    let program = t_program(written)?
+    let state = program.start()
+    assert t_str(mut state, "n", "!ls") == "ok"
+    let tree = t_run(program, mut state)?
+    match tree.nodes[1].part {
+        .Send(send) => { assert t_refused(send.text) == "shell" }
+        _ => { assert false }
+    }
+    for text in ["!ls", " \n　!ls", "!"] {
+        assert t_refused(text.clone()) == "shell"
+    }
+    for text in ["", "ls", "a !ls", "！ls", "a\n!ls"] {
+        assert t_refused(text.clone()) == "none"
+    }
+}
+
+/// What is not seen before a "!" or a "/" is dropped on the way (U+FEFF by gasho-daemon, ESC by its paste): all of it is
+/// gone over, however it is mixed.
+test "what is not seen hides no command" {
+    let hidden: Vec<str> = [
+        "\u{feff}",
+        "\u{1b}",
+        "\u{0}",
+        "\u{7f}",
+        "\u{85}",
+        "\u{ad}",
+        "\u{180e}",
+        "\u{200b}",
+        "\u{200f}",
+        "\u{202e}",
+        "\u{2060}",
+        "\u{2064}",
+        " \u{feff}\n\u{1b} \u{200b}\u{3000}\u{ad}\t",
+    ]
+    for i in 0..hidden.len() {
+        let before = hidden[i].clone()
+        let commands: Vec<str> = ["!ls", "/clear", "/model opus"]
+        let whys: Vec<str> = ["shell", "command", "command"]
+        for k in 0..3u64 {
+            let command = commands[k].clone()
+            let text = "$before$command"
+            assert t_refused(text.clone()) == whys[k]
+            // As a value gives it: the check, and the tree.
+            let source = t_card(
+                "state n = \"a\"",
+                "<Select bind={n} label=\"n\"><Option value=\"a\" /><Option value=\"$text\" /></Select><Send text={n}>送る</Send>")
+            if !before.contains("\n") {
+                assert t_errors(source) == "D21"
+            }
+        }
+        // It hides no words either, and is none by itself.
+        let words = "${before}はい"
+        assert t_refused(words) == "none"
+        let program = t_program(t_card("state n = \"\"", "<Field bind={n} label=\"n\" /><Send text={n}>送る</Send>"))?
+        let state = program.start()
+        let typed: Vec<str> = ["", "はい"]
+        for k in 0..2u64 {
+            let sent = typed[k].clone()
+            assert t_str(mut state, "n", "$before$sent") == "ok"
+            let tree = t_run(program, mut state)?
+            match tree.nodes[1].part {
+                .Send(send) => {
+                    assert send.text == sent
+                    assert send.enabled == !sent.is_empty()
+                }
+                _ => { assert false }
+            }
+        }
+    }
+}
+
+/// "/" and a name is a command of the agent's, and a path is not.
+test "a command of the agent is not sent" {
+    for text in [
+        "/clear",
+        "/compact",
+        " /compact ",
+        "/model opus",
+        "/plugin:skill 引数",
+        "/a_b.c-d\n次の行",
+        "/mcp__server__prompt",
+        "/clear　全角の空白",
+        // What the paste drops does not part a name.
+        "/cl\u{1b}ear",
+        "/\u{200b}clear\u{200b}",
+    ] {
+        assert t_refused(text.clone()) == "command"
+    }
+    for text in [
+        "/home/rg/x を見て",
+        "/home/rg",
+        "/",
+        "/ clear",
+        "//",
+        "/clear、と書くと",
+        "案 /clear",
+        "https://example.com",
+        "1/2",
+    ] {
+        assert t_refused(text.clone()) == "none"
+    }
+}
+
+test "a value out of a range that moved goes into it" {
+    let source = t_card(
+        "state most = 10\nstate n = 1",
+        "<Slider bind={most} label=\"most\" min={1} max={10} /><Slider bind={n} label=\"n\" min={0} max={most} />
+         <Value label=\"now\" value={n} />")
+    let program = t_program(source)?
+    let state = program.start()
+    assert t_num(mut state, "n", 8.0) == "ok"
+    assert t_num(mut state, "most", 5.0) == "ok"
+    assert t_shown(t_run(program, mut state)?, "now") == "5"
+    assert t_number(state, "n") == .Some(5.0)
+}
+
+/// The Slider's value and whether it is a guess, the two Values' numbers, and whether the Reset is enabled.
+fn t_seen(program: Program, mut state: State) -> str fails { Stopped } {
+    let tree = t_run(program, mut state)?
+    let value = "(no slider)"
+    let assumed = false
+    match tree.nodes[0].part {
+        .Slider(p) => {
+            value = display_f64(p.value)
+            assumed = p.assumed
+        }
+        _ => {}
+    }
+    let enabled = false
+    match tree.nodes[4].part {
+        .Reset(p) => { enabled = p.enabled }
+        _ => {}
+    }
+    let now: str = display_f64(t_shown_number(tree, "now") ?? -1.0)
+    let twice: str = display_f64(t_shown_number(tree, "twice") ?? -1.0)
+    "$value $now $twice $assumed $enabled"
+}
+
+/// The text's own first value may be out of the range: what is seen is what is calculated with, and the person has
+/// changed nothing.
+test "a first value out of its range is calculated as it is seen" {
+    let source = t_card(
+        "data start = 20\nstate most = 9\nstate n = start\nlet twice = n * 2",
+        "<Slider bind={n} label=\"n\" min={0} max={most} assumed />
+         <Slider bind={most} label=\"most\" min={1} max={30} />
+         <Value label=\"now\" value={n} /><Value label=\"twice\" value={twice} />
+         <Reset>戻す</Reset>")
+    let program = t_program(source)?
+    let state = program.start()
+    assert t_seen(program, mut state)? == "9 9 18 true false"
+    assert t_number(state, "n") == .Some(9.0)
+    // It is no value of the person's: it is not written down, and it is as the text has it where the range takes it.
+    assert t_state_is(state, "{}")?
+    assert t_seen(program, mut state)? == "9 9 18 true false"
+    assert t_num(mut state, "most", 30.0) == "ok"
+    assert t_seen(program, mut state)? == "20 20 40 true true"
+    // One the person sets is theirs, and stays where the range moved it.
+    assert t_num(mut state, "n", 25.0) == "ok"
+    assert t_num(mut state, "most", 12.0) == "ok"
+    assert t_seen(program, mut state)? == "12 12 24 false true"
+    assert t_num(mut state, "most", 30.0) == "ok"
+    assert t_seen(program, mut state)? == "12 12 24 false true"
+    state.reset()
+    assert t_seen(program, mut state)? == "9 9 18 true false"
+}
+
+fn t_slider_check(declarations: str, max: str) -> Checked {
+    let slider = "<Slider bind={n} label=\"n\" min={0} max={$max} /><Text>{n}</Text>"
+    check(t_card(declarations, slider))
+}
+
+fn t_warned_range(declarations: str, max: str) -> bool {
+    let checked = t_slider_check(declarations, max)
+    assert_program(checked)
+    let found: u64 = 0
+    let hints = true
+    for i in 0..checked.diagnostics.len() {
+        if checked.diagnostics[i].code == "D02" {
+            found += 1
+        }
+        if checked.diagnostics[i].hint.is_empty() {
+            hints = false
+        }
+    }
+    found == 1 && hints
+}
+
+fn assert_program(checked: Checked) {
+    if checked.program.is_none() {
+        let r = checked.report()
+        t_note(r)
+    }
+}
+
+/// Where the first value and the range are known, the agent is told.
+test "a first value out of its range is warned of" {
+    assert t_warned_range("data most = 9\nstate n = 20", "most")
+    assert t_warned_range("data start = 20\nstate n = start", "9")
+    assert t_warned_range("let most = 3 * 3\nstate n = 20", "most")
+    assert !t_warned_range("data most = 9\nstate n = 9", "most")
+    // What the app will know is not known yet.
+    let live = "live pr = github(\"4rtofl/Gasho.GPUI#636\")\nlet most = pr.state == \"open\" ? 30 : 9\nstate n = 20"
+    assert !t_warned_range(live, "most")
+    assert t_slider_check(live.clone(), "most").program.is_some()
+    // As it is written, it is an error, as it was.
+    assert t_errors(t_card("state n = 20", "<Slider bind={n} label=\"n\" min={0} max={9} /><Text>{n}</Text>")) == "D02"
+}
+
+/// A function may be written before what it calculates with: what uses it changes with that.
+test "a value changes with all its functions use" {
+    let input = "<Field bind={rate} label=\"rate\" /><Value label=\"total\" value={total} />"
+    for declarations in [
+        "let cost = n => n * rate\nstate rate = 100\nlet total = cost(3)",
+        // Through another function, whichever is first.
+        "let cost = n => each(n) * 1\nlet each = n => n * rate\nstate rate = 100\nlet total = cost(3)",
+        "let each = n => n * rate\nlet cost = n => each(n) * 1\nstate rate = 100\nlet total = cost(3)",
+        "let cost = n => sum([n].map(x => x * now))\nstate rate = 100\nlet now = rate\nlet total = cost(3)",
+    ] {
+        let program = t_program(t_card(declarations.clone(), input.clone()))?
+        let state = program.start()
+        assert t_shown_number(t_run(program, mut state)?, "total") == .Some(300.0)
+        assert t_num(mut state, "rate", 200.0) == "ok"
+        assert t_shown_number(t_run(program, mut state)?, "total") == .Some(600.0)
+    }
+
+    let program = t_program(t_card("let far = n => n * t\nlive t = clock(1)\nlet at = far(2)", "<Value label=\"at\" value={at} />"))?
+    let state = program.start()
+    let now = Now.new()
+    let expecteds: Vec<f64> = [0.0, 6.0]
+    for expected in expecteds {
+        let tree = program.run(mut state, now)?
+        assert t_shown_number(tree, "at") == .Some(expected)
+        assert program.tick(state, mut now, 3.0)?
+    }
+}
+
+fn t_sizes(declarations: str, size: str) -> Vec<str> {
+    let canvas = "<Canvas $size label=\"l\"><Circle x={1} y={1} r={1} /></Canvas>"
+    let scene = "<Scene $size size={10} label=\"l\"><Sphere x={0} y={0} z={0} r={1} /></Scene>"
+    [t_card(declarations, canvas), t_card(declarations, scene)]
+}
+
+fn t_size_of(source: str) -> str fails { Stopped, std.NotFound } {
+    let tree = t_first(source)?
+    match tree.nodes[0].part {
+        .Canvas(p) => {
+            let w = display_f64(p.width)
+            let h = display_f64(p.height)
+            "$w $h"
+        }
+        .Scene(p) => {
+            let w = display_f64(p.width)
+            let h = display_f64(p.height)
+            "$w $h"
+        }
+        _ => "?"
+    }
+}
+
+/// A drawing is no higher than some times its width: a card as high as a thousand screens cannot be scrolled past.
+test "a drawing is not too high" {
+    for source in t_sizes("", "width={1} height={10000}") {
+        assert t_errors(source.clone()) == "D02"
+        let checked = check(source.clone())
+        assert checked.diagnostics[0].message.contains("5 倍")
+        assert checked.diagnostics[0].hint.contains("height")
+    }
+    for source in t_sizes("", "width={400} height={2001}") {
+        assert t_errors(source.clone()) == "D02"
+    }
+    for source in t_sizes("", "width={100} height={500}") {
+        assert t_errors(source.clone()) == ""
+        assert !t_has(t_warnings(source.clone()), "D02")
+    }
+    // One that is calculated is held, and the agent is told.
+    for source in t_sizes("let high = 100 * 100", "width={10} height={high}") {
+        assert t_size_of(source.clone())? == "10 50"
+        assert t_has(t_warnings(source.clone()), "D02")
+    }
+}
+
+fn t_idle(declarations: str, body: str) -> str {
+    let slider = "<Slider bind={n} label=\"n\" min={0} max={9} />"
+    t_errors(t_card(declarations, "$slider$body"))
+}
+
+test "an input that changes nothing is an error" {
+    assert t_idle("state n = 1", "<Text>a</Text>") == "D10"
+    // A value that is calculated and not shown is none.
+    assert t_idle("state n = 1\nlet twice = n * 2", "<Text>a</Text>") == "D10"
+    assert t_idle("state n = 1\nlet twice = n * 2", "<Text>{twice}</Text>") == ""
+    assert t_idle("state n = 1", r"<Send text={`${n}`}>送る</Send>") == ""
+    // Given to a function that only binds it.
+    let given = "state n = 1\nlet f = s => <Slider bind={s} label=\"n\" min={0} max={9} />"
+    assert t_errors(t_card(given, "{f(n)}")) == "D10"
+    assert t_errors(t_card(given.clone(), "{f(n)}<Text>{n}</Text>")) == ""
+}
+
+/// Told to delete what it misspelled, an agent would mend the wrong place.
+test "a name that is misspelled is not called unused" {
+    let slider = "<Slider bind={count} label=\"n\" min={0} max={9} />"
+    let text = t_card("state count = 1", "$slider<Text>{cuont}</Text>")
+    let checked = check(text)
+    assert checked.diagnostics.len() == 1
+    assert checked.diagnostics[0].code == "T01"
+}
+
+fn t_started(text: str, starts: str) -> str {
+    t_warnings(t_choice(["a", "b"], "<Send text={`$${n} $text`}$starts>送る</Send>"))
+}
+
+test "a send that starts work is to have starts" {
+    for work in [
+        "を実装してください。",
+        "を直して",
+        "を消してください。",
+        "で待つようにしてください。",
+        "をマージしてください",
+    ] {
+        assert t_started(work.clone(), "") == "D16"
+        assert t_started(work.clone(), " starts") == ""
+    }
+    for answer in ["で進めてください。", "を確かめました。", "を選びました"] {
+        assert t_started(answer.clone(), "") == ""
+    }
+}
+
+test "a ticket is of the whole text" {
+    provide { std.sys.SystemFs } {
+        let sun = std.sys.Fs.read_text(T_SUN_FILE)?
+        let copy = sun.clone()
+        assert ticket(sun.clone()) == ticket(copy)
+        let seen: Set<str> = Set.new()
+        let _ = seen.insert(ticket(sun.clone()))
+        // One letter less, one more, or another: each is another text.
+        let at: u64 = 0
+        while at < sun.len() {
+            let end = at + 1
+            while end < sun.len() && (sun.byte(end).to_u64() & 192) == 128 {
+                end += 1
+            }
+            let before = sun[0..at].clone()
+            let after = sun[end..sun.len()].clone()
+            let c = sun[at..end].clone()
+            if c != " " {
+                assert seen.insert(ticket("$before$c $after"))
+            }
+            assert ticket("$before$after") != ticket(sun.clone())
+            assert ticket("$before~$after") != ticket(sun.clone())
+            at = end
+        }
+        assert ticket("a") != ticket("a\n")
+        let made = ticket("")
+        assert made.len() == 6
+        for i in 0..made.len() {
+            let c = made.byte(i)
+            assert (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+        }
+    }
+}
+
+fn t_at_day(program: Program, day: f64) -> gasho.g2rusl.tree.Tree fails { Stopped } {
+    let now = Now.new()
+    let _ = now.clocks.put("day".clone(), day)
+    let state = program.start()
+    program.run(mut state, now)?
+}
+
+fn t_heard(program: Program, sound: f64) -> str fails { Stopped } {
+    let state = program.start()
+    let _ = t_flag(mut state, "playing", true)
+    let now = Now.new()
+    now.sound = sound
+    t_tree_text(program.run(mut state, now)?)
+}
+
+test "the same time makes the same tree" {
+    provide { std.sys.SystemFs } {
+        let sun = t_program(std.sys.Fs.read_text(T_SUN_FILE)?)?
+        let days: Vec<f64> = [0.0, 1.5, 365.0, 1000000.0]
+        for day in days {
+            assert t_tree_text(t_at_day(sun, day)?) == t_tree_text(t_at_day(sun, day)?)
+        }
+        assert t_tree_text(t_at_day(sun, 0.0)?) != t_tree_text(t_at_day(sun, 1.5)?)
+        assert describe(t_at_day(sun, 365.4)?).contains("365 日たった")
+
+        let seq = t_program(std.sys.Fs.read_text(T_SEQ_FILE)?)?
+        assert t_heard(seq, 0.3)? == t_heard(seq, 0.3)?
+        assert t_heard(seq, 0.0)? != t_heard(seq, 0.3)?
+    }
+}
+
+test "a clock goes as fast as the text says" {
+    provide { std.sys.SystemFs } {
+        let program = t_program(std.sys.Fs.read_text(T_SUN_FILE)?)?
+        let state = program.start()
+        let now = Now.new()
+        assert program.tick(state, mut now, 0.5)?
+        assert now.clocks.lookup("day") == .Some(15.0)
+        assert t_num(mut state, "speed", 100.0) == "ok"
+        assert program.tick(state, mut now, 0.1)?
+        assert now.clocks.lookup("day") == .Some(25.0)
+        // Stopped, there is nothing to draw again.
+        assert t_flag(mut state, "moving", false) == "ok"
+        assert !program.tick(state, mut now, 1.0)?
+        assert now.clocks.lookup("day") == .Some(25.0)
+    }
+}
+
+test "values are set as the state has them" {
+    let source = t_card(
+        "state n = 1\nstate t = \"\"\nstate on = false\nstate all = [\"a\"]",
+        "<Field bind={n} label=\"n\" /><Field bind={t} label=\"t\" /><Checkbox bind={on} label=\"on\" />
+         <Checklist bind={all} label=\"all\"><Option value=\"a\" /><Option value=\"b\" /></Checklist>
+         <Text>{n}{t}{on}{join(all)}</Text>")
+    let program = t_program(source)?
+    let state = program.start()
+    // A field of a number gives what is typed.
+    assert t_str(mut state, "n", " 12.5 ") == "ok"
+    assert t_number(state, "n") == .Some(12.5)
+    for wrong in ["", "x", "1,000", "inf", "NaN"] {
+        assert t_str(mut state, "n", wrong.clone()) == "kind"
+    }
+    assert t_flag(mut state, "n", true) == "kind"
+    assert t_number(state, "n") == .Some(12.5)
+    assert t_num(mut state, "t", 1.0) == "kind"
+    assert t_str(mut state, "t", "x".repeat(20000)) == "too long"
+    assert t_num(mut state, "none", 1.0) == "unknown"
+    let other = try state.set_other("t", "x")
+    assert t_outcome(other) == "kind"
+    // What is pressed: a list takes it in and out, and a flag turns.
+    let pressed = try state.press("all", Value.text("b"))
+    assert t_outcome(pressed) == "ok"
+    let pressed = try state.press("all", Value.text("a"))
+    assert t_outcome(pressed) == "ok"
+    assert t_same_value(state, "all", t_texts(["b"]))
+    let pressed = try state.press("on", Value.Flag(true))
+    assert t_outcome(pressed) == "ok"
+    assert t_same_value(state, "on", Value.Flag(true))
+    let pressed = try state.press("on", Value.Flag(true))
+    assert t_outcome(pressed) == "ok"
+    assert t_same_value(state, "on", Value.Flag(false))
+    let tree = t_run(program, mut state)?
+    assert describe(tree).ends_with("12.5いいえb")
+}
+
+test "a state is written down and read back" {
+    let source = t_card(
+        "state n = 1\nstate plan = \"\"\nstate all = []\nstate on = true",
+        "<Slider bind={n} label=\"n\" min={0} max={9} />
+         <Choice bind={plan} label=\"p\"><Option value=\"a\" /><Option value=\"b\" /></Choice>
+         <Checklist bind={all} label=\"all\"><Option value=\"a\" /><Option value={2} /></Checklist>
+         <Checkbox bind={on} label=\"on\" /><Text>{n}{plan}{join(all)}{on}</Text>")
+    let program = t_program(source)?
+    let state = program.start()
+    assert t_state_is(state, "{}")?
+    assert t_num(mut state, "n", 4.0) == "ok"
+    let other = try state.set_other("plan", "c")
+    assert t_outcome(other) == "ok"
+    assert t_set(mut state, "all", Value.list([Value.text("a"), Value.Number(2.0)]) ?? Value.None) == "ok"
+    assert t_flag(mut state, "on", false) == "ok"
+    let saved = state.json()
+    assert t_state_is(state, r#"{"n":4,"plan":{"other":"c"},"all":["a",2],"on":false}"#)?
+    let back = program.restore(saved)
+    assert json_differs(saved, back.json(), "").is_empty()
+    assert t_tree_text(t_run(program, mut back)?) == t_tree_text(t_run(program, mut state)?)
+
+    // What is written down is not trusted: what is not this text's is as it is first.
+    let long = "x".repeat(20000)
+    let ones = "1,".repeat(1000)
+    for wrong in [
+        "null".clone(),
+        "[1]".clone(),
+        r#"{"n":"4"}"#.clone(),
+        r#"{"n":10}"#.clone(),
+        r#"{"n":-1}"#.clone(),
+        r#"{"n":{"other":4}}"#.clone(),
+        r#"{"plan":1}"#.clone(),
+        r#"{"plan":{"other":1}}"#.clone(),
+        "{\"plan\":\"$long\"}",
+        "{\"plan\":{\"other\":\"$long\"}}",
+        r#"{"all":"a"}"#.clone(),
+        r#"{"all":[["a"]]}"#.clone(),
+        "{\"all\":[${ones}1]}",
+        r#"{"on":1}"#.clone(),
+        r#"{"on":{"other":"x"}}"#.clone(),
+        r#"{"nothing":1}"#.clone(),
+    ] {
+        let state = program.restore(gasho.json.parse(wrong)?)
+        assert t_state_is(state, "{}")?
+    }
+    // The rest of it is kept.
+    let state = program.restore(gasho.json.parse(r#"{"n":99,"plan":"b"}"#)?)
+    assert t_number(state, "n") == .Some(1.0)
+    assert t_text(state, "plan") == "b"
+}
+
+/// The app may hold the values of the text before this one.
+test "the state of another text gives what it has" {
+    let slider = "<Slider bind={n} label=\"n\" min={0} max={9} /><Text>{n}</Text>"
+    let old = t_program(t_card("state gone = 1\nstate n = 1", "<Field bind={gone} label=\"g\" /><Text>{gone}</Text>$slider"))?
+    let new = t_program(t_card("state n = 1", slider))?
+    let state = old.start()
+    assert t_num(mut state, "gone", 5.0) == "ok"
+    assert t_num(mut state, "n", 7.0) == "ok"
+    let _ = t_run(new, mut state)?
+    assert t_number(state, "n") == .Some(7.0)
+    assert state.get("gone").is_none()
+}
+
+fn t_lives(program: Program) -> str {
+    let lives = program.lives()
+    let out: Vec<str> = Vec.new()
+    for i in 0..lives.len() {
+        match lives[i] {
+            .Github(to) => out.push("github $to")
+            .Session => out.push("session".clone())
+        }
+    }
+    std.text.join(out, ",")
+}
+
+test "what a text reads is known before it is run" {
+    provide { std.sys.SystemFs } {
+        let live = t_program(std.sys.Fs.read_text(T_LIVE_FILE)?)?
+        assert t_lives(live) == "github 4rtofl/Gasho.GPUI#636"
+        let session = t_program(t_card("live s = session()", "<Text>{s.title}</Text>"))?
+        assert t_lives(session) == "session"
+        assert session.kind() == Kind.Live
+        assert t_program(std.sys.Fs.read_text(T_ESTIMATE_FILE)?)?.kind() == Kind.Dynamic
+        assert t_program(t_card("", "<Text>a</Text>"))?.kind() == Kind.Static
+        // What is not known yet is nothing, and is said so.
+        assert describe(t_first(t_card("live s = session()", "<Text>{s.stepsDone / s.stepsTotal}</Text>"))?).ends_with("—")
+    }
+}
+
+/// Where JavaScript's numbers would have the screen say NaN, Infinity or undefined, or a row of digits, there is
+/// nothing ("—") or the number as it is written. These are decided here, and stay.
+test "numbers have an answer or none" {
+    let none = "data a = { b: 1 }\ndata l = [1, 2, 3]\ndata e = []"
+    for nothing in [
+        "1 / 0",
+        "-1 / 0",
+        "0 / 0",
+        "5 % 0",
+        "a.b / (a.b - 1)",
+        "l[9]",
+        "l[0.5]",
+        "l[-1]",
+        "avg(e)",
+        "min(e)",
+        "max(e)",
+        "pow(0 - 8, 0.5)",
+        "pow(10, 400)",
+        "1e308 * 10",
+        "l[9] + 1",
+        "round(l[9])",
+        "mix(1, l[9], 0.5)",
+        "clamp(l[9], 0, 1)",
+        "null",
+    ] {
+        assert t_text_of(none.clone(), nothing.clone())? == "—"
+    }
+    let cases: Vec<str> = [
+        "0.1 + 0.2", "0.3",
+        "-7 % 3", "-1",
+        "round(1.005, 2)", "1.01",
+        "round(-2.5)", "-3",
+        "round(1234, -2)", "1,200",
+        "cos(90)", "0",
+        "sin(30)", "0.5",
+        "sin(360 * 1000 + 90)", "1",
+        "sqrt(-4)", "0",
+        "0 * -1", "0",
+        "sum([1, null, 2])", "3",
+        "avg([1, null, 2])", "1.5",
+        "min(l)", "1",
+        "max(1, 5, 2)", "5",
+        "count(e)", "0",
+        "count(\"\")", "0",
+        "clamp(5, 0, 1)", "1",
+        "range(0, 1, 0.1)[3]", "0.3",
+        "count(range(0, 1, 0.1))", "10",
+        "count(range(5, 0, -1))", "5",
+        "count(range(0, 5, 0))", "0",
+        "\"👨a\".length", "2",
+        "null.length", "0",
+        "\"a\" + 1234.5", "a1,234.5",
+        r"`${null}`", "—",
+        r"`${[1, 2]}`", "1、2",
+        "e ? \"ある\" : \"無い\"", "無い",
+        "l[9] > 0", "いいえ",
+        "l[9] < 0", "いいえ",
+        "[1, [2]] == [1, [2]]", "はい",
+        "({ a: 1, b: 2 }) == ({ b: 2, a: 1 })", "はい",
+        "1 == null", "いいえ",
+        "e || 3", "3",
+        "0 || \"x\"", "x",
+        "1 && 2", "2",
+        "1 + 2 * 3 - 4 / 2", "5",
+        "(1 + 2) * 3", "9",
+        "10 - 2 - 3", "5",
+        "1 ? 2 ? 3 : 4 : 5", "3",
+        "range(0, 3).scan(1, (s, i) => s * 2 + i)[3]", "12",
+        "includes(l, 2)", "はい",
+        "includes(\"abc\", \"bc\")", "はい",
+        "format(3661, \"duration\")", "1 時間 1 分",
+    ]
+    let wrong: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < cases.len() {
+        let expression = cases[i].clone()
+        let expected = cases[i + 1].clone()
+        let got = t_text_of(none.clone(), expression.clone())?
+        if got != expected {
+            wrong.push("$expression: expected $expected, got $got")
+        }
+        i += 2
+    }
+    provide { std.sys.SystemStdio } {
+        assert report_wrong(wrong) == 0
+    }
+}
+
+fn t_labels(tree: gasho.g2rusl.tree.Tree) -> str {
+    let out: Vec<str> = Vec.new()
+    match tree.nodes[0].part {
+        .Canvas(canvas) => {
+            for i in 0..canvas.shapes.len() {
+                match canvas.shapes[i].form {
+                    .Label { x: _, y: _, size: _, align: _, weight: _, fill: _, text } => out.push(text.clone())
+                    .Tag { x: _, y: _, text } => out.push(text.clone())
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    std.text.join(out, " ")
+}
+
+/// A function sees what is given to it and the declarations, and not the names where it is called.
+test "names are of where they are written" {
+    let source = t_card(
+        r"data x = 1
+let f = y => x * 10 + y
+let tag = (n, at) => <Tag x={at} y={20}>{`${n}${x}`}</Tag>",
+        "<Canvas width={400} height={40} label=\"l\"><Each of={[5, 6]} as=\"x\">{tag(f(x), 100 + x_index * 100)}</Each></Canvas>")
+    assert t_labels(t_first(source)?) == "151 161"
+}
+
+fn t_link_kind(href: str) -> str fails { Stopped, std.NotFound } {
+    let tree = t_first(t_card("data h = \"$href\"", "<Link href={h}>x</Link>"))?
+    match tree.nodes[0].part {
+        .Link(_) => "link"
+        .Text(_) => "text"
+        _ => "?"
+    }
+}
+
+test "a link that is calculated is only https" {
+    assert t_link_kind("https://a.b")? == "link"
+    for wrong in ["", "http://a.b", "javascript:1", "https://", "https://a.b c"] {
+        assert t_link_kind(wrong.clone())? == "text"
+    }
+}
+
+fn t_twice(count: u64, input: str) -> str {
+    let each = "<Each of={range(1, $count + 1)} as=\"i\">$input</Each>"
+    t_errors(t_card("state n = 1\nstate on = false", "$each<Text>{n}{on}</Text>"))
+}
+
+/// An input a repetition or a function shows twice is two inputs of one state, which would pull it apart.
+test "an input is shown once" {
+    for input in [
+        "<Slider bind={n} label=\"n\" min={0} max={i * 10} />",
+        "<Step bind={n} label=\"n\" min={0} max={9} />",
+        "<Field bind={n} label=\"n\" />",
+        "<Checkbox bind={on} label=\"on\" />",
+    ] {
+        assert t_twice(1, input.clone()) == ""
+        assert t_twice(2, input.clone()) == "T10"
+    }
+    let part = "state n = 1\nlet part = (s, most) => <Slider bind={s} label=\"n\" min={0} max={most} />"
+    let shown = t_card(part, "<Each of={[5, 9]} as=\"m\">{part(n, m)}</Each><Text>{n}</Text>")
+    assert t_errors(shown) == "T10"
+}
+
+fn t_option_of(first: str, options: str) -> str {
+    let select = "<Select bind={n} label=\"n\">$options</Select><Text>{n}</Text>"
+    t_errors(t_card("state n = $first", select))
+}
+
+/// The Send's text, once the Select's value is one of its options.
+fn t_chosen_sent(program: Program, mut state: State) -> str fails { Stopped } {
+    let tree = t_run(program, mut state)?
+    let found = false
+    match tree.nodes[1].part {
+        .Select(select) => {
+            for i in 0..select.options.len() {
+                if select.options[i].value.same(select.value) {
+                    found = true
+                }
+            }
+        }
+        _ => {}
+    }
+    if !found {
+        return "the chosen value is no option"
+    }
+    match tree.nodes[3].part {
+        .Send(send) => send.text.clone()
+        _ => "(no send)"
+    }
+}
+
+/// What is chosen is one of what is seen: a first value that is no option is an error, and one that is gone with the
+/// first is the first option there is.
+test "a chosen value is an option" {
+    let numbers = "<Option value={1} /><Option value={2} />"
+    let each = "<Each of={[\"a\", \"b\"]} as=\"x\"><Option value={x} /></Each>"
+    assert t_option_of("5", numbers.clone()) == "D03"
+    assert t_option_of("2", numbers) == ""
+    assert t_option_of("\"c\"", each.clone()) == "D03"
+    assert t_option_of("\"b\"", each.clone()) == ""
+    // Nothing chosen yet, and one that is left out.
+    assert t_option_of("\"\"", each) == ""
+    assert t_option_of("220", "<Each of={range(0, 230)} as=\"i\"><Option value={i} /></Each>") == ""
+    // What the app will know is not known yet.
+    let live = t_card(
+        "live pr = github(\"4rtofl/Gasho.GPUI#636\")\nstate n = \"b\"",
+        "<Select bind={n} label=\"n\"><Each of={pr.state == \"open\" ? [\"a\", \"b\"] : [\"a\"]} as=\"x\"><Option value={x} /></Each></Select><Text>{n}</Text>")
+    assert t_errors(live) == ""
+
+    let source = t_card(
+        "data all = [{ color: \"赤\", sizes: [\"S\", \"M\"] }, { color: \"青\", sizes: [\"L\", \"XL\"] }]
+         state color = \"赤\"
+         state size = \"S\"
+         let some = all.filter(a => a.color == color)[0].sizes",
+        r#"<Segment bind={color} label="color"><Option value="赤" /><Option value="青" /></Segment>
+         <Select bind={size} label="size"><Each of={some} as="x"><Option value={x} /></Each></Select>
+         <Reset>戻す</Reset>
+         <Send text={`${color}の${size}にします`}>送る</Send>"#)
+    let program = t_program(source)?
+    for chosen in [false, true] {
+        let state = program.start()
+        if chosen {
+            assert t_str(mut state, "size", "M") == "ok"
+        }
+        let size = if chosen { "M" } else { "S" }
+        assert t_chosen_sent(program, mut state)? == "赤の${size}にします"
+        assert t_str(mut state, "color", "青") == "ok"
+        assert t_chosen_sent(program, mut state)? == "青のLにします"
+        assert t_str(mut state, "size", "XL") == "ok"
+        assert t_chosen_sent(program, mut state)? == "青のXLにします"
+        assert t_str(mut state, "color", "赤") == "ok"
+        assert t_chosen_sent(program, mut state)? == "赤のSにします"
+    }
+}
+
+fn t_bound_to(first: str, input: str) -> str {
+    t_errors(t_card(
+        "data rows = [{ n: 1 }]\ndata mixed = [1, \"a\"]\nstate n = $first",
+        "$input<Text>{n}</Text><Text>{count(rows)}{count(mixed)}</Text>"))
+}
+
+/// An input shows the value it changes: a state without one, or with one of another kind, is none to bind it to.
+test "an input is bound to a value" {
+    let slider = "<Slider bind={n} label=\"n\" min={0} max={9} />"
+    for input in [
+        "<Slider bind={n} label=\"n\" min={0} max={9} />",
+        "<Checklist bind={n} label=\"n\"><Option value=\"a\" /></Checklist>",
+        "<Select bind={n} label=\"n\"><Option value=\"a\" /></Select>",
+        "<Field bind={n} label=\"n\" />",
+        "<Checkbox bind={n} label=\"n\" />",
+    ] {
+        assert t_bound_to("null", input.clone()) == "T10"
+        assert t_bound_to("rows[3].n", input.clone()) == "T10"
+    }
+    assert t_bound_to("mixed[1]", slider.clone()) == "T10"
+    assert t_bound_to("rows[0].n", slider) == ""
+    // A shape is pressed: nothing is before that.
+    let circle = "<Canvas width={400} height={200} label=\"l\"><Circle x={9} y={9} r={9} bind={n} value=\"a\" /></Canvas>"
+    assert t_bound_to("null", circle) == ""
+}
+
+fn t_pull(state: str, comments: f64) -> Now {
+    let now = Now.new()
+    let pull = Github.new()
+    pull.state = .Some(state.clone())
+    pull.comments = .Some(comments)
+    let _ = now.github.put("4rtofl/Gasho.GPUI#636".clone(), move pull)
+    now
+}
+
+/// Until the app has read what is live, a range and the options may not be what they will be: the person's values are
+/// drawn within them, and kept as they are.
+test "a value is kept until what is live is read" {
+    let program = t_program(t_card(
+        "live pr = github(\"4rtofl/Gasho.GPUI#636\")
+         state n = 1
+         state pick = \"a\"
+         state picks = []
+         let some = pr.state == \"open\" ? [\"a\", \"b\"] : [\"a\"]",
+        "<Slider bind={n} label=\"n\" min={0} max={pr.comments} />
+         <Select bind={pick} label=\"pick\"><Each of={some} as=\"x\"><Option value={x} /></Each></Select>
+         <Checklist bind={picks} label=\"picks\"><Each of={some} as=\"x\"><Option value={x} /></Each></Checklist>
+         <Value label=\"n\" value={n} /><Text>{pick}{join(picks)}</Text>"))?
+    let saved = r#"{"n":30,"pick":"b","picks":["a","b"]}"#
+    let state = program.restore(gasho.json.parse(saved)?)
+    let nothing = Now.new()
+    let tree = program.run(mut state, nothing)?
+    assert t_state_is(state, saved.clone())?
+    // What is seen is still what is calculated with.
+    match tree.nodes[0].part {
+        .Slider(slider) => { assert t_shown_number(tree, "n") == .Some(slider.value) }
+        _ => { assert false }
+    }
+    let open = t_pull("open", 50.0)
+    let tree = program.run(mut state, open)?
+    assert t_shown_number(tree, "n") == .Some(30.0)
+    assert t_state_is(state, saved)?
+    // Once it is read, they are what it takes.
+    let closed = t_pull("closed", 20.0)
+    let _ = program.run(mut state, closed)?
+    assert t_state_is(state, r#"{"n":20,"picks":["a"]}"#)?
+}
+
+/// Ranges that hang on one another settle all the way, however many they are.
+test "ranges settle through one another" {
+    let count: u64 = 30
+    let declarations = "state n0 = 100\n".clone()
+    let sliders = "<Slider bind={n0} label=\"n0\" min={0} max={100} />".clone()
+    for i in 1..count {
+        let before = i - 1
+        declarations.push("state n$i = 100\n")
+        sliders.push("<Slider bind={n$i} label=\"n$i\" min={0} max={n$before} /><Value label=\"v$i\" value={n$i} />")
+    }
+    let program = t_program(t_card(declarations, sliders))?
+    let state = program.start()
+    for i in 1..count {
+        assert t_num(mut state, "n$i", 90.0) == "ok"
+    }
+    assert t_num(mut state, "n0", 7.0) == "ok"
+    let tree = t_run(program, mut state)?
+    for i in 1..count {
+        assert t_shown_number(tree, "v$i") == .Some(7.0)
+        assert t_number(state, "n$i") == .Some(7.0)
+    }
+}
+
+/// The check tries what the person may press and turn on, not only what they choose and slide.
+test "what only shows when it is pressed is found" {
+    let says = "data says = [\"はい\", \"!ls\"]\nstate on = false\nstate n = 0\nstate picks = []\n"
+    let more = "<Text>{on}{n}{count(picks)}</Text>"
+    let checkbox = "<Checkbox bind={on} label=\"on\" />"
+    let canvas = "<Canvas width={400} height={200} label=\"l\"><Circle x={9} y={9} r={9} bind={n} value={1} /></Canvas>"
+    let list = "<Checklist bind={picks} label=\"p\"><Option value=\"a\" /></Checklist>"
+    let play = "<Play bind={on} label=\"on\" />"
+    let inputs: Vec<str> = [checkbox.clone(), canvas, list, play.clone(), play]
+    let indexes: Vec<str> = ["on ? 1 : 0", "n", "count(picks)", "on ? 1 : 0", "t > 2 ? 1 : 0"]
+    for i in 0..inputs.len() {
+        let input = inputs[i].clone()
+        let index = indexes[i].clone()
+        let declarations = "${says}live t = clock(on ? 1 : 0)"
+        let send = "<Send text={says[$index]}>送る</Send><Text>{t}</Text>"
+        let source = t_card(declarations, "$input$send$more")
+        assert t_errors(source) == "D21"
+    }
+    let on = "state on = false"
+    assert t_errors(t_card(on.clone(), "$checkbox<If test={on}><Text>{count(range(0, 1e9))}</Text></If>")) == "D09"
+    assert t_warnings(t_card(on, "$checkbox<If test={on}><Each of={range(0, 210)} as=\"i\"><Badge>a</Badge></Each></If>")) == "D18"
+    // Turned off as well as on.
+    let off = t_card("state on = true", "$checkbox<If test={!on}><Text>{count(range(0, 1e9))}</Text></If>")
+    assert t_errors(off) == "D09"
+}
+
+fn t_option_count(tree: gasho.g2rusl.tree.Tree) -> u64 {
+    match tree.nodes[1].part {
+        .Select(p) => p.options.len()
+        .Segment(p) => p.options.len()
+        .Choice(p) => p.options.len()
+        .Checklist(p) => p.options.len()
+        _ => 999
+    }
+}
+
+fn t_optioned(part: str, options: str) -> str {
+    let first = if part == "Checklist" { "[]" } else { "\"\"" }
+    let input = "<$part bind={pick} label=\"pick\">$options</$part>"
+    t_card("state on = false\nstate pick = $first", "<Checkbox bind={on} label=\"on\" />$input<Text>{join([pick])}{on}</Text>")
+}
+
+fn t_each_option(count: u64) -> str {
+    "<Each of={range(0, $count)} as=\"i\"><Option value={`a$${i}`} /></Each>"
+}
+
+/// Options are repeated and told apart as any part is. How many a Choice has is what is seen of it.
+test "options are repeated and shown on a condition" {
+    for part in ["Select", "Segment", "Choice", "Checklist"] {
+        let source = t_optioned(part.clone(), "<Option value=\"a\" /><Option value=\"b\" /><If test={on}><Option value=\"c\" /></If>")
+        assert t_errors(source.clone()) == ""
+        let program = t_program(source)?
+        let state = program.start()
+        assert t_option_count(t_run(program, mut state)?) == 2
+        assert t_flag(mut state, "on", true) == "ok"
+        assert t_option_count(t_run(program, mut state)?) == 3
+
+        assert t_errors(t_optioned(part.clone(), t_each_option(3))) == ""
+        let few = if part == "Choice" { "D03" } else { "" }
+        assert t_errors(t_optioned(part.clone(), t_each_option(1))) == few
+        assert t_errors(t_optioned(part.clone(), t_each_option(6))) == few
+        let hidden = "<Option value=\"a\" /><If test={!on}><Option value=\"b\" /></If>"
+        assert t_errors(t_optioned(part.clone(), hidden)) == few
+    }
+}
+
+/// The figures' titles and rows, each checked to be at its tag.
+fn t_titles(program: Program, source: str, now: Now) -> str {
+    let figures = program.figures(now)
+    let out: Vec<str> = Vec.new()
+    for i in 0..figures.len() {
+        let rest = source[figures[i].at..source.len()].clone()
+        if !rest.starts_with("<DonutChart ") {
+            return "not at the tag"
+        }
+        let title: str = figures[i].json.str_at("title") ?? "".clone()
+        let end: u64 = rest.find("/>") ?? rest.len()
+        let tag = rest[0..end].clone()
+        if !tag.contains("title=\"$title\"") {
+            return "another tag"
+        }
+        let rows: u64 = 0
+        if figures[i].json.get("data") is .Some(d) {
+            match d {
+                .Arr(all) => { rows = all.len() }
+                _ => {}
+            }
+        }
+        out.push("$title:$rows")
+    }
+    std.text.join(out, " ")
+}
+
+fn t_chart(label: str, data: str) -> str {
+    "<DonutChart source=\"s\" title=\"$label\" data={$data} />"
+}
+
+/// The figures a text shows with the values the check tries, each with its place: gasho-daemon checks what is in them.
+test "the figures of a text are told with their places" {
+    let rows = "[{ label: \"a\", value: 1 }, { label: \"b\", value: 2 }, { label: \"c\", value: 3 }, { label: \"d\", value: 4 }]"
+    let first = t_chart("first", "rows")
+    let hidden = t_chart("hidden", "rows")
+    let each = t_chart("each", "pr.state == \"open\" ? rows : []")
+    let source = t_card(
+        "data rows = $rows\nstate on = false\nlive pr = github(\"4rtofl/Gasho.GPUI#636\")",
+        "<Checkbox bind={on} label=\"on\" />$first<If test={on}>$hidden</If><Each of={[1, 2]} as=\"i\">$each</Each>")
+    let program = t_program(source.clone())?
+    let none = Now.new()
+    assert t_titles(program, source.clone(), none) == "first:4 each:0 hidden:4"
+    let now = Now.new()
+    let pull = Github.new()
+    pull.state = .Some("open".clone())
+    let _ = now.github.put("4rtofl/Gasho.GPUI#636".clone(), move pull)
+    assert t_titles(program, source, now) == "first:4 each:4 hidden:4"
+}
+
+/// The agent reads the file an "@" names, wherever it is in what is sent: a card reaches none.
+test "a file is not named to the agent" {
+    let named: Vec<str> = [
+        "@src/main.rs",
+        " @a",
+        "案 @~/.ssh/config",
+        "案\n@a を見て",
+        "案\u{3000}@a",
+        "案\u{200b}@a",
+        "案\u{1b}@a",
+        "\u{feff}@a",
+        "@server:uri",
+        "@agent-x",
+        "@types/node",
+        "@@a",
+        "a@example.com と @a",
+        "@\u{1b}a",
+        "@\"a b\"",
+        "見て@\"a b\"",
+        "見て@\u{1b}\"a b\"",
+    ]
+    for i in 0..named.len() {
+        let text = named[i].clone()
+        assert t_refused(text.clone()) == "file"
+        let source = t_card("", "<Send text={`$text`}>送る</Send>")
+        assert t_errors(source) == "D21"
+    }
+    let words: Vec<str> = [
+        "a@example.com",
+        "見て@src",
+        "＠src",
+        "案 ＠src",
+        "@",
+        "案 @",
+        "@ のあと",
+        "案 @\u{3000}a",
+        "@\n",
+    ]
+    for i in 0..words.len() {
+        let text = words[i].clone()
+        assert t_refused(text.clone()) == "none"
+        let source = t_card("", "<Send text={`$text`}>送る</Send>")
+        assert t_errors(source) == ""
+    }
+    // As a value makes it.
+    let select = "<Select bind={n} label=\"n\"><Option value=\"a\" /><Option value=\"@b\" /></Select>"
+    let source = t_card("state n = \"a\"", "$select<Send text={`案 $${n}`}>送る</Send>")
+    assert t_errors(source) == "D21"
+    // How to mend it is told apart.
+    let file = t_card("", "<Send text=\"@a\">送る</Send>")
+    assert t_first_diagnostic_part(file.clone(), false).contains("「@」")
+    let hint = t_first_diagnostic_part(file, true)
+    for other in ["!ls", "/clear"] {
+        let source = t_card("", "<Send text=\"$other\">送る</Send>")
+        assert t_first_diagnostic_part(source, true) != hint
+    }
+}

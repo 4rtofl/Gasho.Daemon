@@ -1,0 +1,1604 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// types.rs: the checks of a text that is read: its names, its types, and the rules of its parts. Nothing is calculated
+// here; what only shows when it is, `program.blood` tries.
+
+namespace gasho.g2rusl
+
+/// What the checks learned of a text without errors.
+pub struct Facts {
+    /// The person changes or sends something.
+    dynamic: bool
+    /// What the parts that change a state say of it.
+    bounds: Vec<Bounds>
+    /// It has a drawing, a scene, a plot or a sound: its card has a color of its own.
+    art: bool
+}
+
+pub struct Bounds {
+    state: u64
+    /// Its bind's place.
+    span: Span
+    /// What the value of an input is one of; empty for a shape, which shows none.
+    kinds: Vec<gasho.g2rusl.catalog.Takes>
+    /// Of a Slider or a Step, where they are written as numbers.
+    least: Option<f64>
+    most: Option<f64>
+    /// It is a Choice.
+    choice: bool
+}
+
+pub struct Checked0 {
+    facts: Facts
+    problems: Vec<Problem>
+    /// The names `near` has compared, for the tests of what the checks may take.
+    compared: u64
+}
+
+@derive(Copy, Eq)
+pub enum Type {
+    Any
+    Nothing
+    Number
+    Text
+    Flag
+    List(u64)
+    Record(u64)
+}
+
+pub struct ListType {
+    of: Type
+    depth: u64
+}
+
+pub struct RecordType {
+    names: Vec<str>
+    types: Vec<Type>
+    depth: u64
+}
+
+pub struct Global {
+    /// Its place in the declarations.
+    declaration: u64
+    ty: Type
+}
+
+pub struct TypeLocal {
+    name: u64
+    ty: Type
+    /// The state it is given as: a function that returns parts may bind it.
+    state: Option<u64>
+}
+
+/// A part that changes a state.
+pub struct Input {
+    element: u64
+    state: u64
+    /// Its bind's place.
+    span: Span
+    kinds: Vec<gasho.g2rusl.catalog.Takes>
+}
+
+/// Where a part is.
+pub struct Place {
+    /// The part it is in, over the repetitions and conditions; none outermost.
+    container: Option<gasho.g2rusl.catalog.Part>
+    depth: u64
+    /// Whether what it is in says its source.
+    source: bool
+    /// Of an option: the type of the state it is chosen for.
+    chosen: Option<Type>
+}
+
+pub struct Checker {
+    problems: Vec<Problem>
+    /// By name; what is declared so far.
+    globals: Vec<Option<Global>>
+    locals: Vec<TypeLocal>
+    /// The first of the locals that are seen: a function sees only its own.
+    frame: u64
+    /// The names said to be missing.
+    missing: Set<u64>
+    steps: u64
+    depth: u64
+    /// The checks have taken too long: nothing more is followed.
+    over: bool
+    /// The functions being called.
+    busy: Vec<u64>
+    part_calls: u64
+    inputs: Vec<Input>
+    /// The states of the inputs, the shapes that are pressed apart.
+    bound: Set<u64>
+    sends: Vec<u64>
+    art: bool
+    uses: Uses
+    lists: Vec<ListType>
+    records: Vec<RecordType>
+    compared: u64
+}
+
+/// The fields one step looks through.
+const FIELDS_STEP: u64 = 16
+/// The steps a diagnostic takes: its words are made each time, also where it is told already.
+const TOLD_STEPS: u64 = 8
+/// The characters of a name a message has: one as long as the text would be copied each time.
+const CHECK_SHOWN: u64 = 80
+
+pub fn shown_name(name: str) -> str {
+    clipped(name, CHECK_SHOWN)
+}
+
+pub fn check_types(doc: Document, move problems: Vec<Problem>) -> Checked0 {
+    let globals: Vec<Option<Global>> = Vec.new()
+    for _ in 0..doc.names.all.len() {
+        globals.push(.None)
+    }
+    let c = Checker {
+        problems: move problems,
+        globals: globals,
+        locals: Vec.new(),
+        frame: 0,
+        missing: Set.new(),
+        steps: 0,
+        depth: 0,
+        over: false,
+        busy: Vec.new(),
+        part_calls: 0,
+        inputs: Vec.new(),
+        bound: Set.new(),
+        sends: Vec.new(),
+        art: false,
+        uses: Uses.new(doc),
+        lists: Vec.new(),
+        records: Vec.new(),
+        compared: 0,
+    }
+    for i in 0..doc.declarations.len() {
+        c.declaration(doc, i)
+    }
+    if doc.root is .Some(root) {
+        let place = Place { container: .None, depth: 0, source: doc.elements[root].attribute("source").is_some(), chosen: .None }
+        c.element(doc, root, place)
+        c.rules(doc, root)
+    }
+    let bounds: Vec<Bounds> = Vec.new()
+    for i in 0..c.inputs.len() {
+        let el = c.inputs[i].element
+        let least: Option<f64> = match doc.elements[el].value_of("min") {
+            .Some(e) => doc.literal_number(e)
+            .None => .None
+        }
+        let most: Option<f64> = match doc.elements[el].value_of("max") {
+            .Some(e) => doc.literal_number(e)
+            .None => .None
+        }
+        bounds.push(Bounds { state: c.inputs[i].state, span: c.inputs[i].span, kinds: c.inputs[i].kinds.clone(), least: least, most: most, choice: doc.elements[el].name == "Choice" })
+    }
+    let dynamic = !c.inputs.is_empty() || !c.sends.is_empty()
+    let Checker { problems: out, globals: _, locals: _, frame: _, missing: _, steps: _, depth: _, over: _, busy: _, part_calls: _, inputs: _, bound: _, sends: _, art, uses: _, lists: _, records: _, compared } = move c
+    Checked0 { facts: Facts { dynamic: dynamic, bounds: bounds, art: art }, problems: out, compared: compared }
+}
+
+// ---- types -------------------------------------------------------------------------------------------------------------
+
+pub fn Checker.depth_of(c: Checker, t: Type) -> u64 {
+    match t {
+        .List(i) => c.lists[i].depth
+        .Record(i) => c.records[i].depth
+        _ => 0
+    }
+}
+
+/// A type nested deeper than a value may be is not followed: the calculation says so.
+pub fn Checker.list_type(mut c: Checker, of: Type) -> Type {
+    let depth = c.depth_of(of) + 1
+    if depth > gasho.g2rusl.limits.VALUE_DEPTH {
+        return Type.Any
+    }
+    c.lists.push(ListType { of: of, depth: depth })
+    Type.List(c.lists.len() - 1)
+}
+
+pub fn Checker.record_type(mut c: Checker, move names: Vec<str>, move types: Vec<Type>) -> Type {
+    let depth: u64 = 0
+    for t in types {
+        depth = std.num.max(depth, c.depth_of(t))
+    }
+    depth += 1
+    if depth > gasho.g2rusl.limits.VALUE_DEPTH {
+        return Type.Any
+    }
+    c.records.push(RecordType { names: move names, types: move types, depth: depth })
+    Type.Record(c.records.len() - 1)
+}
+
+pub fn Checker.type_of_takes(mut c: Checker, takes: gasho.g2rusl.catalog.Takes) -> Type {
+    match takes {
+        .Number => Type.Number
+        .Text => Type.Text
+        .Flag => Type.Flag
+        .List => c.list_type(Type.Any)
+        _ => Type.Any
+    }
+}
+
+pub fn Checker.type_of_live(mut c: Checker, fields: Vec<gasho.g2rusl.catalog.Attribute>) -> Type {
+    let names: Vec<str> = Vec.new()
+    let types: Vec<Type> = Vec.new()
+    for f in fields {
+        names.push(f.name.clone())
+        let t = c.type_of_takes(f.takes)
+        types.push(t)
+    }
+    c.record_type(names, types)
+}
+
+pub fn Type.written(t: Type) -> str {
+    match t {
+        .Any => "値"
+        .Nothing => "null"
+        .Number => "数"
+        .Text => "文字列"
+        .Flag => "true/false"
+        .List(_) => "並び"
+        .Record(_) => "{ } の値"
+    }
+}
+
+pub fn Type.kind(t: Type) -> u64 {
+    match t {
+        .Any => 0
+        .Nothing => 1
+        .Number => 2
+        .Text => 3
+        .Flag => 4
+        .List(_) => 5
+        .Record(_) => 6
+    }
+}
+
+pub fn Type.same_kind(t: Type, other: Type) -> bool {
+    t.kind() == other.kind()
+}
+
+pub fn Type.is_open(t: Type) -> bool {
+    t == Type.Any || t == Type.Nothing
+}
+
+pub fn Type.is_takes(t: Type, takes: gasho.g2rusl.catalog.Takes) -> bool {
+    match takes {
+        .Number => t == Type.Number
+        .Text => t == Type.Text
+        .Flag => t == Type.Flag
+        .List => t.kind() == 5
+        .Record => t.kind() == 6
+        _ => true
+    }
+}
+
+pub fn Checker.field_type(c: Checker, record: u64, name: str) -> Option<Type> {
+    for i in 0..c.records[record].names.len() {
+        if c.records[record].names[i] == name {
+            return .Some(c.records[record].types[i])
+        }
+    }
+    .None
+}
+
+// ---- telling -----------------------------------------------------------------------------------------------------------
+
+pub fn Checker.error(mut c: Checker, code: str, span: Span, message: str, hint: str) {
+    c.tell(Problem.error(code, span, message, hint))
+}
+
+/// An error whose hint is looked for among what there is: only for one that is kept. The problem to hint, if it is.
+pub fn Checker.unhinted(mut c: Checker, code: str, span: Span, message: str) -> Option<Problem> {
+    let problem = Problem.error(code, span, message, "")
+    if keeps(c.problems, problem) {
+        return .Some(problem)
+    }
+    c.steps += TOLD_STEPS
+    .None
+}
+
+pub fn Checker.tell(mut c: Checker, move problem: Problem) {
+    c.steps += TOLD_STEPS
+    add_problem(mut c.problems, move problem)
+}
+
+/// "〜 のことですか" for the one of `all` nearest to `name`, or `otherwise`. Each one is a step.
+pub fn Checker.perhaps(mut c: Checker, name: str, all: Vec<str>, span: Span, otherwise: str) -> str {
+    if !c.spend_on(all.len() * FIELDS_STEP, span) {
+        return otherwise.clone()
+    }
+    if count_chars(name) <= 40 {
+        for a in all {
+            if count_chars(a) <= 40 {
+                c.compared += 1
+            }
+        }
+    }
+    gasho.g2rusl.perhaps(name, all, otherwise)
+}
+
+pub fn Checker.warn(mut c: Checker, code: str, span: Span, message: str, hint: str) {
+    c.tell(Problem.warning(code, span, message, hint))
+}
+
+pub fn Checker.declared(c: Checker, name: u64) -> Option<u64> {
+    if name >= c.globals.len() {
+        return .None
+    }
+    match c.globals[name] {
+        .Some(g) => .Some(g.declaration)
+        .None => .None
+    }
+}
+
+pub fn Checker.global_type(c: Checker, name: u64) -> Type {
+    match c.globals[name] {
+        .Some(g) => g.ty
+        .None => Type.Any
+    }
+}
+
+/// The local of this name seen here.
+pub fn Checker.local(c: Checker, name: u64) -> Option<u64> {
+    let i = c.locals.len()
+    while i > c.frame {
+        i -= 1
+        if c.locals[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Counts a step: whether the checks may go on.
+pub fn Checker.spend(mut c: Checker, span: Span) -> bool {
+    c.spend_on(0, span)
+}
+
+/// A step, and those of `fields` fields that are looked through.
+pub fn Checker.spend_on(mut c: Checker, fields: u64, span: Span) -> bool {
+    c.steps += 1 + fields / FIELDS_STEP
+    if !c.over && (c.steps > gasho.g2rusl.limits.STEPS || c.depth > gasho.g2rusl.limits.CALLS) {
+        c.over = true
+        c.error("D09", span, "式が込み入りすぎています。", "関数の中で関数を呼ぶ段や、くり返しの中の計算を減らします")
+    }
+    !c.over
+}
+
+// ---- declarations ------------------------------------------------------------------------------------------------------
+
+pub fn Checker.declaration(mut c: Checker, doc: Document, index: u64) {
+    let d_name = doc.declarations[index].name
+    let d_span = doc.declarations[index].span
+    let keyword = doc.declarations[index].keyword
+    let value = doc.declarations[index].value
+    let name = doc.text(d_name)
+    if c.declared(d_name).is_some() {
+        c.error("T05", d_span, "「$name」を 2 回宣言しています。", "どちらかの名前を変えます")
+    }
+    if gasho.g2rusl.catalog.find(name).is_some() {
+        c.error("T05", d_span, "「$name」は部品の名前なので、宣言に使えません。", "小文字で始まる別の名前にします")
+    }
+    let ty: Type = if doc.is_lambda(value) && keyword == Keyword.Let {
+        if gasho.g2rusl.catalog.Function.from_name(name).is_some() || is_live_name(name) {
+            c.error("T05", d_span, "「$name」は決まった関数の名前なので、使えません。", "別の名前にします")
+        }
+        Type.Any
+    } else if keyword == Keyword.Live {
+        c.live(doc, index)
+    } else {
+        c.ty(doc, value)
+    }
+    if keyword == Keyword.Data || keyword == Keyword.State {
+        c.only_data(doc, index)
+    }
+    c.globals[d_name] = .Some(Global { declaration: index, ty: ty })
+}
+
+/// What `data` and `state` say is there before anything is calculated.
+pub fn Checker.only_data(mut c: Checker, doc: Document, index: u64) {
+    let keyword = doc.declarations[index].keyword
+    let names = c.uses.of(doc, doc.declarations[index].value)
+    let written = keyword.written()
+    for name in names.items_view() {
+        let used: u64 = match c.declared(name) {
+            .Some(u) => u
+            .None => { continue }
+        }
+        if doc.declarations[used].keyword == Keyword.Data {
+            continue
+        }
+        let text = doc.text(name)
+        let message = if doc.lambda_of(used).is_some() {
+            "$written の値に、自分で作った関数「$text」は使えません。"
+        } else {
+            "$written の値に「$text」は使えません。"
+        }
+        c.error("T07", doc.declarations[index].span, message, "計算した値は let で宣言します")
+    }
+}
+
+pub fn Checker.live(mut c: Checker, doc: Document, index: u64) -> Type {
+    let sources = "live pr = github(\"所有者/リポジトリ#番号\")・live s = session()・live t = clock(速さ)・live at = sound() のどれかで書きます"
+    let value = doc.declarations[index].value
+    let d_span = doc.declarations[index].span
+    let call: CallExpr = match doc.source_of(index) {
+        .Some(x) => x
+        .None => {
+            let lost = match doc.exprs[value].kind {
+                .Lost => true
+                _ => false
+            }
+            if !lost {
+                c.error("T06", d_span, "live の元が読めません。", sources)
+            }
+            return Type.Any
+        }
+    }
+    let span = doc.exprs[value].span
+    let function = doc.text(call.name)
+    match function {
+        "clock" => {
+            if call.arguments.len() == 1 {
+                let speed = call.arguments[0]
+                let ty = c.ty(doc, speed)
+                if !ty.is_takes(gasho.g2rusl.catalog.Takes.Number) && !ty.is_open() {
+                    let w = ty.written()
+                    c.error("T06", doc.exprs[speed].span, "clock( ) に渡すのは、1 秒に進める量（数）です（${w}が来ています）。", "live t = clock(moving ? 1 : 0)")
+                }
+            } else {
+                c.error("T06", span, "clock( ) には、1 秒に進める量を 1 つ渡します。", "live t = clock(moving ? 1 : 0)")
+            }
+            Type.Number
+        }
+        "sound" => {
+            if !call.arguments.is_empty() {
+                c.error("T06", span, "sound( ) には何も渡しません。", "live at = sound() と書きます")
+            }
+            Type.Number
+        }
+        "session" => {
+            if !call.arguments.is_empty() {
+                c.error("T06", span, "session( ) には何も渡しません。", "live s = session() と書きます")
+            }
+            c.type_of_live(gasho.g2rusl.catalog.session_fields())
+        }
+        "github" => {
+            let right = false
+            if call.arguments.len() == 1 {
+                if doc.literal_text(call.arguments[0]) is .Some(to) {
+                    right = is_pull_request(to)
+                }
+            }
+            if !right {
+                c.error("T06", span, "github( ) に渡すのは \"所有者/リポジトリ#番号\" です。", "live pr = github(\"4rtofl/Gasho.GPUI#636\") のように、文字列で書きます")
+            }
+            c.type_of_live(gasho.g2rusl.catalog.github_fields())
+        }
+        _ => {
+            c.error("T06", d_span, "live の元が読めません。", sources)
+            Type.Any
+        }
+    }
+}
+
+// ---- expressions -------------------------------------------------------------------------------------------------------
+
+pub fn Checker.ty(mut c: Checker, doc: Document, e: u64) -> Type {
+    if !c.spend(doc.exprs[e].span) {
+        return Type.Any
+    }
+    c.depth += 1
+    let ty = c.ty_of(doc, e)
+    c.depth -= 1
+    ty
+}
+
+pub fn Checker.ty_of(mut c: Checker, doc: Document, e: u64) -> Type {
+    let span = doc.exprs[e].span
+    match doc.exprs[e].kind {
+        .Lost => Type.Any
+        .Literal(v) => match v {
+            .Number(_) => Type.Number
+            .Text(_) => Type.Text
+            .Flag(_) => Type.Flag
+            _ => Type.Nothing
+        }
+        .Template(parts) => {
+            for p in parts {
+                let ty = c.ty(doc, p)
+                c.speakable(ty, doc.exprs[p].span, true)
+            }
+            Type.Text
+        }
+        .List(items) => {
+            let of: Option<Type> = .None
+            for i in items {
+                let ty = c.ty(doc, i)
+                of = .Some(match of {
+                    .Some(before) => c.join_types(before, ty)
+                    .None => ty
+                })
+            }
+            c.list_type(of ?? Type.Any)
+        }
+        .Record(fields) => {
+            if !c.spend_on(fields.len() * fields.len(), span) {
+                Type.Any
+            } else {
+                let names: Vec<str> = Vec.new()
+                let types: Vec<Type> = Vec.new()
+                for f in fields {
+                    let ty = c.ty(doc, f.value)
+                    let found = false
+                    for i in 0..names.len() {
+                        if names[i] == f.name {
+                            types[i] = ty
+                            found = true
+                            break
+                        }
+                    }
+                    if !found {
+                        names.push(f.name.clone())
+                        types.push(ty)
+                    }
+                }
+                c.record_type(names, types)
+            }
+        }
+        .Name(name) => c.name_type(doc, name, span)
+        .Field { of, name } => {
+            let ty = c.ty(doc, of)
+            c.field(ty, name, span)
+        }
+        .Index { of, by } => {
+            let ty = c.ty(doc, of)
+            let by_ty = c.ty(doc, by)
+            let literal = doc.literal_text(by)
+            match literal {
+                .Some(name) => {
+                    match ty {
+                        .Record(_) | .List(_) => c.field(ty, name, doc.exprs[by].span)
+                        _ => Type.Any
+                    }
+                }
+                .None => match ty {
+                    .List(l) => {
+                        c.want(by_ty, gasho.g2rusl.catalog.Takes.Number, doc.exprs[by].span, "[ ] の番号")
+                        c.lists[l].of
+                    }
+                    _ => Type.Any
+                }
+            }
+        }
+        .Not(of) => {
+            let _ = c.ty(doc, of)
+            Type.Flag
+        }
+        .Negate(of) => {
+            let ty = c.ty(doc, of)
+            c.want(ty, gasho.g2rusl.catalog.Takes.Number, doc.exprs[of].span, "- の後ろ")
+            Type.Number
+        }
+        .If { cond, then, otherwise } => {
+            let _ = c.ty(doc, cond)
+            let a = c.ty(doc, then)
+            let b = c.ty(doc, otherwise)
+            c.join_types(a, b)
+        }
+        .Binary { operator, left, right } => c.binary(doc, operator, left, right, span)
+        .Call(call) => c.call(doc, call, span)
+        .Method { of, name, arguments } => c.method(doc, of, name, arguments, span)
+        .Lambda(_) => {
+            c.error("S05", span, "「x => 式」は .filter( )・.map( )・.scan( ) の中か、let 名前 = (x) => 式 でだけ書けます。", "値になる式を書きます")
+            Type.Any
+        }
+    }
+}
+
+/// The type of what is one or the other.
+pub fn Checker.join_types(mut c: Checker, a: Type, b: Type) -> Type {
+    if !c.spend(Span { at: 0, len: 0 }) {
+        return Type.Any
+    }
+    if a == Type.Nothing {
+        return b
+    }
+    if b == Type.Nothing {
+        return a
+    }
+    match a {
+        .List(x) => match b {
+            .List(y) => {
+                if x == y {
+                    return Type.List(x)
+                }
+                // An empty list says nothing of its items.
+                let p = c.lists[x].of
+                let q = c.lists[y].of
+                let of: Type = if p == Type.Any {
+                    q
+                } else if q == Type.Any {
+                    p
+                } else {
+                    c.join_types(p, q)
+                }
+                c.list_type(of)
+            }
+            _ => Type.Any
+        }
+        .Record(x) => match b {
+            .Record(y) => {
+                if x == y {
+                    return Type.Record(x)
+                }
+                if !c.spend_on((c.records[x].names.len() + 1) * (c.records[y].names.len() + 1), Span { at: 0, len: 0 }) {
+                    return Type.Any
+                }
+                let names = c.records[x].names.clone()
+                let types = c.records[x].types.clone()
+                let other_names = c.records[y].names.clone()
+                let other_types = c.records[y].types.clone()
+                for k in 0..other_names.len() {
+                    let found: Option<u64> = .None
+                    for i in 0..names.len() {
+                        if names[i] == other_names[k] {
+                            found = .Some(i)
+                            break
+                        }
+                    }
+                    match found {
+                        .Some(i) => {
+                            let joined = c.join_types(types[i], other_types[k])
+                            types[i] = joined
+                        }
+                        .None => {
+                            names.push(other_names[k].clone())
+                            types.push(other_types[k])
+                        }
+                    }
+                }
+                c.record_type(names, types)
+            }
+            _ => Type.Any
+        }
+        _ => if a.same_kind(b) { a } else { Type.Any }
+    }
+}
+
+pub fn Checker.name_type(mut c: Checker, doc: Document, name: u64, span: Span) -> Type {
+    if c.local(name) is .Some(i) {
+        return c.locals[i].ty
+    }
+    let text = doc.text(name)
+    if c.declared(name) is .Some(d) {
+        if doc.lambda_of(d) is .Some(lambda) {
+            let s = shown_name(text)
+            let call = shown_call(doc, name, lambda.parameters)
+            c.error("T04", span, "「$s」は関数です。", "$call と呼びます")
+            return Type.Any
+        }
+        return c.global_type(name)
+    }
+    if c.missing.insert(name) {
+        let later = false
+        for x in doc.declarations {
+            if x.name == name {
+                later = true
+                break
+            }
+        }
+        let s = shown_name(text)
+        if later {
+            c.error("T01", span, "「$s」は、ここより後で宣言しています。", "$s の宣言を、使う所より前に移します")
+        } else {
+            if c.unhinted("T01", span, "「$s」という名前はありません。") is .Some(problem) {
+                let hint = c.names_near(doc, text, span, false, "先に data・state・let で宣言します")
+                c.tell(problem.clone().hinted(hint))
+            }
+        }
+    }
+    Type.Any
+}
+
+/// A hint to the name nearest to `text` of those seen here. `states`: only of the states' declarations.
+pub fn Checker.names_near(mut c: Checker, doc: Document, text: str, span: Span, states: bool, otherwise: str) -> str {
+    let all: Vec<str> = Vec.new()
+    for d in doc.declarations {
+        if (!states || d.keyword == Keyword.State) && c.declared(d.name).is_some() {
+            all.push(doc.text(d.name))
+        }
+    }
+    let i = c.frame
+    while i < c.locals.len() {
+        all.push(doc.text(c.locals[i].name))
+        i += 1
+    }
+    c.perhaps(text, all, span, otherwise)
+}
+
+pub fn shown_call(doc: Document, name: u64, parameters: Vec<u64>) -> str {
+    let all: Vec<str> = Vec.new()
+    for p in parameters {
+        all.push(shown_name(doc.text(p)))
+    }
+    let n = shown_name(doc.text(name))
+    let joined = std.text.join(all, ", ")
+    "$n($joined)"
+}
+
+pub fn Checker.field(mut c: Checker, of: Type, name: str, span: Span) -> Type {
+    if name == "length" && (of.kind() == 5 || of == Type.Text || of == Type.Any) {
+        return Type.Number
+    }
+    let list = false
+    let record = of
+    match of {
+        .List(l) => {
+            record = c.lists[l].of
+            list = true
+        }
+        _ => {}
+    }
+    match record {
+        .Record(r) => {
+            if !c.spend_on(c.records[r].names.len(), span) {
+                return Type.Any
+            }
+            match c.field_type(r, name) {
+                .Some(ty) => if list { c.list_type(ty) } else { ty }
+                .None => {
+                    let s = shown_name(name)
+                    if c.unhinted("T02", span, "「$s」という項目はありません。") is .Some(problem) {
+                        let all = c.records[r].names.clone()
+                        let first: Vec<str> = Vec.new()
+                        for i in 0..std.num.min(all.len(), 8) {
+                            first.push(shown_name(all[i]))
+                        }
+                        let joined = std.text.join(first, "・")
+                        let hint = c.perhaps(name, all, span, "あるのは $joined です")
+                        c.tell(problem.clone().hinted(hint))
+                    }
+                    Type.Any
+                }
+            }
+        }
+        .Number | .Text | .Flag => {
+            let what = record.written().clone()
+            if list {
+                what.push("の並び")
+            }
+            let s = shown_name(name)
+            c.error("T02", span, "${what}に「$s」という項目はありません。", "{ 名前: 値 } の値から引きます")
+            Type.Any
+        }
+        _ => Type.Any
+    }
+}
+
+pub fn Checker.want(mut c: Checker, ty: Type, takes: gasho.g2rusl.catalog.Takes, span: Span, place: str) {
+    // Nothing where a text is asked is an empty one; where a number is, the calculation has no answer.
+    if ty.is_takes(takes) || ty == Type.Any || (ty == Type.Nothing && takes != gasho.g2rusl.catalog.Takes.Number) {
+        return
+    }
+    let list = ty.kind() == 5
+    let hint = match takes {
+        .Number => if list { "sum(並び.項目) か count(並び) で数にします" } else if ty == Type.Text { "数を \" \" で囲まずに書きます" } else { "渡す値を直します" }
+        .Text => if ty == Type.Number || ty == Type.Flag { "`$${値}` と書くと文字列になります" } else if list { "join(並び, \"、\") で文字列にします" } else { "渡す値を直します" }
+        .Flag => "比べる式（値 == 1・count(並び) > 0 など）で書きます"
+        .List => "[ ] で書くか、range(0, 回数) で並びを作ります"
+        _ => "渡す値を直します"
+    }
+    let d = takes.describe()
+    let w = ty.written()
+    c.error("T03", span, "${place}は${d}です（${w}が来ています）。", hint)
+}
+
+/// Whether a value can be part of words; a list can in `…`, where it is joined.
+pub fn Checker.speakable(mut c: Checker, ty: Type, span: Span, lists: bool) {
+    match ty {
+        .List(_) => {
+            if !lists {
+                c.error("T03", span, "並びは、そのまま文に出せません。", "join(並び, \"、\") か <Each> を使います")
+            }
+        }
+        .Record(_) => c.error("T03", span, "{ } の値は、そのまま文に出せません。", "値.項目 で、出す項目を選びます")
+        _ => {}
+    }
+}
+
+pub fn Checker.binary(mut c: Checker, doc: Document, operator: Operator, one: u64, two: u64, span: Span) -> Type {
+    let left = c.ty(doc, one)
+    let right = c.ty(doc, two)
+    let written = operator.written()
+    if operator == Operator.And || operator == Operator.Or {
+        return c.join_types(left, right)
+    }
+    if operator == Operator.Equal || operator == Operator.Unequal {
+        if !left.same_kind(right) && !left.is_open() && !right.is_open() {
+            let a = left.written()
+            let b = right.written()
+            c.error("T03", span, "${a}と${b}を比べています。", "いつも同じにならない比べ方です。種類をそろえます")
+        }
+        return Type.Flag
+    }
+    if operator == Operator.Add && (left == Type.Text || right == Type.Text) {
+        return Type.Text
+    }
+    if left.kind() == 5 || right.kind() == 5 {
+        c.error("T03", span, "並びに $written は使えません。", "sum(並び.項目) か 並び.map(x => 式) で計算します")
+    } else {
+        c.want(left, gasho.g2rusl.catalog.Takes.Number, doc.exprs[one].span, "$written の左")
+        c.want(right, gasho.g2rusl.catalog.Takes.Number, doc.exprs[two].span, "$written の右")
+    }
+    if operator.compares() { Type.Flag } else { Type.Number }
+}
+
+/// The function a call names, when it is one of the text's own.
+pub fn Checker.own_function(c: Checker, doc: Document, name: u64) -> Option<Lambda> {
+    match c.declared(name) {
+        .Some(d) => doc.lambda_of(d)
+        .None => .None
+    }
+}
+
+fn contains_u64(v: Vec<u64>, x: u64) -> bool {
+    for y in v {
+        if y == x {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether as many values are given as the function takes, and it is not calling itself.
+pub fn Checker.callable(mut c: Checker, doc: Document, call: CallExpr, parameters: Vec<u64>, span: Span) -> bool {
+    let text = shown_name(doc.text(call.name))
+    if contains_u64(c.busy, call.name) {
+        c.error("T04", span, "関数「$text」は、自分を呼べません。", "くり返しは range(0, 回数).scan(初め, (前, i) => 次) で書きます")
+        return false
+    }
+    let takes = parameters.len()
+    let given = call.arguments.len()
+    if takes != given {
+        let shown = shown_call(doc, call.name, parameters)
+        c.error("T04", span, "$text( ) に渡す値は $takes つです（$given つあります）。", "$shown と呼びます")
+        return false
+    }
+    true
+}
+
+/// Goes where only the function's own names are seen, with what is given to it: where to come back to.
+pub fn Checker.enter_function(mut c: Checker, doc: Document, call: CallExpr, parameters: Vec<u64>) -> (u64, u64) {
+    let given: Vec<TypeLocal> = Vec.new()
+    for i in 0..std.num.min(parameters.len(), call.arguments.len()) {
+        let argument = call.arguments[i]
+        let ty = c.ty(doc, argument)
+        let state = c.state_of(doc, argument)
+        given.push(TypeLocal { name: parameters[i], ty: ty, state: state })
+    }
+    let start = c.locals.len()
+    let frame = c.frame
+    for l in move given {
+        c.locals.push(move l)
+    }
+    c.frame = start
+    c.busy.push(call.name)
+    (start, frame)
+}
+
+pub fn Checker.leave_function(mut c: Checker, from: (u64, u64)) {
+    let (start, frame) = from
+    let _ = c.busy.try_pop()
+    c.cut_locals(start)
+    c.frame = frame
+}
+
+pub fn Checker.cut_locals(mut c: Checker, len: u64) {
+    while c.locals.len() > len {
+        let _ = c.locals.try_pop()
+    }
+}
+
+/// The state an expression is, when it is only its name.
+pub fn Checker.state_of(c: Checker, doc: Document, e: u64) -> Option<u64> {
+    let name: u64 = match doc.exprs[e].kind {
+        .Name(n) => n
+        _ => { return .None }
+    }
+    if c.local(name) is .Some(i) {
+        return c.locals[i].state
+    }
+    match c.declared(name) {
+        .Some(d) => if doc.declarations[d].keyword == Keyword.State { .Some(doc.declarations[d].name) } else { .None }
+        .None => .None
+    }
+}
+
+pub fn Checker.call(mut c: Checker, doc: Document, call: CallExpr, span: Span) -> Type {
+    let text = doc.text(call.name)
+    if c.own_function(doc, call.name) is .Some(lambda) {
+        if lambda.part {
+            let s = shown_name(text)
+            c.error("T04", span, "「$s」は部品を返す関数です。値としては使えません。", "部品を並べる所に {$s(…)} と書きます")
+            return Type.Any
+        }
+        if !c.callable(doc, call, lambda.parameters, span) {
+            return Type.Any
+        }
+        let from = c.enter_function(doc, call, lambda.parameters)
+        let out = c.ty(doc, lambda.body)
+        c.leave_function(from)
+        return out
+    }
+    let given: Vec<Type> = Vec.new()
+    for a in call.arguments {
+        let t = c.ty(doc, a)
+        given.push(t)
+    }
+    if is_live_name(text) {
+        c.error("T04", span, "$text( ) は live の宣言でだけ使えます。", "live 名前 = $text(…) と宣言して、その名前を使います")
+        return Type.Any
+    }
+    match call.function {
+        .Some(function) => c.function(doc, function, given, call.arguments, span)
+        .None => {
+            let s = shown_name(text)
+            if c.unhinted("T04", span, "「$s」という関数はありません。") is .Some(problem) {
+                let all = gasho.g2rusl.catalog.function_names()
+                for d in doc.declarations {
+                    if doc.is_lambda(d.value) {
+                        all.push(doc.text(d.name))
+                    }
+                }
+                let joined = std.text.join(gasho.g2rusl.catalog.function_names(), "・")
+                let hint = c.perhaps(text, all, span, "使えるのは $joined です")
+                c.tell(problem.clone().hinted(hint))
+            }
+            Type.Any
+        }
+    }
+}
+
+pub fn Checker.function(mut c: Checker, doc: Document, function: gasho.g2rusl.catalog.Function, given: Vec<Type>, arguments: Vec<u64>, span: Span) -> Type {
+    let name = function.name()
+    let takes = function.takes()
+    let needed = function.needed()
+    let many = function.takes_many()
+    if given.len() < needed || (!many && given.len() > takes.len()) {
+        let most = takes.len()
+        let wanted = if !many && needed == most {
+            "$needed 個"
+        } else if many {
+            "$needed 個以上"
+        } else {
+            "$needed〜$most 個"
+        }
+        let n = given.len()
+        let all: Vec<str> = Vec.new()
+        for t in takes {
+            all.push(t.describe())
+        }
+        let joined = std.text.join(all, ", ")
+        c.error("T04", span, "$name の引数は ${wanted}です（$n 個あります）。", "$name($joined) と書きます")
+    }
+    for i in 0..std.num.min(given.len(), std.num.min(takes.len(), arguments.len())) {
+        if takes[i] != gasho.g2rusl.catalog.Takes.Any {
+            c.want(given[i], takes[i], doc.exprs[arguments[i]].span, "$name に渡すの")
+        }
+    }
+    let numbers = function == gasho.g2rusl.catalog.Function.Sum || function == gasho.g2rusl.catalog.Function.Avg || function == gasho.g2rusl.catalog.Function.Min || function == gasho.g2rusl.catalog.Function.Max
+    if numbers && !given.is_empty() && !arguments.is_empty() {
+        match given[0] {
+            .List(l) => {
+                let of = c.lists[l].of
+                if of != Type.Number && of != Type.Any && of != Type.Nothing {
+                    let w = of.written()
+                    c.error("T03", doc.exprs[arguments[0]].span, "$name に渡すのは数の並びです（${w}の並びです）。", "$name(並び.項目) のように、数の項目を選びます")
+                }
+            }
+            _ => {}
+        }
+    }
+    if function == gasho.g2rusl.catalog.Function.Range {
+        c.list_type(Type.Number)
+    } else {
+        c.type_of_takes(function.gives())
+    }
+}
+
+pub fn Checker.method(mut c: Checker, doc: Document, of: u64, name: str, arguments: Vec<u64>, span: Span) -> Type {
+    let object: Option<u64> = match doc.exprs[of].kind {
+        .Name(n) => .Some(n)
+        _ => .None
+    }
+    if object is .Some(o) {
+        let object_text = doc.text(o)
+        let foreign = match object_text {
+            "Math" | "Object" | "Number" | "JSON" | "Date" | "Array" | "String" => true
+            _ => false
+        }
+        if foreign && c.local(o).is_none() && c.declared(o).is_none() {
+            let hint = if gasho.g2rusl.catalog.Function.from_name(name).is_some() {
+                "$name(…) と書きます"
+            } else {
+                let joined = std.text.join(gasho.g2rusl.catalog.function_names(), "・")
+                "使えるのは $joined です"
+            }
+            let s = shown_name(name)
+            c.error("T04", span, "$object_text.$s() は使えません。", hint)
+            c.arguments_only(doc, arguments)
+            return Type.Any
+        }
+    }
+    let ty = c.ty(doc, of)
+    let item: Type = match ty {
+        .List(l) => c.lists[l].of
+        _ => Type.Any
+    }
+    if name != "filter" && name != "map" && name != "scan" {
+        let s = shown_name(name)
+        c.error("T04", span, "「.$s()」は使えません。", gasho.g2rusl.catalog.method_hint(name))
+        c.arguments_only(doc, arguments)
+        return Type.Any
+    }
+    if ty.kind() != 5 && ty != Type.Any {
+        let w = ty.written()
+        c.error("T03", span, ".$name() は並びに使います（${w}です）。", "回数なら range(0, 回数) で並びにします")
+    }
+    if name == "scan" {
+        let next: Option<Lambda> = if arguments.len() >= 2 { lambda_expr(doc, arguments[1]) } else { .None }
+        let lambda: Lambda = match next {
+            .Some(l) => l
+            .None => {
+                c.error("T04", span, ".scan( ) には、初めの値と「(前の値, x) => 次の値」を渡します。", "range(0, 5).scan({ lo: 0, hi: 15 }, (s, i) => ({ … }))")
+                return c.list_type(Type.Any)
+            }
+        }
+        let before = c.ty(doc, arguments[0])
+        let after = c.lambda(doc, lambda, [before, item], span)
+        if !before.is_open() && !after.is_open() && !before.same_kind(after) {
+            let a = before.written()
+            let b = after.written()
+            c.error("T03", doc.exprs[arguments[1]].span, "次の値は、初めの値と同じ形にします（初めは${a}、次は${b}です）。", "初めの値か、=> の後ろを直します")
+        }
+        let joined = c.join_types(before, after)
+        return c.list_type(joined)
+    }
+    let first: Option<Lambda> = if arguments.len() >= 1 { lambda_expr(doc, arguments[0]) } else { .None }
+    let each: Lambda = match first {
+        .Some(l) => l
+        .None => {
+            c.error("T04", span, ".$name( ) には「x => 式」を渡します。", "並び.$name(x => 式) と書きます")
+            return c.list_type(Type.Any)
+        }
+    }
+    let out = c.lambda(doc, each, [item, Type.Number], span)
+    c.list_type(if name == "filter" { item } else { out })
+}
+
+fn lambda_expr(doc: Document, e: u64) -> Option<Lambda> {
+    match doc.exprs[e].kind {
+        .Lambda(l) => .Some(l.clone())
+        _ => .None
+    }
+}
+
+/// Follows what is given to a function there is not, for its own errors.
+pub fn Checker.arguments_only(mut c: Checker, doc: Document, arguments: Vec<u64>) {
+    for a in arguments {
+        if !doc.is_lambda(a) {
+            let _ = c.ty(doc, a)
+        }
+    }
+}
+
+/// What `x => …` gives, where the names around it are seen too.
+pub fn Checker.lambda(mut c: Checker, doc: Document, lambda: Lambda, given: Vec<Type>, span: Span) -> Type {
+    if lambda.part {
+        c.error("T04", span, "並びから部品は作れません。", "<Each of={並び} as=\"x\">…</Each> でくり返します")
+        return Type.Any
+    }
+    if lambda.parameters.len() > given.len() {
+        let n = given.len()
+        c.error("T04", span, "=> の前に書ける名前は $n つまでです。", "(x, i) => 式 と書きます。i は 0 からの番号です")
+    }
+    let start = c.locals.len()
+    for i in 0..lambda.parameters.len() {
+        let ty: Type = if i < given.len() { given[i] } else { Type.Any }
+        c.locals.push(TypeLocal { name: lambda.parameters[i], ty: ty, state: .None })
+    }
+    let ty = c.ty(doc, lambda.body)
+    c.cut_locals(start)
+    ty
+}
+
+// ---- parts -------------------------------------------------------------------------------------------------------------
+
+pub fn Checker.element(mut c: Checker, doc: Document, id: u64, place: Place) {
+    let el_span = doc.elements[id].span
+    if !c.spend(el_span) {
+        return
+    }
+    if place.depth > gasho.g2rusl.limits.DEPTH {
+        let n = gasho.g2rusl.limits.DEPTH
+        c.error("D09", el_span, "部品の入れ子が深すぎます（$n 段まで）。", "Section や Stack を減らして、平らに並べます")
+        return
+    }
+    let el_name = doc.elements[id].name.clone()
+    let part: gasho.g2rusl.catalog.Part = match doc.elements[id].part {
+        .Some(p) => p.clone()
+        .None => {
+            let s = shown_name(el_name)
+            if c.unhinted("T08", el_span, "<$s> という部品はありません。") is .Some(problem) {
+                let hint = match gasho.g2rusl.catalog.part_hint(el_name) {
+                    .Some(h) => "$h を使います"
+                    .None => {
+                        let all: Vec<str> = Vec.new()
+                        let fitting: Vec<str> = Vec.new()
+                        for p in gasho.g2rusl.catalog.parts() {
+                            all.push(p.name.clone())
+                            if fits(p, place.container).is_none() {
+                                fitting.push(p.name.clone())
+                            }
+                        }
+                        let joined = std.text.join(fitting, "・")
+                        c.perhaps(el_name, all, el_span, "使えるのは $joined です")
+                    }
+                }
+                c.tell(problem.clone().hinted(hint))
+            }
+            for child in doc.elements[id].parts_in() {
+                c.element(doc, child, Place { container: place.container.clone(), depth: place.depth + 1, source: place.source, chosen: place.chosen })
+            }
+            return
+        }
+    }
+    match fits(part, place.container) {
+        .Some(f) => c.error(f.code, el_span, f.message, f.hint)
+        .None => {}
+    }
+    if part.name == "Canvas" || part.name == "Scene" || part.name == "Plot" || part.name == "Sound" {
+        c.art = true
+    }
+    // Each attribute is looked for among those before it.
+    let count = doc.elements[id].attributes.len()
+    if !c.spend_on(count * count / 4, el_span) {
+        return
+    }
+    let of = Type.Any
+    let chosen: Option<Type> = .None
+    for i in 0..count {
+        let a_name = doc.elements[id].attributes[i].name.clone()
+        let a_span = doc.elements[id].attributes[i].span
+        let a_value = doc.elements[id].attributes[i].value
+        for j in 0..i {
+            if doc.elements[id].attributes[j].name == a_name {
+                let s = shown_name(a_name)
+                c.error("T09", a_span, "$s が 2 回あります。", "1 つにします")
+                break
+            }
+        }
+        let attribute: gasho.g2rusl.catalog.Attribute = match part.attribute(a_name) {
+            .Some(x) => x
+            .None => {
+                c.no_attribute(doc, part, a_name, a_span, a_value)
+                continue
+            }
+        }
+        match attribute.takes {
+            .State(kinds) => {
+                chosen = c.bind_state(doc, id, part, a_value, gasho.g2rusl.catalog.state_kinds(kinds))
+            }
+            .Name => {
+                if doc.elements[id].item.is_none() {
+                    c.error("T11", doc.exprs[a_value].span, "as には、1 つずつの値に付ける名前を書きます。", "as=\"x\" のように、英字で始まる文字列で書きます")
+                }
+            }
+            _ => {
+                let ty = c.ty(doc, a_value)
+                c.attribute(doc, id, attribute, a_value, ty)
+                if a_name == "of" {
+                    of = ty
+                } else if attribute.takes == gasho.g2rusl.catalog.Takes.Any && part.name == "Option" {
+                    c.option_value(ty, doc.exprs[a_value].span, place.chosen)
+                }
+            }
+        }
+    }
+    for attribute in part.attributes() {
+        if !attribute.required {
+            continue
+        }
+        if !doc.cut && doc.elements[id].attribute(attribute.name).is_none() {
+            let hint = match attribute.takes {
+                .State(_) => "bind={state の名前} を書きます"
+                _ => {
+                    if attribute.name == "label" {
+                        "label=\"…\" に、何を変えるのか・何の絵なのかが分かる名前を書きます"
+                    } else {
+                        let d = attribute.takes.describe()
+                        let n = attribute.name.clone()
+                        "$n に${d}を書きます"
+                    }
+                }
+            }
+            let an = attribute.name.clone()
+            c.error("T12", el_span, "<$el_name> に $an がありません。", hint)
+        }
+    }
+    c.part_rules(doc, id, part, place)
+
+    let start = c.locals.len()
+    if doc.elements[id].item is .Some(it) {
+        let ty: Type = match of {
+            .List(l) => c.lists[l].of
+            _ => Type.Any
+        }
+        c.locals.push(TypeLocal { name: it.item, ty: ty, state: .None })
+        c.locals.push(TypeLocal { name: it.index, ty: Type.Number, state: .None })
+    }
+    let container: Option<gasho.g2rusl.catalog.Part> = if part.within == gasho.g2rusl.catalog.Within.Anywhere {
+        place.container.clone()
+    } else {
+        .Some(part.clone())
+    }
+    let source = place.source || doc.elements[id].attribute("source").is_some()
+    let next_chosen: Option<Type> = match chosen {
+        .Some(t) => .Some(t)
+        .None => place.chosen
+    }
+    let within = Place { container: container, depth: place.depth + 1, source: source, chosen: next_chosen }
+    c.children(doc, id, part, within)
+    c.cut_locals(start)
+}
+
+pub fn Checker.children(mut c: Checker, doc: Document, id: u64, part: gasho.g2rusl.catalog.Part, within: Place) {
+    let holds = match within.container {
+        .Some(p) => p.holds
+        .None => gasho.g2rusl.catalog.Holds.Parts
+    }
+    let words = holds == gasho.g2rusl.catalog.Holds.Words || holds == gasho.g2rusl.catalog.Holds.Parts
+    let n = doc.elements[id].children.len()
+    for i in 0..n {
+        match doc.elements[id].children[i] {
+            .Part(e) => c.element(doc, e, within)
+            .Words { text, span } => {
+                if !words && !trim_both(text).is_empty() {
+                    c.no_words(within, span)
+                }
+            }
+            .Value(e) => {
+                let call: Option<CallExpr> = match doc.exprs[e].kind {
+                    .Call(x) => .Some(x.clone())
+                    _ => .None
+                }
+                let handled = false
+                if call is .Some(x) {
+                    if c.own_function(doc, x.name) is .Some(lambda) {
+                        if lambda.part {
+                            c.part_call(doc, x, lambda, doc.exprs[e].span, within)
+                            handled = true
+                        }
+                    }
+                }
+                if !handled {
+                    if !words {
+                        c.no_words(within, doc.exprs[e].span)
+                    }
+                    let ty = c.ty(doc, e)
+                    c.speakable(ty, doc.exprs[e].span, false)
+                }
+            }
+        }
+    }
+    if doc.elements[id].children.is_empty() && !doc.cut {
+        let el_name = doc.elements[id].name.clone()
+        let span = doc.elements[id].span
+        match part.holds {
+            .Words => c.error("T12", span, "<$el_name> の中身がありません。", "<$el_name>文</$el_name> と、間に文を書きます")
+            .Nothing => {}
+            _ => {
+                if part.name != "Row" {
+                    c.warn("D08", span, "<$el_name> の中身が空です。", "中に部品を置くか、この部品を消します")
+                }
+            }
+        }
+    }
+}
+
+pub fn Checker.no_words(mut c: Checker, within: Place, span: Span) {
+    let name = match within.container {
+        .Some(p) => p.name.clone()
+        .None => "".clone()
+    }
+    let hint = match name {
+        "Canvas" | "Group" => "絵の中の文は <Label x={…} y={…}>文</Label> と書きます"
+        "Scene" | "Body" => "立体の中の文は <Mark x={…} y={…} z={…}>文</Mark> と書きます"
+        _ => "文を消すか、この部品の外に <Text> で書きます"
+    }
+    c.error("T08", span, "<$name> の中に文は置けません。", hint)
+}
+
+/// Parts a function returns, where they are used.
+pub fn Checker.part_call(mut c: Checker, doc: Document, call: CallExpr, lambda: Lambda, span: Span, within: Place) {
+    c.part_calls += 1
+    let most = gasho.g2rusl.limits.PART_CALLS
+    if c.part_calls > most {
+        if c.part_calls == most + 1 {
+            c.error("D09", span, "部品を返す関数を使いすぎています（$most 回まで）。", "<Each> でくり返します")
+        }
+        return
+    }
+    if c.callable(doc, call, lambda.parameters, span) {
+        let from = c.enter_function(doc, call, lambda.parameters)
+        c.element(doc, lambda.body, within)
+        c.leave_function(from)
+    }
+}
+
+pub fn Checker.no_attribute(mut c: Checker, doc: Document, part: gasho.g2rusl.catalog.Part, a_name: str, a_span: Span, a_value: u64) {
+    let s = shown_name(a_name)
+    let pn = part.name.clone()
+    if c.unhinted("T09", a_span, "<$pn> に $s という属性はありません。") is .Some(problem) {
+        let hint = match gasho.g2rusl.catalog.attribute_hint(a_name) {
+            .Some(h) => h.clone()
+            .None => {
+                let all: Vec<str> = Vec.new()
+                for a in part.attributes() {
+                    all.push(a.name.clone())
+                }
+                if all.is_empty() {
+                    "この部品に属性はありません。消します"
+                } else {
+                    let joined = std.text.join(all, "・")
+                    c.perhaps(a_name, all, a_span, "使えるのは $joined です")
+                }
+            }
+        }
+        c.tell(problem.clone().hinted(hint))
+    }
+    if !doc.is_lambda(a_value) {
+        let _ = c.ty(doc, a_value)
+    }
+}
+
+/// The state a part is bound to: its type.
+pub fn Checker.bind_state(mut c: Checker, doc: Document, el: u64, part: gasho.g2rusl.catalog.Part, a_value: u64, kinds: Vec<gasho.g2rusl.catalog.Takes>) -> Option<Type> {
+    let span = doc.exprs[a_value].span
+    let name: u64 = match doc.exprs[a_value].kind {
+        .Lost => { return .None }
+        .Name(n) => n
+        .Literal(v) => {
+            if c.unhinted("T10", span, "bind に渡すのは、値でなく state の名前です。") is .Some(problem) {
+                let looked = c.spend_on(doc.declarations.len(), span)
+                let hint = "bind={state の名前} と書きます".clone()
+                if v.as_text() is .Some(text) {
+                    if looked {
+                        for d in doc.declarations {
+                            if doc.text(d.name) == text {
+                                hint = "bind={$text} と書きます"
+                                break
+                            }
+                        }
+                    }
+                }
+                c.tell(problem.clone().hinted(hint))
+            }
+            return .None
+        }
+        _ => {
+            c.error("T10", span, "bind には state の名前だけを書きます。", "計算した値は let で作り、bind には元の state を書きます")
+            return .None
+        }
+    }
+    let text = doc.text(name)
+    let state: u64 = match c.state_of(doc, a_value) {
+        .Some(s) => s
+        .None => {
+            if c.local(name).is_some() {
+                c.error("T10", span, "「$text」は state ではありません。", "bind できるのは、state の名前だけです")
+            } else if c.declared(name) is .Some(d) {
+                let written = doc.declarations[d].keyword.written()
+                c.error("T10", span, "「$text」は $written です。bind できるのは state だけです。", "state $text = 初めの値 と宣言します")
+            } else {
+                let s = shown_name(text)
+                if c.unhinted("T10", span, "「$s」という state がありません。") is .Some(problem) {
+                    let hint = c.names_near(doc, text, span, true, "state $s = 初めの値 を先に書きます")
+                    c.tell(problem.clone().hinted(hint))
+                }
+            }
+            return .None
+        }
+    }
+    let ty = c.global_type(state)
+    let fit = ty.is_open()
+    for k in kinds {
+        if ty.is_takes(k) {
+            fit = true
+        }
+    }
+    let state_text = doc.text(state)
+    if !fit {
+        let wanted: Vec<str> = Vec.new()
+        for k in kinds {
+            wanted.push(k.describe())
+        }
+        let joined = std.text.join(wanted, "か")
+        let w = ty.written()
+        let pn = part.name.clone()
+        c.error("T10", span, "<$pn> につなぐ state は${joined}です（${w}です）。", "state $state_text の初めの値の種類を変えます")
+    }
+    if part.is_input() && ty == Type.Nothing {
+        let v = valueless(state_text)
+        c.error("T10", span, v.message, v.hint)
+    }
+    if part.is_input() && !c.bound.insert(state) {
+        c.error("T10", span, "「$state_text」に 2 つの部品がつながっています。", "部品ごとに別の state を用意します")
+    }
+    let stored: Vec<gasho.g2rusl.catalog.Takes> = if part.is_input() { kinds.clone() } else { Vec.new() }
+    c.inputs.push(Input { element: el, state: state, span: span, kinds: stored })
+    // The options are not measured by a state that is wrong itself.
+    if fit { .Some(ty) } else { .None }
+}
+
+pub fn Checker.option_value(mut c: Checker, ty: Type, span: Span, chosen: Option<Type>) {
+    match ty {
+        .List(_) | .Record(_) => {
+            let w = ty.written()
+            c.error("T03", span, "value に${w}は書けません。", "文字列か数を書きます")
+        }
+        .Text | .Number | .Flag => {
+            let state: Type = match chosen {
+                .Some(s) => s
+                .None => { return }
+            }
+            if state != Type.Text && state != Type.Number {
+                return
+            }
+            if !state.same_kind(ty) {
+                let w = state.written()
+                let hint = if state == Type.Number { "value={数} と書きます" } else { "value=\"文字列\" と書きます" }
+                c.error("T10", span, "value の種類が、つないだ state と違います（state は${w}です）。", hint)
+            }
+        }
+        _ => {}
+    }
+}
+
+pub struct Said {
+    message: str
+    hint: str
+}
+
+/// Of a state without a value that an input is bound to: the message and the hint.
+pub fn valueless(state: str) -> Said {
+    let s = shown_name(state)
+    Said { message: "「$s」の初めの値がありません。部品につなぐ state には、値が要ります。", hint: "選んでいない状態は \"\"、数は 0、並びは [] から始めます" }
+}
+
+/// What only a `live` declaration calls.
+fn is_live_name(name: str) -> bool {
+    name == "github" || name == "session" || name == "clock" || name == "sound"
+}
+
+/// owner/repository#number
+pub fn is_pull_request(text: str) -> bool {
+    let hash: u64 = match try text.find("#") {
+        .Ok(i) => i
+        .Err(_) => { return false }
+    }
+    let repository = text[0..hash].clone()
+    let number = text[hash + 1..text.len()].clone()
+    let slash: u64 = match try repository.find("/") {
+        .Ok(i) => i
+        .Err(_) => { return false }
+    }
+    let owner = repository[0..slash].clone()
+    let name = repository[slash + 1..repository.len()].clone()
+    if !repo_word(owner) || !repo_word(name) || number.len() < 1 || number.len() > 9 {
+        return false
+    }
+    for i in 0..number.len() {
+        if number.byte(i) < '0' || number.byte(i) > '9' {
+            return false
+        }
+    }
+    true
+}
+
+fn repo_word(w: str) -> bool {
+    if w.len() < 1 || w.len() > 100 {
+        return false
+    }
+    for i in 0..w.len() {
+        let c = w.byte(i).to_u32()
+        if !(is_ascii_alpha(c) || is_digit(c) || c == '_' || c == '.' || c == '-') {
+            return false
+        }
+    }
+    true
+}
+
+pub struct Fit {
+    code: str
+    message: str
+    hint: str
+}
+
+fn only_parts(holder: str, name: str, parts: str) -> Option<Fit> {
+    .Some(Fit { code: "T08", message: "<$holder> の中に <$name> は置けません。", hint: "置けるのは $parts です" })
+}
+
+fn names_within(within: gasho.g2rusl.catalog.Within) -> str {
+    let all: Vec<str> = Vec.new()
+    for p in gasho.g2rusl.catalog.parts() {
+        if p.within == within {
+            all.push(p.name.clone())
+        }
+    }
+    std.text.join(all, "・")
+}
+
+/// Why `part` may not be in `container`, if it may not: the code, the message and the hint.
+pub fn fits(part: gasho.g2rusl.catalog.Part, container: Option<gasho.g2rusl.catalog.Part>) -> Option<Fit> {
+    let name = part.name.clone()
+    let within = part.within
+    let holder_part: gasho.g2rusl.catalog.Part = match container {
+        .Some(p) => p.clone()
+        .None => {
+            if within == gasho.g2rusl.catalog.Within.Root || within == gasho.g2rusl.catalog.Within.RootOrParts {
+                return .None
+            }
+            return .Some(Fit { code: "D01", message: "いちばん外は Card か図です（<$name> です）。", hint: "<Card title=\"…\"> の中に入れます" })
+        }
+    }
+    let holder = holder_part.name.clone()
+    match holder_part.holds {
+        .Only(set) => {
+            let parts = gasho.g2rusl.catalog.part_set(set)
+            for p in parts {
+                if p == name {
+                    return .None
+                }
+            }
+            return only_parts(holder, name, std.text.join(parts, "・"))
+        }
+        .Shapes => {
+            if within == gasho.g2rusl.catalog.Within.Canvas {
+                return .None
+            }
+            if within != gasho.g2rusl.catalog.Within.Anywhere {
+                return only_parts(holder, name, names_within(gasho.g2rusl.catalog.Within.Canvas))
+            }
+        }
+        .Solids => {
+            if within == gasho.g2rusl.catalog.Within.Scene {
+                return .None
+            }
+            if within != gasho.g2rusl.catalog.Within.Anywhere {
+                return only_parts(holder, name, names_within(gasho.g2rusl.catalog.Within.Scene))
+            }
+        }
+        .Nothing | .Words => {
+            return .Some(Fit { code: "T08", message: "<$holder> の中に部品は置けません。", hint: "<$name> を <$holder> の外に出します" })
+        }
+        _ => {}
+    }
+    let place: str = match within {
+        .Root => {
+            return .Some(Fit { code: "D01", message: "Card の中に Card は置けません。", hint: "Section で分けます" })
+        }
+        .Canvas => "Canvas"
+        .Scene => "Scene"
+        .Only(set) => std.text.join(gasho.g2rusl.catalog.part_set(set), "・")
+        _ => { return .None }
+    }
+    .Some(Fit { code: "T08", message: "<$name> は $place の中に置きます。", hint: "<$name> を $place の中に移します" })
+}

@@ -1,0 +1,237 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests in the sources of the crate: format.rs, tree.rs, look.rs, types.rs and types/rules.rs.
+
+namespace gasho.g2rusl
+
+fn t_written(n: f64, format: str) -> str {
+    let f = Format.read(Value.text(format)) ?? Format.plain()
+    join_pieces(format_number(.Some(n), f))
+}
+
+test "numbers are grouped and rounded as they are written" {
+    assert plain_number(0.0) == "0"
+    assert plain_number(-0.0) == "0"
+    assert plain_number(1234.0) == "1,234"
+    assert plain_number(1234567.0) == "1,234,567"
+    assert plain_number(-1234.5) == "-1,234.5"
+    assert plain_number(12104.25) == "12,104.3"
+    assert plain_number(0.052) == "0.052"
+    assert plain_number(0.0523456) == "0.0523"
+    assert plain_number(1.0 / 3.0) == "0.333"
+    assert plain_number(99.999) == "100"
+    assert plain_number(0.1 + 0.2) == "0.3"
+    assert plain_number(0.99999) == "1"
+    assert plain_number(1e15) == "1,000,000,000,000,000"
+    assert plain_number(1e300) == "1.00e300"
+    assert plain_number(1e-300) == "0"
+}
+
+// JavaScript's Math.round(-2.5) is -2, and (1.005 * 100) is 100.49999999999999: here a half goes away from 0, and the
+// digits are those the number is written with.
+test "a half is rounded away from zero by the digits written" {
+    assert round_to(1.005, 2.0) == 1.01
+    let large: Vec<f64> = [1e300, -1e300, 1.7976931348623157e308, 1e-300, 9007199254740992.0]
+    for n in large {
+        assert round_to(n, 0.0) == (if n.abs() < 1.0 { 0.0 } else { n })
+        assert round_to(n, 300.0) == n
+    }
+    assert round_to(1.26e300, -299.0) == 1.3e300
+    assert round_to(2.5, 0.0) == 3.0
+    assert round_to(-2.5, 0.0) == -3.0
+    assert round_to(1250.0, -2.0) == 1300.0
+    assert round_to(0.4, 0.0) == 0.0
+    assert round_to(0.5, 0.0) == 1.0
+    assert round_to(9.99, 1.0) == 10.0
+    assert round_to(1.5, 1e9) == 1.5
+    assert round_to(1.5, -1e9) == 0.0
+    assert round_to(1e300, 3.0) == 1e300
+}
+
+test "styles" {
+    assert t_written(64.2857, "percent") == "64.29%"
+    assert t_written(1234.0, "currency") == "￥1,234"
+    assert t_written(-0.2, "currency") == "￥0"
+    assert t_written(63000.0, "duration") == "17 時間 30 分"
+    assert t_written(50040.0, "duration") == "13 時間 54 分"
+    assert t_written(3600.0, "duration") == "1 時間"
+    assert t_written(61.0, "duration") == "1 分 1 秒"
+    assert t_written(0.2, "duration") == "0 秒"
+    assert t_written(-90.0, "duration") == "-1 分 30 秒"
+    assert t_written(5.0, "日") == "5 日"
+    assert join_pieces(format_number(.None, Format.plain())) == "—"
+    let zero = 0.0
+    assert join_pieces(format_number(.Some(zero / zero), Format.plain())) == "—"
+    let digits = Format.plain()
+    digits.digits = .Some(2)
+    assert join_pieces(format_number(.Some(3.0), digits)) == "3.00"
+    assert join_pieces(format_number(.Some(0.0), digits)) == "0.00"
+    assert join_pieces(format_number(.Some(0.004), digits)) == "0.00"
+    let yen = Format { style: Style.Currency, currency: .Some("USD".clone()), digits: .Some(2), unit: .None }
+    assert join_pieces(format_number(.Some(-1234.5), yen)) == "-$1,234.50"
+}
+
+test "colors are read and written" {
+    let names: Vec<str> = Vec.new()
+    for i in 0..gasho.g2rusl.tree.COLOR_NAMES.len() {
+        names.push(gasho.g2rusl.tree.COLOR_NAMES[i].clone())
+    }
+    names.push("#0a1bff".clone())
+    for name in names {
+        let read: str = match gasho.g2rusl.tree.Color.read(name) {
+            .Some(c) => c.written()
+            .None => "(not read)"
+        }
+        assert read == name
+    }
+    for wrong in ["", "red", "c0", "c7", "#fff", "#0a1bfg", "#+a1bff", "＃0a1bff", "INK"] {
+        assert gasho.g2rusl.tree.Color.read(wrong).is_none()
+    }
+    let ink = gasho.g2rusl.tree.Color.Ink
+    match ink.rgb(gasho.g2rusl.tree.Theme.Ink) {
+        .Some(c) => { assert c.r == 250 && c.g == 250 && c.b == 250 }
+        .None => { assert false }
+    }
+    let none = gasho.g2rusl.tree.Color.None
+    assert none.rgb(gasho.g2rusl.tree.Theme.Ink).is_none()
+}
+
+fn t_hz(text: str) -> Option<f64> {
+    gasho.g2rusl.tree.pitch(Value.text(text))
+}
+
+test "pitches" {
+    assert t_hz("A4") == .Some(440.0)
+    assert t_hz("A3") == .Some(220.0)
+    assert t_hz("F#3") == t_hz("Gb3")
+    let c4: f64 = t_hz("C4") ?? 0.0
+    assert c4.round() == 262.0
+    for wrong in ["", "H4", "C", "C9", "c4", "C##4", "C44", "ド"] {
+        assert t_hz(wrong.clone()).is_none()
+    }
+    assert gasho.g2rusl.tree.pitch(Value.Number(55.0)) == .Some(55.0)
+    assert gasho.g2rusl.tree.pitch(Value.Number(5.0)).is_none()
+}
+
+fn t_rgb(r: u8, g: u8, b: u8) -> gasho.g2rusl.tree.Rgb {
+    gasho.g2rusl.tree.Rgb { r: r, g: g, b: b }
+}
+
+test "contrasts" {
+    assert contrast(t_rgb(0, 0, 0), t_rgb(255, 255, 255)) == 21.0
+    assert contrast(t_rgb(9, 8, 7), t_rgb(9, 8, 7)) == 1.0
+    let mixed = blend(t_rgb(0, 0, 0), t_rgb(255, 0, 100), 0.5)
+    assert mixed.r == 128 && mixed.g == 0 && mixed.b == 50
+}
+
+test "what asks for work" {
+    let cases: Vec<str> = [
+        "案 A で実装してください。", "実装して",
+        "実装して", "実装して",
+        "直して", "直して",
+        "A を直してください。", "直して",
+        "上限 3 秒で待つようにしてください。", "ようにして",
+        "この値で実装する", "実装する",
+        "消してほしい", "消して",
+        "修正をお願いします", "修正をお願いします",
+        "案 A で進めてください。", "",
+        "確かめました：起動、通知。", "",
+        "実装しました", "",
+        "もう直しています", "",
+        "A を選びました", "",
+    ]
+    let i: u64 = 0
+    while i < cases.len() {
+        let got: str = asks_for_work(cases[i]) ?? "".clone()
+        assert got == cases[i + 1]
+        i += 2
+    }
+}
+
+test "paths" {
+    for d in [
+        "M0 0",
+        "M0 0 L10 10",
+        "M165 68 L165 30 L60 30 M188 68 L188 48 L60 48",
+        "m1-2.5.5.5z",
+        "M0,0 10,10 20,0 Z",
+        "M0 0 A5 5 0 01 10 10",
+        "M0 0 C1 2 3 4 5 6 7 8 9 10 11 12",
+        " M 1e2 -.5 H 3 V4 Q1 1 2 2 T 3 3 S 1 2 3 4",
+    ] {
+        assert is_path(d.clone())
+    }
+    for d in ["", "10 10 L5 5", "M", "M1", "M0 0 L1", "M0 0 X1 1", "M0 0 url(#a)", "M0 0 Z1", "M0 0 A5 5 0 2 1 1 1", "M0 0 L1 1あ"] {
+        assert !is_path(d.clone())
+    }
+}
+
+test "pull requests" {
+    assert is_pull_request("4rtofl/Gasho.GPUI#636")
+    for wrong in ["", "a", "a/b", "a/b#", "a/b#x", "/b#1", "a/#1", "a/b/c#1", "https://github.com/a/b#1", "a/b#1234567890"] {
+        assert !is_pull_request(wrong.clone())
+    }
+}
+
+fn t_compared(source: str) -> u64 {
+    assert_program(check(source.clone()))
+    check_compared(source)
+}
+
+/// Looking for what a wrong name may mean takes steps: however many names there are and however often it is wrong, no
+/// more are compared than there are steps.
+test "names are compared within the steps" {
+    let functions = t_many(1200, "let abcdefg# = x => 1\n")
+    let doubling = "let f0 = x => abcdefh(x)\n".clone()
+    for i in 1..17u64 {
+        let before = i - 1
+        doubling.push("let f$i = x => f$before(x) + f$before(x)\n")
+    }
+    let stacks = "<Text abc=\"1\">a</Text>".repeat(500)
+    let texts: Vec<str> = [
+        "$functions$doubling<Card title=\"t\"><Text>{f16(1)}</Text></Card>",
+        t_compared_card(t_many(1300, "let abcd# = 1\n"), t_many(1000, "{abce#}")),
+        t_compared_card("let part = () => <Stack>$stacks</Stack>\n", "{part()}".repeat(200)),
+    ]
+    for i in 0..texts.len() {
+        assert check(texts[i].clone()).program.is_none()
+        let count = t_compared(texts[i].clone())
+        assert 0 < count && count <= gasho.g2rusl.limits.STEPS
+    }
+    // One that is wrong at one place is looked for once.
+    let known = gasho.g2rusl.catalog.function_names().len()
+    assert t_compared(t_compared_card("", "<Text>{rouns(1)}</Text>")) <= known
+    assert t_compared(t_compared_card("let f = x => rouns(x)\n", "<Text>{f(1)}{f(1)}{f(1)}</Text>")) <= known + 1
+}
+
+fn t_compared_card(declarations: str, body: str) -> str {
+    "$declarations<Card title=\"t\">$body</Card>"
+}
+
+test "every group has parts" {
+    let parts = gasho.g2rusl.catalog.parts()
+    for group in [
+        gasho.g2rusl.catalog.Group.Show,
+        gasho.g2rusl.catalog.Group.Act,
+        gasho.g2rusl.catalog.Group.Draw,
+        gasho.g2rusl.catalog.Group.Solid,
+        gasho.g2rusl.catalog.Group.Sound,
+        gasho.g2rusl.catalog.Group.Figure,
+        gasho.g2rusl.catalog.Group.Repeat,
+    ] {
+        let found = false
+        for i in 0..parts.len() {
+            if parts[i].group == group {
+                found = true
+            }
+        }
+        assert found
+    }
+    for i in 0..parts.len() {
+        if parts[i].group == gasho.g2rusl.catalog.Group.Figure {
+            assert parts[i].figure().is_some()
+        }
+    }
+}

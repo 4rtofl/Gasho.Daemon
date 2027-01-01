@@ -1,0 +1,1113 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// program.rs: a text that is checked, and running it with the person's values and what the app knows now.
+
+namespace gasho.g2rusl
+
+/// Whether a text's screen changes.
+@derive(Copy, Eq)
+pub enum Kind {
+    /// It stays as it is first.
+    Static
+    /// It changes with what the app knows, but the person does nothing with it.
+    Live
+    /// The person changes or sends something.
+    Dynamic
+}
+
+/// What a text reads from the app (`Program.lives`).
+pub enum Live {
+    /// "owner/repository#number": goes into `Now.github`.
+    Github(str)
+    /// Goes into `Now.session`.
+    Session
+}
+
+/// What the app knows now. What it does not know yet is nothing in the text.
+pub struct Now {
+    /// By the name of a `clock(…)`: how far it is. `Program.tick` moves them.
+    clocks: Map<str, f64>
+    /// Where the sound is, in seconds; 0 while there is none.
+    sound: f64
+    /// By "owner/repository#number".
+    github: Map<str, Github>
+    session: Option<Session>
+}
+
+/// A pull request.
+pub struct Github {
+    /// "open", "closed" or "merged".
+    state: Option<str>
+    title: Option<str>
+    draft: Option<bool>
+    url: Option<str>
+    comments: Option<f64>
+    additions: Option<f64>
+    deletions: Option<f64>
+    changed_files: Option<f64>
+    /// "pending", "success" or "failure".
+    checks: Option<str>
+    checks_done: Option<f64>
+    checks_total: Option<f64>
+}
+
+/// The session the reply is in.
+pub struct Session {
+    state: Option<str>
+    title: Option<str>
+    model: Option<str>
+    step: Option<str>
+    steps_done: Option<f64>
+    steps_total: Option<f64>
+}
+
+pub fn Now.new() -> Now {
+    Now { clocks: Map.new(), sound: 0.0, github: Map.new(), session: .None }
+}
+
+fn now_text(v: gasho.json.Value, name: str) -> Option<str> {
+    v.str_at(name)
+}
+
+fn now_number(v: gasho.json.Value, name: str) -> Option<f64> {
+    match v.get(name) {
+        .Some(x) => x.as_f64()
+        .None => .None
+    }
+}
+
+/// `Now` as it is written down in JSON, in camelCase: what is not there, or of another kind, is nothing.
+pub fn Now.read(json: gasho.json.Value) -> Now {
+    let out = Now.new()
+    if json.get("clocks") is .Some(c) {
+        match c {
+            .Obj(m) => {
+                let keys = m.keys_view()
+                let values = m.values_view()
+                for i in 0..keys.len() {
+                    if values[i].as_f64() is .Some(n) {
+                        let _ = out.clocks.put(keys[i].clone(), n)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.sound = now_number(json, "sound") ?? 0.0
+    if json.get("github") is .Some(g) {
+        match g {
+            .Obj(m) => {
+                let keys = m.keys_view()
+                let values = m.values_view()
+                for i in 0..keys.len() {
+                    let v = values[i].clone()
+                    let draft: Option<bool> = match v.get("draft") {
+                        .Some(x) => x.as_bool()
+                        .None => .None
+                    }
+                    let _ = out.github.put(keys[i].clone(), Github { state: now_text(v, "state"), title: now_text(v, "title"), draft: draft, url: now_text(v, "url"), comments: now_number(v, "comments"), additions: now_number(v, "additions"), deletions: now_number(v, "deletions"), changed_files: now_number(v, "changedFiles"), checks: now_text(v, "checks"), checks_done: now_number(v, "checksDone"), checks_total: now_number(v, "checksTotal") })
+                }
+            }
+            _ => {}
+        }
+    }
+    if json.get("session") is .Some(v) {
+        match v {
+            .Obj(_) => {
+                out.session = .Some(Session { state: now_text(v, "state"), title: now_text(v, "title"), model: now_text(v, "model"), step: now_text(v, "step"), steps_done: now_number(v, "stepsDone"), steps_total: now_number(v, "stepsTotal") })
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn Github.new() -> Github {
+    Github { state: .None, title: .None, draft: .None, url: .None, comments: .None, additions: .None, deletions: .None, changed_files: .None, checks: .None, checks_done: .None, checks_total: .None }
+}
+
+pub fn Session.new() -> Session {
+    Session { state: .None, title: .None, model: .None, step: .None, steps_done: .None, steps_total: .None }
+}
+
+fn text_copy(t: Option<str>) -> Option<str> {
+    match t {
+        .Some(x) => .Some(x.clone())
+        .None => .None
+    }
+}
+
+pub fn Github.duplicate(g: Github) -> Github {
+    Github { state: text_copy(g.state), title: text_copy(g.title), draft: g.draft, url: text_copy(g.url), comments: g.comments, additions: g.additions, deletions: g.deletions, changed_files: g.changed_files, checks: text_copy(g.checks), checks_done: g.checks_done, checks_total: g.checks_total }
+}
+
+pub fn Session.duplicate(s: Session) -> Session {
+    Session { state: text_copy(s.state), title: text_copy(s.title), model: text_copy(s.model), step: text_copy(s.step), steps_done: s.steps_done, steps_total: s.steps_total }
+}
+
+pub fn Now.duplicate(n: Now) -> Now {
+    let clocks: Map<str, f64> = Map.new()
+    let keys = n.clocks.keys_view()
+    let values = n.clocks.values_view()
+    for i in 0..keys.len() {
+        let _ = clocks.put(keys[i].clone(), values[i])
+    }
+    let github: Map<str, Github> = Map.new()
+    let names = n.github.keys_view()
+    let pulls = n.github.values_view()
+    for i in 0..names.len() {
+        let _ = github.put(names[i].clone(), pulls[i].duplicate())
+    }
+    let session: Option<Session> = match n.session {
+        .Some(s) => .Some(s.duplicate())
+        .None => .None
+    }
+    Now { clocks: clocks, sound: n.sound, github: github, session: session }
+}
+
+fn maybe_text(value: Option<str>) -> Value {
+    match value {
+        .Some(t) => Value.Text(t.clone())
+        .None => Value.None
+    }
+}
+
+fn maybe_number(value: Option<f64>) -> Value {
+    match value {
+        .Some(n) => Value.number(n)
+        .None => Value.None
+    }
+}
+
+fn put_field(mut fields: Vec<Field>, name: str, move value: Value) {
+    fields.push(Field { name: name.clone(), value: move value })
+}
+
+priv fn Github.value(g: Github) -> Value {
+    let f: Vec<Field> = Vec.new()
+    put_field(mut f, "state", maybe_text(g.state))
+    put_field(mut f, "title", maybe_text(g.title))
+    put_field(mut f, "draft", match g.draft { .Some(b) => Value.Flag(b), .None => Value.None })
+    put_field(mut f, "url", maybe_text(g.url))
+    put_field(mut f, "comments", maybe_number(g.comments))
+    put_field(mut f, "additions", maybe_number(g.additions))
+    put_field(mut f, "deletions", maybe_number(g.deletions))
+    put_field(mut f, "changedFiles", maybe_number(g.changed_files))
+    put_field(mut f, "checks", maybe_text(g.checks))
+    put_field(mut f, "checksDone", maybe_number(g.checks_done))
+    put_field(mut f, "checksTotal", maybe_number(g.checks_total))
+    Value.record(move f) ?? Value.None
+}
+
+priv fn Session.value(s: Session) -> Value {
+    let f: Vec<Field> = Vec.new()
+    put_field(mut f, "state", maybe_text(s.state))
+    put_field(mut f, "title", maybe_text(s.title))
+    put_field(mut f, "model", maybe_text(s.model))
+    put_field(mut f, "step", maybe_text(s.step))
+    put_field(mut f, "stepsDone", maybe_number(s.steps_done))
+    put_field(mut f, "stepsTotal", maybe_number(s.steps_total))
+    Value.record(move f) ?? Value.None
+}
+
+/// A checked text. It is read once and run as often as a value changes.
+pub struct Program {
+    source: str
+    document: Document
+    facts: Facts
+    /// By declaration: the value, in `heap`, of one that no state and nothing live changes.
+    settled: Vec<Option<Val>>
+    heap: Heap
+    slots: Vec<Slot>
+    /// Which text it is.
+    of: u64
+}
+
+/// Reads and checks a text. Whatever it is, this ends, and says all it finds at once.
+pub fn check(source: str) -> Checked {
+    if source.len() > gasho.g2rusl.limits.SOURCE {
+        let kb = gasho.g2rusl.limits.SOURCE / 1024
+        let long: Vec<Problem> = [Problem.error("D09", Span { at: 0, len: 0 }, "文が長すぎます（$kb KB まで）。", "データを減らすか、2 つの返答に分けます")]
+        return Checked { program: .None, diagnostics: locate_all(source, move long) }
+    }
+    let parsed = parse(source)
+    let Parsed { document, problems } = move parsed
+    let Checked0 { facts, problems: found, compared: _ } = check_types(document, move problems)
+    let problems = move found
+    let program: Option<Program> = .None
+    if !has_error(problems) {
+        match try Program.make(source, move document, move facts) {
+            .Ok(made) => {
+                made.tries(mut problems)
+                if !has_error(problems) {
+                    program = .Some(move made)
+                }
+            }
+            .Err(problem) => problems.push(problem.clone())
+        }
+    }
+    Checked { program: move program, diagnostics: locate_all(source, move problems) }
+}
+
+/// How many names `near` compares in the checks of a text: what the checks may take.
+pub fn check_compared(source: str) -> u64 {
+    let Parsed { document, problems } = parse(source)
+    let checked = check_types(document, move problems)
+    checked.compared
+}
+
+fn has_error(problems: Vec<Problem>) -> bool {
+    for i in 0..problems.len() {
+        if problems[i].level == Level.Error {
+            return true
+        }
+    }
+    false
+}
+
+/// The characters of a label and a value a message has.
+const VALUE_SHOWN: u64 = 40
+
+/// The declarations whose values never change, by their place.
+fn steady(document: Document) -> Vec<bool> {
+    let changes = reached(document) { k => k == Keyword.State || k == Keyword.Live }
+    let out: Vec<bool> = Vec.new()
+    for i in 0..document.declarations.len() {
+        out.push(!changes[document.declarations[i].name] && document.lambda_of(i).is_none())
+    }
+    out
+}
+
+fn value_is(v: Value, takes: gasho.g2rusl.catalog.Takes) -> bool {
+    match takes {
+        .Number => match v { .Number(_) => true, _ => false }
+        .Text => match v { .Text(_) => true, _ => false }
+        .Flag => match v { .Flag(_) => true, _ => false }
+        .List => match v { .List(_) => true, _ => false }
+        .Record => match v { .Record(_) => true, _ => false }
+        _ => true
+    }
+}
+
+fn text_value(v: Value) -> bool {
+    match v {
+        .Text(_) => true
+        _ => false
+    }
+}
+
+priv fn Program.make(source: str, move document: Document, move facts: Facts) -> Program fails { Problem } {
+    let settled: Vec<Option<Val>> = Vec.new()
+    for _ in 0..document.declarations.len() {
+        settled.push(.None)
+    }
+    let slots: Vec<Slot> = Vec.new()
+    let evaluator = Evaluator.new(document)
+    let steadies = steady(document)
+    for i in 0..document.declarations.len() {
+        let name_id = document.declarations[i].name
+        let value_id = document.declarations[i].value
+        if document.declarations[i].keyword == Keyword.State {
+            let first_val: Val = match try evaluator.value(document, value_id) {
+                .Ok(v) => v
+                .Err(h) => { fail h.problem() }
+            }
+            if evaluator.heap.too_large(first_val) {
+                let most = gasho.g2rusl.limits.STEPS
+                fail Halt { span: document.exprs[value_id].span, reason: StopReason.Steps { most: most } }.problem()
+            }
+            let first = evaluator.heap.store(first_val)
+            let mine: Vec<u64> = Vec.new()
+            for k in 0..facts.bounds.len() {
+                if facts.bounds[k].state == name_id {
+                    mine.push(k)
+                }
+            }
+            for k in mine {
+                let takes = facts.bounds[k].kinds.is_empty() || any_kind(first, facts.bounds[k].kinds)
+                if !takes {
+                    let name = document.text(name_id)
+                    let message = "".clone()
+                    let hint = "".clone()
+                    if first.is_none() {
+                        let said = valueless(name)
+                        message = said.message.clone()
+                        hint = said.hint.clone()
+                    } else {
+                        let kinds: Vec<str> = Vec.new()
+                        for t in facts.bounds[k].kinds {
+                            kinds.push(t.describe())
+                        }
+                        let joined = std.text.join(kinds, "か")
+                        message = "「$name」につなぐ部品の値は${joined}です。"
+                        hint = "state の初めの値の種類を変えます"
+                    }
+                    fail Problem.error("T10", facts.bounds[k].span, message, hint)
+                }
+            }
+            let least: Option<f64> = .None
+            let most: Option<f64> = .None
+            let choice = false
+            for k in mine {
+                if least.is_none() {
+                    least = facts.bounds[k].least
+                }
+                if most.is_none() {
+                    most = facts.bounds[k].most
+                }
+                choice = choice || facts.bounds[k].choice
+            }
+            let other = choice && text_value(first)
+            slots.push(Slot { name: document.text(name_id), at: document.exprs[value_id].span, first: move first, least: least, most: most, other: other })
+        } else if steadies[i] {
+            let val: Val = match try evaluator.value(document, value_id) {
+                .Ok(v) => v
+                .Err(h) => { fail h.problem() }
+            }
+            evaluator.declare(name_id, val)
+            settled[i] = .Some(val)
+        }
+    }
+    Program { heap: evaluator.heap.duplicate(), source: source.clone(), document: move document, facts: move facts, settled: move settled, slots: move slots, of: text_hash(source) }
+}
+
+fn any_kind(v: Value, kinds: Vec<gasho.g2rusl.catalog.Takes>) -> bool {
+    for k in kinds {
+        if value_is(v, k) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Program.source_text(p: Program) -> str {
+    p.source.clone()
+}
+
+pub fn Program.kind(p: Program) -> Kind {
+    let live = false
+    for d in p.document.declarations {
+        if d.keyword == Keyword.Live {
+            live = true
+        }
+    }
+    if p.facts.dynamic {
+        Kind.Dynamic
+    } else if live {
+        Kind.Live
+    } else {
+        Kind.Static
+    }
+}
+
+fn has_live(all: Vec<Live>, live: Live) -> bool {
+    for i in 0..all.len() {
+        match all[i] {
+            .Github(a) => {
+                match live {
+                    .Github(b) => { if a == b { return true } }
+                    .Session => {}
+                }
+            }
+            .Session => {
+                match live {
+                    .Session => { return true }
+                    _ => {}
+                }
+            }
+        }
+    }
+    false
+}
+
+/// What the app is to read for it, each once.
+pub fn Program.lives(p: Program) -> Vec<Live> {
+    let out: Vec<Live> = Vec.new()
+    for i in 0..p.document.declarations.len() {
+        let call: CallExpr = match p.document.source_of(i) {
+            .Some(c) => c
+            .None => { continue }
+        }
+        let function = p.document.text(call.name)
+        let live: Live = if function == "github" && !call.arguments.is_empty() {
+            Live.Github(p.document.literal_text(call.arguments[0]) ?? "".clone())
+        } else if function == "session" {
+            Live.Session
+        } else {
+            continue
+        }
+        if !has_live(out, live) {
+            out.push(move live)
+        }
+    }
+    out
+}
+
+/// The values it starts with.
+pub fn Program.start(p: Program) -> State {
+    State.new(p.slots, p.of)
+}
+
+/// The values that were written down as JSON. It is not trusted: a value the text has no state for, of another kind, too
+/// long or out of its range is left as it is first.
+pub fn Program.restore(p: Program, saved: gasho.json.Value) -> State {
+    State.read(p.slots, p.of, saved)
+}
+
+/// A copy of `state`; of another text's, what of it is this one's too.
+priv fn Program.own(p: Program, state: State) -> State {
+    if state.of == p.of {
+        return state.duplicate()
+    }
+    p.restore(state.json())
+}
+
+/// The tree of the screen. A value that nothing bound to its state offers any more goes back to the first, or out of a
+/// Checklist's; and one out of its range goes into it: `state` has them after this. Of a value the person has not set it
+/// is the text's own that is fitted so, each time anew. While `now` has not all of what the text reads (`lives`), what
+/// there is to choose may not be all: the tree is drawn with values that fit it, and `state` stays as it was, as it does
+/// when it is `Stopped`.
+pub fn Program.run(p: Program, mut state: State, now: Now) -> gasho.g2rusl.tree.Tree fails { Stopped } {
+    let next = p.own(state)
+    let done: Settled = match try p.settle(mut next, now) {
+        .Ok(d) => move d
+        .Err(h) => { fail h.stopped(p.source) }
+    }
+    if p.has_all(now) {
+        state = move next
+    }
+    let Settled { drawn, steps: _ } = move done
+    let Drawn { tree, settles: _, omissions: _, commands: _, outsides: _, talls: _, astrays: _, figures: _, choices: _ } = move drawn
+    tree
+}
+
+/// Whether `now` has all that is read for the text.
+priv fn Program.has_all(p: Program, now: Now) -> bool {
+    let lives = p.lives()
+    for i in 0..lives.len() {
+        match lives[i] {
+            .Github(to) => {
+                if !now.github.contains(to) {
+                    return false
+                }
+            }
+            .Session => {
+                if now.session.is_none() {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Moves the clocks on by `seconds`. Whether any moves: while none does, nothing is to be drawn every frame.
+pub fn Program.tick(p: Program, state: State, mut now: Now, seconds: f64) -> bool fails { Stopped } {
+    let own = p.own(state)
+    let rates: Vec<Rate> = match try p.rates(own, now) {
+        .Ok(r) => move r
+        .Err(h) => { fail h.stopped(p.source) }
+    }
+    let moves = false
+    for i in 0..rates.len() {
+        let name = rates[i].name.clone()
+        let clock: f64 = now.clocks.lookup(name) ?? 0.0
+        let next = clock + rates[i].rate * seconds
+        if rates[i].rate != 0.0 && next.is_finite() {
+            let _ = now.clocks.put(name, next)
+            moves = true
+        } else if !now.clocks.contains(name) {
+            let _ = now.clocks.put(name, clock)
+        }
+    }
+    moves
+}
+
+/// The values of the declarations.
+priv fn Program.declared_values(p: Program, state: State, now: Now) -> Evaluator fails { Halt } {
+    let ev = Evaluator.new(p.document)
+    ev.heap = p.heap.duplicate()
+    for i in 0..p.document.declarations.len() {
+        let name = p.document.declarations[i].name
+        let keyword = p.document.declarations[i].keyword
+        let value: Val = match p.settled[i] {
+            .Some(v) => v
+            .None => {
+                if keyword == Keyword.State {
+                    match ev.slot(name) {
+                        .Some(slot) => {
+                            let v = ev.heap.load(state.value(slot))
+                            ev.slot_values.push(v)
+                            v
+                        }
+                        .None => Val.None
+                    }
+                } else if keyword == Keyword.Live {
+                    let found = p.live_value(i, now)
+                    ev.heap.load(found)
+                } else if p.document.lambda_of(i).is_some() {
+                    continue
+                } else {
+                    ev.value(p.document, p.document.declarations[i].value)?
+                }
+            }
+        }
+        ev.declare(name, value)
+    }
+    ev
+}
+
+priv fn Program.live_value(p: Program, i: u64, now: Now) -> Value {
+    let call: CallExpr = match p.document.source_of(i) {
+        .Some(c) => c
+        .None => { return Value.None }
+    }
+    let function = p.document.text(call.name)
+    match function {
+        "clock" => {
+            let name = p.document.text(p.document.declarations[i].name)
+            Value.number(now.clocks.lookup(name) ?? 0.0)
+        }
+        "sound" => Value.number(now.sound)
+        "session" => match now.session {
+            .Some(s) => s.value()
+            .None => Value.None
+        }
+        _ => {
+            let to: str = if call.arguments.is_empty() { "".clone() } else { p.document.literal_text(call.arguments[0]) ?? "".clone() }
+            match now.github.get_view(to) {
+                .Some(g) => g.value()
+                .None => Value.None
+            }
+        }
+    }
+}
+
+struct Rate {
+    name: str
+    rate: f64
+}
+
+/// How much each clock goes on in a second.
+priv fn Program.rates(p: Program, state: State, now: Now) -> Vec<Rate> fails { Halt } {
+    let ev = p.declared_values(state, now)?
+    let out: Vec<Rate> = Vec.new()
+    for i in 0..p.document.declarations.len() {
+        let call: CallExpr = match p.document.source_of(i) {
+            .Some(c) => c
+            .None => { continue }
+        }
+        if p.document.text(call.name) != "clock" || call.arguments.is_empty() {
+            continue
+        }
+        let speed = ev.value(p.document, call.arguments[0])?
+        out.push(Rate { name: p.document.text(p.document.declarations[i].name), rate: speed.as_number() ?? 0.0 })
+    }
+    out
+}
+
+struct Settled {
+    drawn: Drawn
+    steps: u64
+}
+
+/// The tree, once `state` is what it says: and the steps it took.
+priv fn Program.settle(p: Program, mut state: State, now: Now) -> Settled fails { Halt } {
+    // The text's own values fit what there is now, whatever they did before.
+    state.unfit()
+    let steps: u64 = 0
+    let left = gasho.g2rusl.limits.SETTLE + state.slots.len()
+    // The one that goes over it and the last are within SETTLE calculations.
+    let most = (gasho.g2rusl.limits.SETTLE - 2) * gasho.g2rusl.limits.STEPS
+    while true {
+        let ev = p.declared_values(state, now)?
+        let drawn = Drawn.new()
+        match p.document.root {
+            .Some(root) => {
+                let drawing = draw(p.document, move ev, root, state, p.facts.art)
+                let Drawing { drawn: d, steps: took, halted } = move drawing
+                if halted is .Some(h) {
+                    fail h.clone()
+                }
+                drawn = move d
+                steps += took
+            }
+            .None => {
+                steps += ev.steps
+            }
+        }
+        left -= 1
+        if steps > most {
+            left = std.num.min(left, 1)
+        }
+        // A value moves what it is measured by, over and over: what is drawn is as good as any.
+        if drawn.settles.is_empty() || left == 0 {
+            return Settled { drawn: move drawn, steps: steps }
+        }
+        for i in 0..drawn.settles.len() {
+            let slot = drawn.settles[i].slot
+            match drawn.settles[i].to {
+                // What is offered may hang on what is chosen, and taking one out takes out the next: before the last
+                // time, all of it is, and nothing that is gone is left.
+                .Some(v) => {
+                    let list = match v { .List(_) => true, _ => false }
+                    if list && left == 1 {
+                        state.fit(slot, Value.List(Vec.new()))
+                    } else {
+                        state.fit(slot, v.clone())
+                    }
+                }
+                .None => state.unset(slot)
+            }
+        }
+    }
+    Settled { drawn: Drawn.new(), steps: steps }
+}
+
+// ---- tries ---------------------------------------------------------------------------------------------------------------
+
+/// A figure of a text (`Program.figures`).
+pub struct Figure {
+    /// Where its tag starts in the text: the byte its `<` is at.
+    at: u64
+    /// gasho-ui's JSON, as `Part.Figure` has it.
+    json: gasho.json.Value
+}
+
+/// What takes what comes of each try: either the checks of the text, or its figures.
+struct Taker {
+    checking: bool
+    problems: Vec<Problem>
+    omitted: Set<u64>
+    commands: Set<u64>
+    talls: Set<u64>
+    choices: Set<u64>
+    seen: Looked
+    begun: bool
+    figure_seen: Set<str>
+    figures: Vec<Figure>
+}
+
+fn Taker.new(checking: bool, move problems: Vec<Problem>) -> Taker {
+    Taker { checking: checking, problems: move problems, omitted: Set.new(), commands: Set.new(), talls: Set.new(), choices: Set.new(), seen: Looked.new(), begun: false, figure_seen: Set.new(), figures: Vec.new() }
+}
+
+fn span_key(s: Span) -> u64 {
+    s.at * 4294967296 + s.len
+}
+
+/// Finds the states that do not start as the text has them, by the tree it starts with.
+priv fn Program.first_values(p: Program, first: Drawn, unread: Unread, mut problems: Vec<Problem>) {
+    for i in 0..first.astrays.len() {
+        let options = Used.new()
+        for part in first.astrays[i].parts {
+            options.element(p.document, part)
+        }
+        if unread.is_in(options) {
+            continue
+        }
+        let slot = first.astrays[i].slot
+        let value = written_value(p.slots[slot].first)
+        let name = p.slots[slot].name.clone()
+        problems.push(Problem.error("D03", p.slots[slot].at, "「$name」の初めの値「$value」が、選択肢にありません。", "初めの値を選択肢のどれかにします。選んでいない状態で始めるなら \"\" にします"))
+    }
+    let told: Set<u64> = Set.new()
+    for i in 0..first.outsides.len() {
+        let element = first.outsides[i].element
+        let slot = first.outsides[i].slot
+        let min = first.outsides[i].min
+        let max = first.outsides[i].max
+        // A range that hangs on what the app will know is not known yet.
+        let range = Used.new()
+        let names: Vec<str> = ["min", "max"]
+        for name in names {
+            if p.document.elements[element].value_of(name) is .Some(e) {
+                range.expr(p.document, e)
+            }
+        }
+        if unread.is_in(range) || !told.insert(slot) {
+            continue
+        }
+        let n: f64 = p.slots[slot].first.as_number() ?? 0.0
+        let name = p.slots[slot].name.clone()
+        let part = p.document.elements[element].name.clone()
+        let a = display_f64(n)
+        let lo = display_f64(min)
+        let hi = display_f64(max)
+        let from = display_f64(std.num.clamp(n, min, max))
+        problems.push(Problem.warning("D02", p.slots[slot].at, "「$name」の初めの値 $a が、<$part> の範囲（$lo〜$hi）の外なので、$from から始まります。", "初めの値を範囲に入れるか、min・max を広げます"))
+    }
+}
+
+priv fn Program.take_run(p: Program, mut t: Taker, drawn: Drawn, when: str, unread: Unread) -> bool {
+    if !t.checking {
+        for i in 0..drawn.figures.len() {
+            let id = drawn.figures[i].node
+            let span = drawn.figures[i].span
+            if id >= drawn.tree.nodes.len() {
+                continue
+            }
+            match drawn.tree.nodes[id].part {
+                .Figure(json) => {
+                    if t.figures.len() < gasho.g2rusl.limits.NODES {
+                        let at = span.at
+                        let written = gasho.json.write(json)
+                        if t.figure_seen.insert("$at:$written") {
+                            // The name comes right after it.
+                            t.figures.push(Figure { at: if at > 0 { at - 1 } else { 0 }, json: json.clone() })
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        return t.figures.len() < gasho.g2rusl.limits.NODES
+    }
+    for i in 0..drawn.omissions.len() {
+        let o = drawn.omissions[i]
+        if t.omitted.insert(span_key(o.span)) {
+            let most = gasho.g2rusl.limits.ITEMS
+            let count = o.count
+            t.problems.push(Problem.warning("D18", o.span, "くり返しが $most を超えるので、$count 件を省いて出します（$when）。", "並びを filter で絞るか、DataTable か Plot にまとめます"))
+        }
+    }
+    for i in 0..drawn.commands.len() {
+        let span = drawn.commands[i].span
+        if t.commands.insert(span_key(span)) {
+            let why = drawn.commands[i].why
+            let message = why.message()
+            t.problems.push(Problem.error("D21", span, "$message（$when）", why.hint()))
+        }
+    }
+    for el in drawn.talls {
+        let span = p.document.elements[el].span
+        if t.talls.insert(span_key(span)) {
+            let name = p.document.elements[el].name.clone()
+            let tall = display_f64(gasho.g2rusl.limits.TALL)
+            t.problems.push(Problem.warning("D02", span, "<$name> の height が width の $tall 倍を超えるので、そこまでの高さで出します（$when）。", too_tall()))
+        }
+    }
+    for i in 0..drawn.choices.len() {
+        let el = drawn.choices[i].element
+        let count = drawn.choices[i].count
+        let span = p.document.elements[el].span
+        if !(count >= 2 && count <= 5) && t.choices.insert(span_key(span)) {
+            let used = Used.new()
+            used.element(p.document, el)
+            if !unread.is_in(used) {
+                t.problems.push(Problem.error("D03", span, "Choice の選択肢は 2〜5 個です（$when、$count 個あります）。", options_hint(count)))
+            }
+        }
+    }
+    look(drawn.tree, when, mut t.seen, mut t.problems)
+    if !t.begun {
+        t.begun = true
+        p.first_values(drawn, unread, mut t.problems)
+    }
+    true
+}
+
+/// Runs it with the values the person may give it, for what only shows then: a limit, what is left out, and words that
+/// are hard to read.
+priv fn Program.tries(p: Program, mut problems: Vec<Problem>) {
+    let t = Taker.new(true, std.mem.take(mut problems))
+    let now = Now.new()
+    p.each_try(now, mut t)
+    problems = std.mem.take(mut t.problems)
+}
+
+/// The figures it shows with `now` and the values the person may give it, those `check` tries: each once, by its place.
+/// What is in them is checked by who draws them.
+pub fn Program.figures(p: Program, now: Now) -> Vec<Figure> {
+    let none: Vec<Problem> = Vec.new()
+    let t = Taker.new(false, move none)
+    p.each_try(now, mut t)
+    std.mem.take(mut t.figures)
+}
+
+const FIRST: str = "初めの値のとき"
+
+/// One try with `state`: whether to go on.
+priv fn Program.one_try(p: Program, mut state: State, now: Now, when: str, mut steps: u64, mut t: Taker, unread: Unread) -> bool {
+    if steps > gasho.g2rusl.limits.TRY_STEPS {
+        return false
+    }
+    match try p.settle(mut state, now) {
+        .Ok(done) => {
+            steps += done.steps
+            p.take_run(mut t, done.drawn, when, unread)
+        }
+        .Err(h) => {
+            steps += gasho.g2rusl.limits.STEPS
+            if t.checking {
+                t.problems.push(h.problem_when(when))
+                false
+            } else {
+                // What stops at one value may still be drawn with the next.
+                true
+            }
+        }
+    }
+}
+
+struct PlayButton {
+    name: str
+    label: str
+}
+
+struct Start {
+    state: State
+    pressed: str
+}
+
+/// Runs it with the values it starts with, then with those the person may give it, and as time goes on.
+priv fn Program.each_try(p: Program, now: Now, mut t: Taker) {
+    let unread = Unread.new(p.document)
+    let state = p.start()
+    let first: Settled = match try p.settle(mut state, now) {
+        .Ok(done) => move done
+        .Err(h) => {
+            if t.checking {
+                t.problems.push(h.problem_when(FIRST))
+            }
+            return
+        }
+    }
+    let steps = first.steps
+    let tries = values_to_try(first.drawn.tree, state)
+    let plays: Vec<PlayButton> = Vec.new()
+    for i in 0..first.drawn.tree.nodes.len() {
+        if plays.len() >= PLAYS {
+            break
+        }
+        match first.drawn.tree.nodes[i].part {
+            .Play(x) => {
+                if !x.on {
+                    plays.push(PlayButton { name: x.name.clone(), label: x.label.clone() })
+                }
+            }
+            _ => {}
+        }
+    }
+    if !p.take_run(mut t, first.drawn, FIRST, unread) {
+        return
+    }
+    for i in 0..tries.len() {
+        let next = p.start()
+        let set = try next.set_value(tries[i].name, tries[i].value)
+        if set is .Ok(_) {
+            if !p.one_try(mut next, now, tries[i].when, mut steps, mut t, unread) {
+                return
+            }
+        }
+    }
+    let starts: Vec<Start> = [Start { state: p.start(), pressed: "".clone() }]
+    for i in 0..plays.len() {
+        let next = p.start()
+        let set = try next.set_value(plays[i].name, Value.Flag(true))
+        if set is .Ok(_) {
+            let label = clipped(plays[i].label, VALUE_SHOWN)
+            starts.push(Start { state: move next, pressed: "${label}を押して " })
+        }
+    }
+    let later: Vec<u64> = [1, 3, 7, 20, 60]
+    for i in 0..starts.len() {
+        for seconds in later {
+            let then = now.duplicate()
+            let moved = try p.tick(starts[i].state, mut then, seconds.to_f64())
+            let moves = match moved {
+                .Ok(m) => m
+                .Err(_) => false
+            }
+            if !moves {
+                break
+            }
+            let copy = starts[i].state.duplicate()
+            let pressed = starts[i].pressed.clone()
+            if !p.one_try(mut copy, then, "$pressed$seconds 秒たったとき", mut steps, mut t, unread) {
+                return
+            }
+        }
+    }
+}
+
+/// The Plays time is tried with.
+const PLAYS: u64 = 2
+
+/// A value `check` tries a text with.
+struct Try {
+    name: str
+    value: Value
+    when: str
+}
+
+fn try_of(name: str, move value: Value, move when: str) -> Try {
+    Try { name: name.clone(), value: move value, when: move when }
+}
+
+fn set_to(name: str, label: str, move value: Value) -> Try {
+    let l = clipped(label, VALUE_SHOWN)
+    let shown = written_value(value)
+    try_of(name, move value, "${l}が $shown のとき")
+}
+
+fn turned(name: str, label: str, on: bool) -> Try {
+    let l = clipped(label, VALUE_SHOWN)
+    let how = if on { "オフ" } else { "オン" }
+    try_of(name, Value.Flag(!on), "${l}を${how}にしたとき")
+}
+
+/// What a press sets: the state's name and the value it takes.
+struct Pressing {
+    name: str
+    value: Value
+}
+
+/// The presses of the shapes, those in groups too.
+fn pressed_shapes(shapes: Vec<gasho.g2rusl.tree.Shape>, mut out: Vec<Pressing>) {
+    for i in 0..shapes.len() {
+        match shapes[i].press {
+            .Some(press) => out.push(Pressing { name: press.name.clone(), value: press.value.value() })
+            .None => {}
+        }
+        match shapes[i].form {
+            .Group { x: _, y: _, scale: _, shapes: inner } => pressed_shapes(inner, mut out)
+            _ => {}
+        }
+    }
+}
+
+struct Group {
+    name: str
+    tries: Vec<Try>
+}
+
+/// What the presses of one drawing set, by state.
+fn presses_to_try(presses: Vec<Pressing>, label: str, state: State, mut inputs: Vec<Vec<Try>>) {
+    let seen: Set<str> = Set.new()
+    let out: Vec<Group> = Vec.new()
+    for i in 0..presses.len() {
+        let name = presses[i].name.clone()
+        let shown = written_value(presses[i].value)
+        // By name, in order.
+        let at: u64 = 0
+        while at < out.len() && out[at].name < name {
+            at += 1
+        }
+        if at >= out.len() || out[at].name != name {
+            out.push(Group { name: name.clone(), tries: Vec.new() })
+            let j = out.len() - 1
+            while j > at {
+                out.swap(j, j - 1)
+                j -= 1
+            }
+        }
+        if out[at].tries.len() >= gasho.g2rusl.limits.TRIES || !seen.insert("$name\u{0}$shown") {
+            continue
+        }
+        let after = state.duplicate()
+        let done = try after.press(name, presses[i].value)
+        if done is .Ok(_) {
+            if after.get(name) is .Some(value) {
+                let l = clipped(label, VALUE_SHOWN)
+                out[at].tries.push(try_of(name, value.clone(), "${l}の $shown を押したとき"))
+            }
+        }
+    }
+    for i in 0..out.len() {
+        inputs.push(std.mem.take(mut out[i].tries))
+    }
+}
+
+/// The values the inputs of a tree may give: one of each input in turn, so that many of one leave none of another out.
+fn values_to_try(tree: gasho.g2rusl.tree.Tree, state: State) -> Vec<Try> {
+    let steps: u64 = 12
+    let inputs: Vec<Vec<Try>> = Vec.new()
+    for i in 0..tree.nodes.len() {
+        match tree.nodes[i].part {
+            .Step(p) => {
+                let all: Vec<Try> = Vec.new()
+                for k in 0..steps {
+                    let at = p.min + k.to_f64()
+                    if at <= p.max {
+                        all.push(set_to(p.name, p.label, Value.number(at)))
+                    }
+                }
+                inputs.push(move all)
+            }
+            .Slider(p) => {
+                inputs.push([set_to(p.name, p.label, Value.number(p.min)), set_to(p.name, p.label, Value.number(p.max))])
+            }
+            .Select(p) => inputs.push(option_tries(p))
+            .Segment(p) => inputs.push(option_tries(p))
+            .Choice(p) => inputs.push(option_tries(p))
+            .Checklist(p) => {
+                let all: Vec<Value> = Vec.new()
+                for k in 0..p.options.len() {
+                    all.push(p.options[k].value.value())
+                }
+                let l = clipped(p.label, VALUE_SHOWN)
+                let one: Vec<Try> = Vec.new()
+                match Value.list(move all) {
+                    .Some(list) => one.push(try_of(p.name, list.clone(), "${l}を全部選んだとき"))
+                    .None => {}
+                }
+                inputs.push(move one)
+            }
+            .Checkbox(p) => inputs.push([turned(p.name, p.label, p.checked)])
+            .Play(p) => inputs.push([turned(p.name, p.label, p.on)])
+            .Sound(p) => inputs.push([turned(p.name, p.label, p.on)])
+            .Canvas(p) => {
+                let presses: Vec<Pressing> = Vec.new()
+                pressed_shapes(p.shapes, mut presses)
+                presses_to_try(presses, p.label, state, mut inputs)
+            }
+            .Scene(p) => {
+                let presses: Vec<Pressing> = Vec.new()
+                for k in 0..p.solids.len() {
+                    match p.solids[k].press {
+                        .Some(press) => presses.push(Pressing { name: press.name.clone(), value: press.value.value() })
+                        .None => {}
+                    }
+                }
+                presses_to_try(presses, p.label, state, mut inputs)
+            }
+            _ => {}
+        }
+    }
+    let out: Vec<Try> = Vec.new()
+    let round: u64 = 0
+    while out.len() < gasho.g2rusl.limits.TRIES {
+        let before = out.len()
+        for i in 0..inputs.len() {
+            if round < inputs[i].len() && out.len() < gasho.g2rusl.limits.TRIES {
+                out.push(Try { name: inputs[i][round].name.clone(), value: inputs[i][round].value.clone(), when: inputs[i][round].when.clone() })
+            }
+        }
+        if out.len() == before {
+            break
+        }
+        round += 1
+    }
+    out
+}
+
+fn option_tries(p: gasho.g2rusl.tree.Choices) -> Vec<Try> {
+    let all: Vec<Try> = Vec.new()
+    for k in 0..std.num.min(p.options.len(), gasho.g2rusl.limits.TRIES) {
+        all.push(set_to(p.name, p.label, p.options[k].value.value()))
+    }
+    all
+}
+
+/// A value as a message has it.
+fn written_value(value: Value) -> str {
+    match value {
+        .Text(t) => clipped(t, VALUE_SHOWN)
+        .Number(n) => display_f64(n)
+        .Flag(b) => if b { "true" } else { "false" }
+        _ => "—"
+    }
+}

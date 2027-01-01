@@ -1,0 +1,1403 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// parse.rs: reads a text into its syntax tree. It goes on after an error where it can, so that one check tells them all.
+
+namespace gasho.g2rusl
+
+/// The problem is said already; whoever can goes on after it.
+pub struct Stop {
+    said: bool
+}
+
+priv struct Parser {
+    source: str
+    /// Always at a character's start.
+    at: u64
+    names: Names
+    problems: Vec<Problem>
+    /// How deep the reading has recursed into expressions.
+    depth: u64
+    /// How many tags are open, those in functions too.
+    tags: u64
+    lost: bool
+    cut: bool
+    /// The bytes gone over so far, those read again too.
+    read: u64
+    /// READING is met: nothing more is read, as at the end of the text.
+    stopped: bool
+    exprs: Vec<Expr>
+    elements: Vec<Element>
+}
+
+pub struct Parsed {
+    document: Document
+    problems: Vec<Problem>
+}
+
+priv struct Word {
+    text: str
+    span: Span
+}
+
+priv struct Op {
+    operator: Operator
+    length: u64
+    level: u64
+}
+
+fn word_char(c: u32) -> bool {
+    is_ascii_alpha(c) || is_digit(c) || c == '_'
+}
+
+fn word_start(c: u32) -> bool {
+    is_ascii_alpha(c) || c == '_'
+}
+
+fn space_char(c: u32) -> bool {
+    is_white(c) || c == 65279
+}
+
+pub fn parse(source: str) -> Parsed {
+    let p = Parser {
+        source: source.clone(),
+        at: 0,
+        names: Names.new(),
+        problems: Vec.new(),
+        depth: 0,
+        tags: 0,
+        lost: false,
+        cut: false,
+        read: 0,
+        stopped: false,
+        exprs: Vec.new(),
+        elements: Vec.new(),
+    }
+    let declarations = p.declarations()
+    let root = p.root()
+    let Parser { source: _, at: _, names, problems, depth: _, tags: _, lost, cut, read: _, stopped: _, exprs, elements } = move p
+    Parsed {
+        document: Document { names: names, exprs: exprs, elements: elements, declarations: declarations, root: root, lost: lost, cut: cut },
+        problems: problems,
+    }
+}
+
+// ---- The text ----------------------------------------------------------------------------------------------------------
+
+priv fn Parser.rest_len(p: Parser) -> u64 {
+    if p.stopped { 0 } else { p.source.len() - p.at }
+}
+
+/// Goes on over `bytes`: the only way on, so that whatever is read again ends too.
+priv fn Parser.go(mut p: Parser, bytes: u64) {
+    p.at += bytes
+    p.read += bytes
+    if p.read > gasho.g2rusl.limits.READING && !p.stopped {
+        p.problems.push(Problem.error("D09", Span { at: 0, len: 0 }, "読めない所が入り組んでいるので、途中で読むのをやめました。", "ほかの誤りを直してから、もう一度検査します"))
+        p.stopped = true
+        p.cut = true
+        p.lost = true
+    }
+}
+
+priv fn Parser.peek(p: Parser) -> Option<u32> {
+    if p.stopped || p.at >= p.source.len() {
+        return .None
+    }
+    .Some(ch_at(p.source, p.at).c)
+}
+
+/// The character `bytes` into what is left.
+priv fn Parser.char_in_rest(p: Parser, bytes: u64) -> Option<u32> {
+    if p.rest_len() <= bytes {
+        return .None
+    }
+    .Some(ch_at(p.source, p.at + bytes).c)
+}
+
+priv fn Parser.after(p: Parser) -> Option<u32> {
+    match p.peek() {
+        .Some(_) => p.char_in_rest(ch_at(p.source, p.at).len)
+        .None => .None
+    }
+}
+
+priv fn Parser.sees(p: Parser, text: str) -> bool {
+    let n = text.len()
+    if p.rest_len() < n {
+        return false
+    }
+    for i in 0..n {
+        if p.source.byte(p.at + i) != text.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn Parser.sees_char(p: Parser, c: u32) -> bool {
+    match p.peek() {
+        .Some(x) => x == c
+        .None => false
+    }
+}
+
+/// Goes over the next character.
+priv fn Parser.step(mut p: Parser) -> Option<u32> {
+    let c: u32 = match p.peek() {
+        .Some(x) => x
+        .None => { return .None }
+    }
+    let n = ch_at(p.source, p.at).len
+    p.go(n)
+    .Some(c)
+}
+
+priv fn Parser.take(mut p: Parser, text: str) -> bool {
+    let there = p.sees(text)
+    if there {
+        p.go(text.len())
+    }
+    there
+}
+
+priv fn Parser.ended(p: Parser) -> bool {
+    p.rest_len() == 0
+}
+
+priv fn Parser.slice(p: Parser, from: u64, to: u64) -> str {
+    p.source[from..to].clone()
+}
+
+priv fn Parser.while_is(mut p: Parser, is: u32 -> bool) -> str {
+    let from = p.at
+    while p.peek() is .Some(c) && is(c) {
+        let _ = p.step()
+    }
+    p.slice(from, p.at)
+}
+
+/// What is next, for a message.
+priv fn Parser.next_shown(p: Parser) -> str {
+    match p.peek() {
+        .Some(c) => {
+            let s = ""
+            let out = s.clone()
+            push_code(mut out, c)
+            out
+        }
+        .None => "終わり"
+    }
+}
+
+/// The span of the next character.
+priv fn Parser.here(p: Parser) -> Span {
+    let n = match p.peek() {
+        .Some(_) => ch_at(p.source, p.at).len
+        .None => 0
+    }
+    span_of(p.at, p.at + n)
+}
+
+priv fn Parser.since(p: Parser, from: u64) -> Span {
+    span_of(from, p.at)
+}
+
+priv fn Parser.report(mut p: Parser, code: str, span: Span, message: str, hint: str) {
+    // What the end that is not one makes wrong is not the text's.
+    if !p.stopped {
+        add_problem(mut p.problems, Problem.error(code, span, message, hint))
+    }
+}
+
+/// Reports, and gives up what is being read.
+priv fn Parser.give_up(mut p: Parser, code: str, span: Span, message: str, hint: str) -> Stop {
+    p.report(code, span, message, hint)
+    Stop { said: true }
+}
+
+/// Goes over spaces and comments.
+priv fn Parser.space(mut p: Parser) fails { Stop } {
+    while true {
+        let _ = p.while_is { c => space_char(c) }
+        if p.sees("//") {
+            let _ = p.while_is { c => c != '\n' }
+        } else if p.sees("/*") {
+            let span = Span { at: p.at, len: 2 }
+            let end: Option<u64> = match try p.source[p.at + 2..p.source.len()].find("*/") {
+                .Ok(n) => .Some(n)
+                .Err(_) => .None
+            }
+            match end {
+                .Some(n) => p.go(2 + n + 2)
+                .None => { fail p.give_up("S01", span, "コメントが閉じていません。", "*/ で閉じます") }
+            }
+        } else {
+            break
+        }
+    }
+}
+
+// ---- expressions ----
+
+priv fn Parser.height_of(p: Parser, e: u64) -> u64 {
+    p.exprs[e].height
+}
+
+priv fn Parser.kind_height(p: Parser, kind: ExprKind) -> u64 {
+    let most: u64 = 0
+    match kind {
+        .Literal(_) | .Name(_) | .Lost => {}
+        .Template(all) => {
+            for e in all { most = std.num.max(most, p.height_of(e)) }
+        }
+        .List(all) => {
+            for e in all { most = std.num.max(most, p.height_of(e)) }
+        }
+        .Record(fields) => {
+            for f in fields { most = std.num.max(most, p.height_of(f.value)) }
+        }
+        .Field { of, name: _ } => { most = p.height_of(of) }
+        .Not(of) => { most = p.height_of(of) }
+        .Negate(of) => { most = p.height_of(of) }
+        .Index { of, by } => { most = std.num.max(p.height_of(of), p.height_of(by)) }
+        .Binary { operator: _, left, right } => { most = std.num.max(p.height_of(left), p.height_of(right)) }
+        .If { cond, then, otherwise } => { most = std.num.max(p.height_of(cond), std.num.max(p.height_of(then), p.height_of(otherwise))) }
+        .Call(call) => {
+            for e in call.arguments { most = std.num.max(most, p.height_of(e)) }
+        }
+        .Method { of, name: _, arguments } => {
+            most = p.height_of(of)
+            for e in arguments { most = std.num.max(most, p.height_of(e)) }
+        }
+        .Lambda(l) => {
+            if !l.part { most = p.height_of(l.body) }
+        }
+    }
+    most
+}
+
+priv fn Parser.push_expr(mut p: Parser, span: Span, height: u64, move kind: ExprKind) -> u64 {
+    p.exprs.push(Expr { span: span, height: height, kind: move kind })
+    p.exprs.len() - 1
+}
+
+priv fn Parser.expr(mut p: Parser, span: Span, move kind: ExprKind) -> u64 fails { Stop } {
+    let height = p.kind_height(kind) + 1
+    if height > gasho.g2rusl.limits.EXPRESSION {
+        fail p.too_deep(span)
+    }
+    p.push_expr(span, height, move kind)
+}
+
+priv fn Parser.too_deep(mut p: Parser, span: Span) -> Stop {
+    p.give_up("D09", span, "式の入れ子が深すぎます。", "途中の値を let に分けます")
+}
+
+/// One level deeper, or fails where the text is nested too deep to read.
+priv fn Parser.deeper(mut p: Parser) fails { Stop } {
+    if p.depth >= gasho.g2rusl.limits.EXPRESSION {
+        let here = p.here()
+        fail p.too_deep(here)
+    }
+    p.depth += 1
+}
+
+priv fn Parser.expression(mut p: Parser) -> u64 fails { Stop } {
+    p.deeper()?
+    let out = try p.conditional()
+    p.depth -= 1
+    match out {
+        .Ok(v) => v
+        .Err(e) => fail e
+    }
+}
+
+priv fn Parser.conditional(mut p: Parser) -> u64 fails { Stop } {
+    let cond = p.binary(0)?
+    p.space()?
+    if !p.sees("?") || p.sees("?.") || p.sees("??") {
+        return cond
+    }
+    let from = p.at
+    p.go(1)
+    let span = p.since(from)
+    let then = p.expression()?
+    p.space()?
+    if !p.take(":") {
+        let here = p.here()
+        fail p.give_up("S04", here, "「条件 ? 値 : 値」の : がありません。", ": のあとに、条件が合わないときの値を書きます")
+    }
+    let otherwise = p.expression()?
+    p.expr(span, ExprKind.If { cond: cond, then: then, otherwise: otherwise })?
+}
+
+/// The operator that is next, and how tightly it binds.
+priv fn Parser.operator(p: Parser) -> Option<Op> {
+    let found: Op = if p.sees("||") {
+        Op { operator: Operator.Or, length: 2, level: 0 }
+    } else if p.sees("&&") {
+        Op { operator: Operator.And, length: 2, level: 1 }
+    } else if p.sees("===") {
+        Op { operator: Operator.Equal, length: 3, level: 2 }
+    } else if p.sees("!==") {
+        Op { operator: Operator.Unequal, length: 3, level: 2 }
+    } else if p.sees("==") {
+        Op { operator: Operator.Equal, length: 2, level: 2 }
+    } else if p.sees("!=") {
+        Op { operator: Operator.Unequal, length: 2, level: 2 }
+    } else if p.sees("<=") {
+        Op { operator: Operator.AtMost, length: 2, level: 3 }
+    } else if p.sees(">=") {
+        Op { operator: Operator.AtLeast, length: 2, level: 3 }
+    } else if p.sees("<") {
+        Op { operator: Operator.Less, length: 1, level: 3 }
+    } else if p.sees(">") {
+        Op { operator: Operator.More, length: 1, level: 3 }
+    } else if p.sees("+") {
+        Op { operator: Operator.Add, length: 1, level: 4 }
+    } else if p.sees("-") {
+        Op { operator: Operator.Subtract, length: 1, level: 4 }
+    } else if p.sees("*") {
+        Op { operator: Operator.Multiply, length: 1, level: 5 }
+    } else if p.sees("/") {
+        Op { operator: Operator.Divide, length: 1, level: 5 }
+    } else if p.sees("%") {
+        Op { operator: Operator.Remainder, length: 1, level: 5 }
+    } else {
+        return .None
+    }
+    let next = p.char_in_rest(found.length)
+    let tag = false
+    // `a />` ends a tag, and `let x = a` is followed by <Card …> on a line of its own.
+    if found.operator == Operator.Divide {
+        tag = next is .Some(n) && n == '>'
+    } else if found.operator == Operator.Less {
+        let new_line = false
+        let i = p.at
+        while i > 0 {
+            let c = ch_before(p.source, i)
+            if !space_char(c.c) {
+                break
+            }
+            if c.c == '\n' {
+                new_line = true
+                break
+            }
+            i -= c.len
+        }
+        if next is .Some(n) {
+            tag = n == '/' || (n >= 'A' && n <= 'Z') || (new_line && word_start(n))
+        }
+    }
+    if tag {
+        return .None
+    }
+    .Some(found)
+}
+
+priv fn Parser.binary(mut p: Parser, least: u64) -> u64 fails { Stop } {
+    let left = p.unary()?
+    while true {
+        p.space()?
+        let op: Op = match p.operator() {
+            .Some(o) => o
+            .None => { break }
+        }
+        if op.level < least {
+            break
+        }
+        let from = p.at
+        p.go(op.length)
+        let span = p.since(from)
+        let right = p.binary(op.level + 1)?
+        left = p.expr(span, ExprKind.Binary { operator: op.operator, left: left, right: right })?
+    }
+    left
+}
+
+priv fn Parser.nested_unary(mut p: Parser) -> u64 fails { Stop } {
+    p.deeper()?
+    let out = try p.unary()
+    p.depth -= 1
+    match out {
+        .Ok(v) => v
+        .Err(e) => fail e
+    }
+}
+
+priv fn Parser.unary(mut p: Parser) -> u64 fails { Stop } {
+    p.space()?
+    let from = p.at
+    if p.take("-") {
+        let of = p.nested_unary()?
+        let end = p.exprs[of].span.at + p.exprs[of].span.len
+        let span = span_of(from, end)
+        // -45 is a number, so that what reads a literal sees one.
+        let number: Option<f64> = match p.exprs[of].kind {
+            .Literal(v) => v.as_number()
+            _ => .None
+        }
+        if number is .Some(n) {
+            return p.expr(span, ExprKind.Literal(Value.number(0.0 - n)))?
+        }
+        return p.expr(span_of(from, from + 1), ExprKind.Negate(of))?
+    }
+    if p.sees("!") && !p.sees("!=") {
+        p.go(1)
+        let of = p.nested_unary()?
+        return p.expr(span_of(from, from + 1), ExprKind.Not(of))?
+    }
+    p.postfix()?
+}
+
+priv fn Parser.postfix(mut p: Parser) -> u64 fails { Stop } {
+    let of = p.primary()?
+    while true {
+        p.space()?
+        if p.sees("?.") && p.char_in_rest(2) is .Some(n) && word_start(n) {
+            let span = Span { at: p.at, len: 2 }
+            p.report("S03", span, "?. は書けません。", ". と書きます（無い値は、そのまま空になります）")
+            p.go(1)
+        }
+        if p.sees(".") && p.after() is .Some(n2) && word_start(n2) {
+            p.go(1)
+            let from = p.at
+            let name = p.while_is { c => word_char(c) }
+            let span = p.since(from)
+            p.space()?
+            let kind = if p.sees("(") {
+                let arguments = p.arguments()?
+                ExprKind.Method { of: of, name: name, arguments: arguments }
+            } else {
+                ExprKind.Field { of: of, name: name }
+            }
+            of = p.expr(span, move kind)?
+        } else if p.sees("[") {
+            let from = p.at
+            p.go(1)
+            let index = p.expression()?
+            p.closed("]", span_of(from, from + 1))?
+            of = p.expr(span_of(from, from + 1), ExprKind.Index { of: of, by: index })?
+        } else {
+            break
+        }
+    }
+    of
+}
+
+/// Goes over `closing`, which closes what was opened at `opened`.
+priv fn Parser.closed(mut p: Parser, closing: str, opened: Span) fails { Stop } {
+    p.space()?
+    if p.take(closing) {
+        return
+    }
+    let open = p.slice(opened.at, opened.at + opened.len)
+    if p.ended() {
+        fail p.give_up("S03", opened, "$open が閉じていません。", "$closing で閉じます")
+    }
+    let here = p.here()
+    let next = p.next_shown()
+    let hint = if p.sees("=") {
+        "代入は書けません。同じかどうかを比べるなら == と書きます"
+    } else if p.sees("?") {
+        "?? は書けません。値 ? 値 : 値 と書きます"
+    } else {
+        "$closing で閉じるか、+ や , でつなぎます"
+    }
+    fail p.give_up("S03", here, "式の続きが読めません（「$next」）。", hint)
+}
+
+/// Values between `(` or `[` and `closing`, with commas between them.
+priv fn Parser.values(mut p: Parser, closing: str, lambdas: bool) -> Vec<u64> fails { Stop } {
+    let opened = span_of(p.at, p.at + 1)
+    p.go(1)
+    let out: Vec<u64> = Vec.new()
+    while true {
+        p.space()?
+        if p.take(closing) {
+            break
+        }
+        if p.ended() {
+            p.closed(closing, opened)?
+            break
+        }
+        let v = if lambdas {
+            p.lambda_or_expression()?
+        } else {
+            p.expression()?
+        }
+        out.push(v)
+        p.space()?
+        if !p.take(",") {
+            p.closed(closing, opened)?
+            break
+        }
+    }
+    out
+}
+
+priv fn Parser.arguments(mut p: Parser) -> Vec<u64> fails { Stop } {
+    p.values(")", true)?
+}
+
+priv fn Parser.one_word(mut p: Parser) -> Word {
+    let _ = p.while_is { c => space_char(c) }
+    let from = p.at
+    let text = if p.peek() is .Some(c) && word_start(c) {
+        p.while_is { c => word_char(c) }
+    } else {
+        "".clone()
+    }
+    let span = p.since(from)
+    let _ = p.while_is { c => space_char(c) }
+    Word { text: text, span: span }
+}
+
+/// The parameters of `x =>` or `(x, y) =>`, if that is next; otherwise nothing is read.
+priv fn Parser.lambda_head(mut p: Parser) -> Option<Vec<u64>> {
+    let from = p.at
+    let words: Vec<Word> = Vec.new()
+    let read = false
+    if p.take("(") {
+        while true {
+            let word = p.one_word()
+            let empty = word.text.is_empty()
+            if !empty {
+                words.push(move word)
+            }
+            if p.take(")") {
+                read = true
+                break
+            }
+            if empty || !p.take(",") {
+                break
+            }
+        }
+    } else {
+        let word = p.one_word()
+        read = !word.text.is_empty()
+        words.push(move word)
+    }
+    let _ = p.while_is { c => space_char(c) }
+    if read && p.take("=>") {
+        return .Some(p.parameters(move words))
+    }
+    p.at = from
+    .None
+}
+
+/// The names a function takes: a few, and each once.
+priv fn Parser.parameters(mut p: Parser, move words: Vec<Word>) -> Vec<u64> {
+    let most = gasho.g2rusl.limits.PARAMETERS
+    if words.len() > most {
+        let message = "関数の引数が多すぎます（$most 個まで）。"
+        let span = words[most].span
+        p.report("D09", span, message, "{ 名前: 値 } にまとめて渡します")
+        while words.len() > most {
+            let _ = words.try_pop()
+        }
+    }
+    for i in 0..words.len() {
+        for j in 0..i {
+            if words[j].text == words[i].text {
+                let word = words[i].text.clone()
+                p.report("T05", words[i].span, "引数の「$word」が 2 つあります。", "どちらかの名前を変えます")
+                break
+            }
+        }
+    }
+    let out: Vec<u64> = Vec.new()
+    for w in words {
+        out.push(p.names.add(w.text))
+    }
+    out
+}
+
+priv fn Parser.lambda_or_expression(mut p: Parser) -> u64 fails { Stop } {
+    p.deeper()?
+    let out = try p.lambda_or_conditional()
+    p.depth -= 1
+    match out {
+        .Ok(v) => v
+        .Err(e) => fail e
+    }
+}
+
+priv fn Parser.lambda_or_conditional(mut p: Parser) -> u64 fails { Stop } {
+    p.space()?
+    let from = p.at
+    let parameters: Vec<u64> = match p.lambda_head() {
+        .Some(x) => x
+        .None => { return p.conditional()? }
+    }
+    let span = p.since(from)
+    p.space()?
+    if p.sees("{") {
+        let here = p.here()
+        fail p.give_up("S05", here, "=> の後ろに { } の中身は書けません。", "値になる式を 1 つ書きます。{ } の値は ({ … }) と囲みます")
+    }
+    // Parts may be in ( ), as in JSX.
+    let before = p.at
+    let held = p.take("(")
+    if held {
+        p.space()?
+    }
+    let part = p.sees_tag()
+    let body: u64 = 0
+    if part {
+        let open: Vec<str> = Vec.new()
+        body = p.element(mut open)
+        if p.cut {
+            fail Stop { said: true }
+        }
+        if held {
+            p.closed(")", span_of(before, before + 1))?
+        }
+    } else {
+        p.at = before
+        body = p.expression()?
+    }
+    p.expr(span, ExprKind.Lambda(Lambda { parameters: parameters, part: part, body: body }))?
+}
+
+priv fn Parser.sees_tag(p: Parser) -> bool {
+    p.sees("<") && p.after() is .Some(c) && is_ascii_alpha(c)
+}
+
+priv fn Parser.primary(mut p: Parser) -> u64 fails { Stop } {
+    p.space()?
+    let from = p.at
+    let c: u32 = match p.peek() {
+        .Some(x) => x
+        .None => {
+            let end = span_of(from, from)
+            fail p.give_up("S03", end, "式の途中で終わっています。", "値を書いて、開いたものを閉じます")
+        }
+    }
+    if c == '"' || c == '\'' {
+        p.string()?
+    } else if c == '`' {
+        p.template()?
+    } else if is_digit(c) {
+        p.number()?
+    } else if c == '(' {
+        p.go(1)
+        let inner = p.expression()?
+        p.closed(")", span_of(from, from + 1))?
+        inner
+    } else if c == '[' {
+        let items = p.values("]", false)?
+        p.expr(span_of(from, from + 1), ExprKind.List(items))?
+    } else if c == '{' {
+        p.record()?
+    } else if word_start(c) {
+        let word = p.while_is { x => word_char(x) }
+        let span = p.since(from)
+        if word == "true" || word == "false" {
+            return p.expr(span, ExprKind.Literal(Value.Flag(word == "true")))?
+        }
+        if word == "null" || word == "undefined" {
+            return p.expr(span, ExprKind.Literal(Value.None))?
+        }
+        let name = p.names.add(word)
+        p.space()?
+        if p.sees("(") {
+            let arguments = p.arguments()?
+            let call = CallExpr { name: name, function: gasho.g2rusl.catalog.Function.from_name(word), arguments: arguments }
+            return p.expr(span, ExprKind.Call(move call))?
+        }
+        p.expr(span, ExprKind.Name(name))?
+    } else {
+        let hint = if p.sees_tag() {
+            "式の中に部品は書けません。出す・出さないは <If test={条件}>、くり返しは <Each of={並び} as=\"x\"> で書きます"
+        } else {
+            "数・\"文字列\"・名前・( )・[ ]・{ } のどれかを書きます"
+        }
+        let here = p.here()
+        let shown = ""
+        let s = shown.clone()
+        push_code(mut s, c)
+        fail p.give_up("S03", here, "ここに式がありません（「$s」）。", hint)
+    }
+}
+
+priv fn Parser.digit_run(mut p: Parser) {
+    let _ = p.while_is { c => is_digit(c) || c == '_' }
+}
+
+priv fn Parser.number(mut p: Parser) -> u64 fails { Stop } {
+    let from = p.at
+    p.digit_run()
+    if p.sees(".") && p.after() is .Some(c) && is_digit(c) {
+        p.go(1)
+        p.digit_run()
+    }
+    let mantissa = p.at
+    if p.take("e") || p.take("E") {
+        if !p.take("+") {
+            let _ = p.take("-")
+        }
+        let digits = p.while_is { c => is_digit(c) }
+        if digits.is_empty() {
+            p.at = mantissa
+        }
+    }
+    let span = p.since(from)
+    let piece = p.source[from..p.at].clone()
+    let written = piece.replace("_", "")
+    let n: f64 = match try std.num.parse_f64(written) {
+        .Ok(v) => v
+        .Err(_) => 1.0 / 0.0
+    }
+    if !n.is_finite() {
+        fail p.give_up("S03", span, "数が大きすぎます。", "1e300 より小さい数で書きます")
+    }
+    p.expr(span, ExprKind.Literal(Value.number(n)))?
+}
+
+/// The character after a backslash.
+priv fn Parser.escaped(mut p: Parser, mut out: str) {
+    if p.step() is .Some(c) {
+        if c == 'n' {
+            out.push("\n")
+        } else if c == 't' {
+            out.push("\t")
+        } else {
+            push_code(mut out, c)
+        }
+    }
+}
+
+priv fn Parser.string(mut p: Parser) -> u64 fails { Stop } {
+    let from = p.at
+    let quote: u32 = p.step() ?? '"'
+    let text = "".clone()
+    while true {
+        let next = p.peek()
+        if next.is_none() || (next is .Some(n) && n == '\n') {
+            let span = span_of(from, from + 1)
+            let q = "".clone()
+            push_code(mut q, quote)
+            fail p.give_up("S02", span, "文字列が閉じていません。", "同じ行の中で $q で閉じます。改行を入れるなら \\n と書きます")
+        }
+        let c: u32 = next ?? 0
+        if c == quote {
+            let _ = p.step()
+            break
+        } else if c == '\\' {
+            let _ = p.step()
+            p.escaped(mut text)
+        } else {
+            let _ = p.step()
+            push_code(mut text, c)
+        }
+    }
+    let span = p.since(from)
+    p.expr(span, ExprKind.Literal(Value.Text(text)))?
+}
+
+priv fn Parser.template(mut p: Parser) -> u64 fails { Stop } {
+    let from = p.at
+    let _ = p.step()
+    let parts: Vec<u64> = Vec.new()
+    let text = "".clone()
+    let text_from = p.at
+    while true {
+        if p.sees("`") || p.sees("$${") {
+            if !text.is_empty() {
+                let span = p.since(text_from)
+                let lit = std.mem.take(mut text)
+                let e = p.expr(span, ExprKind.Literal(Value.Text(lit)))?
+                parts.push(e)
+            }
+            if p.take("`") {
+                break
+            }
+            let opened = Span { at: p.at, len: 2 }
+            p.go(2)
+            let e = p.expression()?
+            parts.push(e)
+            p.closed("}", opened)?
+            text_from = p.at
+            continue
+        }
+        match p.step() {
+            .None => {
+                let span = span_of(from, from + 1)
+                fail p.give_up("S02", span, "文字列が閉じていません。", "` で閉じます")
+            }
+            .Some(c) => {
+                if c == '\\' {
+                    p.escaped(mut text)
+                } else {
+                    push_code(mut text, c)
+                }
+            }
+        }
+    }
+    let span = p.since(from)
+    p.expr(span, ExprKind.Template(parts))?
+}
+
+priv fn Parser.record(mut p: Parser) -> u64 fails { Stop } {
+    let opened = span_of(p.at, p.at + 1)
+    p.go(1)
+    let fields: Vec<RecordPair> = Vec.new()
+    while true {
+        p.space()?
+        if p.take("}") {
+            break
+        }
+        if p.ended() {
+            fail p.give_up("S03", opened, "{ が閉じていません。", "} で閉じます")
+        }
+        let from = p.at
+        let key = "".clone()
+        if p.sees("\"") || p.sees("'") {
+            let s = p.string()?
+            match p.exprs[s].kind {
+                .Literal(v) => {
+                    key = v.as_text() ?? "".clone()
+                }
+                _ => {}
+            }
+        } else if p.peek() is .Some(c) && word_start(c) {
+            key = p.while_is { c => word_char(c) }
+        } else {
+            let here = p.here()
+            let next = p.next_shown()
+            fail p.give_up("S03", here, "項目の名前が読めません（「$next」）。", "{ 名前: 値 } と書きます")
+        }
+        let span = p.since(from)
+        p.space()?
+        let value: u64 = 0
+        if p.take(":") {
+            value = p.expression()?
+        } else {
+            let name = p.names.add(key)
+            value = p.expr(span, ExprKind.Name(name))?
+        }
+        fields.push(RecordPair { name: key, value: value })
+        p.space()?
+        if !p.take(",") {
+            p.closed("}", opened)?
+            break
+        }
+    }
+    p.expr(opened, ExprKind.Record(fields))?
+}
+
+// ---- declarations ----
+
+priv fn Parser.declarations(mut p: Parser) -> Vec<Declaration> {
+    let out: Vec<Declaration> = Vec.new()
+    while true {
+        let spaced = try p.space()
+        if spaced is .Err(_) {
+            // The comment goes on to the end.
+            p.lost = true
+            p.at = p.source.len()
+        }
+        if p.ended() || p.sees("<") {
+            break
+        }
+        let read = try p.declaration(mut out)
+        if read is .Err(_) {
+            p.lost = true
+            p.resume()
+        }
+    }
+    out
+}
+
+priv fn Parser.declaration(mut p: Parser, mut out: Vec<Declaration>) fails { Stop } {
+    let form = "data・state・let・live の宣言のあとに、部品を 1 つ書きます"
+    let from = p.at
+    let word = p.while_is { c => word_char(c) }
+    let span = p.since(from)
+    let keyword: Keyword = match Keyword.read(word) {
+        .Some(k) => k
+        .None => {
+            if word == "const" || word == "var" {
+                p.report("S06", span, "$word という宣言はありません。", "data（決まった値）・state（操作で変わる値）・let（計算した値）のどれかで書きます")
+                Keyword.Data
+            } else if word.is_empty() {
+                let here = p.here()
+                let next = p.next_shown()
+                fail p.give_up("S06", here, "ここに宣言か部品がありません（「$next」）。", form)
+            } else {
+                fail p.give_up("S06", span, "「$word」で始まる行が読めません。", form)
+            }
+        }
+    }
+    p.space()?
+    let name_from = p.at
+    let text = if p.peek() is .Some(c) && word_start(c) {
+        p.while_is { c => word_char(c) }
+    } else {
+        "".clone()
+    }
+    let written = keyword.written()
+    if text.is_empty() {
+        let here = p.here()
+        fail p.give_up("S06", here, "宣言に名前がありません。", "$written 名前 = 値 と書きます。名前は英字で始めます")
+    }
+    let name_span = p.since(name_from)
+    let name = p.names.add(text)
+    let read = try p.declared_value(keyword, text)
+    let failed = read is .Err(_)
+    // A name whose value cannot be read is still declared: the rest is not to say it is missing.
+    let value: u64 = match read {
+        .Ok(v) => v
+        .Err(_) => p.push_expr(name_span, 1, ExprKind.Lost)
+    }
+    out.push(Declaration { keyword: keyword, name: name, span: name_span, value: value })
+    if failed {
+        fail Stop { said: true }
+    }
+    p.space()?
+    let _ = p.take(";")
+}
+
+priv fn Parser.declared_value(mut p: Parser, keyword: Keyword, word: str) -> u64 fails { Stop } {
+    p.space()?
+    if !p.sees("=") || p.sees("==") {
+        let here = p.here()
+        let written = keyword.written()
+        fail p.give_up("S06", here, "「$word」のあとに = がありません。", "$written $word = 値 と書きます")
+    }
+    p.go(1)
+    if keyword == Keyword.Let {
+        p.lambda_or_expression()?
+    } else {
+        p.expression()?
+    }
+}
+
+/// Goes on to the next line a declaration or a part starts.
+priv fn Parser.resume(mut p: Parser) {
+    while p.rest_len() > 0 {
+        let at = p.at
+        while at < p.source.len() && p.source.byte(at) != '\n' {
+            at += 1
+        }
+        if at >= p.source.len() {
+            break
+        }
+        p.go(at - p.at + 1)
+        let i = p.at
+        let len = if p.stopped { p.at } else { p.source.len() }
+        while i < len {
+            let c = ch_at(p.source, i)
+            if !(space_char(c.c) && c.c != '\n') {
+                break
+            }
+            i += c.len
+        }
+        let j = i
+        while j < len && word_char(ch_at(p.source, j).c) {
+            j += 1
+        }
+        let word = p.source[i..j].clone()
+        let declares = Keyword.read(word).is_some() || word == "const" || word == "var"
+        let tag = i + 1 < len && p.source.byte(i) == '<' && is_ascii_alpha(p.source.byte(i + 1).to_u32())
+        if declares || tag {
+            return
+        }
+    }
+    p.at = p.source.len()
+}
+
+// ---- parts ----
+
+priv fn Parser.root(mut p: Parser) -> Option<u64> {
+    let one = "宣言のあとに Card か図を 1 つ書きます"
+    if p.ended() {
+        if !p.lost {
+            let end = span_of(p.source.len(), p.source.len())
+            p.report("S11", end, "部品がありません。", one)
+        }
+        return .None
+    }
+    let open: Vec<str> = Vec.new()
+    let root = p.element(mut open)
+    if p.cut {
+        p.lost = true
+    } else {
+        let spaced = try p.space()
+        if spaced is .Ok(_) && !p.ended() {
+            let from = p.at
+            let length: u64 = 0
+            while from + length < p.source.len() && p.source.byte(from + length) != '\n' {
+                length += 1
+            }
+            if length > 0 && from + length < p.source.len() && p.source.byte(from + length - 1) == '\r' {
+                length -= 1
+            }
+            let tag = p.sees_tag()
+            let message = if tag {
+                "部品が 2 つ以上並んでいます。"
+            } else {
+                "部品のあとに、ほかの文があります。"
+            }
+            let hint = if tag {
+                "1 つの Card の中に入れます"
+            } else {
+                "宣言は部品の前に書き、文は Card の中に入れます"
+            }
+            p.report("S11", span_of(from, from + length), message, hint)
+        }
+    }
+    .Some(root)
+}
+
+priv fn Parser.add_element(mut p: Parser, move el: Element) -> u64 {
+    p.elements.push(move el)
+    p.elements.len() - 1
+}
+
+/// The part whose `<` is next. When the text ends in it, or cannot be read on, it is what was read of it, and `cut` is
+/// set.
+priv fn Parser.element(mut p: Parser, mut open: Vec<str>) -> u64 {
+    let from = p.at
+    p.go(1)
+    let name = p.while_is { c => word_char(c) || c == '-' }
+    let span = span_of(from + 1, p.at)
+    let el = Element {
+        name: name.clone(),
+        span: span,
+        part: gasho.g2rusl.catalog.find(name),
+        attributes: Vec.new(),
+        children: Vec.new(),
+        item: .None,
+    }
+    if p.tags >= gasho.g2rusl.limits.READ {
+        let depth = gasho.g2rusl.limits.DEPTH
+        p.report("D09", span, "部品の入れ子が深すぎます。", "$depth 段までにします")
+        p.cut = true
+        return p.add_element(move el)
+    }
+    if name.is_empty() {
+        let at = span_of(from, from + 1)
+        p.report("S07", at, "< のあとに部品の名前がありません。", "文の中の < は {\"<\"} と書きます")
+        p.cut = true
+        return p.add_element(move el)
+    }
+    p.tags += 1
+    let tagged = try p.attributes(mut el)
+    match tagged {
+        .Ok(holds) => {
+            if holds {
+                open.push(name.clone())
+                p.children(mut el, mut open)
+                let _ = open.try_pop()
+            }
+        }
+        .Err(_) => {
+            p.cut = true
+        }
+    }
+    p.tags -= 1
+    p.add_element(move el)
+}
+
+/// The attributes, and the end of the tag: whether something is between its tags.
+priv fn Parser.attributes(mut p: Parser, mut el: Element) -> bool fails { Stop } {
+    let tag = el.name.clone()
+    let holds = false
+    while true {
+        p.space()?
+        if p.ended() {
+            fail p.give_up("S08", el.span, "<$tag> の終わりの > がありません。", "/> か > で終えます")
+        }
+        if p.take("/>") {
+            break
+        }
+        if p.take(">") {
+            holds = true
+            break
+        }
+        let from = p.at
+        let name = p.while_is { c => word_char(c) || c == '-' }
+        if name.is_empty() {
+            let here = p.here()
+            let next = p.next_shown()
+            p.report("S08", here, "<$tag> の属性が読めません（「$next」）。", "名前=\"文字列\" か 名前={式} と書きます")
+            p.lost = true
+            let _ = p.step()
+            let _ = p.while_is { c => !space_char(c) && c != '>' && c != '/' }
+            continue
+        }
+        let span = p.since(from)
+        p.space()?
+        let value: u64 = 0
+        if p.take("=") {
+            p.space()?
+            value = p.attribute_value(name)?
+        } else {
+            value = p.expr(span, ExprKind.Literal(Value.Flag(true)))?
+        }
+        if tag == "Each" && name == "as" {
+            let word: Option<str> = match p.exprs[value].kind {
+                .Literal(v) => v.as_text()
+                _ => .None
+            }
+            if word is .Some(w) && is_name(w) {
+                let index = "${w}_index"
+                el.item = .Some(Item { item: p.names.add(w), index: p.names.add(index) })
+            }
+        }
+        el.attributes.push(SynAttribute { name: name, span: span, value: value })
+    }
+    holds
+}
+
+fn is_name(w: str) -> bool {
+    if w.is_empty() || !word_start(ch_at(w, 0).c) {
+        return false
+    }
+    for i in 0..w.len() {
+        if !word_char(w.byte(i).to_u32()) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn Parser.attribute_value(mut p: Parser, name: str) -> u64 fails { Stop } {
+    if p.sees("\"") || p.sees("'") {
+        return p.string()?
+    }
+    if p.sees("{") {
+        return p.braced(true)?
+    }
+    let from = p.at
+    let _ = p.while_is { c => !space_char(c) && c != '>' && c != '/' }
+    let span = p.since(from)
+    p.report("S09", span, "$name の値を \" \" か { } で囲んでいません。", "$name={…} と書きます")
+    p.lost = true
+    p.expr(span, ExprKind.Lost)?
+}
+
+priv fn Parser.braced_content(mut p: Parser, lambdas: bool, opened: Span) -> u64 fails { Stop } {
+    let e = if lambdas {
+        p.lambda_or_expression()?
+    } else {
+        p.expression()?
+    }
+    p.closed("}", opened)?
+    e
+}
+
+/// `{expression}`. One that cannot be read is gone over, where its end is found; otherwise nothing more is read.
+priv fn Parser.braced(mut p: Parser, lambdas: bool) -> u64 fails { Stop } {
+    let from = p.at
+    let opened = span_of(from, from + 1)
+    p.go(1)
+    let read = try p.braced_content(lambdas, opened)
+    if read is .Ok(e) {
+        return e
+    }
+    p.lost = true
+    if p.cut {
+        fail Stop { said: true }
+    }
+    let reached = p.at
+    p.at = from
+    let ended = try p.skip_braces()
+    // An end before what was read is none (a brace in the words of a part): what is after it would be read again, and
+    // each part in another would double that.
+    if ended is .Err(_) || p.at < reached {
+        p.at = std.num.max(p.at, reached)
+        fail Stop { said: true }
+    }
+    let span = p.since(from)
+    p.push_expr(span, 1, ExprKind.Lost)
+}
+
+/// Goes over `{ … }`, with what is nested in it, and its strings and comments.
+priv fn Parser.skip_braces(mut p: Parser) fails { Stop } {
+    let nested: u64 = 0
+    let quote: u32 = 0
+    while p.step() is .Some(c) {
+        if quote != 0 {
+            if c == '\\' {
+                let _ = p.step()
+            } else if c == quote || (c == '\n' && quote != '`') {
+                quote = 0
+            }
+        } else if c == '/' && p.sees("/") {
+            let _ = p.while_is { x => x != '\n' }
+        } else if c == '/' && p.sees("*") {
+            let end: Option<u64> = match try p.source[p.at + 1..p.source.len()].find("*/") {
+                .Ok(n) => .Some(n)
+                .Err(_) => .None
+            }
+            match end {
+                .Some(n) => p.go(1 + n + 2)
+                .None => {
+                    p.at = p.source.len()
+                    fail Stop { said: false }
+                }
+            }
+        } else if c == '"' || c == '\'' || c == '`' {
+            quote = c
+        } else if c == '{' {
+            nested += 1
+        } else if c == '}' {
+            nested -= 1
+            if nested == 0 {
+                return
+            }
+        }
+    }
+    fail Stop { said: false }
+}
+
+priv fn Parser.children(mut p: Parser, mut el: Element, mut open: Vec<str>) {
+    let name = el.name.clone()
+    let words = match el.part {
+        .Some(part) => part.holds == gasho.g2rusl.catalog.Holds.Words
+        .None => false
+    }
+    let text = "".clone()
+    let from = p.at
+    while true {
+        if p.ended() {
+            p.flush(mut el, mut text, from, words)
+            p.report("S10", el.span, "<$name> が閉じていません。", "</$name> で閉じます")
+            return
+        }
+        if p.sees("</") {
+            p.flush(mut el, mut text, from, words)
+            if p.closing(el, open) {
+                return
+            }
+            from = p.at
+        } else if p.sees_tag() {
+            p.flush(mut el, mut text, from, words)
+            let child = p.element(mut open)
+            el.children.push(Child.Part(child))
+            if p.cut {
+                return
+            }
+            from = p.at
+        } else if p.sees("{") {
+            if p.sees("{/*") {
+                let end: Option<u64> = match try p.source[p.at..p.source.len()].find("*/}") {
+                    .Ok(n) => .Some(n)
+                    .Err(_) => .None
+                }
+                match end {
+                    .Some(n) => p.go(n + 3)
+                    .None => {
+                        let span = Span { at: p.at, len: 3 }
+                        p.report("S01", span, "コメントが閉じていません。", "*/} で閉じます")
+                        p.cut = true
+                        return
+                    }
+                }
+                continue
+            }
+            p.flush(mut el, mut text, from, words)
+            let read = try p.braced(false)
+            match read {
+                .Ok(e) => el.children.push(Child.Value(e))
+                .Err(_) => {
+                    p.cut = true
+                    return
+                }
+            }
+            from = p.at
+        } else {
+            if p.step() is .Some(c) {
+                push_code(mut text, c)
+            }
+        }
+    }
+}
+
+/// Reads a closing tag: whether it ends `el`.
+priv fn Parser.closing(mut p: Parser, el: Element, open: Vec<str>) -> bool {
+    let from = p.at
+    p.go(2)
+    let _ = p.while_is { c => space_char(c) }
+    let closed = p.while_is { c => word_char(c) || c == '-' }
+    let _ = p.while_is { c => space_char(c) }
+    let ended = p.take(">")
+    let span = p.since(from)
+    let name = el.name.clone()
+    if closed.is_empty() || closed == name {
+        if !ended {
+            p.report("S08", span, "</$name> の終わりの > がありません。", "</$name> と書きます")
+        }
+        return true
+    }
+    let earlier = false
+    if !open.is_empty() {
+        for i in 0..open.len() - 1 {
+            if open[i] == closed {
+                earlier = true
+                break
+            }
+        }
+    }
+    if earlier {
+        p.report("S10", el.span, "<$name> が閉じないうちに </$closed> が来ました。", "先に </$name> で閉じます")
+        // It closes the one it names.
+        p.at = from
+        return true
+    }
+    p.report("S10", span, "</$closed> に合う <$closed> がありません。", "<$name> を閉じるなら </$name> です")
+    false
+}
+
+/// Adds the words read since `from`: spaces and line ends are one space, as in JSX, and nothing but spaces is kept only
+/// between what is on one line.
+priv fn Parser.flush(mut p: Parser, mut el: Element, mut text: str, from: u64, words: bool) {
+    let read = std.mem.take(mut text)
+    let blank = true
+    let i: u64 = 0
+    while i < read.len() {
+        let c = ch_at(read, i)
+        if !space_char(c.c) {
+            blank = false
+            break
+        }
+        i += c.len
+    }
+    if read.is_empty() || (blank && (el.children.is_empty() || read.contains("\n"))) {
+        return
+    }
+    // Between parts, a space says nothing.
+    if blank && !words && !el.children.is_empty() {
+        match el.children[el.children.len() - 1] {
+            .Part(_) => { return }
+            _ => {}
+        }
+    }
+    let out = "".clone()
+    let k: u64 = 0
+    while k < read.len() {
+        let c = ch_at(read, k)
+        if !space_char(c.c) {
+            push_code(mut out, c.c)
+        } else if !out.ends_with(" ") {
+            out.push(" ")
+        }
+        k += c.len
+    }
+    // From the first letter, for a diagnostic.
+    let lead: u64 = 0
+    while lead < read.len() {
+        let c = ch_at(read, lead)
+        if !space_char(c.c) {
+            break
+        }
+        lead += c.len
+    }
+    let start = from + if blank { 0 } else { lead }
+    el.children.push(Child.Words { text: out, span: span_of(start, p.at) })
+}

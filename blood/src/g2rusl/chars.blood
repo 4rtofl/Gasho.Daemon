@@ -1,0 +1,169 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Characters as the Rust version reads them (char::is_whitespace, is_alphanumeric, to_lowercase), over UTF-8 bytes.
+
+namespace gasho.g2rusl
+
+/// A character of a text and its length in bytes.
+@derive(Copy)
+pub struct Ch {
+    c: u32
+    len: u64
+}
+
+/// The character that starts at byte `i` (a character boundary below the length).
+pub fn ch_at(s: str, i: u64) -> Ch {
+    let b = s.byte(i)
+    if b < 128 {
+        return Ch { c: b.to_u32(), len: 1 }
+    }
+    let d = std.text.decode_char(s, i)
+    let c: u32 = d.c
+    Ch { c: c, len: d.len }
+}
+
+/// The character that ends at byte `end` (above 0), and its length.
+pub fn ch_before(s: str, end: u64) -> Ch {
+    let at = end - 1
+    while at > 0 && (s.byte(at) & 192) == 128 {
+        at -= 1
+    }
+    ch_at(s, at)
+}
+
+pub fn push_code(mut s: str, c: u32) {
+    std.text.push_scalar(mut s, c)
+}
+
+pub fn chars_of(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = ch_at(s, i)
+        out.push(c.c)
+        i += c.len
+    }
+    out
+}
+
+pub fn count_chars(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if (s.byte(i) & 192) != 128 {
+            n += 1
+        }
+    }
+    n
+}
+
+/// The byte at which the character numbered `n` starts; the length where there are not so many.
+pub fn char_offset(s: str, n: u64) -> u64 {
+    let seen: u64 = 0
+    for i in 0..s.len() {
+        if (s.byte(i) & 192) != 128 {
+            if seen == n {
+                return i
+            }
+            seen += 1
+        }
+    }
+    s.len()
+}
+
+/// Unicode's White_Space, which Rust's `char::is_whitespace` and `str::trim` take.
+pub fn is_white(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202) || c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
+}
+
+/// `char::is_control`: Cc.
+pub fn is_control(c: u32) -> bool {
+    c < 32 || (c >= 127 && c <= 159)
+}
+
+pub fn is_ascii_alpha(c: u32) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+pub fn is_digit(c: u32) -> bool {
+    c >= '0' && c <= '9'
+}
+
+pub fn is_alnum(c: u32) -> bool {
+    if c < 128 {
+        return is_ascii_alpha(c) || is_digit(c)
+    }
+    let lo: u64 = 0
+    let hi: u64 = ALNUM_RANGES.len() / 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c < ALNUM_RANGES[mid * 2] {
+            hi = mid
+        } else if c > ALNUM_RANGES[mid * 2 + 1] {
+            lo = mid + 1
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+/// The lower case of a letter. Beyond ASCII, only the Latin-1, Greek, Cyrillic and full-width capitals: this is only
+/// for finding the name a wrong one may mean.
+pub fn lower_of(c: u32) -> u32 {
+    if (c >= 'A' && c <= 'Z') || (c >= 192 && c <= 222 && c != 215) || (c >= 913 && c <= 939 && c != 930) || (c >= 1040 && c <= 1071) || (c >= 65313 && c <= 65338) {
+        return c + 32
+    }
+    if c >= 1024 && c <= 1039 {
+        return c + 80
+    }
+    c
+}
+
+/// `str::trim_start`.
+pub fn trim_left(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() {
+        let c = ch_at(s, i)
+        if !is_white(c.c) {
+            break
+        }
+        i += c.len
+    }
+    s[i..s.len()].clone()
+}
+
+/// `str::trim_end`.
+pub fn trim_right(s: str) -> str {
+    let end = s.len()
+    while end > 0 {
+        let c = ch_before(s, end)
+        if !is_white(c.c) {
+            break
+        }
+        end -= c.len
+    }
+    s[0..end].clone()
+}
+
+pub fn trim_both(s: str) -> str {
+    let a = trim_left(s)
+    trim_right(a)
+}
+
+/// At most `most` characters of `text`, with "…" where there are more.
+pub fn clipped(text: str, most: u64) -> str {
+    let at = char_offset(text, most)
+    if at >= text.len() {
+        return text.clone()
+    }
+    let out = text[0..at].clone()
+    out.push("…")
+    out
+}
+
+/// Whether a character takes the width of two.
+pub fn wide_char(c: u32) -> bool {
+    c > 255
+}
