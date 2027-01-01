@@ -200,11 +200,11 @@ test "a tarball with an entry outside its folder is not unpacked there" {
     }
 }
 
-// The real releases (through gasho.4rtofl.org/daemon/'s redirects to GitHub), run by hand on the network: with
-// GASHO_TEST_REAL_RELEASES set. Rust's test of it is #[ignore].
+// The real releases (through gasho.4rtofl.org/daemon/'s redirects to GitHub), run by hand on the network: remove the
+// @skip line. Rust's test of it is #[ignore].
+@skip("needs the network (Rust: #[ignore]); run by hand")
 test "the real releases are downloaded through their redirects" {
     provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-        if gasho.c.env("GASHO_TEST_REAL_RELEASES").is_none() { return }
         let base = gasho.install.releases_base()
         let version = gasho.c.env("GASHO_DAEMON_CHECK_VERSION") ?? "1.0.1".clone()
         let t = std.test.TempDir.new_in("/tmp", "gasho-rel-")?

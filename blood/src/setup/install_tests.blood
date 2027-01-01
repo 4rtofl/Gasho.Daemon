@@ -205,9 +205,8 @@ test "the script runs current's gasho-daemon, else the TypeScript cli.js" {
 test "releases come from gasho.4rtofl.org unless told otherwise" {
     provide { gasho.c.C } {
         // Only reads the variable; the tests do not set it.
-        if gasho.c.env(RELEASES_ENV).is_none() {
-            assert releases_base() == "https://gasho.4rtofl.org/daemon"
-            assert install_command() == "curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh"
-        }
+        assert gasho.c.env(RELEASES_ENV).is_none()
+        assert releases_base() == "https://gasho.4rtofl.org/daemon"
+        assert install_command() == "curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh"
     }
 }

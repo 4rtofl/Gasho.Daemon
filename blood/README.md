@@ -30,6 +30,8 @@ sh test.sh 'gasho.hub.*'
 sh test.sh --asan     # メモリーの検査つき
 ```
 
+プラグインの部品を使う試験は、`GASHO_PROBES`（`daemon.wasm`・`daemon-2-0.wasm`・`daemon-2-1.wasm`・`hub.wasm`・`hub-2-1.wasm` を置いたフォルダー。`wasm-host/probe` と `plugin-host/probe` を wasm32-wasip3 で作ったもの）を指定して流します。無ければ、その試験は落ちます。
+
 ## プロトコルの型
 
 `src/proto/generated.blood` は `protocol/schema/protocol.schema.json` から作ります。スキーマが変わったら作り直します。

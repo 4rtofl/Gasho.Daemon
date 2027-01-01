@@ -20,6 +20,16 @@ mkdir -p out/test
 "$BLOOD" build gasho.pluginhost.main --release --offline -o out/test/gasho-plugin-host
 # The relay's tests of the program run it (acp-relay).
 "$BLOOD" build gasho.daemon.main --release --offline -o out/test/gasho-daemon
+# The components the plugin tests run (wasm-host/probe and plugin-host/probe, built for wasm32-wasip3). GASHO_PROBES is
+# a folder with daemon.wasm, daemon-2-0.wasm, daemon-2-1.wasm, hub.wasm and hub-2-1.wasm; each variable may also be set
+# by itself. Without them those tests fail (they do not pass without having run).
+if [ -n "${GASHO_PROBES:-}" ]; then
+    export GASHO_WASM_PROBE="${GASHO_WASM_PROBE:-$GASHO_PROBES/daemon.wasm}"
+    export GASHO_WASM_PROBE_2_0="${GASHO_WASM_PROBE_2_0:-$GASHO_PROBES/daemon-2-0.wasm}"
+    export GASHO_WASM_PROBE_2_1="${GASHO_WASM_PROBE_2_1:-$GASHO_PROBES/daemon-2-1.wasm}"
+    export GASHO_HUB_PROBE="${GASHO_HUB_PROBE:-$GASHO_PROBES/hub.wasm}"
+    export GASHO_HUB_PROBE_2_1="${GASHO_HUB_PROBE_2_1:-$GASHO_PROBES/hub-2-1.wasm}"
+fi
 # The shells must not get what the tests' own environment has.
 export GASHO_TEST_LEAK=1
 # The tests get a home of their own, never the person's (what Gasho keeps, ~/.claude, the git config). Blood keeps its

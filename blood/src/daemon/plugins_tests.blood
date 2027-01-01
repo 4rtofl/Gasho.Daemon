@@ -32,7 +32,9 @@ priv fn sdk_with(from: str, to: str) -> str needs { std.sys.Fs, gasho.c.C, std.m
 }
 
 priv fn have_node() -> bool needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
-    find_node().is_some()
+    let found = find_node().is_some()
+    assert found
+    found
 }
 
 priv fn plugins_config(dir: str, enabled: bool) -> gasho.config.DaemonConfig {
