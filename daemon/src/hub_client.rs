@@ -17,6 +17,35 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::config::NoNewUrl;
 use crate::log;
+use crate::util::aside;
+
+/// What a Gasho server says in words that are always the same: why it closes a machine's connection, and why it does not
+/// take what /api/handover gives it. The files of the log have these, and no other words of it (`said_by_hub`).
+const HUB_SAYS: [&str; 13] = [
+    "hello first",
+    "invalid credentials",
+    "registration revoked",
+    "replaced by a new connection",
+    "this working server is not registered",
+    "bad origin",
+    "cross-origin request",
+    "send application/json",
+    "request too large",
+    "invalid JSON",
+    "the handover is not as expected",
+    "internal error",
+    "not found",
+];
+
+/// A reason that the Gasho server gives, in a line of the log. In words of its own it may have anything, as the name of a
+/// session: then the files have only the code or the status it came with.
+pub fn said_by_hub(reason: &str) -> String {
+    if reason.is_empty() || HUB_SAYS.contains(&reason) {
+        reason.into()
+    } else {
+        aside(reason)
+    }
+}
 
 /// Close code the Gasho server uses for unknown or revoked registrations.
 const CLOSE_INVALID_CREDENTIALS: u16 = 4001;
@@ -391,7 +420,10 @@ fn message_of(text: &str) -> Option<HubToDaemon> {
     if m["type"] != "orchestration.settings" {
         return None;
     }
-    log!("could not read the settings of the orchestration, so it goes by Gasho's own {e}");
+    log!(
+        "could not read the settings of the orchestration, so it goes by Gasho's own {}",
+        aside(&e)
+    );
     Some(HubToDaemon::OrchestrationSettings {
         settings: OrchestrationSettings::default(),
     })
@@ -467,7 +499,7 @@ pub fn connect(
                                             }
                                         }
                                         Some(Ok(Message::Close(frame))) => {
-                                            close = frame.map(|f| (u16::from(f.code), f.reason.to_string()));
+                                            close = frame.map(|f| (u16::from(f.code), said_by_hub(&f.reason)));
                                             break;
                                         }
                                         Some(Ok(_)) => {}

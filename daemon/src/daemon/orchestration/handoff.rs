@@ -31,7 +31,7 @@ use crate::orchestration::handoff::{Given, Story};
 use crate::orchestration::limits::called;
 use crate::orchestration::profiles::Guide;
 use crate::terminal::replace_private;
-use crate::util::{clip, now_ms};
+use crate::util::{aside, clip, now_ms};
 
 const FILE: &str = "handoffs.json";
 /// The roles whose candidates can take the work on, after the model that the person starts such sessions with.
@@ -364,7 +364,7 @@ impl Daemon {
         };
         self.handoffs.going.lock().unwrap().remove(id);
         r.unwrap_or_else(|e| {
-            log!("the work of {id} was not handed on: {e}");
+            log!("the work of {id} was not handed on: {e}", e = aside(&e));
             error(e)
         })
     }
@@ -412,7 +412,10 @@ impl Daemon {
             steps: self.steps_in(id).await,
             subtasks: self.told_subtasks(&before.at.session_id).await,
             said: self.said_in(id, SAID).await.unwrap_or_else(|e| {
-                log!("the work of {id} is handed on without what was said last: {e}");
+                log!(
+                    "the work of {id} is handed on without what was said last: {e}",
+                    e = aside(&e)
+                );
                 Vec::new()
             }),
         };

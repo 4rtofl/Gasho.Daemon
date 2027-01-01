@@ -58,7 +58,7 @@ use crate::permissions::asked_questions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::terminal::BoxFuture;
 use crate::turns::{begun_by, turns_of};
-use crate::util::{clip, iso_time, now_ms};
+use crate::util::{aside, clip, iso_time, now_ms};
 
 /// How long starting agy, its initialize, and opening a conversation may take: session/new and session/load take about
 /// 2 s.
@@ -1734,11 +1734,14 @@ impl AgySessions {
             Ok(status) => {
                 self.take_plan(&key, &status);
             }
-            Err(e) => log!("codex-acp did not tell the login of its account {e}"),
+            Err(e) => log!("codex-acp did not tell the login of its account {e}", e = e.logged()),
         }
         match rpc.request("quota/status", json!({}), Some(REQUEST_TIMEOUT)).await {
             Ok(quota) => self.take_quota(rpc, &quota, true),
-            Err(e) => log!("codex-acp did not tell the usage limits of its plan {e}"),
+            Err(e) => log!(
+                "codex-acp did not tell the usage limits of its plan {e}",
+                e = e.logged()
+            ),
         }
     }
 
@@ -1841,7 +1844,11 @@ impl AgySessions {
                 .request("session/close", json!({ "sessionId": id }), Some(REQUEST_TIMEOUT))
                 .await
         {
-            log!("could not close {}'s session {id} {e}", self.o.flavor.name);
+            log!(
+                "could not close {}'s session {id} {e}",
+                self.o.flavor.name,
+                e = e.logged()
+            );
         }
         if self.o.flavor.shared {
             self.release(&rpc);
@@ -1931,7 +1938,11 @@ impl AgySessions {
             Ok(a) => a.get("configOptions").cloned().unwrap_or(Value::Null),
             Err(e) => {
                 // A model asked for is then looked for once the conversation opens (start).
-                log!("could not read the options of {} {e}", self.o.flavor.name);
+                log!(
+                    "could not read the options of {} {e}",
+                    self.o.flavor.name,
+                    e = e.logged()
+                );
                 return Ok(Vec::new());
             }
         };
@@ -2335,7 +2346,8 @@ impl AgySessions {
                 Err(e) => {
                     log!(
                         "could not read {}'s session {id} again after its relay: {e}",
-                        self.o.flavor.name
+                        self.o.flavor.name,
+                        e = aside(&e)
                     );
                     appended.extend(s.record(
                         TranscriptEntryRole::System,
@@ -2829,7 +2841,11 @@ impl AgySessions {
         });
         let (model_set, level_set) = self.switch(&id, serial, model, level, effort.is_some()).await;
         if let Err(e) = model_set {
-            log!("could not set the model of {}'s session {id} {e}", self.o.flavor.name);
+            log!(
+                "could not set the model of {}'s session {id} {e}",
+                self.o.flavor.name,
+                e = aside(&e)
+            );
             if let Some(m) = asked {
                 self.remove(&id).await;
                 return Err(format!("モデル「{m}」に切り替えられませんでした：{e}"));
@@ -2842,7 +2858,8 @@ impl AgySessions {
         if let Err(e) = level_set {
             log!(
                 "could not set the thinking level of {}'s session {id} {e}",
-                self.o.flavor.name
+                self.o.flavor.name,
+                e = aside(&e)
             );
             why.push(format!(
                 "思考レベルを設定できず、{} の既定のまま起動しました：{e}",
@@ -2851,7 +2868,11 @@ impl AgySessions {
         }
         // Told at the start only: one opened again is put in it again without a word (see open).
         if let Err(e) = self.set_mode(&id, serial).await {
-            log!("could not set the mode of {}'s session {id} {e}", self.o.flavor.name);
+            log!(
+                "could not set the mode of {}'s session {id} {e}",
+                self.o.flavor.name,
+                e = aside(&e)
+            );
             // A subtask is not left in a mode that may go further than the session that gave it.
             if self.unkept(&id) {
                 self.remove(&id).await;
@@ -3317,19 +3338,25 @@ impl AgySessions {
         if let Err(e) = model_set {
             log!(
                 "could not set the model of {}'s session {id} again {e}",
-                self.o.flavor.name
+                self.o.flavor.name,
+                e = aside(&e)
             );
         }
         if let Err(e) = level_set {
             log!(
                 "could not set the thinking level of {}'s session {id} again {e}",
-                self.o.flavor.name
+                self.o.flavor.name,
+                e = aside(&e)
             );
         }
         // agy opens it again in its default mode.
         let mut planning = self.lock().session(id, serial).is_some_and(|s| s.saved.plan);
         if planning && let Err(e) = self.go_to_mode(id, serial, PLAN).await {
-            log!("could not put {}'s session {id} in Plan again {e}", self.o.flavor.name);
+            log!(
+                "could not put {}'s session {id} in Plan again {e}",
+                self.o.flavor.name,
+                e = aside(&e)
+            );
             planning = false;
             if let Some(s) = self.lock().session(id, serial) {
                 s.saved.plan = false;
@@ -3341,7 +3368,8 @@ impl AgySessions {
         if !planning && let Err(e) = self.set_mode(id, serial).await {
             log!(
                 "could not set the mode of {}'s session {id} again {e}",
-                self.o.flavor.name
+                self.o.flavor.name,
+                e = aside(&e)
             );
             // Nor is a subtask gone on with then (see start).
             if self.unkept(id) {
@@ -3363,7 +3391,11 @@ impl AgySessions {
             s.hibernated = true;
             s.resume_error = Some(e.clone());
         }
-        log!("could not start {}'s session {id} again {e}", self.o.flavor.name);
+        log!(
+            "could not start {}'s session {id} again {e}",
+            self.o.flavor.name,
+            e = aside(&e)
+        );
         Err(e)
     }
 
@@ -4597,7 +4629,11 @@ impl AgySessions {
                         .await
                 }
                 Err(e) => {
-                    log!("could not name {}'s session {id} in it {e}", self.o.flavor.name);
+                    log!(
+                        "could not name {}'s session {id} in it {e}",
+                        self.o.flavor.name,
+                        e = aside(&e)
+                    );
                     return;
                 }
             },
@@ -4605,7 +4641,11 @@ impl AgySessions {
         match set {
             // Listed again with the name.
             Ok(_) => self.lock().listed.clear(),
-            Err(e) => log!("could not name {}'s session {id} in it {e}", self.o.flavor.name),
+            Err(e) => log!(
+                "could not name {}'s session {id} in it {e}",
+                self.o.flavor.name,
+                e = e.logged()
+            ),
         }
     }
 
@@ -4742,7 +4782,8 @@ impl AgySessions {
             Err(e) => {
                 log!(
                     "could not read the older part of {}'s session {id} {e}",
-                    self.o.flavor.name
+                    self.o.flavor.name,
+                    e = aside(&e)
                 );
                 return;
             }
@@ -4954,7 +4995,11 @@ impl AgySessions {
                     l
                 }
                 Err(e) => {
-                    log!("could not list {}'s conversations {e}", self.o.flavor.name);
+                    log!(
+                        "could not list {}'s conversations {e}",
+                        self.o.flavor.name,
+                        e = aside(&e)
+                    );
                     return Vec::new();
                 }
             },
@@ -5256,7 +5301,8 @@ impl AgySessions {
         for e in [model_set.err(), level_set.err()].into_iter().flatten() {
             log!(
                 "could not set the fork {fork} of {}'s session {id} as it ran {e}",
-                self.o.flavor.name
+                self.o.flavor.name,
+                e = aside(&e)
             );
         }
         // A copy of a subtask is kept to what it was.

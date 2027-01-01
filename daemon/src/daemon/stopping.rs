@@ -23,7 +23,7 @@ use crate::dialogs::{
 use crate::launch::{TypeResult, result};
 use crate::log;
 use crate::screen::{Screen, typed_in_box};
-use crate::util::named;
+use crate::util::{aside, by_name};
 
 /// How long input waits after an interrupt, so Claude Code has put the stopped prompt back first.
 pub(crate) const INTERRUPT_SETTLE: Duration = Duration::from_millis(1500);
@@ -60,7 +60,7 @@ impl Daemon {
             (
                 m.terminal.clone(),
                 m.pid.0,
-                named(&m.name, session_id),
+                by_name(&m.name, session_id),
                 m.hibernated.is_some(),
             )
         }) else {
@@ -122,7 +122,7 @@ impl Daemon {
             head.seen_busy = true;
         }
         if let Err(e) = self.l().terminals.keys(&terminal, &["Esc"]).await {
-            log!("{name}: could not press Esc {e}");
+            log!("{name}: could not press Esc {e}", e = aside(&e));
             self.forget_stop(session_id, at);
             return failed("端末を操作できなかったため、止められませんでした。");
         }
@@ -214,12 +214,18 @@ impl Daemon {
             Ok(true) => {}
             Ok(false) => return Ok(true),
             Err(e) => {
-                log!("{id}: could not read whether it goes on once its usage limit is reset {e}");
+                log!(
+                    "{id}: could not read whether it goes on once its usage limit is reset {e}",
+                    e = aside(&e)
+                );
                 return Ok(false);
             }
         }
         if let Err(e) = self.l().terminals.keys(&terminal, &["Esc"]).await {
-            log!("{id} goes on once its usage limit is reset: could not press Esc {e}");
+            log!(
+                "{id} goes on once its usage limit is reset: could not press Esc {e}",
+                e = aside(&e)
+            );
             return Err(LEFT.into());
         }
         let until = Instant::now() + HANDED_ON_WAIT;
@@ -255,7 +261,7 @@ impl Daemon {
             (
                 m.terminal.clone(),
                 m.pid.0,
-                named(&m.name, session_id),
+                by_name(&m.name, session_id),
                 m.hibernated.is_some(),
             )
         }) else {
@@ -301,7 +307,7 @@ impl Daemon {
             Ok(Ok(_)) => {}
             Ok(Err(why)) => return failed(&why),
             Err(e) => {
-                log!("{name}: could not stop background work {e}");
+                log!("{name}: could not stop background work {e}", e = aside(&e));
                 return failed("端末を操作できなかったため、止められませんでした。");
             }
         }
@@ -376,7 +382,7 @@ impl Daemon {
         }
         .await;
         if let Err(e) = keyed {
-            log!("{name}: could not stop background work {e}");
+            log!("{name}: could not stop background work {e}", e = aside(&e));
             // Left open, the list hides that Claude waits: a stop asked for again would only close it.
             self.close_tasks(terminal).await;
             return failed("端末を操作できなかったため、止められませんでした。");

@@ -495,7 +495,11 @@ async fn host_runs(host: &Path) -> bool {
     match run(&host.to_string_lossy(), &["--version"], &o).await {
         Ok(_) => true,
         Err(e) => {
-            log!("the terminal host {} does not run here ({})", host.display(), e.message);
+            log!(
+                "the terminal host {} does not run here ({})",
+                host.display(),
+                e.logged()
+            );
             false
         }
     }

@@ -30,7 +30,7 @@ use crate::history::project_dir_name;
 use crate::log;
 use crate::managed::random_uuid;
 use crate::plugin_runs::{RunSpec, STOP};
-use crate::util::is_inside;
+use crate::util::{aside, is_inside};
 
 mod agy;
 mod claude;
@@ -311,7 +311,10 @@ async fn clean_up(dir: &Path, left: &Left, claude_dir: &Path, agy: Option<(&RunS
     if let (Some(conversation), Some((spec, homes))) = (&left.agy_conversation, agy)
         && let Err(e) = agy::clean(conversation, spec, homes, dir).await
     {
-        log!("could not remove the conversation {conversation} of a copy {e}");
+        log!(
+            "could not remove the conversation {conversation} of a copy {e}",
+            e = aside(&e)
+        );
         done = false;
     }
     if done || !keep {

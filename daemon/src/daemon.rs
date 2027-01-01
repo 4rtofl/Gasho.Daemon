@@ -75,7 +75,7 @@ use crate::sessions::{
     waiting_for_of,
 };
 use crate::statusline::status_line_of;
-use crate::util::{home_dir, is_inside, now_ms};
+use crate::util::{aside, home_dir, is_inside, now_ms};
 use crate::wasm_plugins::VIEW_WAIT;
 use conversation::{Reading, claude_state, registry_state};
 
@@ -1380,7 +1380,7 @@ impl Daemon {
             }
             Err(e) => {
                 self.state.lock().unwrap().listed_last = !machine::found(&self.cfg.claude_bin);
-                log!("refresh failed {e}");
+                log!("refresh failed {e}", e = aside(&e));
             }
         }
         if self.launched.following_new_ids.swap(false, Ordering::SeqCst) {
@@ -1822,7 +1822,7 @@ impl Daemon {
         if self.codex_available() {
             spawn(self, |d| async move {
                 if let Err(e) = d.read_codex_models().await {
-                    log!("could not read the models of Codex {e}");
+                    log!("could not read the models of Codex {e}", e = aside(&e));
                 }
             });
         }

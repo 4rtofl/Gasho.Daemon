@@ -152,7 +152,7 @@ pub async fn session_commands(native: &Path) -> SessionCommands {
     if let Err(e) = run(&host, &["statusline-relay"], &o).await {
         log!(
             "the terminal host {host} does not run the status line here ({}); the sessions' status lines and hooks may fail",
-            e.message
+            e.logged()
         );
     }
     SessionCommands {

@@ -359,3 +359,23 @@ fn a_socket_path_too_long_to_connect_to_is_followed_to_the_link_codex_left() {
         std::path::Path::new("/h/.codex/s.sock")
     );
 }
+
+// 4rtofl/Gasho.Daemon#637: an agent may say in its error what it was given.
+#[test]
+fn the_files_of_the_log_have_the_code_of_an_agent_s_error_and_the_daemon_s_own_errors_whole() {
+    let failed = |code| RpcError::Failed {
+        message: "no such thread: Contoso".into(),
+        code,
+        data: None,
+    };
+    let own = "Codex との接続が切れました。";
+    for (e, shown, kept) in [
+        (failed(Some(-32600)), "no such thread: Contoso", "… (code -32600)"),
+        (failed(None), "no such thread: Contoso", "…"),
+        (RpcError::Closed(own.into()), own, own),
+        (RpcError::Other(own.into()), own, own),
+    ] {
+        assert_eq!(crate::util::shown(&e.logged()), shown);
+        assert_eq!(crate::util::kept(&e.logged()), kept);
+    }
+}

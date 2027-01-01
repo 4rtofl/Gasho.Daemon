@@ -30,7 +30,7 @@ use crate::control::failure;
 use crate::launch::{InputFrom, Switches, error, result};
 use crate::log;
 use crate::managed::random_hex;
-use crate::util::{named, now_ms};
+use crate::util::{aside, by_name, now_ms};
 
 /// How often GitHub and the times are looked at.
 pub(super) const AUTOMATIONS_EVERY: Duration = Duration::from_secs(60);
@@ -201,7 +201,7 @@ impl Daemon {
         if let Some(run) = run {
             log!(
                 "automation {}: its session {session_id} replied",
-                named(&run.name, &run.automation_id)
+                by_name(&run.name, &run.automation_id)
             );
             self.emit_run(run);
         }
@@ -238,7 +238,7 @@ impl Daemon {
         for run in ended.into_iter().filter(|r| r.at.0 >= now - TELL_ENDED_MS) {
             log!(
                 "automation {}: its session ended before it replied",
-                named(&run.name, &run.automation_id)
+                by_name(&run.name, &run.automation_id)
             );
             self.emit_run(run);
         }
@@ -344,7 +344,7 @@ impl Daemon {
                     errors.extend(list.iter().map(|(a, _)| (a.id.clone(), None)));
                 }
                 Err(e) => {
-                    log!("automations: cannot read {name} on GitHub: {e}");
+                    log!("automations: cannot read {name} on GitHub: {e}", e = aside(&e));
                     let said = format!("GitHub を読めません：{}", e.chars().take(300).collect::<String>());
                     errors.extend(list.iter().map(|(a, _)| (a.id.clone(), Some(said.clone()))));
                 }
@@ -477,11 +477,11 @@ impl Daemon {
         }
         log!(
             "automation {} on {}: {}",
-            named(&automation.name, &automation.id),
+            by_name(&automation.name, &automation.id),
             e.key,
             match (&run.session_id, &run.error) {
                 (Some(id), _) => format!("started session {id}"),
-                (None, Some(why)) => format!("not started ({why})"),
+                (None, Some(why)) => format!("not started ({})", aside(why)),
                 (None, None) => "not started".into(),
             }
         );
@@ -636,7 +636,7 @@ impl Daemon {
                 }
                 log!(
                     "automation {} {}",
-                    named(&a.name, &a.id),
+                    by_name(&a.name, &a.id),
                     if enabled { "resumed" } else { "paused" }
                 );
             }
@@ -769,7 +769,7 @@ impl Daemon {
             s.automations.push(a.clone());
             s.save_automations();
         }
-        log!("automation {} added", named(&a.name, &a.id));
+        log!("automation {} added", by_name(&a.name, &a.id));
         self.emit_automations();
         Ok(json!({ "automation": a }))
     }
@@ -821,7 +821,7 @@ impl Daemon {
             s.save_automations();
             a
         };
-        log!("automation {} changed", named(&a.name, &a.id));
+        log!("automation {} changed", by_name(&a.name, &a.id));
         self.emit_automations();
         Ok(json!({ "automation": a }))
     }

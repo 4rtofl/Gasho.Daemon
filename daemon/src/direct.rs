@@ -23,7 +23,8 @@ use tokio::time::Instant;
 
 use crate::config::{self, Credentials};
 use crate::daemon::Daemon;
-use crate::hub_client::{Connector, HubEvent};
+use crate::hub_client::{Connector, HubEvent, said_by_hub};
+use crate::util::shown;
 use crate::{log, log_warn};
 
 mod commands;
@@ -359,6 +360,8 @@ impl Direct {
                 log_warn!("direct: not handed over to {}: {e}", c.server);
             }
         }
+        // To the screens it is told whole.
+        let done = done.map_err(|e| shown(&e));
         *self.wrong.lock().unwrap() = done.as_ref().err().cloned();
         done
     }
@@ -434,7 +437,10 @@ fn give(c: &Credentials, body: &str) -> Result<(), String> {
     }
     let text = res.body_mut().read_to_string().unwrap_or_default();
     let said: Value = serde_json::from_str(&text).unwrap_or_default();
-    let why = said["error"].as_str().or(status.canonical_reason()).unwrap_or_default();
+    let why = match said["error"].as_str() {
+        Some(said) => said_by_hub(said),
+        None => status.canonical_reason().unwrap_or_default().to_string(),
+    };
     Err(format!(
         "gasho-hub が設定の引き継ぎを受け取りませんでした（{}）：{why}",
         status.as_u16()

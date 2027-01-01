@@ -15,6 +15,8 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::util::{aside, filed};
+
 /// How long a request may take; starting a thread loads its settings and plugins.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -37,6 +39,25 @@ impl fmt::Display for RpcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RpcError::Closed(m) | RpcError::Other(m) | RpcError::Failed { message: m, .. } => f.write_str(m),
+        }
+    }
+}
+
+impl RpcError {
+    /// It, in a line of the log. What the agent answered may say anything it was given, so the files of the log have its
+    /// code; the other errors are gasho-daemon's own.
+    pub fn logged(&self) -> String {
+        self.logged_as(self)
+    }
+
+    /// `logged`, with `text` for its message.
+    pub fn logged_as(&self, text: impl fmt::Display) -> String {
+        match self {
+            RpcError::Failed { code, .. } => {
+                let code = code.map(|c| filed(format!(" (code {c})"))).unwrap_or_default();
+                format!("{}{code}", aside(text))
+            }
+            RpcError::Closed(_) | RpcError::Other(_) => text.to_string(),
         }
     }
 }

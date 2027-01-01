@@ -55,7 +55,7 @@ use crate::session_args::{
 use crate::sessions::{AgentRow, list_agents, read_registry, session_status};
 use crate::terminal::{BoxFuture, SessionTerminal, TerminalStart};
 use crate::tool_hold::HeldTools;
-use crate::util::{aside, is_inside, js_len, named, now_ms, terminal_label};
+use crate::util::{aside, by_name, filed, is_inside, js_len, named, now_ms, terminal_label};
 use crate::worktrees::{changes_problem, removable_worktree, remove_worktree, worktree_changes};
 
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -411,6 +411,16 @@ pub struct ClaudeStart {
     pub account: Option<String>,
     /// What else it is given (ManagedSession::start_options).
     pub options: StartOptions,
+}
+
+/// A session that is starting, in a line of the log: its name in quotes, and in the files its terminal, as it has no id
+/// yet.
+fn quoted(name: &str, terminal: &str) -> String {
+    format!(
+        "\"{}\"{}",
+        aside(name),
+        filed(format!(" ({})", terminal_label(terminal)))
+    )
 }
 
 async fn sleep(d: Duration) {
@@ -1371,10 +1381,7 @@ impl Daemon {
         {
             Ok(pid) => pid,
             Err(e) => {
-                log!(
-                    "could not start a terminal for {} {e}",
-                    named(rc_name, &terminal_label(&terminal))
-                );
+                log!("could not start a terminal for {} {e}", quoted(rc_name, &terminal));
                 return Err("Claude Code を起動できませんでした（端末を用意できませんでした）。"
                     .to_string()
                     .into());
@@ -1410,7 +1417,7 @@ impl Daemon {
         o: &ClaudeStart,
     ) -> Result<ClaudeStarted, StartFailed> {
         let terminals = &self.l().terminals;
-        let label = named(rc_name, &terminal_label(terminal));
+        let label = quoted(rc_name, terminal);
         let begun = Instant::now();
         let deadline = begun + LAUNCH_TIMEOUT;
         let mut mcp_declined = false;
@@ -1568,7 +1575,8 @@ impl Daemon {
                         Err(e) => {
                             if !list_failed.swap(true, Ordering::SeqCst) {
                                 log!(
-                                    "{label}: could not read Claude Code's list of sessions, reading its file only {e}"
+                                    "{label}: could not read Claude Code's list of sessions, reading its file only {e}",
+                                    e = aside(&e)
                                 );
                             }
                         }
@@ -1936,7 +1944,7 @@ impl Daemon {
             Err(e) => {
                 // The input is back on the queue and is sent later: saying that it failed would invite sending it
                 // again.
-                log!("could not send the input to {id} yet {e}");
+                log!("could not send the input to {id} yet {e}", e = aside(&e));
                 failed =
                     Some("Claude Code の画面を操作できませんでした。入力は待たせてあり、あとで送ります。".to_string());
             }
@@ -2115,7 +2123,11 @@ impl Daemon {
             let d = self.clone();
             tokio::spawn(async move {
                 if let Err(e) = d.flush_input(&id).await {
-                    log!("could not send the waiting input to {} {e}", named(&name, &id));
+                    log!(
+                        "could not send the waiting input to {} {e}",
+                        by_name(&name, &id),
+                        e = aside(&e)
+                    );
                 }
             });
         }
@@ -2171,7 +2183,7 @@ impl Daemon {
     /// The session in `terminal` now: its id (which /clear changes), PID and name as the log has it.
     fn session_in(&self, terminal: &str) -> Option<(String, i64, String, bool)> {
         self.managed().by_terminal(terminal).map(|m| {
-            let label = named(&m.name, &m.session_id);
+            let label = by_name(&m.name, &m.session_id);
             (m.session_id.clone(), m.pid.0, label, m.hibernated.is_some())
         })
     }
@@ -2268,7 +2280,10 @@ impl Daemon {
                 }
                 answered => {
                     match answered {
-                        Err(e) => log!("{name}: could not answer Claude Code's question about resuming {e}"),
+                        Err(e) => log!(
+                            "{name}: could not answer Claude Code's question about resuming {e}",
+                            e = aside(&e)
+                        ),
                         _ => log!("{name}: Claude Code asks about resuming in a form gasho-daemon does not answer"),
                     }
                     // Tried again later, not at every look: each try presses keys.
@@ -2750,7 +2765,7 @@ impl Daemon {
         let enter = || async {
             if let Err(e) = t.keys(terminal, &["Enter"]).await {
                 // The key may have reached the pane before the call failed.
-                log!("pressing Enter failed {e}");
+                log!("pressing Enter failed {e}", e = aside(&e));
                 return TypeResult::Unsure;
             }
             // Taken: the box lets go of the text (or a picker, such as /model's, takes its place).
@@ -2991,7 +3006,7 @@ impl Daemon {
             Ok(Some(o)) if o.id.as_deref() == Some(request_id) => warnings.extend(o.warnings),
             Ok(_) => {}
             Err(e) => {
-                log!("could not send /rename to {id} yet {e}");
+                log!("could not send /rename to {id} yet {e}", e = aside(&e));
                 warnings.push(
                     "Claude Code の画面を操作できませんでした。名前の変更は待たせてあり、あとで送ります。".into(),
                 );
@@ -3079,7 +3094,7 @@ impl Daemon {
             .collect();
         ended.extend(newly);
         if !ended.is_empty() {
-            let labels: Vec<String> = ended.iter().map(|id| named(&label(id), id)).collect();
+            let labels: Vec<String> = ended.iter().map(|id| by_name(&label(id), id)).collect();
             log!("ended Claude Code outside Gasho: {}", labels.join(", "));
         }
         let mut problems = Vec::new();
@@ -3205,7 +3220,7 @@ impl Daemon {
         }
         self.l().terminals.kill(&m.terminal).await;
         if ours && is_alive(m.pid.0) {
-            log!("{} did not end; stopping it", named(&m.name, session_id));
+            log!("{} did not end; stopping it", by_name(&m.name, session_id));
             signal(m.pid.0, libc::SIGKILL);
         }
     }
@@ -3485,7 +3500,7 @@ impl Daemon {
             }
             log!(
                 "session {} ended; closed its terminal {}",
-                named(&m.name, &m.session_id),
+                by_name(&m.name, &m.session_id),
                 terminal_label(&m.terminal)
             );
             changed = true;
@@ -3728,7 +3743,7 @@ impl Daemon {
             }
         );
         if let Some(w) = &warning {
-            log!("{w}");
+            log!("{w}", w = aside(w));
         }
         self.forget_folder(&w.path);
         // A worktree made later in the same folder is another one: it does not get this one's name.

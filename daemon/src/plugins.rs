@@ -348,7 +348,7 @@ impl PluginRunner {
                 Ok(data) => reply(data, None),
                 Err(f) => {
                     if !f.user {
-                        log!("plugin {plugin}: {method} failed: {}", f.error);
+                        log!("plugin {plugin}: {method} failed: {}", aside(&f.error));
                     }
                     reply(None, Some(if f.user { f.error } else { FAILED.into() }))
                 }
@@ -810,7 +810,10 @@ impl PluginRunner {
                 .get_mut(id)
                 .filter(|s| s.serial == serial && s.entry.hash == hash)
             {
-                log!("plugin {id}: version {hash} cannot start: {error}");
+                log!(
+                    "plugin {id}: version {hash} cannot start: {error}",
+                    error = aside(error)
+                );
                 slot.failed = Some(Failed {
                     hash: hash.into(),
                     error: error.into(),

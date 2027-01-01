@@ -32,7 +32,7 @@ use crate::permissions::{
     open_permission_request, open_question_request, question_answers, shown_call,
 };
 use crate::screen::{bottom_lines, question_dialog, squeeze};
-use crate::util::{aside, clip, named};
+use crate::util::{aside, by_name, clip};
 
 const GONE: &str = "この確認には、すでに答えられています。";
 const QUESTION_GONE: &str = "この質問には、すでに答えられています。";
@@ -388,7 +388,7 @@ impl Daemon {
             (
                 m.terminal.clone(),
                 m.pid.0,
-                named(&m.name, session_id),
+                by_name(&m.name, session_id),
                 m.hibernated.is_some(),
             )
         });
@@ -444,7 +444,7 @@ impl Daemon {
             .managed()
             .get(session_id)
             .filter(|m| m.hibernated.is_none())
-            .map(|m| (m.terminal.clone(), m.pid.0, named(&m.name, session_id)));
+            .map(|m| (m.terminal.clone(), m.pid.0, by_name(&m.name, session_id)));
         let Some((terminal, pid, name)) = s else {
             self.terminal_only(session_id, permission_id, "the session has no terminal of Gasho's");
             return failed(TERMINAL_ONLY);
@@ -496,7 +496,10 @@ impl Daemon {
             return Err(QUESTION_NOT_HERE);
         }
         if let Err(e) = t.keys(terminal, &["Esc"]).await {
-            log!("{name}: did not answer Claude's question from Gasho: Esc could not be pressed {e}");
+            log!(
+                "{name}: did not answer Claude's question from Gasho: Esc could not be pressed {e}",
+                e = aside(&e)
+            );
             return Err(NOT_PRESSED);
         }
         Ok(())
@@ -569,7 +572,7 @@ impl Daemon {
         let s = self
             .managed()
             .get(session_id)
-            .map(|m| (m.terminal.clone(), m.pid.0, named(&m.name, session_id)));
+            .map(|m| (m.terminal.clone(), m.pid.0, by_name(&m.name, session_id)));
         let Some((terminal, pid, name)) = s.filter(|_| shown.as_ref().is_some_and(|r| r.id == permission_id)) else {
             return failed(GONE);
         };
@@ -641,7 +644,10 @@ impl Daemon {
             Ok(Some(refused)) => return refused,
             Ok(None) => {}
             Err(e) => {
-                log!("{name}: could not answer Claude Code's permission dialog {e}");
+                log!(
+                    "{name}: could not answer Claude Code's permission dialog {e}",
+                    e = aside(&e)
+                );
                 return failed(NOT_PRESSED);
             }
         }

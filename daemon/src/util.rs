@@ -73,19 +73,37 @@ macro_rules! log_local {
     ($($arg:tt)*) => { $crate::util::show_log(&format!($($arg)*)) };
 }
 
-/// What `aside` puts around a text: noncharacters, which no text has.
+/// What `aside` and `filed` put around a text: noncharacters, which no text has.
 const ASIDE: [char; 2] = ['\u{fdd0}', '\u{fdd1}'];
+const FILED: [char; 2] = ['\u{fdd2}', '\u{fdd3}'];
 
-/// A part of a line of the log that stdout shows and the files do not keep ("…" in its place): what was said in a
-/// conversation or typed into one, and the names made from it, as a session's. Nothing in its form tells it from what may
-/// be kept.
-pub fn aside(text: impl std::fmt::Display) -> String {
-    format!("{}{}{}", ASIDE[0], text.to_string().replace(ASIDE, ""), ASIDE[1])
+/// `text` as a part of a line between these marks, without any mark in it.
+fn between(marks: [char; 2], text: &str) -> String {
+    let marked = |c: char| ASIDE.contains(&c) || FILED.contains(&c);
+    format!("{}{}{}", marks[0], text.replace(marked, ""), marks[1])
 }
 
-/// A session, or an automation, in a line of the log: its name, which the files do not keep, and its id.
+/// A part of a line of the log that stdout shows and the files do not keep ("…" in its place): what was said in a
+/// conversation or typed into one, the names made from it, as a session's, and what another program, a plugin or a server
+/// says, which may have any of it. Nothing in its form tells it from what may be kept.
+pub fn aside(text: impl std::fmt::Display) -> String {
+    between(ASIDE, &shown(&text.to_string()))
+}
+
+/// A part of a line of the log that the files have and stdout does not, whose lines stay as they were before there were
+/// files: what stands for a part put `aside`, as the id of a session or the exit code of a command.
+pub fn filed(text: impl std::fmt::Display) -> String {
+    between(FILED, &shown_and_kept(&text.to_string()).1)
+}
+
+/// A session, or an automation, in a line of the log that has its name and its id: the files do not keep its name.
 pub fn named(name: &str, id: &str) -> String {
     format!("{} ({id})", aside(name))
+}
+
+/// A session, or an automation, in a line of the log that has its name alone: the files have its id.
+pub fn by_name(name: &str, id: &str) -> String {
+    format!("{}{}", aside(name), filed(format!(" ({id})")))
 }
 
 /// A session's terminal in a line of the log: its name holds the start of the session's (managed::terminal_name), which
@@ -97,9 +115,9 @@ pub fn terminal_label(terminal: &str) -> String {
     }
 }
 
-/// A text with parts put aside, as a person sees it.
+/// A text with parts put `aside` or `filed`, as a person sees it.
 pub fn shown(text: &str) -> String {
-    text.replace(ASIDE, "")
+    shown_and_kept(text).0
 }
 
 /// A line of the log as its files keep it.
@@ -108,17 +126,30 @@ pub fn kept(line: &str) -> String {
     shown_and_kept(line).1
 }
 
-/// A line of the log as stdout shows it, and as the files keep it.
+/// A line of the log as stdout shows it, and as the files keep it. Of a text that was cut, a part may have lost its end.
 fn shown_and_kept(line: &str) -> (String, String) {
+    let mut shown = String::with_capacity(line.len());
     let mut kept = String::with_capacity(line.len());
     let mut rest = line;
-    while let Some((before, after)) = rest.split_once(ASIDE[0]) {
+    while let Some(at) = rest.find([ASIDE[0], FILED[0]]) {
+        let (before, marked) = rest.split_at(at);
+        shown.push_str(before);
         kept.push_str(before);
-        kept.push('…');
-        rest = after.split_once(ASIDE[1]).map_or("", |(_, after)| after);
+        let is_aside = marked.starts_with(ASIDE[0]);
+        let [start, end] = if is_aside { ASIDE } else { FILED };
+        let marked = &marked[start.len_utf8()..];
+        let (part, after) = marked.split_once(end).unwrap_or((marked, ""));
+        if is_aside {
+            shown.push_str(part);
+            kept.push('…');
+        } else {
+            kept.push_str(part);
+        }
+        rest = after;
     }
+    shown.push_str(rest);
     kept.push_str(rest);
-    (shown(line), kept)
+    (shown, kept)
 }
 
 /// The words of a line that tells of a failure.
@@ -463,6 +494,28 @@ pub struct RunError {
     pub stdout: String,
     pub stderr: String,
     pub message: String,
+    /// It was not started: `message` is the system's.
+    pub unstarted: bool,
+}
+
+impl RunError {
+    /// It, in a line of the log: its message has what the command was given and said, so the files have how it ended.
+    pub fn logged(&self) -> String {
+        self.logged_as(&self.message)
+    }
+
+    /// `logged`, with `text` for its message.
+    pub fn logged_as(&self, text: impl std::fmt::Display) -> String {
+        if self.unstarted {
+            return text.to_string();
+        }
+        let how = match self.code {
+            _ if self.killed => "stopped, as it took too long or wrote too much".to_string(),
+            Some(code) => format!("exit code {code}"),
+            None => "no exit code".to_string(),
+        };
+        format!("{}{}", aside(text), filed(format!(" ({how})")))
+    }
 }
 
 /// How to run a command (execFile's options, and exec.ts's).
@@ -537,6 +590,7 @@ pub async fn run_both(cmd: &str, args: &[&str], o: &Run<'_>) -> Result<(String, 
             return Err(RunError {
                 not_found: e.kind() == std::io::ErrorKind::NotFound,
                 message: format!("{cmd}: {e}"),
+                unstarted: true,
                 ..RunError::default()
             });
         }
@@ -640,10 +694,57 @@ mod tests {
         crate::log!("s-aside-3 {marked} d");
         assert_eq!(kept("s-aside-3").unwrap().2, "s-aside-3 … d");
         assert_eq!(shown_and_kept(&marked), ("axbyc".to_string(), "…".to_string()));
+        // Marks that came with the text from outside end nothing.
+        let outside = aside("a\u{fdd1}b\u{fdd3}c");
+        assert_eq!(shown_and_kept(&outside), ("abc".to_string(), "…".to_string()));
         assert_eq!(
             shown_and_kept("nothing aside"),
             ("nothing aside".into(), "nothing aside".into())
         );
+    }
+
+    #[test]
+    fn what_is_filed_is_in_the_files_alone_also_within_what_is_put_aside() {
+        let both = |line: &str| {
+            let (shown, kept) = shown_and_kept(line);
+            [shown, kept]
+        };
+        let name = by_name("Merger", "s-1");
+        assert_eq!(
+            both(&format!("\"{name}\" ended")),
+            ["\"Merger\" ended", "\"… (s-1)\" ended"]
+        );
+        assert_eq!(both(&aside(&name)), ["Merger", "…"]);
+        assert_eq!(both(&filed(&name)), ["", "… (s-1)"]);
+        // Cut before the end of a part.
+        let cut = |marked: String| marked[..marked.len() - ASIDE[1].len_utf8() - 1].to_string();
+        assert_eq!(both(&cut(aside("Merger"))), ["Merge", "…"]);
+        assert_eq!(both(&cut(filed("s-1"))), ["", "s-"]);
+    }
+
+    // 4rtofl/Gasho.Daemon#637: a command's error has what it was given and said.
+    #[tokio::test]
+    async fn the_files_of_the_log_have_how_a_command_ended_and_not_what_it_said() {
+        let sh = async |script: &str| {
+            let o = Run {
+                timeout: Duration::from_millis(500),
+                ..Run::default()
+            };
+            run("sh", &["-c", script], &o).await.unwrap_err()
+        };
+        let failed = sh("echo Contoso >&2; exit 3").await.logged();
+        assert_eq!(kept(&failed), "… (exit code 3)");
+        assert_eq!(
+            shown(&failed),
+            "Command failed: sh -c echo Contoso >&2; exit 3\nContoso\n"
+        );
+        let stopped = sh("exec sleep 600").await.logged();
+        assert_eq!(kept(&stopped), "… (stopped, as it took too long or wrote too much)");
+        let unstarted = run("/no/such/program", &["Contoso"], &Run::default())
+            .await
+            .unwrap_err();
+        assert_eq!(kept(&unstarted.logged()), unstarted.message);
+        assert!(!unstarted.message.contains("Contoso"), "{}", unstarted.message);
     }
 
     #[test]

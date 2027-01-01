@@ -24,6 +24,7 @@ use crate::js;
 use crate::log;
 use crate::plan_usage::{Ask, run_claude};
 use crate::turns::head;
+use crate::util::aside;
 
 /// How long a title is: about 20 characters, which a line of the list shows whole; more is cut.
 const TITLE_CHARS: usize = 40;
@@ -187,7 +188,8 @@ impl TurnTitles {
                 "Haiku gave no title for a turn (killed {}, code {:?}, {}) {why}",
                 asked.killed,
                 asked.code,
-                asked.spawn_error.as_deref().unwrap_or("started")
+                asked.spawn_error.as_deref().unwrap_or("started"),
+                why = aside(why)
             );
         }
         title

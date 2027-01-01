@@ -29,7 +29,7 @@ use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::oneshot;
 
 use crate::log;
-use crate::util::{clip, input_summary, non_empty, str_of};
+use crate::util::{aside, clip, input_summary, non_empty, str_of};
 
 pub const SECRET_HEADER: &str = "x-gasho-secret";
 pub const SECRET_ENV: &str = "GASHO_HOOK_SECRET";
@@ -689,7 +689,10 @@ async fn handle(
         let origin = String::from_utf8_lossy(origin.as_bytes()).into_owned();
         return Ok(rejections.reject(
             StatusCode::FORBIDDEN,
-            format!("with an Origin header ({}), sent by a web page", clip(&origin, 100)),
+            format!(
+                "with an Origin header ({}), sent by a web page",
+                aside(clip(&origin, 100))
+            ),
         ));
     }
     let ty = headers
@@ -705,7 +708,7 @@ async fn handle(
     {
         return Ok(rejections.reject(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            format!("that is not application/json ({})", clip(&ty, 100)),
+            format!("that is not application/json ({})", aside(clip(&ty, 100))),
         ));
     }
     if let Some(secret) = &secret

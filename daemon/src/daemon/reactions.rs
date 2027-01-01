@@ -25,7 +25,7 @@ use crate::automations::{Event, Kind, check_emoji, check_name, definition, of_se
 use crate::launch::{error, result};
 use crate::log;
 use crate::managed::random_hex;
-use crate::util::{aside, named, now_ms};
+use crate::util::{aside, by_name, now_ms};
 
 pub(super) const DRAFT_NOT_RUN: &str =
     "作りかけの Reaction は、いつ何をするかが決まるまで動かせません。会話で決めてください。";
@@ -133,7 +133,7 @@ impl Daemon {
             if let Some(now) = now {
                 log!(
                     "automation {}: its conversation is the session {now} now",
-                    named(&a.name, &a.id)
+                    by_name(&a.name, &a.id)
                 );
                 a.chat_session_id = Some(now);
                 changed = true;
@@ -225,7 +225,8 @@ impl Daemon {
             Err(why) => {
                 log!(
                     "automation {}: its conversation did not start ({why}); nothing was made",
-                    aside(name)
+                    aside(name),
+                    why = aside(&why)
                 );
                 let _ = std::fs::remove_dir_all(self.cfg.reactions_dir.join(&id));
                 return error(why);
@@ -255,7 +256,7 @@ impl Daemon {
         }
         log!(
             "automation {} made as a draft, its conversation the session {session_id}",
-            named(name, &id)
+            by_name(name, &id)
         );
         self.emit_automations();
         self.emit_sessions();
@@ -291,7 +292,7 @@ impl Daemon {
             if let Some(emoji) = emoji {
                 a.emoji = emoji;
             }
-            log!("automation {} renamed or given another emoji", named(&a.name, &a.id));
+            log!("automation {} renamed or given another emoji", by_name(&a.name, &a.id));
             s.save_automations();
         }
         self.emit_automations();
@@ -308,7 +309,7 @@ impl Daemon {
             st.save_automations();
             a
         };
-        log!("automation {} removed", named(&a.name, &a.id));
+        log!("automation {} removed", by_name(&a.name, &a.id));
         self.emit_automations();
         let mut sessions = self.sessions_of_reaction(&a.id);
         if let Some(chat) = &a.chat_session_id
@@ -348,7 +349,7 @@ impl Daemon {
         if !r.ok {
             log!(
                 "could not remove the session {session_id} of a Reaction's conversation: {}",
-                r.error.unwrap_or_default()
+                aside(r.error.unwrap_or_default())
             );
         }
     }
@@ -376,7 +377,7 @@ impl Daemon {
             at: now,
             ..Event::default()
         };
-        log!("automation {} run from a screen", named(&a.name, &a.id));
+        log!("automation {} run from a screen", by_name(&a.name, &a.id));
         let run = self.start_run(&a, &event).await;
         match run.session_id {
             Some(session_id) => CommandResult {
@@ -421,7 +422,7 @@ impl Daemon {
             Ok(session_id) => {
                 log!(
                     "automation {}: its conversation {} as the session {session_id}",
-                    named(&a.name, &a.id),
+                    by_name(&a.name, &a.id),
                     if resume_from.is_some() {
                         "opened again"
                     } else {

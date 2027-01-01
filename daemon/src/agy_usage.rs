@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::js;
 use crate::log;
-use crate::util::now_ms;
+use crate::util::{aside, now_ms};
 
 /// What agy told is told again for this long: the limits change slowly.
 const KEEP_MS: i64 = 30_000;
@@ -126,7 +126,10 @@ impl AgyUsageCache {
         let usage = match agy.await {
             Ok(out) => usage_of(&out, now()),
             Err(why) => {
-                log!("agy did not tell the usage limits of the account {account} {why}");
+                log!(
+                    "agy did not tell the usage limits of the account {account} {why}",
+                    why = aside(&why)
+                );
                 usage_of("", now())
             }
         };

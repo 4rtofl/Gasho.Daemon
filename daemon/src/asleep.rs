@@ -39,7 +39,7 @@ use crate::screen::{PLAN, permission_mode_shown, resume_question_shown, typed_in
 use crate::sessions::AgentRow;
 use crate::terminal::HostHello;
 use crate::transcript::{ClaudeState, find_transcript};
-use crate::util::{named, now_ms, resolve, terminal_label};
+use crate::util::{aside, by_name, named, now_ms, resolve, terminal_label};
 
 /// How often the sessions are looked at for one to hibernate (see hibernate_idle).
 pub const HIBERNATE_CHECK: Duration = Duration::from_secs(60);
@@ -244,7 +244,7 @@ impl Daemon {
                             }
                         }
                         Err(e) => {
-                            log!("could not clone {repo}: {e}");
+                            log!("could not clone {repo}: {e}", e = aside(&e));
                             error(e)
                         }
                     }
@@ -259,7 +259,7 @@ impl Daemon {
                             ..result(true)
                         },
                         Err(e) => {
-                            log!("could not list the repositories gh can clone: {e}");
+                            log!("could not list the repositories gh can clone: {e}", e = aside(&e));
                             error(e)
                         }
                     }
@@ -352,7 +352,7 @@ impl Daemon {
             return;
         };
         if tokio::fs::metadata(&found).await.is_err() {
-            log!("{}: cannot read {}", named(name, from), found.display());
+            log!("{}: cannot read {}", by_name(name, from), found.display());
             return;
         }
         let meta = self.meta_of(found).await;
@@ -931,7 +931,7 @@ impl Daemon {
             let rows = match self.list_claude(self.claude_account_of(session_id).as_deref()).await {
                 Ok(r) => r,
                 Err(e) => {
-                    log!("could not bring {session_id} back {e}");
+                    log!("could not bring {session_id} back {e}", e = aside(&e));
                     return self
                         .wake_failed(session_id, "Claude Code を再開できませんでした。")
                         .await;
@@ -962,7 +962,7 @@ impl Daemon {
                 Ok(true) => return self.wake_failed(session_id, OPEN_OUTSIDE).await,
                 Ok(false) => {}
                 Err(e) => {
-                    log!("could not bring {session_id} back {e}");
+                    log!("could not bring {session_id} back {e}", e = aside(&e));
                     return self
                         .wake_failed(session_id, "Claude Code を再開できませんでした。")
                         .await;
@@ -1014,15 +1014,15 @@ impl Daemon {
             if let Err(e) = self.set_ultracode(&terminal, true, &mut out).await {
                 let why = match e {
                     SwitchError::EnterNotTaken(c) => format!("Claude Code did not take the Enter of {c} yet"),
-                    SwitchError::Failed(e) => e,
+                    SwitchError::Failed(e) => aside(e),
                 };
                 log!(
                     "{}: could not turn ultracode on again {why}",
-                    named(&m.name, session_id)
+                    by_name(&m.name, session_id)
                 );
             }
             for w in out.warnings {
-                log!("{}: {w}", named(&m.name, session_id));
+                log!("{}: {w}", by_name(&m.name, session_id), w = aside(&w));
             }
         }
         // Gasho's sessions start with fast mode off (fastModePerSessionOptIn): one that slept with it on gets it back.
@@ -1032,16 +1032,16 @@ impl Daemon {
             if let Err(e) = self.set_fast(&terminal, session_id, true, None, &mut out).await {
                 let why = match e {
                     SwitchError::EnterNotTaken(c) => format!("Claude Code did not take the Enter of {c} yet"),
-                    SwitchError::Failed(e) => e,
+                    SwitchError::Failed(e) => aside(e),
                 };
                 log!(
                     "{}: could not turn fast mode on again {why}",
-                    named(&m.name, session_id)
+                    by_name(&m.name, session_id)
                 );
             }
             // The input that woke it has had its answer already: what came of this is only logged.
             for w in out.warnings {
-                log!("{}: {w}", named(&m.name, session_id));
+                log!("{}: {w}", by_name(&m.name, session_id), w = aside(&w));
             }
         }
         {
@@ -1119,7 +1119,8 @@ impl Daemon {
                 if let Err(e) = self.answer_resume_question(terminal).await {
                     log!(
                         "{}: could not answer the question about resuming {e}",
-                        terminal_label(terminal)
+                        terminal_label(terminal),
+                        e = aside(&e)
                     );
                 }
                 continue;
@@ -1255,9 +1256,11 @@ impl Daemon {
             if resume_question_shown(&s.plain) {
                 match self.answer_resume_question(&terminal).await {
                     Ok(answered) => resume_asked |= answered,
+                    // The copy has no id yet: its terminal, in the files of the log.
                     Err(e) => log!(
                         "{}: could not answer the question about resuming {e}",
-                        terminal_label(&terminal)
+                        by_name(&checked, &terminal_label(&terminal)),
+                        e = aside(&e)
                     ),
                 }
                 continue;
@@ -1312,9 +1315,9 @@ impl Daemon {
         }
         self.save_managed().await;
         log!(
-            "forked {} as {}",
+            "forked {} as \"{}\" ({fork_id})",
             named(&source.name, session_id),
-            named(&checked, &fork_id)
+            aside(&checked)
         );
         if resume_asked {
             warnings.push(FORK_RESUME_ASKED.into());
@@ -1476,7 +1479,7 @@ impl Daemon {
         }
         self.managed().add(m);
         self.save_managed().await;
-        log!("resumed {session_id} as {}", named(&name, &id));
+        log!("resumed {session_id} as \"{}\" ({id})", aside(&name));
         let mut warnings: Vec<String> = Vec::new();
         if started.mcp_declined {
             warnings.push(MCP_DECLINED.into());

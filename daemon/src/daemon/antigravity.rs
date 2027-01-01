@@ -33,7 +33,7 @@ use crate::mcp::StartOptions;
 use crate::session_args::{GashoMcp, Tools};
 use crate::session_args::{antigravity_instructions, qwen_instructions};
 use crate::terminal::SessionTerminal;
-use crate::util::{js_len, now_ms};
+use crate::util::{aside, js_len, now_ms};
 
 /// How often the repository, branch and worktree of Antigravity's sessions are read again.
 const AGY_DETAILS: Duration = Duration::from_secs(15);
@@ -854,7 +854,7 @@ impl Daemon {
                 }
             }
             Err(e) => {
-                log!("could not start a session of {} {e}", flavor.name);
+                log!("could not start a session of {} {e}", flavor.name, e = aside(&e));
                 if e == LOGIN || e == QWEN_LOGIN || e == QWEN_NO_KEY {
                     return error(e);
                 }
@@ -914,7 +914,10 @@ impl Daemon {
                 }
                 Err(e) if e == NO_RECORD => {}
                 Err(e) => {
-                    log!("could not open {name}'s conversation {session_id} again {e}");
+                    log!(
+                        "could not open {name}'s conversation {session_id} again {e}",
+                        e = aside(&e)
+                    );
                     return Some(error(e));
                 }
             }
