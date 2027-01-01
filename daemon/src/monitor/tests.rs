@@ -34,7 +34,11 @@ async fn a_read_that_has_not_ended_is_not_asked_for_again() {
     assert_eq!(first.await, Some(1));
     go.send(()).unwrap();
     assert_eq!(lane.ask(4).await, Some(4));
-    assert_eq!(reads.load(Ordering::SeqCst), 2, "those refused were not read later either");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "those refused were not read later either"
+    );
 }
 
 #[tokio::test]
@@ -55,10 +59,7 @@ async fn an_answer_nobody_waits_for_does_not_stop_the_next() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     };
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(10), again).await.unwrap(),
-        2
-    );
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), again).await.unwrap(), 2);
 }
 
 #[test]
@@ -73,7 +74,7 @@ fn a_rate_is_what_was_gained_since_the_last_time_per_second() {
     let rates = meter
         .per_second(
             t + Duration::from_secs(2),
-            // c came since, and b started again from 0.
+            // c came since.
             counted(&[("a", 5000, 51), ("c", 9_000_000, 9_000_000)]),
         )
         .unwrap();
@@ -87,7 +88,10 @@ fn a_rate_is_what_was_gained_since_the_last_time_per_second() {
         }]
     );
     let rates = meter
-        .per_second(t + Duration::from_secs(3), counted(&[("a", 10, 51), ("c", 9_000_300, 9_000_000)]))
+        .per_second(
+            t + Duration::from_secs(3),
+            counted(&[("a", 10, 51), ("c", 9_000_300, 9_000_000)]),
+        )
         .unwrap();
     assert_eq!((rates[0].first, rates[0].second), (0, 0), "a counter that began again");
     assert_eq!((rates[1].first, rates[1].second), (300, 0));
@@ -170,7 +174,11 @@ fn the_largest_sample_fits() {
     let fitted = fit(sample.clone());
     assert!(size(&fitted) <= MAX_SAMPLE, "{}", size(&fitted));
     assert_eq!(fitted.cpu.as_ref().unwrap().usage, 99.9);
-    assert_eq!(fitted.gpus.as_ref().unwrap().len(), MAX_GPUS, "every GPU is still there");
+    assert_eq!(
+        fitted.gpus.as_ref().unwrap().len(),
+        MAX_GPUS,
+        "every GPU is still there"
+    );
 
     // A usual one is left as it is.
     let usual = MonitorSample {
@@ -195,11 +203,17 @@ fn this_machine_is_read() {
         "{cores:?}"
     );
     let memory = load.memory.expect("the memory");
-    assert!(memory.total.0 > 0 && (0..=memory.total.0).contains(&memory.used.0), "{memory:?}");
+    assert!(
+        memory.total.0 > 0 && (0..=memory.total.0).contains(&memory.used.0),
+        "{memory:?}"
+    );
 
     let disks = disks::read().expect("the disks");
     let root = disks.iter().find(|d| d.mount == "/").expect("/");
-    assert!(root.total.0 > 0 && (0..=root.total.0).contains(&root.used.0), "{root:?}");
+    assert!(
+        root.total.0 > 0 && (0..=root.total.0).contains(&root.used.0),
+        "{root:?}"
+    );
     // It may have no GPU, but it does not fail.
     gpu::Gpus::default().read();
 }

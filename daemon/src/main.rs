@@ -67,6 +67,7 @@ mod media;
 mod mock_agents;
 mod model_catalog;
 mod models;
+mod monitor;
 mod orchestration;
 mod permissions;
 mod plan_usage;

@@ -39,7 +39,9 @@ async fn told(listener: &mut Listener) -> Told {
             }
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), heard).await.expect("it told nothing")
+    tokio::time::timeout(Duration::from_secs(20), heard)
+        .await
+        .expect("it told nothing")
 }
 
 const ROWS: &str = "printf '%s\\n' '0, 00000000:01:00.0, NVIDIA GeForce RTX 4090, 62, 2048, 24564' \

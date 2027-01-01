@@ -186,10 +186,10 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 | 型.フィールド | 根拠 | 箇所 |
 |---|---|---|
 | MonitorSample.at | `now_ms()` | daemon/src/daemon/monitor.rs |
-| MonitorSample.memory の total・used・swapTotal・swapUsed | kB × 1024 と、整数どうしの差。macOS は sysctl の整数 | daemon/src/monitor.rs |
+| MonitorSample.memory の total・used・swapTotal・swapUsed | sysinfo の返すバイト数（u64） | daemon/src/monitor.rs |
 | MonitorGpu.memoryUsed・memoryTotal | sysfs の整数（AMD）、`nvidia-smi` の MiB を整数にして × 1024 × 1024 したもの | daemon/src/monitor/gpu.rs |
 | MonitorGpu.clockMhz・clockMaxMhz | sysfs の整数 | 同上 |
-| MonitorDisk.total・used | `statvfs` の整数どうしの積と差 | daemon/src/monitor/disks.rs |
+| MonitorDisk.total・used | `statvfs`（macOS は `getfsstat`）の整数どうしの積と差 | daemon/src/monitor/disks.rs・macos.rs |
 | diskIo・net・MonitorNet の毎秒のバイト | 数え上げの差を時間で割り、四捨五入した値 | daemon/src/monitor.rs |
 
 `usage`・`cores`・`load1` は小数になるので、印を付けない。

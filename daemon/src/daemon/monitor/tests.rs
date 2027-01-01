@@ -192,7 +192,10 @@ async fn turned_on_it_sends_a_sample_at_once_and_then_one_every_2_s() {
         at.push((began.elapsed().as_millis() + 50) / 100 * 100);
         let sample = &m["sample"];
         assert!(sample["at"].as_i64().unwrap() > 0);
-        assert_eq!(sample["cpu"], json!({ "usage": 12.5, "cores": [20.0, 5.0], "load1": 0.5 }));
+        assert_eq!(
+            sample["cpu"],
+            json!({ "usage": 12.5, "cores": [20.0, 5.0], "load1": 0.5 })
+        );
         assert_eq!(
             sample["memory"],
             json!({ "total": 1000, "used": 400, "swapTotal": 0, "swapUsed": 0 })
@@ -201,7 +204,10 @@ async fn turned_on_it_sends_a_sample_at_once_and_then_one_every_2_s() {
             sample["disks"],
             json!([{ "mount": "/", "fs": "ext4", "total": 500, "used": 100 }])
         );
-        assert_eq!(sample["diskIo"], json!({ "readBytesPerSec": 10, "writeBytesPerSec": 20 }));
+        assert_eq!(
+            sample["diskIo"],
+            json!({ "readBytesPerSec": 10, "writeBytesPerSec": 20 })
+        );
         assert_eq!(
             sample["net"],
             json!({ "rxBytesPerSec": 1, "txBytesPerSec": 2,
@@ -265,7 +271,11 @@ async fn turned_on_again_it_still_runs_once() {
     let loads = t.fake.loads.load(Ordering::SeqCst);
     sleep(Duration::from_secs(9)).await;
     assert_eq!(t.samples().len(), 5);
-    assert_eq!(t.fake.loads.load(Ordering::SeqCst) - loads, 6, "one before the first sample");
+    assert_eq!(
+        t.fake.loads.load(Ordering::SeqCst) - loads,
+        6,
+        "one before the first sample"
+    );
 }
 
 // 2.
@@ -427,7 +437,11 @@ async fn a_read_that_hangs_holds_back_neither_the_messages_nor_the_other_parts()
         assert_eq!(sample.get("gpus"), None);
         assert!(sample.get("cpu").is_some() && sample.get("disks").is_some(), "{sample}");
     }
-    assert_eq!(asked.load(Ordering::SeqCst), 1, "it is not asked again until it answers");
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        1,
+        "it is not asked again until it answers"
+    );
 
     // Once it ends, the GPUs are there again.
     drop(release);
@@ -452,7 +466,11 @@ async fn the_memory_told_every_15_s_is_as_before() {
 
     t.set(true);
     sleep(Duration::from_secs(60)).await;
-    assert_eq!(last_of(&mut t.sent, "memory"), Value::Null, "the monitor sends none of them");
+    assert_eq!(
+        last_of(&mut t.sent, "memory"),
+        Value::Null,
+        "the monitor sends none of them"
+    );
 }
 
 #[tokio::test]

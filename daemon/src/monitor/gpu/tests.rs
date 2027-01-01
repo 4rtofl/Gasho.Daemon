@@ -76,7 +76,16 @@ fn every_gpu_is_told_with_its_own_values() {
     let mib = 1024 * 1024;
     let told: Vec<_> = gpus
         .iter()
-        .map(|g| (g.id.as_str(), g.name.as_deref().unwrap(), g.vendor.unwrap(), g.usage, g.memory_used, g.memory_total))
+        .map(|g| {
+            (
+                g.id.as_str(),
+                g.name.as_deref().unwrap(),
+                g.vendor.unwrap(),
+                g.usage,
+                g.memory_used,
+                g.memory_total,
+            )
+        })
         .collect();
     assert_eq!(
         told,
@@ -154,7 +163,10 @@ fn an_intel_gpu_of_the_driver_xe_tells_its_clock_too() {
         &[],
     );
     let gpus = read(sys.path()).unwrap();
-    assert_eq!((gpus[0].clock_mhz, gpus[0].clock_max_mhz), (Some(Int(0)), Some(Int(1950))));
+    assert_eq!(
+        (gpus[0].clock_mhz, gpus[0].clock_max_mhz),
+        (Some(Int(0)), Some(Int(1950)))
+    );
     assert_eq!(gpus[0].name, None, "not in pci.ids");
 }
 
