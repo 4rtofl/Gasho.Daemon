@@ -333,6 +333,8 @@ impl Direct {
         if self.over.load(Ordering::SeqCst) {
             return Ok(());
         }
+        // Registered while it runs, or before what was set is handed over: main.rs has not hidden it.
+        crate::runlog::hide(&c.token);
         let body = {
             let mut r = self.relay.lock().unwrap();
             r.handing = true;

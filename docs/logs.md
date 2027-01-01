@@ -54,7 +54,7 @@ gasho-daemon は、動いているあいだのログをファイルに残しま�
 `log!` の行のほかに、次を残します。
 
 - 起動：`gasho-daemon 1.12.0 started (pid 1234, linux-x64, installed)`
-- 停止：`gasho-daemon 1.12.0 stopped (exit code 0)`。この行が無いまま次の起動があれば、落ちたか、止められたかです
+- 停止：`gasho-daemon 1.12.0 stopped (exit code 0)`。この行が無いまま次の起動があれば、落ちたか、止められたかです。登録されて自分を起動し直すとき（[direct-connection.md](direct-connection.md)）は `stopped, to run anew` です
 - 起動できなかった理由：`cannot start: …`
 - Gasho サーバーにつながらない理由：`hub: cannot connect to <URL>: <理由>`。理由が変わったときと、同じ理由が続くあいだは 10 回ごとに書きます
 - panic の場所と理由

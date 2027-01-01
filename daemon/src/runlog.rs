@@ -76,6 +76,11 @@ pub fn stopped(code: i32) {
     log!("gasho-daemon {DAEMON_VERSION} stopped (exit code {code})");
 }
 
+/// The line of the stop, right before this process runs gasho-daemon anew in its place (direct.rs).
+pub fn stopped_to_run_anew() {
+    log!("gasho-daemon {DAEMON_VERSION} stopped, to run anew");
+}
+
 /// Hides `secret` from here on, wherever a line has it.
 pub fn hide(secret: &str) {
     if let Some(log) = gasho_log::global() {

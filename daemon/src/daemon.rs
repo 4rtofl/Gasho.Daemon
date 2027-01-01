@@ -867,9 +867,11 @@ impl Daemon {
             u.stopped_on_trial();
         }
         self.exit().await;
+        crate::runlog::stopped_to_run_anew();
         let e = crate::direct::exec().await;
         // Its service starts it again.
         log!("could not run gasho-daemon anew: {e}");
+        crate::runlog::stopped(crate::self_update::UPDATE_EXIT_CODE);
         std::process::exit(crate::self_update::UPDATE_EXIT_CODE);
     }
 
