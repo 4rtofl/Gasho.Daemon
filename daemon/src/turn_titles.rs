@@ -489,6 +489,24 @@ mod tests {
         script.to_string_lossy().into()
     }
 
+    // 4rtofl/Gasho.Daemon#637: a failure of Claude Code may say what it was asked.
+    #[tokio::test]
+    async fn what_claude_code_says_of_a_title_it_did_not_give_is_on_stdout_and_not_in_the_files_of_the_log() {
+        const REPLY: &str = "Merger with Contoso, to be titled";
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("claude");
+        crate::util::write_program(&claude, "#!/bin/sh\ngrep Contoso >&2\nexit 41\n");
+        let titles = TurnTitles::new(
+            claude.to_string_lossy().into(),
+            dir.path().join("titles"),
+            dir.path().join("plugin-data/_titles"),
+        );
+        assert_eq!(titles.make(SESSION, "u1", "a", REPLY, &[]).await, None);
+        let line = "Haiku gave no title for a turn (killed false, code Some(41), started) ";
+        crate::util::assert_logged(&format!("{line}{REPLY}"), &format!("{line}…"));
+        assert_eq!(crate::util::kept_with(REPLY), Vec::<String>::new());
+    }
+
     #[tokio::test]
     async fn haiku_titles_a_reply_without_a_mark_and_the_title_is_kept() {
         let dir = tempfile::tempdir().unwrap();

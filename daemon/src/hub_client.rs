@@ -662,6 +662,7 @@ mod tests {
         WelcomeThenStall,
         WelcomeThenClose,
         Close(u16),
+        CloseSaying(u16, &'static str),
     }
 
     async fn fake_hub(answers: Vec<Answer>) -> (String, Log, Arc<tokio::sync::Notify>) {
@@ -689,15 +690,18 @@ mod tests {
                     if let Some(Ok(Message::Text(t))) = ws.next().await {
                         seen.lock().unwrap().push(t.to_string());
                     }
-                    let close = |code: u16| {
+                    let close = |code: u16, reason: &'static str| {
                         Message::Close(Some(tokio_tungstenite::tungstenite::protocol::CloseFrame {
                             code: CloseCode::from(code),
-                            reason: "".into(),
+                            reason: reason.into(),
                         }))
                     };
                     match answer {
                         Answer::Close(code) => {
-                            let _ = ws.send(close(code)).await;
+                            let _ = ws.send(close(code, "")).await;
+                        }
+                        Answer::CloseSaying(code, reason) => {
+                            let _ = ws.send(close(code, reason)).await;
                         }
                         Answer::Welcome | Answer::WelcomeThenStall | Answer::WelcomeThenClose => {
                             let _ = ws.send(Message::text(r#"{"type":"welcome"}"#)).await;
@@ -706,7 +710,7 @@ mod tests {
                             }
                             if matches!(answer, Answer::WelcomeThenClose) {
                                 closing.notified().await;
-                                let _ = ws.send(close(1001)).await;
+                                let _ = ws.send(close(1001, "")).await;
                             }
                         }
                     }
@@ -1047,6 +1051,47 @@ mod tests {
             let told = logged(&format!("hub: cannot connect to {}: ", ws(url)));
             assert_eq!(told.len(), 1, "{told:?}");
             assert!(told[0].to_lowercase().contains(why), "{told:?}");
+            // So it is in the files of the log.
+            assert_eq!(crate::util::kept_with(&told[0]), told);
+        }
+    }
+
+    // 4rtofl/Gasho.Daemon#637: a reason in words of its own is not kept in the files of the log, which have its code.
+    #[tokio::test]
+    async fn why_the_gasho_server_closed_is_kept_in_the_files_of_the_log_only_as_one_of_its_fixed_reasons() {
+        const OWN: &str = "full, as of the merger with Contoso";
+        for (code, reason, kept) in [
+            (1013, OWN, "…"),
+            (1008, "hello first", "hello first"),
+            (1008, "hello first, Contoso", "…"),
+            (4002, "replaced by a new connection", "replaced by a new connection"),
+        ] {
+            let (hub_url, hellos, _) = fake_hub(vec![Answer::CloseSaying(code, reason)]).await;
+            let (_hub, _rx, _) = start(&hub_url);
+            until("a second hello", || hellos.lock().unwrap().len() >= 2).await;
+            let line = |reason: &str| {
+                let url = crate::config::daemon_url(&hub_url).unwrap();
+                format!("hub: cannot connect to {url}: closed before it was taken ({code} {reason})")
+            };
+            crate::util::assert_logged(&line(reason), &line(kept));
+        }
+        assert_eq!(crate::util::kept_with("Contoso"), Vec::<String>::new());
+    }
+
+    // The registration is refused: the daemon ends, and says why (daemon.rs).
+    #[tokio::test]
+    async fn the_reason_of_a_rejection_is_told_as_it_is_and_kept_only_as_one_of_its_fixed_reasons() {
+        for (reason, kept) in [
+            ("invalid credentials", "invalid credentials"),
+            ("gone, says Contoso", "…"),
+        ] {
+            let (hub_url, _, _) = fake_hub(vec![Answer::CloseSaying(CLOSE_INVALID_CREDENTIALS, reason)]).await;
+            let (_hub, mut rx, _) = start(&hub_url);
+            let HubEvent::Rejected(told) = next_event(&mut rx).await else {
+                panic!("not rejected");
+            };
+            assert_eq!(crate::util::shown(&told), reason);
+            assert_eq!(crate::util::kept(&told), kept);
         }
     }
 

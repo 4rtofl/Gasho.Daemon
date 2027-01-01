@@ -94,7 +94,8 @@ impl<F: Fake> SessionTerminal for Term<F> {
         let failed = f.paste_fails();
         Box::pin(async move {
             if failed {
-                Err("the pane did not answer".to_string())
+                // As the error of a command that is given the text.
+                Err(format!("Command failed: paste {text}"))
             } else {
                 Ok(())
             }
@@ -1964,6 +1965,13 @@ fn an_input_whose_typing_failed_is_looked_for_in_the_transcript_before_it_is_typ
         c.0.lock().unwrap().paste_error = true;
         let r = send(&d, "届いたかわからない指示", Switches::default()).await;
         assert!(r.warning.unwrap().contains("あとで送ります"));
+        let shown = crate::util::shown_with("Command failed: paste 届いたかわからない指示");
+        assert!(!shown.is_empty());
+        assert_eq!(
+            crate::util::kept_with("届いたかわからない指示"),
+            Vec::<String>::new(),
+            "{shown:?}"
+        );
         let back = d.managed().waiting(SID)[0].clone();
         assert!(back.recheck && back.typing_at.is_some());
         // As saved before its first key: a restart now would look for it as well.
@@ -2803,8 +2811,13 @@ fn allowing_puts_the_cursor_on_yes_and_presses_enter() {
     rt().block_on(async {
         let f = Fixture::new();
         let (d, c) = dialog_setup(&f, 2);
+        d.managed().get_mut(SID).unwrap().name = "許可を待つセッション".into();
         let r = answer(&d, "dialog:toolu_3", PermissionDecision::Allow, None, None).await;
         assert!(r.ok, "{:?}", r.error);
+        crate::util::assert_logged(
+            "許可を待つセッション: answered Claude Code's permission dialog (allow) by its keys",
+            &format!("… ({SID}): answered Claude Code's permission dialog (allow) by its keys"),
+        );
         assert_eq!(r.queued, None);
         assert_eq!(c.0.lock().unwrap().keys, ["Up", "Up", "Enter"]);
         assert_eq!(c.0.lock().unwrap().answered, Some("yes"));
@@ -3914,7 +3927,12 @@ fn an_esc_that_could_not_be_pressed_is_pressed_when_asked_for_again_at_once_and_
         b.turn = true;
         b.lost_key = Some("Esc");
         let (d, c) = background(&f, b, "busy");
+        d.managed().get_mut(SID).unwrap().name = "止める前のセッション".into();
         assert!(!d.interrupt(SID).await.ok);
+        crate::util::assert_logged(
+            "止める前のセッション: could not press Esc the pane did not answer",
+            &format!("… ({SID}): could not press Esc …"),
+        );
         assert!(c.0.lock().unwrap().harm.is_empty());
         assert!(ok(&d.interrupt(SID).await));
         assert!(ok(&d.interrupt(SID).await));

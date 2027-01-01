@@ -752,6 +752,26 @@ async fn an_input_that_codex_refuses_is_said_to_be_refused_and_does_not_wait() {
     assert_eq!(t.info().pending_inputs, None);
 }
 
+// 4rtofl/Gasho.Daemon#637: an app-server may say what it was given in its error.
+#[tokio::test]
+async fn what_codex_says_of_an_input_it_refuses_is_on_stdout_and_to_the_person_and_not_in_the_files_of_the_log() {
+    const TYPED: &str = "Merger with Contoso, to Codex";
+    let t = Setup::new();
+    t.launch().await;
+    t.server.handle("turn/start", |p, _| {
+        Err(format!("invalid input: {}", p["input"][0]["text"].as_str().unwrap()))
+    });
+    let r = t.sessions.input(THREAD, said(TYPED)).await;
+    assert!(r.error.unwrap().contains(TYPED));
+    let line = format!("Codex did not take the input for {THREAD} ");
+    let shown = crate::util::shown_with(TYPED);
+    assert!(shown.contains(&format!("{line}invalid input: {TYPED}")), "{shown:?}");
+    assert_eq!(crate::util::kept_with(TYPED), Vec::<String>::new());
+    // Which session, and that Codex answered with an error: its code.
+    let kept = crate::util::kept_with(&line);
+    assert!(kept.contains(&format!("{line}… (code -32600)")), "{kept:?}");
+}
+
 #[tokio::test]
 async fn when_codex_refuses_a_waiting_input_the_inputs_after_it_are_still_sent() {
     let t = Setup::new();

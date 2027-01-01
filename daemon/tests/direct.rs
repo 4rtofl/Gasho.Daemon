@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::{self, Message, WebSocket};
 
 const WAIT: Duration = Duration::from_secs(90);
+/// What the Gasho server of these tests says of a handover it does not take: the token, and words of its own.
+const SERVER_SAID: &str = "full (secret), as of the merger with Contoso";
 /// What the scenario /mock:ask says once it was allowed.
 const DONE: &str = "gasho-mock.txt を作りました";
 
@@ -122,13 +124,20 @@ impl Home {
         d
     }
 
-    /// What is in the files of its log (docs/logs.md).
-    fn kept(&self) -> String {
-        let files = std::fs::read_dir(self.state().join("logs/gasho-daemon")).unwrap();
-        let mut files: Vec<PathBuf> = files.map(|f| f.unwrap().path()).collect();
-        files.retain(|f| f.extension().is_some_and(|e| e == "jsonl"));
-        files.sort();
-        files.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect()
+    /// The lines in the files of its log (docs/logs.md), the oldest first: also those of the day before, which are
+    /// compressed at midnight.
+    fn kept(&self) -> Vec<gasho_log::Line> {
+        let q = gasho_log::Query {
+            limit: 10_000,
+            ..Default::default()
+        };
+        let page = gasho_log::Reader::new(self.state().join("logs/gasho-daemon"))
+            .page(&q)
+            .unwrap();
+        assert!(page.next.is_none() && page.skipped == 0, "{page:?}");
+        let mut lines = page.lines;
+        lines.reverse();
+        lines
     }
 
     /// The direct way, once it is open.
@@ -448,7 +457,7 @@ fn answer(c: TcpStream, asked: &Asked, refuses: &AtomicBool, open: &Mutex<Vec<bo
             assert_eq!(auth, "Bearer m1.secret");
             open.lock().unwrap().push(UnixStream::connect(direct).is_ok());
             if refuses.load(Ordering::SeqCst) {
-                ("500 Internal Server Error", json!({ "error": "full (secret)" }))
+                ("500 Internal Server Error", json!({ "error": SERVER_SAID }))
             } else {
                 ("200 OK", json!({ "ok": true }))
             }
@@ -711,10 +720,16 @@ fn a_registration_hands_over_what_is_kept_and_only_then_closes_the_direct_way() 
     d.still_runs();
     // In its log it did not just break off before it started again (4rtofl/Gasho.Daemon#637).
     let kept = home.kept();
-    let at = |what: &str| kept.match_indices(what).map(|(i, _)| i).collect::<Vec<_>>();
+    let at = |what: &str| {
+        let lines = kept.iter().enumerate();
+        lines
+            .filter(|(_, l)| l.text.contains(what))
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+    };
     let (starts, stops) = (at(" started (pid "), at(" stopped, to run anew"));
-    assert_eq!((starts.len(), stops.len()), (2, 1), "{kept}");
-    assert!(starts[0] < stops[0] && stops[0] < starts[1], "{kept}");
+    assert_eq!((starts.len(), stops.len()), (2, 1), "{kept:#?}");
+    assert!(starts[0] < stops[0] && stops[0] < starts[1], "{kept:#?}");
     let status = home.direct("enable");
     assert!(!status.status.success(), "{status:?}");
     assert_eq!(hub.asked("/api/handover").len(), 1);
@@ -739,12 +754,20 @@ fn a_handover_that_fails_leaves_the_direct_way_and_what_is_kept_and_is_done_agai
         (&answer["registered"], &answer["handedOver"]),
         (&json!(true), &json!(false))
     );
-    assert!(answer["error"].as_str().unwrap().contains("full"), "{answer}");
-    // Its log has why, without the token it was given while it ran (4rtofl/Gasho.Daemon#637).
+    assert!(answer["error"].as_str().unwrap().contains(SERVER_SAID), "{answer}");
+    // Its log has why: the status, and neither the token it was given while it ran nor the words of the Gasho server's
+    // own, which are on stdout (4rtofl/Gasho.Daemon#637).
     let kept = home.kept();
-    let why = kept.lines().find(|l| l.contains("direct: not handed over to")).unwrap();
-    assert!(why.contains(r#""level":"warn""#), "{why}");
-    assert!(why.contains("full (…)") && !why.contains("secret"), "{why}");
+    let why = kept
+        .iter()
+        .find(|l| l.text.contains("direct: not handed over to"))
+        .unwrap();
+    assert_eq!(why.level, gasho_log::Level::Warn, "{why:?}");
+    assert!(why.text.contains("（500）"), "{why:?}");
+    for l in &kept {
+        assert!(!l.text.contains("secret") && !l.text.contains("Contoso"), "{l:?}");
+    }
+    assert!(d.log().contains("as of the merger with Contoso"), "{}", d.log());
 
     // The screen goes on, with what it had.
     screen.done(json!({ "type": "heading.add", "title": "あとで" }));

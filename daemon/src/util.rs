@@ -204,6 +204,39 @@ pub static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::ne
 #[cfg(test)]
 pub static KEPT: std::sync::Mutex<Vec<(Level, String, String)>> = std::sync::Mutex::new(Vec::new());
 
+/// The lines of LOGGED with `what`.
+#[cfg(test)]
+pub fn shown_with(what: &str) -> Vec<String> {
+    let all = LOGGED.lock().unwrap();
+    all.iter().filter(|l| l.contains(what)).cloned().collect()
+}
+
+/// The lines of KEPT with `what`.
+#[cfg(test)]
+pub fn kept_with(what: &str) -> Vec<String> {
+    let all = KEPT.lock().unwrap();
+    all.iter()
+        .map(|(_, _, l)| l)
+        .filter(|l| l.contains(what))
+        .cloned()
+        .collect()
+}
+
+/// Checks that stdout has had the line `shown`, and the files of the log the line `kept`.
+#[cfg(test)]
+pub fn assert_logged(shown: &str, kept: &str) {
+    for (place, line, all) in [
+        ("stdout has", shown, shown_with("")),
+        ("the files have", kept, kept_with("")),
+    ] {
+        let last = &all[all.len().saturating_sub(40)..];
+        assert!(
+            all.iter().any(|l| l == line),
+            "{place} no {line:?}, and last: {last:#?}"
+        );
+    }
+}
+
 /// Writes `text` to `file`, as a program that a test runs at once. Another process writes it: what this one has open to
 /// write, a child that another test starts has open too, until its exec, and Linux runs no program that is open to
 /// write ("Text file busy", 4rtofl/Gasho.Epic#1590).

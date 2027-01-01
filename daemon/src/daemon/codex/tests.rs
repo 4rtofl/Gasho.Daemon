@@ -3062,12 +3062,16 @@ async fn the_folder_a_thread_of_codex_is_started_forked_or_opened_again_in_is_to
 
     let go = held(&f, "thread/fork", answer("fork-1"));
     let at = d.clone();
-    let forked = tokio::spawn(async move { at.fork(THREAD, None, None, None).await });
+    let forked = tokio::spawn(async move { at.fork(THREAD, Some("調査の写し"), None, None).await });
     until("the fork", 10_000, || !f.server.called("thread/fork").is_empty()).await;
     assert!(starting().await);
     drop(go);
     let r = forked.await.unwrap();
     assert!(r.ok, "{r:?}");
+    crate::util::assert_logged(
+        &format!("forked Codex's thread {THREAD} as \"調査の写し\" (fork-1)"),
+        &format!("forked Codex's thread {THREAD} as \"…\" (fork-1)"),
+    );
     assert!(!starting().await);
 
     // Codex tells the folder of a thread it has kept.

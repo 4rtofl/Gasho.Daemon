@@ -246,6 +246,13 @@ async fn a_paused_automation_starts_nothing_and_resumed_starts_on_later_events_o
         enabled: false,
     });
     assert_eq!(last_of(&mut sent, "command.result")["result"]["ok"], true);
+    // On stdout by its name alone, as before (4rtofl/Gasho.Daemon#637).
+    for what in ["added", "paused"] {
+        crate::util::assert_logged(
+            &format!("automation triage {what}"),
+            &format!("automation … ({id}) {what}"),
+        );
+    }
     let soon = now_ms() + 1000;
     answer(
         dir.path(),

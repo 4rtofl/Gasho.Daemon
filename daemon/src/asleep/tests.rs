@@ -941,6 +941,30 @@ mod merge;
 
 const FORK: &str = "33333333-2222-3333-4444-777777777777";
 
+// 4rtofl/Gasho.Daemon#637: stdout has the sentences it had before the files of the log were kept, and the files an id
+// in place of a name.
+#[test]
+fn a_fork_is_told_on_stdout_as_before_and_in_the_files_of_the_log_by_its_id() {
+    rt().block_on(async {
+        let s = setup().await;
+        *s.term.listed_as.lock().unwrap() = FORK.into();
+        let r = s.d.fork(SID, Some("確かめるコピー"), None, None).await;
+        assert!(r.ok, "{r:?}");
+        crate::util::assert_logged(
+            &format!("forked 眠るセッション ({SID}) as \"確かめるコピー\" ({FORK})"),
+            &format!("forked … ({SID}) as \"…\" ({FORK})"),
+        );
+
+        s.term.t().fail_start = true;
+        assert!(!s.d.fork(SID, Some("始まらないコピー"), None, None).await.ok);
+        let shown = "could not start a terminal for \"始まらないコピー\" no terminal";
+        assert_eq!(crate::util::shown_with("始まらないコピー\" no"), [shown]);
+        // Its terminal, whose name has no name of a session in it but for what is put aside.
+        let kept = crate::util::kept_with("could not start a terminal for \"…\" (gasho-…-");
+        assert!(kept.iter().any(|l| l.ends_with(") no terminal")), "{kept:?}");
+    });
+}
+
 #[test]
 fn a_fork_starts_a_copy_of_the_conversation_names_it_with_rename_and_keeps_where_it_came_from() {
     rt().block_on(async {
@@ -1870,6 +1894,10 @@ fn past_conversations_are_listed_and_opened_again_under_their_title() {
         assert_eq!(
             s.term.t().started[0].args[..3],
             ["--remote-control=前の作業の題", "--resume", old]
+        );
+        crate::util::assert_logged(
+            &format!("resumed {old} as \"前の作業の題\" ({old})"),
+            &format!("resumed {old} as \"…\" ({old})"),
         );
         let (name, auto) = {
             let mg = s.d.managed();
