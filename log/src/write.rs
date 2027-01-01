@@ -273,6 +273,9 @@ impl Log {
         };
         // Not by the program's clock, which may wait too.
         let line = me.line(SystemClock.now_ms(), Level::Error, "panic", &text);
+        // With a line break before it, whatever was written last: whoever has the writer may have left half a line. A
+        // reader passes over an empty one.
+        let line = format!("\n{line}");
         let writer = match me.writer.try_lock() {
             Ok(writer) => Some(writer),
             Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
@@ -280,10 +283,9 @@ impl Log {
         };
         let written = match writer {
             Some(mut w) => w.open.as_mut().map(|open| open.write(me.os, &line)),
-            // Whoever has the writer may have left half a line.
             None => me
                 .spared()
-                .map(|file| (&*file).write_all(format!("\n{line}\n").as_bytes())),
+                .map(|file| (&*file).write_all(format!("{line}\n").as_bytes())),
         };
         if !matches!(written, Some(Ok(()))) {
             me.dropped.fetch_add(1, Ordering::Relaxed);

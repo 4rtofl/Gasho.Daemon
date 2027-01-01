@@ -14,7 +14,8 @@
 //
 // gasho-hub (Go) and Gasho.iOS (Swift) hide the same: testdata/redact.json holds the examples all of them go by, and
 // what is not in it is the same as here only as far as they were written to be. So each is a plain walk over the text,
-// without regular expressions. Each takes as long as the text is long: a line is hidden before it is cut.
+// without regular expressions, that takes longer only as the text is longer: a line is hidden before it is cut. Secrets
+// that were told and start alike are the exception: each place that starts as they do is compared with every one of them.
 //
 // It cannot tell a conversation, a command's output or what was typed from anything else: who logs must not pass them.
 use std::borrow::Cow;
@@ -100,8 +101,9 @@ impl Redactor {
 /// What was told to be secret.
 #[derive(Clone, Default)]
 struct Secrets {
-    /// By their first bytes, in lower case: a secret has as many at least. At each place of a text, only those that start
-    /// as it does are compared with it.
+    /// By their first bytes, in lower case: a secret has as many at least. At each place of a text, those that start as it
+    /// does are compared with it one after another, and no others: of many that start alike, as `told-secret-1` and so on,
+    /// every one.
     by_start: HashMap<[u8; SHORTEST], Vec<String>>,
     /// Which bytes one of them starts with, a bit each.
     first: [u64; 4],
