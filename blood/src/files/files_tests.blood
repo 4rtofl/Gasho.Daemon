@@ -386,3 +386,23 @@ test "a UTF-8 text is told as before, with the name of its encoding when asked" 
         assert f.text.is_none() && f.encoding.is_none() && is_true(f.binary) && f.writable
     }
 }
+
+test "a folder with a name that is not UTF-8 is still a folder" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-ls-")?
+        defer t.close() catch { _ => {} }
+        let raw = std.bytes.Bytes.new()
+        raw.push_bytes(std.bytes.of_str(t.path()))
+        raw.push_bytes(std.bytes.of_str("/bad-"))
+        let bad: Vec<u8> = [255u8]
+        raw.push_bytes(bad)
+        std.sys.Fs.create_dir_os(std.path.OsPath.from_bytes(raw.view_of()))?
+        match list_dir(t.path(), "") {
+            .Ok(l) => {
+                assert l.entries.len() == 1
+                assert l.entries[0].kind == .Dir
+            }
+            .Err(_) => { assert false }
+        }
+    }
+}
