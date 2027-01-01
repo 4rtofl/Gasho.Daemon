@@ -1,0 +1,335 @@
+// SPDX-FileCopyrightText: 2027 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+use std::fs;
+
+use gasho_log::{Level, Limits, Log, Options, Sweep};
+use tempfile::tempdir;
+
+use crate::common::{At, DAY, NOW, again, child, lines, names, options, text, texts};
+
+#[test]
+fn a_start_leaves_a_line_with_the_time_the_level_and_the_version() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("state/logs");
+    let log = Log::open(options(&dir, &At::new(NOW)));
+    log.start("gasho-x 1.2.3 started (pid 1)");
+    assert_eq!(
+        text(&dir, "20270102-000.jsonl"),
+        r#"{"at":"2027-01-02T03:04:05.678Z","level":"info","from":"start","text":"gasho-x 1.2.3 started (pid 1)"}
+"#
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("20270102-000.jsonl")), 0o600);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_of_its_own_is_narrowed_and_one_with_other_files_is_left() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir().unwrap();
+    for (name, other, want) in [("own", false, 0o700), ("shared", true, 0o755)] {
+        let dir = tmp.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("20270101-000.jsonl"), "").unwrap();
+        if other {
+            fs::write(dir.join("notes.txt"), "").unwrap();
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        Log::open(options(&dir, &At::new(NOW))).start("x");
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, want, "{name}");
+    }
+}
+
+#[test]
+fn a_line_says_who_wrote_it_and_keeps_its_own_lines_in_one() {
+    let tmp = tempdir().unwrap();
+    let log = Log::open(options(tmp.path(), &At::new(NOW)));
+    log.write(Level::Error, "hub_client", "a\n\"b\"\tあ");
+    log.write(Level::Debug, "hub_client", "not by default");
+    let all = lines(tmp.path(), "20270102-000.jsonl");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].level, Level::Error);
+    assert_eq!(all[0].from, "hub_client");
+    assert_eq!(all[0].text, "a\n\"b\"\tあ");
+    assert_eq!(text(tmp.path(), "20270102-000.jsonl").lines().count(), 1);
+}
+
+#[test]
+fn a_restart_goes_on_in_the_segment_of_the_day_until_it_is_full() {
+    let tmp = tempdir().unwrap();
+    let clock = At::new(NOW);
+    let full = || Options {
+        limits: Limits {
+            segment_bytes: 200,
+            ..Limits::default()
+        },
+        ..options(tmp.path(), &clock)
+    };
+    for text in ["one", "two", "three", "four"] {
+        Log::open(full()).write(Level::Info, "x", text);
+    }
+    // 73 bytes a line, or a little more: the third reaches 200.
+    assert_eq!(names(tmp.path()), ["20270102-000.jsonl", "20270102-001.jsonl"]);
+    assert_eq!(texts(tmp.path(), "20270102-000.jsonl"), ["one", "two", "three"]);
+    assert_eq!(texts(tmp.path(), "20270102-001.jsonl"), ["four"]);
+}
+
+#[test]
+fn a_line_that_was_cut_short_does_not_join_the_next_one() {
+    let tmp = tempdir().unwrap();
+    fs::write(tmp.path().join("20270102-000.jsonl"), r#"{"at":"2027-01-02T03"#).unwrap();
+    Log::open(options(tmp.path(), &At::new(NOW))).write(Level::Info, "x", "whole");
+    let held = text(tmp.path(), "20270102-000.jsonl");
+    let held: Vec<&str> = held.lines().collect();
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[0], r#"{"at":"2027-01-02T03"#);
+    assert_eq!(gasho_log::Line::parse(held[1]).unwrap().text, "whole");
+}
+
+#[test]
+fn a_clock_that_goes_back_does_not_switch_and_no_segment_is_dated_before_the_newest() {
+    let tmp = tempdir().unwrap();
+    let clock = At::new(NOW);
+    let log = Log::open(options(tmp.path(), &clock));
+    log.write(Level::Info, "x", "one");
+    clock.add(-DAY);
+    log.write(Level::Info, "x", "two");
+    drop(log);
+    Log::open(options(tmp.path(), &clock)).write(Level::Info, "x", "three");
+    assert_eq!(names(tmp.path()), ["20270102-000.jsonl"]);
+    let all = lines(tmp.path(), "20270102-000.jsonl");
+    // The line keeps the clock's time.
+    assert_eq!(all[1].at, "2027-01-01T03:04:05.678Z");
+    assert_eq!(all[2].text, "three");
+}
+
+#[test]
+fn past_999_segments_in_a_day_the_number_grows() {
+    let tmp = tempdir().unwrap();
+    let clock = At::new(NOW);
+    fs::write(tmp.path().join("20270102-998.jsonl.gz"), "").unwrap();
+    let mut o = options(tmp.path(), &clock);
+    o.limits.segment_bytes = 1;
+    let log = Log::open(o);
+    for text in ["one", "two", "three"] {
+        log.write(Level::Info, "x", text);
+    }
+    assert_eq!(texts(tmp.path(), "20270102-999.jsonl"), ["one"]);
+    assert_eq!(texts(tmp.path(), "20270102-1000.jsonl"), ["two"]);
+    assert_eq!(texts(tmp.path(), "20270102-1001.jsonl"), ["three"]);
+}
+
+#[test]
+fn lines_that_cannot_be_written_are_dropped_and_told_of_once_they_can_be() {
+    let tmp = tempdir().unwrap();
+    let file = tmp.path().join("in the way");
+    fs::write(&file, "x").unwrap();
+    let dir = file.join("logs");
+    let clock = At::new(NOW);
+    let log = Log::open(options(&dir, &clock));
+    log.write(Level::Info, "x", "one");
+    log.write(Level::Info, "x", "two");
+    assert_eq!(log.dropped(), 2);
+    fs::remove_file(&file).unwrap();
+    // It is tried again every 30 seconds.
+    clock.add(29_000);
+    log.write(Level::Info, "x", "three");
+    assert_eq!(log.dropped(), 3);
+    clock.add(1_000);
+    log.write(Level::Info, "x", "four");
+    assert_eq!(log.dropped(), 3);
+    let all = lines(&dir, "20270102-000.jsonl");
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].level, Level::Warn);
+    assert!(all[0].text.starts_with("3 lines were not written ("), "{}", all[0].text);
+    assert_eq!(all[1].text, "four");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_may_not_be_written_drops_the_lines() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("logs");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    // Nothing is refused to root.
+    if fs::write(dir.join("x"), "").is_ok() {
+        return;
+    }
+    let log = Log::open(options(&dir, &At::new(NOW)));
+    log.start("one");
+    log.write(Level::Error, "x", "two");
+    assert_eq!(log.dropped(), 2);
+    assert!(log.sweep_now().is_err());
+}
+
+// As on a full disk: no file may grow past one block, and a write past it fails.
+#[cfg(unix)]
+#[test]
+fn a_full_disk_drops_the_lines_and_the_log_goes_on_once_there_is_room() {
+    const NAME: &str = "write::a_full_disk_drops_the_lines_and_the_log_goes_on_once_there_is_room";
+    if let Some(dir) = child() {
+        let clock = At::new(NOW);
+        let log = Log::open(options(&dir, &clock));
+        for i in 0..40 {
+            log.write(Level::Info, "x", &format!("line {i} of a disk that is full"));
+        }
+        assert!(log.dropped() > 0);
+        let dropped = log.dropped();
+        // The next day's file has room.
+        clock.add(DAY);
+        log.write(Level::Info, "x", "after");
+        assert_eq!(log.dropped(), dropped);
+        assert!(texts(&dir, "20270103-000.jsonl")[0].starts_with(&format!("{dropped} lines were not written (")));
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let out = std::process::Command::new("sh")
+        .args(["-c", r#"trap '' XFSZ; ulimit -f 1; exec "$0" "$@""#])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", NAME])
+        .envs(again(NAME, tmp.path()).get_envs().filter_map(|(k, v)| Some((k, v?))))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // What was written before is whole, but for the line the limit cut.
+    let first = text(tmp.path(), "20270102-000.jsonl");
+    let mut whole: Vec<&str> = first.lines().collect();
+    whole.pop();
+    assert!(!whole.is_empty());
+    for (i, l) in whole.iter().enumerate() {
+        let l = gasho_log::Line::parse(l).unwrap();
+        assert_eq!(l.text, format!("line {i} of a disk that is full"));
+    }
+    assert_eq!(texts(tmp.path(), "20270103-000.jsonl")[1], "after");
+}
+
+#[test]
+fn a_folder_taken_away_is_made_again() {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path().join("logs");
+    let clock = At::new(NOW);
+    let log = Log::open(options(&dir, &clock));
+    log.write(Level::Info, "x", "one");
+    // Renamed away, as Windows does not remove a file that is open.
+    if fs::rename(&dir, tmp.path().join("gone")).is_err() {
+        return;
+    }
+    clock.add(30_000);
+    log.write(Level::Info, "x", "two");
+    assert_eq!(texts(&dir, "20270102-000.jsonl"), ["two"]);
+}
+
+#[test]
+fn a_token_does_not_reach_the_file_and_a_path_and_a_session_do() {
+    const TOKEN: &str = "Q29udHJvbC1QbGFuZS1Ub2tlbl8xMjM0NTY3ODkwYWI";
+    let tmp = tempdir().unwrap();
+    let mut o = options(tmp.path(), &At::new(NOW));
+    o.limits.line_bytes = 300;
+    let log = Log::open(o);
+    log.redactor().add_secret("a secret that was told");
+    let kept = "/home/rg/.config/gasho/accounts.json of session 0b5f7a52-1c1e-4f39-9a57-0e6a4c0a9d11";
+    log.write(
+        Level::Error,
+        "x",
+        &format!("could not send {TOKEN} for {kept}: a secret that was told"),
+    );
+    log.write(
+        Level::Error,
+        "x",
+        &format!("wss://hub.example/ws?token={TOKEN}: refused; {{\"token\":\"{TOKEN}\"}}"),
+    );
+    // Across the place where a line is cut: hidden first, then cut.
+    for pad in 250..310 {
+        log.write(Level::Error, "x", &format!("{} {TOKEN}", "-".repeat(pad)));
+    }
+    let held = text(tmp.path(), "20270102-000.jsonl");
+    for part in [TOKEN, &TOKEN[..12], "a secret that was told"] {
+        assert!(!held.contains(part), "{part}");
+    }
+    assert!(held.contains(kept));
+}
+
+#[test]
+fn a_long_line_is_cut_between_letters_and_says_how_much_is_gone() {
+    let tmp = tempdir().unwrap();
+    let mut o = options(tmp.path(), &At::new(NOW));
+    o.limits.line_bytes = 10;
+    let log = Log::open(o);
+    log.write(Level::Info, "x", "0123456789");
+    log.write(Level::Info, "x", "ああああ");
+    assert_eq!(
+        texts(tmp.path(), "20270102-000.jsonl"),
+        ["0123456789", "あああ…(+3 bytes)"]
+    );
+}
+
+#[test]
+fn two_processes_in_one_folder_lose_no_line_and_mix_none() {
+    const LINES: usize = 1000;
+    if let Some(dir) = child() {
+        let who = std::env::var("GASHO_LOG_TEST_WHO").unwrap();
+        // The system's clock, and the sweep in its thread.
+        let mut o = Options::new(dir);
+        o.limits.segment_bytes = 4096;
+        let log = Log::open(o);
+        for i in 0..LINES {
+            log.write(Level::Info, &who, &i.to_string());
+        }
+        assert_eq!(log.dropped(), 0);
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let whos = ["a", "b"];
+    let running: Vec<_> = whos
+        .iter()
+        .map(|who| {
+            again(
+                "write::two_processes_in_one_folder_lose_no_line_and_mix_none",
+                tmp.path(),
+            )
+            .env("GASHO_LOG_TEST_WHO", who)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+        })
+        .collect();
+    for mut c in running {
+        assert!(c.wait().unwrap().success());
+    }
+    // What a process that ended left half done is put right.
+    let mut o = Options::new(tmp.path());
+    o.sweep = Sweep::Off;
+    let log = Log::open(o);
+    log.sweep_now().unwrap();
+    drop(log);
+    let mut all = Vec::new();
+    let mut files = names(tmp.path());
+    files.sort_by_key(|n| (n.len() - if n.ends_with(".gz") { 3 } else { 0 }, n.clone()));
+    for name in &files {
+        all.extend(lines(tmp.path(), name));
+    }
+    assert!(files.len() > 2 * LINES * 60 / 4096, "{files:?}");
+    for who in whos {
+        // Each one's lines, in the order it wrote them.
+        let of: Vec<usize> = all
+            .iter()
+            .filter(|l| l.from == who)
+            .map(|l| l.text.parse().unwrap())
+            .collect();
+        assert_eq!(of, (0..LINES).collect::<Vec<_>>(), "{who}");
+    }
+}

@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2027 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use gasho_log::{Clock, Line, Options, Sweep};
+
+/// 2027-01-02T03:04:05.678Z
+pub const NOW: i64 = 1_798_859_045_678;
+pub const DAY: i64 = 86_400_000;
+
+/// A clock that stands still until it is moved.
+pub struct At(AtomicI64);
+
+impl At {
+    pub fn new(ms: i64) -> Arc<At> {
+        Arc::new(At(AtomicI64::new(ms)))
+    }
+    pub fn add(&self, ms: i64) {
+        self.0.fetch_add(ms, Ordering::SeqCst);
+    }
+}
+
+impl Clock for At {
+    fn now_ms(&self) -> i64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A log of `dir` by `clock`, swept only when the test says so.
+pub fn options(dir: &Path, clock: &Arc<At>) -> Options {
+    Options {
+        clock: clock.clone(),
+        sweep: Sweep::Off,
+        ..Options::new(dir)
+    }
+}
+
+/// The files of the folder, sorted, without the gate of the sweep.
+pub fn names(dir: &Path) -> Vec<String> {
+    let mut all: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n != ".sweep")
+        .collect();
+    all.sort();
+    all
+}
+
+/// What a file holds, unpacked when it is compressed.
+pub fn text(dir: &Path, name: &str) -> String {
+    let raw = std::fs::read(dir.join(name)).unwrap();
+    if !name.ends_with(".gz") {
+        return String::from_utf8(raw).unwrap();
+    }
+    let mut out = String::new();
+    GzDecoder::new(&raw[..]).read_to_string(&mut out).unwrap();
+    out
+}
+
+/// The lines of a file, each of which must be whole.
+pub fn lines(dir: &Path, name: &str) -> Vec<Line> {
+    text(dir, name)
+        .lines()
+        .map(|l| Line::parse(l).unwrap_or_else(|| panic!("{name}: {l}")))
+        .collect()
+}
+
+pub fn texts(dir: &Path, name: &str) -> Vec<String> {
+    lines(dir, name).into_iter().map(|l| l.text).collect()
+}
+
+/// Puts a compressed file with `text` there.
+pub fn put_gz(dir: &Path, name: &str, text: &str) {
+    let mut gz = GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(text.as_bytes()).unwrap();
+    std::fs::write(dir.join(name), gz.finish().unwrap()).unwrap();
+}
+
+const CHILD: &str = "GASHO_LOG_TEST_DIR";
+
+/// The folder, in the process that `again` starts.
+pub fn child() -> Option<PathBuf> {
+    std::env::var_os(CHILD).map(PathBuf::from)
+}
+
+/// Runs this program's test `name` again, in a process of its own in which `child` gives `dir`.
+pub fn again(name: &str, dir: &Path) -> Command {
+    let mut c = Command::new(std::env::current_exe().unwrap());
+    c.args(["--exact", name]).env(CHILD, dir);
+    c
+}

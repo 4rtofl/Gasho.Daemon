@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2027 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The examples that gasho-log, Gasho.Hub's hublog and Gasho.iOS's RunLog share (testdata/redact.json): each gives what
+// it says, and gives it again when it is hidden twice.
+use gasho_log::Redactor;
+use serde_json::Value;
+
+fn hidden(secrets: &[&str], text: &str) -> String {
+    let r = Redactor::new();
+    for s in secrets {
+        r.add_secret(s);
+    }
+    let once = r.redact(text).into_owned();
+    assert_eq!(r.redact(&once), once, "hidden twice: {text}");
+    once
+}
+
+#[test]
+fn every_shared_example_gives_what_it_says() {
+    let all: Vec<Value> = serde_json::from_str(include_str!("../testdata/redact.json")).unwrap();
+    assert!(all.len() >= 15);
+    let mut wrong = Vec::new();
+    for e in &all {
+        let of = |k: &str| e[k].as_str().unwrap();
+        let secrets: Vec<&str> = e["secrets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let out = hidden(&secrets, of("in"));
+        if out != of("out") {
+            wrong.push(format!("{}:\n  wanted {}\n  gave   {out}", of("name"), of("out")));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// Made here, not kept in a file: what looks like a real key would have GitHub's scan of secrets tell of it.
+#[test]
+fn a_key_is_told_by_its_beginning() {
+    let keys = [
+        format!("ghp_{}", "a1B2".repeat(9)),
+        format!("github_pat_{}", "a1B2_".repeat(8)),
+        format!("xoxb-{}", "123-456-abc"),
+        format!("AKIA{}", "ABCDEFGH23456789"),
+        format!("AIza{}", "aB3-_".repeat(7)),
+        format!("ya29.{}", "a0Af-b_c.d"),
+        format!("sk-proj-{}", "x".repeat(20)),
+    ];
+    for k in keys {
+        assert_eq!(hidden(&[], &format!("key {k} rejected")), "key … rejected");
+        assert_eq!(hidden(&[], &format!("/tmp/{k}/x")), "/tmp/…/x");
+    }
+    for word in ["sk-learn", "ghp_", "AKIA", "ya29", "task-0123456789-0123456789", "xoxo"] {
+        assert_eq!(hidden(&[], word), word);
+    }
+}
+
+#[test]
+fn a_secret_within_another_does_not_leave_the_rest_of_it() {
+    assert_eq!(
+        hidden(&["secret-one", "secret-one-and-two"], "secret-one-and-two, secret-one"),
+        "…, …"
+    );
+}
+
+#[test]
+fn an_address_of_ipv6_keeps_its_host() {
+    assert_eq!(
+        hidden(&[], "http://me:pw@[::1]:7742/ws?token=x (again)"),
+        "http://…@[::1]:7742/ws?… (again)"
+    );
+    assert_eq!(hidden(&[], "[http://[fe80::1]/a]"), "[http://[fe80::1]/a]");
+}
+
+#[test]
+fn a_secret_told_later_is_hidden_by_every_clone() {
+    let r = Redactor::new();
+    let other = r.clone();
+    other.add_secret("told-later");
+    assert_eq!(r.redact("it is told-later"), "it is …");
+}
