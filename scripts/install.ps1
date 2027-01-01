@@ -42,7 +42,11 @@
         $tarball = Join-Path $tmp $file
         & (Join-Path $system 'curl.exe') -fsSL -o $tarball $url
         if ($LASTEXITCODE -ne 0) { throw "gasho-daemon install.ps1: could not download $url" }
-        $got = (Get-FileHash -Algorithm SHA256 $tarball).Hash.ToLowerInvariant()
+        # Not Get-FileHash: Windows PowerShell does not find it when a program that PowerShell 7 started starts it, for it
+        # is given the modules of PowerShell 7 (PSModulePath).
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        $stream = [IO.File]::OpenRead($tarball)
+        try { $got = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() } finally { $stream.Dispose() }
         if ($got -ne $want) { throw "gasho-daemon install.ps1: $file has SHA-256 $got, not ${want}: it is not the release of gasho-daemon $version, so nothing was changed" }
         Write-Host "checked its SHA-256 ($want)"
         $release = Join-Path $tmp 'release'

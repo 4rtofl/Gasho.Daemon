@@ -206,7 +206,9 @@ function servicePid(): number {
       const query =
         "$all = Get-CimInstance Win32_Process -Filter \"Name like 'gasho-daemon%'\"; $service = ($all | Where-Object Name -EQ 'gasho-daemon-service.exe').ProcessId; " +
         "($all | Where-Object { $_.Name -eq 'gasho-daemon.exe' -and $service -contains $_.ParentProcessId }).ProcessId";
-      return Number(execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", query], { encoding: "utf8" }));
+      // Without the modules of the PowerShell 7 that started this script, which Windows PowerShell cannot load.
+      const { PSModulePath: _, ...env } = process.env;
+      return Number(execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", query], { encoding: "utf8", env }));
     }
     if (!MAC) return Number(execFileSync("systemctl", ["--user", "show", "-p", "MainPID", "--value", "gasho-daemon.service"], { encoding: "utf8" }));
     const agent = execFileSync("launchctl", ["print", `gui/${process.getuid!()}/local.gasho.daemon`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
