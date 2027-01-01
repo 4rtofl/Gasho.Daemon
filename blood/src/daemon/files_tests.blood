@@ -422,3 +422,65 @@ test "a periodic read of the repositories is skipped while the last one runs" {
         close_loop(move l)
     }
 }
+
+/// "ok error" of the answer to a worktree.remove.
+priv fn removal(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let from = mark(d)
+    ask(mut d, mut l, json)
+    let m = wait_one(mut d, mut l, from, "command.result")
+    "${at(m, "result.ok")} ${at(m, "result.error")}"
+}
+
+// Rust has no test of this at the daemon (the scenarios of conformance that cover it start sessions, which is not ported).
+test "worktree.remove keeps a worktree with changes or a session in it, and removes a clean one" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let t = gasho.worktrees.test_setup(dir)
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        try { write_text("${t.done}/new.txt", "x")? } catch { _ => {} }
+        let asked = "{\"type\":\"worktree.remove\",\"requestId\":\"r\",\"path\":\"${t.done}\"}"
+        assert removal(mut d, mut l, asked).starts_with("false ")
+        assert gasho.fsx.is_dir(t.done)
+        // A session in it: nothing is ended or removed.
+        track(mut d, "s9", t.wip)
+        let wip = "{\"type\":\"worktree.remove\",\"requestId\":\"r\",\"path\":\"${t.wip}\",\"force\":true}"
+        assert removal(mut d, mut l, wip).contains("unported: ending the 1 session(s)")
+        assert gasho.fsx.is_dir(t.wip)
+        // The main worktree is never removed.
+        let main = "{\"type\":\"worktree.remove\",\"requestId\":\"r\",\"path\":\"${t.repo}\",\"force\":true}"
+        assert removal(mut d, mut l, main).starts_with("false ")
+        assert gasho.fsx.is_dir(t.repo)
+        let forced = "{\"type\":\"worktree.remove\",\"requestId\":\"r\",\"path\":\"${t.done}\",\"force\":true}"
+        assert removal(mut d, mut l, forced) == "true null"
+        assert !gasho.fsx.is_dir(t.done)
+        close_loop(move l)
+    }
+}
+
+// As above, for file.write (the part is tested in files_tests.blood of src/files).
+test "file.write writes inside the session's folder only" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let work = "$dir/work"
+        make_dirs(work)
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        track(mut d, "s1", work)
+        d.sessions.refreshed = true
+        for row in [("new.txt".clone(), "true".clone()), ("../out.txt".clone(), "false".clone())] {
+            let (path, ok) = row
+            let from = mark(d)
+            ask(mut d, mut l, "{\"type\":\"file.write\",\"requestId\":\"r\",\"sessionId\":\"s1\",\"path\":\"$path\",\"content\":\"c\",\"create\":true}")
+            let m = wait_one(mut d, mut l, from, "command.result")
+            assert at(m, "result.ok") == ok
+        }
+        assert gasho.fsx.is_file("$work/new.txt")
+        assert !gasho.fsx.is_file("$dir/out.txt")
+        close_loop(move l)
+    }
+}
