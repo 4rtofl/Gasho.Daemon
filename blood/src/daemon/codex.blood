@@ -436,6 +436,22 @@ priv fn input(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         answer(mut d, mut l, move to, failure(refused))
         return
     }
+    // A goal that cannot be one, and orchestration that the session is not given: the text goes, and it is said.
+    let goal = q.switches.goal
+    let orchestration = q.switches.orchestration
+    let left: Vec<(gasho.proto.SwitchField, str)> = Vec.new()
+    if goal {
+        if gasho.daemon.sessions.no_goal(gasho.js.trim(q.text)) is .Some(why) {
+            goal = false
+            left.push((gasho.proto.SwitchField.Goal, why.clone()))
+        }
+    }
+    if orchestration == .Some(true) {
+        if gasho.daemon.orchestration.orchestration_refused(mut d, q.session_id) is .Some(why) {
+            orchestration = .None
+            left.push((gasho.proto.SwitchField.Orchestration, gasho.orchestration.not_given(why)))
+        }
+    }
     // What only Claude Code can switch stays as it is.
     let unapplied: Vec<gasho.proto.SwitchField> = Vec.new()
     if q.switches.model.is_some() { unapplied.push(gasho.proto.SwitchField.Model) }
@@ -472,10 +488,10 @@ priv fn input(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         simplify: q.switches.simplify,
         fast: q.switches.fast,
         plan: q.switches.plan,
-        goal: q.switches.goal,
-        orchestration: q.switches.orchestration,
+        goal: goal,
+        orchestration: orchestration,
     }
-    run_job(mut d, mut l, c, .Input { to: move to, session_id: q.session_id.clone(), input: move i, unapplied: move unapplied })
+    run_job(mut d, mut l, c, .Input { to: move to, session_id: q.session_id.clone(), input: move i, unapplied: move unapplied, left: move left })
 }
 
 /// Whether the file is an image Codex can see (PNG, JPEG, GIF or WebP), by its first bytes: its name may say otherwise.
@@ -507,7 +523,7 @@ enum Work {
     TitleTurn { session_id: str, reply: str }
     Wake { request_id: str, session_id: str }
     Launch { to: gasho.daemon.sessions.ReplyTo, dir: str, chat: bool, a: gasho.codex.sessions.Launch }
-    Input { to: gasho.daemon.sessions.ReplyTo, session_id: str, input: gasho.codex.sessions.CodexInput, unapplied: Vec<gasho.proto.SwitchField> }
+    Input { to: gasho.daemon.sessions.ReplyTo, session_id: str, input: gasho.codex.sessions.CodexInput, unapplied: Vec<gasho.proto.SwitchField>, left: Vec<(gasho.proto.SwitchField, str)> }
     Rename { to: gasho.daemon.sessions.ReplyTo, session_id: str, name: str }
     Remove { to: gasho.daemon.sessions.ReplyTo, session_id: str }
     Fork { to: gasho.daemon.sessions.ReplyTo, session_id: str, name: Option<str>, account: Option<str> }
@@ -644,13 +660,14 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
                 }
             }
         }
-        .Input { to, session_id, input, unapplied } => {
+        .Input { to, session_id, input, unapplied, left } => {
             let r = s.input(session_id, move input)
             if r.ok && !unapplied.is_empty() {
                 let all = unapplied.clone()
                 if r.unapplied is .Some(u) { for f in u { all.push(f.clone()) } }
                 r.unapplied = .Some(move all)
             }
+            let r = if r.ok { gasho.daemon.antigravity.without_left(move r, left) } else { move r }
             answered(post, move to, move r)
         }
         .Hub(m) => hub_work(post, s, move m)

@@ -183,11 +183,13 @@ pub fn is_from_plugin(d: gasho.daemon.Daemon, payload: gasho.json.Value) -> bool
     runs_for_plugin(d, cwd, id)
 }
 
-/// The folder of a session this daemon tracks, or of one of Antigravity or Qwen Code.
-/// unported: the folders of the sessions of Codex.
+/// The folder of a session this daemon tracks, or of one of Codex, Antigravity or Qwen Code.
 pub fn known_folder(d: gasho.daemon.Daemon, session_id: str) -> Option<str> {
     if tracked_index(d, session_id) is .Some(t) { return .Some(d.sessions.tracked[t].cwd.clone()) }
     if gasho.daemon.antigravity.info_of(d.antigravity, session_id) is .Some(i) { return .Some(i.cwd.clone()) }
+    for i in d.codex.infos {
+        if i.session_id == session_id { return .Some(i.cwd.clone()) }
+    }
     .None
 }
 

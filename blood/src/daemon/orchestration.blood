@@ -49,14 +49,31 @@ pub fn orchestrates(d: gasho.daemon.Daemon, id: str) -> bool {
 
 /// Why the session `id` is not given the orchestration tools with an input, whatever it does now.
 pub fn orchestration_refused(mut d: gasho.daemon.Daemon, id: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
-    let k = match d.sessions.managed.find(id) { .Some(k) => k, .None => { return .None } }
-    if d.sessions.managed.list[k].is_chat() { return .Some(CHAT_NO_ORCHESTRATION.clone()) }
+    let acp = gasho.daemon.antigravity.info_of(d.antigravity, id)
+    if acp is .Some(i) && i.agent == .Some(.Qwen) { return .Some(QWEN_NO_ORCHESTRATION.clone()) }
+    let (chat, cwd) = match d.sessions.managed.find(id) {
+        .Some(k) => (d.sessions.managed.list[k].is_chat(), d.sessions.managed.list[k].cwd.clone())
+        .None => {
+            let other: Option<gasho.proto.SessionInfo> = match move acp { .Some(i) => .Some(move i), .None => codex_info(d, id) }
+            match move other {
+                .Some(i) => (i.profile == .Some(gasho.proto.SessionProfile.Chat), i.cwd.clone())
+                .None => { return .None }
+            }
+        }
+    }
+    if chat { return .Some(CHAT_NO_ORCHESTRATION.clone()) }
     if subtask_of(d, id).is_some() { return .Some(SUBTASK_NO_ORCHESTRATION.clone()) }
-    let cwd = d.sessions.managed.list[k].cwd.clone()
     match gasho.automations.reaction_of_folder(d.cfg, cwd) {
         .Some(_) => .Some(REACTION_NO_ORCHESTRATION.clone())
         .None => .None
     }
+}
+
+priv fn codex_info(d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.SessionInfo> {
+    for i in d.codex.infos {
+        if i.session_id == id { return .Some(i.clone()) }
+    }
+    .None
 }
 
 fn copy_subtask(s: gasho.managed.Subtask) -> gasho.managed.Subtask {

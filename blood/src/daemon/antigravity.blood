@@ -860,7 +860,7 @@ priv fn starts(head: Vec<u8>, want: Vec<u8>, at: u64) -> bool {
 }
 
 /// The result with the switches left out said (launch.rs's without).
-priv fn without_left(move r: gasho.proto.CommandResult, left: Vec<(gasho.proto.SwitchField, str)>) -> gasho.proto.CommandResult {
+pub fn without_left(move r: gasho.proto.CommandResult, left: Vec<(gasho.proto.SwitchField, str)>) -> gasho.proto.CommandResult {
     let out = move r
     if left.is_empty() { return out }
     let fields: Vec<gasho.proto.SwitchField> = match out.unapplied { .Some(u) => u.clone(), .None => Vec.new() }
