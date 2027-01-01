@@ -15,7 +15,7 @@
 //!   keep is waited for a second at most, once in 30.
 //! - A panic waits for nothing, and a child that was forked neither: its copy of the log does nothing.
 //!
-//! On wasm32 there are no files: only `Level`, `Line` and `Redactor` are built.
+//! On wasm32 there are no files: only `Level`, `Line`, `Redactor` and `without_quoted` are built.
 #![deny(unsafe_code)]
 
 mod line;
@@ -25,6 +25,7 @@ mod lock;
 mod panic;
 #[cfg(not(target_family = "wasm"))]
 mod paths;
+mod quoted;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod races;
 #[cfg(not(target_family = "wasm"))]
@@ -42,6 +43,7 @@ mod time;
 mod write;
 
 pub use line::{Level, Line};
+pub use quoted::without_quoted;
 pub use redact::Redactor;
 
 #[cfg(not(target_family = "wasm"))]

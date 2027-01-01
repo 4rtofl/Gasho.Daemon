@@ -5,6 +5,7 @@
 // The line of a panic, which the release builds of gasho-daemon end at (panic = "abort").
 use std::panic::PanicHookInfo;
 
+use crate::quoted::without_quoted;
 use crate::write::global;
 
 /// From now on, a panic is written to the program's own log (`global`), with where and why, after what the hook before
@@ -29,17 +30,6 @@ fn reason<'a>(info: &'a PanicHookInfo) -> &'a str {
     let text = payload.downcast_ref::<&str>().copied();
     text.or_else(|| payload.downcast_ref::<String>().map(String::as_str))
         .unwrap_or("?")
-}
-
-/// The reason without the text that could not be cut where it was asked to: std quotes it, and it may be a
-/// conversation's.
-fn without_quoted(reason: &str) -> &str {
-    let of_a_text = ["byte index ", "start byte index ", "end byte index ", "begin "];
-    if !of_a_text.iter().any(|s| reason.starts_with(s)) {
-        return reason;
-    }
-    let quoted = [" of `", " when slicing `"].iter().filter_map(|s| reason.find(s));
-    &reason[..quoted.min().unwrap_or(reason.len())]
 }
 
 #[cfg(test)]
@@ -118,23 +108,6 @@ mod tests {
                 "{}",
                 lines[1].text
             );
-        }
-    }
-
-    #[test]
-    fn the_text_that_was_cut_is_not_told() {
-        for (said, want) in [
-            (
-                "byte index 1 is not a char boundary; it is inside 'あ' (bytes 0..3) of `あの話`",
-                "byte index 1 is not a char boundary; it is inside 'あ' (bytes 0..3)",
-            ),
-            (
-                "begin <= end (4 <= 1) when slicing `what was said`",
-                "begin <= end (4 <= 1)",
-            ),
-            ("no such part of `x`", "no such part of `x`"),
-        ] {
-            assert_eq!(without_quoted(said), want);
         }
     }
 }
