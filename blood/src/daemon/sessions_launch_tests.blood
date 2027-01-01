@@ -336,6 +336,12 @@ test "a claude code whose file has its id and state at once is launched within 2
         let f = lt_fix(tmp.path().clone())
         lt_program(f.claude, "#!/bin/sh\n")
         let d = lt_daemon(f)
+        // Rust reads git without the launch waiting for it; here it runs on the main loop (blood-repo), and the
+        // processes it starts take long under ASan. The folder's is taken as already read.
+        let read_at = std.sys.Clock.now()
+        let _ = d.sessions.github.put(f.folder.clone(), CachedGitHub { at: read_at, value: .None })
+        let _ = d.sessions.repos.put(f.folder.clone(), CachedRepos { at: read_at, value: .None })
+        let _ = d.sessions.worktrees.put(f.folder.clone(), CachedWorktree { at: read_at, value: .None })
         let start = lt_start_new(f)
         start.trusted = true
         start.registry = .Some("${f.claude_dir}/sessions/${lt_own_pid()}.json")

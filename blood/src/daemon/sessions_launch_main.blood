@@ -162,7 +162,7 @@ pub fn take_following_new_ids(mut d: gasho.daemon.Daemon) -> bool {
 
 /// After a refresh: the PIDs of Claude Codes that have ended are no longer Gasho's own, the sessions whose Claude Code
 /// has ended are forgotten.
-pub fn after_refresh(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessions.AgentRow>, seen: Set<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+pub fn after_refresh(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessions.AgentRow>, seen: Set<str>) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.sys.Process } {
     // One that ended while `claude agents` was read is still in rows.
     let gone: Vec<i64> = []
     for p in d.sessions.launch.own_pids.items_view() {

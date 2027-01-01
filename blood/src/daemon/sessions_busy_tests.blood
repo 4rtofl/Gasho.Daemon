@@ -43,7 +43,7 @@ priv fn busy_config(dir: str) -> gasho.config.DaemonConfig {
 }
 
 /// A daemon whose session (started from Gasho, tracked as `status`) is in `dir`, connected to the Gasho server.
-priv fn busy_daemon(dir: str, status: gasho.proto.SessionStatus) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+priv fn busy_daemon(dir: str, status: gasho.proto.SessionStatus) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let cfg = busy_config(dir)
     let d = gasho.daemon.new(move cfg)
     d.hub.on_event(.Ready, std.sys.Clock.now())

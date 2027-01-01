@@ -495,7 +495,7 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
         }
         .ParentAt(id) => .Parent(parent_at(mut d, id))
         .RefreshFolders => {
-            refresh_folders(mut d)
+            refresh_folders(mut d, mut l)
             .Unit
         }
         .Has(id) => .Yes(d.sessions.managed.has(id))

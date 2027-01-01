@@ -44,8 +44,9 @@ pub fn Daemon.answer_control(mut d: Daemon, id: u64, line: str) {
     d.control_replies.push(Reply { id: id, body: line.clone() })
 }
 
-pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon needs { std.sys.Fs, gasho.c.C } {
+pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
     let sessions = gasho.daemon.sessions.new(cfg)
+    let files = gasho.daemon.files.new(cfg)
     Daemon {
         cfg: cfg
         hub: gasho.hub.new()
@@ -53,7 +54,7 @@ pub fn new(move cfg: gasho.config.DaemonConfig) -> Daemon needs { std.sys.Fs, ga
         sessions: move sessions
         codex: gasho.daemon.codex.new()
         antigravity: gasho.daemon.antigravity.new()
-        files: gasho.daemon.files.new()
+        files: move files
         plugins: gasho.daemon.plugins.new()
         screen: gasho.daemon.screen.new()
         accounts: gasho.daemon.accounts.new()

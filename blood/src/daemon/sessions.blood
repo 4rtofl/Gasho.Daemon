@@ -125,6 +125,8 @@ pub struct Only {
 
 /// What waits for a refresh or for a transcript to be read; `serve` answers it.
 pub enum Waiter {
+    /// A request of the files' part (git, files, media) that waits to know the session.
+    Files { msg: gasho.proto.HubToDaemon }
     /// transcript.get.
     Page { request_id: str, session_id: str, before: Option<i64>, limit: i64, turns: bool }
     /// session.skills.
@@ -277,7 +279,7 @@ pub fn on_hub(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
 
 priv fn moves_a_session(m: gasho.proto.HubToDaemon) -> bool {
     match m {
-        .SessionHandoff(_) | .WorktreeRemove(_) | .WorktreeNameResult(_) => true
+        .SessionHandoff(_) => true
         _ => false
     }
 }
@@ -367,8 +369,8 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     note_unported(mut d, "automations, the browsers' sweep and prune_attachments (the other agents' sessions are not loaded yet) of daemon.rs's run")
     start_scheduled(mut d, mut l)
     provide { std.mem.Arena } { start_copies(mut d, mut l) }
-    refresh_folders(mut d)
-    refresh_repos(mut d, true)
+    refresh_folders(mut d, mut l)
+    gasho.daemon.files.refresh_repos(mut d, mut l, true, .None)
     refresh_claude(mut d, mut l)
     watch_sessions(mut d, mut l)
     let poll = d.cfg.poll_interval_ms
@@ -411,8 +413,8 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         "sessions.tails" => { let _ = poll_tails_of(mut d, mut l, .None) }
         "sessions.after_hook" => read_due_now(mut d, mut l, arg)
         "sessions.first_wait" => give_up_waiting(mut d, mut l, arg)
-        "sessions.folders" => refresh_folders(mut d)
-        "sessions.registered" => refresh_repos(mut d, false)
+        "sessions.folders" => refresh_folders(mut d, mut l)
+        "sessions.registered" => gasho.daemon.files.refresh_repos(mut d, mut l, false, .None)
         "sessions.claude" => refresh_claude(mut d, mut l)
         "sessions.memory" => emit_memory(mut d)
         "sessions.sweep" => d.sessions.launch.sweep_wanted = true

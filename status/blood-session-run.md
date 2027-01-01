@@ -17,12 +17,14 @@ SPDX-License-Identifier: MPL-2.0
 
 ## 確かめたこと
 
-- `sh test.sh`：738 件すべて通り。`sh test.sh --asan` は 732 件すべて通り（その後に足した 6 件の試験は、asan では流していない）
+- blood-repo を取り込んだ後：`sh test.sh` と `sh test.sh --asan` はどちらも 818 件すべて通り
 - `sh build.sh release`：通り
 - Rust の試験：`status/tests-session-run.tsv` の 416 行（ported 332、unported 84）。`conformance`・`skipped` は 0
 - 突き合わせ：セッションに関わる 146 場面を 1 回ずつ流した
   - そのまま通るのは 1。ほかの作業の欄（`claude auth` の呼び出し、`automations`、`plugin.status`、capabilities の `accounts`・`modelCatalog`・`update`・`orchestrationDefaults`・`claudeSubscriptionType`・`agents`・`canReadAntigravityUsage`）を除いて比べると、ほかに 122 が一致
   - 残りの 23 のうち `session-cli/launch-send-list` は、`daemon.status` を足したあとに流し直して、上の欄を除き一致した。**ほかの場面は、この直しのあとに流し直していない**
+
+この表は blood-repo を取り込む前の結果。git・ファイル・worktree の場面（worktrees・skills/17・hub-commands など）は、取り込んだ後に流し直していない。
 
 ### 突き合わせの残る 22 場面
 
@@ -48,10 +50,10 @@ SPDX-License-Identifier: MPL-2.0
 - オーケストレーション（道具の切り替え、`HANDED_ON`、subtask の起動、handoff）、Reaction と `automation_id`
 - browsers の rekey と掃除、起動時の `prune_attachments`（Codex の会話を読むまで呼ばない）
 - プラグインの作業（`worktree_in_use`・`used_by`・`launch_for_plugin`）と ask-copy
-- `repos.rs`・`git.rs` の呼び口（`github_repo_of`・`nested_repos`・`git_worktree_of`・`launchable_folders` など。`files/worktrees.blood` の `worktree_of` はあるが、主スレッドで git を起こさないようにつないでいない）
 
 ## Rust 版との違い
 
+- `github_repo_of`・`nested_repos`・`worktree_of` は blood-repo の実装（`files/git.blood`）につないだ。git を主ループの上で同期して流す
 - ask_copy を止める合図はファイル、同時 8 件は `<_copies>.slot-N` のロック。`std.sys.Fs` のロックは脇の `.名前.lock` を使うので、Rust 版の flock とは互いに見えない
 - daemon の終了処理が無いので、`AskCopies.stop_all()` はどこからも呼ばれない
 - `daemon.status` の `home` は常に null、`update` は clone からのビルドの文（入れた版の更新が未移植）

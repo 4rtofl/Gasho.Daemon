@@ -191,13 +191,6 @@ priv fn run(cli: SessionCli, args: Vec<str>) -> str needs { std.sys.Net, std.sys
     }
 }
 
-priv fn run_worktree(socket: str, args: Vec<str>) -> str needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
-    match try worktree_command(socket, "/here", args) {
-        .Ok(_) => "".clone()
-        .Err(e) => e.message.clone()
-    }
-}
-
 /// What was printed since it was last asked.
 priv fn took() -> str needs { std.sys.Stdio.CaptureControl } {
     let t = std.sys.Stdio.Capture.stdout_text() catch { _ => "".clone() }
@@ -246,7 +239,6 @@ test "when the daemon does not run the session commands say so and what to do" {
                 let e = run(cli, args)
                 assert e.contains(want) && e.contains("gasho-daemon run")
             }
-            assert run_worktree(socket, ["remove", "/x"]).contains(want)
         }
     }
 }
@@ -731,66 +723,6 @@ test "fork waits until claude code lists the copy under its own name, and says s
                 assert (r.str_at("warning") ?? "".clone()).contains("does not list the copy as \"src-chrome\" yet")
             }
         }
-    }
-}
-
-// Rust: worktree_remove_sends_the_folder_as_an_absolute_path_waits_long_enough_and_prints_what_it_removed_or_why_not
-test "worktree remove sends the folder as an absolute path, waits long enough, and prints what it removed or why not" {
-    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
-        assert WORKTREE_REMOVE_WAIT_MS >= 160000
-        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
-        defer dir.close() catch { _ => {} }
-        let socket = socket_of(dir.path())
-        let done = "{\"ok\":true,\"ended\":[\"id-1\"],\"path\":\"/repo-wt/79\",\"branch\":\"feat/79\",\"endedSessions\":[{\"sessionId\":\"id-1\",\"name\":\"impl-79\"}]}"
-        let fake = Fake { kind: "replies".clone(), replies: [
-            done.clone(),
-            done.clone(),
-            "{\"ok\":false,\"error\":\"この worktree には未コミットの変更が 2 件あるため、削除していません。\",\"changes\":{\"uncommitted\":2,\"unpushed\":0}}",
-            "{\"ok\":false,\"error\":\"終了できないセッションがあるため、worktree は削除していません：id-2\",\"endedSessions\":[{\"sessionId\":\"id-1\",\"name\":\"impl-79\"}]}",
-        ] }
-        let th = start_fake(socket, fake)?
-        assert run_worktree(socket, ["remove", "79"]) == ""
-        assert printed_is("{\"path\":\"/repo-wt/79\",\"branch\":\"feat/79\",\"ended\":[{\"sessionId\":\"id-1\",\"name\":\"impl-79\"}]}")
-        assert run_worktree(socket, ["remove", "--force", "/repo-wt/79"]) == ""
-        assert run_worktree(socket, ["remove", "/repo-wt/79"]).contains("未コミットの変更が 2 件")
-        assert run_worktree(socket, ["remove", "/repo-wt/79"]) == "終了できないセッションがあるため、worktree は削除していません：id-2\n(ended meanwhile: impl-79)"
-        assert run_worktree(socket, ["remove"]).contains("needs one folder")
-        assert run_worktree(socket, ["remove", "a", "b"]).contains("needs one folder")
-        assert run_worktree(socket, ["remove", "a", "--branch"]).contains("does not take --branch")
-        assert run_worktree(socket, ["list"]).starts_with("usage: gasho-daemon\n  worktree remove")
-        let calls = finish(move th, socket)
-        assert calls.len() == 4
-        assert is_json(calls[0], "{\"op\":\"worktree.remove\",\"path\":\"/here/79\"}")
-        assert is_json(calls[1], "{\"op\":\"worktree.remove\",\"path\":\"/repo-wt/79\",\"force\":true}")
-    }
-}
-
-// Rust: worktree_name_sends_the_folder_as_an_absolute_path_with_one_name_or_clear_and_prints_the_worktrees_folder
-test "worktree name sends the folder as an absolute path with one name or --clear, and prints the worktrees folder" {
-    provide { std.sys.SystemFs, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.sys.Stdio.Capture, std.mem.Arena } {
-        let dir = std.test.TempDir.new_in("/tmp", "gasho-cli-")?
-        defer dir.close() catch { _ => {} }
-        let socket = socket_of(dir.path())
-        let fake = Fake { kind: "replies".clone(), replies: [
-            "{\"ok\":true,\"path\":\"/repo-wt/255\",\"name\":\"#255 name\"}",
-            "{\"ok\":true,\"path\":\"/repo-wt/255\"}",
-            "{\"ok\":false,\"error\":\"Gasho サーバーにつながっていません。\"}",
-        ] }
-        let th = start_fake(socket, fake)?
-        assert run_worktree(socket, ["name", "src", "#255 name"]) == ""
-        assert printed_is("{\"path\":\"/repo-wt/255\",\"name\":\"#255 name\"}")
-        assert run_worktree(socket, ["name", "--clear", "/repo-wt/255"]) == ""
-        assert printed_is("{\"path\":\"/repo-wt/255\"}")
-        assert run_worktree(socket, ["name", "/repo-wt/255", "x"]).contains("つながっていません")
-        // Unquoted, "#255 name" would reach it as two words (or none, after a shell's "#").
-        assert run_worktree(socket, ["name", "/repo-wt/255", "255", "name"]).contains("one name")
-        assert run_worktree(socket, ["name", "/repo-wt/255"]).contains("one name")
-        assert run_worktree(socket, ["name", "/repo-wt/255", "x", "--clear"]).contains("one name")
-        assert run_worktree(socket, ["name", "/repo-wt/255", "--force"]).contains("does not take --force")
-        let calls = finish(move th, socket)
-        assert calls.len() == 3
-        assert is_json(calls[0], "{\"op\":\"worktree.name\",\"path\":\"/here/src\",\"name\":\"#255 name\"}")
-        assert is_json(calls[1], "{\"op\":\"worktree.name\",\"path\":\"/repo-wt/255\"}")
     }
 }
 

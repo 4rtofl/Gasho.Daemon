@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// What std's file system gives not quite as Rust's std does: a real path that fails when there is nothing there, and
+/// errors worded with their errno.
+namespace gasho.fsx
+
+/// `canonicalize`: the path with every link followed. Unlike std.sys.Fs.resolve, it fails when nothing is there.
+pub fn canonical(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+    std.sys.Fs.resolve(path)?
+}
+
+/// `metadata`: what a path leads to, links followed.
+pub fn stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    st
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    match stat_follow(path) {
+        .Some(s) => s.kind == .Dir
+        .None => false
+    }
+}
+
+/// `symlink_metadata` succeeds: something is there, a broken link too.
+pub fn lexists(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(path) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match stat_follow(path) {
+        .Some(s) => s.kind == .File
+        .None => false
+    }
+}
+
+/// The errno of an error of the file system (Linux's numbers).
+pub fn errno(k: std.sys.IoKind) -> i32 {
+    match k {
+        .NotFound => 2i32
+        .Denied => 13i32
+        .NotPermitted => 1i32
+        .NotDir => 20i32
+        .IsDir => 21i32
+        .Exists => 17i32
+        .Invalid => 22i32
+        .NotEmpty => if std.os.target() is .MacOs { 66i32 } else { 39i32 }
+        .TimedOut => 110i32
+        .BrokenPipe => 32i32
+        .UnexpectedEof => 0i32
+        .WouldBlock => 11i32
+        .Other { code } => code
+    }
+}
+
+/// How Rust shows such an error: "No such file or directory (os error 2)".
+pub fn rust_error(k: std.sys.IoKind) -> str {
+    "${k.message()} (os error ${errno(k)})"
+}

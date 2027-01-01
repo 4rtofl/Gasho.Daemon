@@ -2,15 +2,43 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// What worktree.remove needs of worktrees.rs and git.rs: which folders may be removed, what would be lost, and the
-// removal itself. The sessions in the worktree are ended by the daemon before `remove_worktree` runs. The worktrees made
-// for subtasks (daemon/orchestration) are not here. The calls block: they run on a flow's thread.
-
+/// Removing a worktree of a repository (worktree.remove; worktrees.rs): which folders may be removed, what would be
+/// lost, and the removal itself. The sessions in the worktree are ended by the daemon before `remove_worktree` runs.
+/// Also the worktrees made for subtasks (daemon/orchestration), and what was changed in them.
 namespace gasho.worktrees
 
-/// `git worktree remove` deletes the folder's files, node_modules included: it may take a while.
+/// `git worktree remove` deletes the folder's files, node_modules included: it may take a while. So may
+/// `git worktree add`, which writes every file of the commit.
 const FILES_TIMEOUT_MS: u64 = 90000u64
 const QUICK_MS: u64 = 15000u64
+
+/// git with `env` too, and with `stdin` written to it.
+priv fn git_with(cwd: str, args: Vec<str>, timeout_ms: u64, env: Vec<str>, move stdin: Option<Vec<u8>>) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.proc.RunError } {
+    gasho.git.run_git(cwd, args, env, move stdin, timeout_ms)?
+}
+
+/// git as git.rs runs it: no optional locks, stable English output.
+priv fn git(cwd: str, args: Vec<str>, timeout_ms: u64) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.proc.RunError } {
+    git_with(cwd, args, timeout_ms, Vec.new(), .None)?
+}
+
+priv fn git_ok(cwd: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let out: Option<str> = match try git(cwd, args, QUICK_MS) { .Ok(s) => .Some(s.clone()), .Err(_) => .None }
+    out
+}
+
+/// `str::lines`: split at "\n" (a "\r" before it taken off), without the empty last one.
+pub fn lines_of(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.is_empty() { return out }
+    let parts = s.split("\n")
+    for i in 0..parts.len() {
+        let p = parts[i].clone()
+        if i + 1 == parts.len() && p.is_empty() { break }
+        if p.ends_with("\r") { out.push(p[0..p.len() - 1].clone()) } else { out.push(p) }
+    }
+    out
+}
 
 /// A worktree that may be removed.
 pub struct RemovableWorktree {
@@ -21,181 +49,103 @@ pub struct RemovableWorktree {
     pub branch: Option<str>
 }
 
-/// git as git.ts runs it: no optional locks, stable English output. Err: the standard error, or why it did not run.
-priv fn git(cwd: str, args: Vec<str>, timeout_ms: u64) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let all: Vec<str> = ["-C", cwd.clone()]
-    for a in args { all.push(a.clone()) }
-    let env = gasho.proc.with_env(gasho.terminals.own_clean_env(), ["GIT_OPTIONAL_LOCKS=0".clone(), "LC_ALL=C".clone()])
-    let o = gasho.proc.Run { timeout_ms: timeout_ms, max_buffer: 33554432u64, env: .Some(env) }
-    match try { gasho.proc.run("git", all, o)? } {
-        .Ok(ran) => .Ok(ran.stdout.clone())
-        .Err(e) => .Err(git_message(e.stderr, e.message))
-    }
-}
-
-/// The first three lines of what git said, 400 characters at most.
-priv fn git_message(stderr: str, message: str) -> str {
-    let text = if gasho.js.trim(stderr.clone()).is_empty() { message.clone() } else { stderr.clone() }
-    let lines = std.text.split(gasho.js.trim(text), "\n")
-    let first: Vec<str> = []
-    for i in 0..lines.len() {
-        if i < 3u64 { first.push(lines[i].clone()) }
-    }
-    head_chars(std.text.join(first, " "), 400u64)
-}
-
-priv fn head_chars(s: str, max: u64) -> str {
-    let out = ""
-    let n: u64 = 0
-    for ch in s.chars() {
-        if n == max { break }
-        let u: u32 = ch
-        out.push(std.text.from_scalar(u))
-        n += 1
-    }
-    out
-}
-
-/// The real path of `path`, when it is there.
-pub fn real(path: str) -> Option<str> needs { std.sys.Fs } {
-    // std.sys.Fs.resolve succeeds for a path that is not there too.
-    let found: str = match try { std.sys.Fs.resolve(path)? } {
-        .Ok(p) => move p
-        .Err(_) => { return .None }
-    }
-    match try std.sys.Fs.stat(found) {
-        .Ok(_) => .Some(move found)
-        .Err(_) => .None
-    }
-}
-
-/// git.rs worktree_of: the worktree that contains `cwd`, and the repository it belongs to; none outside a repository.
-pub fn worktree_of(cwd: str) -> Option<gasho.proto.SessionWorktree> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let out = match git(cwd, ["rev-parse".clone(), "--show-toplevel".clone(), "--git-common-dir".clone()], QUICK_MS) { .Ok(o) => move o, .Err(_) => { return .None } }
-    let lines = std.text.split(out, "\n")
-    if lines.len() < 2u64 || lines[0].is_empty() || lines[1].is_empty() { return .None }
-    // The common folder is given relative to `cwd` in the main worktree ("../.git") and may go through a symbolic link.
-    let shared = match real(gasho.util.resolve_in(cwd, lines[1])) { .Some(p) => move p, .None => { return .None } }
-    let branch: Option<str> = match git(cwd, ["symbolic-ref".clone(), "--quiet".clone(), "--short".clone(), "HEAD".clone()], QUICK_MS) {
-        .Ok(b) => {
-            let t = gasho.js.trim(b)
-            if t.is_empty() { .None } else { .Some(t) }
-        }
-        .Err(_) => .None
-    }
-    let repo = if shared.ends_with("/.git") { gasho.util.parent(shared) } else { shared.clone() }
-    .Some(gasho.proto.SessionWorktree { path: lines[0].clone(), repo: repo, branch: move branch })
-}
-
-/// The worktrees in `git worktree list --porcelain`, as git recorded their folders, with their branches. A bare
-/// repository and a prunable worktree are left out.
-pub fn parse_worktree_list(out: str) -> Vec<(str, Option<str>)> {
-    let found: Vec<(str, Option<str>)> = []
-    let top = ""
-    let branch: Option<str> = .None
-    let skipped = false
-    let lines = std.text.split(out, "\n")
-    lines.push("".clone())
-    for l in lines {
-        if l.is_empty() {
-            if !top.is_empty() && !skipped { found.push((top.clone(), branch.clone())) }
-            top = "".clone()
-            branch = .None
-            skipped = false
-            continue
-        }
-        if l.starts_with("worktree ") && top.is_empty() { top = l[9u64..l.len()].clone() }
-        if l == "bare" || l == "prunable" || l.starts_with("prunable ") { skipped = true }
-        if l.starts_with("branch refs/heads/") { branch = .Some(l[18u64..l.len()].clone()) }
-    }
-    found
-}
-
 /// Whether `top` is the main worktree of its repository: its git folder is the one that the repository's worktrees
-/// share.
-priv fn is_main_worktree(top: str) -> Option<bool> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let out = match git(top, ["rev-parse".clone(), "--git-dir".clone(), "--git-common-dir".clone()], QUICK_MS) { .Ok(o) => move o, .Err(_) => { return .None } }
-    let lines = std.text.split(out, "\n")
-    if lines.len() < 2u64 { return .None }
-    let own = match real(gasho.util.resolve_in(top, lines[0])) { .Some(p) => move p, .None => { return .None } }
-    let shared = match real(gasho.util.resolve_in(top, lines[1])) { .Some(p) => move p, .None => { return .None } }
+/// share, where each of the others has a folder of its own. Its place in `git worktree list` does not tell: a bare
+/// repository has no main worktree, and that of a submodule is listed by its git folder.
+priv fn is_main_worktree(top: str) -> Option<bool> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let out = match git_ok(top, ["rev-parse".clone(), "--git-dir".clone(), "--git-common-dir".clone()]) { .Some(s) => s, .None => { return .None } }
+    let lines = lines_of(out)
+    if lines.len() < 2 { return .None }
+    let own = match try gasho.fsx.canonical(gasho.util.join(top, lines[0])) { .Ok(s) => s.clone(), .Err(_) => { return .None } }
+    let shared = match try gasho.fsx.canonical(gasho.util.join(top, lines[1])) { .Ok(s) => s.clone(), .Err(_) => { return .None } }
     .Some(own == shared)
 }
 
 /// The worktree whose top folder is `dir`, when it may be removed: one that `git worktree list` lists, other than the
-/// repository's main worktree.
-pub fn removable_worktree(dir: str) -> Result<RemovableWorktree, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+/// repository's main worktree. Any other folder is refused.
+pub fn removable_worktree(dir: str) -> Result<RemovableWorktree, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
     if !dir.starts_with("/") { return .Err("フォルダーを絶対パスで指定してください。".clone()) }
-    let path = match real(dir) { .Some(p) => move p, .None => { return .Err("フォルダーがありません：$dir") } }
-    let own = match worktree_of(path) { .Some(w) => move w, .None => { return .Err("このフォルダーは git のリポジトリではありません。".clone()) } }
-    if own.path != path {
+    let real = match try gasho.fsx.canonical(dir) {
+        .Ok(r) => r.clone()
+        .Err(_) => { return .Err("フォルダーがありません：$dir") }
+    }
+    let own = match gasho.git.worktree_of(real) {
+        .Some(o) => o
+        .None => { return .Err("このフォルダーは git のリポジトリではありません。".clone()) }
+    }
+    if own.path != real {
         return .Err("worktree の中のフォルダーは削除できません。worktree のフォルダーそのものを指定してください。".clone())
     }
-    match is_main_worktree(path) {
-        .Some(main) => if main { return .Err("リポジトリの main の worktree（リポジトリのフォルダーそのもの）は削除できません。".clone()) }
+    match is_main_worktree(real) {
+        .Some(m) => if m {
+            return .Err("リポジトリの main の worktree（リポジトリのフォルダーそのもの）は削除できません。".clone())
+        }
         .None => { return .Err("このフォルダーの git の情報を読めませんでした。".clone()) }
     }
-    let listed = match git(own.repo, ["worktree".clone(), "list".clone(), "--porcelain".clone()], QUICK_MS) {
-        .Ok(out) => parse_worktree_list(out)
+    let listed: Vec<gasho.proto.RepoWorktree> = match try gasho.git.list_worktrees(own.repo) {
+        .Ok(v) => v.clone()
         .Err(_) => Vec.new()
     }
     for w in listed {
-        let at = real(w.0) ?? w.0.clone()
-        if at == path {
-            return .Ok(RemovableWorktree { path: path.clone(), repo: own.repo.clone(), branch: w.1.clone() })
+        if w.path == real {
+            return .Ok(RemovableWorktree { path: real.clone(), repo: own.repo.clone(), branch: w.branch.clone() })
         }
     }
     .Err("このフォルダーは、リポジトリの worktree の一覧にありません。".clone())
 }
 
 priv fn is_sha(s: str) -> bool {
-    if s.len() < 7u64 || s.len() > 40u64 { return false }
-    for i in 0..s.len() {
-        let c: u8 = s.byte(i)
-        let digit: u8 = '0'
-        let nine: u8 = '9'
-        let a: u8 = 'a'
-        let f: u8 = 'f'
-        let upper_a: u8 = 'A'
-        let upper_f: u8 = 'F'
-        if !((c >= digit && c <= nine) || (c >= a && c <= f) || (c >= upper_a && c <= upper_f)) { return false }
+    if s.len() < 7 || s.len() > 40 { return false }
+    for b in std.bytes.of_str(s) {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false }
     }
     true
 }
 
-/// Whether the repository of the worktree `dir` is bare and has no remote branches.
-priv fn bare_without_remote_branches(dir: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    match git(dir, ["for-each-ref".clone(), "--count=1".clone(), "refs/remotes".clone()], QUICK_MS) {
-        .Ok(refs) => if !gasho.js.trim(refs).is_empty() { return false }
-        .Err(_) => { return false }
-    }
-    let shared = match git(dir, ["rev-parse".clone(), "--git-common-dir".clone()], QUICK_MS) { .Ok(o) => move o, .Err(_) => { return false } }
+/// Whether the repository of the worktree `dir` is bare and has no remote branches: `git clone --bare` takes the
+/// remote's branches as its own, and is not set up to fetch them as the remote's.
+priv fn bare_without_remote_branches(dir: str) -> bool needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let refs = git_ok(dir, ["for-each-ref".clone(), "--count=1".clone(), "refs/remotes".clone()])
+    let none = match refs { .Some(r) => gasho.js.trim(r).is_empty(), .None => false }
+    if !none { return false }
+    let shared = match git_ok(dir, ["rev-parse".clone(), "--git-common-dir".clone()]) { .Some(s) => s, .None => { return false } }
+    while shared.ends_with("\n") { shared = shared[0..shared.len() - 1].clone() }
     // Asked there: in a worktree the answer is always "false".
-    let at = gasho.util.resolve_in(dir, gasho.js.trim_end(shared))
-    match git(at, ["rev-parse".clone(), "--is-bare-repository".clone()], QUICK_MS) {
-        .Ok(bare) => gasho.js.trim(bare) == "true"
-        .Err(_) => false
+    match git_ok(gasho.util.join(dir, shared), ["rev-parse".clone(), "--is-bare-repository".clone()]) {
+        .Some(b) => gasho.js.trim(b) == "true"
+        .None => false
     }
 }
 
-/// What removing the worktree would lose: uncommitted changes (untracked files included, ignored ones not), and the
-/// commits of its HEAD that no remote branch has. Commits given as `pushed` (and those before them) count as pushed.
-pub fn worktree_changes(dir: str, pushed: Vec<str>) -> Result<gasho.proto.WorktreeChanges, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    let status = match git(dir, ["status".clone(), "--porcelain".clone(), "--untracked-files=all".clone()], QUICK_MS) { .Ok(o) => move o, .Err(e) => { return .Err(e.clone()) } }
-    let uncommitted: i64 = 0
-    for l in std.text.split(status, "\n") {
-        if !gasho.js.trim(l.clone()).is_empty() { uncommitted += 1 }
+priv fn count_lines(status: str) -> i64 {
+    let n: i64 = 0
+    for l in status.split("\n") {
+        if !gasho.js.trim(l).is_empty() { n += 1 }
     }
-    if git(dir, ["rev-parse".clone(), "--verify".clone(), "--quiet".clone(), "HEAD".clone()], QUICK_MS) is .Err(_) {
+    n
+}
+
+/// What removing the worktree would lose: uncommitted changes (untracked files included, ignored ones not), and the
+/// commits of its HEAD that no remote branch has (in a bare repository without remote branches, that no other branch
+/// has). Commits given as `pushed` (and those before them) count as pushed, such as the head of a pull request merged
+/// by squashing, whose branch on GitHub was then deleted.
+pub fn worktree_changes(dir: str, pushed: Vec<str>) -> Result<gasho.proto.WorktreeChanges, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let status = match try git(dir, ["status".clone(), "--porcelain".clone(), "--untracked-files=all".clone()], QUICK_MS) {
+        .Ok(s) => s.clone()
+        .Err(e) => { return .Err(e.message.clone()) }
+    }
+    let uncommitted = count_lines(status)
+    if git_ok(dir, ["rev-parse".clone(), "--verify".clone(), "--quiet".clone(), "HEAD".clone()]) is .None {
         return .Ok(gasho.proto.WorktreeChanges { uncommitted: uncommitted, unpushed: 0i64 })
     }
     // A commit this clone does not have cannot be one of HEAD's.
     let known: Vec<str> = []
-    let seen: Set<str> = std.Set.new()
+    let seen: Set<str> = Set.new()
     for s in pushed {
         if !is_sha(s) || seen.contains(s) { continue }
         seen.insert(s.clone())
-        if git(dir, ["rev-parse".clone(), "--verify".clone(), "--quiet".clone(), "$s^{commit}"], QUICK_MS) is .Ok(out) {
+        let spec = "$s^{commit}"
+        if git_ok(dir, ["rev-parse".clone(), "--verify".clone(), "--quiet".clone(), spec]) is .Some(out) {
             let t = gasho.js.trim(out)
             if !t.is_empty() { known.push(t) }
         }
@@ -203,45 +153,357 @@ pub fn worktree_changes(dir: str, pushed: Vec<str>) -> Result<gasho.proto.Worktr
     let others: Vec<str> = []
     if bare_without_remote_branches(dir) {
         // Not by the short name git gives, which is "heads/…" when a tag has the same one: --exclude would miss it.
-        if git(dir, ["symbolic-ref".clone(), "--quiet".clone(), "HEAD".clone()], QUICK_MS) is .Ok(head) {
-            let t = gasho.js.trim(head)
-            if t.starts_with("refs/heads/") { others.push("--exclude=${t[11u64..t.len()]}") }
+        if git_ok(dir, ["symbolic-ref".clone(), "--quiet".clone(), "HEAD".clone()]) is .Some(head) {
+            let h = gasho.js.trim(head)
+            if h.starts_with("refs/heads/") { others.push("--exclude=${h[11..h.len()]}") }
         }
         others.push("--branches".clone())
     }
     let args: Vec<str> = ["rev-list".clone(), "--count".clone(), "HEAD".clone(), "--not".clone(), "--remotes".clone()]
-    for a in others { args.push(a.clone()) }
-    for a in known { args.push(a.clone()) }
+    for o in others { args.push(o.clone()) }
+    for k in known { args.push(k.clone()) }
     // Without "--" git refuses "HEAD" in a folder that has something of that name.
     args.push("--".clone())
-    let out = match git(dir, args, QUICK_MS) { .Ok(o) => move o, .Err(e) => { return .Err(e.clone()) } }
-    let n: Option<i64> = try std.num.parse_i64(gasho.js.trim(out))
-    .Ok(gasho.proto.WorktreeChanges { uncommitted: uncommitted, unpushed: n ?? 0i64 })
+    let out = match try git(dir, args, QUICK_MS) {
+        .Ok(s) => s.clone()
+        .Err(e) => { return .Err(e.message.clone()) }
+    }
+    let parsed: Option<i64> = try std.num.parse_i64(gasho.js.trim(out))
+    let n: i64 = parsed ?? 0i64
+    .Ok(gasho.proto.WorktreeChanges { uncommitted: uncommitted, unpushed: n })
 }
 
 /// Says what keeps a worktree from being removed, or None when nothing would be lost.
 pub fn changes_problem(c: gasho.proto.WorktreeChanges) -> Option<str> {
     let parts: Vec<str> = []
-    if c.uncommitted > 0i64 { parts.push("未コミットの変更が ${c.uncommitted} 件") }
-    if c.unpushed > 0i64 { parts.push("push していない commit が ${c.unpushed} 件") }
+    if c.uncommitted > 0 { parts.push("未コミットの変更が ${c.uncommitted} 件") }
+    if c.unpushed > 0 { parts.push("push していない commit が ${c.unpushed} 件") }
     if parts.is_empty() { return .None }
     .Some("この worktree には${std.text.join(parts, "、")}あるため、削除していません。")
 }
 
-/// Removes the worktree (with `force`, also with changes, and when locked), then, with `delete_branch`, its branch. A
-/// branch that cannot be deleted leaves a warning: the worktree is gone by then.
-pub fn remove_worktree(w: RemovableWorktree, force: bool, delete_branch: bool) -> Result<Option<str>, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+priv fn take_chars(s: str, n: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let count: u64 = 0
+    for b in std.bytes.of_str(s) {
+        // A byte that does not go on a character starts one.
+        if b < 128u8 || b >= 192u8 {
+            if count == n { break }
+            count += 1
+        }
+        out.push_byte(b)
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The first three lines of what git said, at most 400 characters.
+priv fn git_message(e: gasho.proc.RunError) -> str {
+    let text = if gasho.js.trim(e.stderr).is_empty() { e.message.clone() } else { e.stderr.clone() }
+    let lines = gasho.js.trim(text).split("\n")
+    let first: Vec<str> = []
+    for i in 0..lines.len() {
+        if i < 3 { first.push(lines[i].clone()) }
+    }
+    take_chars(std.text.join(first, " "), 400u64)
+}
+
+/// A worktree made for a subtask (daemon/orchestration/delegate.rs).
+pub struct AddedWorktree {
+    pub worktree: RemovableWorktree
+    /// The folder in it that stands for the one it was made from.
+    pub cwd: str
+    /// The commit it was made at.
+    pub base: str
+}
+
+priv fn file_name_of(p: str) -> Option<str> {
+    let parts = gasho.util.components(p)
+    if parts.is_empty() { .None } else { .Some(parts[parts.len() - 1].clone()) }
+}
+
+priv fn parent_of(p: str) -> Option<str> {
+    if gasho.util.components(p).is_empty() { .None } else { .Some(gasho.util.parent(p)) }
+}
+
+/// Makes a worktree `name` of the repository of `cwd`, on a new branch of the same name, at the commit `at` or else the
+/// one checked out there: in `<repository>-worktrees` beside the repository, or beside `cwd`'s own worktree when that is
+/// in such a folder. The hooks of the repository are not run.
+pub fn add_worktree(cwd: str, name: str, at: Option<str>) -> Result<AddedWorktree, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    // The superproject of a submodule: beside the submodule itself, the worktree would be a new file of it.
+    let asked: Vec<str> = ["rev-parse".clone(), "--show-toplevel".clone(), "--show-prefix".clone(), "--show-superproject-working-tree".clone()]
+    let out = match git_ok(cwd, asked) {
+        .Some(s) => s
+        .None => { return .Err("このフォルダーは git のリポジトリではないため、worktree を作れません。".clone()) }
+    }
+    let lines = lines_of(out)
+    let top: str = if lines.len() > 0 { lines[0].clone() } else { "".clone() }
+    let inside: str = if lines.len() > 1 { lines[1].clone() } else { "".clone() }
+    let outer: str = if lines.len() > 2 { lines[2].clone() } else { top.clone() }
+    let commit: str = match at { .Some(a) => a.clone(), .None => "HEAD".clone() }
+    let base = match git_ok(cwd, ["rev-parse".clone(), "--verify".clone(), "--quiet".clone(), commit]) {
+        .Some(s) => gasho.js.trim(s)
+        .None => { return .Err("このリポジトリにはまだコミットがないため、worktree を作れません。".clone()) }
+    }
+    let beside: Option<str> = match parent_of(top) {
+        .Some(p) => match file_name_of(p) {
+            .Some(n) => if n.ends_with("-worktrees") { .Some(p.clone()) } else { .None }
+            .None => .None
+        }
+        .None => .None
+    }
+    let folder: Option<str> = match beside {
+        .Some(p) => .Some(p.clone())
+        .None => match parent_of(outer) {
+            .Some(p) => match file_name_of(top) {
+                .Some(own) => .Some(gasho.util.join(p, "$own-worktrees"))
+                .None => .None
+            }
+            .None => .None
+        }
+    }
+    let folder = match folder { .Some(f) => f, .None => { return .Err("worktree を置く場所がありません：$top") } }
+    let path = gasho.util.join(folder, name)
+    let args: Vec<str> = ["-c".clone(), "core.hooksPath=/dev/null".clone(), "worktree".clone(), "add".clone(), "--quiet".clone(), "-b".clone(), name.clone(), path.clone(), base.clone()]
+    match try git(cwd, args, FILES_TIMEOUT_MS) {
+        .Ok(_) => {}
+        .Err(e) => { return .Err("worktree を作れませんでした：${git_message(e)}") }
+    }
+    // As Rust's PathBuf::join keeps the string: a trailing "/" after what git says, and alone when at the top.
+    let same = "$path/$inside"
+    let stands: str = if gasho.fsx.is_dir(same) { same.clone() } else { path.clone() }
+    .Ok(AddedWorktree {
+        cwd: stands
+        worktree: RemovableWorktree { path: path.clone(), repo: top.clone(), branch: .Some(name.clone()) }
+        base: move base
+    })
+}
+
+/// How many uncommitted changes are listed.
+const UNCOMMITTED_SHOWN: u64 = 20u64
+
+/// Lists each uncommitted change. No program that the repository's settings name to watch the files is run.
+priv fn status_args() -> Vec<str> {
+    ["-c".clone(), "core.fsmonitor=false".clone(), "-c".clone(), "core.quotePath=false".clone(), "status".clone(), "--porcelain".clone(), "--untracked-files=all".clone()]
+}
+
+/// The first of `changes`, and how many more there are.
+priv fn first_of(move changes: Vec<str>) -> Vec<str> {
+    let lines = move changes
+    if lines.len() > UNCOMMITTED_SHOWN {
+        let over = lines.len() - UNCOMMITTED_SHOWN
+        lines.truncate(UNCOMMITTED_SHOWN)
+        lines.push("… ほか $over 件")
+    }
+    lines
+}
+
+/// The uncommitted changes in the worktree of `cwd`, which one that add_worktree makes at its commit does not have: the
+/// lines of `git status --porcelain`, with each untracked file, and how many more there are.
+pub fn uncommitted(cwd: str) -> Result<Vec<str>, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match try git(cwd, status_args(), QUICK_MS) {
+        .Ok(out) => .Ok(first_of(lines_of(out)))
+        .Err(e) => .Err(git_message(e))
+    }
+}
+
+/// The uncommitted changes of a worktree as a commit, for add_worktree.
+pub struct Carried {
+    /// Its parent is the commit checked out there, which it is itself when there is nothing to carry.
+    pub commit: str
+    /// What it does not have, as `uncommitted` lists it: the changes in submodules and in other repositories inside.
+    pub left: Vec<str>
+}
+
+/// Makes a commit of the uncommitted changes in the worktree of `cwd`, with its untracked files and without its ignored
+/// ones. The files, the index, the branches and the stash there stay as they are: it is made with a copy of the index,
+/// and is on no branch.
+pub fn carry_uncommitted(cwd: str) -> Result<Carried, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let random: Vec<u8> = try { std.sys.Random.bytes(8u64)? } catch { _ => Vec.filled<u8>(8, 0) }
+    let scratch = gasho.util.join(gasho.util.tmp_dir(), "gasho-index-${std.enc.hex_str(random.view_of())}")
+    let carried = carry_with(cwd, scratch)
+    let _ = try std.sys.Fs.remove_tree(scratch)
+    carried
+}
+
+priv fn carry_with(cwd: str, scratch: str) -> Result<Carried, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let asked: Vec<str> = ["rev-parse".clone(), "--show-toplevel".clone(), "--git-path".clone(), "index".clone(), "HEAD".clone(), "HEAD^{tree}".clone()]
+    let out = match try git(cwd, asked, QUICK_MS) {
+        .Ok(s) => s.clone()
+        .Err(e) => { return .Err(git_message(e)) }
+    }
+    let lines = lines_of(out)
+    if lines.len() != 4 { return .Err("git rev-parse の答えを読めませんでした：$out") }
+    let top = lines[0].clone()
+    let index = lines[1].clone()
+    let head = lines[2].clone()
+    let tree = lines[3].clone()
+    let copy = gasho.util.join(scratch, "index")
+    match try std.sys.Fs.create_dir_mode(scratch, 0o700u32) {
+        .Ok(_) => {}
+        .Err(e) => { return .Err("index を写せませんでした：${gasho.fsx.rust_error(e.kind)}") }
+    }
+    match try copy_index(gasho.util.join(cwd, index), copy) {
+        .Ok(_) => {}
+        .Err(e) => { return .Err("index を写せませんでした：${gasho.fsx.rust_error(e.kind)}") }
+    }
+    match copied_git(top, copy, ["add".clone(), "--update".clone()], .None) {
+        .Ok(_) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let untracked = match copied_git(top, copy, ["ls-files".clone(), "-z".clone(), "--others".clone(), "--exclude-standard".clone()], .None) {
+        .Ok(s) => s.clone()
+        .Err(e) => { return .Err(e) }
+    }
+    // Another repository inside is listed as a folder. `git add --all` would take it for a submodule.
+    let files = std.bytes.Bytes.new()
+    for f in untracked.split("\u{0}") {
+        if f.is_empty() || f.ends_with("/") { continue }
+        files.push_str(f)
+        files.push_byte(0u8)
+    }
+    let input: Vec<u8> = []
+    for b in files.view_of() { input.push(b) }
+    match copied_git(top, copy, ["update-index".clone(), "--add".clone(), "--remove".clone(), "-z".clone(), "--stdin".clone()], .Some(move input)) {
+        .Ok(_) => {}
+        .Err(e) => { return .Err(e) }
+    }
+    let now = match copied_git(top, copy, ["write-tree".clone()], .None) {
+        .Ok(s) => gasho.js.trim(s)
+        .Err(e) => { return .Err(e) }
+    }
+    let commit = if now == tree {
+        head.clone()
+    } else {
+        let message = "任せたときの、コミットしていない変更（Gasho）"
+        match copied_git(top, copy, ["commit-tree".clone(), now.clone(), "-p".clone(), head.clone(), "-m".clone(), message.clone()], .None) {
+            .Ok(s) => gasho.js.trim(s)
+            .Err(e) => { return .Err(e) }
+        }
+    }
+    // What still differs from the index that has all of it.
+    let status = match copied_git(top, copy, status_args(), .None) {
+        .Ok(s) => s.clone()
+        .Err(e) => { return .Err(e) }
+    }
+    let left: Vec<str> = []
+    for l in lines_of(status) {
+        let b = std.bytes.of_str(l)
+        if !(b.len() > 1 && b[1] == ' ') { left.push(l.clone()) }
+    }
+    .Ok(Carried { commit: commit, left: first_of(move left) })
+}
+
+/// git on the copy of the index, as the Gasho user, with no programs of the repository's settings.
+priv fn copied_git(top: str, index: str, args: Vec<str>, move stdin: Option<Vec<u8>>) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let all: Vec<str> = ["-c".clone(), "core.fsmonitor=false".clone(), "-c".clone(), "core.hooksPath=/dev/null".clone()]
+    for a in args { all.push(a.clone()) }
+    let env: Vec<str> = ["GIT_INDEX_FILE=$index", "GIT_AUTHOR_NAME=Gasho".clone(), "GIT_AUTHOR_EMAIL=gasho@localhost".clone(), "GIT_COMMITTER_NAME=Gasho".clone(), "GIT_COMMITTER_EMAIL=gasho@localhost".clone()]
+    match try git_with(top, all, FILES_TIMEOUT_MS, env, move stdin) {
+        .Ok(s) => .Ok(s.clone())
+        .Err(e) => .Err(git_message(e))
+    }
+}
+
+/// Copies the index `from`, if there is one, with its time: git takes a file changed since that for one that may differ,
+/// and by a later one would miss a change made just after the index was written.
+priv fn copy_index(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = match try std.sys.Fs.read(from) {
+        .Ok(d) => move d
+        .Err(e) => {
+            if e.kind == .NotFound { return }
+            fail e
+        }
+    }
+    let time = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(from))?.modified
+    std.sys.Fs.write(to, data)?
+    std.sys.Fs.set_times(to, .Omit, .At { value: time })?
+}
+
+/// What was done in a subtask's worktree, in short: the first of each, and how many there are.
+pub struct Changes {
+    /// None when no branch is checked out.
+    pub branch: Option<str>
+    /// `git log --oneline`, the latest first.
+    pub commits: Vec<str>
+    /// `git diff --stat` from the start to the files as they are now.
+    pub diff_stat: Vec<str>
+    /// `git status --porcelain`: what is not committed.
+    pub uncommitted: Vec<str>
+}
+
+/// As serde writes it (camelCase).
+pub fn Changes.write(c: Changes) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("branch", match c.branch { .Some(b) => gasho.json.text(b), .None => .Null })
+    o.set("commits", strings(c.commits))
+    o.set("diffStat", strings(c.diff_stat))
+    o.set("uncommitted", strings(c.uncommitted))
+    o
+}
+
+priv fn strings(v: Vec<str>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = []
+    for s in v { out.push(gasho.json.text(s)) }
+    .Arr(move out)
+}
+
+/// How many lines of each of Changes are given.
+const CHANGES_SHOWN: u64 = 30u64
+const CHANGES_TIMEOUT_MS: u64 = 8000u64
+
+priv fn changed_lines(top: str, args: Vec<str>) -> Result<Vec<str>, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let all: Vec<str> = ["-c".clone(), "core.fsmonitor=false".clone(), "-c".clone(), "core.quotePath=false".clone()]
+    for a in args { all.push(a.clone()) }
+    let out = match try git(top, all, CHANGES_TIMEOUT_MS) {
+        .Ok(s) => s.clone()
+        .Err(e) => { return .Err("変更を読めませんでした：${git_message(e)}") }
+    }
+    let lines = lines_of(out)
+    // The last line of a diffstat is its total.
+    let total: Option<str> = lines.try_pop()
+    if lines.len() > CHANGES_SHOWN {
+        let over = lines.len() - CHANGES_SHOWN
+        lines.truncate(CHANGES_SHOWN)
+        lines.push("… ほか $over 行")
+    }
+    if total is .Some(t) { lines.push(t.clone()) }
+    .Ok(move lines)
+}
+
+/// What was changed in the worktree `top` since its commit `base`. No program that the repository's settings name to
+/// watch the files or to compare them is run.
+pub fn changes_since(top: str, base: str) -> Result<Changes, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let branch: Option<str> = match try git(top, ["symbolic-ref".clone(), "--quiet".clone(), "--short".clone(), "HEAD".clone()], CHANGES_TIMEOUT_MS) {
+        .Ok(s) => .Some(gasho.js.trim(s))
+        .Err(_) => .None
+    }
+    let commits = changed_lines(top, ["log".clone(), "--oneline".clone(), "--no-decorate".clone(), "$base..HEAD"])
+    let diff = changed_lines(top, ["diff".clone(), "--stat=100".clone(), "--no-color".clone(), "--no-ext-diff".clone(), "--no-textconv".clone(), "--ignore-submodules=all".clone(), base.clone()])
+    let status = changed_lines(top, ["status".clone(), "--porcelain".clone(), "--ignore-submodules=all".clone()])
+    let commits = match commits { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let diff = match diff { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    let status = match status { .Ok(v) => v, .Err(e) => { return .Err(e) } }
+    .Ok(Changes { branch: move branch, commits: move commits, diff_stat: move diff, uncommitted: move status })
+}
+
+/// Removes the worktree (`git worktree remove`; with `force`, also with changes, and when locked), then, with
+/// `delete_branch`, its branch (`git branch -D`: a branch merged by squashing is not merged as git sees it). A branch
+/// that cannot be deleted leaves a warning: the worktree is gone by then.
+pub fn remove_worktree(w: RemovableWorktree, force: bool, delete_branch: bool) -> Result<Option<str>, str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
     let args: Vec<str> = ["worktree".clone(), "remove".clone()]
     if force {
         args.push("--force".clone())
         args.push("--force".clone())
     }
     args.push(w.path.clone())
-    if git(w.repo, args, FILES_TIMEOUT_MS) is .Err(e) { return .Err("git worktree remove が失敗しました：$e") }
-    let branch = match w.branch { .Some(b) => b.clone(), .None => { return .Ok(.None) } }
+    match try git(w.repo, args, FILES_TIMEOUT_MS) {
+        .Ok(_) => {}
+        .Err(e) => { return .Err("git worktree remove が失敗しました：${git_message(e)}") }
+    }
     if !delete_branch { return .Ok(.None) }
-    match git(w.repo, ["branch".clone(), "-D".clone(), branch.clone()], QUICK_MS) {
+    let branch = match w.branch { .Some(b) => b.clone(), .None => { return .Ok(.None) } }
+    match try git(w.repo, ["branch".clone(), "-D".clone(), branch.clone()], QUICK_MS) {
         .Ok(_) => .Ok(.None)
-        .Err(e) => .Ok(.Some("worktree は削除しましたが、ブランチ $branch は削除できませんでした：$e"))
+        .Err(e) => .Ok(.Some("worktree は削除しましたが、ブランチ $branch は削除できませんでした：${git_message(e)}"))
     }
 }

@@ -1,0 +1,486 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// git, GitHub and files as the daemon answers them (daemon/conversation/tests.rs, reads.rs, daemon.rs), with the helpers
+// of sessions_tests.blood: the test is the main loop.
+
+namespace gasho.daemon.sessions
+
+priv const NOT_SHOWN_SAID: str = "\"この会話で Claude が送ったファイルでも、添付したファイルでも、セッションのフォルダーの中のファイルでもありません。\""
+priv const MISSING_SAID: str = "\"ファイルがありません（消されたか、移された）。\""
+priv const PLAIN_SAID: str = "\"ふつうのファイルではありません。\""
+
+/// The `media` reply to a media.get of `path` from `offset`, as the Gasho server asks for it.
+priv fn media_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str, offset: i64) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let from = mark(d)
+    let p = gasho.json.write(gasho.json.text(path))
+    ask(mut d, mut l, "{\"type\":\"media.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",\"path\":$p,\"offset\":$offset,\"length\":1048576}")
+    wait_one(mut d, mut l, from, "media")
+}
+
+/// "size type" of the whole of a file read part by part, and whether it is `want`.
+priv fn whole_of(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str, want: Vec<u8>) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let got: Vec<u8> = []
+    let mime = "".clone()
+    loop {
+        let m = media_of(mut d, mut l, path, got.len().to_i64())
+        if at(m, "media") == "null" { return "not read: ${at(m, "error")}" }
+        mime = at(m, "media.mime")
+        let data = at(m, "media.data")
+        let part: Vec<u8> = try { std.enc.base64_decode_vec(std.bytes.of_str(data[1..(data.len() - 1)]), .Standard)? } catch { _ => Vec.new() }
+        for b in part { got.push(b) }
+        let told: Option<i64> = try std.num.parse_i64(at(m, "media.size"))
+        let size = told ?? 0i64
+        if part.is_empty() || got.len().to_i64() >= size { break }
+    }
+    let same = got.len() == want.len()
+    if same {
+        for i in 0..got.len() {
+            if got[i] != want[i] { same = false }
+        }
+    }
+    "$mime ${if same { "same" } else { "different" }}"
+}
+
+priv fn bytes_vec(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(s) { out.push(b) }
+    out
+}
+
+/// The PNG signature.
+priv fn png_bytes() -> Vec<u8> {
+    let out: Vec<u8> = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8]
+    out
+}
+
+priv fn patterned(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..n { out.push(((i * 7) % 251).to_u8()) }
+    out
+}
+
+/// "media error notFound" of a reply.
+priv fn media_refused_of(m: gasho.json.Value) -> str {
+    "${at(m, "media")} ${at(m, "error")} ${at(m, "notFound")}"
+}
+
+priv fn mkfifo(path: str) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let made = match try gasho.proc.run("mkfifo", [path.clone()], gasho.proc.Run {}) { .Ok(_) => true, .Err(_) => false }
+    assert made
+}
+
+priv fn link(to: str, at_path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.symlink(to, at_path)? } catch { _ => {} }
+}
+
+priv fn test_folder() -> std.test.TempDir needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-dfiles-")?
+}
+
+/// s1 in `cwd`, tracked and followed, the first refresh taken as done.
+priv fn following_in(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, cwd: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    track(mut d, "s1", cwd)
+    d.sessions.refreshed = true
+    follow_now(mut d, mut l, "s1")
+}
+
+priv fn sent_call(cwd: str, files: str) -> str {
+    "{\"type\":\"assistant\",\"cwd\":\"$cwd\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"f1\",\"name\":\"SendUserFile\",\"input\":{\"files\":[$files]}}]}}\n"
+}
+
+// Rust: daemon::conversation::tests::any_file_claude_sent_is_read_whole_and_no_other
+test "any file Claude sent is read whole, and no other" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let work = "$dir/work"
+        let scratchpad = "$dir/scratchpad"
+        make_dirs("$dir/claude/projects/p")
+        make_dirs(work)
+        make_dirs(scratchpad)
+        // A zip of more than one part, and a few smaller files.
+        let zip = patterned(2097152u64 + 123u64)
+        let pdf = bytes_vec("%PDF-1.7\n%\u{e2}\u{e3}\n")
+        let csv = bytes_vec("名前,数\nあ,1\n")
+        let png = png_bytes()
+        std.sys.Fs.write("$work/a.zip", zip)?
+        std.sys.Fs.write("$work/b.pdf", pdf)?
+        std.sys.Fs.write("$work/c.csv", csv)?
+        std.sys.Fs.write("$work/shot.png", png)?
+        // Claude sends files from anywhere: its scratchpad is out of the session's folder.
+        write_text("$scratchpad/sent.zip", "PK")?
+        write_text("$scratchpad/secret.txt", "x")?
+        link("$scratchpad/sent.zip", "$work/latest.zip")
+        write_text("$dir/claude/projects/p/s1.jsonl", sent_call(work, "\"a.zip\",\"b.pdf\",\"$work/c.csv\",\"shot.png\",\"$scratchpad/sent.zip\",\"latest.zip\""))?
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        following_in(mut d, mut l, work)
+        assert whole_of(mut d, mut l, "$work/a.zip", zip) == "\"application/octet-stream\" same"
+        assert whole_of(mut d, mut l, "$work/b.pdf", pdf) == "\"application/octet-stream\" same"
+        assert whole_of(mut d, mut l, "$work/c.csv", csv) == "\"application/octet-stream\" same"
+        assert whole_of(mut d, mut l, "$work/shot.png", png) == "\"image/png\" same"
+        // Out of the session's folder, and by a link there that points out of it.
+        assert whole_of(mut d, mut l, "$scratchpad/sent.zip", bytes_vec("PK")) == "\"application/octet-stream\" same"
+        assert whole_of(mut d, mut l, "$work/latest.zip", bytes_vec("PK")) == "\"application/octet-stream\" same"
+        // A file the conversation did not send is not read, though it is next to one it sent.
+        let m = media_of(mut d, mut l, "$scratchpad/secret.txt", 0i64)
+        assert at(m, "media") == "null" && at(m, "error") == NOT_SHOWN_SAID
+        close_loop(move l)
+    }
+}
+
+// Rust: daemon::conversation::tests::a_file_in_the_sessions_folder_is_read_part_by_part
+test "a file in the session's folder is read part by part" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let work = "$dir/work"
+        make_dirs("$work/out")
+        // More than one part.
+        let zip = patterned(1048576u64 + 123u64)
+        std.sys.Fs.write("$work/out/資料 1.zip", zip)?
+        link("out", "$work/latest")
+        // An image kept by another name, as some tools keep the files of a folder.
+        std.sys.Fs.write("$work/out/3f2a", png_bytes())?
+        link("3f2a", "$work/out/logo.png")
+        // A session started in a folder by a link to it, as one in /tmp is on macOS.
+        link(work, "$dir/linked")
+        for pair in [(work.clone(), "$dir/linked"), ("$dir/linked", work.clone())] {
+            let (cwd, other) = pair
+            let d = daemon(dir, "/bin/false")
+            let l = open_loop()?
+            following_in(mut d, mut l, cwd)
+            // By its own path, by a link that stays in the folder, and by the folder's other path.
+            for path in ["$cwd/out/資料 1.zip", "$cwd/latest/資料 1.zip", "$other/out/資料 1.zip"] {
+                assert whole_of(mut d, mut l, path, zip) == "\"application/octet-stream\" same"
+                let m = media_of(mut d, mut l, path, 1048576i64)
+                assert at(m, "media.size") == "1048699" && at(m, "media.offset") == "1048576"
+                assert at(m, "media.mtime") != "0" && at(m, "media.mtime") != "null"
+            }
+            // By the name asked for.
+            assert whole_of(mut d, mut l, "$cwd/out/logo.png", png_bytes()) == "\"image/png\" same"
+            close_loop(move l)
+        }
+    }
+}
+
+// Rust: daemon::conversation::tests::a_file_is_read_or_refused_before_the_gasho_server_gives_up_on_a_first_refresh_that_does_not_end
+test "a file is read or refused before the Gasho server gives up on a first refresh that does not end" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let work = "$dir/work"
+        let attached = "$dir/attachments/s1"
+        make_dirs(work)
+        make_dirs(attached)
+        write_text("$work/a.zip", "PK")?
+        write_text("$attached/a.zip", "PK")?
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        // No refresh runs. It had the id s0 before /clear, by which the Gasho server goes on asking.
+        d.sessions.managed.add(gasho.managed.ManagedSession { session_id: "s1".clone(), name: "s1".clone(), cwd: work.clone(), terminal: "t1".clone(), previous_ids: .Some(["s0".clone()]) })
+        for row in [("s1".clone(), attached.clone()), ("s1".clone(), work.clone()), ("s0".clone(), work.clone())] {
+            let (session, folder) = row
+            let from = mark(d)
+            let started = std.sys.Clock.now()
+            ask(mut d, mut l, "{\"type\":\"media.get\",\"requestId\":\"r\",\"sessionId\":\"$session\",\"path\":\"$folder/a.zip\",\"offset\":0,\"length\":2}")
+            let m = wait_one(mut d, mut l, from, "media")
+            assert at(m, "media.size") == "2"
+            assert (std.sys.Clock.now() - started) / 1000000u64 < FIRST_REFRESH_WAIT_MS
+        }
+        // One not known is answered after the wait, before the Gasho server gives up (15 s).
+        let from = mark(d)
+        let started = std.sys.Clock.now()
+        ask(mut d, mut l, "{\"type\":\"media.get\",\"requestId\":\"r\",\"sessionId\":\"s2\",\"path\":\"$work/a.zip\",\"offset\":0,\"length\":2}")
+        let m = wait_long(mut d, mut l, from, "media")
+        assert at(m, "notFound") == "true"
+        let waited = (std.sys.Clock.now() - started) / 1000000u64
+        assert waited >= FIRST_REFRESH_WAIT_MS && waited < 15000u64
+        // One the refresh comes to meanwhile: its folder is known.
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"media.get\",\"requestId\":\"r\",\"sessionId\":\"s3\",\"path\":\"$work/a.zip\",\"offset\":0,\"length\":2}")
+        track(mut d, "s3", work)
+        let m = wait_long(mut d, mut l, from, "media")
+        assert at(m, "media.size") == "2"
+        close_loop(move l)
+    }
+}
+
+/// As wait_one, for longer than the first refresh is waited for.
+priv fn wait_long(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, from: u64, kind: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    for _ in 0..300u64 {
+        let found = since(d, from, kind)
+        if !found.is_empty() { return found[0].clone() }
+        pump(mut d, mut l, 50u64)
+    }
+    .Null
+}
+
+// Rust: daemon::conversation::tests::nothing_out_of_the_sessions_folder_is_read
+test "nothing out of the session's folder is read" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let work = "$dir/work"
+        make_dirs("$work/sub")
+        // The name of the second begins with the name of the session's folder.
+        for folder in ["outside".clone(), "work-old".clone()] {
+            make_dirs("$dir/$folder")
+            write_text("$dir/$folder/a.zip", "PK")?
+        }
+        link("$dir/outside/a.zip", "$work/file-link.zip")
+        link("$dir/outside", "$work/folder-link")
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        following_in(mut d, mut l, work)
+        for path in ["$dir/outside/a.zip", "$dir/work-old/a.zip", "$work/../outside/a.zip", "$work/sub/../../outside/a.zip", "$work/file-link.zip", "$work/folder-link/a.zip", "$dir/outside/gone.zip"] {
+            assert media_refused_of(media_of(mut d, mut l, path, 0i64)) == "null $NOT_SHOWN_SAID null"
+        }
+        close_loop(move l)
+    }
+}
+
+// Rust: daemon::conversation::tests::a_file_gone_from_the_sessions_folder_is_not_found_and_a_folder_or_a_fifo_in_it_is_refused
+test "a file gone from the session's folder is not found, and a folder or a FIFO in it is refused" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let work = "$dir/work"
+        make_dirs("$work/sub")
+        mkfifo("$work/pipe.zip")
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        following_in(mut d, mut l, work)
+        assert media_refused_of(media_of(mut d, mut l, "$work/gone.zip", 0i64)) == "null $MISSING_SAID true"
+        for name in ["sub".clone(), "pipe.zip".clone()] {
+            assert media_refused_of(media_of(mut d, mut l, "$work/$name", 0i64)) == "null $PLAIN_SAID null"
+        }
+        // The session's folder itself.
+        assert at(media_of(mut d, mut l, work, 0i64), "media") == "null"
+        close_loop(move l)
+    }
+}
+
+// Rust: daemon::conversation::tests::a_file_attached_in_the_conversation_is_read_from_the_sessions_attachment_folders_only
+test "a file attached in the conversation is read from the session's attachment folders only" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let work = "$dir/work"
+        let attachments = "$dir/attachments"
+        make_dirs("$dir/claude/projects/p")
+        make_dirs(work)
+        // s1 had the id s0 before /clear; s2 is another session.
+        for id in ["s0".clone(), "s1".clone(), "s2".clone()] { make_dirs("$attachments/$id") }
+        let png = png_bytes()
+        let shot = "$attachments/s1/20261208T090000-1-shot.png"
+        let old = "$attachments/s0/20261207T090000-1-old.png"
+        std.sys.Fs.write(shot, png)?
+        std.sys.Fs.write(old, png)?
+        std.sys.Fs.write("$attachments/s2/20261208T090000-1-other.png", png)?
+        let secret = "$dir/secret.png"
+        std.sys.Fs.write(secret, png)?
+        link(secret, "$attachments/s1/link.png")
+        link("$attachments/s2", "$attachments/s1/sub")
+        write_text("$dir/claude/projects/p/s1.jsonl", "{\"type\":\"user\",\"cwd\":\"$work\",\"message\":{\"content\":\"見て\\n\\n@$shot \"}}\n")?
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        d.sessions.managed.add(gasho.managed.ManagedSession { session_id: "s1".clone(), name: "s1".clone(), cwd: work.clone(), terminal: "t1".clone(), previous_ids: .Some(["s0".clone()]) })
+        following_in(mut d, mut l, work)
+        for path in [shot.clone(), old.clone()] {
+            assert whole_of(mut d, mut l, path, png) == "\"image/png\" same"
+        }
+        // Another session's, one out of the folders, and those a ".." or a link takes out of them.
+        for path in ["$attachments/s2/20261208T090000-1-other.png", secret.clone(), "$attachments/s1/../s2/20261208T090000-1-other.png", "$attachments/s1/link.png", "$attachments/s1/sub/20261208T090000-1-other.png"] {
+            assert media_refused_of(media_of(mut d, mut l, path, 0i64)) == "null $NOT_SHOWN_SAID null"
+        }
+        assert media_refused_of(media_of(mut d, mut l, "$attachments/s1/gone.png", 0i64)) == "null $MISSING_SAID true"
+        close_loop(move l)
+    }
+}
+
+// Rust: daemon::conversation::tests::a_fifo_claude_sent_is_not_waited_for
+test "a FIFO Claude sent is not waited for" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let work = "$dir/work"
+        make_dirs("$dir/claude/projects/p")
+        make_dirs(work)
+        // FIFOs with the name of an image and with none: opening one would wait for a writer.
+        mkfifo("$work/x.png")
+        mkfifo("$work/noext")
+        std.sys.Fs.write("$work/shot.png", png_bytes())?
+        write_text("$dir/claude/projects/p/s1.jsonl", sent_call(work, "\"x.png\",\"noext\",\"shot.png\""))?
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        following_in(mut d, mut l, work)
+        for name in ["x.png".clone(), "noext".clone()] {
+            assert media_refused_of(media_of(mut d, mut l, "$work/$name", 0i64)) == "null $PLAIN_SAID null"
+        }
+        assert whole_of(mut d, mut l, "$work/shot.png", png_bytes()) == "\"image/png\" same"
+        close_loop(move l)
+    }
+}
+
+// Rust: daemon::conversation::tests::a_file_of_the_sessions_folder_is_read_in_the_encoding_that_file_get_asks_for
+// Rust: files::a_large_text_whose_encoding_is_told_does_not_hold_the_rest_up
+test "a file of the session's folder is read, off the main loop, in the encoding that file.get asks for" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let work = "$dir/work"
+        make_dirs(work)
+        // "日本語" in Shift_JIS.
+        let sjis: Vec<u8> = [0x93u8, 0xfau8, 0x96u8, 0x7bu8, 0x8cu8, 0xeau8]
+        std.sys.Fs.write("$work/sjis.txt", sjis)?
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        track(mut d, "s1", work)
+        d.sessions.refreshed = true
+        let from = mark(d)
+        emit_capabilities(mut d)
+        assert at(since(d, from, "capabilities")[0], "canReadFileEncodings") == "true"
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"file.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",\"path\":\"sjis.txt\",\"encoding\":\"auto\"}")
+        // Read and told on a thread: the loop goes on.
+        assert since(d, from, "file").is_empty()
+        let file = wait_one(mut d, mut l, from, "file")
+        assert at(file, "file.text") == "\"日本語\"" && at(file, "file.encoding") == "\"Shift_JIS\""
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"file.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",\"path\":\"sjis.txt\"}")
+        let file = wait_one(mut d, mut l, from, "file")
+        assert at(file, "file.binary") == "true" && at(file, "file.encoding") == "null"
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"file.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",\"path\":\"sjis.txt\",\"encoding\":\"latin1\"}")
+        let file = wait_one(mut d, mut l, from, "file")
+        assert at(file, "file") == "null" && at(file, "error") == "\"この文字コードでは読めません：latin1\""
+        close_loop(move l)
+    }
+}
+
+// Rust: daemon::reads::tests::github_s_issues_and_pull_requests_are_read_and_said
+test "GitHub's issues and pull requests are read and said" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let gh = "$dir/gh"
+        gasho.testhost.write_program(gh, "#!/bin/sh\necho '{\"data\":{\"r0\":{\"n7\":{\"__typename\":\"Issue\",\"title\":\"t\",\"url\":\"https://github.com/o/r/issues/7\",\"issueState\":\"OPEN\",\"createdAt\":\"2026-12-20T00:00:00Z\",\"author\":null,\"labels\":{\"nodes\":[]},\"comments\":{\"totalCount\":0},\"subIssuesSummary\":{\"total\":0,\"completed\":0}}}}}'\n")
+        let d = daemon(dir, "/bin/false")
+        d.cfg.gh_bin = gh.clone()
+        let l = open_loop()?
+        let from = mark(d)
+        emit_capabilities(mut d)
+        assert at(since(d, from, "capabilities")[0], "canReadGitHubRefs") == "true"
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"github.refs\",\"requestId\":\"g\",\"refs\":[{\"owner\":\"o\",\"repo\":\"r\",\"number\":7}]}")
+        let m = wait_one(mut d, mut l, from, "command.result")
+        assert at(m, "requestId") == "\"g\"" && at(m, "result.ok") == "true"
+        assert at(m, "result.githubRefs.0.number") == "7"
+        assert at(m, "result.githubRefs.0.item.kind") == "\"issue\""
+        assert at(m, "result.githubRefs.0.item.state") == "\"open\""
+        assert at(m, "result.githubRefs.0.item.author") == "null"
+        assert at(m, "result.githubRefs.0.item.subIssues.completed") == "0" && at(m, "result.githubRefs.0.item.subIssues.total") == "0"
+        close_loop(move l)
+    }
+}
+
+// Rust: daemon::tests::a_periodic_read_of_the_repositories_is_skipped_while_the_last_one_runs
+test "a periodic read of the repositories is skipped while the last one runs" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        gasho.daemon.files.refresh_repos(mut d, mut l, false, .None)
+        assert d.files.periodic && d.files.repos_read == 1u64
+        for i in 0..3 { gasho.daemon.files.refresh_repos(mut d, mut l, false, .None) }
+        assert d.files.repos_read == 1u64
+        for _ in 0..100u64 {
+            if !d.files.periodic { break }
+            pump(mut d, mut l, 50u64)
+        }
+        assert !d.files.periodic
+        gasho.daemon.files.refresh_repos(mut d, mut l, false, .None)
+        assert d.files.repos_read == 2u64
+        for _ in 0..100u64 {
+            if !d.files.periodic { break }
+            pump(mut d, mut l, 50u64)
+        }
+        close_loop(move l)
+    }
+}
+
+/// "ok error" of the answer to a worktree.remove.
+priv fn removal(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, json: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let from = mark(d)
+    ask(mut d, mut l, json)
+    let m = wait_one(mut d, mut l, from, "command.result")
+    "${at(m, "result.ok")} ${at(m, "result.error")}"
+}
+
+// Rust has no test of this at the daemon (the scenarios of conformance that cover it start sessions).
+test "worktree.remove keeps a worktree with changes or a session in it, and removes a clean one" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let t = gasho.worktrees.test_setup(dir)
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        try { write_text("${t.done}/new.txt", "x")? } catch { _ => {} }
+        let asked = "{\"type\":\"worktree.remove\",\"requestId\":\"r\",\"path\":\"${t.done}\"}"
+        assert removal(mut d, mut l, asked).starts_with("false ")
+        assert gasho.fsx.is_dir(t.done)
+        // A session in it that cannot be ended: nothing is removed.
+        track(mut d, "s9", t.wip)
+        let wip = "{\"type\":\"worktree.remove\",\"requestId\":\"r\",\"path\":\"${t.wip}\",\"force\":true}"
+        assert removal(mut d, mut l, wip).contains("worktree は削除していません。")
+        assert gasho.fsx.is_dir(t.wip)
+        // The main worktree is never removed.
+        let main = "{\"type\":\"worktree.remove\",\"requestId\":\"r\",\"path\":\"${t.repo}\",\"force\":true}"
+        assert removal(mut d, mut l, main).starts_with("false ")
+        assert gasho.fsx.is_dir(t.repo)
+        let forced = "{\"type\":\"worktree.remove\",\"requestId\":\"r\",\"path\":\"${t.done}\",\"force\":true}"
+        assert removal(mut d, mut l, forced) == "true null"
+        assert !gasho.fsx.is_dir(t.done)
+        close_loop(move l)
+    }
+}
+
+// As above, for file.write (the part is tested in files_tests.blood of src/files).
+test "file.write writes inside the session's folder only" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let work = "$dir/work"
+        make_dirs(work)
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        track(mut d, "s1", work)
+        d.sessions.refreshed = true
+        for row in [("new.txt".clone(), "true".clone()), ("../out.txt".clone(), "false".clone())] {
+            let (path, ok) = row
+            let from = mark(d)
+            ask(mut d, mut l, "{\"type\":\"file.write\",\"requestId\":\"r\",\"sessionId\":\"s1\",\"path\":\"$path\",\"content\":\"c\",\"create\":true}")
+            let m = wait_one(mut d, mut l, from, "command.result")
+            assert at(m, "result.ok") == ok
+        }
+        assert gasho.fsx.is_file("$work/new.txt")
+        assert !gasho.fsx.is_file("$dir/out.txt")
+        close_loop(move l)
+    }
+}

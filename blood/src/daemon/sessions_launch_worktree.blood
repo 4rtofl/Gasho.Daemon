@@ -175,11 +175,11 @@ pub fn control_remove_worktree_flow(c: Ctx, dir: str, force: bool) -> str needs 
 /// outside any repository by itself).
 pub fn control_name_worktree_flow(dir: str, name: Option<str>) -> str needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     if !dir.starts_with("/") { return gasho.control.failure("フォルダーを絶対パスで指定してください。") }
-    let real = match gasho.worktrees.real(dir) {
-        .Some(p) => move p
-        .None => { return gasho.control.failure("フォルダーがありません：$dir") }
+    let real = match try gasho.fsx.canonical(dir) {
+        .Ok(p) => p.clone()
+        .Err(_) => { return gasho.control.failure("フォルダーがありません：$dir") }
     }
-    let top = match gasho.worktrees.worktree_of(real) { .Some(w) => w.path.clone(), .None => real.clone() }
+    let top = match gasho.git.worktree_of(real) { .Some(w) => w.path.clone(), .None => real.clone() }
     let r = name_worktree_flow(top, name)
     let ok = r.ok
     let v = result_object(r)
@@ -223,11 +223,11 @@ pub fn session_names(d: gasho.daemon.Daemon) -> Vec<(str, str)> {
 }
 
 /// A worktree was removed: what is kept of its folder is forgotten, its name taken away, and the folders read again.
-pub fn worktree_gone(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn worktree_gone(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     forget_folder(mut d, path)
     if d.hub.connected() { spawn_flow(mut d, mut l, Flow.NameWorktree { top: path.clone(), name: .None, to: .Nobody }) }
-    refresh_repos(mut d, true)
-    refresh_folders(mut d)
+    gasho.daemon.files.refresh_repos(mut d, mut l, true, .None)
+    refresh_folders(mut d, mut l)
 }
 
 /// worktree.name is sent to the Gasho server, and waited for. None when it is not connected.

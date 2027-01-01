@@ -1,0 +1,783 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The files of a session's folder, for the Gasho screen (files.rs): the entries of a folder in it, a file's text (or
+/// an image's data), and a text file written back or made. Paths come from the session's folder ("src/app.ts") and
+/// must stay in it once symbolic links are followed: a link that points outside the folder is listed, but neither read
+/// nor written.
+namespace gasho.files
+
+/// Text larger than this is neither sent nor written.
+pub const MAX_TEXT_BYTES: u64 = 1048576u64
+/// Images up to this size are sent, to be shown.
+pub const MAX_IMAGE_BYTES: u64 = 5242880u64
+/// The entries of one folder that are sent at most.
+pub const MAX_ENTRIES: u64 = 2000u64
+const MAX_PATH: u64 = 4096u64
+/// The longest name of a file, in bytes, as file systems count them.
+const MAX_NAME_BYTES: u64 = 255u64
+/// Not listed: Git's own data.
+const HIDDEN: str = ".git"
+/// How much of a file is looked at for a NUL byte, which text files do not hold (as Git does).
+const SNIFF_BYTES: u64 = 8000u64
+/// The `encoding` of a file.get that has the text's own encoding told.
+const AUTO: str = "auto"
+
+/// The encodings file.get reads a text in, by their names in the Encoding Standard.
+priv fn is_known_encoding(name: str) -> bool {
+    name == "UTF-8" || name == "Shift_JIS" || name == "EUC-JP" || name == "UTF-16LE" || name == "UTF-16BE"
+}
+
+/// Images shown as pictures, by their extension. SVG is text, and is opened as text.
+priv fn image_type(rel: str) -> Option<str> {
+    match gasho.config.lower(gasho.sessions.stubs_a.extname(rel)) {
+        ".png" => .Some("image/png".clone())
+        ".jpg" | ".jpeg" => .Some("image/jpeg".clone())
+        ".gif" => .Some("image/gif".clone())
+        ".webp" => .Some("image/webp".clone())
+        ".avif" => .Some("image/avif".clone())
+        ".bmp" => .Some("image/bmp".clone())
+        ".ico" => .Some("image/x-icon".clone())
+        _ => .None
+    }
+}
+
+/// Why something could not be done, for the person who asked. `conflict`: see write_file_at.
+pub struct Failed {
+    pub error: str
+    pub conflict: bool
+}
+
+priv fn refused(error: str) -> Failed {
+    Failed { error: error.clone(), conflict: false }
+}
+
+/// `Math.round(stats.mtimeMs)`.
+pub fn mtime_ms(st: std.sys.Stat) -> i64 {
+    let ns: i64 = st.modified.ns
+    let q = ns / 1000000i64
+    let r = ns % 1000000i64
+    if r < 0i64 {
+        q -= 1i64
+        r += 1000000i64
+    }
+    // Math.round rounds halves up.
+    if r >= 500000i64 { q + 1i64 } else { q }
+}
+
+/// Why `rel` cannot name something inside a session's folder, or None. "" is the folder itself.
+pub fn rel_path_problem(rel: str) -> Option<str> {
+    if gasho.js.utf16_len(rel) > MAX_PATH || rel.contains("\u{0}") {
+        return .Some("パスの指定が正しくありません。".clone())
+    }
+    if rel.is_empty() { return .None }
+    let bad = rel.starts_with("/")
+    for p in rel.split("/") {
+        if p.is_empty() || p == "." || p == ".." { bad = true }
+    }
+    if bad { return .Some("セッションのフォルダーの中のパスを指定してください。".clone()) }
+    .None
+}
+
+priv fn has_control(s: str) -> bool {
+    let cs = s.chars()
+    loop {
+        match cs.next() {
+            .Some(c) => {
+                let u: u32 = c
+                if u < 32u32 || (u >= 127u32 && u <= 159u32) { return true }
+            }
+            .None => { break }
+        }
+    }
+    false
+}
+
+/// Why `name` cannot be the name of a new file, or None.
+pub fn file_name_problem(name: str) -> Option<str> {
+    if name.is_empty() { return .Some("ファイルの名前を入れてください。".clone()) }
+    if name != gasho.js.trim(name) { return .Some("ファイルの名前の前後に空白は使えません。".clone()) }
+    if name == "." || name == ".." || name.contains("/") { return .Some("この名前は使えません。".clone()) }
+    if has_control(name) { return .Some("ファイルの名前に改行や制御文字は使えません。".clone()) }
+    if name.len() > MAX_NAME_BYTES { return .Some("ファイルの名前が長すぎます。".clone()) }
+    .None
+}
+
+/// The name of the path as `rel || "."`.
+priv fn shown(rel: str) -> str {
+    if rel.is_empty() { ".".clone() } else { rel.clone() }
+}
+
+/// Why `rel` could not be reached, in words.
+priv fn access_error(k: std.sys.IoKind, rel: str) -> str {
+    let no = gasho.fsx.errno(k)
+    // ENOENT, ENOTDIR; EACCES, EPERM; ELOOP.
+    if no == 2i32 || no == 20i32 { return "見つかりません：${shown(rel)}" }
+    if no == 13i32 || no == 1i32 { return "読む権限がありません：${shown(rel)}" }
+    if no == 40i32 { return "リンクがループしています：$rel" }
+    "読めませんでした：${gasho.fsx.rust_error(k)}"
+}
+
+/// Why a file could not be written, in words.
+priv fn write_error(k: std.sys.IoKind, rel: str) -> str {
+    let no = gasho.fsx.errno(k)
+    // EACCES, EPERM; EROFS; ENOSPC, EDQUOT; EISDIR.
+    if no == 13i32 || no == 1i32 { return "書き込む権限がありません：$rel" }
+    if no == 30i32 { return "読み取り専用のファイルシステムです：$rel" }
+    if no == 28i32 || no == 122i32 { return "ディスクの空きが足りません。".clone() }
+    if no == 21i32 { return "フォルダーです：$rel" }
+    "保存できませんでした：${gasho.fsx.rust_error(k)}"
+}
+
+struct Place {
+    real: str
+    base: str
+}
+
+/// Where `rel` really is inside the session's folder `root`, with symbolic links followed (`real`), and the
+/// session's folder itself (`base`). Something that is not there, or that is outside the folder, is an error.
+priv fn locate(root: str, rel: str) -> Result<Place, Failed> needs { std.sys.Fs } {
+    if rel_path_problem(rel) is .Some(p) { return .Err(refused(p)) }
+    let base = match try gasho.fsx.canonical(root) {
+        .Ok(b) => b.clone()
+        .Err(_) => { return .Err(refused("セッションのフォルダーがありません：$root")) }
+    }
+    let target = base.clone()
+    for part in rel.split("/") {
+        if !part.is_empty() { target = gasho.util.join(target, part) }
+    }
+    let real = match try gasho.fsx.canonical(target) {
+        .Ok(r) => r.clone()
+        .Err(e) => { return .Err(refused(access_error(e.kind, rel))) }
+    }
+    if !gasho.util.is_inside(real, base) {
+        return .Err(refused("セッションのフォルダーの外を指すリンクは開けません。"))
+    }
+    .Ok(Place { real: real, base: base })
+}
+
+pub fn sha256(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    std.enc.hex_str(digest[0..digest.len()])
+}
+
+/// The first `max` bytes of a file (all of it, when it is smaller).
+priv fn read_up_to(file: str, max: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(file, .Read)?
+    defer std.sys.Fs.close(move fd) catch { _ => {} }
+    let out = std.bytes.Bytes.new()
+    while out.len() < max {
+        let want = if max - out.len() > 65536u64 { 65536u64 } else { max - out.len() }
+        if std.sys.Fs.read_at(fd, out.len(), want, mut out)? == 0 { break }
+    }
+    out
+}
+
+/// Whether the start of `bytes` holds a NUL byte (SNIFF_BYTES).
+priv fn has_nul(bytes: [u8]) -> bool {
+    let n = if bytes.len() > SNIFF_BYTES { SNIFF_BYTES } else { bytes.len() }
+    for i in 0..n {
+        if bytes[i] == 0 { return true }
+    }
+    false
+}
+
+/// What is not UTF-8 in some bytes, as Rust's `utf8_chunks` tells it.
+pub struct Utf8Scan {
+    /// Bytes beyond ASCII that are right.
+    pub beyond_ascii: u64
+    /// Places that are not UTF-8.
+    pub broken: u64
+    /// The only thing that is wrong is a character cut off at the end.
+    pub cut_only: bool
+}
+
+pub fn scan_utf8(bytes: [u8]) -> Utf8Scan {
+    let beyond: u64 = 0
+    let broken: u64 = 0
+    let cut_at_end = false
+    let i: u64 = 0
+    let n = bytes.len()
+    while i < n {
+        let b = bytes[i]
+        if b < 128u8 {
+            i += 1
+            continue
+        }
+        let len: u64 = 0
+        let low: u8 = 128u8
+        let high: u8 = 191u8
+        if b >= 0xc2u8 && b <= 0xdfu8 {
+            len = 2
+        } else if b >= 0xe0u8 && b <= 0xefu8 {
+            len = 3
+            if b == 0xe0u8 { low = 0xa0u8 }
+            if b == 0xedu8 { high = 0x9fu8 }
+        } else if b >= 0xf0u8 && b <= 0xf4u8 {
+            len = 4
+            if b == 0xf0u8 { low = 0x90u8 }
+            if b == 0xf4u8 { high = 0x8fu8 }
+        }
+        if len == 0 {
+            broken += 1
+            cut_at_end = false
+            i += 1
+            continue
+        }
+        let got: u64 = 1
+        while got < len && i + got < n {
+            let c = bytes[i + got]
+            let lo = if got == 1 { low } else { 128u8 }
+            let hi = if got == 1 { high } else { 191u8 }
+            if c < lo || c > hi { break }
+            got += 1
+        }
+        if got == len {
+            beyond += len
+            i += len
+        } else {
+            broken += 1
+            cut_at_end = i + got == n
+            i += got
+        }
+    }
+    Utf8Scan { beyond_ascii: beyond, broken: broken, cut_only: broken == 1 && cut_at_end }
+}
+
+/// The text of a UTF-8 file, its byte order mark kept; None for a binary file or one in another encoding (decode).
+pub fn decode_text(bytes: [u8]) -> Option<str> {
+    if has_nul(bytes) { return .None }
+    if scan_utf8(bytes).broken > 0 { return .None }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// A text of a file, as file.get's `encoding` had it read.
+pub struct Decoded {
+    pub text: str
+    pub encoding: str
+    /// The file is the UTF-8 text told, so that saving it keeps what was not edited.
+    pub utf_8: bool
+}
+
+/// The encoding that file.get's `encoding` names; None to have the text's own told.
+priv fn encoding_asked(name: str) -> Result<Option<str>, Failed> {
+    if name == AUTO { return .Ok(.None) }
+    if is_known_encoding(name) { return .Ok(.Some(name.clone())) }
+    .Err(refused("この文字コードでは読めません：$name"))
+}
+
+priv fn result_bytes(n: u64) -> Vec<u8> needs { gasho.c.C } {
+    let out = Vec.filled<u8>(n, 0)
+    let _ = gasho.c.C.result_copy(mut out)
+    out
+}
+
+struct Read {
+    text: str
+    broken: bool
+}
+
+priv fn decode_in(bytes: [u8], encoding: str) -> Option<Read> needs { gasho.c.C } {
+    let n = gasho.c.C.decode_checked(std.bytes.of_str(encoding), bytes)
+    if n == std.u64.MAX { return .None }
+    let out = result_bytes(n)
+    if out.len() == 0 { return .None }
+    .Some(Read { text: std.text.from_utf8_lossy(out[1..out.len()]), broken: out[0] == '1' })
+}
+
+/// The text of a file read in `encoding`, what is not in it as U+FFFD; or, when it is None, in the encoding the text is
+/// in. None for what is not a text (in that encoding, or in any of the encodings).
+pub fn decode(bytes: [u8], encoding: Option<str>) -> Option<Decoded> needs { gasho.c.C } {
+    let want_utf8 = match encoding { .Some(e) => e == "UTF-8", .None => true }
+    if want_utf8 {
+        if decode_text(bytes) is .Some(text) {
+            return .Some(Decoded { text: text.clone(), encoding: "UTF-8".clone(), utf_8: true })
+        }
+    }
+    let name = "".clone()
+    let sure = true
+    match encoding {
+        .Some(e) => name = e.clone()
+        .None => {
+            let found = match detect(bytes) { .Some(d) => d, .None => { return .None } }
+            name = found.name.clone()
+            sure = found.sure
+        }
+    }
+    let read = match decode_in(bytes, name) { .Some(r) => r, .None => { return .None } }
+    let text = std.bytes.of_str(read.text)
+    let is_text = false
+    if has_only_text(text) {
+        is_text = sure || !read.broken
+    } else {
+        // A text may hold other control characters, as one in UTF-8 may: it is in the encoding, but for its ends, which
+        // may be cut within a character, and a few places.
+        let total: u64 = 0
+        let not_in_it: u64 = 0
+        let trailing: u64 = 0
+        let started = false
+        let cs = read.text.chars()
+        loop {
+            match cs.next() {
+                .Some(c) => {
+                    let u: u32 = c
+                    total += 1
+                    if u == 65533u32 {
+                        if started { trailing += 1 }
+                    } else {
+                        not_in_it += trailing
+                        trailing = 0
+                        started = true
+                    }
+                }
+                .None => { break }
+            }
+        }
+        is_text = sure && !has_nul(text) && not_in_it * 100 <= total
+    }
+    if !is_text { return .None }
+    .Some(Decoded { text: read.text.clone(), encoding: name, utf_8: false })
+}
+
+struct Detected {
+    name: str
+    /// The text has UTF-16's byte order mark.
+    sure: bool
+}
+
+/// The encoding of a text that is not UTF-8, and whether it is sure of it. The guess leans to the Japanese ones, as a
+/// browser's does for a page of `.jp`: a few accented Latin letters (windows-1252) are told to be Shift_JIS's
+/// half-width katakana.
+priv fn detect(bytes: [u8]) -> Option<Detected> needs { gasho.c.C } {
+    if bytes.len() >= 2 && bytes[0] == 0xffu8 && bytes[1] == 0xfeu8 { return .Some(Detected { name: "UTF-16LE".clone(), sure: true }) }
+    if bytes.len() >= 2 && bytes[0] == 0xfeu8 && bytes[1] == 0xffu8 { return .Some(Detected { name: "UTF-16BE".clone(), sure: true }) }
+    // The others have the control characters as the same bytes. The guess is slow: a binary file is told without it.
+    if !has_only_text(bytes) || is_broken_utf_8(bytes) { return .None }
+    let n = gasho.c.C.detect_tld(bytes, std.bytes.of_str("jp"))
+    if n == std.u64.MAX { return .None }
+    let guess = std.text.from_utf8_lossy(result_bytes(n).view_of())
+    if is_known_encoding(guess) { .Some(Detected { name: guess, sure: false }) } else { .None }
+}
+
+/// Whether a text that is not UTF-8 is one broken in a few places, as a log cut within a character: some of these are
+/// right in Shift_JIS as well. `bytes` has more than 8 bytes of characters beyond ASCII for each of the places, which a
+/// text in another encoding hardly has but for a word or two.
+priv fn is_broken_utf_8(bytes: [u8]) -> bool {
+    let s = scan_utf8(bytes)
+    s.beyond_ascii > 8 * s.broken
+}
+
+/// Whether `text` holds none of the control characters that a binary file does and few texts have (but for the Ctrl+Z
+/// that DOS ended a text with).
+priv fn has_only_text(text: [u8]) -> bool {
+    let n = text.len()
+    if n > 0 && text[n - 1] == 26u8 { n -= 1 }
+    for i in 0..n {
+        let b = text[i]
+        if (b < 32u8 || b == 127u8) && b != 9u8 && b != 10u8 && b != 13u8 && b != 12u8 && b != 27u8 { return false }
+    }
+    true
+}
+
+/// Whether a file that starts with `bytes` is a UTF-8 text as far as they go; `cut`: it goes on after them, maybe within
+/// a character.
+priv fn is_utf_8(bytes: [u8], cut: bool) -> bool {
+    if has_nul(bytes) { return false }
+    let s = scan_utf8(bytes)
+    s.broken == 0 || (cut && s.cut_only)
+}
+
+// ---- names in the order of `localeCompare(b, "en", { numeric: true })` ----
+
+/// A unit of a name as the collation compares it first: its group (blanks, punctuation and symbols, digits, letters,
+/// other scripts), then a run of digits by its value (how many digits it has without its leading zeros, then those
+/// digits), or a character by its place in its group.
+struct Unit {
+    group: u32
+    len: u64
+    key: u32
+    digits: str
+}
+
+priv fn char_unit(group: u32, key: u32) -> Unit {
+    Unit { group: group, len: 0u64, key: key, digits: "".clone() }
+}
+
+/// The ASCII punctuation and symbols in the order of the Unicode collation (CLDR root), before the digits.
+const PUNCTUATION: str = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
+
+priv fn chars_of(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let cs = s.chars()
+    loop {
+        match cs.next() {
+            .Some(c) => {
+                let u: u32 = c
+                out.push(u)
+            }
+            .None => { break }
+        }
+    }
+    out
+}
+
+priv fn is_digit(c: u32) -> bool {
+    c >= 48u32 && c <= 57u32
+}
+
+priv fn units(s: str) -> Vec<Unit> needs { gasho.c.C } {
+    let out: Vec<Unit> = []
+    let cs = chars_of(s)
+    let punct = std.bytes.of_str(PUNCTUATION)
+    let i: u64 = 0
+    while i < cs.len() {
+        let c = cs[i]
+        i += 1
+        if is_digit(c) {
+            let run = std.bytes.Bytes.new()
+            if c != 48u32 { run.push_byte(c.to_u8()) }
+            while i < cs.len() && is_digit(cs[i]) {
+                if run.len() > 0 || cs[i] != 48u32 { run.push_byte(cs[i].to_u8()) }
+                i += 1
+            }
+            out.push(Unit { group: 3u32, len: run.len(), key: 0u32, digits: std.text.from_utf8_lossy(run.view_of()) })
+            continue
+        }
+        // Ignored by the collation.
+        if c < 32u32 || (c >= 127u32 && c <= 159u32) { continue }
+        let place: Option<u64> = .None
+        for j in 0..punct.len() {
+            let p: u32 = punct[j].to_u32()
+            if p == c {
+                place = .Some(j)
+                break
+            }
+        }
+        let unit = if gasho.js.is_space(c) {
+            char_unit(0u32, c)
+        } else if place is .Some(j) {
+            char_unit(1u32, j.to_u32())
+        } else if (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) {
+            char_unit(4u32, if c <= 90u32 { c + 32u32 } else { c })
+        } else if c < 128u32 {
+            char_unit(2u32, c)
+        } else {
+            // Other scripts after the Latin letters, by their lower case.
+            char_unit(5u32, gasho.c.C.char_lower(c))
+        }
+        out.push(move unit)
+    }
+    out
+}
+
+priv fn compare_bytes(a: str, b: str) -> i32 {
+    if a == b { 0i32 } else if a < b { -1i32 } else { 1i32 }
+}
+
+priv fn compare_units(a: Vec<Unit>, b: Vec<Unit>) -> i32 {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        if a[i].group != b[i].group { return if a[i].group < b[i].group { -1i32 } else { 1i32 } }
+        if a[i].len != b[i].len { return if a[i].len < b[i].len { -1i32 } else { 1i32 } }
+        if a[i].key != b[i].key { return if a[i].key < b[i].key { -1i32 } else { 1i32 } }
+        let d = compare_bytes(a[i].digits, b[i].digits)
+        if d != 0i32 { return d }
+    }
+    if a.len() == b.len() { 0i32 } else if a.len() < b.len() { -1i32 } else { 1i32 }
+}
+
+/// Of the letters of a name, whether each is upper case.
+priv fn cases(s: str) -> Vec<bool> needs { gasho.c.C } {
+    let out: Vec<bool> = []
+    for c in chars_of(s) {
+        let k = gasho.c.C.char_case(c)
+        if k > 0i32 { out.push(k == 2i32) }
+    }
+    out
+}
+
+/// `a.localeCompare(b, "en", { numeric: true })` (-1, 0, 1): by the letters and the values of numbers first, then lower
+/// case before upper case. Letters outside ASCII are only near what the collation does.
+pub fn locale_compare(a: str, b: str) -> i32 needs { gasho.c.C } {
+    let d = compare_units(units(a), units(b))
+    if d != 0i32 { return d }
+    let x = cases(a)
+    let y = cases(b)
+    let n = if x.len() < y.len() { x.len() } else { y.len() }
+    for i in 0..n {
+        if x[i] != y[i] { return if y[i] { -1i32 } else { 1i32 } }
+    }
+    if x.len() == y.len() { 0i32 } else if x.len() < y.len() { -1i32 } else { 1i32 }
+}
+
+/// JavaScript compares strings by their UTF-16 code units.
+priv fn utf16_units(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in chars_of(s) {
+        if c < 65536u32 {
+            out.push(c)
+        } else {
+            let v = c - 65536u32
+            out.push(55296u32 + (v >> 10u32))
+            out.push(56320u32 + (v & 1023u32))
+        }
+    }
+    out
+}
+
+priv fn compare_utf16(a: str, b: str) -> i32 {
+    let x = utf16_units(a)
+    let y = utf16_units(b)
+    let n = if x.len() < y.len() { x.len() } else { y.len() }
+    for i in 0..n {
+        if x[i] != y[i] { return if x[i] < y[i] { -1i32 } else { 1i32 } }
+    }
+    if x.len() == y.len() { 0i32 } else if x.len() < y.len() { -1i32 } else { 1i32 }
+}
+
+/// Folders first, then by name (numbers in names by their value: "2" before "10").
+priv fn by_kind_then_name(a: str, a_dir: bool, b: str, b_dir: bool) -> i32 needs { gasho.c.C } {
+    if a_dir != b_dir { return if a_dir { -1i32 } else { 1i32 } }
+    let d = locale_compare(a, b)
+    if d != 0i32 { return d }
+    compare_utf16(a, b)
+}
+
+priv fn entry(name: str, kind: gasho.proto.DirEntryKind) -> gasho.proto.DirEntry {
+    gasho.proto.DirEntry { kind: kind, link: .None, mtime: .None, name: name.clone(), outside: .None, size: .None }
+}
+
+priv fn kind_of(k: std.sys.FileKind) -> gasho.proto.DirEntryKind {
+    match k {
+        .Dir => .Dir
+        .File => .File
+        _ => .Other
+    }
+}
+
+/// An entry of a folder: what it is, or for a link, what it points to (and whether that is outside `base`).
+priv fn describe(dir: str, name: str, kind: std.sys.FileKind, base: str) -> gasho.proto.DirEntry needs { std.sys.Fs } {
+    let full = gasho.util.join(dir, name)
+    if kind == .Symlink {
+        let real: Option<str> = match try gasho.fsx.canonical(full) { .Ok(r) => .Some(r.clone()), .Err(_) => .None }
+        // A broken link, or one that loops.
+        let broken = gasho.proto.DirEntry { kind: .Other, link: .Some(true), mtime: .None, name: name.clone(), outside: .None, size: .None }
+        let target = match real { .Some(r) => r, .None => { return broken } }
+        let st = match gasho.fsx.stat_follow(target) { .Some(s) => s, .None => { return broken } }
+        let what = kind_of(st.kind)
+        let file = st.kind == .File
+        // What is outside the folder is not looked into: only whether it is a folder or a file.
+        if !gasho.util.is_inside(target, base) {
+            return gasho.proto.DirEntry { kind: what, link: .Some(true), mtime: .None, name: name.clone(), outside: .Some(true), size: .None }
+        }
+        return gasho.proto.DirEntry {
+            kind: what
+            link: .Some(true)
+            mtime: if file { .Some(mtime_ms(st)) } else { .None }
+            name: name.clone()
+            outside: .None
+            size: if file { .Some(st.len.to_i64()) } else { .None }
+        }
+    }
+    if kind == .Dir { return entry(name, .Dir) }
+    if kind == .File {
+        let st = gasho.fsx.stat_follow(full)
+        let size: Option<i64> = match st { .Some(s) => .Some(s.len.to_i64()), .None => .None }
+        let mtime: Option<i64> = match st { .Some(s) => .Some(mtime_ms(s)), .None => .None }
+        return gasho.proto.DirEntry { kind: .File, link: .None, mtime: mtime, name: name.clone(), outside: .None, size: size }
+    }
+    entry(name, .Other)
+}
+
+/// The entries of the folder `rel` inside the session's folder `root` (see DirListing).
+pub fn list_dir(root: str, rel: str) -> Result<gasho.proto.DirListing, Failed> needs { std.sys.Fs, gasho.c.C } {
+    let place = match locate(root, rel) { .Ok(p) => p, .Err(e) => { return .Err(e) } }
+    let listed: Result<std.os.DirListing, std.sys.IoError> = try std.sys.Fs.list_lossless(place.real)
+    let listing = match move listed {
+        .Ok(l) => move l
+        .Err(e) => {
+            if e.kind == .NotDir { return .Err(refused("フォルダーではありません：$rel")) }
+            return .Err(refused(access_error(e.kind, rel)))
+        }
+    }
+    let std.os.DirListing { entries, invalid } = move listing
+    let found: Vec<Found> = []
+    for e in entries {
+        if e.name == "." || e.name == ".." || e.name == HIDDEN { continue }
+        found.push(Found { name: e.name.clone(), kind: e.kind.clone() })
+    }
+    for raw in invalid {
+        let name = std.text.from_utf8_lossy(raw.view_of())
+        found.push(Found { name: name, kind: .Other })
+    }
+    // A huge folder is cut before anything in it is looked at; a link sorts as a file until it is.
+    found.sort_by(|a, b| order_of(by_kind_then_name(a.name, a.kind == .Dir, b.name, b.kind == .Dir)))
+    let truncated = found.len() > MAX_ENTRIES
+    found.truncate(MAX_ENTRIES)
+    let out: Vec<gasho.proto.DirEntry> = []
+    for f in found { out.push(describe(place.real, f.name, f.kind, place.base)) }
+    out.sort_by(|a, b| order_of(by_kind_then_name(a.name, a.kind == .Dir, b.name, b.kind == .Dir)))
+    .Ok(gasho.proto.DirListing { entries: move out, path: rel.clone(), truncated: truncated })
+}
+
+struct Found {
+    name: str
+    kind: std.sys.FileKind
+}
+
+priv fn order_of(n: i32) -> std.Ordering {
+    if n < 0i32 { .Less } else if n > 0i32 { .Greater } else { .Equal }
+}
+
+/// Whether this process may write `file` (`fs.access(file, W_OK)`).
+priv fn writable(file: str) -> bool needs { gasho.c.C, std.mem.Arena } {
+    let path = std.ffi.CStr.from_str(file) catch { _ => { return false } }
+    gasho.c.C.access(path, 2i32) == 0i32
+}
+
+/// The file `rel` inside the session's folder `root` (see FileContent), its text read in `encoding` (file.get's).
+/// Without one, only a UTF-8 text is told, as to the apps from before there were any.
+pub fn read_file_at(root: str, rel: str, encoding: Option<str>) -> Result<gasho.proto.FileContent, Failed> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if rel.is_empty() { return .Err(refused("ファイルを指定してください。")) }
+    let asked: Option<Option<str>> = .None
+    if encoding is .Some(name) {
+        match encoding_asked(name) {
+            .Ok(a) => asked = .Some(a.clone())
+            .Err(e) => { return .Err(e) }
+        }
+    }
+    let place = match locate(root, rel) { .Ok(p) => p, .Err(e) => { return .Err(e) } }
+    let st: std.sys.Stat = match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(place.real)) {
+        .Ok(s) => s.clone()
+        .Err(e) => { return .Err(refused(access_error(e.kind, rel))) }
+    }
+    if st.kind == .Dir { return .Err(refused("フォルダーです：$rel")) }
+    // A FIFO or a device would block, or never end.
+    if st.kind != .File { return .Err(refused("ふつうのファイルではないので、開けません：$rel")) }
+    let mime = image_type(rel)
+    let limit = if mime.is_some() { MAX_IMAGE_BYTES } else { MAX_TEXT_BYTES }
+    let known = gasho.proto.FileContent {
+        binary: .None
+        encoding: .None
+        hash: .None
+        image: .None
+        mtime: mtime_ms(st)
+        path: rel.clone()
+        size: st.len.to_i64()
+        text: .None
+        too_large: .None
+        writable: writable(place.real)
+    }
+    if st.len > limit {
+        known.too_large = .Some(true)
+        return .Ok(move known)
+    }
+    // One byte more than allowed tells a file that grew meanwhile.
+    let bytes = match try read_up_to(place.real, limit + 1) {
+        .Ok(b) => move b
+        .Err(e) => { return .Err(refused(access_error(e.kind, rel))) }
+    }
+    known.size = bytes.len().to_i64()
+    if bytes.len() > limit {
+        known.too_large = .Some(true)
+        return .Ok(move known)
+    }
+    known.hash = .Some(sha256(bytes.view_of()))
+    if mime is .Some(m) {
+        known.image = .Some(gasho.proto.FileContentImage { data: std.enc.base64_str(bytes.view_of(), .Standard), mime: m.clone() })
+        return .Ok(move known)
+    }
+    let how = match asked {
+        .Some(a) => a.clone()
+        .None => {
+            match decode_text(bytes.view_of()) {
+                .Some(text) => known.text = .Some(text.clone())
+                .None => known.binary = .Some(true)
+            }
+            return .Ok(move known)
+        }
+    }
+    match decode(bytes.view_of(), how) {
+        .Some(read) => {
+            known.text = .Some(read.text.clone())
+            known.encoding = .Some(read.encoding.clone())
+            known.writable = known.writable && read.utf_8
+        }
+        .None => known.binary = .Some(true)
+    }
+    .Ok(move known)
+}
+
+/// Writes `content` as UTF-8 to the file `rel` inside the session's folder `root`. With `base_hash`, only while the
+/// file still holds what had that hash: otherwise it changed since it was read (Claude may have edited it), nothing is
+/// written, and `conflict` says so. With `create`, makes a new file in a folder that is there, and never overwrites.
+/// An existing file is written in place, so it keeps its permissions (and stays the file its links point to); one that
+/// is not a UTF-8 text is not written over.
+pub fn write_file_at(root: str, rel: str, content: str, base_hash: Option<str>, create: bool) -> Result<gasho.proto.FileStamp, Failed> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if rel.is_empty() { return .Err(refused("ファイルを指定してください。")) }
+    if rel_path_problem(rel) is .Some(p) { return .Err(refused(p)) }
+    let bytes = std.bytes.of_str(content)
+    if bytes.len() > MAX_TEXT_BYTES {
+        return .Err(refused("${MAX_TEXT_BYTES / 1024 / 1024}MB より大きいファイルは保存できません。"))
+    }
+    let target = "".clone()
+    if create {
+        let cut = std.bytes.rfind_byte(std.bytes.of_str(rel), '/')
+        let parent: str = match cut { .Some(i) => rel[0..i].clone(), .None => "".clone() }
+        let name: str = match cut { .Some(i) => rel[(i + 1)..rel.len()].clone(), .None => rel.clone() }
+        if file_name_problem(name) is .Some(p) { return .Err(refused(p)) }
+        let place = match locate(root, parent) { .Ok(p) => p, .Err(e) => { return .Err(e) } }
+        let made = gasho.util.join(place.real, name)
+        // CreateNew (O_EXCL): fails on anything already there, a link included (even a broken one).
+        match try create_with(made, bytes) {
+            .Ok(_) => {}
+            .Err(e) => {
+                if e.kind == .Exists { return .Err(refused("同じ名前のファイルかフォルダーが、すでにあります：$rel")) }
+                if e.kind == .NotDir { return .Err(refused("フォルダーではありません：$parent")) }
+                return .Err(refused(write_error(e.kind, rel)))
+            }
+        }
+        target = made.clone()
+    } else {
+        let place = match locate(root, rel) { .Ok(p) => p, .Err(e) => { return .Err(e) } }
+        let st = match gasho.fsx.stat_follow(place.real) { .Some(s) => s, .None => { return .Err(refused("見つかりません：$rel")) } }
+        if st.kind == .Dir { return .Err(refused("フォルダーです：$rel")) }
+        if st.kind != .File { return .Err(refused("ふつうのファイルではないので、保存できません：$rel")) }
+        let now = match try read_up_to(place.real, MAX_TEXT_BYTES + 1) {
+            .Ok(b) => move b
+            .Err(e) => { return .Err(refused(access_error(e.kind, rel))) }
+        }
+        if base_hash is .Some(hash) {
+            if sha256(now.view_of()) != hash {
+                return .Err(Failed { error: "このファイルは、開いたあとで変更されています。".clone(), conflict: true })
+            }
+        }
+        if !is_utf_8(now.view_of(), now.len() > MAX_TEXT_BYTES) {
+            return .Err(refused("UTF-8 のテキストではないので、保存できません：$rel"))
+        }
+        match try overwrite(place.real, bytes) {
+            .Ok(_) => {}
+            .Err(e) => { return .Err(refused(write_error(e.kind, rel))) }
+        }
+        target = place.real.clone()
+    }
+    let mtime = match gasho.fsx.stat_follow(target) {
+        .Some(st) => mtime_ms(st)
+        .None => gasho.time.now_ms()
+    }
+    .Ok(gasho.proto.FileStamp { hash: sha256(bytes), mtime: mtime, size: bytes.len().to_i64() })
+}
+
+priv fn create_with(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o666u32)?
+    defer std.sys.Fs.close(move fd) catch { _ => {} }
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+/// Writes over the file in place: it keeps its permissions and stays the same file.
+priv fn overwrite(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close(move fd) catch { _ => {} }
+    std.sys.Fs.write_all(fd, bytes)?
+}

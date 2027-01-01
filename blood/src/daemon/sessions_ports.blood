@@ -121,34 +121,16 @@ pub fn plugins_folders_changed(mut d: gasho.daemon.Daemon) {
 
 // ---- git, folders and repositories (the files' part) ------------------------------------------------------------
 
-pub fn github_repo_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.GitHubRepo> {
-    note_unported(mut d, "github_repo_of (git.rs)")
-    .None
+pub fn github_repo_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.GitHubRepo> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    gasho.git.github_repo_of(cwd)
 }
 
-pub fn nested_repos(mut d: gasho.daemon.Daemon, cwd: str) -> Option<Vec<gasho.proto.SessionRepo>> {
-    note_unported(mut d, "nested_repos (git.rs)")
-    .None
+pub fn nested_repos(mut d: gasho.daemon.Daemon, cwd: str) -> Option<Vec<gasho.proto.SessionRepo>> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    gasho.git.nested_repos(cwd)
 }
 
-pub fn git_worktree_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.SessionWorktree> {
-    note_unported(mut d, "worktree_of (git.rs)")
-    .None
-}
-
-pub fn launchable_folders(mut d: gasho.daemon.Daemon, home: str, extra: Vec<str>) -> Vec<str> {
-    note_unported(mut d, "launchable_folders (repos.rs)")
-    Vec.new()
-}
-
-pub fn folders_repos(mut d: gasho.daemon.Daemon, folders: Vec<str>) -> Vec<gasho.proto.FolderRepo> {
-    note_unported(mut d, "folders_repos (repos.rs)")
-    Vec.new()
-}
-
-pub fn read_registered(mut d: gasho.daemon.Daemon, fresh: bool) -> Vec<gasho.proto.RegisteredRepo> {
-    note_unported(mut d, "the registered repositories (repos.rs)")
-    Vec.new()
+pub fn git_worktree_of(mut d: gasho.daemon.Daemon, cwd: str) -> Option<gasho.proto.SessionWorktree> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    gasho.git.worktree_of(cwd)
 }
 
 // ---- which sessions are a plugin's --------------------------------------------------------------------------------

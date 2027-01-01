@@ -2,15 +2,13 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// `gasho-daemon session …` and `gasho-daemon worktree …` (control.rs's session_command and worktree_command): they ask
-// the running daemon through its control socket, and print what it answers.
+// `gasho-daemon session …` (control.rs's session_command; `worktree` is cli/worktree.blood): it asks
+// the running daemon through its control socket, and prints what it answers.
 
 namespace gasho.control
 
 /// How long a request may take by default.
 pub const REQUEST_WAIT_MS: u64 = 120000
-/// How long a worktree.remove may take: its sessions end (some seconds each) and git removes the folder (up to 90 s).
-pub const WORKTREE_REMOVE_WAIT_MS: u64 = 180000
 
 /// What `gasho-daemon session` needs.
 pub struct SessionCli {
@@ -729,95 +727,6 @@ pub fn session_command(cli: SessionCli, args: Vec<str>) needs { std.sys.Net, std
     }
 }
 
-/// Sends a worktree request and gives its answer, ok or not.
-priv fn ask(socket: str, req: gasho.json.Value, wait_ms: u64) -> gasho.json.Value needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { Failed } {
-    request(socket, gasho.json.write(req), wait_ms)?
-}
-
-priv fn ended_names(ended: gasho.json.Value) -> Vec<str> {
-    let names: Vec<str> = []
-    match ended {
-        .Arr(items) => {
-            for i in 0..items.len() {
-                let name = items[i].str_at("name") ?? (items[i].str_at("sessionId") ?? "".clone())
-                names.push(move name)
-            }
-        }
-        _ => {}
-    }
-    names
-}
-
-/// Runs `gasho-daemon worktree <args>`: a relative folder is taken from `cwd`. Fails (with a message to show) on
-/// failure.
-pub fn worktree_command(socket: str, cwd: str, args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
-    let command = if args.len() > 0 { args[0].clone() } else { "".clone() }
-    let rest: Vec<str> = []
-    for i in 1..args.len() { rest.push(args[i].clone()) }
-    if command == "name" {
-        name_command(socket, cwd, rest)?
-        return
-    }
-    if command != "remove" {
-        fail Failed { message: "usage: gasho-daemon\n${gasho.cli.WORKTREE_USAGE}" }
-    }
-    let unknown: Vec<str> = []
-    let dirs: Vec<str> = []
-    for a in rest {
-        if a.starts_with("--") {
-            if a != "--force" { unknown.push(a.clone()) }
-        } else {
-            dirs.push(a.clone())
-        }
-    }
-    if !unknown.is_empty() { fail Failed { message: "worktree remove does not take ${std.text.join(unknown, " ")}" } }
-    if dirs.len() != 1 { fail refused("worktree remove needs one folder: the worktree's") }
-    let req = op_only("worktree.remove")
-    req.set_str("path", gasho.util.resolve_in(cwd, dirs[0]))
-    if has_word(rest, "--force") { req.set("force", gasho.json.Value.Bool(true)) }
-    let r = ask(socket, req, WORKTREE_REMOVE_WAIT_MS)?
-    let ended = r.get("endedSessions") ?? gasho.json.Value.Arr([])
-    if !(r.bool_at("ok") ?? false) {
-        let names = ended_names(ended)
-        let also = if names.is_empty() { "".clone() } else { "\n(ended meanwhile: ${std.text.join(names, ", ")})" }
-        let error = r.str_at("error") ?? "worktree.remove failed".clone()
-        fail Failed { message: "$error$also" }
-    }
-    let out = gasho.json.object_new()
-    copy_field(r, mut out, "path")
-    if filled(r, "branch") is .Some(b) { out.set_str("branch", b) }
-    out.set("ended", move ended)
-    if r.str_at("warning") is .Some(w) { out.set_str("warning", w) }
-    print(out)
-}
-
-/// `gasho-daemon worktree name <DIR> (<NAME> | --clear)`.
-priv fn name_command(socket: str, cwd: str, args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
-    let unknown: Vec<str> = []
-    let given: Vec<str> = []
-    for a in args {
-        if a.starts_with("--") && a != "--clear" { unknown.push(a.clone()) }
-        if a != "--clear" { given.push(a.clone()) }
-    }
-    if !unknown.is_empty() { fail Failed { message: "worktree name does not take ${std.text.join(unknown, " ")}" } }
-    let clear = has_word(args, "--clear")
-    let wanted: u64 = if clear { 1 } else { 2 }
-    if given.len() != wanted {
-        fail refused("worktree name needs the folder and one name (quote a name with spaces or \"#\"), or the folder and --clear")
-    }
-    let req = op_only("worktree.name")
-    req.set_str("path", gasho.util.resolve_in(cwd, given[0]))
-    if given.len() > 1 { req.set_str("name", given[1]) }
-    let r = ask(socket, req, REQUEST_WAIT_MS)?
-    if !(r.bool_at("ok") ?? false) {
-        fail Failed { message: r.str_at("error") ?? "worktree.name failed".clone() }
-    }
-    let out = gasho.json.object_new()
-    copy_field(r, mut out, "path")
-    if filled(r, "name") is .Some(n) { out.set_str("name", n) }
-    print(out)
-}
-
 /// `gasho-daemon session <args>` as main runs it (`args` are those after "session").
 pub fn session_main(state_dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Failed } {
     let cli = SessionCli {
@@ -829,9 +738,4 @@ pub fn session_main(state_dir: str, args: Vec<str>) needs { std.sys.Net, std.sys
         poll_ms: 250,
     }
     session_command(cli, args)?
-}
-
-/// `gasho-daemon worktree <args>` as main runs it.
-pub fn worktree_main(state_dir: str, args: Vec<str>) needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Failed } {
-    worktree_command(socket_of(state_dir), gasho.util.current_dir(), args)?
 }

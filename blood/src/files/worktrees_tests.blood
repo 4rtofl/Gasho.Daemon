@@ -1,0 +1,401 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.worktrees
+
+/// A repository pushed to a bare remote, with two worktrees beside it: "done" (pushed) and "wip".
+pub struct Repo {
+    pub dir: str
+    pub repo: str
+    pub remote: str
+    pub done: str
+    pub wip: str
+}
+
+/// git in `cwd` with no config but the repository's; its output, trimmed.
+pub fn test_git(cwd: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let env = gasho.proc.with_env(gasho.c.environment(), ["GIT_CONFIG_GLOBAL=/dev/null".clone(), "GIT_CONFIG_NOSYSTEM=1".clone()])
+    let o = gasho.proc.Run { cwd: cwd.clone(), env: .Some(env) }
+    match try gasho.proc.run("git", args.clone(), o) {
+        .Ok(r) => gasho.js.trim(r.stdout)
+        .Err(e) => {
+            let why = "git ${std.text.join(args, " ")}: ${e.stderr}"
+            assert why == ""
+            "".clone()
+        }
+    }
+}
+
+/// Writes a file named after `msg`, commits everything, and gives the commit.
+pub fn test_commit(cwd: str, msg: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let name = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(msg) {
+        let alnum = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        name.push_byte(if alnum { b } else { '-' })
+    }
+    let file = std.text.from_utf8_lossy(name.view_of())
+    try { std.sys.Fs.write("$cwd/$file.txt", std.bytes.of_str(msg))? } catch { _ => {} }
+    let _ = test_git(cwd, ["add".clone(), "-A".clone()])
+    let _ = test_git(cwd, ["-c".clone(), "user.name=Ama".clone(), "-c".clone(), "user.email=a@example.com".clone(), "commit".clone(), "-m".clone(), msg.clone()])
+    test_git(cwd, ["rev-parse".clone(), "HEAD".clone()])
+}
+
+pub fn test_branches(t: Repo) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let out = test_git(t.repo, ["branch".clone(), "--format=%(refname:short)".clone()])
+    let b: Vec<str> = []
+    for l in out.split("\n") { b.push(l.clone()) }
+    b.sort()
+    std.text.join(b, ",")
+}
+
+pub fn test_setup(dir: str) -> Repo needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let t = Repo { dir: dir.clone(), remote: "$dir/remote.git", repo: "$dir/repo", done: "$dir/repo-done", wip: "$dir/repo-wip" }
+    let _ = test_git(dir, ["init".clone(), "--bare".clone(), "-b".clone(), "main".clone(), t.remote.clone()])
+    let _ = test_git(dir, ["init".clone(), "-b".clone(), "main".clone(), t.repo.clone()])
+    let _ = test_commit(t.repo, "first")
+    let _ = test_git(t.repo, ["remote".clone(), "add".clone(), "origin".clone(), t.remote.clone()])
+    let _ = test_git(t.repo, ["push".clone(), "-u".clone(), "origin".clone(), "main".clone()])
+    let _ = test_git(t.repo, ["worktree".clone(), "add".clone(), "-b".clone(), "feat/done".clone(), t.done.clone()])
+    let _ = test_commit(t.done, "done work")
+    let _ = test_git(t.done, ["push".clone(), "origin".clone(), "feat/done".clone()])
+    let _ = test_git(t.repo, ["worktree".clone(), "add".clone(), "-b".clone(), "feat/wip".clone(), t.wip.clone()])
+    t
+}
+
+priv fn added(r: Result<AddedWorktree, str>) -> AddedWorktree {
+    match r {
+        .Ok(w) => w.clone()
+        .Err(e) => AddedWorktree { worktree: RemovableWorktree { path: "".clone(), repo: "".clone(), branch: .None }, cwd: e.clone(), base: "".clone() }
+    }
+}
+
+/// Rust compares paths by their parts, so a trailing "/" is not a difference there.
+priv fn part(p: str) -> str {
+    if p.ends_with("/") { "${p[0..(p.len() - 1)]}" } else { "$p" }
+}
+
+priv fn why_not(dir: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    match removable_worktree(dir) {
+        .Ok(w) => "removable ${w.path}"
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn removed(r: Result<Option<str>, str>) -> str {
+    match r {
+        .Ok(.None) => "ok".clone()
+        .Ok(.Some(w)) => "warning: $w"
+        .Err(e) => "error: $e"
+    }
+}
+
+priv fn changes(dir: str, pushed: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match worktree_changes(dir, pushed) {
+        .Ok(c) => "${c.uncommitted}/${c.unpushed}"
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn exists(p: str) -> bool needs { std.sys.Fs } {
+    gasho.fsx.lexists(p)
+}
+
+// Rust: worktrees::a_worktree_is_added_beside_the_repository_on_a_branch_of_its_own_without_running_the_repositorys_hooks
+test "a worktree is added beside the repository on a branch of its own without running the repository's hooks" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-wt-")?
+        defer tmp.close() catch { _ => {} }
+        let t = test_setup(std.sys.Fs.resolve(tmp.path())?)
+        let head = test_git(t.repo, ["rev-parse".clone(), "HEAD".clone()])
+        gasho.testhost.write_program("${t.repo}/.git/hooks/post-checkout", "#!/bin/sh\ntouch ran-the-hook\n")
+        // Not committed: it stays behind.
+        std.sys.Fs.write("${t.repo}/draft.txt", std.bytes.of_str("x"))?
+        let w = added(add_worktree(t.repo, "fix-1", .None))
+        let folder = "${t.dir}/repo-worktrees"
+        assert part(w.cwd) == "$folder/fix-1"
+        assert w.base == head && w.worktree.branch == .Some("fix-1".clone())
+        assert test_git(w.cwd, ["rev-parse".clone(), "--abbrev-ref".clone(), "HEAD".clone()]) == "fix-1"
+        assert test_git(w.cwd, ["status".clone(), "--porcelain".clone()]) == ""
+        assert !exists("${w.cwd}/ran-the-hook")
+        // Its name taken: nothing is made.
+        assert add_worktree(t.repo, "fix-1", .None) is .Err(_)
+        // From a folder in a worktree there: beside it, in the same folder of the commit checked out there.
+        let inner = "${w.cwd}/crates/a"
+        std.sys.Fs.make_dir_all(inner)?
+        std.sys.Fs.write("$inner/a.txt", std.bytes.of_str("a"))?
+        let base = test_commit(w.cwd, "inner")
+        let v = added(add_worktree(inner, "fix-2", .None))
+        assert part(v.cwd) == "$folder/fix-2/crates/a" && v.base == base
+        assert exists("${v.cwd}/a.txt")
+        assert removed(remove_worktree(v.worktree, true, true)) == "ok"
+        assert !exists(v.worktree.path)
+        assert removed(remove_worktree(w.worktree, true, true)) == "ok"
+        assert !exists(w.worktree.path)
+        assert !test_branches(t).contains("fix-")
+        let e = match add_worktree(t.dir, "fix-3", .None) { .Ok(_) => "".clone(), .Err(e) => e.clone() }
+        assert e.contains("git のリポジトリではない")
+    }
+}
+
+// Rust: worktrees::what_was_changed_in_a_worktree_since_it_was_made_is_told_in_short
+test "what was changed in a worktree since it was made is told in short" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-wt-")?
+        defer tmp.close() catch { _ => {} }
+        let t = test_setup(std.sys.Fs.resolve(tmp.path())?)
+        let w = added(add_worktree(t.repo, "fix-1", .None))
+        match changes_since(w.cwd, w.base) {
+            .Ok(none) => { assert none.branch == .Some("fix-1".clone()) && none.commits.is_empty() && none.diff_stat.is_empty() && none.uncommitted.is_empty() }
+            .Err(e) => { assert e == "" }
+        }
+        for i in 0..39 {
+            let n = if i < 10 { "0$i" } else { "$i" }
+            std.sys.Fs.write("${w.cwd}/画面$n.txt", std.bytes.of_str("x\n"))?
+        }
+        let _ = test_commit(w.cwd, "many")
+        std.sys.Fs.write("${w.cwd}/画面00.txt", std.bytes.of_str("y\n"))?
+        std.sys.Fs.write("${w.cwd}/new.txt", std.bytes.of_str("n\n"))?
+        match changes_since(w.cwd, w.base) {
+            .Ok(c) => {
+                assert c.commits.len() == 1
+                // The first of them, how many more there are, and the total.
+                assert c.diff_stat.len() == CHANGES_SHOWN + 2
+                assert c.diff_stat[1].contains("画面00.txt")
+                assert c.diff_stat[CHANGES_SHOWN] == "… ほか 10 行"
+                assert c.diff_stat[CHANGES_SHOWN + 1].contains("40 files changed")
+                assert std.text.join(c.uncommitted, ",") == " M 画面00.txt,?? new.txt"
+            }
+            .Err(e) => { assert e == "" }
+        }
+    }
+}
+
+// Rust: worktrees::only_a_worktree_that_git_lists_other_than_the_main_one_may_be_removed
+test "only a worktree that git lists, other than the main one, may be removed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-wt-")?
+        defer tmp.close() catch { _ => {} }
+        let t = test_setup(std.sys.Fs.resolve(tmp.path())?)
+        match removable_worktree(t.done) {
+            .Ok(w) => { assert w.path == t.done && w.repo == t.repo && w.branch == .Some("feat/done".clone()) }
+            .Err(e) => { assert e == "" }
+        }
+        assert why_not(t.repo).contains("main の worktree")
+        std.sys.Fs.create_dir("${t.done}/sub")?
+        assert why_not("${t.done}/sub").contains("worktree の中のフォルダー")
+        let plain = "${t.dir}/plain"
+        std.sys.Fs.create_dir(plain)?
+        assert why_not(plain).contains("git のリポジトリではありません")
+        assert why_not("${t.dir}/nothing").contains("フォルダーがありません")
+        assert why_not("relative").contains("絶対パス")
+        // Another repository's clone is its own main worktree.
+        let other = "${t.dir}/other"
+        let _ = test_git(t.dir, ["clone".clone(), "-q".clone(), t.remote.clone(), other.clone()])
+        assert why_not(other).contains("main の worktree")
+    }
+}
+
+// Rust: worktrees::the_main_worktree_of_a_submodule_may_not_be_removed_and_the_ones_beside_it_may
+test "the main worktree of a submodule may not be removed and the ones beside it may" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-wt-")?
+        defer tmp.close() catch { _ => {} }
+        let t = test_setup(std.sys.Fs.resolve(tmp.path())?)
+        let _ = test_git(t.repo, ["-c".clone(), "protocol.file.allow=always".clone(), "submodule".clone(), "add".clone(), t.remote.clone(), "sub".clone()])
+        let sub = "${t.repo}/sub"
+        let linked = "${t.dir}/sub-wt"
+        let _ = test_git(sub, ["worktree".clone(), "add".clone(), "-b".clone(), "feat/sub".clone(), linked.clone()])
+        for main in [sub.clone(), t.repo.clone()] {
+            let refused = why_not(main)
+            assert refused.contains("main の worktree") && refused.contains("削除できません")
+        }
+        match removable_worktree(linked) {
+            .Ok(w) => { assert w.branch == .Some("feat/sub".clone()) }
+            .Err(e) => { assert e == "" }
+        }
+    }
+}
+
+/// `git clone --bare` of the remote, whose branches it has as its own (main and feat/done), with no worktree.
+priv fn bare_clone(t: Repo) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let bare = "${t.dir}/bare.git"
+    let _ = test_git(t.dir, ["clone".clone(), "-q".clone(), "--bare".clone(), t.remote.clone(), bare.clone()])
+    bare
+}
+
+// Rust: worktrees::every_worktree_of_a_bare_repository_is_removed_the_last_one_too
+test "every worktree of a bare repository is removed, the last one too" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-wt-")?
+        defer tmp.close() catch { _ => {} }
+        let t = test_setup(std.sys.Fs.resolve(tmp.path())?)
+        let bare = bare_clone(t)
+        let one = "${t.dir}/one"
+        let two = "${t.dir}/two"
+        let _ = test_git(bare, ["worktree".clone(), "add".clone(), "-b".clone(), "one".clone(), one.clone()])
+        let _ = test_git(bare, ["worktree".clone(), "add".clone(), "-b".clone(), "two".clone(), two.clone()])
+        for pair in [(one.clone(), "one".clone()), (two.clone(), "two".clone())] {
+            let (top, branch) = pair
+            match removable_worktree(top) {
+                .Ok(w) => {
+                    assert w.path == top && w.repo == bare && w.branch == .Some(branch.clone())
+                    match worktree_changes(top, Vec.new()) {
+                        .Ok(c) => { assert changes_problem(c).is_none() }
+                        .Err(e) => { assert e == "" }
+                    }
+                    assert removed(remove_worktree(w, false, false)) == "ok"
+                }
+                .Err(e) => { assert e == "" }
+            }
+            assert !exists(top)
+        }
+    }
+}
+
+// Rust: worktrees::in_a_bare_clone_the_commits_no_other_branch_has_are_not_pushed
+test "in a bare clone the commits no other branch has are not pushed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-wt-")?
+        defer tmp.close() catch { _ => {} }
+        let t = test_setup(std.sys.Fs.resolve(tmp.path())?)
+        let bare = bare_clone(t)
+        let one = "${t.dir}/one"
+        let detached = "${t.dir}/detached"
+        let _ = test_git(bare, ["worktree".clone(), "add".clone(), "-b".clone(), "one".clone(), one.clone()])
+        let _ = test_git(bare, ["worktree".clone(), "add".clone(), "--detach".clone(), detached.clone(), "main".clone()])
+        // git's short name of the branch is then "heads/one".
+        let _ = test_git(bare, ["tag".clone(), "one".clone()])
+        // core.bare is then no longer in the config its worktrees read.
+        let _ = test_git(one, ["sparse-checkout".clone(), "set".clone(), "--no-cone".clone(), "/*".clone()])
+        for pair in [(one.clone(), "on one".clone()), (detached.clone(), "on no branch".clone())] {
+            let (top, msg) = pair
+            assert changes(top, Vec.new()) == "0/0"
+            let _ = test_commit(top, msg)
+            assert changes(top, Vec.new()) == "0/1"
+        }
+        // Once it has the remote's branches, those tell what is pushed, as in any other repository.
+        let _ = test_git(bare, ["config".clone(), "remote.origin.fetch".clone(), "+refs/heads/*:refs/remotes/origin/*".clone()])
+        let _ = test_git(bare, ["fetch".clone(), "-q".clone()])
+        let _ = test_git(bare, ["branch".clone(), "copy".clone(), "refs/heads/one".clone()])
+        assert changes(one, Vec.new()) == "0/1"
+    }
+}
+
+// Rust: worktrees::a_worktree_with_a_folder_named_head_is_removed
+test "a worktree with a folder named HEAD is removed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-wt-")?
+        defer tmp.close() catch { _ => {} }
+        let t = test_setup(std.sys.Fs.resolve(tmp.path())?)
+        // On macOS "head" is the same name; elsewhere only "HEAD" is what git takes for the revision.
+        std.sys.Fs.create_dir("${t.done}/HEAD")?
+        assert changes(t.done, Vec.new()) == "0/0"
+        match removable_worktree(t.done) {
+            .Ok(w) => { assert removed(remove_worktree(w, false, false)) == "ok" }
+            .Err(e) => { assert e == "" }
+        }
+        assert !exists(t.done)
+    }
+}
+
+// Rust: worktrees::a_pushed_worktree_is_removed_with_its_branch_and_without_delete_branch_the_branch_stays
+test "a pushed worktree is removed with its branch, and without delete_branch the branch stays" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-wt-")?
+        defer tmp.close() catch { _ => {} }
+        let t = test_setup(std.sys.Fs.resolve(tmp.path())?)
+        assert changes(t.done, Vec.new()) == "0/0"
+        match removable_worktree(t.done) {
+            .Ok(w) => { assert removed(remove_worktree(w, false, true)) == "ok" }
+            .Err(e) => { assert e == "" }
+        }
+        assert !exists(t.done)
+        assert test_branches(t) == "feat/wip,main"
+        assert !test_git(t.repo, ["worktree".clone(), "list".clone()]).contains("repo-done")
+        match removable_worktree(t.wip) {
+            .Ok(w) => { assert removed(remove_worktree(w, false, false)) == "ok" }
+            .Err(e) => { assert e == "" }
+        }
+        assert !exists(t.wip)
+        assert test_branches(t) == "feat/wip,main"
+    }
+}
+
+// Rust: worktrees::uncommitted_changes_and_unpushed_commits_are_counted_and_git_refuses_them_without_force
+test "uncommitted changes and unpushed commits are counted, and git refuses them without force" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-wt-")?
+        defer tmp.close() catch { _ => {} }
+        let t = test_setup(std.sys.Fs.resolve(tmp.path())?)
+        let _ = test_commit(t.wip, "local one")
+        let _ = test_commit(t.wip, "local two")
+        std.sys.Fs.write("${t.wip}/first.txt", std.bytes.of_str("changed"))?
+        std.sys.Fs.write("${t.wip}/new.txt", std.bytes.of_str("untracked"))?
+        // Ignored files are not changes that would be lost.
+        std.sys.Fs.write("${t.wip}/.gitignore", std.bytes.of_str("build/\n"))?
+        std.sys.Fs.create_dir("${t.wip}/build")?
+        std.sys.Fs.write("${t.wip}/build/out.js", std.bytes.of_str("x"))?
+        match worktree_changes(t.wip, Vec.new()) {
+            .Ok(c) => {
+                assert c.uncommitted == 3i64 && c.unpushed == 2i64
+                let problem = changes_problem(c) ?? "".clone()
+                assert problem.contains("未コミットの変更が 3 件、push していない commit が 2 件")
+            }
+            .Err(e) => { assert e == "" }
+        }
+        assert changes_problem(gasho.proto.WorktreeChanges { uncommitted: 0i64, unpushed: 0i64 }).is_none()
+        match removable_worktree(t.wip) {
+            .Ok(w) => {
+                assert removed(remove_worktree(w, false, false)).contains("git worktree remove が失敗しました")
+                assert exists(t.wip)
+                // force removes it with the changes, and -D deletes the branch git sees as not merged.
+                assert removed(remove_worktree(w, true, true)) == "ok"
+            }
+            .Err(e) => { assert e == "" }
+        }
+        assert !exists(t.wip)
+        assert test_branches(t) == "feat/done,main"
+    }
+}
+
+// Rust: worktrees::commits_given_as_pushed_count_as_pushed
+test "commits given as pushed count as pushed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-wt-")?
+        defer tmp.close() catch { _ => {} }
+        let t = test_setup(std.sys.Fs.resolve(tmp.path())?)
+        let first = test_commit(t.wip, "pr one")
+        let head = test_commit(t.wip, "pr two")
+        assert changes(t.wip, Vec.new()) == "0/2"
+        // The head of the pull request, and those before it; abbreviated SHAs too.
+        assert changes(t.wip, [head.clone()]) == "0/0"
+        assert changes(t.wip, [head[0..10].clone()]) == "0/0"
+        assert changes(t.wip, [first.clone()]) == "0/1"
+        // A commit after the pull request's head is still not pushed.
+        let _ = test_commit(t.wip, "after merge")
+        assert changes(t.wip, [head.clone()]) == "0/1"
+        // A SHA this clone does not have, or that is no SHA, is ignored.
+        let ff = "ffffffffffffffffffffffffffffffffffffffff".clone()
+        assert changes(t.wip, [ff, "--all".clone()]) == "0/3"
+    }
+}
+
+// Rust: worktrees::a_branch_that_cannot_be_deleted_leaves_a_warning_with_the_worktree_gone
+test "a branch that cannot be deleted leaves a warning with the worktree gone" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-wt-")?
+        defer tmp.close() catch { _ => {} }
+        let t = test_setup(std.sys.Fs.resolve(tmp.path())?)
+        match removable_worktree(t.done) {
+            .Ok(w) => {
+                // git keeps a branch checked out in another worktree (main is, in the repository's folder).
+                let other = RemovableWorktree { path: w.path.clone(), repo: w.repo.clone(), branch: .Some("main".clone()) }
+                assert removed(remove_worktree(other, false, true)).contains("worktree は削除しましたが、ブランチ main は削除できませんでした")
+            }
+            .Err(e) => { assert e == "" }
+        }
+        assert !exists(t.done)
+        assert test_branches(t) == "feat/done,feat/wip,main"
+    }
+}

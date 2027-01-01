@@ -1,0 +1,337 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.repos
+
+/// The repository `repo` registered, its git given the global config `dir/gitconfig` (empty at first).
+priv fn registered(dir: str, repo: str) -> RegisteredRepos needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let global = "$dir/gitconfig"
+    if !gasho.fsx.lexists(global) {
+        try { std.sys.Fs.write(global, std.bytes.of_str(""))? } catch { _ => {} }
+    }
+    let r = new("$dir/repos.json")
+    r.paths = [repo.clone()]
+    r.global_configs = [global.clone()]
+    r.git_env = ["GIT_CONFIG_GLOBAL=$global", "GIT_CONFIG_NOSYSTEM=1".clone()]
+    r
+}
+
+priv fn written(v: Vec<gasho.proto.RegisteredRepo>) -> str {
+    let out: Vec<str> = []
+    for x in v { out.push(gasho.json.write(gasho.proto.RegisteredRepo.write(x))) }
+    std.text.join(out, "\n")
+}
+
+/// What git answers now, read anew.
+priv fn truth(dir: str, repo: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let r = registered(dir, repo)
+    written(r.read(true))
+}
+
+/// What a change is seen as: git asked, with the answer it gave before and after.
+struct Watch {
+    before: str
+    gits: u64
+}
+
+priv fn watch(mut r: RegisteredRepos) -> Watch needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let before = written(r.read(false))
+    Watch { before: before, gits: r.gits }
+}
+
+/// After a change, the next read asks git again and gives what git answers now, which is not what it gave before.
+priv fn sees(mut r: RegisteredRepos, w: Watch, dir: str, repo: str, what: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let after = written(r.read(false))
+    let why: str = if !(r.gits > w.gits) {
+        "$what: git was not asked"
+    } else if after == w.before {
+        "$what: the answer did not change"
+    } else if after != truth(dir, repo) {
+        "$what: not what git says"
+    } else {
+        "".clone()
+    }
+    assert why == ""
+    let gits = r.gits
+    let again = written(r.read(false))
+    assert again == after
+    let asked: str = if r.gits == gits { "".clone() } else { "$what: git was asked again with nothing changed" }
+    assert asked == ""
+}
+
+/// After a change, the next read does not ask git, and what it gives is still what git answers.
+priv fn unseen(mut r: RegisteredRepos, w: Watch, dir: str, repo: str, what: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let after = written(r.read(false))
+    let why: str = if r.gits != w.gits { "$what: git was asked" } else if after != truth(dir, repo) { "$what: not what git says" } else { "".clone() }
+    assert why == ""
+}
+
+priv fn git_in(cwd: str, args: Vec<str>) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let _ = gasho.worktrees.test_git(cwd, args.clone())
+}
+
+// Rust: repos::a_repository_is_read_with_git_again_only_when_its_files_changed
+test "a repository is read with git again only when its files changed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-repos-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let t = gasho.worktrees.test_setup(dir)
+        let repo = t.repo.clone()
+        let r = registered(dir, repo)
+        let first = r.read(false)
+        assert r.gits == 2u64
+        assert first[0].worktrees.len() == 3u64
+        let same = written(r.read(false))
+        assert same == written(first) && r.gits == 2u64
+
+        // What does not change the list: commits, fetches, packed refs.
+        let w = watch(mut r)
+        let _ = gasho.worktrees.test_commit(repo, "more")
+        unseen(mut r, w, dir, repo, "commit")
+        let w = watch(mut r)
+        let _ = gasho.worktrees.test_commit(t.wip, "more wip")
+        unseen(mut r, w, dir, repo, "commit in a worktree")
+        let w = watch(mut r)
+        git_in(repo, ["fetch".clone(), "origin".clone()])
+        unseen(mut r, w, dir, repo, "fetch")
+        let w = watch(mut r)
+        git_in(repo, ["pack-refs".clone(), "--all".clone()])
+        unseen(mut r, w, dir, repo, "pack-refs")
+
+        let added = "$dir/repo-new"
+        let w = watch(mut r)
+        git_in(repo, ["worktree".clone(), "add".clone(), "-b".clone(), "feat/new".clone(), added.clone()])
+        sees(mut r, w, dir, repo, "worktree add")
+        let w = watch(mut r)
+        git_in(t.wip, ["switch".clone(), "-c".clone(), "feat/other".clone()])
+        sees(mut r, w, dir, repo, "switch in a worktree")
+        let w = watch(mut r)
+        git_in(repo, ["switch".clone(), "-c".clone(), "feat/main".clone()])
+        sees(mut r, w, dir, repo, "switch in the main worktree")
+        let w = watch(mut r)
+        git_in(repo, ["branch".clone(), "-m".clone(), "feat/other".clone(), "feat/renamed".clone()])
+        sees(mut r, w, dir, repo, "branch -m")
+        let w = watch(mut r)
+        git_in(t.wip, ["switch".clone(), "--detach".clone()])
+        sees(mut r, w, dir, repo, "detach")
+        let w = watch(mut r)
+        std.sys.Fs.remove_tree(t.done)?
+        sees(mut r, w, dir, repo, "rm -rf of a worktree")
+        let moved = "$dir/repo-moved"
+        let w = watch(mut r)
+        git_in(repo, ["worktree".clone(), "move".clone(), added.clone(), moved.clone()])
+        sees(mut r, w, dir, repo, "worktree move")
+        let w = watch(mut r)
+        git_in(repo, ["worktree".clone(), "remove".clone(), moved.clone()])
+        sees(mut r, w, dir, repo, "worktree remove")
+        let w = watch(mut r)
+        git_in(repo, ["remote".clone(), "set-url".clone(), "origin".clone(), "https://github.com/o/a.git".clone()])
+        sees(mut r, w, dir, repo, "remote set-url")
+        let read = r.read(false)
+        assert written(read).contains("\"name\":\"a\"")
+        let w = watch(mut r)
+        std.sys.Fs.write("$dir/gitconfig", std.bytes.of_str("[url \"https://github.com/o/b.git\"]\n\tinsteadOf = https://github.com/o/a.git\n"))?
+        sees(mut r, w, dir, repo, "insteadOf in the global config")
+        let read = r.read(false)
+        assert written(read).contains("\"name\":\"b\"")
+    }
+}
+
+// Rust: repos::a_read_asked_for_anew_and_one_every_five_minutes_ask_git
+test "a read asked for anew and one every five minutes ask git" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-repos-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let t = gasho.worktrees.test_setup(dir)
+        let r = registered(dir, t.repo)
+        let _ = r.read(false)
+        let _ = r.read(false)
+        assert r.gits == 2u64
+        let _ = r.read(true)
+        assert r.gits == 4u64
+        let _ = r.read(false)
+        assert r.gits == 4u64
+        r.full_due = .Some(std.sys.Clock.now())
+        let _ = r.read(false)
+        assert r.gits == 6u64
+        let _ = r.read(false)
+        assert r.gits == 6u64
+    }
+}
+
+// Rust: repos::a_worktree_added_to_a_registered_submodule_is_seen
+test "a worktree added to a registered submodule is seen" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-repos-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let t = gasho.worktrees.test_setup(dir)
+        let sup = "$dir/sup"
+        git_in(dir, ["init".clone(), "-q".clone(), "-b".clone(), "main".clone(), sup.clone()])
+        git_in(sup, ["-c".clone(), "protocol.file.allow=always".clone(), "submodule".clone(), "add".clone(), "-q".clone(), t.remote.clone(), "sub".clone()])
+        // As repo.register registers it: the submodule's git folder, in .git/modules.
+        let reg = new("$dir/state/repos.json")
+        let module: str = match reg.register("$sup/sub") { .Ok(m) => m.clone(), .Err(e) => e.clone() }
+        assert module == "$sup/.git/modules/sub"
+        let r = registered(dir, module)
+        let first = r.read(false)
+        assert first[0].worktrees.len() == 1u64
+        let gits = r.gits
+        let same = written(r.read(false))
+        assert same == written(first) && r.gits == gits
+        let added = "$dir/sub-w"
+        let w = watch(mut r)
+        git_in("$sup/sub", ["worktree".clone(), "add".clone(), "-b".clone(), "feat/sub".clone(), added.clone()])
+        sees(mut r, w, dir, module, "worktree add in a submodule")
+        let read = r.read(false)
+        assert read[0].worktrees.len() == 2u64
+    }
+}
+
+// Rust: repos::launchable_folders_as_managed_ts
+test "launchable folders as managed.ts" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-home-")?
+        defer tmp.close() catch { _ => {} }
+        let h = std.sys.Fs.resolve(tmp.path())?
+        std.sys.Fs.make_dir_all("$h/a")?
+        std.sys.Fs.make_dir_all("$h/b")?
+        let json = "{\"projects\":{\"$h/a\":{\"hasTrustDialogAccepted\":true},\"$h/b\":{\"hasTrustDialogAccepted\":false},\"$h/gone\":{\"hasTrustDialogAccepted\":true},\"$h\":{\"hasTrustDialogAccepted\":true}}}"
+        std.sys.Fs.write("$h/.claude.json", std.bytes.of_str(json))?
+        let found = launchable_folders(h, ["$h/b"])
+        assert std.text.join(found, ",") == "$h/a,$h/b"
+    }
+}
+
+// Rust: repos::registered_repos_keep_the_absolute_paths
+test "registered repos keep the absolute paths" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-repos-")?
+        defer tmp.close() catch { _ => {} }
+        let file = "${tmp.path()}/repos.json"
+        std.sys.Fs.write(file, std.bytes.of_str("[\"/nowhere/repo\", \"relative\", 3]"))?
+        let r = new(file)
+        r.load()
+        assert std.text.join(r.paths, ",") == "/nowhere/repo"
+        let read = r.read(false)
+        assert read[0].error == .Some(UNREADABLE.clone())
+        assert written(read).contains("\"worktrees\":[]")
+    }
+}
+
+/// A new repository in the folder `repo`, with one commit.
+priv fn new_repo(repo: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    try { std.sys.Fs.make_dir_all(repo)? } catch { _ => {} }
+    git_in(repo, ["init".clone(), "-q".clone()])
+    git_in(repo, ["-c".clone(), "user.email=a@b".clone(), "-c".clone(), "user.name=a".clone(), "commit".clone(), "-q".clone(), "--allow-empty".clone(), "-m".clone(), "x".clone()])
+}
+
+/// The repositories read from `file`, as when gasho-daemon starts again.
+priv fn saved(file: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let r = new(file)
+    r.load()
+    std.text.join(r.paths, ",")
+}
+
+priv fn registered_as(mut r: RegisteredRepos, dir: str) -> str needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    match r.register(dir) {
+        .Ok(p) => p.clone()
+        .Err(e) => e.clone()
+    }
+}
+
+/// The folder of the list holds only the list, which only its owner reads.
+priv fn alone(state: str) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let mode: u32 = 0u32
+    try {
+        for n in std.sys.Fs.list(state)? { names.push(n.name.clone()) }
+        mode = std.sys.Fs.stat("$state/repos.json")?.mode.to_u32()
+    } catch { _ => {} }
+    "${std.text.join(names, ",")} ${mode & 511u32}"
+}
+
+// Rust: repos::a_folder_registers_the_repository_it_is_in_once_and_the_list_is_saved_as_repos_ts_saves_it
+test "a folder registers the repository it is in once, and the list is saved as repos.ts saves it" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-repos-")?
+        defer tmp.close() catch { _ => {} }
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let app = "$root/app"
+        new_repo(app)
+        std.sys.Fs.create_dir("$app/src")?
+        let file = "$root/state/repos.json"
+        let r = new(file)
+        assert registered_as(mut r, "$app/src") == app
+        // The folder it is kept in, beside nothing else: that one repository.
+        assert registered_as(mut r, root) == app
+        let text = std.sys.Fs.read_text(file)?
+        assert text == "[\n  ${gasho.json.write(gasho.json.text(app))}\n]\n"
+        assert alone("$root/state") == "repos.json 384"
+        assert registered_as(mut r, "$root/state").contains("リポジトリがありません")
+        assert registered_as(mut r, "$root/gone").contains("フォルダーがありません")
+        r.unregister(app)
+        let empty = std.sys.Fs.read_text(file)?
+        assert empty == "[]\n"
+        assert alone("$root/state") == "repos.json 384"
+    }
+}
+
+// Rust: repos::a_save_that_fails_or_is_cut_short_leaves_the_list_as_it_was
+test "a save that fails or is cut short leaves the list as it was" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-repos-")?
+        defer tmp.close() catch { _ => {} }
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let a = "$root/a"
+        let b = "$root/b"
+        new_repo(a)
+        new_repo(b)
+        let file = "$root/repos.json"
+        let first = new(file)
+        assert registered_as(mut first, a) == a
+        assert saved(file) == a
+        // A save that cannot write: a folder is where the list is written first.
+        std.sys.Fs.make_dir_all("$file.tmp/full")?
+        let failing = new(file)
+        failing.load()
+        assert failing.add(b) != .None
+        assert saved(file) == a
+        std.sys.Fs.remove_tree("$file.tmp")?
+        // One cut short leaves part of the new list beside it: the list is as before.
+        std.sys.Fs.write("$file.tmp", std.bytes.of_str("[\n  \"/cut"))?
+        assert saved(file) == a
+        // Where it can be written again, the next save writes the whole list.
+        let r = new(file)
+        r.load()
+        assert registered_as(mut r, b) == b
+        assert saved(file) == "$a,$b"
+    }
+}
+
+// Rust: repos::a_list_that_cannot_be_saved_is_logged_and_kept_and_is_saved_whole_at_the_next_change
+test "a list that cannot be saved is logged and kept, and is saved whole at the next change" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-repos-")?
+        defer tmp.close() catch { _ => {} }
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let a = "$root/a"
+        let b = "$root/b"
+        new_repo(a)
+        new_repo(b)
+        // A file where the folder of the list should be.
+        let state = "$root/state"
+        std.sys.Fs.write(state, std.bytes.of_str(""))?
+        let file = "$state/repos.json"
+        let r = new(file)
+        let line: str = r.add(a) ?? "".clone()
+        assert line.starts_with("could not save $file ")
+        assert std.text.join(r.paths, ",") == a
+        std.sys.Fs.remove(state)?
+        assert registered_as(mut r, b) == b
+        assert saved(file) == "$a,$b"
+    }
+}

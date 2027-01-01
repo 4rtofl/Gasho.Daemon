@@ -1,0 +1,542 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The issues and pull requests that the cards of a reply's numbers show (github.refs; 4rtofl/Gasho.Epic#1156), read
+/// with the working server's GitHub CLI (`gh api graphql`, with gh's own login) in one query (github_refs.rs). GitHub's
+/// API allows only so much an hour (GraphQL 5000 points), and a card is opened again and again: what was read of a
+/// number is kept 60 s, a number asked while it is read waits for that read, and once GitHub says its limit was reached
+/// it is not asked for a minute.
+///
+/// What runs gh is the caller's (a thread): `read` says what to run, `finished` takes what it read.
+namespace gasho.ghrefs
+
+/// How many numbers one github.refs asks at most.
+pub const MAX_REFS: u64 = 20u64
+/// How long what was read of a number is kept (ms).
+const KEEP_MS: i64 = 60000i64
+/// How long GitHub is not asked once it said its limit was reached (ms).
+const LIMITED_MS: i64 = 60000i64
+/// gh's time for one query: the Gasho server waits about 15 s for the answer.
+pub const TIMEOUT_MS: u64 = 10000u64
+pub const BUFFER: u64 = 4194304u64
+
+const RATE_LIMITED: str = "GitHub の API の上限に当たりました。しばらくしてから、もう一度開いてください。"
+const LOGGED_OUT: str = "この working server の GitHub CLI（gh）のログインが切れています。working server で gh auth login を実行してください。"
+
+/// What a card shows of an issue or a pull request. `state` has an alias for each: GraphQL refuses one name of two
+/// enum types (IssueState, PullRequestState) in the same selection.
+const FRAGMENT: str = "fragment Ref on IssueOrPullRequest { __typename ... on Issue { title url issueState: state stateReason createdAt closedAt author { __typename login avatarUrl(size: 64) } labels(first: 20) { nodes { name } } comments { totalCount } subIssuesSummary { total completed } } ... on PullRequest { title url prState: state isDraft createdAt closedAt mergedAt author { __typename login avatarUrl(size: 64) } labels(first: 20) { nodes { name } } comments { totalCount } additions deletions changedFiles headRefName baseRefName commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 1) { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } } } }"
+
+/// Why GitHub could not be read: githubError, and the error for the person.
+pub struct RefsFailed {
+    pub kind: gasho.proto.GitHubRefsError
+    pub message: str
+}
+
+priv fn failed(kind: gasho.proto.GitHubRefsError, message: str) -> RefsFailed {
+    RefsFailed { kind: kind.clone(), message: message.clone() }
+}
+
+/// What was read of the numbers: a number's key to the item (None: GitHub has none).
+pub struct ReadItems {
+    pub items: Map<str, Option<gasho.proto.GitHubRefItem>>
+}
+
+/// A number of a repository, its owner and name in lower case (GitHub does not tell them by case).
+pub struct RefKey {
+    pub owner: str
+    pub repo: str
+    pub number: i64
+}
+
+priv fn key_of(r: gasho.proto.GitHubRefKey) -> RefKey {
+    RefKey { owner: gasho.config.lower(r.owner), repo: gasho.config.lower(r.repo), number: r.number }
+}
+
+priv fn id_of(k: RefKey) -> str {
+    "${k.owner}\u{0}${k.repo}\u{0}${k.number}"
+}
+
+priv fn owner_ok(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    if b.len() == 0 || b.len() > 39 { return false }
+    for i in 0..b.len() {
+        let c = b[i]
+        let alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !alnum && !(i > 0 && (c == '_' || c == '-')) { return false }
+    }
+    true
+}
+
+priv fn repo_ok(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    if b.len() == 0 || b.len() > 100 { return false }
+    for c in b {
+        let alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !alnum && c != '.' && c != '_' && c != '-' { return false }
+    }
+    true
+}
+
+/// Whether GitHub may have this number: an owner's name and a repository's name as GitHub makes them, and a number
+/// from 1. One that cannot is null without asking.
+priv fn may_be(r: gasho.proto.GitHubRefKey) -> bool {
+    r.number >= 1 && owner_ok(r.owner) && repo_ok(r.repo) && r.repo != "." && r.repo != ".."
+}
+
+struct Stored {
+    at: i64
+    item: Option<gasho.proto.GitHubRefItem>
+}
+
+struct Asked {
+    owner: str
+    repo: str
+    number: i64
+    id: str
+}
+
+struct Waiting {
+    request_id: str
+    asked: Vec<Asked>
+    found: Map<str, Option<gasho.proto.GitHubRefItem>>
+    waits: Vec<u64>
+}
+
+struct Batch {
+    serial: u64
+    ids: Vec<str>
+}
+
+pub struct Refs {
+    stored: Map<str, Stored>
+    /// The numbers being read, with the read (its serial).
+    running: Map<str, u64>
+    batches: Vec<Batch>
+    serial: u64
+    /// Until when GitHub is not asked (ms): it said its limit was reached.
+    limited_until: i64
+    waiting: Vec<Waiting>
+}
+
+pub fn refs() -> Refs {
+    Refs { stored: Map.new(), running: Map.new(), batches: Vec.new(), serial: 0u64, limited_until: 0i64, waiting: Vec.new() }
+}
+
+/// A request that is answered.
+pub struct Answer {
+    pub request_id: str
+    pub result: Result<Vec<gasho.proto.GitHubRefResult>, RefsFailed>
+}
+
+/// A gh to run: give what it read to `finished(serial, …)`.
+pub struct Run {
+    pub serial: u64
+    pub keys: Vec<RefKey>
+}
+
+pub struct Asking {
+    /// Answered at once.
+    pub answer: Option<Answer>
+    pub run: Option<Run>
+}
+
+priv fn results(w: Waiting) -> Vec<gasho.proto.GitHubRefResult> {
+    let out: Vec<gasho.proto.GitHubRefResult> = []
+    for a in w.asked {
+        let found: Option<gasho.proto.GitHubRefItem> = match w.found.get_cloned_str(a.id) { .Some(i) => i, .None => .None }
+        let item: gasho.proto.GitHubRefResultItem = match found { .Some(i) => .V0(i.clone()), .None => .V1(.Null) }
+        out.push(gasho.proto.GitHubRefResult { item: item, number: a.number, owner: a.owner.clone(), repo: a.repo.clone() })
+    }
+    out
+}
+
+priv fn answered(request_id: str, move result: Result<Vec<gasho.proto.GitHubRefResult>, RefsFailed>) -> Asking {
+    Asking { answer: .Some(Answer { request_id: request_id.clone(), result: move result }), run: .None }
+}
+
+/// github.refs of `request_id`: these numbers (1 to MAX_REFS), each once, in the order asked. Those kept and those being
+/// read are not asked again; the others are asked in one query.
+pub fn read(mut r: Refs, request_id: str, keys: Vec<gasho.proto.GitHubRefKey>, now: i64) -> Asking {
+    if keys.is_empty() || keys.len() > MAX_REFS {
+        return answered(request_id, .Err(failed(.Failed, "github.refs は 1〜$MAX_REFS 件の番号で頼んでください。")))
+    }
+    let old: Vec<str> = []
+    for id in r.stored.keys() {
+        if r.stored.get_view_str(id) is .Some(s) {
+            if now - s.at >= KEEP_MS { old.push(id.clone()) }
+        }
+    }
+    for id in old { let _ = r.stored.remove(id) }
+    let w = Waiting { request_id: request_id.clone(), asked: Vec.new(), found: Map.new(), waits: Vec.new() }
+    let missing: Vec<RefKey> = []
+    let seen: Set<str> = Set.new()
+    for key in keys {
+        let k = key_of(key)
+        let id = id_of(k)
+        if seen.contains(id) { continue }
+        seen.insert(id.clone())
+        w.asked.push(Asked { owner: key.owner.clone(), repo: key.repo.clone(), number: key.number, id: id.clone() })
+        if !may_be(key) {
+            w.found.insert(id.clone(), .None)
+        } else if r.stored.get_view_str(id) is .Some(s) {
+            w.found.insert(id.clone(), s.item.clone())
+        } else if r.running.get_view_str(id) is .Some(serial) {
+            let serial = serial.clone()
+            if !w.waits.contains(serial) { w.waits.push(serial) }
+        } else {
+            missing.push(move k)
+        }
+    }
+    let run: Option<Run> = .None
+    if !missing.is_empty() {
+        if now < r.limited_until { return answered(request_id, .Err(failed(.RateLimit, RATE_LIMITED))) }
+        r.serial += 1
+        let serial = r.serial
+        let ids: Vec<str> = []
+        for k in missing {
+            let id = id_of(k)
+            r.running.insert(id.clone(), serial)
+            ids.push(id)
+        }
+        r.batches.push(Batch { serial: serial, ids: ids })
+        w.waits.push(serial)
+        run = .Some(Run { serial: serial, keys: move missing })
+    }
+    if w.waits.is_empty() { return answered(request_id, .Ok(results(w))) }
+    r.waiting.push(move w)
+    Asking { answer: .None, run: move run }
+}
+
+/// The gh `serial` ended: keeps what it read, and answers the requests that waited for it.
+pub fn finished(mut r: Refs, serial: u64, read: Result<ReadItems, RefsFailed>, now: i64) -> Vec<Answer> {
+    let i: u64 = 0
+    while i < r.batches.len() && r.batches[i].serial != serial { i += 1 }
+    if i < r.batches.len() {
+        match try r.batches.remove(i) {
+            .Ok(done) => for id in done.ids {
+                if r.running.get_view_str(id) is .Some(s) {
+                    if s.clone() == serial { let _ = r.running.remove(id) }
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+    match read {
+        .Ok(items) => {
+            for id in items.items.keys() {
+                if items.items.get_cloned_str(id) is .Some(item) {
+                    r.stored.insert(id.clone(), Stored { at: now, item: item.clone() })
+                }
+            }
+        }
+        .Err(e) => if e.kind == .RateLimit { r.limited_until = now + LIMITED_MS },
+    }
+    let answers: Vec<Answer> = []
+    let keep: Vec<Waiting> = []
+    while r.waiting.try_pop() is .Some(w) {
+        if !w.waits.contains(serial) {
+            keep.push(move w)
+            continue
+        }
+        match read {
+            .Err(e) => answers.push(Answer { request_id: w.request_id.clone(), result: .Err(failed(e.kind, e.message)) })
+            .Ok(items) => {
+                for a in w.asked {
+                    if !w.found.contains_str(a.id) {
+                        if items.items.get_cloned_str(a.id) is .Some(item) { w.found.insert(a.id.clone(), item.clone()) }
+                    }
+                }
+                let left: Vec<u64> = []
+                for s in w.waits { if s != serial { left.push(s) } }
+                w.waits = move left
+                if w.waits.is_empty() {
+                    answers.push(Answer { request_id: w.request_id.clone(), result: .Ok(results(w)) })
+                } else {
+                    keep.push(move w)
+                }
+            }
+        }
+    }
+    // In the order they came.
+    while keep.try_pop() is .Some(w) { r.waiting.push(move w) }
+    answers.reverse()
+    answers
+}
+
+struct RepoNumbers {
+    owner: str
+    repo: str
+    numbers: Vec<i64>
+}
+
+/// The numbers by repository, the repositories in the order first asked.
+priv fn by_repo(keys: Vec<RefKey>) -> Vec<RepoNumbers> {
+    let repos: Vec<RepoNumbers> = []
+    for k in keys {
+        let at: Option<u64> = .None
+        for i in 0..repos.len() {
+            if repos[i].owner == k.owner && repos[i].repo == k.repo { at = .Some(i) }
+        }
+        match at {
+            .Some(i) => repos[i].numbers.push(k.number)
+            .None => repos.push(RepoNumbers { owner: k.owner.clone(), repo: k.repo.clone(), numbers: [k.number] })
+        }
+    }
+    repos
+}
+
+/// gh's arguments for one query of these numbers: `r<i>` the i-th repository (its owner and name given as the
+/// variables `o<i>` and `r<i>`), and in it `n<number>` each of its numbers.
+priv fn query_args(repos: Vec<RepoNumbers>) -> Vec<str> {
+    let vars: Vec<str> = []
+    let body = std.bytes.Bytes.new()
+    let given: Vec<str> = []
+    for i in 0..repos.len() {
+        vars.push("$$o$i: String!, $$r$i: String!")
+        body.push_str(" r$i: repository(owner: $$o$i, name: $$r$i) {")
+        for n in repos[i].numbers {
+            body.push_str(" n$n: issueOrPullRequest(number: $n) { ...Ref }")
+        }
+        body.push_str(" }")
+        given.push("-f".clone())
+        given.push("o$i=${repos[i].owner}")
+        given.push("-f".clone())
+        given.push("r$i=${repos[i].repo}")
+    }
+    let text = std.text.from_utf8_lossy(body.view_of())
+    let args: Vec<str> = ["api".clone(), "graphql".clone(), "-f".clone(), "query=query(${std.text.join(vars, ", ")}) {$text } $FRAGMENT"]
+    for g in given { args.push(g.clone()) }
+    args
+}
+
+/// Reads these numbers with one query. A repository that is not there (or cannot be seen) and a number it does not
+/// have are null: GraphQL says NOT_FOUND (FORBIDDEN, when an organization's rules keep gh's login out) for those, and gh
+/// ends with 1, but prints what it read.
+pub fn fetch(gh: str, keys: Vec<RefKey>) -> Result<ReadItems, RefsFailed> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let repos = by_repo(keys)
+    let stdout = "".clone()
+    let error: Option<gasho.github.ExecError> = .None
+    match gasho.github.exec(gh, query_args(repos), TIMEOUT_MS, BUFFER) {
+        .Ok(out) => stdout = out.stdout.clone()
+        .Err(e) => {
+            if e.code is .Some(.Name(n)) {
+                if n == "ENOENT" { return .Err(failed(.GhMissing, gasho.folders.NO_GH)) }
+            }
+            if e.killed == .Some(true) { return .Err(failed(.Failed, "GitHub から、時間内に取れませんでした。")) }
+            stdout = e.stdout.clone()
+            error = .Some(e.clone())
+        }
+    }
+    let body: Option<gasho.json.Value> = match try gasho.json.parse(stdout) { .Ok(v) => .Some(v.clone()), .Err(_) => .None }
+    let errors = errors_of(body)
+    for e in errors {
+        if e.str_at("type") == .Some("RATE_LIMITED".clone()) { return .Err(failed(.RateLimit, RATE_LIMITED)) }
+    }
+    let only_missing = true
+    for e in errors {
+        let t = e.str_at("type") ?? "".clone()
+        if t != "NOT_FOUND" && t != "FORBIDDEN" { only_missing = false }
+    }
+    if body is .Some(b) {
+        if b.get("data") is .Some(data) {
+            if gasho.json.is_object(data) && only_missing { return .Ok(read_of(data, repos)) }
+        }
+    }
+    .Err(why(error, errors))
+}
+
+priv fn errors_of(body: Option<gasho.json.Value>) -> Vec<gasho.json.Value> {
+    match body {
+        .Some(b) => elements(b.get("errors"))
+        .None => Vec.new()
+    }
+}
+
+/// The elements of an array; none of anything else.
+priv fn elements(v: Option<gasho.json.Value>) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    if v is .Some(x) {
+        match x {
+            .Arr(items) => for i in items { out.push(i.clone()) }
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn member(v: Option<gasho.json.Value>, key: str) -> Option<gasho.json.Value> {
+    match v {
+        .Some(x) => x.get(key)
+        .None => .None
+    }
+}
+
+/// What the query read of each number.
+priv fn read_of(data: gasho.json.Value, repos: Vec<RepoNumbers>) -> ReadItems {
+    let items: Map<str, Option<gasho.proto.GitHubRefItem>> = Map.new()
+    for i in 0..repos.len() {
+        let repo = data.get("r$i")
+        for n in repos[i].numbers {
+            let k = RefKey { owner: repos[i].owner.clone(), repo: repos[i].repo.clone(), number: n }
+            items.insert(id_of(k), item_of(member(repo, "n$n")))
+        }
+    }
+    ReadItems { items: items }
+}
+
+/// A non-empty text.
+priv fn text_of(v: Option<gasho.json.Value>) -> Option<str> {
+    match v {
+        .Some(x) => match x.as_str() {
+            .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+            .None => .None
+        }
+        .None => .None
+    }
+}
+
+priv fn int_of(v: Option<gasho.json.Value>) -> Option<i64> {
+    match v {
+        .Some(x) => x.as_i64()
+        .None => .None
+    }
+}
+
+priv fn str_of(v: Option<gasho.json.Value>) -> str {
+    match v {
+        .Some(x) => match x.as_str() { .Some(s) => s.clone(), .None => "".clone() }
+        .None => "".clone()
+    }
+}
+
+/// An issue or a pull request as GraphQL gave it (FRAGMENT); none when it is neither, or lacks what a card needs.
+pub fn item_of(v: Option<gasho.json.Value>) -> Option<gasho.proto.GitHubRefItem> {
+    let o = match v { .Some(x) => x.clone(), .None => { return .None } }
+    let typename = str_of(o.get("__typename"))
+    let issue = false
+    let state: gasho.proto.GitHubRefItemState = .Open
+    if typename == "Issue" {
+        issue = true
+        let s = str_of(o.get("issueState"))
+        if s == "OPEN" { state = .Open } else if s == "CLOSED" { state = .Closed } else { return .None }
+    } else if typename == "PullRequest" {
+        let s = str_of(o.get("prState"))
+        if s == "OPEN" { state = .Open } else if s == "CLOSED" { state = .Closed } else if s == "MERGED" { state = .Merged } else { return .None }
+    } else {
+        return .None
+    }
+    let a = o.get("author")
+    let title = match text_of(o.get("title")) { .Some(t) => t, .None => { return .None } }
+    let url = match text_of(o.get("url")) { .Some(t) => t, .None => { return .None } }
+    let reason = str_of(o.get("stateReason"))
+    let state_reason: Option<gasho.proto.GitHubRefItemStateReason> = if !issue {
+        .None
+    } else if reason == "COMPLETED" {
+        .Some(.Completed)
+    } else if reason == "NOT_PLANNED" {
+        .Some(.NotPlanned)
+    } else if reason == "REOPENED" {
+        .Some(.Reopened)
+    } else if reason == "DUPLICATE" {
+        .Some(.Duplicate)
+    } else {
+        .None
+    }
+    let draft = !issue && match o.get("isDraft") { .Some(d) => d.as_bool() == .Some(true), .None => false }
+    let author: gasho.proto.GitHubRefItemAuthor = match text_of(member(a, "login")) {
+        .Some(login) => .V0(gasho.proto.GitHubRefAuthor { avatar_url: text_of(member(a, "avatarUrl")) ?? "".clone(), bot: str_of(member(a, "__typename")) == "Bot", login: login })
+        .None => .V1(.Null)
+    }
+    let created = match text_of(o.get("createdAt")) { .Some(t) => t, .None => { return .None } }
+    let labels: Vec<str> = []
+    for n in elements(member(o.get("labels"), "nodes")) {
+        if text_of(n.get("name")) is .Some(name) { labels.push(name.clone()) }
+    }
+    let sub: Option<gasho.proto.GitHubRefItemSubIssues> = .None
+    if issue {
+        let s = o.get("subIssuesSummary")
+        let completed = int_of(member(s, "completed"))
+        let total = int_of(member(s, "total"))
+        if completed is .Some(c) {
+            if total is .Some(t) { sub = .Some(gasho.proto.GitHubRefItemSubIssues { completed: c, total: t }) }
+        }
+    }
+    let checks: Option<gasho.proto.GitHubRefItemChecks> = .None
+    if !issue {
+        let nodes = elements(member(o.get("commits"), "nodes"))
+        if !nodes.is_empty() {
+            checks = checks_of(member(nodes[0].get("commit"), "statusCheckRollup"))
+        }
+    }
+    .Some(gasho.proto.GitHubRefItem {
+        additions: if issue { .None } else { int_of(o.get("additions")) }
+        author: author
+        base_ref_name: if issue { .None } else { text_of(o.get("baseRefName")) }
+        changed_files: if issue { .None } else { int_of(o.get("changedFiles")) }
+        checks: move checks
+        closed_at: text_of(o.get("closedAt"))
+        comments: int_of(member(o.get("comments"), "totalCount")) ?? 0i64
+        created_at: created
+        deletions: if issue { .None } else { int_of(o.get("deletions")) }
+        draft: draft
+        head_ref_name: if issue { .None } else { text_of(o.get("headRefName")) }
+        kind: if issue { .Issue } else { .Pr }
+        labels: move labels
+        merged_at: if issue { .None } else { text_of(o.get("mergedAt")) }
+        state: state
+        state_reason: move state_reason
+        sub_issues: move sub
+        title: title
+        url: url
+    })
+}
+
+priv fn counted(contexts: Option<gasho.json.Value>, states: Vec<str>) -> i64 {
+    let sum: i64 = 0
+    for k in ["checkRunCountsByState".clone(), "statusContextCountsByState".clone()] {
+        for c in elements(member(contexts, k)) {
+            let s = c.str_at("state") ?? "".clone()
+            if states.contains(s) { sum += c.i64_at("count") ?? 0i64 }
+        }
+    }
+    sum
+}
+
+/// The checks of a pull request's last commit: check runs and commit statuses, counted by GitHub (a pull request can
+/// have more of them than a page). None when it has none, or gh's login may not read them.
+pub fn checks_of(rollup: Option<gasho.json.Value>) -> Option<gasho.proto.GitHubRefItemChecks> {
+    let contexts = member(rollup, "contexts")
+    let total = int_of(member(contexts, "totalCount")) ?? 0i64
+    if total <= 0 { return .None }
+    let going = counted(contexts, ["EXPECTED".clone(), "IN_PROGRESS".clone(), "PENDING".clone(), "QUEUED".clone(), "REQUESTED".clone(), "WAITING".clone()])
+    if going > total { going = total }
+    let bad = counted(contexts, ["ACTION_REQUIRED".clone(), "ERROR".clone(), "FAILURE".clone(), "STARTUP_FAILURE".clone(), "TIMED_OUT".clone()])
+    let rolled = str_of(member(rollup, "state"))
+    let state: gasho.proto.GitHubRefItemChecksState = if bad > 0 || rolled == "FAILURE" || rolled == "ERROR" {
+        .Failure
+    } else if going > 0 {
+        .Pending
+    } else {
+        .Success
+    }
+    .Some(gasho.proto.GitHubRefItemChecks { done: total - going, state: state, total: total })
+}
+
+/// Why the query read nothing, from what gh and GraphQL said.
+priv fn why(error: Option<gasho.github.ExecError>, errors: Vec<gasho.json.Value>) -> RefsFailed needs { gasho.c.C } {
+    let said: Vec<str> = []
+    for e in errors {
+        if e.str_at("message") is .Some(m) { said.push(m.clone()) }
+    }
+    let stderr: str = match error { .Some(e) => e.stderr.clone(), .None => "".clone() }
+    let text = "$stderr\n${std.text.join(said, "\n")}"
+    if gasho.folders.gh_logged_out(text) is .Some(m) { return failed(.GhAuth, m) }
+    if gasho.re.is_match("(?i)HTTP 401|Bad credentials", text) { return failed(.GhAuth, LOGGED_OUT) }
+    if gasho.re.is_match("(?i)rate limit", text) { return failed(.RateLimit, RATE_LIMITED) }
+    if gasho.folders.github_unreachable(text) is .Some(m) { return failed(.Failed, m) }
+    let fallback: str = match error { .Some(e) => e.message.clone(), .None => "gh の答えを読めませんでした".clone() }
+    let last = gasho.folders.last_said(text, fallback)
+    failed(.Failed, "GitHub から取れませんでした：$last")
+}

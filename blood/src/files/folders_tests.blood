@@ -1,0 +1,237 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.folders
+
+/// A fake `gh` that logs its arguments, folder and environment, then runs `body` (sh).
+priv fn fake_gh(dir: str, name: str, body: str) -> str needs { gasho.c.C } {
+    let gh = "$dir/$name"
+    let log = "$dir/$name.log"
+    gasho.testhost.write_program(gh, "#!/bin/sh\nprintf '%s\\n' \"$$*\" \"$$PWD\" \"GH_PROMPT_DISABLED=$$GH_PROMPT_DISABLED GIT_TERMINAL_PROMPT=$$GIT_TERMINAL_PROMPT\" >> '$log'\n$body\n")
+    gh
+}
+
+priv fn err(r: Result<str, str>) -> str {
+    match r {
+        .Ok(_) => "".clone()
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn ok(r: Result<str, str>) -> str {
+    match r {
+        .Ok(v) => v.clone()
+        .Err(e) => "error: $e"
+    }
+}
+
+priv fn says(said: str, part: str) {
+    let why: str = if said.contains(part) { "".clone() } else { "no \"$part\" in \"$said\"" }
+    assert why == ""
+}
+
+priv fn clone_of(mut cloning: Set<str>, gh: str, parent: str, repo: str, name: Option<str>) -> Result<str, str> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    clone_repo(mut cloning, gh, parent, repo, name, CLONE_TIMEOUT_MS)
+}
+
+// Rust: folders::a_folders_name_is_one_name_that_gh_git_and_the_shell_cannot_misread
+test "a folder's name is one name that gh, git and the shell cannot misread" {
+    for good in ["ws".clone(), "my-repo_2".clone(), "日本語のフォルダー".clone(), ".config".clone(), "a b".clone()] {
+        assert folder_name_problem(good).is_none()
+    }
+    let x = std.bytes.Bytes.new()
+    for i in 0..256 { x.push_byte('x') }
+    let ja = std.bytes.Bytes.new()
+    for i in 0..86 { ja.push_str("あ") }
+    let long = std.text.from_utf8_lossy(x.view_of())
+    let long_ja = std.text.from_utf8_lossy(ja.view_of())
+    for pair in [("".clone(), "入れて".clone()), (" ws".clone(), "空白".clone()), ("ws ".clone(), "空白".clone()), (".".clone(), "使えません".clone()), ("..".clone(), "使えません".clone()), ("a/b".clone(), "/".clone()), ("-rf".clone(), "「-」".clone()), ("a\nb".clone(), "改行".clone()), (long, "長すぎ".clone()), (long_ja, "長すぎ".clone())] {
+        let (bad, why) = pair
+        says(folder_name_problem(bad) ?? "".clone(), why)
+    }
+}
+
+// Rust: folders::a_repository_is_owner_name_a_name_or_a_github_url_its_folder_is_its_name
+test "a repository is owner/name, a name or a GitHub URL; its folder is its name" {
+    provide { gasho.c.C } {
+        for pair in [("4rtofl/Gasho".clone(), "Gasho".clone()), ("Gasho".clone(), "Gasho".clone()), ("github.com/cli/cli".clone(), "cli".clone()), ("https://github.com/cli/cli".clone(), "cli".clone()), ("https://github.com/cli/cli.git".clone(), "cli".clone()), ("https://github.com/cli/cli/".clone(), "cli".clone()), ("git@github.com:cli/go-gh.git".clone(), "go-gh".clone()), ("ssh://git@github.com/cli/go-gh.git".clone(), "go-gh".clone())] {
+            let (repo, folder) = pair
+            assert repo_problem(repo).is_none()
+            assert repo_folder_name(repo) == .Some(folder.clone())
+        }
+        for bad in ["".clone(), "  ".clone(), "-c".clone(), "--upload-pack=x".clone(), "owner/repo extra".clone(), "https://github.com/cli".clone(), "http://github.com/cli/cli".clone(), "file:///etc/passwd".clone(), "a/b/c/d".clone(), "owner/..".clone(), "../x".clone()] {
+            assert repo_problem(bad).is_some()
+        }
+    }
+}
+
+// Rust: folders::a_folder_is_made_inside_the_chosen_one_what_is_there_already_a_relative_or_missing_folder_is_refused
+test "a folder is made inside the chosen one; what is there already, a relative or missing folder is refused" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-folders-")?
+        defer tmp.close() catch { _ => {} }
+        let d = std.sys.Fs.resolve(tmp.path())?
+        assert ok(create_folder(d, "ws")) == "$d/ws"
+        assert gasho.fsx.is_dir("$d/ws")
+        // A trailing slash on the chosen folder is fine.
+        assert ok(create_folder("$d/ws/", "inner")) == "$d/ws/inner"
+        says(err(create_folder(d, "ws")), "すでにあります")
+        std.sys.Fs.write("$d/file", std.bytes.of_str(""))?
+        says(err(create_folder(d, "file")), "すでにあります")
+        says(err(create_folder("relative/path", "x")), "絶対パス")
+        says(err(create_folder("$d/missing", "x")), "フォルダーがありません")
+        says(err(create_folder(d, "a/b")), "/")
+        let names: Vec<str> = []
+        for n in std.sys.Fs.list(d)? { names.push(n.name.clone()) }
+        names.sort()
+        assert std.text.join(names, ",") == "file,ws"
+    }
+}
+
+// Rust: folders::gh_repo_clone_runs_in_the_chosen_folder_with_the_folder_named_and_without_prompts
+test "gh repo clone runs in the chosen folder, with the folder named and without prompts" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-folders-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let gh = fake_gh(dir, "gh", "mkdir \"$$4\" && echo cloned > \"$$4/README.md\"")
+        let parent = "$dir/repos"
+        std.sys.Fs.create_dir(parent)?
+        let cloning: Set<str> = Set.new()
+        assert ok(clone_of(mut cloning, gh, parent, "cli/cli", .None)) == "$parent/cli"
+        let readme = std.sys.Fs.read_text("$parent/cli/README.md")?
+        assert readme == "cloned\n"
+        assert ok(clone_of(mut cloning, gh, parent, "https://github.com/cli/cli.git", .Some("gh-cli".clone()))) == "$parent/gh-cli"
+        let log = std.sys.Fs.read_text("$gh.log")?
+        let env = "GH_PROMPT_DISABLED=1 GIT_TERMINAL_PROMPT=0"
+        assert gasho.js.trim(log) == "repo clone cli/cli cli\n$parent\n$env\nrepo clone https://github.com/cli/cli.git gh-cli\n$parent\n$env"
+    }
+}
+
+// Rust: folders::a_clone_into_a_folder_that_is_there_already_or_that_runs_already_does_not_start_gh
+test "a clone into a folder that is there already, or that runs already, does not start gh" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-folders-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let gh = fake_gh(dir, "gh", "mkdir \"$$4\"")
+        std.sys.Fs.create_dir("$dir/taken")?
+        let cloning: Set<str> = Set.new()
+        says(err(clone_of(mut cloning, gh, dir, "o/taken", .None)), "すでにあります")
+        // One going on.
+        cloning.insert("$dir/twice")
+        says(err(clone_of(mut cloning, gh, dir, "o/twice", .None)), "すでに進めています")
+        assert !gasho.fsx.lexists("$gh.log")
+        let _ = cloning.remove("$dir/twice".clone())
+        assert ok(clone_of(mut cloning, gh, dir, "o/twice", .None)) == "$dir/twice"
+        assert !cloning.contains("$dir/twice")
+        says(err(clone_of(mut cloning, gh, dir, "o/x", .Some("../escape".clone()))), "/")
+        says(err(clone_of(mut cloning, gh, dir, "--upload-pack=touch /tmp/x", .None)), "owner/name")
+    }
+}
+
+priv fn failed_with(stderr: str) -> str needs { gasho.c.C } {
+    clone_error(RunError { stderr: stderr.clone() }, CLONE_TIMEOUT_MS)
+}
+
+// Rust: folders::ghs_failures_are_put_in_words_not_found_not_logged_in_no_gh_too_slow
+test "gh's failures are put in words: not found, not logged in, no gh, too slow" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-folders-")?
+        defer tmp.close() catch { _ => {} }
+        let d = std.sys.Fs.resolve(tmp.path())?
+        let cloning: Set<str> = Set.new()
+        let not_found = fake_gh(d, "nf", "echo \"GraphQL: Could not resolve to a Repository with the name 'o/nope'. (repository)\" >&2; exit 1")
+        says(err(clone_of(mut cloning, not_found, d, "o/nope", .None)), "見つかりません")
+        let logged_out = fake_gh(d, "lo", "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4")
+        says(err(clone_of(mut cloning, logged_out, d, "o/r", .None)), "gh auth login")
+        says(err(clone_of(mut cloning, "$d/no-gh", d, "o/r", .None)), "GitHub CLI（gh）がありません")
+        let slow = fake_gh(d, "gh-slow", "sleep 30")
+        let started = std.sys.Clock.now()
+        says(err(clone_repo(mut cloning, slow, d, "o/slow", .None, 300u64)), "止めました")
+        // The clone was stopped (SIGTERM to its group).
+        assert std.sys.Clock.now() - started < 5000000000u64
+        says(failed_with("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."), "SSH")
+        says(failed_with("Cloning into 'x'...\nfatal: something odd\n"), "clone できませんでした：fatal: something odd")
+    }
+}
+
+priv fn page(nodes: str, next: Option<str>) -> str {
+    let info: str = match next {
+        .Some(c) => "{\"hasNextPage\":true,\"endCursor\":\"$c\"}"
+        .None => "{\"hasNextPage\":false,\"endCursor\":\"last\"}".clone()
+    }
+    "{\"data\":{\"viewer\":{\"repositories\":{\"pageInfo\":$info,\"nodes\":[$nodes]}}}}"
+}
+
+/// The repositories, one a line, or why they could not be read.
+priv fn listed(gh: str, timeout_ms: u64) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match cloneable_repos(gh, timeout_ms) {
+        .Ok(v) => {
+            let out: Vec<str> = []
+            for r in v { out.push("${r.owner}|${r.name}|${r.description ?? "-".clone()}|${r.language ?? "-".clone()}") }
+            std.text.join(out, "\n")
+        }
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn asked(gh: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let log = gasho.fsx.read_text("$gh.log") ?? "".clone()
+    for l in log.split("\n") {
+        if l.starts_with("api graphql") { out.push(l.clone()) }
+    }
+    out
+}
+
+// Rust: folders::the_repositories_gh_can_clone_are_read_a_page_at_a_time_the_latest_pushed_first
+test "the repositories gh can clone are read a page at a time, the latest pushed first" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-folders-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let first = page("{\"name\":\"Gasho.Web\",\"owner\":{\"login\":\"4rtofl\"},\"description\":\"画面\",\"primaryLanguage\":{\"name\":\"TypeScript\"}},{\"name\":\"notes\",\"owner\":{\"login\":\"me\"},\"description\":null,\"primaryLanguage\":null},{\"name\":\"broken\",\"owner\":null}", .Some("c1".clone()))
+        let second = page("{\"name\":\"cli\",\"owner\":{\"login\":\"cli\"},\"description\":\"\",\"primaryLanguage\":{\"name\":\"Go\"}}", .None)
+        let body = "case \"$$*\" in *after=c1*) echo '$second' ;; *after=*) exit 9 ;; *) echo '$first' ;; esac"
+        let gh = fake_gh(dir, "gh", body)
+        // One without an owner is left out; an empty description is none.
+        assert listed(gh, CLONEABLE_TIMEOUT_MS) == "4rtofl|Gasho.Web|画面|TypeScript\nme|notes|-|-\ncli|cli|-|Go"
+        let a = asked(gh)
+        assert a.len() == 2u64
+        assert a[0].contains("ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]")
+        assert a[0].contains("orderBy: {field: PUSHED_AT, direction: DESC}")
+        assert !a[0].contains("after=")
+        assert a[1].ends_with("-f after=c1")
+        // A list longer than three pages is cut there.
+        let more = page("", .Some("more".clone()))
+        let endless = fake_gh(dir, "gh-endless", "echo '$more'")
+        assert listed(endless, CLONEABLE_TIMEOUT_MS) == ""
+        assert asked(endless).len() == 3u64
+    }
+}
+
+// Rust: folders::listing_the_repositories_says_why_it_cannot_no_gh_not_logged_in_too_slow_an_answer_it_cannot_read
+test "listing the repositories says why it cannot: no gh, not logged in, too slow, an answer it cannot read" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-folders-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        says(listed("$dir/no-gh", CLONEABLE_TIMEOUT_MS), "GitHub CLI（gh）がありません")
+        let logged_out = fake_gh(dir, "lo", "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4")
+        says(listed(logged_out, CLONEABLE_TIMEOUT_MS), "ログインしていません")
+        let offline = fake_gh(dir, "off", "echo 'error connecting to api.github.com' >&2; echo 'dial tcp: lookup api.github.com: Could not resolve host' >&2; exit 1")
+        says(listed(offline, CLONEABLE_TIMEOUT_MS), "GitHub につなげませんでした")
+        let slow = fake_gh(dir, "gh-slow", "sleep 30")
+        let started = std.sys.Clock.now()
+        says(listed(slow, 300u64), "時間内に読めませんでした")
+        assert std.sys.Clock.now() - started < 5000000000u64
+        let odd = fake_gh(dir, "odd", "echo 'gh: Something went wrong (HTTP 502)' >&2; exit 1")
+        assert listed(odd, CLONEABLE_TIMEOUT_MS) == "GitHub のリポジトリの一覧を読めませんでした：gh: Something went wrong (HTTP 502)"
+        let not_json = fake_gh(dir, "nj", "echo 'not json'")
+        says(listed(not_json, CLONEABLE_TIMEOUT_MS), "JSON ではありません")
+        let no_list = fake_gh(dir, "nl", r#"echo '{"data":null,"errors":[{"message":"x"}]}'"#)
+        says(listed(no_list, CLONEABLE_TIMEOUT_MS), "一覧がありません")
+    }
+}

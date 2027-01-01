@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.gitgraph
+
+// Rust: git_graph::tracks
+test "tracks" {
+    let a = parse_track("ahead 2, behind 1")
+    assert a.ahead == .Some(2i64) && a.behind == .Some(1i64) && a.gone.is_none()
+    let b = parse_track("behind 3")
+    assert b.ahead.is_none() && b.behind == .Some(3i64)
+    assert parse_track("gone").gone == .Some(true)
+    let n = parse_track("")
+    assert n.ahead.is_none() && n.behind.is_none() && n.gone.is_none()
+}
+
+priv fn rep(c: str) -> str {
+    let out = "".clone()
+    for _ in 0..40 { out.push(c) }
+    out
+}
+
+priv fn names(v: Vec<gasho.proto.GitRef>) -> str {
+    let out: Vec<str> = []
+    for r in v {
+        let k = match r.kind { .Local => "local", .Remote => "remote", .Tag => "tag", _ => "?" }
+        out.push("${r.name}:$k")
+    }
+    std.text.join(out, ",")
+}
+
+// Rust: git_graph::refs_and_log
+test "refs and log" {
+    let h1 = rep("a")
+    let h2 = rep("b")
+    let tag = rep("c")
+    let z = "\u{0}"
+    let out = "refs/heads/main$z$h1$z${z}origin/main${z}ahead 1\nrefs/remotes/origin/HEAD$z$h1$z$z$z\nrefs/remotes/origin/main$z$h2$z$z$z\nrefs/tags/v1$z$tag$z$h2$z$z\n"
+    let refs = parse_refs(out)
+    assert refs.branches.len() == 2
+    assert refs.branches[0].upstream == .Some("origin/main".clone()) && refs.branches[0].ahead == .Some(1i64)
+    assert refs.branches[1].remote
+    let at_h2: Vec<gasho.proto.GitRef> = refs.tips.get_cloned_str(h2) ?? Vec.new()
+    assert names(at_h2) == "origin/main:remote,v1:tag"
+    let log = "$h1$z$h2${z}Ann${z}1700000000${z}Fix: a\n$h2$z${z}Bob${z}1600000000${z}Start\nnot a commit\n"
+    let commits = parse_log(log, refs.tips)
+    assert commits.len() == 2
+    assert commits[0].parents.len() == 1 && commits[0].parents[0] == h2 && commits[0].at == 1700000000000i64
+    assert commits[1].parents.is_empty()
+    assert commits[1].refs.len() == 2
+}
+
+// Rust: git_graph::status_counts
+test "status counts" {
+    let c = parse_status("1 .M N... 100644 100644 100644 a b f\n1 M. N... x\n2 RM N... y\n? new\nu UU N... z\n# branch.oid x\n")
+    assert c.staged == 3i64 && c.unstaged == 3i64 && c.untracked == 1i64
+}
+
+// Rust: git_graph::parse_log_and_parse_status_read_gits_machine_readable_output
+test "parse_log and parse_status read git's machine readable output" {
+    let a = rep("a")
+    let b = rep("b")
+    let z = "\u{0}"
+    let commits = parse_log("$a$z$b${z}Ama${z}1700000000${z}マージする\n$b$z${z}Ama${z}1600000000${z}最初\n", Map.new())
+    assert commits.len() == 2
+    assert commits[0].hash == a && commits[0].parents.len() == 1 && commits[0].parents[0] == b
+    assert commits[0].subject == "マージする" && commits[0].at == 1700000000000i64
+    assert commits[1].hash == b && commits[1].parents.is_empty() && commits[1].subject == "最初" && commits[1].at == 1600000000000i64
+    let status = std.text.join(["# branch.oid x".clone(), "1 M. N... 100644 100644 100644 x y a.ts".clone(), "1 .M N... 100644 100644 100644 x y b.ts".clone(), "1 MM N... x".clone(), "? new.txt".clone(), "".clone()], "\n")
+    let c = parse_status(status)
+    assert c.staged == 2i64 && c.unstaged == 2i64 && c.untracked == 1i64
+}
+
+priv fn run_git(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let all: Vec<str> = ["-c".clone(), "user.name=T".clone(), "-c".clone(), "user.email=t@example.com".clone(), "-C".clone(), dir.clone()]
+    for a in args { all.push(a.clone()) }
+    match try gasho.proc.run("git", all, gasho.proc.Run {}) {
+        .Ok(_) => {}
+        .Err(e) => {
+            let why = "git failed: ${e.message}"
+            assert why == ""
+        }
+    }
+}
+
+priv fn subjects(g: gasho.proto.GitGraph) -> str {
+    let out: Vec<str> = []
+    for c in g.commits { out.push("${c.hash} ${c.subject}") }
+    std.text.join(out, ",")
+}
+
+// Rust: git_graph::graph_of_a_repository
+test "graph of a repository" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-graph-")?
+        defer tmp.close() catch { _ => {} }
+        let d = std.sys.Fs.resolve(tmp.path())?
+        run_git(d, ["init".clone(), "-q".clone(), "-b".clone(), "main".clone()])
+        std.sys.Fs.write("$d/a", std.bytes.of_str("1"))?
+        run_git(d, ["add".clone(), "a".clone()])
+        run_git(d, ["commit".clone(), "-q".clone(), "-m".clone(), "one".clone()])
+        run_git(d, ["tag".clone(), "-a".clone(), "v1".clone(), "-m".clone(), "v1".clone()])
+        std.sys.Fs.write("$d/b", std.bytes.of_str("2"))?
+        let g = read_git_graph(d)?
+        assert g.head == .Some("main".clone())
+        assert g.commits.len() == 1
+        assert g.commits[0].subject == "one"
+        assert names(g.commits[0].refs.clone()) == "main:local,v1:tag"
+        assert match g.changes { .Some(c) => c.untracked == 1i64, .None => false }
+        assert !g.truncated
+        // A folder named as the revision ("head" too, on macOS) does not keep the commits from being read.
+        std.sys.Fs.create_dir("$d/HEAD")?
+        let again = read_git_graph(d)?
+        assert subjects(again) == subjects(g)
+        let outside = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-graph-")?
+        defer outside.close() catch { _ => {} }
+        let other = std.sys.Fs.resolve(outside.path())?
+        match try read_git_graph(other) {
+            .Ok(_) => { assert false }
+            .Err(e) => { assert gasho.config.lower(e.stderr).contains("not a git repository") }
+        }
+    }
+}

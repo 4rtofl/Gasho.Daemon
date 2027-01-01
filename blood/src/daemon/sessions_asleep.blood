@@ -210,7 +210,7 @@ pub fn settle_hibernated(
 
 /// A hibernated session is followed again, from its transcript (after a restart, or once it is hibernated again). The
 /// transcript is followed after what is being handled (run_flushes).
-pub fn track_hibernated(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sys.Clock } {
+pub fn track_hibernated(mut d: gasho.daemon.Daemon, session_id: str) needs { std.sys.Clock, std.sys.Process, gasho.c.C, std.sys.Fs } {
     let k = match d.sessions.managed.index_of(session_id) { .Some(k) => k, .None => { return } }
     let cwd = d.sessions.managed.list[k].cwd.clone()
     let name = d.sessions.managed.list[k].name.clone()
@@ -330,7 +330,7 @@ pub fn hibernate_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.da
 }
 
 /// A session started from Gasho whose Claude Code ended before what waited for it was typed is hibernated again.
-pub fn back_to_hibernation(mut d: gasho.daemon.Daemon, id: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, gasho.c.C } {
+pub fn back_to_hibernation(mut d: gasho.daemon.Daemon, id: str) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, gasho.c.C, std.sys.Process } {
     let k = match d.sessions.managed.index_of(id) { .Some(k) => k, .None => { return } }
     let name = d.sessions.managed.list[k].name.clone()
     let terminal = d.sessions.managed.list[k].terminal.clone()

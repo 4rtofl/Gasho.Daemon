@@ -1,0 +1,169 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The files Claude sends to the person with Claude Code's SendUserFile tool, for the conversation on the Gasho screen
+/// (media.rs): the types a browser is told, and the parts of them that the Gasho server asks for as a browser shows or
+/// downloads them. The files are read where they are on the working server, when they are asked for. Only the files a
+/// session's conversation sent are read, those the user attached to it, in its attachment folders, and those in the
+/// session's folder, as files.blood reads them (file_in); the daemon checks that before reading.
+///
+/// The files a call of SendUserFile names are read in gasho.sessions.stubs_a (sent_files).
+namespace gasho.media
+
+/// The most a part of a file can hold: about 1.4 MB as base64, well within a WebSocket message (16 MB).
+pub const MAX_MEDIA_PART: i64 = 1048576i64
+
+/// The type a browser is told for a file that is neither an image nor a video.
+const OTHER_MIME: str = "application/octet-stream"
+
+/// The type a browser is told of the file `file`, by its name. SVG is shown as an image too (it runs no script there).
+pub fn mime_of(file: str) -> str {
+    match gasho.config.lower(gasho.sessions.stubs_a.extname(file)) {
+        ".png" => "image/png".clone()
+        ".jpg" | ".jpeg" => "image/jpeg".clone()
+        ".gif" => "image/gif".clone()
+        ".webp" => "image/webp".clone()
+        ".avif" => "image/avif".clone()
+        ".bmp" => "image/bmp".clone()
+        ".svg" => "image/svg+xml".clone()
+        ".mp4" | ".m4v" => "video/mp4".clone()
+        ".mov" => "video/quicktime".clone()
+        ".webm" => "video/webm".clone()
+        ".ogv" => "video/ogg".clone()
+        _ => OTHER_MIME.clone()
+    }
+}
+
+/// Why a file Claude sent cannot be read (`not_found`: it is not there), for the person who wants to see it.
+pub struct MediaFailed {
+    pub error: str
+    pub not_found: bool
+}
+
+priv fn failed(error: str) -> MediaFailed {
+    MediaFailed { error: error.clone(), not_found: false }
+}
+
+priv fn not_a_file() -> MediaFailed {
+    failed("ふつうのファイルではありません。")
+}
+
+priv fn failed_by(k: std.sys.IoKind) -> MediaFailed {
+    let no = gasho.fsx.errno(k)
+    // ENOENT, ENOTDIR; EACCES, EPERM; EISDIR.
+    if no == 2i32 || no == 20i32 {
+        return MediaFailed { error: "ファイルがありません（消されたか、移された）。".clone(), not_found: true }
+    }
+    if no == 13i32 || no == 1i32 { return failed("ファイルを読む権限がありません。") }
+    if no == 21i32 { return failed("フォルダーです。") }
+    failed("ファイルを読めませんでした：${gasho.fsx.rust_error(k)}")
+}
+
+/// A file in one of the folders `dirs` a session shows the files of: its attachment folders, where gasho-daemon saved
+/// what the user attached (save_attachments), and its own folder. None when `file` is not in one of them, also when a
+/// link there points out of it. Else the file it names with the links followed, to read, or why it cannot be.
+pub fn file_in(dirs: Vec<str>, file: str) -> Option<Result<str, MediaFailed>> needs { std.sys.Fs } {
+    if !file.starts_with("/") { return .None }
+    let asked = gasho.util.resolve_in("/", file)
+    let why: Option<Result<str, MediaFailed>> = .None
+    // One of the folders may be in another: a file is read when any of them holds it.
+    for d in dirs {
+        let dir = gasho.util.resolve(d)
+        if asked == dir { continue }
+        let real_dir: Result<str, std.sys.IoError> = try gasho.fsx.canonical(dir)
+        let real: Result<str, std.sys.IoError> = try gasho.fsx.canonical(asked)
+        let problem: Option<std.sys.IoKind> = .None
+        match real_dir {
+            .Ok(rd) => match real {
+                // Also by another path of the folder: one through a link to it, or one of other letters macOS takes
+                // for it.
+                .Ok(r) => if gasho.util.is_inside(r, rd) { return .Some(.Ok(r.clone())) }
+                .Err(e) => problem = .Some(e.kind)
+            }
+            .Err(e) => problem = .Some(e.kind)
+        }
+        // Whether a file is there is told of a path in the folder alone, one through a link out of it too, as file.get
+        // tells it.
+        if problem is .Some(k) {
+            if gasho.util.is_inside(asked, dir) { why = .Some(.Err(failed_by(k))) }
+        }
+    }
+    why
+}
+
+struct Opened {
+    fd: std.os.Fd
+    stat: std.sys.Stat
+}
+
+/// The file `file` opened to read, and what it is, when it is a plain file. One may be put in its place after it was
+/// known to be one: O_NONBLOCK keeps the open of a FIFO from waiting for a writer, and what was opened is known again.
+/// On a plain file the flag changes nothing (Linux and macOS alike).
+pub fn open_plain(file: str) -> Result<Opened, MediaFailed> needs { std.sys.Fs } {
+    let fd = match try std.sys.Fs.open(file, .ReadNonBlock) {
+        .Ok(f) => f
+        .Err(e) => { return .Err(failed_by(e.kind)) }
+    }
+    let stat: std.sys.Stat = match try std.sys.Fs.stat_fd(fd) {
+        .Ok(s) => s.clone()
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move fd)
+            return .Err(failed_by(e.kind))
+        }
+    }
+    if stat.kind != .File {
+        std.sys.Fs.close_quiet(move fd)
+        return .Err(not_a_file())
+    }
+    .Ok(Opened { fd: move fd, stat: move stat })
+}
+
+/// `length` bytes (at most MAX_MEDIA_PART; 0 for only what the file is) from `offset` of the file `file`, an absolute
+/// path. Fewer at the end of the file; none from beyond it.
+pub fn read_media_part(file: str, offset: i64, length: i64) -> Result<gasho.proto.MediaPart, MediaFailed> needs { std.sys.Fs } {
+    read_part_as(file, mime_of(file), offset, length)
+}
+
+/// The same of a file whose type is known to be `mime`.
+pub fn read_part_as(file: str, mime: str, offset: i64, length: i64) -> Result<gasho.proto.MediaPart, MediaFailed> needs { std.sys.Fs } {
+    if !file.starts_with("/") { return .Err(failed("パスの指定が正しくありません。")) }
+    let safe: i64 = 9007199254740991i64
+    if offset < 0i64 || offset > safe || length < 0i64 || length > MAX_MEDIA_PART {
+        return .Err(failed("読む範囲の指定が正しくありません。"))
+    }
+    // A FIFO or a device would block, or never end: it is not opened. The open of a FIFO waits for a writer, so this is
+    // known before it (from what a symbolic link points to, as the open follows it).
+    let st: std.sys.Stat = match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) {
+        .Ok(s) => s.clone()
+        .Err(e) => { return .Err(failed_by(e.kind)) }
+    }
+    if st.kind != .File { return .Err(not_a_file()) }
+    let opened = match open_plain(file) { .Ok(o) => move o, .Err(e) => { return .Err(e) } }
+    let Opened { fd, stat } = move opened
+    let size = stat.len.to_i64()
+    let left = size - offset
+    let want = if length < left { length } else { left }
+    let out = std.bytes.Bytes.new()
+    let why: Option<MediaFailed> = .None
+    while out.len().to_i64() < want {
+        let at = offset.to_u64() + out.len()
+        let rest = want.to_u64() - out.len()
+        match try std.sys.Fs.read_at(fd, at, rest, mut out) {
+            .Ok(n) => if n == 0 { break },
+            .Err(e) => {
+                why = .Some(failed_by(e.kind))
+                break
+            }
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if why is .Some(e) { return .Err(MediaFailed { error: e.error.clone(), not_found: e.not_found }) }
+    .Ok(gasho.proto.MediaPart {
+        data: std.enc.base64_str(out.view_of(), .Standard)
+        mime: mime.clone()
+        mtime: gasho.files.mtime_ms(stat)
+        offset: offset
+        size: size
+    })
+}

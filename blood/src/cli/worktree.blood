@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// `gasho-daemon worktree …` (control.rs's worktree_command): the request to send, and what is printed of the answer.
+
+namespace gasho.cli
+
+pub const REQUEST_WAIT_MS: u64 = 120000u64
+pub const WORKTREE_REMOVE_WAIT_MS: u64 = 180000u64
+
+pub struct WorktreeAsk {
+    /// "remove" or "name".
+    pub op: str
+    pub request: str
+    pub wait_ms: u64
+}
+
+/// A relative path from `here` made absolute and normal (util.rs resolve).
+priv fn absolute(here: str, p: str) -> str {
+    gasho.util.resolve_in(here, p)
+}
+
+/// What `gasho-daemon worktree <args>` asks of the daemon, or why it does not.
+pub fn worktree_ask(args: Vec<str>, here: str) -> Result<WorktreeAsk, str> {
+    let sub: str = if args.len() > 0 { args[0].clone() } else { "".clone() }
+    if sub == "name" { return name_ask(args, here) }
+    if sub != "remove" { return .Err("usage: gasho-daemon\n$WORKTREE_USAGE") }
+    let unknown: Vec<str> = []
+    let dirs: Vec<str> = []
+    let force = false
+    for i in 1..args.len() {
+        let a = args[i].clone()
+        if a == "--force" {
+            force = true
+        } else if a.starts_with("--") {
+            unknown.push(a)
+        } else {
+            dirs.push(a)
+        }
+    }
+    if !unknown.is_empty() { return .Err("worktree remove does not take ${std.text.join(unknown, " ")}") }
+    if dirs.len() != 1 { return .Err("worktree remove needs one folder: the worktree's".clone()) }
+    let req = gasho.json.object_new()
+    req.set_str("op", "worktree.remove")
+    req.set_str("path", absolute(here, dirs[0]))
+    if force { req.set("force", .Bool(true)) }
+    .Ok(WorktreeAsk { op: "remove".clone(), request: gasho.json.write(req), wait_ms: WORKTREE_REMOVE_WAIT_MS })
+}
+
+/// `gasho-daemon worktree name <DIR> (<NAME> | --clear)`.
+priv fn name_ask(args: Vec<str>, here: str) -> Result<WorktreeAsk, str> {
+    let unknown: Vec<str> = []
+    let given: Vec<str> = []
+    let clear = false
+    for i in 1..args.len() {
+        let a = args[i].clone()
+        if a == "--clear" {
+            clear = true
+            continue
+        }
+        if a.starts_with("--") { unknown.push(a.clone()) }
+        given.push(a)
+    }
+    if !unknown.is_empty() { return .Err("worktree name does not take ${std.text.join(unknown, " ")}") }
+    let wanted: u64 = if clear { 1u64 } else { 2u64 }
+    if given.len() != wanted { return .Err("worktree name needs the folder and one name (quote a name with spaces or \"#\"), or the folder and --clear".clone()) }
+    let req = gasho.json.object_new()
+    req.set_str("op", "worktree.name")
+    req.set_str("path", absolute(here, given[0]))
+    if given.len() > 1 { req.set_str("name", given[1]) }
+    .Ok(WorktreeAsk { op: "name".clone(), request: gasho.json.write(req), wait_ms: REQUEST_WAIT_MS })
+}
+
+/// What is printed of the answer `r` to a worktree request, or the error to show.
+pub fn worktree_said(op: str, r: gasho.json.Value) -> Result<str, str> {
+    let ok = match r.get("ok") { .Some(v) => v.as_bool() == .Some(true), .None => false }
+    let out = gasho.json.object_new()
+    let path: gasho.json.Value = match r.get("path") { .Some(p) => p.clone(), .None => .Null }
+    if op == "name" {
+        if !ok { return .Err(r.str_at("error") ?? "worktree.name failed".clone()) }
+        out.set("path", move path)
+        if r.str_at("name") is .Some(n) { if !n.is_empty() { out.set_str("name", n) } }
+        return .Ok(gasho.json.write_pretty(out))
+    }
+    let ended: gasho.json.Value = match r.get("endedSessions") { .Some(e) => e.clone(), .None => .Arr(Vec.new()) }
+    if !ok {
+        let names: Vec<str> = []
+        if ended is .Arr(a) {
+            for s in a { names.push(s.str_at("name") ?? (s.str_at("sessionId") ?? "".clone())) }
+        }
+        let also: str = if names.is_empty() { "".clone() } else { "\n(ended meanwhile: ${std.text.join(names, ", ")})" }
+        return .Err("${r.str_at("error") ?? "worktree.remove failed".clone()}$also")
+    }
+    out.set("path", move path)
+    if r.str_at("branch") is .Some(b) { if !b.is_empty() { out.set_str("branch", b) } }
+    out.set("ended", move ended)
+    if r.str_at("warning") is .Some(w) { out.set_str("warning", w) }
+    .Ok(gasho.json.write_pretty(out))
+}

@@ -1,0 +1,275 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.ghrefs
+
+/// A fake `gh` (as GASHO_GH_BIN names it) that logs each run's arguments on one line, then runs `body` (sh).
+priv fn fake_gh(dir: str, name: str, body: str) -> str needs { gasho.c.C } {
+    let gh = "$dir/$name"
+    let log = "$dir/$name.log"
+    gasho.testhost.write_program(gh, "#!/bin/sh\nprintf '%s\\n' \"$$*\" | tr '\\n' ' ' >> '$log'\necho >> '$log'\n$body\n")
+    gh
+}
+
+/// The runs of a fake gh, each its arguments.
+priv fn runs(gh: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let text = gasho.fsx.read_text("$gh.log") ?? "".clone()
+    for l in text.split("\n") {
+        if !l.is_empty() { out.push(l.clone()) }
+    }
+    out
+}
+
+priv fn key(owner: str, repo: str, number: i64) -> gasho.proto.GitHubRefKey {
+    gasho.proto.GitHubRefKey { number: number, owner: owner.clone(), repo: repo.clone() }
+}
+
+/// What a request is answered.
+struct Got {
+    results: Vec<gasho.proto.GitHubRefResult>
+    kind: str
+    message: str
+}
+
+priv fn kind_name(k: gasho.proto.GitHubRefsError) -> str {
+    match k {
+        .GhMissing => "gh-missing"
+        .GhAuth => "gh-auth"
+        .RateLimit => "rate-limit"
+        .Failed => "failed"
+        .Unrecognized => "?"
+    }
+}
+
+priv fn got_of(a: Answer) -> Got {
+    match a.result {
+        .Ok(v) => Got { results: v.clone(), kind: "".clone(), message: "".clone() }
+        .Err(e) => Got { results: Vec.new(), kind: kind_name(e.kind), message: e.message.clone() }
+    }
+}
+
+priv fn none() -> Got {
+    Got { results: Vec.new(), kind: "no answer".clone(), message: "".clone() }
+}
+
+/// github.refs as the daemon does it: what is to be run is run at once.
+priv fn ask(mut r: Refs, gh: str, keys: Vec<gasho.proto.GitHubRefKey>, now: i64) -> Got needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let asking = read(mut r, "q", keys, now)
+    if asking.answer is .Some(a) { return got_of(a) }
+    if asking.run is .Some(run) {
+        let done = finished(mut r, run.serial, fetch(gh, run.keys), now)
+        if !done.is_empty() { return got_of(done[0]) }
+    }
+    none()
+}
+
+priv fn item(g: Got, i: u64) -> Option<gasho.proto.GitHubRefItem> {
+    if i >= g.results.len() { return .None }
+    match g.results[i].item {
+        .V0(x) => .Some(x.clone())
+        .V1(_) => .None
+    }
+}
+
+priv fn title(g: Got, i: u64) -> str {
+    match item(g, i) { .Some(x) => x.title.clone(), .None => "-".clone() }
+}
+
+/// What GitHub answers for o/r#1 (an issue), o/r#2 (a merged pull request), o/r#9999 (none) and gone/x (a repository
+/// that does not exist): gh prints the answer and ends with 1, as it does when GraphQL says an error.
+priv fn mixed() -> str {
+    let data = r#"{"data":{"r0":{"n1":{"__typename":"Issue","title":"カードを出す","url":"https://github.com/o/r/issues/1","issueState":"CLOSED","stateReason":"COMPLETED","createdAt":"2026-12-01T00:00:00Z","closedAt":"2026-12-02T00:00:00Z","author":{"__typename":"User","login":"alice","avatarUrl":"https://avatars.githubusercontent.com/u/1?v=4"},"labels":{"nodes":[{"name":"beta"},{"name":"ui-ux"}]},"comments":{"totalCount":3},"subIssuesSummary":{"total":3,"completed":2}},"n2":{"__typename":"PullRequest","title":"github.refs を足す","url":"https://github.com/o/r/pull/2","prState":"MERGED","isDraft":false,"createdAt":"2026-12-03T00:00:00Z","closedAt":"2026-12-04T00:00:00Z","mergedAt":"2026-12-04T00:00:00Z","author":{"__typename":"Bot","login":"gasho-bot","avatarUrl":"https://avatars.githubusercontent.com/in/2?v=4"},"labels":{"nodes":[]},"comments":{"totalCount":0},"additions":120,"deletions":7,"changedFiles":5,"headRefName":"feat/335-github-refs","baseRefName":"main","commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"PENDING","contexts":{"totalCount":12,"checkRunCountsByState":[{"state":"SUCCESS","count":7},{"state":"SKIPPED","count":1},{"state":"IN_PROGRESS","count":2},{"state":"QUEUED","count":1}],"statusContextCountsByState":[{"state":"SUCCESS","count":1},{"state":"PENDING","count":0}]}}}}]}},"n9999":null},"r1":null},"errors":[{"type":"NOT_FOUND","path":["r0","n9999"],"message":"Could not resolve to an issue or pull request with the number of 9999."},{"type":"NOT_FOUND","path":["r1"],"message":"Could not resolve to a Repository with the name 'gone/x'."}]}"#
+    "cat <<'EOF'\n$data\nEOF\necho 'gh: Could not resolve to an issue or pull request with the number of 9999.' >&2\nexit 1"
+}
+
+// Rust: github_refs::the_issues_and_pull_requests_asked_are_read_in_one_query_and_those_not_there_are_null
+test "the issues and pull requests asked are read in one query and those not there are null" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-refs-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let gh = fake_gh(dir, "gh", mixed())
+        let r = refs()
+        let got = ask(mut r, gh, [key("o", "r", 1), key("o", "r", 2), key("o", "r", 9999), key("gone", "x", 5), key("o", "r", 1)], 1000000i64)
+        // Each number once, in the order asked, as it was asked.
+        let asked: Vec<str> = []
+        for x in got.results { asked.push("${x.owner}/${x.repo}#${x.number}") }
+        assert std.text.join(asked, ",") == "o/r#1,o/r#2,o/r#9999,gone/x#5"
+        let issue = item(got, 0u64)
+        assert issue.is_some()
+        if issue is .Some(v) {
+            assert v.kind == .Issue
+            assert v.title == "カードを出す"
+            assert v.url == "https://github.com/o/r/issues/1"
+            assert v.state == .Closed
+            assert v.state_reason == .Some(gasho.proto.GitHubRefItemStateReason.Completed)
+            assert !v.draft
+            let alice = match v.author { .V0(a) => "${a.login}|${a.bot}|${a.avatar_url}", .V1(_) => "".clone() }
+            assert alice == "alice|false|https://avatars.githubusercontent.com/u/1?v=4"
+            assert v.created_at == "2026-12-01T00:00:00Z"
+            assert v.closed_at == .Some("2026-12-02T00:00:00Z".clone())
+            assert v.merged_at.is_none()
+            assert std.text.join(v.labels, ",") == "beta,ui-ux"
+            assert v.comments == 3i64
+            let sub = match v.sub_issues { .Some(s) => "${s.completed}/${s.total}", .None => "".clone() }
+            assert sub == "2/3"
+            assert v.additions.is_none() && v.head_ref_name.is_none() && v.checks.is_none()
+        }
+        let pr = item(got, 1u64)
+        assert pr.is_some()
+        if pr is .Some(v) {
+            assert v.kind == .Pr && v.state == .Merged && v.state_reason.is_none() && !v.draft
+            let bot = match v.author { .V0(a) => a.bot, .V1(_) => false }
+            assert bot
+            assert v.merged_at == .Some("2026-12-04T00:00:00Z".clone())
+            assert v.labels.is_empty() && v.comments == 0i64 && v.sub_issues.is_none()
+            assert v.additions == .Some(120i64) && v.deletions == .Some(7i64) && v.changed_files == .Some(5i64)
+            assert v.head_ref_name == .Some("feat/335-github-refs".clone())
+            assert v.base_ref_name == .Some("main".clone())
+            // 4rtofl/Gasho.Daemon#410: the checks of its last commit, all of them counted.
+            let checks = match v.checks { .Some(c) => "${kind_of(c.state)} ${c.done}/${c.total}", .None => "".clone() }
+            assert checks == "pending 9/12"
+        }
+        // No such number, no such repository: null, and written as null.
+        assert item(got, 2u64).is_none() && item(got, 3u64).is_none()
+        let written = gasho.json.write(gasho.proto.GitHubRefResult.write(got.results[3]))
+        assert written.contains("\"item\":null")
+        // One run of gh, one query: a repository each, the owner and the name given as variables.
+        let all = runs(gh)
+        assert all.len() == 1
+        let run = all[0].clone()
+        assert run.starts_with("api graphql")
+        assert run.contains("r0: repository(owner: $$o0, name: $$r0)")
+        assert run.contains("r1: repository(owner: $$o1, name: $$r1)")
+        assert run.contains("n9999: issueOrPullRequest(number: 9999)")
+        assert run.split("n1: issueOrPullRequest").len() == 2
+        for v in ["o0=o".clone(), "r0=r".clone(), "o1=gone".clone(), "r1=x".clone()] { assert run.contains(v) }
+    }
+}
+
+priv fn kind_of(s: gasho.proto.GitHubRefItemChecksState) -> str {
+    match s { .Success => "success", .Pending => "pending", .Failure => "failure", _ => "?" }
+}
+
+priv fn checks_read(state: str, total: i64, runs: str, statuses: str) -> str {
+    let text = "{\"state\":\"$state\",\"contexts\":{\"totalCount\":$total,\"checkRunCountsByState\":[$runs],\"statusContextCountsByState\":[$statuses]}}"
+    let v: Option<gasho.json.Value> = match try gasho.json.parse(text) { .Ok(x) => .Some(x.clone()), .Err(_) => .None }
+    match checks_of(v) {
+        .Some(c) => "${kind_of(c.state)} ${c.done}/${c.total}"
+        .None => "none".clone()
+    }
+}
+
+priv fn n(state: str, count: i64) -> str {
+    "{\"state\":\"$state\",\"count\":$count}"
+}
+
+// Rust: github_refs::the_checks_of_a_pull_request_are_failed_going_on_or_passed_and_none_without_any
+test "the checks of a pull request are failed, going on or passed, and none without any" {
+    assert checks_read("SUCCESS", 6i64, "${n("SUCCESS", 4i64)},${n("SKIPPED", 1i64)}", n("SUCCESS", 1i64)) == "success 6/6"
+    // One that failed already says so while the others go on.
+    assert checks_read("PENDING", 5i64, "${n("FAILURE", 1i64)},${n("QUEUED", 3i64)}", n("SUCCESS", 1i64)) == "failure 2/5"
+    assert checks_read("PENDING", 3i64, n("SUCCESS", 2i64), n("EXPECTED", 1i64)) == "pending 2/3"
+    assert checks_read("FAILURE", 1i64, n("CANCELLED", 1i64), "") == "failure 1/1"
+    assert checks_read("SUCCESS", 0i64, "", "") == "none"
+    assert checks_of(.Some(.Null)).is_none()
+}
+
+// Rust: github_refs::a_number_read_within_60_seconds_is_not_asked_of_github_again_nor_one_being_read
+test "a number read within 60 seconds is not asked of GitHub again, nor one being read" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-refs-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let gh = fake_gh(dir, "gh", mixed())
+        let r = refs()
+        let at: i64 = 1000000i64
+        // Asked twice at once: one run of gh.
+        let a = read(mut r, "a", [key("o", "r", 1)], at)
+        let b = read(mut r, "b", [key("o", "r", 1)], at)
+        assert a.answer.is_none() && b.answer.is_none() && b.run.is_none()
+        assert a.run.is_some()
+        if a.run is .Some(run) {
+            let done = finished(mut r, run.serial, fetch(gh, run.keys), at)
+            assert done.len() == 2
+            for d in done { assert title(got_of(d), 0u64) == "カードを出す" }
+        }
+        assert runs(gh).len() == 1
+        // Again within 60 s, also by another case of its name: not asked.
+        at += 59000i64
+        let again = ask(mut r, gh, [key("O", "R", 1)], at)
+        assert title(again, 0u64) == "カードを出す"
+        assert again.results[0].owner == "O"
+        assert runs(gh).len() == 1
+        // With one not read yet: only that one is asked.
+        let _ = ask(mut r, gh, [key("o", "r", 1), key("o", "r", 2)], at)
+        let all = runs(gh)
+        assert all.len() == 2
+        assert all[1].contains("n2: issueOrPullRequest") && !all[1].contains("n1: issueOrPullRequest")
+        // Past 60 s: asked again.
+        at += 2000i64
+        let _ = ask(mut r, gh, [key("o", "r", 1)], at)
+        assert runs(gh).len() == 3
+    }
+}
+
+// Rust: github_refs::why_github_could_not_be_read_no_gh_not_logged_in_the_limit_reached
+test "why GitHub could not be read: no gh, not logged in, the limit reached" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-refs-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let at: i64 = 1000000i64
+        let one: Vec<gasho.proto.GitHubRefKey> = [key("o", "r", 1)]
+        let r = refs()
+        let e = ask(mut r, "$dir/no-gh", one.clone(), at)
+        assert e.kind == "gh-missing"
+        assert e.message.contains("GitHub CLI（gh）がありません")
+        let logged_out = fake_gh(dir, "lo", "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2\necho 'Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.' >&2\nexit 4")
+        let e = ask(mut r, logged_out, one.clone(), at)
+        assert e.kind == "gh-auth" && e.message.contains("ログインしていません")
+        let bad_token = fake_gh(dir, "bad", "echo 'HTTP 401: Bad credentials (https://api.github.com/graphql)' >&2\nexit 1")
+        assert ask(mut r, bad_token, one.clone(), at).kind == "gh-auth"
+        let other = fake_gh(dir, "other", "echo 'something odd' >&2\nexit 1")
+        let e = ask(mut r, other, one.clone(), at)
+        assert e.kind == "failed" && e.message.contains("something odd")
+        // What failed is not kept: asked again.
+        let _ = ask(mut r, other, one.clone(), at)
+        assert runs(other).len() == 2
+        // GitHub's limit: said in GraphQL's errors, or by the REST API's 403.
+        let limited = fake_gh(dir, "limited", r#"echo '{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for user ID 1."}]}'
+echo 'gh: API rate limit exceeded for user ID 1.' >&2
+exit 1"#)
+        let fresh = refs()
+        let e = ask(mut fresh, limited, one.clone(), at)
+        assert e.kind == "rate-limit" && e.message.contains("上限")
+        // Once GitHub said so, it is not asked for a while.
+        assert ask(mut fresh, limited, [key("o", "r", 2)], at).kind == "rate-limit"
+        assert runs(limited).len() == 1
+        let secondary = fake_gh(dir, "secondary", "echo 'HTTP 403: You have exceeded a secondary rate limit. Please wait a few minutes before you try again.' >&2\nexit 1")
+        let last = refs()
+        assert ask(mut last, secondary, one.clone(), at).kind == "rate-limit"
+    }
+}
+
+// Rust: github_refs::from_1_to_20_numbers_are_asked_and_those_that_cannot_be_github_s_are_null_without_asking
+test "from 1 to 20 numbers are asked, and those that cannot be GitHub's are null without asking" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-refs-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let gh = fake_gh(dir, "gh", mixed())
+        let r = refs()
+        assert ask(mut r, gh, Vec.new(), 0i64).kind == "failed"
+        let many: Vec<gasho.proto.GitHubRefKey> = []
+        for i in 1..22 { many.push(key("o", "r", i.to_i64())) }
+        assert ask(mut r, gh, many, 0i64).kind == "failed"
+        assert runs(gh).is_empty()
+        let odd = ask(mut r, gh, [key("o", "r", 0), key("o\"x", "r", 1), key("o", "r/../x", 1), key("", "r", 1)], 0i64)
+        assert odd.results.len() == 4
+        for i in 0..4 { assert item(odd, i).is_none() }
+        assert runs(gh).is_empty()
+    }
+}

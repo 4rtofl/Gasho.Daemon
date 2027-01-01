@@ -6,7 +6,7 @@
 
 namespace gasho.daemon
 
-priv fn held_daemon(dir: str) -> Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+priv fn held_daemon(dir: str) -> Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let cfg = gasho.config.DaemonConfig {
         hub_url: "ws://127.0.0.1:1".clone(),
         server: .None,

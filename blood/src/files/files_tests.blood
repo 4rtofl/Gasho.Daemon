@@ -1,0 +1,387 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.files
+
+/// The bytes of a hex string.
+priv fn hx(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        let hi = std.enc.hex_nibble(b[i]) ?? 0u8
+        let lo = std.enc.hex_nibble(b[i + 1]) ?? 0u8
+        out.push(hi * 16u8 + lo)
+        i += 2
+    }
+    out
+}
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(s) { out.push(b) }
+    out
+}
+
+priv fn put_file(dir: str, name: str, data: Vec<u8>) needs { std.sys.Fs } {
+    try { std.sys.Fs.write("$dir/$name", data)? } catch { _ => {} }
+}
+
+priv fn names(l: gasho.proto.DirListing) -> str {
+    let out: Vec<str> = []
+    for e in l.entries { out.push(e.name.clone()) }
+    std.text.join(out, ",")
+}
+
+priv fn listed(root: str, rel: str) -> str needs { std.sys.Fs, gasho.c.C } {
+    match list_dir(root, rel) {
+        .Ok(l) => names(l)
+        .Err(e) => e.error.clone()
+    }
+}
+
+/// What a read says: its JSON, or why it could not.
+priv fn read_json(root: str, rel: str, encoding: Option<str>) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match read_file_at(root, rel, encoding) {
+        .Ok(f) => gasho.json.write(gasho.proto.FileContent.write(f))
+        .Err(e) => e.error.clone()
+    }
+}
+
+struct Seen {
+    text: Option<str>
+    encoding: Option<str>
+    binary: Option<bool>
+    size: i64
+    hash: Option<str>
+    writable: bool
+    image: str
+    error: str
+}
+
+priv fn seen(root: str, rel: str, encoding: Option<str>) -> Seen needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match read_file_at(root, rel, encoding) {
+        .Ok(f) => {
+            let image: str = match f.image { .Some(i) => i.data.clone(), .None => "".clone() }
+            Seen { text: f.text.clone(), encoding: f.encoding.clone(), binary: f.binary, size: f.size, hash: f.hash.clone(), writable: f.writable, image: image, error: "".clone() }
+        }
+        .Err(e) => Seen { text: .None, encoding: .None, binary: .None, size: 0i64, hash: .None, writable: false, image: "".clone(), error: e.error.clone() }
+    }
+}
+
+/// The text without its byte order mark, or "(none)".
+priv fn text_of(s: Seen) -> str {
+    match s.text {
+        .Some(t) => if t.starts_with("\u{feff}") { "${t[3..t.len()]}" } else { "$t" }
+        .None => "(none)".clone()
+    }
+}
+
+priv fn wrote(root: str, rel: str, content: str, base: Option<str>, create: bool) -> str needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    match write_file_at(root, rel, content, base, create) {
+        .Ok(s) => "ok ${s.size} ${s.hash}"
+        .Err(e) => "${if e.conflict { "conflict " } else { "" }}${e.error}"
+    }
+}
+
+priv fn is_true(b: Option<bool>) -> bool {
+    b == .Some(true)
+}
+
+priv fn folder() -> std.test.TempDir needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { std.sys.IoError } {
+    std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-files-")?
+}
+
+const LINES: str = "名前,住所\r\n山田,東京都\r\n"
+
+// Rust: files::names_in_the_order_of_locale_compare
+test "names in the order of localeCompare" {
+    provide { gasho.c.C } {
+        let v: Vec<str> = ["b", "B", "a10", "a2", "_x", "-y", ".z", "Z", "a", "1", "10", "2", "a.b", "a-b", "ab"]
+        let sorted: Vec<str> = []
+        for n in v {
+            let at: u64 = 0
+            while at < sorted.len() && by_kind_then_name(sorted[at], false, n, false) < 0i32 { at += 1 }
+            sorted.insert(at, n.clone())?
+        }
+        assert std.text.join(sorted, " ") == "_x -y .z 1 2 10 a a-b a.b a2 a10 ab b B Z"
+    }
+}
+
+// Rust: files::paths_and_names
+test "paths and names" {
+    provide { gasho.c.C } {
+        assert rel_path_problem("").is_none() && rel_path_problem("src/a.ts").is_none()
+        for bad in ["/etc".clone(), "a/../b".clone(), "a//b".clone(), "./a".clone(), "a/".clone()] {
+            assert rel_path_problem(bad) == .Some("セッションのフォルダーの中のパスを指定してください。".clone())
+        }
+        assert rel_path_problem("a\0b") == .Some("パスの指定が正しくありません。".clone())
+        assert file_name_problem(" a") == .Some("ファイルの名前の前後に空白は使えません。".clone())
+        assert file_name_problem("a\nb") == .Some("ファイルの名前に改行や制御文字は使えません。".clone())
+        let long = std.bytes.Bytes.new()
+        for i in 0..86 { long.push_str("あ") }
+        assert file_name_problem(std.text.from_utf8_lossy(long.view_of())) == .Some("ファイルの名前が長すぎます。".clone())
+        assert file_name_problem("a.txt").is_none()
+        assert decode_text(hx("efbbbf6869")) == .Some("\u{feff}hi".clone())
+        assert decode_text(hx("610062")).is_none()
+        assert decode_text(hx("ff")).is_none()
+    }
+}
+
+// Rust: files::lists_reads_and_writes_inside_the_folder
+test "lists, reads and writes inside the folder" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = folder()?
+        defer tmp.close() catch { _ => {} }
+        let base = std.sys.Fs.resolve(tmp.path())?
+        let root = "$base/root"
+        std.sys.Fs.make_dir_all("$root/src/sub")?
+        std.sys.Fs.make_dir_all("$root/.git")?
+        put_file(root, "src/a.ts", bytes_of("export {};\n"))
+        put_file(root, "README.md", bytes_of("hi"))
+        put_file(root, "bin", hx("610062"))
+        put_file(root, "p.png", hx("89504e47"))
+        put_file(base, "secret", bytes_of("no"))
+        std.sys.Fs.symlink("$base/secret", "$root/out")?
+        std.sys.Fs.symlink("src", "$root/in")?
+        std.sys.Fs.symlink("nowhere", "$root/broken")?
+
+        match list_dir(root, "") {
+            .Ok(l) => {
+                assert names(l) == "in,src,bin,broken,out,p.png,README.md"
+                for e in l.entries {
+                    if e.name == "out" { assert e.kind == .File && is_true(e.link) && is_true(e.outside) && e.size.is_none() }
+                    if e.name == "broken" { assert e.kind == .Other && is_true(e.link) }
+                }
+            }
+            .Err(e) => { assert e.error == "" }
+        }
+        assert listed(root, "in") == "sub,a.ts"
+        assert listed(root, "README.md") == "フォルダーではありません：README.md"
+        assert listed(root, "nope") == "見つかりません：nope"
+        assert seen(root, "out", .None).error == "セッションのフォルダーの外を指すリンクは開けません。"
+
+        let f = seen(root, "src/a.ts", .None)
+        assert f.text == .Some("export {};\n".clone()) && f.size == 11i64 && f.writable
+        assert f.hash == .Some(sha256(bytes_of("export {};\n")))
+        assert is_true(seen(root, "bin", .None).binary)
+        assert seen(root, "p.png", .None).image == "iVBORw=="
+        assert seen(root, "src", .None).error == "フォルダーです：src"
+
+        let hash = f.hash ?? "".clone()
+        assert wrote(root, "src/a.ts", "x", .Some(hash.clone()), false) == "ok 1 ${sha256(bytes_of("x"))}"
+        assert wrote(root, "src/a.ts", "y", .Some(hash.clone()), false).starts_with("conflict ")
+        assert wrote(root, "src/new.txt", "n", .None, true).starts_with("ok ")
+        let n = std.sys.Fs.read_text("$root/src/new.txt")?
+        assert n == "n"
+        assert wrote(root, "src/new.txt", "n", .None, true) == "同じ名前のファイルかフォルダーが、すでにあります：src/new.txt"
+        assert wrote(root, "README.md/x", "n", .None, true) == "フォルダーではありません：README.md"
+        assert wrote(root, "nope.txt", "n", .None, false) == "見つかりません：nope.txt"
+    }
+}
+
+// Rust: files::a_japanese_text_in_another_encoding_is_told_in_utf_8_with_the_name_of_its_encoding
+test "a Japanese text in another encoding is told in UTF-8 with the name of its encoding" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        // Byte for byte, as they are in a file (the last has the Ctrl+Z that DOS ended a text with).
+        for row in [(hx("93fa967b8cea"), "Shift_JIS".clone(), "日本語".clone()), (hx("c6fccbdcb8ec"), "EUC-JP".clone(), "日本語".clone()), (hx("fffee5652c679e8a"), "UTF-16LE".clone(), "\u{feff}日本語".clone()), (hx("feff65e5672c8a9e"), "UTF-16BE".clone(), "\u{feff}日本語".clone()), (hx("93fa967b8cea0d0a1a"), "Shift_JIS".clone(), "日本語\r\n\u{1a}".clone())] {
+            let (bytes, encoding, text) = row
+            put_file(dir, "a.txt", bytes.clone())
+            let f = seen(dir, "a.txt", .Some("auto".clone()))
+            assert f.text == .Some(text.clone()) && f.encoding == .Some(encoding.clone()) && f.binary.is_none() && f.size == bytes.len().to_i64()
+            // Of the bytes as they are in the file.
+            assert f.hash == .Some(sha256(bytes))
+        }
+        for row in [("Shift_JIS".clone(), hx("96bc914f2c8f5a8f8a0d0a8e5293632c938c8b9e93730d0a")), ("EUC-JP".clone(), hx("ccbec1b02cbdbbbdea0d0abbb3c5c42cc5ecb5fec5d40d0a")), ("UTF-16LE".clone(), hx("fffe0d544d522c004f4f40620d000a00715c30752c007167ac4efd900d000a00")), ("UTF-16BE".clone(), hx("feff540d524d002c4f4f6240000d000a5c717530002c67714eac90fd000d000a"))] {
+            let (encoding, bytes) = row
+            put_file(dir, "a.csv", bytes.clone())
+            let f = seen(dir, "a.csv", .Some("auto".clone()))
+            assert f.encoding == .Some(encoding.clone())
+            assert text_of(f) == LINES
+        }
+    }
+}
+
+// Rust: files::a_text_is_read_in_the_encoding_asked_for
+test "a text is read in the encoding asked for" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        put_file(dir, "sjis.csv", hx("96bc914f2c8f5a8f8a0d0a8e5293632c938c8b9e93730d0a"))
+        // Without a byte order mark, UTF-16 is not told by itself.
+        put_file(dir, "utf16.csv", hx("0d544d522c004f4f40620d000a00715c30752c007167ac4efd900d000a00"))
+        for row in [("sjis.csv".clone(), "Shift_JIS".clone()), ("utf16.csv".clone(), "UTF-16LE".clone())] {
+            let (rel, encoding) = row
+            let f = seen(dir, rel, .Some(encoding.clone()))
+            assert f.text == .Some(LINES.clone()) && f.encoding == .Some(encoding.clone())
+        }
+        // What is not in the encoding asked for is shown so, for the person to pick another.
+        for encoding in ["EUC-JP".clone(), "UTF-8".clone()] {
+            let text = text_of(seen(dir, "sjis.csv", .Some(encoding.clone())))
+            assert text.contains("\u{fffd}") && text.contains(",")
+        }
+        assert is_true(seen(dir, "utf16.csv", .Some("auto".clone())).binary)
+    }
+}
+
+// Rust: files::an_encoding_not_known_is_refused_with_why
+test "an encoding not known is refused with why" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        put_file(dir, "a.txt", bytes_of("hi"))
+        for encoding in ["".clone(), "latin1".clone(), "UTF-7".clone(), "shift_jis".clone()] {
+            assert seen(dir, "a.txt", .Some(encoding.clone())).error == "この文字コードでは読めません：$encoding"
+        }
+    }
+}
+
+// Rust: files::an_image_an_archive_and_a_program_are_binary_in_any_encoding
+test "an image, an archive and a program are binary in any encoding" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let files = [("png".clone(), hx("89504e470d0a1a0a0000000d494844520000000100000001")), ("zip".clone(), hx("504b030414000000080093fa967b")), ("elf".clone(), hx("7f454c46020101000000000000000000")), ("mach-o".clone(), hx("cffaedfe0700000103000000")), ("exe".clone(), hx("4d5a90000300000004000000ffff0000")), ("gz".clone(), hx("1f8b0800b55d8d660003d8d84141"))]
+        for file in files {
+            let (name, bytes) = file
+            put_file(dir, name, bytes.clone())
+            let known = seen(dir, name, .None)
+            assert is_true(known.binary) && known.text.is_none()
+            let as_known = read_json(dir, name, .None)
+            for encoding in ["auto".clone(), "UTF-8".clone(), "Shift_JIS".clone(), "EUC-JP".clone(), "UTF-16LE".clone(), "UTF-16BE".clone()] {
+                assert read_json(dir, name, .Some(encoding.clone())) == as_known
+            }
+        }
+        // One known to be an image by its name is still given as one.
+        put_file(dir, "p.png", hx("89504e47"))
+        let f = seen(dir, "p.png", .Some("Shift_JIS".clone()))
+        assert f.text.is_none() && f.encoding.is_none() && f.image == "iVBORw=="
+    }
+}
+
+// Rust: files::a_text_with_control_characters_is_read_in_the_encoding_picked_for_it
+test "a text with control characters is read in the encoding picked for it" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        // The BEL and the BS of a log, which a UTF-8 text may hold too.
+        let log: str = "\u{7}警告\u{8}\r\n"
+        for row in [("Shift_JIS".clone(), hx("078c788d90080d0a")), ("EUC-JP".clone(), hx("07b7d9b9f0080d0a")), ("UTF-16LE".clone(), hx("fffe0700668b4a5408000d000a00")), ("UTF-16BE".clone(), hx("feff00078b66544a0008000d000a"))] {
+            let (encoding, bytes) = row
+            put_file(dir, "a.log", bytes.clone())
+            assert text_of(seen(dir, "a.log", .Some(encoding.clone()))) == log
+            // Only a byte order mark tells such a text from a binary file.
+            let f = seen(dir, "a.log", .Some("auto".clone()))
+            assert f.text.is_some() == encoding.starts_with("UTF-16")
+        }
+        // Cut within a character, too, a short one and a long one.
+        for row in [("Shift_JIS".clone(), 1u64, hx("078c788d90080d0a8c")), ("Shift_JIS".clone(), 100u64, hx("078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a078c788d90080d0a8c")), ("EUC-JP".clone(), 1u64, hx("07b7d9b9f0080d0ab7")), ("EUC-JP".clone(), 100u64, hx("07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0a07b7d9b9f0080d0ab7")), ("UTF-16LE".clone(), 1u64, hx("fffe0700668b4a5408000d000a0066")), ("UTF-16LE".clone(), 100u64, hx("fffe0700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a000700668b4a5408000d000a0066")), ("UTF-16BE".clone(), 1u64, hx("feff00078b66544a0008000d000a8b")), ("UTF-16BE".clone(), 100u64, hx("feff00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a00078b66544a0008000d000a8b"))] {
+            let (encoding, times, bytes) = row
+            put_file(dir, "a.log", bytes.clone())
+            let want = std.bytes.Bytes.new()
+            for i in 0..times { want.push_str(log) }
+            want.push_str("\u{fffd}")
+            assert text_of(seen(dir, "a.log", .Some(encoding.clone()))) == std.text.from_utf8_lossy(want.view_of())
+        }
+        // A binary file without a NUL has them among bytes that are not in the encoding.
+        put_file(dir, "a.gpg", hx("85020c03ff9107"))
+        for encoding in ["UTF-8".clone(), "Shift_JIS".clone(), "EUC-JP".clone()] {
+            let f = seen(dir, "a.gpg", .Some(encoding.clone()))
+            assert is_true(f.binary) && f.text.is_none()
+        }
+    }
+}
+
+// Rust: files::a_utf_8_text_cut_within_a_character_is_not_told_to_be_in_another_encoding
+test "a UTF-8 text cut within a character is not told to be in another encoding" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        for row in [("2024/01/02 10:00 起動しました\n".clone(), hx(""), hx("e8b5")), ("2024/01/02 10:00 起動しました\n".clone(), hx("b7"), hx("")), ("temp 25°C ± 1\n".clone(), hx(""), hx("c2")), ("temp 25°C ± 1\n".clone(), hx("b0"), hx(""))] {
+            let (line, before, after) = row
+            let log = std.bytes.Bytes.new()
+            for i in 0..30 { log.push_str(line) }
+            let logged = std.text.from_utf8_lossy(log.view_of())
+            let cut: Vec<u8> = []
+            for b in before { cut.push(b) }
+            for b in std.bytes.of_str(logged) { cut.push(b) }
+            for b in after { cut.push(b) }
+            put_file(dir, "a.log", cut)
+            let f = seen(dir, "a.log", .Some("auto".clone()))
+            assert f.text.is_none() && is_true(f.binary)
+            let f = seen(dir, "a.log", .Some("UTF-8".clone()))
+            assert text_of(f).contains(logged) && !f.writable
+        }
+    }
+}
+
+// Rust: files::a_file_that_is_not_utf_8_is_not_written
+test "a file that is not UTF-8 is not written" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        // UTF-8 as far as a file too large to be shown is looked at, which ends within a character.
+        let large = std.bytes.Bytes.new()
+        for i in 0..(MAX_TEXT_BYTES / 2) { large.push_str("あ") }
+        put_file(dir, "sjis.csv", hx("96bc914f2c8f5a8f8a0d0a8e5293632c938c8b9e93730d0a"))
+        put_file(dir, "utf16.csv", hx("fffe0d544d522c004f4f40620d000a00715c30752c007167ac4efd900d000a00"))
+        put_file(dir, "bin", hx("610062"))
+        let filled: Vec<u8> = []
+        for b in large.view_of() { filled.push(b) }
+        put_file(dir, "large.txt", filled)
+        for row in [("sjis.csv".clone(), hx("96bc914f2c8f5a8f8a0d0a8e5293632c938c8b9e93730d0a")), ("utf16.csv".clone(), hx("fffe0d544d522c004f4f40620d000a00715c30752c007167ac4efd900d000a00")), ("bin".clone(), hx("610062"))] {
+            let (name, bytes) = row
+            let bases: Vec<Option<str>> = [.None, .Some(sha256(bytes))]
+            for base in bases {
+                assert wrote(dir, name, "x", base, false) == "UTF-8 のテキストではないので、保存できません：$name"
+            }
+            let kept = std.sys.Fs.read("$dir/$name")?
+            assert sha256(kept) == sha256(bytes)
+        }
+        for encoding in ["auto".clone(), "Shift_JIS".clone(), "UTF-8".clone()] {
+            let f = seen(dir, "sjis.csv", .Some(encoding.clone()))
+            assert f.text.is_some() && !f.writable
+        }
+        assert wrote(dir, "large.txt", "x", .None, false).starts_with("ok ")
+        // A UTF-8 text read in another encoding is not to be saved as it was read.
+        put_file(dir, "utf8.txt", bytes_of(LINES))
+        assert !seen(dir, "utf8.txt", .Some("Shift_JIS".clone())).writable
+    }
+}
+
+// Rust: files::a_utf_8_text_is_told_as_before_with_the_name_of_its_encoding_when_asked
+test "a UTF-8 text is told as before, with the name of its encoding when asked" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        put_file(dir, "a.txt", bytes_of(LINES))
+        put_file(dir, "bom.txt", hx("efbbbf6869"))
+        put_file(dir, "empty.txt", hx(""))
+        put_file(dir, "sjis.txt", hx("96bc914f2c8f5a8f8a0d0a8e5293632c938c8b9e93730d0a"))
+        for name in ["a.txt".clone(), "bom.txt".clone(), "empty.txt".clone()] {
+            let known = seen(dir, name, .None)
+            assert known.text.is_some() && known.writable
+            // Not asked for.
+            assert known.encoding.is_none()
+            for encoding in ["auto".clone(), "UTF-8".clone()] {
+                let f = seen(dir, name, .Some(encoding.clone()))
+                assert f.encoding == .Some("UTF-8".clone())
+                assert f.text == known.text && f.writable == known.writable && f.binary == known.binary && f.size == known.size && f.hash == known.hash
+            }
+        }
+        // An app that does not ask for encodings is told what it was told before.
+        let f = seen(dir, "sjis.txt", .None)
+        assert f.text.is_none() && f.encoding.is_none() && is_true(f.binary) && f.writable
+    }
+}

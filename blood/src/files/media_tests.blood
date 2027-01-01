@@ -1,0 +1,112 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.media
+
+priv fn parsed(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => .Null
+    }
+}
+
+// Rust: media::kinds_by_extension
+test "kinds by extension" {
+    assert gasho.sessions.stubs_a.sent_file_kind("/a/b.PNG") == .Image
+    assert gasho.sessions.stubs_a.sent_file_kind("/a/b.mov") == .Video
+    assert gasho.sessions.stubs_a.sent_file_kind("/a/b.pdf") == .File
+    assert gasho.sessions.stubs_a.sent_file_kind("/a/.png") == .File
+    assert gasho.sessions.stubs_a.extname("/a/b.tar.gz") == ".gz"
+    assert gasho.sessions.stubs_a.extname("/a/b.") == "."
+}
+
+priv fn shown(input: str, cwd: Option<str>) -> str {
+    match gasho.sessions.stubs_a.sent_files(parsed(input), cwd) {
+        .Some(files) => {
+            let out: Vec<str> = []
+            for f in files { out.push("${f.path}|${gasho.json.write(gasho.proto.SentFileKind.write(f.kind))}") }
+            std.text.join(out, " ")
+        }
+        .None => "(none)".clone()
+    }
+}
+
+// Rust: media::files_of_a_call
+test "files of a call" {
+    let input = "{\"files\": [\"/tmp/a.png\", \"shot.mp4\", \" /x/../y/z.txt \", \"\"]}"
+    assert shown(input, .Some("/work".clone())) == "/tmp/a.png|\"image\" /work/shot.mp4|\"video\" /y/z.txt|\"file\" |\"file\""
+    // Relative without a folder: kept as given, as a file.
+    assert shown("{\"files\": [\"a.png\"]}", .None) == "a.png|\"file\""
+    assert shown("{\"files\": []}", .None) == "(none)"
+    assert shown("{\"files\": [1]}", .None) == "(none)"
+    assert shown("{\"file\": \"a\"}", .None) == "(none)"
+}
+
+/// "data size offset mime", or why the part could not be read.
+priv fn part(file: str, offset: i64, length: i64) -> str needs { std.sys.Fs } {
+    match read_media_part(file, offset, length) {
+        .Ok(p) => "${p.data} ${p.size} ${p.offset} ${p.mime}"
+        .Err(e) => e.error.clone()
+    }
+}
+
+// Rust: media::parts_of_a_file
+test "parts of a file" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-media-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let f = "$dir/a.png"
+        std.sys.Fs.write(f, std.bytes.of_str("0123456789"))?
+        assert part(f, 2i64, 3i64) == "MjM0 10 2 image/png"
+        assert part(f, 8i64, 5i64) == "ODk= 10 8 image/png"
+        assert part(f, 20i64, 5i64) == " 10 20 image/png"
+        assert part(f, 0i64, MAX_MEDIA_PART + 1i64) == "読む範囲の指定が正しくありません。"
+        assert part("a.png", 0i64, 1i64) == "パスの指定が正しくありません。"
+        match read_media_part("$dir/gone.png", 0i64, 1i64) {
+            .Ok(_) => { assert false }
+            .Err(e) => { assert e.not_found }
+        }
+        // Any other file is read too, as bytes only.
+        for name in ["a.txt".clone(), "b.zip".clone(), "c.pdf".clone(), "d.csv".clone(), "noext".clone()] {
+            std.sys.Fs.write("$dir/$name", std.bytes.of_str("xyz"))?
+            assert part("$dir/$name", 1i64, 5i64) == "eXo= 3 1 application/octet-stream"
+        }
+        // Still only a plain file: a folder is not read.
+        std.sys.Fs.create_dir("$dir/sub.zip")?
+        assert part("$dir/sub.zip", 0i64, 1i64) == "ふつうのファイルではありません。"
+    }
+}
+
+priv fn opened(file: str) -> str needs { std.sys.Fs } {
+    match open_plain(file) {
+        .Ok(o) => {
+            let Opened { fd, stat } = move o
+            std.sys.Fs.close_quiet(move fd)
+            "opened".clone()
+        }
+        .Err(e) => e.error.clone()
+    }
+}
+
+// Rust: media::a_fifo_is_not_waited_for
+test "a FIFO is not waited for" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-fifo-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        for name in ["x.png".clone(), "noext".clone()] {
+            let fifo = "$dir/$name"
+            let made = match try gasho.proc.run("mkfifo", [fifo.clone()], gasho.proc.Run {}) { .Ok(_) => true, .Err(_) => false }
+            assert made
+            // Returning at all is not waiting for a writer.
+            assert part(fifo, 0i64, 1i64) == "ふつうのファイルではありません。"
+            // As when one is put in the place of a plain file after it was known to be one: still not waited for.
+            assert opened(fifo) == "ふつうのファイルではありません。"
+        }
+        // A link to a FIFO is not waited for either.
+        std.sys.Fs.symlink("$dir/x.png", "$dir/link.png")?
+        assert part("$dir/link.png", 0i64, 1i64) == "ふつうのファイルではありません。"
+    }
+}

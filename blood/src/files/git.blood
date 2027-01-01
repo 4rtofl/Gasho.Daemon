@@ -1,0 +1,264 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// What a session's folder is in git (git.rs): its GitHub repository, its worktree, and the repositories inside a
+/// folder that holds several.
+namespace gasho.git
+
+const TIMEOUT_MS: u64 = 15000u64
+const REMOTE_TIMEOUT_MS: u64 = 5000u64
+pub const MAX_BUFFER: u64 = 33554432u64
+
+/// Accepts https (optionally with credentials) and ssh remotes. Never returns the raw URL.
+pub fn parse_github_url(url: str) -> Option<gasho.proto.GitHubRepo> {
+    let url = gasho.js.trim(url)
+    let from: u64 = 0
+    // The regular expression takes the first "github.com" from which the rest matches.
+    while true {
+        let found: Option<u64> = try url.find_from("github.com", from)
+        let start = match found { .Some(s) => s, .None => { break } }
+        if match_owner_name(url[(start + 10u64)..url.len()].clone()) is .Some(r) { return .Some(move r) }
+        from = start + 1
+    }
+    .None
+}
+
+priv fn has_space(s: str) -> bool {
+    let cs = s.chars()
+    loop {
+        match cs.next() {
+            .Some(c) => {
+                let u: u32 = c
+                if gasho.js.is_space(u) { return true }
+            }
+            .None => { break }
+        }
+    }
+    false
+}
+
+priv fn owner_name_ok(s: str) -> bool {
+    !s.is_empty() && !s.contains("/") && !has_space(s)
+}
+
+priv fn match_owner_name(rest: str) -> Option<gasho.proto.GitHubRepo> {
+    if !(rest.starts_with(":") || rest.starts_with("/")) { return .None }
+    let path = rest[1..rest.len()].clone()
+    if path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    let cut = match std.bytes.of_str(path).find_index(|b| b == '/') { .Some(i) => i, .None => { return .None } }
+    let owner = path[0..cut].clone()
+    let name = path[(cut + 1)..path.len()].clone()
+    if name.ends_with(".git") && name.len() > 4 { name = name[0..name.len() - 4].clone() }
+    if !owner_name_ok(owner) || !owner_name_ok(name) { return .None }
+    let url = "https://github.com/$owner/$name"
+    .Some(gasho.proto.GitHubRepo { name: name, owner: owner, url: url })
+}
+
+/// git run in `cwd`, read-only: no optional locks (git status would otherwise refresh the index), stable English
+/// output, with `env` ("NAME=value") too and `stdin` written to it.
+pub fn run_git(cwd: str, args: Vec<str>, env: Vec<str>, move stdin: Option<Vec<u8>>, timeout_ms: u64) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.proc.RunError } {
+    let all: Vec<str> = ["-C".clone(), cwd.clone()]
+    for a in args { all.push(a.clone()) }
+    let changes: Vec<str> = ["GIT_OPTIONAL_LOCKS=0".clone(), "LC_ALL=C".clone()]
+    for e in env { changes.push(e.clone()) }
+    let o = gasho.proc.Run { timeout_ms: timeout_ms, max_buffer: MAX_BUFFER, env: .Some(gasho.proc.with_env(gasho.c.environment(), changes)), stdin: move stdin }
+    let ran = gasho.proc.run("git", all, o)?
+    ran.stdout.clone()
+}
+
+/// Read-only git.
+pub fn git(cwd: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C } fails { gasho.proc.RunError } {
+    run_git(cwd, args, Vec.new(), .None, TIMEOUT_MS)?
+}
+
+/// Read-only git, None when it failed.
+pub fn git_ok(cwd: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let out: Option<str> = match try git(cwd, args) { .Ok(s) => .Some(s.clone()), .Err(_) => .None }
+    out
+}
+
+pub fn github_repo_of(cwd: str) -> Option<gasho.proto.GitHubRepo> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    github_repo_with(cwd, Vec.new())
+}
+
+/// `github_repo_of`, with git given `env` too (the tests' global config).
+pub fn github_repo_with(cwd: str, env: Vec<str>) -> Option<gasho.proto.GitHubRepo> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let all: Vec<str> = ["-C".clone(), cwd.clone(), "remote".clone(), "get-url".clone(), "origin".clone()]
+    let o = gasho.proc.Run { timeout_ms: REMOTE_TIMEOUT_MS, env: if env.is_empty() { .None } else { .Some(gasho.proc.with_env(gasho.c.environment(), env)) } }
+    match try gasho.proc.run("git", all, o) {
+        .Ok(r) => parse_github_url(r.stdout)
+        .Err(_) => .None
+    }
+}
+
+/// The branch checked out in `dir`, if any.
+pub fn branch_of(dir: str) -> Option<str> needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    match git_ok(dir, ["symbolic-ref".clone(), "--quiet".clone(), "--short".clone(), "HEAD".clone()]) {
+        .Some(s) => {
+            let t = gasho.js.trim(s)
+            if t.is_empty() { .None } else { .Some(move t) }
+        }
+        .None => .None
+    }
+}
+
+/// The worktree that contains `cwd`, and the repository it belongs to; None outside a repository.
+pub fn worktree_of(cwd: str) -> Option<gasho.proto.SessionWorktree> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let out = match git_ok(cwd, ["rev-parse".clone(), "--show-toplevel".clone(), "--git-common-dir".clone()]) { .Some(s) => s, .None => { return .None } }
+    let lines = out.split("\n")
+    if lines.len() < 2 || lines[0].is_empty() || lines[1].is_empty() { return .None }
+    // The common folder is given relative to `cwd` in the main worktree ("../.git") and may go through a symbolic link.
+    // `cwd` may be a link too: its ".." is that of the folder it leads to, so the path is not tidied up here.
+    let at = if lines[1].starts_with("/") { lines[1].clone() } else { "$cwd/${lines[1]}" }
+    let shared = match try gasho.fsx.canonical(at) { .Ok(s) => s, .Err(_) => { return .None } }
+    let branch = branch_of(cwd)
+    let base = gasho.util.relative(gasho.util.parent(shared), shared)
+    let repo = if base == ".git" { gasho.util.parent(shared) } else { shared }
+    .Some(gasho.proto.SessionWorktree { branch: move branch, path: lines[0].clone(), repo: move repo })
+}
+
+/// `out.split(/\n\n+/)`.
+priv fn split_blocks(out: str) -> Vec<Vec<str>> {
+    let blocks: Vec<Vec<str>> = []
+    let block: Vec<str> = []
+    for l in out.split("\n") {
+        if l.is_empty() {
+            if !block.is_empty() {
+                blocks.push(block.clone())
+                block.clear()
+            }
+        } else {
+            block.push(l.clone())
+        }
+    }
+    if !block.is_empty() { blocks.push(move block) }
+    blocks
+}
+
+/// The worktrees in `git worktree list --porcelain`, as git recorded their folders. A bare repository and a prunable
+/// worktree are left out.
+pub fn parse_worktree_list(out: str) -> Vec<gasho.proto.RepoWorktree> {
+    let found: Vec<gasho.proto.RepoWorktree> = []
+    for lines in split_blocks(out) {
+        let top: Option<str> = .None
+        let branch: Option<str> = .None
+        let skipped = false
+        for l in lines {
+            if top.is_none() && l.starts_with("worktree ") { top = .Some(l[9..l.len()].clone()) }
+            if branch.is_none() && l.starts_with("branch refs/heads/") { branch = .Some(l[18..l.len()].clone()) }
+            if l == "bare" || l == "prunable" || l.starts_with("prunable ") { skipped = true }
+        }
+        match move top {
+            .Some(t) => if !t.is_empty() && !skipped { found.push(gasho.proto.RepoWorktree { branch: move branch, path: move t }) }
+            .None => {}
+        }
+    }
+    found
+}
+
+/// The worktrees of the repository whose folder is `repo`, the main one first, named by their real folder.
+pub fn list_worktrees(repo: str) -> Vec<gasho.proto.RepoWorktree> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } fails { gasho.proc.RunError } {
+    list_worktrees_with(repo, Vec.new())?
+}
+
+/// `list_worktrees`, with git given `env` too (the tests' global config).
+pub fn list_worktrees_with(repo: str, env: Vec<str>) -> Vec<gasho.proto.RepoWorktree> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } fails { gasho.proc.RunError } {
+    let out = run_git(repo, ["worktree".clone(), "list".clone(), "--porcelain".clone()], env, .None, TIMEOUT_MS)?
+    let found: Vec<gasho.proto.RepoWorktree> = []
+    for w in parse_worktree_list(out) {
+        match try gasho.fsx.canonical(w.path) {
+            .Ok(top) => found.push(gasho.proto.RepoWorktree { branch: w.branch.clone(), path: top.clone() })
+            .Err(_) => {}
+        }
+    }
+    found
+}
+
+/// One entry of a folder, its link not followed.
+pub struct Entry {
+    pub name: str
+    pub kind: std.sys.FileKind
+}
+
+/// The entries of a folder, as Node.js's readdir gives them: sorted by name. A name that is not UTF-8 is read with
+/// U+FFFD in its place. None when it is not a folder that can be read.
+pub fn read_dir_sorted(dir: str) -> Option<Vec<Entry>> needs { std.sys.Fs } {
+    let listed: Option<std.os.DirListing> = try std.sys.Fs.list_lossless(dir)
+    let listing = match move listed { .Some(l) => l, .None => { return .None } }
+    let std.os.DirListing { entries, invalid } = move listing
+    let names: Vec<str> = []
+    let kinds: Map<str, std.sys.FileKind> = Map.new()
+    for e in entries {
+        if e.name == "." || e.name == ".." { continue }
+        names.push(e.name.clone())
+        kinds.insert(e.name.clone(), e.kind.clone())
+    }
+    for raw in invalid {
+        let name = std.text.from_utf8_lossy(raw.view_of())
+        names.push(name.clone())
+        kinds.insert(name.clone(), .Other)
+    }
+    names.sort()
+    let out: Vec<Entry> = []
+    for n in names {
+        let kind: std.sys.FileKind = match kinds.get_cloned_str(n) { .Some(k) => k, .None => .Other }
+        out.push(Entry { name: n.clone(), kind: kind })
+    }
+    .Some(move out)
+}
+
+struct Walk {
+    path: str
+    depth: u64
+}
+
+/// Git repositories below `dir` (not `dir` itself), at most `max_depth` folders down. A repository's own folders are
+/// not searched further. Hidden folders, node_modules and symbolic links are skipped, and the search stops after
+/// `max_dirs` folders or `max_repos` repositories.
+pub fn find_repos(dir: str, max_depth: u64, max_dirs: u64, max_repos: u64) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    let visited: u64 = 0
+    // Depth first, in the order of the entries.
+    let stack: Vec<Walk> = [Walk { path: dir.clone(), depth: 0u64 }]
+    while stack.try_pop() is .Some(w) {
+        if visited >= max_dirs || found.len() >= max_repos { break }
+        visited += 1
+        let entries = match read_dir_sorted(w.path) { .Some(e) => e, .None => Vec.new() }
+        // .git is a folder in a normal clone and a file in a worktree or submodule.
+        let is_repo = false
+        for e in entries {
+            if e.name == ".git" { is_repo = true }
+        }
+        if w.depth > 0 && is_repo {
+            found.push(w.path.clone())
+            continue
+        }
+        if w.depth == max_depth { continue }
+        let i = entries.len()
+        while i > 0 {
+            i -= 1
+            if entries[i].kind != .Dir || entries[i].name.starts_with(".") || entries[i].name == "node_modules" { continue }
+            stack.push(Walk { path: gasho.util.join(w.path, entries[i].name), depth: w.depth + 1 })
+        }
+    }
+    // As strings, as JavaScript sorts them ("a-b" before "a/b").
+    found.sort()
+    found
+}
+
+/// The repositories inside `cwd`, for a folder that is not itself in a repository: None when it is in one, or holds
+/// none.
+pub fn nested_repos(cwd: str) -> Option<Vec<gasho.proto.SessionRepo>> needs { std.sys.Process, std.sys.Clock, std.sys.Fs, gasho.c.C } {
+    let inside = match git_ok(cwd, ["rev-parse".clone(), "--is-inside-work-tree".clone()]) { .Some(s) => gasho.js.trim(s) == "true", .None => false }
+    if inside { return .None }
+    let dirs = find_repos(cwd, 2u64, 400u64, 50u64)
+    if dirs.is_empty() { return .None }
+    let out: Vec<gasho.proto.SessionRepo> = []
+    for d in dirs {
+        let branch = branch_of(d)
+        let github = github_repo_of(d)
+        out.push(gasho.proto.SessionRepo { branch: move branch, github: move github, path: gasho.util.relative(cwd, d) })
+    }
+    .Some(move out)
+}

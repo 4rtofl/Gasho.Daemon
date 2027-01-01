@@ -1,0 +1,86 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.git
+
+// Rust: git::github_urls
+test "github urls" {
+    let r = parse_github_url("https://user:tok@github.com/4rtofl/Gasho.Daemon.git\n") ?? gasho.proto.GitHubRepo { name: "", owner: "", url: "" }
+    assert r.owner == "4rtofl" && r.name == "Gasho.Daemon"
+    assert r.url == "https://github.com/4rtofl/Gasho.Daemon"
+    let s = parse_github_url("git@github.com:o/n") ?? gasho.proto.GitHubRepo { name: "", owner: "", url: "" }
+    assert s.owner == "o" && s.name == "n"
+    let t = parse_github_url("https://github.com/o/n/") ?? gasho.proto.GitHubRepo { name: "", owner: "", url: "" }
+    assert t.name == "n"
+    assert parse_github_url("https://gitlab.com/o/n").is_none()
+    assert parse_github_url("https://github.com/o").is_none()
+    assert parse_github_url("https://github.com/o/n/x").is_none()
+}
+
+// Rust: git::worktree_list
+test "worktree list" {
+    let out = "worktree /r\nHEAD abc\nbranch refs/heads/main\n\nworktree /r/w\nHEAD def\ndetached\n\nworktree /gone\nprunable gitdir file points to non-existent location\n\n"
+    let w = parse_worktree_list(out)
+    assert w.len() == 2
+    assert w[0].path == "/r" && w[0].branch == .Some("main".clone())
+    assert w[1].path == "/r/w" && w[1].branch.is_none()
+    assert parse_worktree_list("worktree /b\nbare\n").is_empty()
+}
+
+// Rust: git::a_symbolic_link_to_a_folder_inside_a_repository_is_in_that_repository
+test "a symbolic link to a folder inside a repository is in that repository" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-git-")?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let dotfiles = "$dir/dotfiles"
+        let config = "$dir/config"
+        for repo in [dotfiles.clone(), config.clone()] {
+            std.sys.Fs.create_dir(repo)?
+            let _ = git(repo, ["init".clone(), "-q".clone(), "-b".clone(), "main".clone()])?
+        }
+        std.sys.Fs.make_dir_all("$dotfiles/nvim/lua")?
+        // The one link is in no repository, the other in another one.
+        for pair in [("$dir/lua", "nvim/lua".clone()), ("$config/nvim", "nvim".clone())] {
+            let (link, to) = pair
+            std.sys.Fs.symlink("$dotfiles/$to", link)?
+            let w = worktree_of(link) ?? gasho.proto.SessionWorktree { branch: .None, path: "", repo: "" }
+            assert w.path == dotfiles && w.repo == dotfiles && w.branch == .Some("main".clone())
+        }
+    }
+}
+
+// Rust: git::finds_the_repositories_inside_a_folder
+test "finds the repositories inside a folder" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-git-")?
+        defer tmp.close() catch { _ => {} }
+        let p = std.sys.Fs.resolve(tmp.path())?
+        for d in ["a/.git", "b/c/.git", "b/c/d/.git", ".hidden/x/.git", "node_modules/y/.git", "e/f/g/.git"] {
+            std.sys.Fs.make_dir_all("$p/$d")?
+        }
+        std.sys.Fs.make_dir_all("$p/w")?
+        std.sys.Fs.write("$p/w/.git", std.bytes.of_str("gitdir: /x"))?
+        let rel: Vec<str> = []
+        for f in find_repos(p, 2u64, 400u64, 50u64) { rel.push(gasho.util.relative(p, f)) }
+        assert std.text.join(rel, ",") == "a,b/c,w"
+        assert find_repos(p, 2u64, 400u64, 1u64).len() == 1
+    }
+}
+
+// Rust: git::find_repos_stops_after_the_folder_limit
+test "find_repos stops after the folder limit" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-git-")?
+        defer tmp.close() catch { _ => {} }
+        let p = std.sys.Fs.resolve(tmp.path())?
+        for i in 0..30 {
+            let n = if i < 10 { "0$i" } else { "$i" }
+            std.sys.Fs.make_dir_all("$p/d$n/.git")?
+        }
+        // The folder searched is the first of the 11.
+        assert find_repos(p, 2u64, 11u64, 50u64).len() == 10
+        assert find_repos(p, 2u64, 400u64, 5u64).len() == 5
+    }
+}

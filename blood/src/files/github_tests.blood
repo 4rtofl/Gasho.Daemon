@@ -1,0 +1,274 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.github
+
+// Rust: github::repositories_as_github_ts
+test "repositories as github.ts" {
+    assert repo_key(.Some("Owner/Name".clone())) == .Some("owner/name".clone())
+    assert repo_key(.Some("https://github.com/o/n.git".clone())) == .Some("o/n".clone())
+    assert repo_key(.Some("github.com/o/n".clone())) == .Some("o/n".clone())
+    assert repo_key(.Some("n".clone())).is_none()
+    assert repo_of_args(["pr".clone(), "list".clone(), "-R".clone(), "a/b".clone()]) == .Some("a/b".clone())
+    assert repo_of_args(["pr".clone(), "list".clone(), "--repo=a/b".clone()]) == .Some("a/b".clone())
+    assert repo_of_args(["pr".clone(), "list".clone(), "-Ra/b".clone()]) == .Some("a/b".clone())
+    assert repo_of_args(["api".clone(), "/repos/A/B/pulls?x=1".clone()]) == .Some("a/b".clone())
+    assert repo_of_args(["api".clone(), "graphql".clone()]).is_none()
+}
+
+priv fn ask(args: Vec<str>) -> Ask {
+    Ask { args: args.clone() }
+}
+
+priv fn list_on() -> Vec<str> {
+    ["pr".clone(), "list".clone(), "-R".clone(), "o/n".clone()]
+}
+
+/// A gh of the test's: the runs it was asked, each answered "<args> #<run>" when the test says.
+struct Fake {
+    runs: Vec<str>
+    serials: Vec<u64>
+    limits: Vec<str>
+}
+
+priv fn fake() -> Fake {
+    Fake { runs: Vec.new(), serials: Vec.new(), limits: Vec.new() }
+}
+
+/// Asks for a read: what it is answered from what is kept, "" when gh is to answer it.
+priv fn start(mut p: Proxy, mut f: Fake, a: Ask, now: i64) -> str {
+    match read(mut p, a, now) {
+        .Hit { answer } => answer.stdout.clone()
+        .Wait { serial } => "".clone()
+        .Run { serial, args, limits } => {
+            f.runs.push(std.text.join(args, " "))
+            f.serials.push(serial)
+            f.limits.push("${limits.timeout_ms}/${limits.max_buffer}")
+            "".clone()
+        }
+    }
+}
+
+priv fn answer(mut p: Proxy, f: Fake, i: u64, now: i64) {
+    finished(mut p, f.serials[i], .Ok(ExecOutput { stdout: "${f.runs[i]} #${i + 1}", stderr: "".clone() }), now)
+}
+
+// Rust: github::reads_are_kept_and_shared
+test "reads are kept and shared" {
+    let p = proxy()
+    let f = fake()
+    let now: i64 = 1000000i64
+    assert start(mut p, mut f, ask(list_on()), now) == ""
+    // The second waits for the gh that runs.
+    let waits = match read(mut p, ask(list_on()), now) { .Wait { serial } => serial == f.serials[0], _ => false }
+    assert waits
+    assert f.runs.len() == 1
+    answer(mut p, f, 0u64, now)
+    // New enough: from what was kept.
+    now += 29000i64
+    assert start(mut p, mut f, ask(list_on()), now) == "pr list -R o/n #1"
+    // Too old for the default 30 s, not for one that allows 60.
+    now += 2000i64
+    assert start(mut p, mut f, Ask { args: list_on(), max_age_seconds: .Some(60i64) }, now) == "pr list -R o/n #1"
+    assert start(mut p, mut f, ask(list_on()), now) == ""
+    assert f.runs.len() == 2
+}
+
+// Rust: github::a_write_drops_what_is_kept_of_its_repository
+test "a write drops what is kept of its repository" {
+    let p = proxy()
+    let f = fake()
+    let other: Vec<str> = ["pr".clone(), "list".clone(), "-R".clone(), "o/other".clone()]
+    let graphql: Vec<str> = ["api".clone(), "graphql".clone()]
+    let _ = start(mut p, mut f, ask(list_on()), 0i64)
+    let _ = start(mut p, mut f, ask(other.clone()), 0i64)
+    let _ = start(mut p, mut f, ask(graphql.clone()), 0i64)
+    for i in 0..3 { answer(mut p, f, i, 0i64) }
+    assert f.runs.len() == 3
+    match write_repo(ask(["pr".clone(), "merge".clone()])) {
+        .Ok(_) => { assert false }
+        .Err(e) => { assert e.message == READ_REPO && e.code.is_none() && e.killed.is_none() }
+    }
+    let w = match write_repo(Ask { args: ["pr".clone(), "merge".clone(), "1".clone()], repo: .Some("O/N".clone()) }) { .Ok(r) => r, .Err(_) => "".clone() }
+    assert w == "o/n"
+    written(mut p, w)
+    // Its repository and the unknown one run again; the other is kept.
+    assert start(mut p, mut f, ask(list_on()), 0i64) == ""
+    assert start(mut p, mut f, ask(graphql.clone()), 0i64) == ""
+    assert start(mut p, mut f, ask(other.clone()), 0i64) == "pr list -R o/other #2"
+    assert f.runs.len() == 5
+}
+
+priv fn with(args: Vec<str>, timeout_ms: Option<i64>, max_buffer: Option<i64>) -> Ask {
+    Ask { args: args.clone(), timeout_ms: timeout_ms, max_buffer: max_buffer }
+}
+
+// Rust: github::a_read_with_other_limits_does_not_wait_for_gh_run_with_anothers
+test "a read with other limits does not wait for gh run with another's" {
+    let p = proxy()
+    let f = fake()
+    let list: Vec<str> = ["pr".clone(), "list".clone(), "--repo".clone(), "o/n".clone()]
+    let _ = start(mut p, mut f, with(list, .Some(1000i64), .None), 0i64)
+    let _ = start(mut p, mut f, with(list, .Some(120000i64), .None), 0i64)
+    let _ = start(mut p, mut f, with(list, .None, .Some(1024i64)), 0i64)
+    // The same limits, given or not, still run gh once.
+    let _ = start(mut p, mut f, with(list, .None, .None), 0i64)
+    let _ = start(mut p, mut f, with(list, .Some(30000i64), .None), 0i64)
+    assert std.text.join(f.limits, ",") == "1000/8388608,120000/8388608,30000/1024,30000/8388608"
+}
+
+/// The ask of a `github` line of a daemon part.
+priv fn ask_of_line(limits: str) -> Ask {
+    let line = "{\"t\":\"github\",\"id\":1,\"write\":false,\"args\":[\"pr\",\"list\",\"--repo\",\"o/n\"]$limits}"
+    match from_host(line) {
+        .Some(.Github(g)) => ask_of(g)
+        _ => ask(["not read".clone()])
+    }
+}
+
+// Rust: github::the_limits_a_plugin_gives_with_a_fraction_are_rounded_to_whole_numbers
+test "the limits a plugin gives with a fraction are rounded to whole numbers" {
+    let p = proxy()
+    let f = fake()
+    let list: Vec<str> = ["pr".clone(), "list".clone(), "--repo".clone(), "o/n".clone()]
+    let _ = start(mut p, mut f, ask_of_line(",\"timeoutMs\":1500.4,\"maxBuffer\":2048.5"), 0i64)
+    assert f.limits[0] == "1500/2049"
+    // The same limits as whole numbers wait for the same gh.
+    let _ = start(mut p, mut f, Ask { args: list.clone(), timeout_ms: .Some(1500i64), max_buffer: .Some(2049i64) }, 0i64)
+    assert f.runs.len() == 1
+    answer(mut p, f, 0u64, 0i64)
+    // 0.4 seconds is 0 (gh runs again), 9.6 is 10.
+    let _ = start(mut p, mut f, ask_of_line(",\"maxAgeSeconds\":0.4"), 0i64)
+    assert f.runs.len() == 2
+    answer(mut p, f, 1u64, 0i64)
+    let _ = start(mut p, mut f, ask_of_line(",\"maxAgeSeconds\":9.6"), 9800i64)
+    assert f.runs.len() == 2
+}
+
+// Rust: github::the_limits_a_plugin_gives_that_are_no_number_or_too_large_are_the_default_or_the_bound
+test "the limits a plugin gives that are no number or too large are the default or the bound" {
+    let p = proxy()
+    let f = fake()
+    let _ = start(mut p, mut f, ask_of_line(",\"timeoutMs\":\"1000\",\"maxBuffer\":true"), 0i64)
+    let _ = start(mut p, mut f, ask_of_line(",\"timeoutMs\":1e20,\"maxBuffer\":-1e20"), 0i64)
+    let _ = start(mut p, mut f, ask_of_line(",\"timeoutMs\":-1e20,\"maxBuffer\":18446744073709551615"), 0i64)
+    let _ = start(mut p, mut f, ask_of_line(",\"timeoutMs\":[1000],\"maxBuffer\":{\"n\":1}"), 0i64)
+    assert std.text.join(f.limits, ",") == "30000/8388608,120000/1024,1000/33554432"
+    answer(mut p, f, 0u64, 0i64)
+    // 100 s on: 1e20 seconds is at most 600 (kept), "1000" is the default 30 (gh runs again).
+    let _ = start(mut p, mut f, ask_of_line(",\"maxAgeSeconds\":1e20"), 100000i64)
+    assert f.runs.len() == 3
+    let _ = start(mut p, mut f, ask_of_line(",\"maxAgeSeconds\":\"1000\""), 100000i64)
+    assert f.runs.len() == 4
+}
+
+// Rust: github::a_write_drops_what_is_kept_of_its_repository_and_a_read_that_ran_across_it_is_not_kept
+test "a write drops what is kept of its repository and a read that ran across it is not kept" {
+    let p = proxy()
+    let f = fake()
+    let pulls: Vec<str> = ["pr".clone(), "list".clone(), "--repo".clone(), "o/n".clone()]
+    let issue: Vec<str> = ["api".clone(), "repos/o/n/issues/1".clone()]
+    let other: Vec<str> = ["pr".clone(), "list".clone(), "-R".clone(), "o/other".clone()]
+    let search: Vec<str> = ["search".clone(), "prs".clone(), "--author".clone(), "@me".clone()]
+    for a in [pulls.clone(), issue.clone(), other.clone(), search.clone()] { let _ = start(mut p, mut f, ask(a), 0i64) }
+    for i in 0..4 { answer(mut p, f, i, 0i64) }
+    assert f.runs.len() == 4
+    // Asked before the write ends: what gh says may be from before it.
+    let _ = start(mut p, mut f, Ask { args: pulls.clone(), max_age_seconds: .Some(0i64) }, 0i64)
+    let edit: Vec<str> = ["issue".clone(), "edit".clone(), "1".clone(), "--repo".clone(), "o/n".clone(), "--add-assignee".clone(), "@me".clone()]
+    let repo = match write_repo(Ask { args: edit, repo: .Some("o/n".clone()) }) { .Ok(r) => r, .Err(_) => "".clone() }
+    written(mut p, repo)
+    answer(mut p, f, 4u64, 0i64)
+    let before = f.runs.len()
+    for a in [pulls.clone(), issue.clone(), other.clone(), search.clone()] { let _ = start(mut p, mut f, ask(a), 0i64) }
+    // o/n and the search (its repository is not known) run gh again; o/other is answered from what was kept.
+    let after: Vec<str> = []
+    for i in before..f.runs.len() { after.push(f.runs[i].clone()) }
+    assert std.text.join(after, ",") == "pr list --repo o/n,api repos/o/n/issues/1,search prs --author @me"
+    match write_repo(ask(["issue".clone(), "comment".clone(), "1".clone()])) {
+        .Ok(_) => { assert false }
+        .Err(e) => { assert e.message.contains("repo") }
+    }
+}
+
+priv fn err_of(r: Result<ExecOutput, ExecError>) -> ExecError {
+    match r {
+        .Ok(o) => plain_error("it ran: ${o.stdout}")
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn code_is(e: ExecError, want: str) -> bool {
+    let got: str = match e.code {
+        .Some(.Number(n)) => "$n"
+        .Some(.Name(n)) => n.clone()
+        .None => "-".clone()
+    }
+    got == want
+}
+
+priv fn sh(script: str) -> Vec<str> {
+    ["-c".clone(), script.clone()]
+}
+
+// Rust: github::exec_fails_as_exec_ts
+test "exec fails as exec.ts" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C } {
+        let ok = match exec("sh", sh("printf out; printf err >&2"), 5000u64, 1024u64) { .Ok(o) => "${o.stdout}|${o.stderr}", .Err(e) => e.message.clone() }
+        assert ok == "out|err"
+        let e = err_of(exec("sh", sh("echo no >&2; exit 3"), 5000u64, 1024u64))
+        assert e.message == "Command failed: sh -c echo no >&2; exit 3 (exit code 3)\nno\n"
+        assert code_is(e, "3") && e.killed == .Some(false)
+        let e = err_of(exec("gasho-no-such-command", Vec.new(), 5000u64, 1024u64))
+        assert e.message == "gasho-no-such-command: spawn gasho-no-such-command ENOENT"
+        assert code_is(e, "ENOENT")
+        let e = err_of(exec("sleep", ["5".clone()], 100u64, 1024u64))
+        assert e.message.ends_with("(stopped (took too long or was aborted))\n")
+        assert e.killed == .Some(true)
+        let e = err_of(exec("sh", sh("yes | head -c 100000"), 5000u64, 10u64))
+        assert e.message.contains("(output too large)")
+    }
+}
+
+// Rust: github::output_over_the_limit_fails_also_when_the_command_has_ended_with_0_before_it_is_read
+test "output over the limit fails also when the command has ended with 0 before it is read" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C } {
+        let late: str = "(while kill -0 $$$$ 2>/dev/null; do sleep 0.05; done; head -c 100 /dev/zero) & exit 0"
+        let e = err_of(exec("/bin/sh", sh(late), 10000u64, 99u64))
+        assert e.message.contains("(output too large)")
+        assert code_is(e, "0") && e.killed == .Some(false)
+        // Up to the limit, all of it is there.
+        let n = match exec("/bin/sh", sh(late), 10000u64, 100u64) { .Ok(o) => o.stdout.len(), .Err(_) => 0u64 }
+        assert n == 100u64
+    }
+}
+
+// Rust: github::a_command_that_takes_too_long_is_stopped_with_the_processes_it_started_and_says_so
+test "a command that takes too long is stopped with the processes it started and says so" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-exec-")?
+        defer tmp.close() catch { _ => {} }
+        let pid_file = "${tmp.path()}/pid"
+        // Long enough for sh to write the pid on a busy machine.
+        let e = err_of(exec("/bin/sh", sh("sleep 60 & echo $$! > \"$pid_file\"; wait"), 2000u64, 1024u64))
+        assert e.message.starts_with("Command failed: /bin/sh -c ") && e.message.contains(" (stopped (took too long or was aborted))")
+        assert e.killed == .Some(true)
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read(pid_file)?.view_of())
+        let pid = std.num.parse_i64(gasho.js.trim(text))?.to_i32()
+        let until = std.sys.Clock.now() + 10000000000u64
+        // kill(2) with no signal only asks whether the process is there.
+        while gasho.c.C.kill(pid, 0i32) == 0i32 && std.sys.Clock.now() < until {
+            std.sys.Clock.sleep(std.time.millis(50i64))
+        }
+        assert gasho.c.C.kill(pid, 0i32) != 0i32
+    }
+}
+
+// Rust: github::a_command_runs_where_it_is_told_never_asked_anything_by_gh_or_git_and_only_with_arguments_as_strings
+test "a command runs never asked anything by gh or git" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C } {
+        let said = match exec("/bin/sh", sh("echo \"$$GH_PROMPT_DISABLED $$GIT_TERMINAL_PROMPT $$NO_COLOR\""), 5000u64, 1024u64) { .Ok(o) => o.stdout.clone(), .Err(e) => e.message.clone() }
+        assert said == "1 0 1\n"
+    }
+}
