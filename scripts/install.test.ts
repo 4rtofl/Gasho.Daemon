@@ -13,7 +13,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, test } from "node:test";
-import { INSTALL_TEMPLATE, installScript, type Manifest, readInstallScript, shaPlaceholder } from "./pack.ts";
+import { RELEASE_TARGETS } from "./native.ts";
+import { contentsOf, INSTALL_PS1_TEMPLATE, INSTALL_TEMPLATE, installScript, type Manifest, pluginHostName, readInstallScript, releaseFiles, shaPlaceholder, tarballName } from "./pack.ts";
 
 const template = fs.readFileSync(INSTALL_TEMPLATE, "utf8");
 const here = `${process.platform}-${process.arch}`;
@@ -34,6 +35,34 @@ test("a release writes its version and the SHA-256 of each tarball into install.
   // The rest of it as it is.
   assert.equal(text.split("\n").length, template.split("\n").length);
   assert.throws(() => installScript(`${template}\nX="@SHA256_PLAN9_MIPS@"\n`, manifest), /@SHA256_PLAN9_MIPS@ is left unfilled/);
+});
+
+test("install.ps1 is given the version and Windows' SHA-256, and is text every PowerShell reads alike", () => {
+  const ps1 = fs.readFileSync(INSTALL_PS1_TEMPLATE, "utf8");
+  // Windows PowerShell 5.1 reads a file without a mark in the code page of the machine.
+  assert.doesNotMatch(ps1, /[^\x00-\x7f]/);
+  // With iex, it would close the window of whoever runs it.
+  assert.doesNotMatch(ps1.replace(/^#.*$/gm, ""), /\bexit\b/);
+  const asset = { file: "gasho-daemon-windows-x64.tar.gz", sha256: "b".repeat(64), size: 1 };
+  const text = installScript(ps1, { version: "1.2.3", platforms: { "windows-x64": asset } });
+  assert.match(text, /^    \$version = '1\.2\.3'$/m);
+  assert.match(text, new RegExp(`^    \\$want = '${"b".repeat(64)}'$`, "m"));
+});
+
+test("a release has Windows' files beside those of macOS and Linux, whose names and contents stay", () => {
+  const asset = (file: string) => ({ file, sha256: "a".repeat(64), size: 1 });
+  const platforms = Object.fromEntries(Object.keys(RELEASE_TARGETS).map((p) => [p, asset(tarballName(p))]));
+  assert.deepEqual(releaseFiles({ version: "1.2.3", platforms, pluginHost: { "windows-x64": asset(pluginHostName("windows-x64")) } }), [
+    "gasho-daemon-darwin-arm64.tar.gz",
+    "gasho-daemon-linux-x64.tar.gz",
+    "gasho-daemon-windows-x64.tar.gz",
+    "gasho-plugin-host-windows-x64.tar.gz",
+    "manifest.json",
+    "install.sh",
+    "install.ps1",
+  ]);
+  for (const p of ["darwin-arm64", "linux-x64"]) assert.deepEqual(contentsOf(p), ["gasho-daemon", "gasho-terminal-host", "claude-plugin"]);
+  assert.deepEqual(contentsOf("windows-x64"), ["gasho-daemon.exe", "gasho-terminal-host.exe", "gasho-daemon-service.exe", "claude-plugin"]);
 });
 
 interface Made {

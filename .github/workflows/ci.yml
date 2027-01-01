@@ -391,6 +391,55 @@ jobs:
         name: test
         run: cargo test --workspace --locked --no-fail-fast -- --test-threads=8
 
+  # The release's files for Windows, built as darwin-arm64's are in the job darwin (the profile ci), with the next version
+  # the update updates to; then what a working server does with them (scripts/check-windows.ps1): install.ps1, what starts
+  # with the sign-in, a session, updates, and uninstall. It runs as gasho-other, a user without the rights of an
+  # administrator, as nothing of it may need them. In a draft too. On main, its pull request checked it.
+  windows-release:
+    name: install.ps1 (windows-x64)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.light != 'true' && github.event_name == 'pull_request' }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: native and the next version
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          node scripts/native.ts windows-x64
+          node scripts/next-release.ts --platform windows-x64 --out dist/releases
+        env:
+          GASHO_CARGO_PROFILE: ci
+      # For the package job, which packs the release of every machine.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-windows-x64
+          path: native/
+          if-no-files-found: error
+          retention-days: 3
+      - name: package
+        run: node scripts/pack.ts
+      - name: tarball
+        run: node scripts/check-release.ts
+      - name: gasho-plugin-host runs a hub part
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --release --locked --target wasm32-wasip3 --manifest-path plugin-host/probe/Cargo.toml
+          native\windows-x64\gasho-plugin-host.exe check plugin-host/probe/target/wasm32-wasip3/release/gasho_hub_probe.wasm
+      - name: install, update and uninstall, as a user without rights
+        run: ./scripts/check-windows-as.ps1
+
   # The files of a release, as the release builds them: gasho-daemon and gasho-terminal-host for each machine, built on
   # a runner of its own (scripts/native.ts; for darwin-arm64, in the job darwin), then packed into a tarball each with
   # manifest.json (scripts/pack.ts), and checked as install.sh and an update read them, running Linux's
@@ -431,14 +480,16 @@ jobs:
 
   package:
     name: package
-    needs: [native, darwin]
-    # Without this, a skipped darwin (a draft) would skip this job too; a darwin that failed still does.
+    needs: [native, darwin, windows-release]
+    # Without this, a skipped darwin (a draft) would skip this job too; a darwin that failed still does. So does
+    # windows-release, which main skips.
     if: >-
       ${{ !cancelled() && needs.native.result == 'success' &&
-      (needs.darwin.result == 'success' || github.event.pull_request.draft) }}
+      (needs.darwin.result == 'success' || github.event.pull_request.draft) &&
+      (needs.windows-release.result == 'success' || github.event_name != 'pull_request') }}
     runs-on: ubuntu-latest
     env:
-      # Both machines in a pull request; Linux's alone on main and in a draft (see native).
+      # Every machine in a pull request; Linux's alone on main and in a draft (see native).
       GASHO_NATIVE_REQUIRED: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
