@@ -277,13 +277,13 @@ pub const Host = struct {
 
     /// A line of the host's log, on stdout. One that cannot be written (the log is on a full disk) is dropped.
     pub fn log(h: *Host, comptime format: []const u8, args: anytype) void {
-        var buf: [4096]u8 = undefined;
-        var w: std.Io.Writer = .fixed(&buf);
         var t: [32]u8 = undefined;
-        w.print("{s} [terminal {s}] ", .{ util.isoTime(&t, util.nowMs()), h.cfg.name }) catch {};
-        w.print(format, args) catch {};
-        w.writeByte('\n') catch {};
-        _ = unix.writeAll(1, w.buffered());
+        // Whole: the arguments of a session's program may be long.
+        const what = std.fmt.allocPrint(h.gpa, format, args) catch return;
+        defer h.gpa.free(what);
+        const line = std.fmt.allocPrint(h.gpa, "{s} [terminal {s}] {s}\n", .{ util.isoTime(&t, util.nowMs()), h.cfg.name, what }) catch return;
+        defer h.gpa.free(line);
+        _ = unix.writeAll(1, line);
     }
 
     fn hasExited(h: *Host) bool {
@@ -681,7 +681,8 @@ pub const Host = struct {
         removeFile(h.gpa, h.cfg.socket);
         const listener = unix.listen(h.cfg.socket) catch {
             var buf: [256]u8 = undefined;
-            h.log("cannot listen: {s}", .{unix.lastError(&buf)});
+            // What std's UnixListener says of a path that no address holds.
+            h.log("cannot listen: {s}", .{if (h.cfg.socket.len >= unix.path_max) "path must be shorter than SUN_LEN" else unix.lastError(&buf)});
             h.shutdown("cannot listen");
             return;
         };

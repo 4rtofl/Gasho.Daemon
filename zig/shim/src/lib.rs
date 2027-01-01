@@ -434,7 +434,9 @@ pub unsafe extern "C" fn gs_term_line(t: *const GsTerm, line: i32, out: *mut GsC
                 c: cell.c as u32,
                 fg: color(cell.fg),
                 bg: color(cell.bg),
-                flags: cell.flags.bits(),
+                // The bit that alacritty leaves free: the cell keeps more than its character and colors (zero-width
+                // characters, an underline color or a link), as `zerowidth().is_some()` tells.
+                flags: cell.flags.bits() | u16::from(cell.extra.is_some()) << 15,
                 zerowidth: cell.zerowidth().map_or(0, |z| z.len().min(u16::MAX.into()) as u16),
             })
         };

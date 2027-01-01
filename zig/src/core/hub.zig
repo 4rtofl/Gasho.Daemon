@@ -190,10 +190,10 @@ pub const Hub = struct {
         const a = arena.allocator();
         if (m == .@"command.result") {
             const r = m.@"command.result";
+            // Under the lock until the answer is written: `Ask.deinit` takes it before freeing the slot.
             h.mutex.lockUncancelable(h.io);
-            const asked = h.asks.fetchSwapRemove(r.request_id);
-            h.mutex.unlock(h.io);
-            if (asked) |entry| {
+            defer h.mutex.unlock(h.io);
+            if (h.asks.fetchSwapRemove(r.request_id)) |entry| {
                 const text = protocol.stringify(a, r.result) catch "{}";
                 entry.value.result = h.gpa.dupe(u8, text) catch null;
                 entry.value.done.set(h.io);

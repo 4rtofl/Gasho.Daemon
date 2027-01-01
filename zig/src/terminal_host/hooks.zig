@@ -222,7 +222,9 @@ fn attached(arena: Allocator, io: Io, call: Value, attachments: []const u8) Allo
     if (file.len == 0 or file[0] != '/') return false;
     var parts = std.mem.splitScalar(u8, file, '/');
     while (parts.next()) |p| if (std.mem.eql(u8, p, "..")) return false;
-    const dir = try real(arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, attachments, "/"), session })) orelse return false;
+    // `attachments.join(session)`: none at all is the folder the hook runs in.
+    const folder = if (attachments.len == 0) session else try std.fmt.allocPrint(arena, "{s}/{s}", .{ std.mem.trimEnd(u8, attachments, "/"), session });
+    const dir = try real(arena, folder) orelse return false;
     const found = try real(arena, file) orelse return false;
     if (!std.mem.eql(u8, std.fs.path.dirname(found) orelse return false, dir)) return false;
     const stat = std.Io.Dir.cwd().statFile(io, found, .{}) catch return false;

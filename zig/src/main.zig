@@ -334,6 +334,8 @@ fn hooksCommand(c: *Command) !u8 {
     }
     const port = try config.hookPort(c.arena, &c.why);
     const program = try @import("system/install.zig").lastingProgram(c.arena, c.io);
+    // A command of no program would fail at every hook.
+    if (program.len == 0) return c.fail("could not tell where this gasho-daemon is, to write it into the hooks", .{});
     if (std.mem.eql(u8, action, "print")) {
         const value = try json.from(c.arena, .{ .hooks = try hooks.hooksConfig(c.arena, program, port) });
         try c.print("{s}\n", .{try js.stringifyPretty(c.arena, value)});

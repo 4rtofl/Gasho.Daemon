@@ -173,7 +173,7 @@ fn pushPen(gpa: Allocator, s: *std.ArrayList(u8), p: Pen) Allocator.Error!void {
 }
 
 fn blank(cell: Cell) bool {
-    return cell.c == ' ' and cell.zerowidth == 0 and penOf(cell).eql(plain);
+    return cell.c == ' ' and cell.flags & flag.extra == 0 and penOf(cell).eql(plain);
 }
 
 /// What draws the terminal again in another one of the same size (`attach`): up to `scrollback` lines above the screen,
@@ -269,4 +269,18 @@ test "a paste is bracketed when the program asks for it and no escape character 
         defer gpa.free(got);
         try std.testing.expectEqualStrings(c[2], got);
     }
+}
+
+// Rust's `blank` keeps a cell that has a link or an underline color (`zerowidth().is_some()`), also a space.
+test "a space that is a link is not trimmed from the end of its line" {
+    const gpa = std.testing.allocator;
+    const noAnswer = struct {
+        fn f(_: ?*anyopaque, _: [*]const u8, _: usize) callconv(.c) void {}
+    }.f;
+    const term = Term.init(10, 2, 100, noAnswer, null);
+    defer term.deinit();
+    term.process("a\x1b]8;;http://example.com\x1b\\ \x1b]8;;\x1b\\");
+    const got = try serialize(gpa, term, 100);
+    defer gpa.free(got);
+    try std.testing.expectEqualStrings("a \r\n\x1b[1;3H", got);
 }

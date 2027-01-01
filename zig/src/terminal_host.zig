@@ -71,10 +71,9 @@ extern "c" fn sigwait(set: *const std.c.sigset_t, sig: *c_int) c_int;
 extern "c" fn pthread_sigmask(how: c_int, set: *const std.c.sigset_t, old: ?*std.c.sigset_t) c_int;
 
 fn say(comptime format: []const u8, args: anytype) void {
-    var buf: [1024]u8 = undefined;
-    var w: std.Io.Writer = .fixed(&buf);
-    w.print(format ++ "\n", args) catch {};
-    _ = unix.writeAll(2, w.buffered());
+    const line = std.fmt.allocPrint(std.heap.c_allocator, format ++ "\n", args) catch return;
+    defer std.heap.c_allocator.free(line);
+    _ = unix.writeAll(2, line);
 }
 
 fn runHost(gpa: std.mem.Allocator, arena: std.mem.Allocator, config_file: []const u8) u8 {

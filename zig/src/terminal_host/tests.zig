@@ -382,6 +382,25 @@ test "the program goes on to its end when the log of its host cannot be written"
     try expectString("{\"code\":0}", try json.stringifyAlloc(a, hello.get("exited").?));
 }
 
+// `log` writes the whole line, however long the arguments of the program are.
+test "the start of a program with long arguments is logged whole" {
+    const io = testing.io;
+    var dir = try h.Dir.init();
+    defer dir.deinit();
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const log = try std.fmt.allocPrint(a, "{s}/log", .{dir.path()});
+    const file = try Io.Dir.cwd().createFile(io, log, .{});
+    defer file.close(io);
+    const long: [6000]u8 = @splat('x');
+    var it = try Host.startLoggingTo("gasho-long", try std.fmt.allocPrint(a, "exec cat # {s}", .{&long}), .{ .file = file });
+    defer it.deinit();
+    const text = try Io.Dir.cwd().readFileAlloc(io, log, a, .unlimited);
+    try expect(std.mem.find(u8, text, try std.fmt.allocPrint(a, "{s} (pid ", .{&long})) != null);
+    try expect(std.mem.find(u8, text, ") in /tmp\n") != null);
+}
+
 // ---- the hooks -------------------------------------------------------------------------------------------------
 
 const Ran = struct { code: u8, out: []const u8 };

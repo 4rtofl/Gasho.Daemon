@@ -19,6 +19,9 @@ pub fn lastError(buf: []u8) []const u8 {
 
 extern "c" fn strerror(errnum: c_int) [*:0]u8;
 
+/// A socket's path is shorter than this.
+pub const path_max = @typeInfo(@FieldType(std.c.sockaddr.un, "path")).array.len;
+
 fn address(path: []const u8) ?std.c.sockaddr.un {
     var a: std.c.sockaddr.un = .{ .path = @splat(0) };
     if (path.len >= a.path.len) return null;

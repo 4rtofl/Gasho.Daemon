@@ -20,7 +20,7 @@ extern fn gs_term_info(t: *const GsTerm, out: *Info) void;
 extern fn gs_term_line(t: *const GsTerm, line: i32, out: [*]Cell, len: usize) void;
 extern fn gs_term_zerowidth(t: *const GsTerm, line: i32, column: usize, out: [*]u32, len: usize) void;
 
-/// The bits of Cell.flags (alacritty's; shim asserts them).
+/// The bits of Cell.flags (alacritty's, which the shim asserts, and `extra`).
 pub const flag = struct {
     pub const inverse: u16 = 1 << 0;
     pub const bold: u16 = 1 << 1;
@@ -36,6 +36,8 @@ pub const flag = struct {
     pub const undercurl: u16 = 1 << 12;
     pub const dotted_underline: u16 = 1 << 13;
     pub const dashed_underline: u16 = 1 << 14;
+    /// The shim's own: the cell has zero-width characters, an underline color or a link.
+    pub const extra: u16 = 1 << 15;
 };
 
 /// The bits of Info.mode.
