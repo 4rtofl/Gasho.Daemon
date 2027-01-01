@@ -21,12 +21,13 @@ use flate2::read::GzDecoder;
 use crate::line::{Level, Line};
 use crate::segment::{Key, Kind, State, list_for_reader, state};
 use crate::time::{day_of, parse_iso};
-use crate::write::Limits;
 
 /// How much of a file is read at once.
 const PIECE: u64 = 64 << 10;
 /// A longer line is passed over. One has 8 KiB of text (`Limits::line_bytes`), each byte of which JSON may make six.
 const LONGEST: u64 = 512 << 10;
+/// A compressed segment is unpacked up to this, as by gasho-hub: some three times what one holds (`Limits::segment_bytes`).
+const UNPACKED: u64 = 32 << 20;
 /// How much earlier than its last line a file may be said to have been written: a system's times of files are coarser than
 /// its clock, by two seconds at most.
 const EARLIER_MS: i64 = 2000;
@@ -116,14 +117,14 @@ pub struct Page {
     /// Where the next page goes on, even when this one found nothing; None when there is nothing older.
     pub next: Option<Cursor>,
     /// What was looked at and is no line, as one that was cut short or is longer than half a MiB, and the segments that
-    /// could not be read whole: of a compressed one that is broken, or unpacks to more than a segment can be, what comes
+    /// could not be read whole: of a compressed one that is broken, or unpacks to more than 32 MiB, what comes
     /// before that is read. What follows the last line break of a segment is not counted: it is being written.
     pub skipped: u32,
 }
 
 pub struct Reader {
     dir: PathBuf,
-    /// The most that a compressed segment is unpacked to.
+    /// `UNPACKED`, or what a test has in its place.
     most: u64,
     /// The compressed segment read last.
     unpacked: Option<Unpacked>,
@@ -164,16 +165,10 @@ impl Wanted<'_> {
 }
 
 impl Reader {
-    /// Reads the log in `dir`, of a program that has the `Limits` that are there by default.
     pub fn new(dir: impl Into<PathBuf>) -> Reader {
-        Reader::with_limits(dir, &Limits::default())
-    }
-
-    /// Reads the log of a program with other `Limits`: a compressed segment is unpacked up to four times `segment_bytes`.
-    pub fn with_limits(dir: impl Into<PathBuf>, limits: &Limits) -> Reader {
         Reader {
             dir: dir.into(),
-            most: limits.segment_bytes.saturating_mul(4),
+            most: UNPACKED,
             unpacked: None,
         }
     }
@@ -186,15 +181,18 @@ impl Reader {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
-        // A segment has lines of the days after its own too, as of a panic: only what was last written before goes.
+        // A segment has lines of the days after its own too, as of a panic: only what was last written before goes, and of
+        // that not the newest, should its time be wrong.
         let older = |day: u32, written_ms: i64| {
             q.since_ms
                 .is_some_and(|t| day < day_of(t) && written_ms.saturating_add(EARLIER_MS) < t)
         };
+        let mut right_before = true;
         let keys: Vec<Key> = all
             .iter()
             .rev()
-            .filter(|s| (s.plain.is_some() || s.gz.is_some()) && !older(s.key.day, s.written_ms))
+            .filter(|s| s.plain.is_some() || s.gz.is_some())
+            .filter(|s| !older(s.key.day, s.written_ms) || std::mem::take(&mut right_before))
             .map(|s| s.key)
             .filter(|k| q.before.is_none_or(|b| *k <= b.key))
             .collect();
@@ -437,16 +435,14 @@ mod tests {
 
     // A file of a few KiB may unpack to as many GiB.
     #[test]
-    fn a_compressed_segment_is_unpacked_to_four_times_what_one_holds_and_no_further() {
+    fn a_compressed_segment_is_unpacked_up_to_a_size_and_no_further() {
         let tmp = tempdir();
-        let limits = Limits {
-            segment_bytes: 1000,
-            ..Limits::default()
-        };
+        assert_eq!(Reader::new(tmp.path()).most, 32 << 20);
         for (lines, want) in [(40, (40, 0)), (41, (40, 1))] {
             let text = format!("{}\n", line(99)).repeat(lines);
             std::fs::write(tmp.path().join("20270102-000.jsonl.gz"), gz(&text)).unwrap();
-            let mut reader = Reader::with_limits(tmp.path(), &limits);
+            let mut reader = Reader::new(tmp.path());
+            reader.most = 4000;
             for _ in 0..2 {
                 let p = reader.page(&Query::default()).unwrap();
                 assert_eq!((p.lines.len(), p.skipped), want);

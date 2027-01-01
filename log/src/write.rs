@@ -29,7 +29,8 @@ const NUMBERS: usize = 1000;
 /// How much a log keeps.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
-    /// A segment of this size is full: the next line goes to another.
+    /// A segment of this size is full: the next line goes to another. `Reader` unpacks 32 MiB of one at most, so this is to
+    /// be less.
     pub segment_bytes: u64,
     /// A segment of a day before this many days ago is removed.
     pub keep_days: u32,
