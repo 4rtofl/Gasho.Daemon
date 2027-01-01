@@ -18,3 +18,6 @@ comptime {
 comptime {
     _ = @import("hub_test.zig");
 }
+comptime {
+    _ = @import("binary_test.zig");
+}

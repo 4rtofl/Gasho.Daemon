@@ -92,3 +92,7 @@ comptime {
 comptime {
     _ = @import("launch_test.zig");
 }
+
+comptime {
+    _ = @import("more_daemon_test.zig");
+}

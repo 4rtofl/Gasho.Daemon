@@ -97,7 +97,9 @@ pub fn main(init: std.process.Init) !u8 {
     const arena = init.arena.allocator();
     const all = try init.minimal.args.toSlice(arena);
     var c: Command = .{ .arena = arena, .gpa = init.gpa, .io = init.io, .args = if (all.len > 0) all[1..] else all };
-    return dispatch(&c) catch |e| {
+    var rest: ?Io.Threaded = null;
+    defer if (rest) |*t| t.deinit();
+    return dispatch(&c, init, &rest) catch |e| {
         const text: []const u8 = switch (e) {
             error.OutOfMemory => "out of memory",
             else => if (c.why.text.len > 0) c.why.text else @errorName(e),
@@ -108,7 +110,7 @@ pub fn main(init: std.process.Init) !u8 {
     };
 }
 
-fn dispatch(c: *Command) anyerror!u8 {
+fn dispatch(c: *Command, init: std.process.Init, rest: *?Io.Threaded) anyerror!u8 {
     const name: []const u8 = if (c.args.len > 0) c.args[0] else "run";
     // agy runs it at each write of a file, and lets the write through if it fails: before anything that could.
     if (std.mem.eql(u8, name, "antigravity-hook")) {
@@ -127,6 +129,14 @@ fn dispatch(c: *Command) anyerror!u8 {
         };
     }
     c.env_code = try config.takeCode(c.arena);
+    // `init.io` keeps the environment as it was at the start (its length too): after unsetenv it has a null in it, and a
+    // child that is given no environment of its own would crash this process, or miss what daemon.env set. The Rust
+    // reads the environment at each start of a child: so does an `io` made from what it is now.
+    rest.* = .init(init.gpa, .{
+        .argv0 = .init(init.minimal.args),
+        .environ = .{ .block = .{ .slice = std.mem.span(std.c.environ) } },
+    });
+    c.io = rest.*.?.io();
 
     const commands = .{
         .{ "register", register },

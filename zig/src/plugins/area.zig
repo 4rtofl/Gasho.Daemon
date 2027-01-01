@@ -210,7 +210,8 @@ pub fn onReady(d: *Daemon) void {
     x.plugins.status(true);
     x.plugins.connected();
     // Said again by this connection's Gasho server, if it relays them (hub.features).
-    if (x.plugins.components() != null) {
+    // Whether they run now or not (component_host): they may start after this.
+    if (x.plugins.componentHost() != null) {
         x.wasm.relaysHubCalls(false);
         x.wasm.connected(d, stillConnected, 0);
     }
@@ -219,7 +220,7 @@ pub fn onReady(d: *Daemon) void {
 /// hub.features: whether the Gasho server relays hub.call to the plugins' hub parts.
 pub fn onHubFeatures(d: *Daemon, features: []const protocol.HubFeature) void {
     const x = live(d) orelse return;
-    if (x.plugins.components() == null) return;
+    if (x.plugins.componentHost() == null) return;
     for (features) |f| {
         if (f == .@"plugin.hub") return x.wasm.relaysHubCalls(true);
     }

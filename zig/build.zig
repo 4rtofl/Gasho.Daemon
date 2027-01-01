@@ -24,6 +24,7 @@ pub fn build(b: *std.Build) void {
     const check = b.step("check", "compile without linking (also for another target, e.g. -Dtarget=aarch64-macos)");
     var host_exe: ?std.Build.LazyPath = null;
     var plugin_exe: ?std.Build.LazyPath = null;
+    var daemon_exe: ?std.Build.LazyPath = null;
     for (exes) |e| {
         const mod = module(b, e.root, target, optimize, embed);
         mod.strip = release;
@@ -32,6 +33,7 @@ pub fn build(b: *std.Build) void {
         mod.linkSystemLibrary("unwind", .{});
         exe.step.dependOn(&shim.step.step);
         b.installArtifact(exe);
+        if (std.mem.eql(u8, e.name, "gasho-daemon")) daemon_exe = exe.getEmittedBin();
         if (std.mem.eql(u8, e.name, "gasho-terminal-host")) host_exe = exe.getEmittedBin();
         if (std.mem.eql(u8, e.name, "gasho-plugin-host")) plugin_exe = exe.getEmittedBin();
         const object = b.addObject(.{ .name = e.name, .root_module = module(b, e.root, target, optimize, embed) });
@@ -46,6 +48,7 @@ pub fn build(b: *std.Build) void {
     const paths = b.addOptions();
     paths.addOptionPath("terminal_host", host_exe.?);
     paths.addOptionPath("plugin_host", plugin_exe.?);
+    paths.addOptionPath("daemon", daemon_exe.?);
     test_mod.addImport("test_paths", paths.createModule());
     const tests = b.addTest(.{ .root_module = test_mod, .filters = b.option([]const []const u8, "test-filter", "run only tests whose name contains this") orelse &.{} });
     tests.step.dependOn(&shim.step.step);

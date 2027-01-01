@@ -32,6 +32,11 @@ const gpa = testing.allocator;
 
 pub const Options = struct {
     claude_bin: []const u8 = "/bin/false",
+    /// A command of the test's own in place of the folder's `no-codex`.
+    codex_bin: ?[]const u8 = null,
+    agy_bin: []const u8 = "/nonexistent/gasho-test-agy",
+    /// With it, the mock agents are on, and this is their folder.
+    mock_home: ?[]const u8 = null,
 };
 
 /// A daemon whose Claude Code folder is `dir/claude`, connected to nothing, and what it sends.
@@ -70,8 +75,8 @@ pub const Test = struct {
             .hook_secret = null,
             .claude_dir = try P.of(a, dir, "claude"),
             .claude_bin = o.claude_bin,
-            .codex_bin = try P.of(a, dir, "no-codex"),
-            .agy_bin = "/nonexistent/gasho-test-agy",
+            .codex_bin = o.codex_bin orelse try P.of(a, dir, "no-codex"),
+            .agy_bin = o.agy_bin,
             .qwen_bin = "/nonexistent/gasho-test-qwen",
             .codex_acp_bin = "/nonexistent/gasho-test-codex-acp",
             .agy_hooks_file = try P.of(a, dir, "agy-hooks.json"),
@@ -89,7 +94,7 @@ pub const Test = struct {
             .attachments_dir = try P.of(a, dir, "attachments"),
             .claude_tmp_dir = try P.of(a, dir, "claude-tmp"),
             .hibernate_after_ms = null,
-            .mock_home = null,
+            .mock_home = o.mock_home,
         };
         t.d = try Daemon.create(gpa, io, cfg);
         errdefer t.d.destroy();

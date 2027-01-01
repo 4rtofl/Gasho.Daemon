@@ -287,6 +287,39 @@ test "a conversation ends cut until something is said after the mark of it" {
     try std.testing.expect(!try endsCut(a, &.{}));
 }
 
+test "of codexs conversation what the person and the agent said is kept" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const turns = try json.parse(a,
+        \\[{"id":"t1","status":"completed"},{"id":"t2","status":"interrupted"}]
+    );
+    const items = try json.parse(a,
+        \\[["t1",{"type":"userMessage","id":"u1","startedAtMs":1796117400123,"content":[{"type":"text","text":"テストを足して"},{"type":"localImage","path":"/a.png"}]}],
+        \\["t1",{"type":"reasoning","id":"r1","summary":["考え中"]}],
+        \\["t1",{"type":"agentMessage","id":"m1","text":"足します。"}],
+        \\["t1",{"type":"commandExecution","id":"c1","command":"ls","status":"completed","aggregatedOutput":"a"}],
+        \\["t1",{"type":"agentMessage","id":"m2","text":"足しました。"}],
+        \\["t1",{"type":"commandExecution","id":"c2","source":"userShell","command":"pwd","status":"completed","aggregatedOutput":"/w"}],
+        \\["t1",{"type":"contextCompaction","id":"k1"}],
+        \\["t2",{"type":"userMessage","id":"u2","content":[{"type":"text","text":"やめて"}]}]]
+    );
+    const pairs = try a.alloc(codex_map.TurnItem, items.array.items.len);
+    for (items.array.items, pairs) |v, *p| p.* = .{ .turn_id = v.array.items[0].string, .item = v.array.items[1] };
+    const entries = try codex_map.transcriptOf(a, turns.array.items, pairs);
+    var kept: std.ArrayList(Message) = .empty;
+    for (entries) |e| if (try messageOf(a, e)) |m| try kept.append(a, m);
+    const got = try messages.joined(a, kept.items);
+    const want = [_][2][]const u8{ .{ "user", "テストを足して" }, .{ "assistant", "足します。\n\n足しました。" }, .{ "user", "やめて" } };
+    try std.testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| {
+        try std.testing.expectEqualStrings(w[0], g.role);
+        try std.testing.expectEqualStrings(w[1], g.text);
+    }
+    try std.testing.expectEqual(1_796_117_400_123, got[0].at.?);
+    try std.testing.expectEqualStrings("m2", got[1].id.?);
+}
+
 test "the steps of a session whose transcript went away are none" {
     const daemon_test = @import("daemon_test.zig");
     var t: daemon_test.Test = undefined;
