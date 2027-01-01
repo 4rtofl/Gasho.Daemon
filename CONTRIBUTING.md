@@ -26,7 +26,7 @@ main のルールセットは、PR に次のチェックを求めます。すべ
 必須ではありませんが、CI は Windows（`windows-latest`）でも次を流します（[4rtofl/Gasho.Epic#1565](https://github.com/4rtofl/Gasho.Epic/issues/1565)）。どちらも Draft でも流れます。落ちたら直します。
 
 - `windows-x64`：clippy と試験。試験は `cargo nextest` が 1 つずつ別のプロセスで流し、名前と結果をその場でログに出す。3 分で終わらない試験は止めて、失敗にする（`.config/nextest.toml`）。sh や Unix の権限を使う試験は、`#[cfg(unix)]` で外している。Windows の動きの試験は `daemon/tests/windows.rs`・`terminal-host/tests/windows.rs`・`os/` にある。`os/tests/other_user.rs` は、同じマシンのほかの利用者を作って、パイプとファイルを開けないことを見る
-- `install.ps1 (windows-x64)`：リリースのファイルを `ci` の profile で作り、管理者でない利用者で `scripts/check-windows.ps1` を流す（入れる・サインインのときの起動・セッション・更新・巻き戻し・取り除く）
+- `install.ps1 (windows-x64)`：リリースのファイルを `ci` の profile で作り、管理者でない利用者で `scripts/check-windows.ps1` を流す（入れる・サインインのときの起動・セッション・更新・巻き戻し・取り除く）。続けて、登録していないマシンで、直接の通り道からの更新とターミナル（`scripts/check-direct-update.ts`）を確かめる
 
 ### 製品コードに触れない PR
 

@@ -2,9 +2,9 @@
 #
 # SPDX-License-Identifier: MPL-2.0
 
-# Runs check-windows.ps1 on a runner as a new user without the rights of an administrator, in a home folder of its own,
-# with the release in dist\release and the next version in dist\releases, and a registration to a Gasho server that is
-# not there. CI's job "install.ps1 (windows-x64)" runs it; the user lives as long as the runner.
+# Runs check-windows.ps1, then check-direct-update.ts without a registration, on a runner as a new user without the rights
+# of an administrator, in a home folder of its own, with the release in dist\release and the next version in
+# dist\releases. The registration of the first is to a Gasho server that is not there. CI's job "install.ps1 (windows-x64)" runs it; the user lives as long as the runner.
 $ErrorActionPreference = 'Stop'
 $from = (Get-Content -Raw dist\release\manifest.json | ConvertFrom-Json).version
 $to = (Get-ChildItem dist\releases -Directory).Name
@@ -14,7 +14,7 @@ $shared = "$env:SystemDrive\gasho-check"
 New-Item -ItemType Directory "$shared\releases", "$shared\scripts" | Out-Null
 Copy-Item -Recurse dist\release "$shared\releases\$from"
 Copy-Item -Recurse "dist\releases\$to" "$shared\releases\$to"
-Copy-Item scripts\check-windows.ps1, scripts\serve-releases.ts "$shared\scripts"
+Copy-Item scripts\check-windows.ps1, scripts\serve-releases.ts, scripts\check-direct-update.ts "$shared\scripts"
 Set-Content "$shared\run.ps1" @"
 `$ErrorActionPreference = 'Stop'
 # What the process that started this left is another user's.
@@ -29,6 +29,13 @@ if ((whoami /groups) -match 'S-1-5-32-544') { throw 'this user is an administrat
 New-Item -ItemType Directory -Force "`$home_\.config\gasho", `$env:TEMP | Out-Null
 Set-Content "`$home_\.config\gasho\daemon.json" '{"server":"http://127.0.0.1:9","machineId":"ci","token":"ci","name":"ci"}'
 & '$shared\scripts\check-windows.ps1' '$shared\releases' '$from' '$to'
+'=== the direct way, without a registration'
+Remove-Item -Recurse -Force "`$home_\.config\gasho"
+node '$shared\scripts\check-direct-update.ts' '$shared\releases' '$from' '$to'
+if (`$LASTEXITCODE -ne 0) {
+    Get-Content "`$env:LOCALAPPDATA\gasho\daemon\gasho-daemon.log" -Tail 120 -ErrorAction SilentlyContinue
+    throw 'check-direct-update.ts failed'
+}
 "@
 $password = ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
 New-LocalUser -Name gasho-check -Password $password | Out-Null
@@ -41,4 +48,4 @@ $null = $p.Handle
 # Before the time of CI's step is over, which would show nothing of what it said.
 if (-not $p.WaitForExit(720000)) { Stop-Process -Id $p.Id -Force; 'it took more than 12 minutes' }
 Get-Content $out, $err -ErrorAction SilentlyContinue
-if ($p.ExitCode -ne 0) { throw "check-windows.ps1 ended with $($p.ExitCode)" }
+if ($p.ExitCode -ne 0) { throw "the checks ended with $($p.ExitCode)" }
