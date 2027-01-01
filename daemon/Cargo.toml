@@ -20,6 +20,8 @@ flate2 = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # The files of the log (util.rs, runlog.rs; docs/logs.md).
 gasho-log = { path = "../log" }
+# The mark of the machine, the same for the gasho-senju and the gasho-hub on it (the capabilities' `host`).
+gasho-machine = { path = "../machine" }
 gasho-protocol = { path = "../protocol" }
 # The daemon parts of plugins of plugin API 2 (WebAssembly components): wasmtime and what every host shares.
 gasho-wasm-host = { path = "../wasm-host" }

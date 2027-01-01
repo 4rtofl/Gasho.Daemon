@@ -50,6 +50,8 @@ export const SOURCES = [
   "log/src",
   "terminal-host/Cargo.toml",
   "terminal-host/src",
+  "machine/Cargo.toml",
+  "machine/src",
   "protocol/Cargo.toml",
   "protocol/src",
   "wasm-host/Cargo.toml",

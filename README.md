@@ -19,6 +19,7 @@ Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サ�
 | `terminal-host/` | `gasho-terminal-host`。セッションの端末、status line の中継（`statusline-relay`）、worktree の hook（`worktree-guard-hook`）、チャットの Read を添付だけに絞る hook（`chat-read-hook`） |
 | `g2rusl/` | エージェントが返答に置く、動く部品の言葉 G2RUSL の文を読み、検査し、計算する crate（4rtofl/Gasho.Epic#1460、#409）。計算だけをし、画面・ファイル・ネットワーク・時計に触れない。gasho-daemon の検査と Gasho.GPUI の表示が使う（`g2rusl/README.md`） |
 | `log/` | 実行ログを書く・読む crate `gasho-log`（4rtofl/Gasho.Epic#2232、#637）。1 行 1 JSON のファイルを、1 日ごとか 10 MB で切り替え、圧縮し、30 日か合計 50 MB で消す。書く前に秘密を伏せる。Gasho.Senju と Gasho.GPUI も使い、伏せ字の例 `log/testdata/redact.json` は Gasho.Hub と Gasho.iOS も使う |
+| `machine/` | 動いているマシンの印と OS の種類を読む crate（`gasho-machine`、#641）。印は `~/.local/share/gasho/machine-mark`（Windows は `%LOCALAPPDATA%\gasho\machine-mark`）の乱数で、先に動いたものが作る。gasho-daemon と gasho-senju が使い、gasho-hub は同じ約束を Go で書く |
 | `protocol/` | Gasho の protocol の Rust の型（`gasho-protocol`）。Gasho のどの通信の型も、元はここの `schema/protocol.ts`（TypeScript）で、そこから作る（`protocol/README.md`） |
 | `protocol-client/` | 同じ `protocol.ts` から作る、画面のアプリと gasho-hub のあいだの Rust の型（`gasho-client-protocol`）。知らない項目を読み飛ばす。gasho-daemon は使わない |
 | `protogen/` | protocol の JSON Schema から Rust の型を作る道具 |

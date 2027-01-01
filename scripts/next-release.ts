@@ -20,7 +20,7 @@ import { DAEMON_RS, DAEMON_VERSION_RE, daemonVersion } from "./pack.ts";
 
 const VERSION_RE = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/;
 /** What is copied: every crate of the workspace, as cargo reads all their manifests, also of those not built. */
-export const COPIED = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "daemon", "g2rusl", "log", "protocol", "protocol-client", "protogen", "terminal-host", "wasm-host", "plugin-host", "scripts", "claude-plugin"];
+export const COPIED = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "daemon", "g2rusl", "log", "machine", "protocol", "protocol-client", "protogen", "terminal-host", "wasm-host", "plugin-host", "scripts", "claude-plugin"];
 
 /** The version after `v`: z + 1. */
 export function nextVersion(v: string): string {
