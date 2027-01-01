@@ -35,7 +35,6 @@ export const LIGHT = [
   "LICENSES/",
   "docs/",
   "infra/install/",
-  ".github/CODEOWNERS",
   ".github/ISSUE_TEMPLATE/",
   ".github/chusai.json",
   ".github/workflows/chusai.yml",

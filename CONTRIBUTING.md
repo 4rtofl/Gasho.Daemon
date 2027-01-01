@@ -29,13 +29,14 @@ PR が変えるファイルが、次の一覧に入るものだけのときは�
 
 - 根の `README.md`・`CONTRIBUTING.md`・`AGENTS.md`・`CLAUDE.md`・`REUSE.toml`
 - `docs/`・`LICENSES/`・`infra/install/`
-- `.github/` の `CODEOWNERS`・`ISSUE_TEMPLATE/`・`chusai.json`・`workflows/chusai.yml`・`workflows/release.yml`・`workflows/sub-pr-auto-merge.yml`
+- `.github/` の `ISSUE_TEMPLATE/`・`chusai.json`・`workflows/chusai.yml`・`workflows/release.yml`・`workflows/sub-pr-auto-merge.yml`
 
 一覧は `scripts/light.ts` の `LIGHT` にあり、CI の `changes` が判定します。
 
 - **省くもの**：`clippy (linux-x64)`・`test (linux-x64)`・`darwin-arm64` の中身（必須のチェックは、同じ名前で付いて成功する。`darwin-arm64` は macOS のランナーを使わない）と、`native (linux-x64)`・`package`・`tarball (linux-x64)`・`install.sh (linux-x64)`（job ごと飛ばす）
 - **省かないもの**：`fmt`（`reuse lint` も）・`install-worker`・`protocol`。`scripts/*.test.ts` は、省いたときは `test (linux-x64)` の中で流す
-- **すべて流すとき**：一覧に無いファイルを 1 つでも変えた・足した・消した・移したとき（移したファイルは、前と後の両方の名前を見る）、変えたファイルを決められないとき、判定が落ちたとき、main への push
+- **すべて流すとき**：一覧に無いファイルを 1 つでも変えた・足した・消した・移したとき（移したファイルは、前と後の両方の名前を見る）、変えたファイルを決められないとき、判定が落ちたとき、main への push、base が main でない PR
+- base が main でない PR（ほかの PR に積んだ PR）では判定しません。下の PR との差だけで省くと、base を main に変えたあとも（CI は流れ直さない）、下のコードを確かめていない成功のチェックが残るためです
 - 判定には、main にある `scripts/light.ts` を使います。一覧を変えた PR は、変える前の一覧で判定されます
 - 一覧に足すのは、製品のビルドにも、省く試験にも読まれないと、コードを検索して確かめたファイルだけです。`scripts/`（`install.sh` は配布物で、Rust の試験も読む）・`claude-plugin/`（`.md` も製品に入る）・PR をビルドする workflow（`ci.yml`・`build.yml`）は入れません
 - `ci.yml` の重い job に手順を足すときは、`if` に `needs.changes.outputs.light != 'true'` を付けます。忘れると `scripts/light.test.ts` が落ちます

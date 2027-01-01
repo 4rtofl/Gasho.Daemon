@@ -15,8 +15,8 @@
 # (4rtofl/Gasho.Epic#2221). The job changes judges it; fmt, install-worker, protocol and scripts/*.test.ts run all the
 # same. What to keep to, in a job that leaves something out (scripts/light.test.ts checks it):
 # - It needs changes, and its if: has !cancelled(): GitHub skips a job after one that failed, and counts a skipped
-#   required check as a success. Without `light` being 'true' (the judgement failed, or a run on main, which does not
-#   judge), it runs everything.
+#   required check as a success. Without `light` being 'true' (the judgement failed, or there is none: a run on
+#   main, a pull request into another branch), it runs everything.
 # - A required check is never skipped as a job, only its steps: GitHub does not evaluate the name of a job it skips
 #   (`clippy (linux-x64)` is one of a matrix), and the check would be missing.
 # - On macOS, it moves to Linux's runner too: without steps, it would still wait for a macOS runner.
@@ -43,10 +43,12 @@ concurrency:
 
 jobs:
   # Whether the pull request leaves the builds and the tests out: `light` is 'true', or empty. Judged by main's script, at
-  # the pull request's merge commit and against its first parent, main's side.
+  # the pull request's merge commit and against its first parent, main's side. Not in a pull request into another branch
+  # (a stacked one): judged by what it adds to that branch alone, it would keep its checks when its base becomes main,
+  # which does not run CI again, with the code below it that nothing built.
   changes:
     name: changes
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
