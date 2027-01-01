@@ -88,6 +88,16 @@ pub fn launch_flow(c: Ctx, move r: LaunchRequest) -> gasho.proto.CommandResult n
     match r.agent {
         .Some(.Codex) => {
             if r.chrome { return failed(CODEX_NO_CHROME) }
+            // An account asked for that is not saved is refused before Codex is asked anything.
+            if r.account is .Some(asked) {
+                match Main.ask(Ask.Asleep(AsleepAsk.AccountToStart { agent: r.agent, asked: .Some(asked.clone()), of: .None })) {
+                    .Asleep(.Picked(p)) => match p {
+                        .Ok(_) => {}
+                        .Err(e) => { return failed(e) }
+                    }
+                    _ => {}
+                }
+            }
             let starting = num(Ask.TakeStarting(r.cwd.clone())).to_u64()
             let result = codex_launch(move r)
             done(Ask.DoneStarting(starting))
