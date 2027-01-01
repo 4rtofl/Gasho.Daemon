@@ -63,11 +63,31 @@ pub fn agent_cwds(mut d: gasho.daemon.Daemon, mut cwds: Vec<str>) {
     note_unported(mut d, "the folders of ACP sessions")
 }
 
+/// What a session of Codex can do, with the switches its models have (daemon.rs codex_operations).
+priv fn codex_operations(models: Option<Vec<gasho.proto.AgentModel>>) -> Vec<gasho.proto.AgentOperation> {
+    let ops: Vec<gasho.proto.AgentOperation> = [.Files, .Skills, .Shell, .Fork, .Background, .Simplify, .Plan, .Goal, .Orchestration]
+    let any = false
+    let efforts = false
+    let fast = false
+    if models is .Some(list) {
+        for m in list {
+            any = true
+            if !m.efforts.is_empty() { efforts = true }
+            if m.fast == .Some(true) { fast = true }
+        }
+    }
+    if any { ops.push(.Model) }
+    if efforts { ops.push(.Effort) }
+    if fast { ops.push(.Fast) }
+    ops
+}
+
 /// The agents besides Claude Code in the capabilities. Whether Antigravity is found.
 pub fn agent_infos(mut d: gasho.daemon.Daemon, mut agents: gasho.proto.MachineAgents) -> bool {
     if d.codex.info is .Some(i) {
         let info = i.clone()
-        info.can_launch = .Some(info.status == .Available && d.sessions.can_launch)
+        info.can_launch = .Some(true)
+        info.operations = .Some(codex_operations(d.codex.models))
         info.models = d.codex.models.clone()
         agents.codex = .Some(move info)
     }
