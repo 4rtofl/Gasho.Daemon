@@ -19,11 +19,12 @@ pub struct Bad {
 }
 
 pub fn lower(s: str) -> str {
-    let out = ""
+    // The bytes first: a byte of a character beyond ASCII cannot be pushed into a str by itself.
+    let out: Vec<u8> = []
     for c in std.bytes.of_str(s) {
-        out.push_byte(std.text.ascii_lower(c))
+        out.push(std.text.ascii_lower(c))
     }
-    out
+    std.text.from_utf8_lossy(out)
 }
 
 pub fn credentials_path() -> str needs { gasho.c.C, std.mem.Arena } {

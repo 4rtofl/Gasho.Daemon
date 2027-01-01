@@ -17,18 +17,22 @@ SPDX-License-Identifier: MPL-2.0
 
 ## 確かめたこと
 
-- `sh test.sh --timeout 120`：1846 件すべて通り
-- `sh test.sh --asan --timeout 120`：1846 件すべて通り
+- `sh test.sh --timeout 120`：1856 件すべて通り
+- `sh test.sh --asan --timeout 120`：1856 件すべて通り
 - `sh build.sh release`：通り
 - Rust の試験：`status/tests-system.tsv` の 323 行（ported 321、skipped 1、unported 1）
-- 突き合わせ：automations・orchestration・control-requests・cli・hub-commands・lifecycle・managed・tokens・question・session-cli・claude-status・hooks の 52 場面。そのまま通るのは 8。残り 44 の内訳：
-  - 34：違いは capabilities の `agents.antigravity`・`agents.qwen`・`canReadAntigravityUsage` だけ（Antigravity・Qwen が未移植）
-  - cli/hooks・hook-commands・usage：`antigravity-hook(s)`・`mock-agent` が未移植
-  - orchestration/delegate-read・delegate-worktree・roster：capabilities の 2 回目の通知（Antigravity・Qwen のモデルが読めたとき）と、Antigravity・Qwen に任せる分。Codex に任せる分は一致する（delegate-worktree は capabilities だけが違う。roster の答えの文は Antigravity・Qwen のモデルを含むので、Codex の分だけは突き合わせられない）
+- 突き合わせ：automations・orchestration・control-requests・cli・hub-commands・lifecycle・managed・tokens・question・session-cli・claude-status・hooks・setup・plan-usage の 57 場面。そのまま通るのは 11（setup の 3 場面を含む）。残り 46 の内訳：
+  - 38：違いは Antigravity・Qwen の分（capabilities の `agents.antigravity`・`agents.qwen`・`canReadAntigravityUsage` と、それによる 2 回目の通知）だけ。`tokens/26`・`question/114`・`managed/45`・`managed/184`・`managed/466`・`orchestration/delegate-worktree` はここに入る
+  - cli/hooks・hook-commands・usage：`antigravity-hook(s)`・`mock-agent` が未移植（cli/hooks は、Antigravity の hooks のファイルが無くて場面が途中で止まる）
+  - orchestration/delegate-read：Antigravity・Qwen に任せる分だけ。Codex に任せる分と `session list` の Codex の行は一致する
+  - orchestration/roster：道具の答えの文 1 つ（Antigravity・Qwen のモデルを含む。文はハッシュで記録されるので、Codex の分だけは突き合わせられない）
   - hub-commands/unknown-session：誤りの文の後ろに「（unported: Codex と Antigravity の会話は開き直せません）」が付く（sessions_asleep_flows.blood）
   - hub-commands/settings-messages：`ultracode: false` が出ず、`sessions.changed` が 1 回多い（セッションの側。原因は調べていない）
-  - managed/595：下の「Rust 版との違い」
-  - question/114：不安定（通る回もある）。Blood は入力が届いたかの確認が Rust より遅い
+  - managed/595：下の「Rust 版との違い」（`ultracode: false` が出ない分もある）
+
+## このあと（Codex の残り）
+
+Codex の残り（突き合わせの codex・codex-sessions と、`tests-codex.tsv` の未移植の試験）は、別のセッション exp-blood-codex が続ける。
 
 ## unported
 
@@ -43,6 +47,7 @@ SPDX-License-Identifier: MPL-2.0
 
 - Codex のハンドルは主ループだけが持つので、流れは `codex_call`（daemon/sessions_codex.blood）で `Call` を `d.codex.calls` に積み、結果を待つ。`flush` がスレッドで流す
 - 起動・入力・名前変更・削除・中断は `session launch/send` などの制御ソケットからも同じ道を通る
+- `session.list`（制御ソケット）の Codex の行、指示の取り消し（`session.cancelInput`）、ページのターンの題、題を付けるためのターン（`d.codex.turns`、ターンが終わるたびに写す）もつないだ
 - 判定に使うスレッドの値（オーケストレーション・サブタスク・使用量の上限・権限・アカウントなど）は、`d.codex.facts`（`Sessions.facts`）の写し
 - 会話は、判定の直前に流れが読み（`Call.Read`、`d.codex.said`）、読めるまでは作業中として扱う。出来事が届くと読んだ分は捨てる
 
