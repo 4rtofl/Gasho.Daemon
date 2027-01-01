@@ -213,35 +213,65 @@ fn ends_url(c: char) -> bool {
     c.is_whitespace() || c.is_control() || "\"<>`".contains(c)
 }
 
-fn urls(text: &str, parts: &mut Vec<Part>) {
-    // The end of the URL that was found last: one within it ends there too, and has the same query.
-    let (mut at, mut end) = (0, 0);
-    while let Some(found) = text[at..].find("://") {
-        let colon = at + found;
+/// The first URL from `from` on: where its scheme starts, and where what follows its "://" does.
+fn next_url(text: &str, from: usize) -> Option<(usize, usize)> {
+    let mut at = from;
+    loop {
+        let colon = at + text[at..].find("://")?;
         at = colon + 3;
-        if !SCHEMES.iter().any(|s| ends_with(&text[..colon], s)) {
-            continue;
+        let scheme = SCHEMES.iter().filter(|s| ends_with(&text[from..colon], s));
+        if let Some(longest) = scheme.map(|s| s.len()).max() {
+            return Some((colon - longest, at));
         }
-        if at > end {
-            end = at + text[at..].find(ends_url).unwrap_or(text.len() - at);
-            if let Some(query) = text[at..end].find(['?', '#']) {
-                parts.push(Part {
-                    from: at + query,
-                    to: end,
-                    with: QUERY,
-                });
-            }
+    }
+}
+
+/// Hides the user of each URL, and its query with all that follows it up to what ends a URL: other URLs too, which may be
+/// of the query. Without a query, a URL ends where the next one starts.
+fn urls(text: &str, parts: &mut Vec<Part>) {
+    let mut url = next_url(text, 0);
+    // What ends the URL.
+    let mut stop = 0;
+    while let Some((_, at)) = url {
+        if stop < at {
+            stop = at + text[at..].find(ends_url).unwrap_or(text.len() - at);
         }
-        // The host, with the user and the password before it, and the port after.
-        let host = text[at..end].split(['/', '?', '#']).next().unwrap_or_default();
-        if let Some(user) = host.rfind('@') {
+        url = next_url(text, at);
+        let end = url.map_or(stop, |(next, _)| next.min(stop));
+        let query = text[at..end].find(['?', '#']).map_or(end, |n| at + n);
+        if let Some(user) = user_end(&text[at..query]) {
             parts.push(Part {
                 from: at,
                 to: at + user,
                 with: HIDDEN,
             });
         }
+        if query < end {
+            parts.push(Part {
+                from: query,
+                to: stop,
+                with: QUERY,
+            });
+            url = next_url(text, stop);
+        }
     }
+}
+
+/// Where the user and the password of a URL end, of what it is from after its "://" to its query. None, when it has none
+/// that can be told.
+fn user_end(url: &str) -> Option<usize> {
+    let host = url.split('/').next().unwrap_or_default();
+    if let Some(at) = host.rfind('@') {
+        return Some(at);
+    }
+    let (_, port) = host.split_once(':')?;
+    if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // After the ":" is no port, but a password with a "/" or a "?" that should have been encoded. With a "?", the "@" is
+    // after it, and nothing tells what the host is; but an address of IPv6 has such a ":" itself.
+    url.rfind('@')
+        .or_else(|| (!host.starts_with('[')).then_some(host.len()))
 }
 
 /// Whether `text` ends with `end`, which is in lower case, in any case.

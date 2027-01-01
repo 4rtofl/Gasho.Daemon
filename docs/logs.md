@@ -80,6 +80,7 @@ gasho-daemon は、動いているあいだのログをファイルに残しま�
 - 値で伏せるもの：この working server のトークン、`GASHO_HOOK_SECRET`、API 接続の鍵
 - 形で伏せるもの：`Bearer` などの後ろ、`token=` や `"password":` などの値、URL の `?` から後ろ、`sk-` や `ghp_` などで始まる語、JWT、登録コードの形の語など。例は `log/testdata/redact.json` にあり、Gasho.Hub と Gasho.iOS も同じ例で確かめます
 - フォルダーの道、セッションの ID、URL のホストと道は残します
+- URL のパスワードに、符号化されていない `/` が入っていると、ふつうの URL と見分けられないことがあります。`https://u:p@q/ss@host/x` の `q/ss` と、`https://u:12/ss@host/x` のパスワードは残ります。逆に、`https://host: ` のようにホストのすぐ後ろに `:` があると、ホストまで伏せます
 
 ## 標準出力
 

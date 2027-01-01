@@ -27,9 +27,9 @@ use crate::write::Limits;
 const PIECE: u64 = 64 << 10;
 /// A longer line is passed over. One has 8 KiB of text (`Limits::line_bytes`), each byte of which JSON may make six.
 const LONGEST: u64 = 512 << 10;
-/// How much earlier than its last line a file may be said to have been written: by a disk that counts in seconds, or
-/// another computer's clock.
-const EARLIER_MS: i64 = 3_600_000;
+/// How much earlier than its last line a file may be said to have been written: a system's times of files are coarser than
+/// its clock, by two seconds at most.
+const EARLIER_MS: i64 = 2000;
 
 /// Where a page goes on: before this place. As text, `20270102-003:48211`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
