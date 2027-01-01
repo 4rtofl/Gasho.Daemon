@@ -968,3 +968,21 @@ fn a_newer_version_is_told_to_the_screen_and_its_update_reaches_gasho_daemon() {
         "{record}"
     );
 }
+
+// Nothing but a registration made the state folder, before a machine could do without one.
+#[test]
+fn the_first_run_of_a_machine_makes_its_state_folder_and_has_it_alone() {
+    let home = Home::new("first-run");
+    std::fs::remove_dir(home.state()).unwrap();
+    let d = home.run();
+    assert!(!d.log().contains("cannot lock"), "{}", d.log());
+    let mode = std::fs::metadata(home.state()).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "{mode:o}");
+    let second = home.command(&["run"]).output().unwrap();
+    assert!(!second.status.success(), "{second:?}");
+    let said = String::from_utf8_lossy(&second.stdout).into_owned() + &String::from_utf8_lossy(&second.stderr);
+    assert!(
+        said.contains("another gasho-daemon runs with this state folder"),
+        "{said}"
+    );
+}
