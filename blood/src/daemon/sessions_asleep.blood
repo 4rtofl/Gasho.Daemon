@@ -386,9 +386,6 @@ pub fn fork_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
         let name = if gasho.daemon.antigravity.info_of(d.antigravity, session_id) is .Some(i) { if i.agent == .Some(.Qwen) { "Qwen Code" } else { "Antigravity" } } else { "Antigravity" }
         answer_request(mut d, mut l, move to, failed("$name のセッションは、フォークできません。"))
         return
-    }
-    if codex_has(d, session_id) {
-        d.codex.asked.push(.Fork { id: session_id.clone(), name: move name, chrome: chrome == .Some(true), account: move account, to: move to })
         return
     }
     spawn_flow(mut d, mut l, Flow.Asleep(AsleepFlow.Fork { id: session_id.clone(), name: move name, chrome: chrome, account: move account, to: move to }))
@@ -418,9 +415,6 @@ pub fn resume_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
     if acp_has(d, session_id) {
         gasho.daemon.antigravity.resume(mut d, session_id, move account, move to)
         return
-    }
-    if codex_has(d, session_id) {
-        d.codex.asked.push(.Resume { id: session_id.clone(), account: move account, to: move to })
         return
     }
     let open = tracked_index(d, session_id).is_some()

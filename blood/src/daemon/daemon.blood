@@ -153,7 +153,7 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
                     }
                 }
                 .Sessions(e) => gasho.daemon.sessions.on_event(mut state.daemon, mut l, move e),
-                .Codex(e) => gasho.daemon.codex.on_event(mut state.daemon, mut l, move e),
+                .Codex(e) => gasho.daemon.codex.on_event(mut state.daemon, mut l, codex, move e),
                 .Antigravity(e) => gasho.daemon.antigravity.on_event(mut state.daemon, mut l, move e),
                 .Files(e) => gasho.daemon.files.on_event(mut state.daemon, mut l, e.clone()),
                 .Plugins(e) => gasho.daemon.plugins.on_event(mut state.daemon, mut l, e.clone()),

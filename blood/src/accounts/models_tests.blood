@@ -75,7 +75,7 @@ priv fn t_account_before(t: Setup, own: str) -> (Book, str) needs { std.sys.Fs, 
 
 // Rust: accounts::tests::an_account_logged_in_gets_homes_answers_to_the_first_start_and_keeps_what_its_login_wrote
 test "an account logged in gets homes answers to the first start and keeps what its login wrote" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let home = t_home_json(t, t_answers())
@@ -92,7 +92,7 @@ test "an account logged in gets homes answers to the first start and keeps what 
 
 // Rust: accounts::tests::an_api_connection_gets_homes_answers_to_the_first_start
 test "an api connection gets homes answers to the first start" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let home = t_home_json(t, t_answers())
@@ -122,7 +122,7 @@ priv fn t_inode(file: str) -> str needs { std.sys.Fs } {
 
 // Rust: accounts::tests::an_account_saved_before_gets_homes_answers_before_a_session_starts_and_keeps_its_own_values
 test "an account saved before gets homes answers before a session starts and keeps its own values" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let home = t_home_json(t, t_answers())
@@ -151,7 +151,7 @@ priv fn t_env_is(env: Vec<str>, dir: str) -> bool {
 
 // Rust: accounts::tests::an_answer_home_does_not_have_is_not_added_and_a_claude_json_that_cannot_be_read_stops_no_start
 test "an answer home does not have is not added and a claude json that cannot be read stops no start" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let own = r#"{"userID":"its own"}"#
@@ -215,7 +215,7 @@ priv fn t_value(env: Vec<str>, k: str) -> Option<str> {
 
 // Rust: accounts::tests::an_api_connection_is_saved_with_its_key_readable_by_its_owner_only_and_runs_with_its_url_key_and_model
 test "an api connection is saved with its key readable by its owner only and runs with its url key and model" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         // Home's login, which the API connection's folder must never take.
@@ -277,7 +277,7 @@ test "an api connection is saved with its key readable by its owner only and run
 
 // Rust: accounts::tests::an_account_shares_its_conversations_also_where_claude_code_never_ran_with_home
 test "an account shares its conversations also where claude code never ran with home" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         std.sys.Fs.remove_tree(t.path("claude-home/projects"))?
@@ -297,7 +297,7 @@ test "an account shares its conversations also where claude code never ran with 
 
 // Rust: accounts::tests::removing_an_api_connection_leaves_neither_its_folder_nor_its_key
 test "removing an api connection leaves neither its folder nor its key" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let id = t_add(mut t.book, .None)
@@ -319,7 +319,7 @@ test "removing an api connection leaves neither its folder nor its key" {
 
 // Rust: accounts::tests::a_key_file_others_can_read_is_narrowed_at_the_start
 test "a key file others can read is narrowed at the start" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let id = t_add(mut t.book, .None)
@@ -334,7 +334,7 @@ test "a key file others can read is narrowed at the start" {
 
 // Rust: accounts::tests::a_file_read_keeps_only_api_connections_that_are_listed_valid_and_not_the_default
 test "a file read keeps only api connections that are listed valid and not the default" {
-    provide { std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { gasho.c.C, std.mem.Arena } {
         let id = "0f8fad5b-d9cb-469f-a165-70867728950e"
         let gone = "1f8fad5b-d9cb-469f-a165-70867728950e"
         let bad = "2f8fad5b-d9cb-469f-a165-70867728950e"
@@ -455,7 +455,7 @@ priv fn t_login_home(t: Setup, email: str) needs { std.sys.Fs } {
 
 // Rust: accounts::tests::the_models_claude_code_offers_each_account_are_read_from_its_initialize_reply_and_read_again_a_day_later
 test "the models claude code offers each account are read from its initialize reply and read again a day later" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         // "home" answers with the models of Claude Code 2.1.353; the account added from Gasho cannot answer yet.
@@ -509,7 +509,7 @@ test "the models claude code offers each account are read from its initialize re
 
 // Rust: accounts::tests::an_api_connection_is_never_asked_for_claude_code_s_models
 test "an api connection is never asked for claude code s models" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let id = t_add(mut t.book, .None)
@@ -542,14 +542,14 @@ pub fn t_saved_cvp(t: Setup) -> str needs { std.sys.Fs } {
 }
 
 /// Reads the logins, then the models, at `now`; tells whether what is told of the models or the program changed.
-pub fn t_read_models(mut b: Book, now: i64) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn t_read_models(mut b: Book, now: i64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let _ = t_refresh(mut b, .Claude)
     t_catalogs(mut b, now)
 }
 
 // Rust: accounts::tests::an_account_offered_mythos_is_in_the_cvp_without_being_set_and_still_is_when_gasho_daemon_starts_again
 test "an account offered mythos is in the cvp without being set and still is when gasho daemon starts again" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         assert t_cvp(t.book, HOME) == .Some(false)
@@ -571,7 +571,7 @@ test "an account offered mythos is in the cvp without being set and still is whe
 
 // Rust: accounts::tests::an_alias_that_resolves_to_mythos_counts_as_mythos
 test "an alias that resolves to mythos counts as mythos" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         t_offered(t, r#"[{"value": "mythos", "resolvedModel": "claude-mythos-5-2", "displayName": "Mythos 5.2"}]"#)
@@ -586,7 +586,7 @@ priv fn t_said_in(t: Setup) needs { std.sys.Fs } {
 
 // Rust: accounts::tests::an_account_offered_no_mythos_is_out_of_the_cvp_once_read_though_accounts_json_said_it_was_in
 test "an account offered no mythos is out of the cvp once read though accounts json said it was in" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         t_said_in(t)
@@ -603,7 +603,7 @@ test "an account offered no mythos is out of the cvp once read though accounts j
 
 // Rust: accounts::tests::an_account_whose_models_cannot_be_read_stays_as_it_was_last_judged
 test "an account whose models cannot be read stays as it was last judged" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         t_said_in(t)
@@ -629,7 +629,7 @@ test "an account whose models cannot be read stays as it was last judged" {
 
 // Rust: accounts::tests::an_account_logged_in_as_another_person_does_not_keep_the_cvp_of_the_one_before
 test "an account logged in as another person does not keep the cvp of the one before" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         t_offered(t, t_mythos())
@@ -650,7 +650,7 @@ test "an account logged in as another person does not keep the cvp of the one be
 
 // Rust: accounts::tests::an_account_logged_out_is_no_longer_in_the_cvp
 test "an account logged out is no longer in the cvp" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let dir = t.path("state/accounts/claude/$T_ROW")
@@ -679,7 +679,7 @@ test "an account logged out is no longer in the cvp" {
 
 // Rust: accounts::tests::an_api_connection_and_the_accounts_of_the_other_agents_have_no_cvp
 test "an api connection and the accounts of the other agents have no cvp" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let api = t_add(mut t.book, .None)
@@ -694,7 +694,7 @@ test "an api connection and the accounts of the other agents have no cvp" {
 
 // Rust: accounts::tests::a_cvp_setting_read_from_accounts_json_keeps_only_claude_s_saved_logins
 test "a cvp setting read from accounts json keeps only claude s saved logins" {
-    provide { std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { gasho.c.C, std.mem.Arena } {
         let api = "11111111-1111-1111-1111-111111111111"
         let kept = "22222222-2222-2222-2222-222222222222"
         let text = "{\"claude\":{\"default\":\"home\",\"accounts\":[\"$api\",\"$kept\"],\"api\":{\"$api\":{\"name\":\"Local Qwen\",\"url\":\"$T_URL\",\"model\":\"qwen3-coder\"}},\"cvp\":[\"home\",\"$api\",\"$kept\",\"33333333-3333-3333-3333-333333333333\"]},\"codex\":{\"default\":\"home\",\"cvp\":[\"home\"]}}"
@@ -764,7 +764,7 @@ priv fn t_chmod(path: str, mode: u32) needs { gasho.c.C, std.mem.Arena } {
 
 // Rust: accounts::guard::tests::the_state_folder_and_the_accounts_folders_are_kept_to_their_owner_and_accounts_json_to_reading_and_writing
 test "the state folder and the accounts folders are kept to their owner and accounts json to reading and writing" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let dir = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-acc-")?
         defer dir.close() catch { _ => {} }
         let state = "${dir.path()}/state"
@@ -801,7 +801,7 @@ test "a name has a dash for each utf 16 unit but ascii letters and digits" {
 
 // Rust: accounts::memory::tests::an_environment_that_moves_or_names_the_memory_is_given_no_folder
 test "an environment that moves or names the memory is given no folder" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-mem-")?
         defer tmp.close() catch { _ => {} }
         let home = "${tmp.path()}/claude"
@@ -820,7 +820,7 @@ test "an environment that moves or names the memory is given no folder" {
 
 // Rust: accounts::memory::tests::settings_that_cannot_be_read_may_set_the_memorys_folder
 test "settings that cannot be read may set the memorys folder" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let tmp = std.test.TempDir.new_in(gasho.util.tmp_dir(), "gasho-mem-")?
         defer tmp.close() catch { _ => {} }
         let file = "${tmp.path()}/settings.json"
@@ -844,7 +844,7 @@ priv fn t_said_by(mut term: Term) -> str needs { std.sys.Clock, gasho.c.C } {
 
 // Rust: accounts::pty::tests::a_login_has_its_terminal_as_the_controlling_one_wide_enough_for_a_long_url
 test "a login has its terminal as the controlling one wide enough for a long url" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let args: Vec<str> = ["-c".clone(), "/bin/stty size </dev/tty; [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && echo all; echo end; exec /bin/sleep 60".clone()]
         let env: Vec<str> = []
         match try { start_term("/bin/sh", args, env)? } {
@@ -861,7 +861,7 @@ test "a login has its terminal as the controlling one wide enough for a long url
 /// Says which files from 3 up the shell has open, and which of them are pipes or terminals (util.rs SAY_HELD).
 const T_SAY_HELD: str = "i=3; while [ $$i -lt 100 ]; do if [ -e /dev/fd/$$i ]; then if [ -p /dev/fd/$$i ]; then echo $$i p; elif [ -t $$i ]; then echo $$i t; else echo $$i o; fi; fi; i=$$((i+1)); done"
 
-priv fn t_held() -> str needs { std.sys.Threads, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+priv fn t_held() -> str needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let args: Vec<str> = ["-c".clone(), T_SAY_HELD.clone()]
     match try { gasho.proc.run("/bin/sh", args, gasho.proc.Run { timeout_ms: 30000u64 })? } {
         .Ok(o) => o.stdout.clone()
@@ -875,7 +875,7 @@ priv fn t_held() -> str needs { std.sys.Threads, std.sys.Process, std.sys.Clock,
 // 4rtofl/Gasho.Epic#1682: what gasho-daemon started while a person logged in had the login's terminal too.
 // Rust: accounts::pty::tests::no_process_has_a_logins_terminal_besides_the_login_as_its_stdin_stdout_and_stderr
 test "no process has a logins terminal besides the login as its stdin stdout and stderr" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         // What the one that started the tests left open to them.
         let before = t_held()
         let args: Vec<str> = ["-c".clone(), "$T_SAY_HELD; echo end; exec /bin/sleep 60"]

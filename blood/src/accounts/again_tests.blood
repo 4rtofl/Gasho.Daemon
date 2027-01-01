@@ -23,12 +23,12 @@ priv fn ag_folders(t: Setup, agent: Agent) -> str needs { std.sys.Fs } {
 }
 
 /// Logs in to Claude Code's account `account` of the organization `org`, always with the same email address.
-priv fn ag_claude_in(mut t: Setup, account: str, org: str, token: str) -> Result<(), str> needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+priv fn ag_claude_in(mut t: Setup, account: str, org: str, token: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
     t_claude_in(mut t, "id:$account:$org:$token")?
 }
 
 /// The login a session of Claude Code started now with the account `id` has, as its CLI finds it.
-priv fn ag_claude_login(t: Setup, b: Book, id: str) -> str needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+priv fn ag_claude_login(t: Setup, b: Book, id: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let env = b.prepare(.Claude, id)
     let args: Vec<str> = ["auth".clone(), "token".clone()]
     match try { account_command(t.path("bin/claude"), args, env)? } {
@@ -43,7 +43,7 @@ priv fn ag_home_is(t: Setup, account: str, org: str) needs { std.sys.Fs } {
 }
 
 /// Logs in to Codex with what `auth` holds, and waits until the login is over.
-priv fn ag_codex_in(mut t: Setup, auth: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+priv fn ag_codex_in(mut t: Setup, auth: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
     let _ = try std.sys.Fs.remove(t.path("bin/approve"))
     let u = t_login_start(mut t.book, .Codex)?
     // In one step: the fake reads it as soon as it is there.
@@ -72,13 +72,13 @@ priv fn ag_nothing_was_logged_out(t: Setup) needs { std.sys.Fs } {
     for c in t_calls(t, "agy") { assert !c.starts_with("logout") }
 }
 
-priv fn ag_logged_in(t: Setup, b: Book, agent: Agent, id: str) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+priv fn ag_logged_in(t: Setup, b: Book, agent: Agent, id: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     logged_in(b.o, agent, b.row(agent, id))
 }
 
 // Rust: accounts::tests::again::logging_in_again_to_an_added_claude_account_renews_its_login_and_adds_no_row
 test "logging in again to an added claude account renews its login and adds no row" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         assert ag_claude_in(mut t, "acc-1", "org-1", "token-old")? is .Ok(_)
@@ -105,7 +105,7 @@ test "logging in again to an added claude account renews its login and adds no r
     }
 }
 
-priv fn ag_kept(t: Setup, b: Book, id: str, other: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+priv fn ag_kept(t: Setup, b: Book, id: str, other: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     assert b.default_id(.Claude) == id
     assert b.cvp(id) && !b.cvp(other) && !b.cvp(HOME)
     // A session keeps its account by its id: the same one, still there, with a login that works.
@@ -117,7 +117,7 @@ priv fn ag_kept(t: Setup, b: Book, id: str, other: str) needs { std.sys.Threads,
 
 // Rust: accounts::tests::again::logging_in_again_keeps_the_default_the_cvp_setting_and_the_account_of_the_sessions
 test "logging in again keeps the default the cvp setting and the account of the sessions" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         assert ag_claude_in(mut t, "acc-1", "org-1", "token-1")? is .Ok(_)
@@ -155,7 +155,7 @@ priv fn ag_str(v: gasho.json.Value, k: str, k2: str) -> str {
 
 // Rust: accounts::tests::again::logging_in_again_keeps_what_the_rows_claude_json_has_and_takes_the_plan_it_shows
 test "logging in again keeps what the rows claude json has and takes the plan it shows" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         assert ag_claude_in(mut t, "acc-1", "org-1", "token-old")? is .Ok(_)
@@ -174,7 +174,7 @@ test "logging in again keeps what the rows claude json has and takes the plan it
 
 // Rust: accounts::tests::again::logging_in_to_the_claude_account_of_home_adds_no_row_and_leaves_home_as_it_was
 test "logging in to the claude account of home adds no row and leaves home as it was" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         ag_home_is(t, "acc-1", "org-1")
@@ -200,7 +200,7 @@ test "logging in to the claude account of home adds no row and leaves home as it
 
 // Rust: accounts::tests::again::a_claude_account_of_another_organization_or_person_with_the_same_email_address_is_a_row_of_its_own
 test "a claude account of another organization or person with the same email address is a row of its own" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         ag_home_is(t, "acc-1", "org-home")
@@ -219,7 +219,7 @@ test "a claude account of another organization or person with the same email add
 
 // Rust: accounts::tests::again::a_login_whose_account_cannot_be_told_is_a_row_of_its_own
 test "a login whose account cannot be told is a row of its own" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         // Claude Code without the ids in its .claude.json, or with one of the two only.
@@ -240,7 +240,7 @@ test "a login whose account cannot be told is a row of its own" {
 
 // Rust: accounts::tests::again::logging_in_again_to_an_added_codex_account_renews_its_login_and_adds_no_row
 test "logging in again to an added codex account renews its login and adds no row" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         ag_codex_in(mut t, ag_codex_auth("user-1", "ws-1", "token-old"))?
@@ -268,7 +268,7 @@ test "logging in again to an added codex account renews its login and adds no ro
 
 // Rust: accounts::tests::again::logging_in_to_the_codex_account_of_home_adds_no_row_and_leaves_home_as_it_was
 test "logging in to the codex account of home adds no row and leaves home as it was" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let home = ag_codex_auth("user-1", "ws-1", "token-home")
@@ -283,7 +283,7 @@ test "logging in to the codex account of home adds no row and leaves home as it 
 
 // Rust: accounts::tests::again::logging_in_again_to_an_added_antigravity_account_renews_its_login_and_adds_no_row
 test "logging in again to an added antigravity account renews its login and adds no row" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let id = t_agy_in(mut t, "good-one")?
@@ -304,7 +304,7 @@ test "logging in again to an added antigravity account renews its login and adds
 }
 
 /// The id of the login of Antigravity with `code`, when it adds no row: the row renewed, as the listed one.
-priv fn ag_agy_home(mut t: Setup, code: str) needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+priv fn ag_agy_home(mut t: Setup, code: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
     let u = t_login_start(mut t.book, .Antigravity)?
     assert t_code(mut t.book, mut u, code) is .Ok(_)
     t_end(move u)
@@ -312,7 +312,7 @@ priv fn ag_agy_home(mut t: Setup, code: str) needs { std.sys.Threads, std.sys.Fs
 
 // Rust: accounts::tests::again::logging_in_to_the_antigravity_account_of_home_adds_no_row_and_leaves_home_as_it_was
 test "logging in to the antigravity account of home adds no row and leaves home as it was" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let home = "{\"email\":\"good-home@example.com\",\"token\":\"token-home\"}"
@@ -332,7 +332,7 @@ const AG_B: str = "6f9619ff-8b86-d011-b42d-00c04fc964ff"
 /// accounts.json of an older gasho-daemon, which added a row for each login: two rows of one account.
 // Rust: accounts::tests::again::with_two_rows_of_an_account_the_one_logged_out_is_renewed_else_the_default
 test "with two rows of an account the one logged out is renewed else the default" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         for id in [AG_A, AG_B] {
@@ -359,7 +359,7 @@ test "with two rows of an account the one logged out is renewed else the default
 /// folder.
 // Rust: accounts::tests::again::a_claude_login_kept_out_of_its_folder_is_renewed_too_and_logging_out_takes_all_of_it_away
 test "a claude login kept out of its folder is renewed too and logging out takes all of it away" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         let keychain = t.path("bin/keychain")
@@ -402,7 +402,7 @@ priv fn ag_count(path: str) -> u64 needs { std.sys.Fs } {
 
 // Rust: accounts::tests::again::a_renewal_that_cannot_be_saved_leaves_the_row_its_login
 test "a renewal that cannot be saved leaves the row its login" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         t_mkdirs(t.path("bin/keychain"))
@@ -456,7 +456,7 @@ priv fn ag_reads_of_rows(t: Setup) -> u64 needs { std.sys.Fs } {
 
 // Rust: accounts::tests::again::logging_in_again_has_the_models_read_again_at_once_and_the_cvp_judged_by_them
 test "logging in again has the models read again at once and the cvp judged by them" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         assert ag_claude_in(mut t, "acc-1", "org-1", "token-old")? is .Ok(_)
@@ -487,7 +487,7 @@ test "logging in again has the models read again at once and the cvp judged by t
 
 // Rust: accounts::tests::again::logging_in_again_keeps_the_cvp_of_the_same_person_while_the_models_cannot_be_read
 test "logging in again keeps the cvp of the same person while the models cannot be read" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
         let t = t_setup()?
         defer t.close()
         assert ag_claude_in(mut t, "acc-1", "org-1", "token-old")? is .Ok(_)

@@ -43,7 +43,7 @@ pub fn acp_has(d: gasho.daemon.Daemon, id: str) -> bool {
     gasho.daemon.antigravity.has(d.antigravity, id)
 }
 
-/// The turns of a session of Codex or an agent over ACP.
+/// The turns of a session of Codex or an agent over ACP: Codex's as its last turn that ended left them.
 pub fn agent_turns(mut d: gasho.daemon.Daemon, id: str) -> Option<Vec<gasho.proto.TranscriptTurn>> {
     // Of Antigravity and Qwen Code, the last one begun: what a title is made for.
     if d.antigravity.last_turns.lookup(id) is .Some(t) {
@@ -51,10 +51,8 @@ pub fn agent_turns(mut d: gasho.daemon.Daemon, id: str) -> Option<Vec<gasho.prot
         turns.push(t.clone())
         return .Some(turns)
     }
-    if d.codex.last_turns.lookup(id) is .Some(t) {
-        let turns: Vec<gasho.proto.TranscriptTurn> = Vec.new()
-        turns.push(t.clone())
-        return .Some(turns)
+    if codex_has(d, id) {
+        return d.codex.turns.get_cloned_str(id)
     }
     .None
 }
@@ -80,22 +78,22 @@ pub fn agent_cwds(mut d: gasho.daemon.Daemon, mut cwds: Vec<str>) {
     for i in d.antigravity.codex { cwds.push(i.cwd.clone()) }
 }
 
-/// What a session of Codex can do from Gasho: files sent with an input, its skills, "!", forking, the work it runs in
-/// the background, simplified replies, Plan, a goal and the orchestration tools; and switching the model, the effort
-/// level and Fast once Codex has listed its models.
+/// What a session of Codex can do, with the switches its models have (daemon.rs codex_operations).
 priv fn codex_operations(models: Option<Vec<gasho.proto.AgentModel>>) -> Vec<gasho.proto.AgentOperation> {
     let ops: Vec<gasho.proto.AgentOperation> = [.Files, .Skills, .Shell, .Fork, .Background, .Simplify, .Plan, .Goal, .Orchestration]
+    let any = false
+    let efforts = false
+    let fast = false
     if models is .Some(list) {
-        let efforts = false
-        let fast = false
         for m in list {
+            any = true
             if !m.efforts.is_empty() { efforts = true }
             if m.fast == .Some(true) { fast = true }
         }
-        if !list.is_empty() { ops.push(.Model) }
-        if efforts { ops.push(.Effort) }
-        if fast { ops.push(.Fast) }
     }
+    if any { ops.push(.Model) }
+    if efforts { ops.push(.Effort) }
+    if fast { ops.push(.Fast) }
     ops
 }
 

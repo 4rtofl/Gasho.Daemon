@@ -52,8 +52,6 @@ pub struct State {
     pub qwen_info: Option<gasho.proto.AgentInfo>
     /// What waits for the handles (`flush`).
     pub requests: Vec<Request>
-    /// The folder each past-conversations request is of.
-    pub histories: Map<str, (str, bool)>
     /// The turn each session began last, for its title.
     pub last_turns: Map<str, gasho.proto.TranscriptTurn>
     /// The latest entries of each session's conversation, as they were appended (and as loaded): what the main thread
@@ -87,7 +85,7 @@ pub enum Request {
 }
 
 pub fn new() -> State {
-    State { agy: Vec.new(), qwen: Vec.new(), codex: Vec.new(), codex_models: .None, agy_models: .None, qwen_models: .None, agy_info: .None, qwen_info: .None, requests: Vec.new(), histories: Map.new(), last_turns: Map.new(), records: Map.new(), asked: Map.new(), changed: false, models_changed: false, due: Vec.new() }
+    State { agy: Vec.new(), qwen: Vec.new(), codex: Vec.new(), codex_models: .None, agy_models: .None, qwen_models: .None, agy_info: .None, qwen_info: .None, requests: Vec.new(), last_turns: Map.new(), records: Map.new(), asked: Map.new(), changed: false, models_changed: false, due: Vec.new() }
 }
 
 priv fn among(list: Vec<gasho.proto.SessionInfo>, id: str) -> bool {
@@ -395,7 +393,7 @@ pub fn intercept(mut d: gasho.daemon.Daemon, move flow: gasho.daemon.sessions.Fl
             .Resume { id, account: _, open, to: _ } => !open && others_available(d) && gasho.sessions.transcript.find_transcript(d.cfg.claude_dir, id).is_none()
             .HibernateIdle { after_ms } => {
                 d.antigravity.requests.push(Request.Hibernate { after_ms: after_ms })
-                d.codex.asked.push(.Hibernate { after_ms: after_ms })
+                d.codex.tasks.push(gasho.daemon.codex.AccountTask.Hibernate { after_ms: after_ms })
                 false
             }
             _ => false
@@ -1225,23 +1223,16 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, move a: Acps, move wor
             let more: Vec<gasho.proto.PastConversation> = Vec.new()
             if agy_there { for c in a.agy.history(folder, subfolders) { more.push(c.clone()) } }
             if qwen_there { for c in a.qwen.history(folder, subfolders) { more.push(c.clone()) } }
-            match codex {
-                .Some(c) => {
-                    if c.acp && detect_codex_acp(c.bin).is_some() {
-                        // A thread open over the app-server is listed among the sessions.
-                        for x in a.codex.history_as(folder, subfolders, .Some(c.account.clone())) {
-                            if !c.open.contains(x.session_id) { more.push(x.clone()) }
-                        }
-                        tell(post, Event.History { request_id: request_id, conversations: move conversations, more: move more })
-                    } else {
-                        // A thread that runs over codex-acp is listed among the sessions, not again here.
-                        let running: Set<str> = Set.new()
-                        for x in a.codex.sessions() { let _ = running.insert(x.session_id.clone()) }
-                        tell(post, Event.CodexHistory { request_id: request_id, conversations: move conversations, more: move more, folder: folder, subfolders: subfolders, running: move running })
+            // Codex's are among `conversations` already unless its sessions start over codex-acp.
+            if codex is .Some(c) {
+                if c.acp && detect_codex_acp(c.bin).is_some() {
+                    // A thread open over the app-server is listed among the sessions.
+                    for x in a.codex.history_as(folder, subfolders, .Some(c.account.clone())) {
+                        if !c.open.contains(x.session_id) { more.push(x.clone()) }
                     }
                 }
-                .None => tell(post, Event.History { request_id: request_id, conversations: move conversations, more: move more })
             }
+            tell(post, Event.History { request_id: request_id, conversations: move conversations, more: move more })
         }
         .Hibernate { after_ms } => {
             a.agy.hibernate_idle(after_ms)
@@ -1407,8 +1398,6 @@ pub enum Event {
     /// A folder where a chat was started.
     ChatFolder(str)
     History { request_id: str, conversations: Vec<gasho.proto.PastConversation>, more: Vec<gasho.proto.PastConversation> }
-    /// Codex's past conversations are to be asked of its app-server.
-    CodexHistory { request_id: str, conversations: Vec<gasho.proto.PastConversation>, more: Vec<gasho.proto.PastConversation>, folder: str, subfolders: bool, running: Set<str> }
     CodexResume { id: str, account: Option<str>, to: gasho.daemon.sessions.ReplyTo }
     /// codex-acp is not found: the session starts over the app-server.
     CodexServerLaunch { a: gasho.codex.sessions.Launch, dir: str, chat: bool, to: gasho.daemon.sessions.ReplyTo }
@@ -1428,9 +1417,15 @@ priv fn same_info(a: Option<gasho.proto.AgentInfo>, b: Option<gasho.proto.AgentI
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Unix, gasho.native.Native, std.sys.Fs, std.sys.Threads, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.c.C, std.mem.Arena } {
     match move e {
         .Heard { who, h } => heard(mut d, mut l, who, move h)
-        .CodexHistory { request_id, conversations, more, folder, subfolders, running } => d.codex.asked.push(.History { request_id: request_id, conversations: move conversations, more: move more, folder: folder, subfolders: subfolders, running: move running })
-        .CodexResume { id, account, to } => d.codex.asked.push(.Resume { id: id, account: account, to: move to })
-        .CodexServerLaunch { a, dir, chat, to } => d.codex.asked.push(.ServerLaunch { a: move a, dir: dir, chat: chat, to: move to })
+        .CodexResume { id, account, to } => gasho.daemon.sessions.spawn_flow(mut d, mut l, gasho.daemon.sessions.Flow.Asleep(gasho.daemon.sessions.AsleepFlow.CodexResume { id: id, account: account, to: move to }))
+        .CodexServerLaunch { a, dir, chat, to } => {
+            // A start of Codex's is asked for with its key (gasho.daemon.codex).
+            if to is .CodexCall(key) {
+                d.codex.tasks.push(gasho.daemon.codex.AccountTask.ServerLaunch { key: key.clone(), dir: dir, chat: chat, a: move a })
+            } else {
+                reply_to(mut d, mut l, move to, failure("Codex のセッションを起動できませんでした。"))
+            }
+        }
         .NeedServerModels => d.codex.due.push("codex.models".clone())
         .CodexLoggedOut => d.codex.due.push("codex.detect".clone())
         .Reply { to, result } => reply_to(mut d, mut l, move to, move result)

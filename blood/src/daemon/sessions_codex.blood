@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+//! What the flows ask of the sessions of Codex (codex.rs launch_codex, input_to_codex, rename_codex, and the codex part
+//! of remove_session). Codex's handle is the main thread's: a call is left there and its result waited for.
+
+namespace gasho.daemon.sessions
+
+const CODEX_POLL_MS: u64 = 50
+
+pub fn codex_call(move call: gasho.daemon.codex.Call) -> gasho.proto.CommandResult needs { Main, Tty } {
+    let ticket = num(Ask.CodexCall(move call)).to_u64()
+    loop {
+        if Main.ask(Ask.CodexDone(ticket)) is .Result(r) {
+            if r is .Some(result) { return result.clone() }
+        }
+        Tty.sleep(CODEX_POLL_MS)
+    }
+}
+
+pub fn is_codex(id: str) -> bool needs { Main } {
+    yes(Ask.CodexHas(id.clone()))
+}
+
+/// session.fork of a thread of Codex from the control socket.
+pub fn codex_fork(id: str, move name: Option<str>, chrome: bool, move account: Option<str>) -> gasho.proto.CommandResult needs { Main, Tty } {
+    codex_call(.Fork { session_id: id.clone(), name: move name, chrome: chrome, account: move account })
+}
+
+priv fn codex_launch(move r: LaunchRequest) -> gasho.proto.CommandResult needs { Main, Tty } {
+    codex_call(.Launch(gasho.daemon.codex.LaunchSpec {
+        cwd: r.cwd.clone(),
+        name: r.name.clone(),
+        effort: r.effort.clone(),
+        model: r.model.clone(),
+        launched_by: r.launched_by.clone(),
+        chat: r.profile is .Some(.Chat),
+        options: r.options.clone(),
+        account: r.account.clone(),
+        defaults: r.agent_defaults.clone(),
+    }))
+}
+
+priv fn codex_input(move r: SentInput) -> gasho.proto.CommandResult needs { Main, Tty } {
+    codex_call(.Input(gasho.daemon.codex.InputSpec {
+        id: r.request_id.clone(),
+        session_id: r.session_id.clone(),
+        text: r.text.clone(),
+        switches: r.switches.clone(),
+        files: r.files.clone(),
+        shell: r.from is .Screen,
+    }))
+}
+
+priv fn codex_rename(move r: SentRename) -> gasho.proto.CommandResult needs { Main, Tty } {
+    match gasho.managed.session_name(r.name) {
+        .Ok(n) => codex_call(.Rename { session_id: r.session_id.clone(), name: n.clone() })
+        .Err(e) => failed(e)
+    }
+}
+
+priv fn codex_remove(c: Ctx, session_id: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, gasho.c.C } {
+    let result = codex_call(.Remove(session_id.clone()))
+    let _ = try std.sys.Fs.remove_tree(gasho.util.join(c.attachments_dir, session_id))
+    result
+}

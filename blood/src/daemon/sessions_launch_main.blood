@@ -21,8 +21,11 @@ pub fn parent_at(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.Sess
     if d.sessions.managed.find(id) is .Some(k) {
         return .Some(gasho.proto.SessionParent { session_id: d.sessions.managed.list[k].session_id.clone(), cwd: d.sessions.managed.list[k].cwd.clone() })
     }
-    if gasho.daemon.codex.cwd_of(d.codex, id) is .Some(cwd) {
-        return .Some(gasho.proto.SessionParent { session_id: id.clone(), cwd: move cwd })
+    if gasho.daemon.codex.facts_at(d.codex, id) is .Some(k) {
+        return .Some(gasho.proto.SessionParent { session_id: id.clone(), cwd: d.codex.facts[k].cwd.clone() })
+    }
+    if gasho.daemon.antigravity.info_of(d.antigravity, id) is .Some(i) {
+        return .Some(gasho.proto.SessionParent { session_id: id.clone(), cwd: i.cwd.clone() })
     }
     if gasho.daemon.antigravity.info_of(d.antigravity, id) is .Some(i) {
         return .Some(gasho.proto.SessionParent { session_id: id.clone(), cwd: i.cwd.clone() })

@@ -47,8 +47,8 @@ pub enum AgentOf {
 pub fn session_agent(mut d: gasho.daemon.Daemon, session_id: str) -> AgentOf {
     for i in d.codex.infos {
         if i.session_id == session_id {
-            let account: str = match i.account { .Some(a) => a.clone(), .None => d.accounts.book.default_id(.Codex) }
-            return .Found(SessionAgent { agent: .Codex, account: move account })
+            let account = match i.account { .Some(a) => a.clone(), .None => d.accounts.book.default_id(.Codex) }
+            return .Found(SessionAgent { agent: .Codex, account: account })
         }
     }
     if gasho.daemon.antigravity.info_of(d.antigravity, session_id) is .Some(i) {

@@ -1,0 +1,142 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// accounts/tests.rs, over codex-acp: a fake of it in a shell script, never the real one.
+
+namespace gasho.accounts
+
+/// A fake `codex-acp`: its answers come from CODEX_HOME's auth.json and the files in `dir`: with `never-status`,
+/// auth/status says "unknown" and no auth/status_update follows; authenticate gives a device code and ends once
+/// `approve` is there; each method asked is kept in acp-calls.log.
+const T_FAKE_ACP: str = r#"#!/bin/sh
+H="${CODEX_HOME:-@HOME@}"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  echo "$method" >> '@DIR@/acp-calls.log'
+  case "$method" in
+    initialize) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":1}}";;
+    auth/status)
+      if [ -f '@DIR@/never-status' ]; then echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"state\":\"unknown\"}}"
+      elif [ -f "$H/auth.json" ]; then echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"state\":\"authenticated\",\"accounts\":[{\"label\":\"ChatGPT Plus\",\"active\":true,\"email\":\"acp@example.com\"}]}}"
+      else echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"state\":\"unauthenticated\"}}"; fi;;
+    quota/status) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"pools\":[{\"poolId\":\"codex\",\"meters\":[{\"meterId\":\"primary\",\"usedPercent\":42,\"window\":\"PT5H\"}]}]}}";;
+    logout) rm -f "$H/auth.json"; echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}";;
+    authenticate)
+      login=$id
+      echo '{"jsonrpc":"2.0","id":"e1","method":"elicitation/create","params":{"mode":"url","url":"https://auth.openai.com/codex/device","message":"Sign in to ChatGPT and enter this code: WXYZ-9876"}}'
+      ( while [ ! -f '@DIR@/approve' ]; do sleep 0.05; done
+        echo '{"email":"acp@example.com"}' > "$H/auth.json"
+        echo "{\"jsonrpc\":\"2.0\",\"id\":$login,\"result\":{}}" ) &
+      waiter=$!;;
+    '$/cancel_request') kill $waiter; echo "{\"jsonrpc\":\"2.0\",\"id\":$login,\"error\":{\"code\":-32800,\"message\":\"cancelled\"}}";;
+  esac
+done
+"#
+
+/// The accounts with codex-acp in place: the setting on, its fake, and a short wait for auth/status_update.
+priv fn t_acp_book(t: Setup) -> Book needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let o = t_options(t.root)
+    if try { gasho.sessions.plan_usage.write_program("${t.root}/bin/codex-acp", T_FAKE_ACP.replace("@DIR@", "${t.root}/bin").replace("@HOME@", "${t.root}/codex-home"))? } is .Ok(_) {} else { assert false }
+    if try { gasho.settings.set(o.state_dir, gasho.settings.CODEX_ACP, true)? } is .Ok(_) {} else { assert false }
+    o.codex_acp_bin = "${t.root}/bin/codex-acp"
+    o.codex_acp_status_wait_ms = 500u64
+    load(move o)
+}
+
+priv fn t_asked(t: Setup, method: str) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    for line in std.text.split(t_read("${t.root}/bin/acp-calls.log"), "\n") {
+        if line == method { n += 1 }
+    }
+    n
+}
+
+// Rust: accounts::tests::with_codex_acp_the_state_of_an_account_is_read_with_auth_status_and_as_now_when_it_tells_none_in_time
+test "with codex acp the state of an account is read with auth status and as now when it tells none in time" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let b = t_acp_book(t)
+        let _ = t_refresh(mut b, .Codex)
+        let home = t_row(b, .Codex, HOME)
+        assert home.email == .Some("acp@example.com".clone()) && home.plan == .Some("plus".clone())
+        assert t_asked(t, "auth/status") == 1
+        // It says "unknown", and no auth/status_update comes in time: Codex's app-server is read as now.
+        t_write("${t.root}/bin/never-status", "")
+        let _ = t_refresh(mut b, .Codex)
+        let home = t_row(b, .Codex, HOME)
+        assert home.status == .Available && home.email == .Some("codex@example.com".clone())
+    }
+}
+
+// The quota (accounts.rs read_codex_quota) and the logout over codex-acp.
+test "with codex acp the limits come from its quota and a logout goes to it" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let b = t_acp_book(t)
+        let env = b.env(.Codex, HOME)
+        match read_codex_quota(b.o, env, .None) {
+            .Some(read) => match read {
+                .Ok(found) => match found {
+                    .Some(l) => {
+                        assert match l.primary { .Some(p) => p.percent == 42.0 && p.minutes == .Some(300), .None => false }
+                        assert l.plan == .Some("plus".clone())
+                    }
+                    .None => assert false
+                }
+                .Err(_) => assert false
+            }
+            .None => assert false
+        }
+        // "home" is logged out by codex-acp, not by `codex logout`.
+        assert t_logout(mut b, .Codex, HOME) is .Ok(_)
+        assert t_asked(t, "logout") == 1
+        assert !gasho.fsx.exists("${t.root}/codex-home/auth.json")
+    }
+}
+
+// accounts.rs start_codex_login over codex-acp (start_login, wait_codex_acp_login).
+test "with codex acp a login shows its device code and ends once the person approves" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let b = t_acp_book(t)
+        let job = match try { b.login_begin(.Codex)? } { .Ok(j) => move j, .Err(_) => { assert false; return } }
+        let opened = match try { login_open(job)? } { .Ok(o) => move o, .Err(_) => { assert false; return } }
+        let Opened { proc, shown } = move opened
+        let p = move proc
+        assert shown.url == "https://auth.openai.com/codex/device" && shown.user_code == .Some("WXYZ-9876".clone()) && !shown.needs_code
+        assert p.wait_codex(100u64).is_none()
+        t_write("${t.root}/bin/approve", "")
+        let done = false
+        let end = std.sys.Clock.now() + 20000000000u64
+        while std.sys.Clock.now() < end && !done {
+            match p.wait_codex(100u64) {
+                .Some(.Done) => done = true
+                .Some(_) => assert false
+                .None => {}
+            }
+        }
+        assert done
+        p.close()
+        assert t_asked(t, "elicitation/create") == 0
+    }
+}
+
+test "with codex acp a login given up is cancelled in it" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let t = t_setup()?
+        defer t.close()
+        let b = t_acp_book(t)
+        let job = match try { b.login_begin(.Codex)? } { .Ok(j) => move j, .Err(_) => { assert false; return } }
+        let opened = match try { login_open(job)? } { .Ok(o) => move o, .Err(_) => { assert false; return } }
+        let Opened { proc, shown: _ } = move opened
+        let p = move proc
+        p.cancel()
+        p.close()
+        assert t_asked(t, "$$/cancel_request") == 1
+    }
+}

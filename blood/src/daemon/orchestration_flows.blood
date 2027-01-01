@@ -99,6 +99,7 @@ pub fn run_job(c: gasho.daemon.sessions.Ctx, move job: Job) needs { gasho.daemon
         .SeeOutcome { id } => {
             gasho.daemon.sessions.Tty.sleep(WRITTEN_AFTER_MS)
             loop {
+                read_codex(.One(id.clone()))
                 match ask(Ask.OutcomeLook(id.clone())) {
                     .Again(again, wait) => {
                         if !again { break }
@@ -136,18 +137,35 @@ fn read_plans(move plans: Vec<Plan>) needs { gasho.daemon.sessions.Main, gasho.d
 /// Asks Claude Code for the models it offers when those are not known yet. Gives the agents that did not say them.
 fn read_unknown_models() -> Vec<gasho.json.Value> needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty, std.sys.Clock } {
     let asked = asked_yes(Ask.CatalogWanted)
-    let late = false
-    if asked {
-        let from = std.sys.Clock.now()
-        while asked_yes(Ask.CatalogBusy) {
-            if passed_since(from, MODELS_WAIT_MS) {
-                late = true
-                break
-            }
-            gasho.daemon.sessions.Tty.sleep(100u64)
-        }
+    // Codex is asked at the same time.
+    let codex: Option<u64> = if asked_yes(Ask.CodexModelsWanted) {
+        .Some(gasho.daemon.sessions.num(gasho.daemon.sessions.Ask.CodexCall(gasho.daemon.codex.Call.Models)).to_u64())
+    } else {
+        .None
     }
-    match ask(Ask.Unread { asked: asked, late: late }) { .Jsons(v) => v, _ => Vec.new() }
+    let late = false
+    let codex_why: Option<str> = .None
+    let codex_done = codex.is_none()
+    let from = std.sys.Clock.now()
+    loop {
+        let busy = asked && asked_yes(Ask.CatalogBusy)
+        if !codex_done && codex is .Some(ticket) {
+            if gasho.daemon.sessions.Main.ask(gasho.daemon.sessions.Ask.CodexDone(ticket)) is .Result(r) {
+                if r is .Some(result) {
+                    codex_done = true
+                    codex_why = result.error.clone()
+                }
+            }
+        }
+        if !busy && codex_done { break }
+        if passed_since(from, MODELS_WAIT_MS) {
+            late = busy
+            if !codex_done { codex_why = .Some(gasho.daemon.orchestration.MODELS_LATE.clone()) }
+            break
+        }
+        gasho.daemon.sessions.Tty.sleep(100u64)
+    }
+    match ask(Ask.Unread { asked: asked, late: late, codex: codex_why }) { .Jsons(v) => v, _ => Vec.new() }
 }
 
 // ---- delegating -----------------------------------------------------------------------------------------------------
@@ -174,14 +192,25 @@ fn access_of(id: str, record: Option<gasho.managed.ManagedSession>) -> gasho.man
     .Read
 }
 
+/// Reads the conversations of Codex that the next look goes by: only the main thread has the handle, and it does not
+/// wait.
+fn read_codex(move of: gasho.daemon.orchestration.ReadFor) needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty } {
+    let ids: Vec<str> = match ask(Ask.CodexToRead(move of)) { .Keys(k) => k, _ => Vec.new() }
+    for id in ids {
+        let _ = gasho.daemon.sessions.codex_call(gasho.daemon.codex.Call.Read(id.clone()))
+    }
+}
+
 /// The session `me`, as the one that gives a subtask now.
 fn giver_of(me: str) -> Result<Giver, str> needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty, gasho.c.C } {
     let facts: GiverFacts = match ask(Ask.Facts(me.clone())) { .Facts(f) => f, _ => GiverFacts {} }
     let parent = match facts.parent { .Some(p) => p, .None => { return .Err("このセッションのフォルダーが分かりません。".clone()) } }
     let id = parent.session_id.clone()
     let cwd = parent.cwd.clone()
-    let access = access_of(me, facts.record.clone())
-    .Ok(Giver { session_id: id, cwd: cwd, agent: .Claude, access: access, foreign: facts.foreign, elsewhere: false })
+    // unported: the sessions of the agents over ACP (blood-agents).
+    let agent: gasho.proto.AgentKind = if facts.codex.is_some() { .Codex } else { .Claude }
+    let access = match facts.codex { .Some(a) => a, .None => access_of(me, facts.record.clone()) }
+    .Ok(Giver { session_id: id, cwd: cwd, agent: agent, access: access, foreign: facts.foreign, elsewhere: false })
 }
 
 /// `cwd` by its real path, as git names the top folder, and that of its repository (itself outside of one).
@@ -620,6 +649,9 @@ fn collect(me: str, move call: gasho.orchestration.Collect) -> Result<gasho.json
         }
         let before: Vec<(str, SubState)> = []
         for e in ended { before.push((e.0.clone(), e.1.copy_of())) }
+        let known: Vec<str> = []
+        for e in before { known.push(e.0.clone()) }
+        read_codex(.Collect { me: me.clone(), known: known })
         let looked: Looked = match ask(Ask.CollectLook { me: me.clone(), sessions: sessions, wait_any: call.any, late: late, ended: before }) {
             .Looked(l) => match l {
                 .Ok(l) => l
@@ -669,7 +701,8 @@ fn collect(me: str, move call: gasho.orchestration.Collect) -> Result<gasho.json
 /// The usage limit that the last turn of the session `id` stopped at. `ended`: it ended just now, and what tells it may
 /// not be written yet.
 fn limit_hit(id: str, ended: bool) -> Option<gasho.orchestration.Hit> needs { gasho.daemon.sessions.Main, gasho.daemon.sessions.Tty } {
-    let looks = if ended { LOOKS } else { 1u64 }
+    // A thread of Codex says it itself: there is nothing to wait for.
+    let looks = if ended && !gasho.daemon.sessions.is_codex(id) { LOOKS } else { 1u64 }
     for _ in 0..looks {
         if ask(Ask.LimitHit(id.clone())) is .Hit(h) {
             if h.is_some() { return h }
@@ -862,13 +895,12 @@ fn hand_on(c: gasho.daemon.sessions.Ctx, id: str, move asked: gasho.proto.Sessio
             return .Err("${gasho.orchestration.called(to)} には、いまは引き継げません。利用枠が残りわずかになったか、使えなくなっています。ほかの候補を選んでください。")
         }
     }
+    read_codex(.Story { id: id.clone(), me: before.session_id.clone() })
     let story: HandStory = match ask(Ask.Story { id: id.clone(), me: before.session_id.clone(), limit: asked.limit.clone() }) {
         .Story(s) => s
         _ => { return .Err(NOT_STARTED.clone()) }
     }
-    let record = gasho.daemon.sessions.record_of(id)
-    let tables = match record { .Some(m) => m.tables, .None => false }
-    let g2rusl = match record { .Some(m) => m.g2rusl, .None => false }
+    let options: gasho.managed.StartOptions = match ask(Ask.StartOptionsOf(id.clone())) { .Options(o) => o, _ => gasho.managed.StartOptions {} }
     let sub = before.keeps(.Worktree, offer.agent, .None)
     sub.commander = true
     let started = gasho.daemon.sessions.launch_flow(c, gasho.daemon.sessions.LaunchRequest {
@@ -880,7 +912,7 @@ fn hand_on(c: gasho.daemon.sessions.Ctx, id: str, move asked: gasho.proto.Sessio
         // An API connection runs its own.
         model: if offer.account.is_none() { .Some(offer.model.clone()) } else { .None },
         account: offer.account.clone(),
-        options: gasho.managed.StartOptions { tables: tables, g2rusl: g2rusl, orchestration: true, subtask: .Some(move sub) },
+        options: gasho.managed.StartOptions { no_screen: options.no_screen, tables: options.tables, g2rusl: options.g2rusl, orchestration: true, subtask: .Some(move sub) },
     })
     let new: str = match started.session_id {
         .Some(s) => if started.ok { s.clone() } else { "".clone() }

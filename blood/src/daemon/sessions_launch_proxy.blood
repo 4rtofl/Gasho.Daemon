@@ -169,6 +169,8 @@ pub enum ReplyTo {
     /// The stop of a session of Codex or over ACP whose work is handed on (sessions_stopping.stop_handed_on), which
     /// waits for it.
     HandedOn(str)
+    /// A call of Codex's whose start went to codex-acp (gasho.daemon.codex), by its key.
+    CodexCall(str)
     Nobody
 }
 
@@ -288,6 +290,12 @@ pub enum Ask {
     ControlLine { id: u64, line: str }
     Asleep(AsleepAsk)
     Orchestration(gasho.daemon.orchestration.Ask)
+    /// Whether the session is Codex's.
+    CodexHas(str)
+    /// A call of Codex's handle; answered with its ticket.
+    CodexCall(gasho.daemon.codex.Call)
+    CodexDone(u64)
+    PluginMessages { req: u64, session: str, max: u32 }
 }
 
 /// The answer to an Ask.

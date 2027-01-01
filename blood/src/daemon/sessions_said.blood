@@ -283,13 +283,30 @@ pub fn last_steps(entries: [gasho.proto.TranscriptEntry]) -> Option<gasho.json.V
 // ---- of a session ---------------------------------------------------------------------------------------------------
 
 /// The entries of a session's conversation just before the entry `before` (its last ones without it), and where they
-/// start. Codex's and the agents' over ACP are read from the entries kept of them (keep_records).
+/// start. A conversation of Codex is the one last read (codex.Call.Read); the agents' over ACP are read from the
+/// entries kept of them (keep_records).
 priv fn page_before(mut d: gasho.daemon.Daemon, id: str, before: Option<i64>) -> Result<ReadPage, str> needs { std.sys.Fs, std.sys.Clock } {
-    if codex_has(d, id) { return .Ok(record_page(d.codex.records, id, before)) }
+    if codex_has(d, id) { return codex_page(d, id, before) }
     if acp_has(d, id) { return .Ok(record_page(d.antigravity.records, id, before)) }
     let page = transcript_page(mut d, id, before, PAGE)
     if page.error is .Some(e) { return .Err(not_read(e)) }
     .Ok(move page)
+}
+
+priv fn codex_page(d: gasho.daemon.Daemon, id: str, before: Option<i64>) -> Result<ReadPage, str> {
+    match d.codex.said.get_view(id) {
+        .Some(c) => {
+            if c.error is .Some(e) { return .Err(not_read(e)) }
+            let total = c.entries.len().to_i64()
+            let end: i64 = match before { .Some(b) => if b < 0 { 0i64 } else if b < total { b } else { total }, .None => total }
+            let start: i64 = if end > PAGE { end - PAGE } else { 0i64 }
+            let entries: Vec<gasho.proto.TranscriptEntry> = []
+            for k in start.to_u64()..end.to_u64() { entries.push(c.entries[k].clone()) }
+            .Ok(ReadPage { entries: move entries, start: start, total: total })
+        }
+        // Never told as empty.
+        .None => .Err(not_read("the conversation of the session has not been read from Codex"))
+    }
 }
 
 /// Whether the last turn of the session `id` was cut: the person stopped it, or its agent stopped with gasho-daemon. Not
@@ -432,8 +449,14 @@ priv fn said_in_pages(mut d: gasho.daemon.Daemon, id: str, max: u64) -> Result<V
         if p.start == 0 || joined_len(said) > max { break }
         before = .Some(p.start)
     }
-    // unported: the whole texts of the messages of Codex that were cut (codex.whole_texts).
-    note_unported(mut d, "codex.whole_texts (said_in)")
+    // The messages that were cut, whole.
+    if d.codex.said.get_view(id) is .Some(c) {
+        for k in 0..said.len() {
+            if said[k].id is .Some(m) {
+                if c.whole.get_cloned_str(m) is .Some(text) { said[k].text = text.clone() }
+            }
+        }
+    }
     .Ok(move said)
 }
 

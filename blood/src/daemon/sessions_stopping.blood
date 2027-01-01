@@ -115,7 +115,7 @@ priv fn handed_on_look(id: str) -> (Option<gasho.proto.SessionStatus>, Option<i6
 pub fn stop_handed_on(c: Ctx, id: str) -> Result<Option<str>, str> needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let r = match stop_ask(.HandedInterrupt(id.clone())) {
         .Asleep(.Settled(.Some(_))) => handed_interrupted(id)
-        _ => interrupt_flow(c, id)
+        _ => if is_codex(id) { codex_call(gasho.daemon.codex.Call.Interrupt(id.clone())) } else { interrupt_flow(c, id) }
     }
     let error: str = match r.error { .Some(e) => e.clone(), .None => "".clone() }
     let background = error == ONLY_BACKGROUND

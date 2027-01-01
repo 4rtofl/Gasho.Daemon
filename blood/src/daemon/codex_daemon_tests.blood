@@ -1,0 +1,1725 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// daemon/codex/tests.rs, the part of the orchestration: a whole daemon with Codex's handle, whose `codex` is a script
+// and whose app-server is the stand-in (gasho.codex.fake). The test is the main loop, as daemon.blood's.
+
+namespace gasho.daemon.sessions
+
+priv fn cd_fake(dir: str) -> gasho.codex.fake.Fake needs { std.sys.Fs, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let fake = gasho.codex.fake.Fake.start("$dir/s.sock")
+    let started = "{\"status\":\"started\",\"socketPath\":\"$dir/s.sock\"}"
+    // lt_config's codex_bin.
+    lt_program("$dir/no-codex", "#!/bin/sh\ncase \"$$1\" in\n--version) echo 'codex-cli 0.170.0';;\nlogin) echo 'Logged in using ChatGPT' >&2;;\napp-server) echo '$started';;\nesac\n")
+    move fake
+}
+
+priv fn cd_list_sol(fake: gasho.codex.fake.Fake) needs { gasho.c.C } {
+    fake.handle("model/list", .Result("{\"data\":[{\"id\":\"gpt-6.2-sol\",\"model\":\"gpt-6.2-sol\",\"displayName\":\"GPT-6.2-Sol\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"high\"}],\"defaultReasoningEffort\":\"low\"}],\"nextCursor\":null}".clone()))
+}
+
+priv fn cd_daemon(f: LtFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let d = lt_daemon(f)
+    // The accounts kept on this working server.
+    gasho.daemon.accounts.start(mut d)
+    d.accounts.book.o.claude_json = "${f.dir}/.claude.json"
+    d.sessions.launch.manual = false
+    d.sessions.refreshed = true
+    d
+}
+
+/// The main loop for `ms`, as daemon.blood's.
+priv fn cd_pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    gasho.daemon.codex.flush(mut d, mut l, c)
+    gasho.rt.after(mut l, "test.until", "", ms, 0u64)
+    loop {
+        match gasho.rt.next(mut l) {
+            .Event(e) => match move e {
+                .Sessions(x) => on_event(mut d, mut l, move x)
+                .Accounts(x) => gasho.daemon.accounts.on_event(mut d, mut l, move x)
+                .Codex(x) => gasho.daemon.codex.on_event(mut d, mut l, c, move x)
+                other => gasho.daemon.drop_event(move other)
+            },
+            .Timer { name, arg } => {
+                if name == "test.until" { break }
+                gasho.daemon.on_timer(mut d, mut l, name, arg)
+            }
+            .Ready(token) => on_fd(mut d, mut l, token)
+            .Signal(_) => {}
+        }
+        gasho.daemon.codex.flush(mut d, mut l, c)
+        gasho.daemon.orchestration.run_jobs(mut d, mut l)
+    }
+    gasho.daemon.codex.flush(mut d, mut l, c)
+    gasho.daemon.orchestration.run_jobs(mut d, mut l)
+}
+
+/// Sends a message of the Gasho server and waits for the result of its `requestId`.
+priv fn cd_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, json: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let request = lt_value(json).str_at("requestId") ?? "".clone()
+    let from = lt_mark(d)
+    lt_message(mut d, mut l, json)
+    for _ in 0..2000u64 {
+        let v = lt_result(d, from, request)
+        if !(v is .Null) { return v }
+        cd_pump(mut d, mut l, c, 5u64)
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
+/// Waits for a message of `kind` sent since `from` whose `field` is `value`.
+priv fn cd_told(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, from: u64, kind: str, field: str, value: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    for _ in 0..2000u64 {
+        for m in lt_since(d, from, kind) {
+            if lt_at(m, field) == value { return m.clone() }
+        }
+        cd_pump(mut d, mut l, c, 5u64)
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
+/// session.launch of Codex from Gasho's screen, with the fields of `more`: its result.
+priv fn cd_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, f: LtFix, more: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    cd_ask(mut d, mut l, c, "{\"type\":\"session.launch\",\"requestId\":\"launch\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\"$more}")
+}
+
+/// A subtask given by the Claude Code session "claude-1", whose key is "k".
+priv fn cd_giver(mut d: gasho.daemon.Daemon, f: LtFix) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    lt_add(mut d, "claude-1", "t-1", lt_own_pid(), f.folder, "作業")
+    d.sessions.managed.list[0].orchestration = true
+    gasho.daemon.screen.bind_screen_key(mut d, "k", "claude-1")
+}
+
+/// Waits until Codex has been looked for.
+priv fn cd_found(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    for _ in 0..2000u64 {
+        if d.codex.info.is_some() { return }
+        cd_pump(mut d, mut l, c, 5u64)
+    }
+    assert false
+}
+
+/// The text of an orchestration tool's answer, asked with the key `key`.
+priv fn cd_tool(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, key: str, tool: str, args: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let conn = 100u64 + d.control_replies.len()
+    let call = "{\"op\":\"orchestration.call\",\"key\":\"$key\",\"tool\":\"$tool\",\"arguments\":$args}"
+    let answer: Option<str> = gasho.daemon.on_control(mut d, mut l, conn, call)
+    for _ in 0..3000u64 {
+        if answer.is_some() { break }
+        for r in d.control_replies {
+            if r.id == conn { answer = .Some(r.body.clone()) }
+        }
+        if answer.is_none() { cd_pump(mut d, mut l, c, 5u64) }
+    }
+    assert answer.is_some()
+    let v = lt_value(answer ?? "null".clone())
+    assert lt_at(v, "result.isError") == "false"
+    let text = match v.get("result") {
+        .Some(r) => match r.get("content") {
+            .Some(content) => match content { .Arr(a) => a[0].str_at("text") ?? "null".clone(), _ => "null".clone() }
+            .None => "null".clone()
+        }
+        .None => "null".clone()
+    }
+    lt_value(text)
+}
+
+priv fn cd_info(mut d: gasho.daemon.Daemon, id: str) -> gasho.json.Value needs { std.sys.Clock } {
+    for i in plugin_sessions(mut d) {
+        if i.session_id == id { return gasho.proto.SessionInfo.write(i) }
+    }
+    gasho.json.Value.Null
+}
+
+// Rust: daemon::codex::tests::a_session_of_codex_started_with_orchestration_is_told_the_models_codex_lists_with_their_effort_levels
+test "a session of codex started with orchestration is told the models codex lists with their effort levels" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        cd_list_sol(fake)
+        let d = cd_daemon(f)
+        d.sessions.launch.mcp_program = .Some("/opt/gasho/current/gasho-daemon".clone())
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        let r = cd_launch(mut d, mut l, c, f, ",\"orchestration\":true")
+        assert lt_at(r, "ok") == "true"
+        let start = fake.called("thread/start")[0].clone()
+        let config = start.get("config") ?? gasho.json.Value.Null
+        let server = config.get("mcp_servers.gasho") ?? gasho.json.Value.Null
+        assert lt_at(server, "args") == "[\"mcp\",\"--tools\",\"visuals,steps,orchestration\"]"
+        assert (start.str_at("developerInstructions") ?? "".clone()).ends_with(gasho.mcp.ORCHESTRATION_RULE_TEXT)
+        for _ in 0..1000u64 {
+            if d.codex.models.is_some() { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+
+        let env = server.get("env") ?? gasho.json.Value.Null
+        let roster = cd_tool(mut d, mut l, c, env.str_at("GASHO_SCREEN_KEY") ?? "".clone(), "orchestration_roster", "{}")
+        assert lt_at(roster, "models.1") == "null"
+        assert lt_at(roster, "models.0.agent") == "\"codex\""
+        assert lt_at(roster, "models.0.model") == "\"gpt-6.2-sol\""
+        assert lt_at(roster, "models.0.efforts") == "[\"low\",\"high\"]"
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::the_person_is_asked_about_a_session_of_codex_with_orchestration_that_stops_at_its_usage_limit
+test "the person is asked about a session of codex with orchestration that stops at its usage limit" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        cd_list_sol(fake)
+        let d = cd_daemon(f)
+        d.sessions.launch.mcp_program = .Some("/opt/gasho/current/gasho-daemon".clone())
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ",\"orchestration\":true"), "ok") == "true"
+        fake.notify("turn/completed", "{\"turn\":{\"id\":\"turn-1\",\"status\":\"failed\",\"error\":{\"message\":\"x\",\"codexErrorInfo\":\"usageLimitExceeded\"}}}")
+        let asked = gasho.json.Value.Null
+        for _ in 0..3000u64 {
+            asked = cd_info(mut d, gasho.codex.fake.THREAD).get("handoff") ?? gasho.json.Value.Null
+            if !(asked is .Null) { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert lt_at(asked, "limit.agent") == "\"codex\""
+        assert lt_at(asked, "limit.kind") == "\"reached\""
+        // All the models of Codex are under its limit, and no other agent is here.
+        assert lt_at(asked, "candidates") == "[]"
+        assert fake.called("thread/start").len() == 1u64
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::a_session_of_codex_given_to_another_parent_keeps_it
+test "a session of codex given to another parent keeps it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ""), "sessionId") == "\"thread-1\""
+        let ids: Vec<str> = [gasho.codex.fake.THREAD.clone()]
+        gasho.daemon.codex.set_parent(mut d, ids, gasho.proto.SessionParent { session_id: "next".clone(), cwd: "/w".clone() })
+        assert lt_at(cd_info(mut d, gasho.codex.fake.THREAD), "launchedBy.sessionId") == "\"next\""
+        assert lt_at(cd_info(mut d, gasho.codex.fake.THREAD), "launchedBy.cwd") == "\"/w\""
+        let kept = gasho.json.Value.Null
+        for _ in 0..1000u64 {
+            kept = lt_value(lt_read("${f.dir}/codex-threads.json"))
+            if lt_at(kept, "0.launchedBy.sessionId") == "\"next\"" { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert lt_at(kept, "0.launchedBy.cwd") == "\"/w\""
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::the_models_of_codex_are_read_for_the_roster_before_any_session_of_codex_has_run
+test "the models of codex are read for the roster before any session of codex has run" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        fake.handle("model/list", .Error("no models".clone()))
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        cd_giver(mut d, f)
+        cd_found(mut d, mut l, c)
+        assert d.codex.models.is_none()
+
+        // Codex does not say them: it is told of, with why.
+        let roster = cd_tool(mut d, mut l, c, "k", "orchestration_roster", "{}")
+        assert lt_at(roster, "models") == "[]"
+        assert lt_at(roster, "unread.0.agent") == "\"codex\""
+        assert lt_at(roster, "unread.0.reason") != "\"\""
+        assert lt_at(roster, "unread.0.reason") != "null"
+
+        cd_list_sol(fake)
+        let roster = cd_tool(mut d, mut l, c, "k", "orchestration_roster", "{}")
+        assert lt_at(roster, "unread") == "null"
+        assert lt_at(roster, "models.1") == "null"
+        assert lt_at(roster, "models.0.agent") == "\"codex\""
+        assert lt_at(roster, "models.0.model") == "\"gpt-6.2-sol\""
+        assert fake.called("thread/start").is_empty()
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+/// A subtask on Codex that said something in `turn`, the first one, is told as failed for `why` with it, and as done
+/// once it went on.
+priv fn cd_told_as_failed_until_it_goes_on(turn: str, why: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } fails { std.sys.IoError } {
+    let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+    defer tmp.close() catch { _ => {} }
+    let l = lt_loop()?
+    defer lt_close(move l)
+    let f = lt_fix(tmp.path().clone())
+    let fake = cd_fake(f.dir)
+    let d = cd_daemon(f)
+    let c = gasho.daemon.codex.open(mut d, mut l)
+    cd_giver(mut d, f)
+    cd_found(mut d, mut l, c)
+    fake.handle("config/read", .Result("{\"config\":{}}".clone()))
+    let subtask = gasho.managed.Subtask { access: .Read, isolation: .Read }
+    let ticket = gasho.daemon.codex.ask_call(mut d, .Launch(gasho.daemon.codex.LaunchSpec { cwd: f.folder.clone(), launched_by: .Some("claude-1".clone()), options: gasho.managed.StartOptions { subtask: .Some(move subtask) } }))
+    let started: Option<gasho.proto.CommandResult> = .None
+    for _ in 0..2000u64 {
+        started = gasho.daemon.codex.take_result(mut d, ticket)
+        if started.is_some() { break }
+        cd_pump(mut d, mut l, c, 5u64)
+    }
+    assert match started { .Some(r) => r.ok, .None => false }
+    let user_1 = "{\"type\":\"userMessage\",\"id\":\"u1\",\"content\":[{\"type\":\"text\",\"text\":\"調べて\"}]}"
+    let agent_1 = "{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"調べはじめました。\"}"
+    fake.handle("thread/items/list", .Result("{\"data\":[{\"turnId\":\"turn-1\",\"item\":$user_1},{\"turnId\":\"turn-1\",\"item\":$agent_1}],\"nextCursor\":null}"))
+    fake.handle("thread/turns/list", .Result("{\"data\":[$turn],\"nextCursor\":null}"))
+    let cut = cd_tool(mut d, mut l, c, "k", "orchestration_collect", "{}")
+    assert lt_at(cut, "subtasks.0.status") == "\"failed\""
+    assert lt_at(cut, "subtasks.0.reply") == "\"調べはじめました。\""
+    assert lt_at(cut, "subtasks.0.error").contains(why)
+
+    // The person has it go on.
+    let from = lt_mark(d)
+    fake.notify("turn/started", "{\"turn\":{\"id\":\"turn-2\"}}")
+    let items: Vec<str> = [
+        "{\"type\":\"userMessage\",\"id\":\"u2\",\"content\":[{\"type\":\"text\",\"text\":\"続けて\"}]}",
+        // Not of its reply (4rtofl/Gasho.Daemon#571).
+        "{\"type\":\"agentMessage\",\"id\":\"m2\",\"text\":\"続きを調べます。\"}",
+        "{\"type\":\"agentMessage\",\"id\":\"m3\",\"text\":\"調べおわりました。\"}",
+    ]
+    let all = "{\"turnId\":\"turn-1\",\"item\":$user_1},{\"turnId\":\"turn-1\",\"item\":$agent_1}"
+    for item in items { all = "$all,{\"turnId\":\"turn-2\",\"item\":$item}" }
+    fake.handle("thread/items/list", .Result("{\"data\":[$all],\"nextCursor\":null}"))
+    fake.handle("thread/turns/list", .Result("{\"data\":[{\"id\":\"turn-2\",\"status\":\"completed\",\"items\":[]},$turn],\"nextCursor\":null}"))
+    for item in items { fake.notify("item/completed", "{\"item\":$item}") }
+    fake.notify("turn/completed", "{\"turn\":{\"id\":\"turn-2\",\"status\":\"completed\",\"items\":[]}}")
+    let ended = false
+    for _ in 0..1000u64 {
+        for h in lt_since(d, from, "hook") {
+            if lt_at(h, "event.event") == "\"Stop\"" { ended = true }
+        }
+        if ended { break }
+        cd_pump(mut d, mut l, c, 5u64)
+    }
+    assert ended
+    let done = cd_tool(mut d, mut l, c, "k", "orchestration_collect", "{}")
+    assert lt_at(done, "subtasks.0.status") == "\"done\""
+    assert lt_at(done, "subtasks.0.reply") == "\"調べおわりました。\""
+    gasho.daemon.codex.close(move c)
+    fake.stop()
+}
+
+// Rust: daemon::codex::tests::a_subtask_on_codex_whose_turn_was_cut_is_told_as_failed_with_what_it_had_said_and_as_done_once_it_went_on
+test "a subtask on codex whose turn was cut is told as failed with what it had said and as done once it went on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        cd_told_as_failed_until_it_goes_on("{\"id\":\"turn-1\",\"status\":\"interrupted\"}", "途中で中断")?
+    }
+}
+
+// Rust: daemon::codex::tests::a_subtask_on_codex_whose_turn_failed_is_told_as_failed_with_the_error_and_as_done_once_it_went_on
+test "a subtask on codex whose turn failed is told as failed with the error and as done once it went on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        cd_told_as_failed_until_it_goes_on("{\"id\":\"turn-1\",\"status\":\"failed\",\"error\":{\"message\":\"stream disconnected before completion\",\"codexErrorInfo\":\"other\"}}", "stream disconnected before completion")?
+    }
+}
+
+// Rust: daemon::codex::tests::a_subtask_on_codex_is_marked_as_failed_once_it_was_stopped_and_as_done_once_the_next_turn_ended
+test "a subtask on codex is marked as failed once it was stopped and as done once the next turn ended" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let user_1 = "{\"type\":\"userMessage\",\"id\":\"u1\",\"content\":[{\"type\":\"text\",\"text\":\"調べて\"}]}"
+        let agent_1 = "{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"調べました。\"}"
+        let user_2 = "{\"type\":\"userMessage\",\"id\":\"u2\",\"content\":[{\"type\":\"text\",\"text\":\"調べて\"}]}"
+        let agent_2 = "{\"type\":\"agentMessage\",\"id\":\"m2\",\"text\":\"調べました。\"}"
+        // Stopped with a part of its answer written, and before any of it was; and ended with an error (#563).
+        let begun: Vec<bool> = [true, false, true]
+        let stopped: Vec<str> = ["interrupted".clone(), "interrupted".clone(), "failed".clone()]
+        for n in 0..3u64 {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let fake = cd_fake(f.dir)
+            // As orchestration_delegate keeps it.
+            lt_write("${f.dir}/subtasks.json", "{\"thread-1\":{\"task\":{\"prompt\":\"調べて\",\"isolation\":\"read\"},\"name\":\"調査\",\"cwd\":\"${f.folder}\",\"on\":{\"agent\":\"codex\",\"model\":\"gpt-6.3-astra\"},\"tried\":[],\"rerouted\":[],\"before\":[]}}")
+            let d = cd_daemon(f)
+            let c = gasho.daemon.codex.open(mut d, mut l)
+            assert lt_at(cd_launch(mut d, mut l, c, f, ""), "ok") == "true"
+
+            let first: str = if begun[n] { "{\"turnId\":\"turn-1\",\"item\":$user_1},{\"turnId\":\"turn-1\",\"item\":$agent_1}" } else { "{\"turnId\":\"turn-1\",\"item\":$user_1}" }
+            for turn in 1..3u64 {
+                // Codex tells the status by itself, before the start of a turn and after its end.
+                fake.notify("thread/status/changed", "{\"status\":{\"type\":\"active\",\"activeFlags\":[]}}")
+                fake.notify("turn/started", "{\"turn\":{\"id\":\"turn-$turn\"}}")
+                let busy = false
+                for _ in 0..1000u64 {
+                    busy = lt_at(cd_info(mut d, gasho.codex.fake.THREAD), "status") == "\"busy\""
+                    if busy { break }
+                    cd_pump(mut d, mut l, c, 5u64)
+                }
+                assert busy
+                assert lt_at(cd_info(mut d, gasho.codex.fake.THREAD), "subtask") == "{\"firstSessionId\":\"thread-1\"}"
+                let all: str = if turn == 1u64 { first.clone() } else { "$first,{\"turnId\":\"turn-2\",\"item\":$user_2},{\"turnId\":\"turn-2\",\"item\":$agent_2}" }
+                fake.handle("thread/items/list", .Result("{\"data\":[$all],\"nextCursor\":null}"))
+                if turn == 1u64 {
+                    fake.notify("item/completed", "{\"item\":$user_1}")
+                    if begun[n] { fake.notify("item/completed", "{\"item\":$agent_1}") }
+                } else {
+                    fake.notify("item/completed", "{\"item\":$user_2}")
+                    fake.notify("item/completed", "{\"item\":$agent_2}")
+                }
+                let status: str = if turn == 1u64 { stopped[n].clone() } else { "completed".clone() }
+                let error: str = if status == "failed" { "{\"message\":\"stream disconnected\"}".clone() } else { "null".clone() }
+                let t = "{\"id\":\"turn-$turn\",\"status\":\"$status\",\"items\":[],\"error\":$error}"
+                fake.handle("thread/turns/list", .Result("{\"data\":[$t],\"nextCursor\":null}"))
+                fake.notify("turn/completed", "{\"turn\":$t}")
+                fake.notify("thread/status/changed", "{\"status\":{\"type\":\"idle\"}}")
+                let want: str = if turn == 1u64 { "\"failed\"".clone() } else { "\"done\"".clone() }
+                let marked = "".clone()
+                for _ in 0..2000u64 {
+                    marked = lt_at(cd_info(mut d, gasho.codex.fake.THREAD), "subtask.outcome")
+                    if marked == want { break }
+                    cd_pump(mut d, mut l, c, 5u64)
+                }
+                assert marked == want
+            }
+            gasho.daemon.codex.close(move c)
+            fake.stop()
+        }
+    }
+}
+
+// Rust: daemon::codex::tests::a_session_of_codex_has_its_turns_their_titles_and_its_inputs_waiting_as_claude_codes_do
+test "a session of codex has its turns their titles and its inputs waiting as claude codes do" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ",\"name\":\"めくる\",\"trust\":true"), "ok") == "true"
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"transcript.get\",\"requestId\":\"page\",\"sessionId\":\"thread-1\",\"limit\":80,\"turns\":true}")
+        let page = cd_told(mut d, mut l, c, from, "transcript.page", "requestId", "\"page\"")
+        assert lt_at(page, "turns") == "[]"
+
+        let input = "{\"type\":\"session.input\",\"sessionId\":\"thread-1\""
+        assert lt_at(cd_ask(mut d, mut l, c, "$input,\"requestId\":\"i1\",\"text\":\"挨拶して\"}"), "queued") == "false"
+        // Sent while the thread works: it waits, listed, and may be cancelled.
+        assert lt_at(cd_ask(mut d, mut l, c, "$input,\"requestId\":\"i2\",\"text\":\"あとで\"}"), "queued") == "true"
+        assert lt_at(cd_ask(mut d, mut l, c, "$input,\"requestId\":\"i3\",\"text\":\"それから\"}"), "queued") == "true"
+        let waiting = gasho.json.Value.Null
+        for _ in 0..1000u64 {
+            waiting = cd_info(mut d, gasho.codex.fake.THREAD).get("queuedInputs") ?? gasho.json.Value.Null
+            if lt_at(waiting, "1.id") == "\"i3\"" { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert lt_at(waiting, "0.id") == "\"i2\""
+        assert lt_at(waiting, "0.text") == "\"あとで\""
+        assert lt_at(waiting, "0.next") == "true"
+        assert lt_at(waiting, "1.text") == "\"それから\""
+        let cancel = "{\"type\":\"session.cancelInput\",\"sessionId\":\"thread-1\",\"inputId\":\"i2\""
+        assert lt_at(cd_ask(mut d, mut l, c, "$cancel,\"requestId\":\"cancel\"}"), "ok") == "true"
+        assert lt_at(cd_ask(mut d, mut l, c, "$cancel,\"requestId\":\"again\"}"), "ok") == "false"
+
+        // The turn begins with the person's message, and ends with a reply whose mark titles it (without Claude Code).
+        let from = lt_mark(d)
+        fake.notify("item/completed", "{\"item\":{\"type\":\"userMessage\",\"id\":\"u1\",\"content\":[{\"type\":\"text\",\"text\":\"挨拶して\"}]}}")
+        fake.notify("item/completed", "{\"item\":{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"✅ 完了: 挨拶した\\n\\nこんにちは！\"}}")
+        fake.notify("turn/completed", "{\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}")
+        let titled = gasho.json.Value.Null
+        for _ in 0..2000u64 {
+            for m in lt_since(d, from, "transcript.turn") {
+                if lt_at(m, "turn.title") != "null" { titled = m.clone() }
+            }
+            if !(titled is .Null) { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        let first = lt_since(d, from, "transcript.turn")[0].clone()
+        assert lt_at(first, "sessionId") == "\"thread-1\""
+        assert lt_at(first, "turn.uuid") == "\"u1\""
+        assert lt_at(first, "turn.prompt") == "\"挨拶して\""
+        assert lt_at(first, "turn.title") == "null"
+        assert lt_at(titled, "turn.title.text") == "\"挨拶した\""
+        assert lt_at(titled, "turn.title.state") == "\"done\""
+        assert lt_at(titled, "turn.title.by") == "\"mark\""
+        assert lt_at(titled, "turn.answer") == "\"✅ 完了: 挨拶した\""
+        // A page asked for again has the title.
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"transcript.get\",\"requestId\":\"page2\",\"sessionId\":\"thread-1\",\"limit\":80,\"turns\":true}")
+        let page = cd_told(mut d, mut l, c, from, "transcript.page", "requestId", "\"page2\"")
+        assert lt_at(page, "turns.0.title.text") == "\"挨拶した\""
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// A task given to Codex: its thread starts kept to what the task may do, the prompt is typed, and it is collected.
+test "a task is given to codex, started as a subtask and collected" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        cd_list_sol(fake)
+        fake.handle("config/read", .Result("{\"config\":{}}".clone()))
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        cd_giver(mut d, f)
+        cd_found(mut d, mut l, c)
+
+        let r = cd_tool(mut d, mut l, c, "k", "orchestration_delegate", "{\"tasks\":[{\"prompt\":\"調べる\",\"isolation\":\"read\",\"agent\":\"codex\",\"model\":\"gpt-6.2-sol\"}]}")
+        assert lt_at(r, "subtasks.0.status") != "\"failed\""
+        assert fake.called("thread/start").len() == 1u64
+        assert fake.called("thread/start")[0].str_at("sandbox") == .Some("read-only".clone())
+        assert lt_at(fake.called("turn/start")[0], "input.0.text").contains("調べる")
+        assert lt_at(cd_info(mut d, gasho.codex.fake.THREAD), "launchedBy.sessionId") == "\"claude-1\""
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+/// A request on the control socket, and its answer.
+priv fn cd_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, json: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let conn = 1000u64 + d.control_replies.len()
+    let answer: Option<str> = gasho.daemon.on_control(mut d, mut l, conn, json.clone())
+    for _ in 0..3000u64 {
+        if answer.is_some() { break }
+        for r in d.control_replies {
+            if r.id == conn { answer = .Some(r.body.clone()) }
+        }
+        if answer.is_none() { cd_pump(mut d, mut l, c, 5u64) }
+    }
+    assert answer.is_some()
+    lt_value(answer ?? "null".clone())
+}
+
+priv fn cd_until_calls(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, mut fake: gasho.codex.fake.Fake, method: str, n: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    for _ in 0..2000u64 {
+        if fake.called(method).len() >= n { return }
+        cd_pump(mut d, mut l, c, 5u64)
+    }
+    assert false
+}
+
+priv fn cd_rule() -> str needs { std.sys.Fs, std.mem.Arena, gasho.c.C } { gasho.session_args.codex_instructions(gasho.session_args.plugin_dir(), gasho.mcp.Tools {}) }
+
+priv fn cd_same(got: gasho.json.Value, want: str) -> bool { got.same(lt_value(want)) }
+
+// Rust: daemon::codex::tests::a_text_that_starts_with_an_exclamation_mark_runs_in_codexs_shell_only_when_typed_in_gashos_screen
+test "a text that starts with an exclamation mark runs in codexs shell only when typed in gashos screen" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        let r = cd_control(mut d, mut l, c, "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\",\"trust\":true}")
+        assert lt_at(r, "sessionId") == "\"thread-1\""
+        // Each turn ends as soon as it starts, so that the next input goes.
+        let says: Vec<(str, str)> = [
+            ("turn/completed".clone(), "{\"turn\":{\"id\":\"turn-{n}\",\"status\":\"completed\"}}".clone()),
+            ("thread/status/changed".clone(), "{\"status\":{\"type\":\"idle\"}}".clone()),
+        ]
+        fake.handle("turn/start", .Said { says: move says, hold_ms: 0u64, result: "{\"turn\":{\"id\":\"turn-{n}\",\"status\":\"completed\"}}".clone() })
+
+        // From the control socket (gasho-daemon session send, or a model in Codex's sandbox that runs it): a message.
+        let input = "{\"op\":\"session.input\",\"sessionId\":\"thread-1\""
+        assert lt_at(cd_control(mut d, mut l, c, "$input,\"text\":\"!rm -rf ~/work\"}"), "ok") == "true"
+        assert lt_at(fake.called("turn/start")[0], "input.0.text") == "\"!rm -rf ~/work\""
+        assert lt_at(cd_control(mut d, mut l, c, "$input,\"text\":\"!\"}"), "ok") == "true"
+        cd_until_calls(mut d, mut l, c, mut fake, "turn/start", 2u64)
+        assert lt_at(fake.called("turn/start")[1], "input.0.text") == "\"!\""
+        assert fake.called("thread/shellCommand").is_empty()
+
+        // From Gasho's screen: the shell.
+        for _ in 0..1000u64 {
+            if lt_at(cd_info(mut d, gasho.codex.fake.THREAD), "status") == "\"idle\"" { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        let screen = "{\"type\":\"session.input\",\"sessionId\":\"thread-1\""
+        assert lt_at(cd_ask(mut d, mut l, c, "$screen,\"requestId\":\"shell\",\"text\":\"!ls -la\"}"), "ok") == "true"
+        assert fake.called("thread/shellCommand").len() == 1u64
+        assert cd_same(fake.called("thread/shellCommand")[0], "{\"threadId\":\"thread-1\",\"command\":\"ls -la\"}")
+        assert fake.called("turn/start").len() == 2u64
+
+        // A command for the shell takes no files, as in Claude Code.
+        let r = cd_ask(mut d, mut l, c, "$screen,\"requestId\":\"shell-with-files\",\"text\":\"!cat\",\"files\":[{\"name\":\"a.txt\",\"data\":\"YQ==\"}]}")
+        assert lt_at(r, "error") == "\"シェルのコマンド（「!」で始まる入力）には、ファイルを添付できません。\""
+        assert fake.called("thread/shellCommand").len() == 1u64
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::codex_starts_at_the_effort_level_session_launch_names_and_otherwise_at_its_own_default
+test "codex starts at the effort level session launch names and otherwise at its own default" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        fake.handle("config/read", .Result("{\"config\":{\"model\":\"gpt-test\"}}".clone()))
+        fake.handle("model/list", .Result("{\"data\":[{\"id\":\"gpt-test\",\"model\":\"gpt-test\",\"isDefault\":true,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\",\"description\":\"\"},{\"reasoningEffort\":\"high\",\"description\":\"\"}]}]}".clone()))
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        // The Gasho server's default is Claude Code's, and Codex does not get it.
+        lt_message(mut d, mut l, "{\"type\":\"launch.defaults\",\"effort\":\"low\"}")
+        let launch = "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\""
+        assert cd_same(cd_control(mut d, mut l, c, "$launch}"), "{\"ok\":true,\"sessionId\":\"thread-1\"}")
+        assert cd_same(cd_control(mut d, mut l, c, "$launch,\"effort\":\"high\"}"), "{\"ok\":true,\"sessionId\":\"thread-1\"}")
+        let r = cd_control(mut d, mut l, c, "$launch,\"effort\":\"xhigh\"}")
+        assert lt_at(r, "ok") == "false"
+        assert lt_at(r, "error") == "\"Codex のセッションを起動できませんでした：Codex（gpt-test）は Effort「xhigh」を受け付けません。受け付けるのは low・high です。\""
+        // From Gasho's screen, as before: its effort level is not given to Codex.
+        let r = cd_launch(mut d, mut l, c, f, ",\"trust\":true,\"effort\":\"high\"")
+        assert cd_same(r, "{\"ok\":true,\"sessionId\":\"thread-1\"}")
+        let started = fake.called("thread/start")
+        assert started.len() == 3u64
+        let rule = cd_rule()
+        let plain = gasho.json.object_new()
+        plain.set_str("cwd", f.folder)
+        plain.set_str("developerInstructions", rule)
+        assert started[0].same(plain)
+        assert lt_at(started[1], "config.model_reasoning_effort") == "\"high\""
+        assert started[2].same(plain)
+        // config/read once a launch: the rule and the effort level are taken from one reading.
+        assert fake.called("config/read").len() == 4u64
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+/// model/list of two models: gpt-a (low, high; the default) and gpt-b (low, and `more`).
+priv fn cd_two(more: str) -> str {
+    let e = "{\"reasoningEffort\":\"low\",\"description\":\"\"},{\"reasoningEffort\":\"$more\",\"description\":\"\"}"
+    "{\"data\":[{\"id\":\"gpt-a\",\"model\":\"gpt-a\",\"isDefault\":true,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\",\"description\":\"\"},{\"reasoningEffort\":\"high\",\"description\":\"\"}]},{\"id\":\"gpt-b\",\"model\":\"gpt-b\",\"isDefault\":false,\"supportedReasoningEfforts\":[$e]}]}"
+}
+
+/// What thread/start was asked of each time: the model and the effort level.
+priv fn cd_started_on(mut fake: gasho.codex.fake.Fake) -> str needs { gasho.c.C } {
+    let out = "".clone()
+    for p in fake.called("thread/start") {
+        out = "$out${lt_at(p, "model")} ${lt_at(p, "config.model_reasoning_effort")};"
+    }
+    out
+}
+
+// Rust: daemon::codex::tests::codex_starts_with_the_defaults_of_agent_defaults_from_the_screen_and_the_control_socket_alike
+test "codex starts with the defaults of agent defaults from the screen and the control socket alike" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        fake.handle("config/read", .Result("{\"config\":{\"model\":null}}".clone()))
+        fake.handle("model/list", .Result(cd_two("max")))
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        let launch = "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\""
+        let ok = "{\"ok\":true,\"sessionId\":\"thread-1\"}"
+        lt_message(mut d, mut l, "{\"type\":\"agent.defaults\",\"defaults\":{\"codex\":{\"model\":\"gpt-b\",\"effort\":\"max\"}}}")
+        assert cd_same(cd_launch(mut d, mut l, c, f, ",\"trust\":true"), ok)
+        assert cd_same(cd_control(mut d, mut l, c, "$launch}"), ok)
+        // --effort goes before the default effort level.
+        assert cd_same(cd_control(mut d, mut l, c, "$launch,\"effort\":\"low\"}"), ok)
+
+        // Ones the working server's Codex does not offer are left out, and the launch says why.
+        lt_message(mut d, mut l, "{\"type\":\"agent.defaults\",\"defaults\":{\"codex\":{\"model\":\"gpt-gone\",\"effort\":\"max\"}}}")
+        let r = cd_control(mut d, mut l, c, "$launch}")
+        assert lt_at(r, "warning") == "\"既定のモデル「gpt-gone」は、この working server の Codex にないため、使わずに起動しました。既定の Effort「max」は、Codex（gpt-a）では選べないため、使わずに起動しました。\""
+        // Forgotten when the Gasho server connects again, until it tells them.
+        launch_on_ready(mut d)
+        assert cd_same(cd_control(mut d, mut l, c, "$launch}"), ok)
+        assert cd_started_on(mut fake) == "\"gpt-b\" \"max\";\"gpt-b\" \"max\";\"gpt-b\" \"low\";null null;null null;"
+        assert fake.called("thread/start")[0].str_at("developerInstructions") == .Some(cd_rule())
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// 4rtofl/Gasho.Daemon#499: the model a launch names is one Codex offers with the account.
+// Rust: daemon::codex::tests::a_launch_of_codex_starts_on_the_model_it_names_and_not_at_all_on_one_codex_does_not_offer
+test "a launch of codex starts on the model it names and not at all on one codex does not offer" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        fake.handle("config/read", .Result("{\"config\":{\"model\":\"gpt-a\"}}".clone()))
+        fake.handle("model/list", .Result(cd_two("max")))
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        lt_message(mut d, mut l, "{\"type\":\"agent.defaults\",\"defaults\":{\"codex\":{\"model\":\"gpt-a\",\"effort\":\"max\"}}}")
+        // The default model of launch.defaults is Claude Code's: Codex does not get it.
+        lt_message(mut d, mut l, "{\"type\":\"launch.defaults\",\"model\":\"claude-mythos-5-2\"}")
+        let launch = "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\""
+        let ok = "{\"ok\":true,\"sessionId\":\"thread-1\"}"
+        // The default effort level stays the default of the model asked for.
+        assert cd_same(cd_control(mut d, mut l, c, "$launch,\"model\":\"gpt-b\"}"), ok)
+        assert cd_same(cd_launch(mut d, mut l, c, f, ",\"model\":\"gpt-b\""), ok)
+        assert cd_same(cd_control(mut d, mut l, c, "$launch,\"model\":\"gpt-b\",\"effort\":\"low\"}"), ok)
+        assert cd_started_on(mut fake) == "\"gpt-b\" \"max\";\"gpt-b\" \"max\";\"gpt-b\" \"low\";"
+        // An effort level the model asked for does not have.
+        let r = cd_control(mut d, mut l, c, "$launch,\"model\":\"gpt-b\",\"effort\":\"high\"}")
+        assert lt_at(r, "error").contains("Codex（gpt-b）は Effort「high」")
+
+        // One it does not offer, on either way in: nothing starts.
+        let r = cd_control(mut d, mut l, c, "$launch,\"model\":\"gpt-gone\"}")
+        assert lt_at(r, "ok") == "false"
+        assert lt_at(r, "error").contains("「gpt-gone」")
+        assert lt_at(r, "error").contains("gpt-a・gpt-b")
+        // An alias of Claude Code's is none of Codex's either (only a screen's is left: a plugin may send one with any agent).
+        let r = cd_control(mut d, mut l, c, "$launch,\"model\":\"opus\"}")
+        assert lt_at(r, "ok") == "false"
+        assert lt_at(r, "error").contains("「opus」")
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"session.launch\",\"requestId\":\"gone\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\",\"model\":\"gpt-gone\"}")
+        assert lt_at(r, "ok") == "false"
+        assert lt_at(r, "error").contains("「gpt-gone」")
+        // Codex cannot say what it offers.
+        fake.handle("model/list", .Error("no models".clone()))
+        let r = cd_control(mut d, mut l, c, "$launch,\"model\":\"gpt-b\"}")
+        assert lt_at(r, "ok") == "false"
+        assert lt_at(r, "error").contains("「gpt-b」")
+        assert fake.called("thread/start").len() == 3u64
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::the_sessions_kept_are_loaded_again_when_gasho_daemon_starts
+test "the sessions of codex kept are loaded again when gasho daemon starts" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        lt_write("${f.dir}/codex-threads.json", "[\n  {\n    \"threadId\": \"thread-1\",\n    \"cwd\": \"${f.folder}\",\n    \"name\": \"続きの作業\",\n    \"launchedAt\": 1764547200000\n  }\n]\n")
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        cd_until_calls(mut d, mut l, c, mut fake, "thread/resume", 1u64)
+        let info = gasho.json.Value.Null
+        for _ in 0..1000u64 {
+            info = cd_info(mut d, "thread-1")
+            if !(info is .Null) { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert lt_at(info, "name") == "\"続きの作業\""
+        assert lt_at(info, "managed") == "true"
+        assert lt_at(info, "agent") == "\"codex\""
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+/// thread/start's answer for a thread of the id `id` in `cwd`.
+priv fn cd_thread(id: str, cwd: str) -> str {
+    "{\"thread\":{\"id\":\"$id\",\"cwd\":\"$cwd\",\"status\":{\"type\":\"idle\"},\"name\":null,\"createdAt\":100,\"updatedAt\":200},\"model\":\"gpt-test\"}"
+}
+
+/// The row of `session list` for the session `id`.
+priv fn cd_row(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, id: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let list = cd_control(mut d, mut l, c, "{\"op\":\"session.list\"}")
+    match list.get("sessions") {
+        .Some(s) => match s {
+            .Arr(a) => {
+                for v in a {
+                    if v.str_at("sessionId") == .Some(id.clone()) { return v.clone() }
+                }
+            }
+            _ => {}
+        }
+        .None => {}
+    }
+    gasho.json.Value.Null
+}
+
+// A session of Codex launched from another session (`session launch --agent codex` run in it) remembers it as its
+// parent, as one of Claude Code's does: by the id the parent has now, kept over a restart of gasho-daemon.
+// Rust: daemon::codex::tests::a_session_of_codex_launched_from_another_session_remembers_it_as_the_parent
+test "a session of codex launched from another session remembers it as the parent" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        lt_add(mut d, "parent-now", "t-p", lt_own_pid(), f.dir, "parent")
+        d.sessions.managed.list[0].previous_ids = .Some(["parent-before".clone()])
+
+        let launch = "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\""
+        assert lt_at(cd_control(mut d, mut l, c, "$launch,\"name\":\"子\",\"launchedBy\":\"parent-before\"}"), "ok") == "true"
+        assert lt_at(cd_info(mut d, "thread-1"), "launchedBy.sessionId") == "\"parent-now\""
+        assert lt_at(cd_info(mut d, "thread-1"), "launchedBy.cwd") == "\"${f.dir}\""
+        let kept = lt_value(lt_read("${f.dir}/codex-threads.json"))
+        assert lt_at(kept, "0.launchedBy.sessionId") == "\"parent-now\""
+        assert lt_at(kept, "0.launchedBy.cwd") == "\"${f.dir}\""
+
+        // The parent goes on under a new id (/clear): the child names it by that one, on the screen and in `session list`.
+        d.sessions.managed.rekey("parent-now", "parent-later")
+        assert lt_at(cd_row(mut d, mut l, c, "thread-1"), "launchedBy") == "\"parent-later\""
+        let shown: Vec<gasho.proto.SessionInfo> = Vec.new()
+        gasho.daemon.sessions.codex_view(mut d, mut shown)
+        assert match shown[0].launched_by { .Some(p) => p.session_id == "parent-later", .None => false }
+
+        // A thread of Codex is a parent too (CODEX_THREAD_ID): a session of Codex launched from it has it as its parent.
+        fake.handle("thread/start", .Result(cd_thread("thread-2", f.folder)))
+        assert lt_at(cd_control(mut d, mut l, c, "$launch,\"launchedBy\":\"thread-1\"}"), "sessionId") == "\"thread-2\""
+        assert lt_at(cd_info(mut d, "thread-2"), "launchedBy.sessionId") == "\"thread-1\""
+        assert lt_at(cd_info(mut d, "thread-2"), "launchedBy.cwd") == "\"${f.folder}\""
+        // One launched from no session, or from one gasho-daemon does not know, has none.
+        fake.handle("thread/start", .Result(cd_thread("thread-3", f.folder)))
+        assert lt_at(cd_control(mut d, mut l, c, "$launch,\"launchedBy\":\"stranger\"}"), "ok") == "true"
+        assert lt_at(cd_info(mut d, "thread-3"), "launchedBy") == "null"
+        assert lt_at(cd_row(mut d, mut l, c, "thread-3"), "launchedBy") == "null"
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// 4rtofl/Gasho.Epic#2066
+// Rust: daemon::codex::tests::session_list_has_what_a_session_of_codex_asks_and_session_answer_says_it_is_for_claude_code_only
+test "session list has what a session of codex asks and session answer says it is for claude code only" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        let r = cd_control(mut d, mut l, c, "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\"}")
+        assert lt_at(r, "ok") == "true"
+        assert lt_at(cd_row(mut d, mut l, c, "thread-1"), "asks") == "null"
+
+        fake.ask("21", "item/tool/requestUserInput", "{\"questions\":[{\"id\":\"q1\",\"header\":\"進め方\",\"question\":\"どちらにしますか？\",\"isOther\":true,\"isSecret\":false,\"options\":[{\"label\":\"A\",\"description\":\"先に\"},{\"label\":\"B\",\"description\":\"\"}]}]}")
+        let asks = gasho.json.Value.Null
+        for _ in 0..1000u64 {
+            asks = cd_row(mut d, mut l, c, "thread-1").get("asks") ?? gasho.json.Value.Null
+            if !(asks is .Null) { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert cd_same(asks, "[{\"kind\":\"question\",\"summary\":\"どちらにしますか？\",\"questions\":[{\"question\":\"どちらにしますか？\",\"header\":\"進め方\",\"options\":[{\"label\":\"A\",\"description\":\"先に\"},{\"label\":\"B\"}]}]}]")
+        let r = cd_control(mut d, mut l, c, "{\"op\":\"session.answer\",\"sessionId\":\"thread-1\"}")
+        assert lt_at(r, "ok") == "false"
+        assert lt_at(r, "error").contains("Claude Code のセッションだけ")
+        assert lt_at(r, "error").contains("gasho-daemon session list --json")
+        assert lt_at(cd_ask(mut d, mut l, c, "{\"type\":\"permission.answer\",\"requestId\":\"deny\",\"sessionId\":\"thread-1\",\"permissionId\":\"codex-21\",\"decision\":\"deny\"}"), "ok") == "true"
+        for _ in 0..1000u64 {
+            if lt_at(cd_row(mut d, mut l, c, "thread-1"), "asks") == "null" { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert lt_at(cd_row(mut d, mut l, c, "thread-1"), "asks") == "null"
+
+        fake.ask("22", "item/commandExecution/requestApproval", "{\"command\":\"rm a\"}")
+        for _ in 0..1000u64 {
+            asks = cd_row(mut d, mut l, c, "thread-1").get("asks") ?? gasho.json.Value.Null
+            if !(asks is .Null) { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert cd_same(asks, "[{\"kind\":\"permission\",\"summary\":\"rm a\",\"toolName\":\"Bash\"}]")
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::files_sent_to_a_session_of_codex_are_kept_mentioned_and_its_images_shown_to_codex
+test "files sent to a session of codex are kept mentioned and its images shown to codex" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ""), "ok") == "true"
+        // An image by its bytes, whatever its name says; any other file by its path only.
+        let png = "iVBORw0KGgoAAAANSUhEUg=="
+        let files = "[{\"name\":\"画面.png\",\"data\":\"$png\"},{\"name\":\"notes.txt\",\"data\":\"44Oh44Oi\"},{\"name\":\"fake.png\",\"data\":\"bm90IGFuIGltYWdl\"}]"
+        let input = "{\"type\":\"session.input\",\"sessionId\":\"thread-1\""
+        let r = cd_ask(mut d, mut l, c, "$input,\"requestId\":\"with-files\",\"text\":\" 見て \",\"files\":$files}")
+        assert cd_same(r, "{\"ok\":true,\"queued\":false}")
+        let dir = "${f.dir}/attachments/thread-1"
+        let names: Vec<str> = Vec.new()
+        match try std.sys.Fs.list(dir) {
+            .Ok(entries) => { for e in entries { names.push(e.name.clone()) } }
+            .Err(_) => assert false
+        }
+        names.sort()
+        assert names.len() == 3u64
+        assert names[0].ends_with("-1-画面.png")
+        let image = "$dir/${names[0]}"
+        let told = fake.called("turn/start")[0].clone()
+        assert told.get("input").is_some()
+        assert lt_at(told, "input.0.type") == "\"text\""
+        assert told.get("input") is .Some(_)
+        assert lt_at(told, "input.0.text") == "\"見て\\n\\n@$image\\n@$dir/${names[1]}\\n@$dir/${names[2]}\""
+        assert lt_at(told, "input.1.type") == "\"localImage\""
+        assert lt_at(told, "input.1.path") == "\"$image\""
+        assert lt_at(told, "input.2") == "null"
+
+        // Files alone are an input; nothing at all is not.
+        let r = cd_ask(mut d, mut l, c, "$input,\"requestId\":\"empty\",\"text\":\"  \",\"files\":[]}")
+        assert lt_at(r, "error") == "\"入力が空です。\""
+        let r = cd_ask(mut d, mut l, c, "$input,\"requestId\":\"image-alone\",\"text\":\"\",\"files\":[{\"name\":\"b.png\",\"data\":\"$png\"}]}")
+        assert cd_same(r, "{\"ok\":true,\"queued\":true}")
+
+        // The attachments stay with the session while gasho-daemon starts again, and go with it.
+        gasho.daemon.sessions.prune_attachments(d)
+        assert gasho.fsx.is_dir(dir)
+        assert lt_at(cd_ask(mut d, mut l, c, "{\"type\":\"session.remove\",\"requestId\":\"remove\",\"sessionId\":\"thread-1\"}"), "ok") == "true"
+        assert !gasho.fsx.is_dir(dir)
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::an_image_codex_can_see_is_told_by_its_bytes
+test "an image codex can see is told by its bytes" {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let dir = tmp.path().clone()
+        // The bytes are not text: they are written as attachments, from base64.
+        let cases: Vec<(str, str, bool)> = [
+            ("a.png".clone(), "iVBORw0KGgoAAAAN".clone(), true),
+            ("a.jpg".clone(), "/9j/4AAQSkZJRg==".clone(), true),
+            ("a.gif".clone(), "R0lGODdhAQABAA==".clone(), true),
+            ("b.gif".clone(), "R0lGODlhAQABAA==".clone(), true),
+            ("a.webp".clone(), "UklGRiQAAABXRUJQVlA4IA==".clone(), true),
+            ("a.wav".clone(), "UklGRiQAAABXQVZFZm10IA==".clone(), false),
+            ("fake.gif".clone(), "R0lGOTBh".clone(), false),
+            ("empty.png".clone(), "".clone(), false),
+        ]
+        for case in cases {
+            let files: Vec<gasho.proto.InputFile> = [gasho.proto.InputFile { name: case.0.clone(), data: case.1.clone() }]
+            match gasho.daemon.sessions.save_attachments_in(dir, "images", files) {
+                .Ok(paths) => assert gasho.daemon.codex.viewable_image(paths[0]) == case.2
+                .Err(_) => assert false
+            }
+        }
+        assert !gasho.daemon.codex.viewable_image("$dir/missing.png")
+    }
+}
+
+// Rust: daemon::codex::tests::a_session_of_codex_is_forked_from_gashos_screen_and_through_the_control_socket
+test "a session of codex is forked from gashos screen and through the control socket" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ",\"name\":\"調査\""), "sessionId") == "\"thread-1\""
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"session.fork\",\"requestId\":\"fork\",\"sessionId\":\"thread-1\"}")
+        assert cd_same(r, "{\"ok\":true,\"sessionId\":\"fork-1\"}")
+        let named = fake.called("thread/name/set")
+        assert cd_same(named[named.len() - 1], "{\"threadId\":\"fork-1\",\"name\":\"調査 のフォーク\"}")
+        let r = cd_control(mut d, mut l, c, "{\"op\":\"session.fork\",\"sessionId\":\"thread-1\",\"name\":\"別の調べ\"}")
+        assert cd_same(r, "{\"ok\":true,\"sessionId\":\"fork-2\"}")
+        let list = cd_control(mut d, mut l, c, "{\"op\":\"session.list\"}")
+        assert lt_at(list, "sessions.0.name") == "\"調査\""
+        assert lt_at(list, "sessions.1.name") == "\"調査 のフォーク\""
+        assert lt_at(list, "sessions.2.name") == "\"別の調べ\""
+        // Claude in Chrome is Claude Code's.
+        let r = cd_control(mut d, mut l, c, "{\"op\":\"session.fork\",\"sessionId\":\"thread-1\",\"chrome\":true}")
+        assert lt_at(r, "error") == "\"Codex のセッションは、Claude in Chrome つきではフォークできません。\""
+        assert fake.called("thread/fork").len() == 2u64
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+/// The ids, agents and titles of a history answer.
+priv fn cd_history(r: gasho.json.Value) -> str {
+    let out = "".clone()
+    for i in 0..10u64 {
+        if lt_at(r, "history.$i.sessionId") == "null" { break }
+        out = "$out${lt_at(r, "history.$i.sessionId")} ${lt_at(r, "history.$i.agent")} ${lt_at(r, "history.$i.title")};"
+    }
+    out
+}
+
+// Rust: daemon::codex::tests::a_folders_past_conversations_have_codexs_threads_marked_among_claude_codes_and_one_is_opened_again
+test "a folders past conversations have codexs threads marked among claude codes and one is opened again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        // A conversation of Claude Code, last written at 200 s.
+        let project = "${f.claude_dir}/projects/${gasho.sessions.history.project_dir_name(f.folder)}"
+        lt_mkdirs(project)
+        let transcript = "$project/11111111-2222-3333-4444-555555555555.jsonl"
+        lt_write(transcript, "{\"type\":\"user\",\"cwd\":\"${f.folder}\",\"message\":{\"role\":\"user\",\"content\":\"Claude Code の会話\"}}\n")
+        lt_set_time(transcript, 200000i64)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ",\"name\":\"調査\""), "sessionId") == "\"thread-1\""
+        fake.handle("thread/list", .Result("{\"data\":[{\"id\":\"thread-1\",\"cwd\":\"${f.folder}\",\"updatedAt\":400,\"preview\":\"開いている\"},{\"id\":\"named\",\"cwd\":\"${f.folder}\",\"updatedAt\":300,\"name\":\"名前のある会話\",\"preview\":\"x\"},{\"id\":\"old\",\"cwd\":\"${f.folder}\",\"updatedAt\":100,\"preview\":\"Codex の\\n会話\"}],\"nextCursor\":null}"))
+        let ask = "{\"type\":\"session.history\",\"cwd\":\"${f.folder}\""
+        let r = cd_ask(mut d, mut l, c, "$ask,\"requestId\":\"history\"}")
+        assert cd_history(r) == "\"named\" \"codex\" \"名前のある会話\";\"11111111-2222-3333-4444-555555555555\" null \"Claude Code の会話\";\"old\" \"codex\" \"Codex の 会話\";"
+        assert lt_at(r, "history.0.lastActivityAt") == "300000"
+        assert fake.called("thread/list")[0].str_at("cwd") == .Some(f.folder.clone())
+
+        // Opened again as a session of Codex: nothing tells Claude Code's from Codex's but where it is found.
+        let cases: Vec<(str, str)> = [("old".clone(), "{\"thread\":{\"id\":\"old\",\"cwd\":\"${f.folder}\",\"status\":{\"type\":\"idle\"},\"preview\":\"Codex の\\n会話\"}}")]
+        fake.handle("thread/resume", .ByThread { cases: move cases, rest: "!no rollout found for thread id".clone() })
+        let resume = "{\"type\":\"session.resume\""
+        let r = cd_ask(mut d, mut l, c, "$resume,\"requestId\":\"resume-old\",\"sessionId\":\"old\"}")
+        assert cd_same(r, "{\"ok\":true,\"sessionId\":\"old\"}")
+        let info = gasho.json.Value.Null
+        for _ in 0..1000u64 {
+            info = cd_info(mut d, "old")
+            if !(info is .Null) { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert lt_at(info, "name") == "\"Codex の 会話\""
+        let r = cd_ask(mut d, mut l, c, "$resume,\"requestId\":\"resume-none\",\"sessionId\":\"99999999-2222-3333-4444-555555555555\"}")
+        assert lt_at(r, "error") == "\"この会話の記録が見つかりません。\""
+        // One open in Gasho is gone to.
+        let r = cd_ask(mut d, mut l, c, "$resume,\"requestId\":\"resume-open\",\"sessionId\":\"thread-1\"}")
+        assert cd_same(r, "{\"ok\":true,\"sessionId\":\"thread-1\"}")
+
+        // A Codex that does not list its threads leaves those it listed the last time (but the one open now), and Claude
+        // Code's alone where it listed none.
+        fake.handle("thread/list", .Error("Method not found: thread/list".clone()))
+        let r = cd_ask(mut d, mut l, c, "$ask,\"requestId\":\"history-again\"}")
+        assert cd_history(r).contains("named")
+        assert !cd_history(r).contains("\"old\"")
+        assert lt_at(r, "history.2") == "null"
+        let r = cd_ask(mut d, mut l, c, "$ask,\"requestId\":\"history-inside\",\"subfolders\":true}")
+        assert lt_at(r, "history.1") == "null"
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::a_chat_of_codex_is_started_from_gashos_screen_read_only_and_marked_in_the_list
+test "a chat of codex is started from gashos screen read only and marked in the list" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        let r = cd_launch(mut d, mut l, c, f, ",\"trust\":true,\"profile\":\"chat\"")
+        assert cd_same(r, "{\"ok\":true,\"sessionId\":\"thread-1\"}")
+        assert lt_canon(fake.called("thread/start")[0]) == lt_canon(lt_value("{\"cwd\":\"${f.folder}\",\"sandbox\":\"read-only\",\"approvalPolicy\":\"never\",\"config\":{\"web_search\":\"live\"}}"))
+        assert lt_at(cd_info(mut d, "thread-1"), "profile") == "\"chat\""
+        assert lt_at(cd_row(mut d, mut l, c, "thread-1"), "profile") == "\"chat\""
+        let kept = false
+        for _ in 0..1000u64 {
+            if d.sessions.launch.chat_folders is .Some(folders) { kept = folders.contains(f.folder.clone()) }
+            if kept { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert kept
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// ---- an app-server for each account (4rtofl/Gasho.Epic#499) ----
+
+/// A saved account of Codex besides "home" (the default).
+const CD_WORK: str = "11111111-2222-3333-4444-555555555555"
+
+/// The fixture with CD_WORK saved, whose `codex` answers with the app-server of the account its CODEX_HOME is: the
+/// stand-in given back for CD_WORK's folder, the fixture's otherwise. The starts and stops asked of CD_WORK's
+/// app-server are written to `asked`, and from the second start on it says it runs already.
+priv fn cd_work(dir: str) -> gasho.codex.fake.Fake needs { std.sys.Fs, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let work = gasho.codex.fake.Fake.start("$dir/w.sock")
+    work.handle("thread/start", .Result(cd_thread("thread-w", "$dir/cloned")))
+    lt_mkdirs("$dir/accounts/codex/$CD_WORK")
+    lt_write("$dir/accounts.json", "{\"codex\":{\"default\":\"home\",\"accounts\":[\"$CD_WORK\"]}}")
+    let home = "{\"status\":\"started\",\"socketPath\":\"$dir/s.sock\"}"
+    let started = "{\"status\":\"started\",\"socketPath\":\"$dir/w.sock\"}"
+    let running = "{\"status\":\"alreadyRunning\",\"socketPath\":\"$dir/w.sock\"}"
+    lt_program("$dir/no-codex", "#!/bin/sh\ncase \"$$1 $$2\" in\n'--version '*) echo 'codex-cli 0.170.0';;\n'login '*) echo 'Logged in using ChatGPT' >&2;;\n'app-server daemon')\n  case \"$$CODEX_HOME\" in *$CD_WORK) ;; *) echo '$home'; exit;; esac\n  echo \"$$3\" >> '$dir/asked'\n  if [ -e '$dir/ran' ]; then echo '$running'; else touch '$dir/ran'; echo '$started'; fi;;\nesac\n")
+    move work
+}
+
+/// The starts and stops asked of CD_WORK's app-server since the last look.
+priv fn cd_asked(dir: str) -> str needs { std.sys.Fs } {
+    let text = lt_read("$dir/asked")
+    let _ = try std.sys.Fs.remove("$dir/asked")
+    text
+}
+
+priv fn cd_launch_as(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, f: LtFix, id: str, account: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let more = if account.is_empty() { "".clone() } else { ",\"account\":\"$account\"" }
+    cd_ask(mut d, mut l, c, "{\"type\":\"session.launch\",\"requestId\":\"$id\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\",\"trust\":true$more}")
+}
+
+// Rust: daemon::codex::tests::a_session_of_codex_runs_with_the_account_asked_for_and_a_switch_stops_nothing
+test "a session of codex runs with the account asked for and a switch stops nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let work = cd_work(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        cd_found(mut d, mut l, c)
+
+        assert lt_at(cd_launch_as(mut d, mut l, c, f, "nope", "nope"), "ok") == "false"
+        let started = cd_launch_as(mut d, mut l, c, f, "work", CD_WORK)
+        assert lt_at(started, "error") == "null"
+        assert cd_same(started, "{\"ok\":true,\"sessionId\":\"thread-w\"}")
+        assert cd_same(cd_launch_as(mut d, mut l, c, f, "home", ""), "{\"ok\":true,\"sessionId\":\"thread-1\"}")
+        assert fake.called("thread/start").len() == 1u64
+        assert work.called("thread/start").len() == 1u64
+        assert lt_at(cd_info(mut d, "thread-w"), "account") == "\"$CD_WORK\""
+        assert lt_at(cd_info(mut d, "thread-1"), "account") == "\"home\""
+
+        // The usage of an account is read on its app-server while one runs.
+        work.handle("account/rateLimits/read", .Result("{\"rateLimits\":{\"limitId\":\"codex\",\"primary\":{\"usedPercent\":70},\"planType\":\"pro\"}}".clone()))
+        let read = work.called("account/rateLimits/read").len()
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"usage.get\",\"agent\":\"codex\",\"account\":\"$CD_WORK\"}")
+        let usage = cd_told(mut d, mut l, c, from, "usage", "account", "\"$CD_WORK\"")
+        assert lt_at(usage, "codex.primary.percent") == "70.0"
+        assert work.called("account/rateLimits/read").len() == read + 1u64
+
+        // Switching the default starts no app-server again.
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"account.default.set\",\"requestId\":\"default\",\"agent\":\"codex\",\"account\":\"$CD_WORK\"}")
+        assert cd_same(r, "{\"ok\":true,\"stoppedTurns\":0}")
+        cd_pump(mut d, mut l, c, 100u64)
+        assert fake.clients() == 1u64
+        assert work.clients() == 1u64
+        assert fake.called("thread/resume").is_empty()
+
+        // An account a session runs with is logged out only with force.
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"account.logout\",\"requestId\":\"logout\",\"agent\":\"codex\",\"account\":\"$CD_WORK\"}")
+        assert lt_at(r, "inUse") == "[\"thread-w\"]"
+        assert lt_at(r, "ok") == "false"
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+        work.stop()
+    }
+}
+
+/// A gasho-daemon that started CD_WORK's app-server for a session, and has ended.
+priv fn cd_ended_with_work(mut l: gasho.rt.Loop<gasho.daemon.Event>, f: LtFix) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let d = cd_daemon(f)
+    let c = gasho.daemon.codex.open(mut d, mut l)
+    cd_found(mut d, mut l, c)
+    assert cd_same(cd_launch_as(mut d, mut l, c, f, "work", CD_WORK), "{\"ok\":true,\"sessionId\":\"thread-w\"}")
+    gasho.daemon.codex.close(move c)
+    assert cd_asked(f.dir) == "start\n"
+}
+
+priv fn cd_logout_of_work() -> str { "{\"type\":\"account.logout\",\"requestId\":\"logout\",\"agent\":\"codex\",\"account\":\"$CD_WORK\",\"force\":true}" }
+
+// 4rtofl/Gasho.Daemon#528.
+// Rust: daemon::codex::tests::the_app_server_of_an_account_outlives_gasho_daemon_and_the_next_one_stops_it_at_the_account_s_logout
+test "the app server of an account outlives gasho daemon and the next one stops it at the accounts logout" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let l2 = lt_loop()?
+        defer lt_close(move l2)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let work = cd_work(f.dir)
+        cd_ended_with_work(mut l, f)
+        for _ in 0..1000u64 {
+            if work.clients() == 0u64 { break }
+            std.sys.Clock.sleep(std.time.millis(5i64))
+        }
+        assert work.clients() == 0u64
+
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l2)
+        cd_until_calls(mut d, mut l2, c, mut work, "thread/resume", 1u64)
+        assert cd_asked(f.dir) == "start\n"
+        assert lt_at(cd_ask(mut d, mut l2, c, cd_logout_of_work()), "ok") == "true"
+        assert cd_asked(f.dir).starts_with("stop\n")
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+        work.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::the_next_gasho_daemon_stops_the_app_server_of_an_account_no_session_runs_with_any_more
+test "the next gasho daemon stops the app server of an account no session runs with any more" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let l2 = lt_loop()?
+        defer lt_close(move l2)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let work = cd_work(f.dir)
+        cd_ended_with_work(mut l, f)
+        // The session is removed: nothing runs with the account any more.
+        lt_write("${f.dir}/codex-threads.json", "[]")
+
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l2)
+        cd_found(mut d, mut l2, c)
+        c.sessions.stop_idle()
+        assert cd_asked(f.dir) == "stop\n"
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+        work.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::an_app_server_started_again_apart_from_gasho_daemon_is_left_running
+test "an app server started again apart from gasho daemon is left running" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let l2 = lt_loop()?
+        defer lt_close(move l2)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let work = cd_work(f.dir)
+        cd_ended_with_work(mut l, f)
+        // The person's own, on the same socket.
+        work.stop()
+        let _ = try std.sys.Fs.remove("${f.dir}/w.sock")
+        let own = gasho.codex.fake.Fake.start("${f.dir}/w.sock")
+
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l2)
+        cd_until_calls(mut d, mut l2, c, mut own, "thread/resume", 1u64)
+        assert lt_at(cd_ask(mut d, mut l2, c, cd_logout_of_work()), "ok") == "true"
+        assert !cd_asked(f.dir).contains("stop")
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+        own.stop()
+    }
+}
+
+// 4rtofl/Gasho.Daemon#301: only a session of Claude Code goes on with another account.
+// Rust: daemon::codex::tests::a_session_of_codex_is_not_switched_to_another_account
+test "a session of codex is not switched to another account" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ""), "sessionId") == "\"thread-1\""
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"session.switchAccount\",\"requestId\":\"switch\",\"sessionId\":\"thread-1\",\"account\":\"home\"}")
+        assert lt_at(r, "ok") == "false"
+        assert lt_at(r, "error").contains("Claude Code のセッションだけ")
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// ---- the models Codex offers, read as gasho-daemon starts (4rtofl/Gasho.Daemon#565) ----
+
+/// Waits until the capabilities sent since `from` tell Codex's models, and gives the last of Codex's.
+priv fn cd_codex_told(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, from: u64) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    for _ in 0..2000u64 {
+        let told = lt_since(d, from, "capabilities")
+        for i in 0..told.len() {
+            let m = told[told.len() - 1u64 - i].clone()
+            if lt_at(m, "agents.codex.models") != "null" { return m.clone() }
+        }
+        cd_pump(mut d, mut l, c, 5u64)
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
+const CD_SOL: str = "[{\"id\":\"gpt-6.2-sol\",\"name\":\"GPT-6.2-Sol\",\"efforts\":[\"low\",\"high\"],\"defaultEffort\":\"low\"}]"
+
+// Rust: daemon::codex::tests::with_no_session_of_codex_its_models_and_effort_levels_are_told_as_gasho_daemon_starts
+test "with no session of codex its models and effort levels are told as gasho daemon starts" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        cd_list_sol(fake)
+        let d = cd_daemon(f)
+        let from = lt_mark(d)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        let told = cd_codex_told(mut d, mut l, c, from)
+        assert (told.get("agents") ?? gasho.json.Value.Null).get("codex").is_some()
+        assert cd_same(lt_value(lt_at(told, "agents.codex.models")), CD_SOL)
+        // No session of Codex uses the app-server: it is left again.
+        for _ in 0..1000u64 {
+            if fake.clients() == 0u64 { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert fake.clients() == 0u64
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::with_only_a_hibernated_session_of_codex_its_models_are_told_as_gasho_daemon_starts_and_it_stays_hibernated
+test "with only a hibernated session of codex its models are told as gasho daemon starts and it stays hibernated" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        cd_list_sol(fake)
+        lt_write("${f.dir}/codex-threads.json", "[{\"threadId\":\"thread-1\",\"cwd\":\"${f.folder}\",\"launchedAt\":1,\"hibernated\":{\"at\":2}}]")
+        let d = cd_daemon(f)
+        let from = lt_mark(d)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        let told = cd_codex_told(mut d, mut l, c, from)
+        assert cd_same(lt_value(lt_at(told, "agents.codex.models")), CD_SOL)
+        assert fake.called("thread/resume").is_empty()
+        assert lt_at(cd_info(mut d, "thread-1"), "hibernation") == "\"hibernated\""
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::without_codex_or_its_login_no_app_server_is_started_for_its_models_as_gasho_daemon_starts
+test "without codex or its login no app server is started for its models as gasho daemon starts" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        for installed in [true, false] {
+            let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+            defer tmp.close() catch { _ => {} }
+            let l = lt_loop()?
+            defer lt_close(move l)
+            let f = lt_fix(tmp.path().clone())
+            let fake = gasho.codex.fake.Fake.start("${f.dir}/s.sock")
+            cd_list_sol(fake)
+            if installed {
+                lt_program("${f.dir}/no-codex", "#!/bin/sh\ncase \"$$1 $$2\" in\n'--version '*) echo 'codex-cli 0.170.0';;\n'login '*) echo 'Not logged in' >&2; exit 1;;\n'app-server daemon') echo \"$$3\" >> '${f.dir}/asked'; echo '{\"status\":\"started\",\"socketPath\":\"${f.dir}/s.sock\"}';;\nesac\n")
+            }
+            let d = cd_daemon(f)
+            let c = gasho.daemon.codex.open(mut d, mut l)
+            // It would be started in the background.
+            cd_pump(mut d, mut l, c, 500u64)
+            match d.codex.info {
+                .Some(i) => assert installed && i.status == .LoginRequired
+                .None => assert !installed
+            }
+            assert !gasho.fsx.exists("${f.dir}/asked")
+            assert fake.called("model/list").is_empty()
+            gasho.daemon.codex.close(move c)
+            fake.stop()
+        }
+    }
+}
+
+// Rust: daemon::codex::tests::a_codex_that_does_not_say_its_models_is_not_asked_again_each_time_it_is_looked_for
+test "a codex that does not say its models is not asked again each time it is looked for" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        fake.handle("model/list", .Error("no models".clone()))
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        for _ in 0..2000u64 {
+            if fake.called("model/list").len() > 0u64 && fake.clients() == 0u64 { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        let before = fake.called("model/list").len()
+        assert before > 0u64
+        // Looked for again, as the "codex.detect" timer does.
+        gasho.daemon.codex.on_timer(mut d, mut l, "codex.detect", "")
+        cd_pump(mut d, mut l, c, 300u64)
+        assert fake.called("model/list").len() == before
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::codexs_operations_have_fast_once_a_model_has_it_and_an_input_switches_what_they_say
+test "codexs operations have fast once a model has it and an input switches what they say" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        fake.handle("model/list", .Result("{\"data\":[{\"id\":\"gpt-test\",\"model\":\"gpt-test\",\"displayName\":\"GPT-T\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"}],\"serviceTiers\":[{\"id\":\"priority\",\"name\":\"Fast\"}]}],\"nextCursor\":null}".clone()))
+        let d = cd_daemon(f)
+        let from = lt_mark(d)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ""), "sessionId") == "\"thread-1\""
+        let told = cd_codex_told(mut d, mut l, c, from)
+        assert lt_at(told, "agents.codex.models.0.fast") == "true"
+        assert lt_at(told, "agents.codex.operations") == "[\"files\",\"skills\",\"shell\",\"fork\",\"background\",\"simplify\",\"plan\",\"goal\",\"orchestration\",\"model\",\"effort\",\"fast\"]"
+        for feature in ["\"fast\"", "\"plan\"", "\"goal\"", "\"orchestration\""] {
+            assert lt_at(told, "features").contains(feature)
+        }
+
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"session.input\",\"requestId\":\"goal\",\"sessionId\":\"thread-1\",\"text\":\"試験が通るまで直す\",\"fast\":true,\"plan\":true,\"goal\":true,\"via\":\"gasho\"}")
+        assert cd_same(r, "{\"ok\":true,\"queued\":false}")
+        assert lt_at(fake.called("turn/start")[0], "input.0.text") == "\"試験が通るまで直す\""
+        assert fake.called("thread/goal/set")[0].str_at("objective") == .Some("試験が通るまで直す".clone())
+        let info = gasho.json.Value.Null
+        for _ in 0..1000u64 {
+            info = cd_info(mut d, "thread-1")
+            if lt_at(info, "fast") == "true" && lt_at(info, "plan") == "true" { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert lt_at(info, "fast") == "true"
+        assert lt_at(info, "plan") == "true"
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::a_command_to_codex_is_no_goal_and_runs_as_it_is
+test "a command to codex is no goal and runs as it is" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ""), "sessionId") == "\"thread-1\""
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"session.input\",\"requestId\":\"ls\",\"sessionId\":\"thread-1\",\"text\":\"!ls\",\"goal\":true}")
+        assert lt_at(r, "ok") == "true"
+        assert lt_at(r, "unapplied") == "[\"goal\"]"
+        assert lt_at(r, "warning").contains("コマンド")
+        assert fake.called("thread/shellCommand")[0].str_at("command") == .Some("ls".clone())
+        assert fake.called("thread/goal/set").is_empty()
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::once_codex_lists_its_models_its_sessions_switch_the_model_and_effort_level_and_claude_codes_stay_as_they_were
+test "once codex lists its models its sessions switch the model and effort level and claude codes stay as they were" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        fake.handle("model/list", .Result("{\"data\":[{\"id\":\"gpt-a\",\"model\":\"gpt-a\",\"displayName\":\"GPT-A\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"high\"}],\"defaultReasoningEffort\":\"low\"}],\"nextCursor\":null}".clone()))
+        let d = cd_daemon(f)
+        let from = lt_mark(d)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        assert lt_at(cd_launch(mut d, mut l, c, f, ""), "ok") == "true"
+        let told = cd_codex_told(mut d, mut l, c, from)
+        assert lt_at(told, "agents.codex.operations") == "[\"files\",\"skills\",\"shell\",\"fork\",\"background\",\"simplify\",\"plan\",\"goal\",\"orchestration\",\"model\",\"effort\"]"
+        assert cd_same(lt_value(lt_at(told, "agents.codex.models")), "[{\"id\":\"gpt-a\",\"name\":\"GPT-A\",\"efforts\":[\"low\",\"high\"],\"defaultEffort\":\"low\"}]")
+        assert lt_at(told, "agents.claude.models") == "null"
+
+        let input = "{\"type\":\"session.input\",\"sessionId\":\"thread-1\",\"text\":\"続けて\",\"agentEffort\":\"high\""
+        let r = cd_ask(mut d, mut l, c, "$input,\"requestId\":\"unknown\",\"agentModel\":\"gpt-z\"}")
+        assert lt_at(r, "error") == "\"このモデルは、この working server の Codex にありません。\""
+        // What only Claude Code switches is still left as it is.
+        let r = cd_ask(mut d, mut l, c, "$input,\"requestId\":\"switch\",\"agentModel\":\"gpt-a\",\"model\":\"opus\"}")
+        assert cd_same(r, "{\"ok\":true,\"queued\":false,\"unapplied\":[\"model\"]}")
+        let call = fake.called("turn/start")[0].clone()
+        assert call.str_at("model") == .Some("gpt-a".clone())
+        assert call.str_at("effort") == .Some("high".clone())
+        let info = gasho.json.Value.Null
+        for _ in 0..1000u64 {
+            info = cd_info(mut d, "thread-1")
+            if lt_at(info, "agentEffort") == "\"high\"" { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert lt_at(info, "model") == "\"gpt-a\""
+        assert lt_at(info, "agentEffort") == "\"high\""
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// Rust: daemon::codex::tests::a_session_of_codex_is_started_listed_read_typed_into_and_removed_as_from_gashos_screen
+test "a session of codex is started listed read typed into and removed as from gashos screen" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let from_open = lt_mark(d)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        // An alias of Claude Code's, as a plugin may send with any agent: left, as before.
+        let r = cd_launch(mut d, mut l, c, f, ",\"name\":\" 調査 \",\"trust\":true,\"model\":\"opus\"")
+        assert cd_same(r, "{\"ok\":true,\"sessionId\":\"thread-1\"}")
+        // With the rule, which points to the skill of the plugin the daemon starts Claude Code with.
+        let start = fake.called("thread/start")[0].clone()
+        assert start.str_at("cwd") == .Some(f.folder.clone())
+        assert start.str_at("developerInstructions") == .Some(cd_rule())
+        assert start.get("model").is_none()
+        assert cd_same(fake.called("thread/name/set")[0], "{\"threadId\":\"thread-1\",\"name\":\"調査\"}")
+        let listed = cd_info(mut d, "thread-1")
+        assert lt_at(listed, "agent") == "\"codex\""
+        assert lt_at(listed, "managed") == "true"
+        assert lt_at(listed, "name") == "\"調査\""
+        // A session launched from a command of the thread (CODEX_THREAD_ID) has it as its parent.
+        match gasho.daemon.sessions.parent_at(mut d, "thread-1") {
+            .Some(p) => {
+                assert p.session_id == "thread-1"
+                assert p.cwd == f.folder
+            }
+            .None => assert false
+        }
+        // As the TypeScript version keeps it.
+        let kept = lt_value(lt_read("${f.dir}/codex-threads.json"))
+        assert lt_at(kept, "0.threadId") == "\"thread-1\""
+        assert lt_at(kept, "0.cwd") == "\"${f.folder}\""
+        assert lt_at(kept, "0.name") == "\"調査\""
+
+        // An input with what only Claude Code switches: the text goes, the switch is said to be left.
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"session.input\",\"requestId\":\"input\",\"sessionId\":\"thread-1\",\"text\":\" こんにちは \",\"model\":\"opus\",\"fast\":true}")
+        assert lt_at(r, "ok") == "true"
+        assert lt_at(r, "unapplied") == "[\"model\",\"fast\"]"
+        // Its model is not known to have Codex's.
+        assert lt_at(r, "warning").contains("Fast")
+        assert lt_at(fake.called("turn/start")[0], "input.0.text") == "\"こんにちは\""
+
+        let from = lt_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"transcript.get\",\"requestId\":\"page\",\"sessionId\":\"thread-1\",\"limit\":80}")
+        let page = cd_told(mut d, mut l, c, from, "transcript.page", "requestId", "\"page\"")
+        assert lt_at(page, "total") == "0"
+        assert lt_at(page, "error") == "null"
+
+        // What the conversation gains reaches the browsers, and the turn's events the notifications.
+        let from = lt_mark(d)
+        fake.notify("item/completed", "{\"item\":{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"こんにちは！\"}}")
+        fake.notify("turn/completed", "{\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\"}}")
+        let stop = gasho.json.Value.Null
+        for _ in 0..1000u64 {
+            for h in lt_since(d, from, "hook") {
+                if lt_at(h, "event.event") == "\"Stop\"" { stop = h.clone() }
+            }
+            if !(stop is .Null) { break }
+            cd_pump(mut d, mut l, c, 5u64)
+        }
+        assert lt_at(stop, "event.summary") == "\"こんにちは！\""
+        assert lt_at(stop, "event.sessionId") == "\"thread-1\""
+        assert lt_at(lt_since(d, from, "transcript.append")[0], "entries.0.uuid") == "\"m1\""
+
+        // Its work in the background is listed, and stopped from the list: none runs now.
+        let operations = gasho.json.Value.Null
+        for m in lt_since(d, from_open, "capabilities") {
+            if lt_at(m, "agents.codex") != "null" { operations = lt_value(lt_at(m, "agents.codex.operations")) }
+        }
+        assert cd_same(operations, "[\"files\",\"skills\",\"shell\",\"fork\",\"background\",\"simplify\",\"plan\",\"goal\",\"orchestration\"]")
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"session.stopTask\",\"requestId\":\"stop\",\"sessionId\":\"thread-1\"}")
+        assert cd_same(r, "{\"ok\":true}")
+
+        // Codex's sessions hibernate and come back as threads of the app-server (codex_sessions.rs), not as those Gasho
+        // keeps in managed.json.
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"session.wake\",\"requestId\":\"wake\",\"sessionId\":\"thread-1\"}")
+        assert cd_same(r, "{\"ok\":true,\"sessionId\":\"thread-1\"}")
+        // It is not hibernated: nothing to load again.
+        assert fake.called("thread/resume").is_empty()
+        assert !d.sessions.managed.has("thread-1")
+        // "/" offers compacting it and Codex's skills for its folder.
+        fake.handle("skills/list", .Result("{\"data\":[{\"cwd\":\"/work\",\"errors\":[],\"skills\":[{\"name\":\"review-agent\",\"description\":\"Review\",\"path\":\"/s/review/SKILL.md\",\"enabled\":true,\"scope\":\"system\"}]}]}".clone()))
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"session.skills\",\"requestId\":\"skills\",\"sessionId\":\"thread-1\"}")
+        assert cd_same(r, "{\"ok\":true,\"skills\":[{\"name\":\"compact\",\"description\":\"これまでの会話を要約して、コンテキストを空けます\"},{\"name\":\"review-agent\",\"description\":\"Review\"}]}")
+        assert lt_at(fake.called("skills/list")[0], "cwds") == "[\"${f.folder}\"]"
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"permission.answer\",\"requestId\":\"answer\",\"sessionId\":\"thread-1\",\"permissionId\":\"codex-1\",\"decision\":\"allow\"}")
+        assert lt_at(r, "error") == "\"この確認は、すでに答えが出ています。\""
+
+        // The control socket lists it, and takes inputs and names for it.
+        let list = cd_control(mut d, mut l, c, "{\"op\":\"session.list\"}")
+        assert cd_same(lt_value(lt_at(list, "sessions")), "[{\"sessionId\":\"thread-1\",\"name\":\"調査\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\",\"status\":\"busy\"}]")
+        let r = cd_control(mut d, mut l, c, "{\"op\":\"session.rename\",\"sessionId\":\"thread-1\",\"name\":\"続き\"}")
+        assert cd_same(r, "{\"ok\":true}")
+        assert fake.called("thread/name/set")[1].str_at("name") == .Some("続き".clone())
+
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"session.remove\",\"requestId\":\"remove\",\"sessionId\":\"thread-1\"}")
+        assert cd_same(r, "{\"ok\":true}")
+        assert fake.called("thread/unsubscribe").len() == 1u64
+        assert cd_info(mut d, "thread-1") is .Null
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+// 完了の条件 3 of 4rtofl/Gasho.Daemon#475: what a plugin sets goes before the defaults picked in Gasho, and what Codex
+// does not offer of it is left out, with why.
+// Rust: daemon::codex::tests::a_plugin_starts_codex_with_what_it_set_over_the_defaults
+test "a plugin starts codex with what it set over the defaults" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        fake.handle("config/read", .Result("{\"config\":{\"model\":null}}".clone()))
+        fake.handle("model/list", .Result(cd_two("high")))
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        cd_found(mut d, mut l, c)
+        lt_message(mut d, mut l, "{\"type\":\"agent.defaults\",\"defaults\":{\"codex\":{\"model\":\"gpt-b\",\"effort\":\"low\"}}}")
+        assert cd_plugin_launch(mut d, mut l, c, f, "") == "null"
+        assert cd_plugin_launch(mut d, mut l, c, f, ",\"model\":\"gpt-a\",\"effort\":\"high\"") == "null"
+        assert cd_plugin_launch(mut d, mut l, c, f, ",\"model\":\"gpt-gone\"") == "\"モデル「gpt-gone」は、この working server の Codex にないため、使わずに起動しました。\""
+        assert cd_started_on(mut fake) == "\"gpt-b\" \"low\";\"gpt-a\" \"high\";null \"low\";"
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}
+
+/// A plugin's launch of Codex with the fields of `more`: the warning of its result.
+priv fn cd_plugin_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, f: LtFix, more: str) -> str needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let before = d.plugins.commands.len()
+    provide { std.mem.Arena } { gasho.daemon.plugins.launch_for_plugin(mut d, mut l, 7u64, lt_value("{\"cwd\":\"${f.folder}\",\"agent\":\"codex\"$more}")) }
+    assert d.plugins.commands.len() == before + 1u64
+    let id = d.plugins.commands[before].0.clone()
+    for _ in 0..2000u64 {
+        for i in 0..d.hub.answered.len() {
+            if d.hub.answered[i].request_id == id {
+                let a = match try d.hub.answered.remove(i) {
+                    .Ok(a) => move a
+                    .Err(_) => { return "lost".clone() }
+                }
+                let r = gasho.daemon.plugins.with_said(mut d, id, gasho.proto.CommandResult.write(a.result))
+                assert lt_at(r, "sessionId") == "\"thread-1\""
+                return lt_at(r, "warning")
+            }
+        }
+        cd_pump(mut d, mut l, c, 5u64)
+    }
+    assert false
+    "".clone()
+}
+
+/// Whether the folder `top` is told to have a session starting.
+priv fn cd_starting(mut d: gasho.daemon.Daemon, top: str) -> bool needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    d.sessions.launch.starting.inside(top)
+}
+
+/// Sends `json` and looks, while the app-server holds its answer to `method`, whether `top` has a session starting;
+/// gives the result, after which none is.
+priv fn cd_while_held(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: gasho.daemon.codex.Codex, mut fake: gasho.codex.fake.Fake, method: str, json: str, top: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let request = lt_value(json).str_at("requestId") ?? "".clone()
+    let from = lt_mark(d)
+    lt_message(mut d, mut l, json)
+    cd_until_calls(mut d, mut l, c, mut fake, method, 1u64)
+    cd_pump(mut d, mut l, c, 50u64)
+    assert cd_starting(mut d, top)
+    for _ in 0..2000u64 {
+        let v = lt_result(d, from, request)
+        if !(v is .Null) {
+            cd_pump(mut d, mut l, c, 20u64)
+            assert !cd_starting(mut d, top)
+            return v
+        }
+        cd_pump(mut d, mut l, c, 5u64)
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
+priv fn cd_held(answer: str) -> gasho.codex.fake.Reply { .Said { says: Vec.new(), hold_ms: 800u64, result: answer.clone() } }
+
+// Rust: daemon::codex::tests::the_folder_a_thread_of_codex_is_started_forked_or_opened_again_in_is_told_to_have_a_session_starting
+test "the folder a thread of codex is started forked or opened again in is told to have a session starting" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let fake = cd_fake(f.dir)
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        cd_found(mut d, mut l, c)
+        let top: str = match try std.sys.Fs.resolve(f.folder) {
+            .Ok(p) => p.clone()
+            .Err(_) => f.folder.clone()
+        }
+        assert !cd_starting(mut d, top)
+
+        fake.handle("thread/start", cd_held(cd_thread("thread-1", f.folder)))
+        let r = cd_while_held(mut d, mut l, c, mut fake, "thread/start", "{\"type\":\"session.launch\",\"requestId\":\"s\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\",\"name\":\"調査\"}", top)
+        assert lt_at(r, "ok") == "true"
+
+        fake.handle("thread/fork", cd_held(cd_thread("fork-1", f.folder)))
+        let r = cd_while_held(mut d, mut l, c, mut fake, "thread/fork", "{\"type\":\"session.fork\",\"requestId\":\"k\",\"sessionId\":\"thread-1\"}", top)
+        assert lt_at(r, "ok") == "true"
+
+        // Codex tells the folder of a thread it has kept.
+        fake.handle("thread/read", .Result(cd_thread("old", f.folder)))
+        fake.handle("thread/resume", cd_held(cd_thread("old", f.folder)))
+        let r = cd_while_held(mut d, mut l, c, mut fake, "thread/resume", "{\"type\":\"session.resume\",\"requestId\":\"o\",\"sessionId\":\"old\"}", top)
+        assert lt_at(r, "ok") == "true"
+        gasho.daemon.codex.close(move c)
+        fake.stop()
+    }
+}

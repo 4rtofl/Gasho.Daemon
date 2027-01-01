@@ -267,12 +267,12 @@ pub fn t_has(list: Vec<str>, line: str) -> bool {
 
 // ---- what the daemon's threads do, one step after the other -------------------------------------------------------
 
-pub fn t_refresh(mut b: Book, agent: Agent) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+pub fn t_refresh(mut b: Book, agent: Agent) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
     let read = read_states(b.o, agent, b.rows_to_read(agent))
     b.refresh_apply(agent, read)
 }
 
-pub fn t_catalogs(mut b: Book, now: i64) -> bool needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn t_catalogs(mut b: Book, now: i64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let _ = b.take_changed()
     let plan = b.catalog_plan(now)
     let changed = plan.changed
@@ -291,21 +291,21 @@ pub struct Under {
     pub shown: gasho.proto.AccountLogin
 }
 
-pub fn t_login_start(mut b: Book, agent: Agent) -> Under needs { std.sys.Threads, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
+pub fn t_login_start(mut b: Book, agent: Agent) -> Under needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Random, gasho.c.C, std.mem.Arena } fails { Refused } {
     let job = b.login_begin(agent)?
     let Opened { proc, shown } = login_open(job)?
     let listed = b.login_shown(job, shown, -1i32)
     Under { agent: agent, job: job, proc: move proc, shown: listed }
 }
 
-pub fn t_end(move u: Under) needs { std.sys.Threads, std.sys.Process, std.sys.Clock, gasho.c.C } {
+pub fn t_end(move u: Under) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
     let Under { agent: _, job: _, proc, shown: _ } = move u
     let p = move proc
     p.close()
 }
 
 /// The CLI said the login is done: it is probed and kept, as the daemon does on its thread.
-priv fn t_keep(mut b: Book, agent: Agent, login_id: str) -> Result<(), str> needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+priv fn t_keep(mut b: Book, agent: Agent, login_id: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let job = match try { b.probe_job(agent, login_id)? } {
         .Ok(j) => move j
         .Err(e) => { return .Err(e.message.clone()) }
@@ -320,7 +320,7 @@ priv fn t_keep(mut b: Book, agent: Agent, login_id: str) -> Result<(), str> need
     }
 }
 
-priv fn t_outcome(mut b: Book, agent: Agent, login_id: str, move outcome: Outcome) -> Result<(), str> needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+priv fn t_outcome(mut b: Book, agent: Agent, login_id: str, move outcome: Outcome) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     match move outcome {
         .Done => t_keep(mut b, agent, login_id)
         .Failed { message, ended } => {
@@ -331,7 +331,7 @@ priv fn t_outcome(mut b: Book, agent: Agent, login_id: str, move outcome: Outcom
 }
 
 /// account.login.code.
-pub fn t_code(mut b: Book, mut u: Under, code: str) -> Result<(), str> needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn t_code(mut b: Book, mut u: Under, code: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     let to = match try { b.code_for(u.shown.login_id, code)? } {
         .Ok(t) => move t
         .Err(e) => { return .Err(e.message.clone()) }
@@ -341,7 +341,7 @@ pub fn t_code(mut b: Book, mut u: Under, code: str) -> Result<(), str> needs { s
 }
 
 /// Codex's login ends on its own, once it is approved.
-pub fn t_approved(mut b: Book, mut u: Under) -> Result<(), str> needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+pub fn t_approved(mut b: Book, mut u: Under) -> Result<(), str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
     for _i in 0..100 {
         if u.proc.wait_codex(200u64) is .Some(outcome) {
             return t_outcome(mut b, u.agent, u.shown.login_id, outcome.clone())
@@ -350,7 +350,7 @@ pub fn t_approved(mut b: Book, mut u: Under) -> Result<(), str> needs { std.sys.
     .Err("Codex did not say the login is over".clone())
 }
 
-pub fn t_logout(mut b: Book, agent: Agent, id: str) -> Result<bool, str> needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+pub fn t_logout(mut b: Book, agent: Agent, id: str) -> Result<bool, str> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let job = match try { b.logout_begin(agent, id)? } {
         .Ok(j) => move j
         .Err(e) => { return .Err(e.message.clone()) }

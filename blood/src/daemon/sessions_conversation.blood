@@ -669,11 +669,6 @@ pub fn title_agent_turn(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.d
     if reply.is_empty() { return }
     let claude = match d.sessions.claude { .Some(c) => c.status == .Available, .None => false }
     if !claude && gasho.sessions.turn_titles.by_mark(reply).is_none() { return }
-    // Codex's conversation is read first, on a thread, if no page of it was asked for (gasho.daemon.codex).
-    if codex_has(d, session_id) {
-        d.codex.titles.push((session_id.clone(), reply.clone()))
-        return
-    }
     let turns = match turns_now(mut d, session_id) { .Some(t) => move t, .None => { return } }
     if turns.is_empty() { return }
     let turn = turns[turns.len() - 1].clone()
