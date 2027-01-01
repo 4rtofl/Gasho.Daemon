@@ -109,10 +109,11 @@ pub fn text(dir: &Path, name: &str) -> String {
     out
 }
 
-/// The lines of a file, each of which must be whole.
+/// The lines of a file, each of which must be whole. An empty one is before the line of a panic.
 pub fn lines(dir: &Path, name: &str) -> Vec<Line> {
     text(dir, name)
         .lines()
+        .filter(|l| !l.is_empty())
         .map(|l| Line::parse(l).unwrap_or_else(|| panic!("{name}: {l}")))
         .collect()
 }

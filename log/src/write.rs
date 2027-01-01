@@ -777,6 +777,25 @@ mod tests {
         assert_eq!((p.skipped, log.dropped()), (2, 0));
     }
 
+    // Whether the writer can be had then or not.
+    #[test]
+    fn a_panic_starts_with_a_line_break_whatever_was_written_last() {
+        let tmp = tempdir();
+        let log = Log::open(options(tmp.path()));
+        for held in [false, true] {
+            log.write(Level::Info, "x", "one");
+            let writer = held.then(|| log.hold());
+            log.panicked("here", "why");
+            drop(writer);
+        }
+        let path = lock(&log.0.writer).open.as_ref().unwrap().path.clone();
+        let raw = fs::read_to_string(path).unwrap();
+        let empty: Vec<bool> = raw.lines().map(str::is_empty).collect();
+        assert_eq!(empty, [false, true, false, false, true, false], "{raw}");
+        let p = Reader::new(tmp.path()).page(&Query::default()).unwrap();
+        assert_eq!((p.lines.len(), p.skipped, log.dropped()), (4, 0, 0));
+    }
+
     #[test]
     fn a_segment_that_fails_is_left_for_one_other_and_on_a_full_disk_for_none() {
         for (why, want) in [(io::ErrorKind::Other, 2), (io::ErrorKind::StorageFull, 1)] {

@@ -370,10 +370,20 @@ fn a_child_that_was_forked_writes_nothing_and_waits_for_nothing() {
     drop(writes);
     let until = Instant::now() + Duration::from_secs(20);
     let mut status = 0;
-    // SAFETY: a child of this process, and a status to write to.
-    while unsafe { waitpid(child, &mut status, WNOHANG) } != child {
+    loop {
+        // SAFETY: a child of this process, and a status to write to.
+        let ended = unsafe { waitpid(child, &mut status, WNOHANG) };
+        if ended == child {
+            break;
+        }
+        // Else nothing says that the number is still the child's.
+        assert!(
+            ended == 0,
+            "the child cannot be waited for: {}",
+            io::Error::last_os_error()
+        );
         if Instant::now() > until {
-            // SAFETY: the same child, which was not waited for yet.
+            // SAFETY: the same child, which has just been told to run and was not waited for.
             unsafe {
                 kill(child, 9);
                 waitpid(child, &mut status, 0);
