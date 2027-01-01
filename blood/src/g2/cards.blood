@@ -1,0 +1,276 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The G2RUSL texts a session's agent passed through g2_check, and the cards of its replies (g2/cards.rs): a reply places
+// a text by its ticket (`[g2:6tqf2d]`, a line of its own), and the app is sent the text with it.
+//
+// The texts come from the session's record alone, where the calls of g2_check are with what they were given: not from
+// what the MCP server was asked (another session's goes there as well), nor from a file. So a conversation opened again,
+// and a fork, have them as their record does. A text is checked again before it is sent.
+//
+// The Rust version's Order, which keeps what is appended in order while cards are checked without the manager's lock,
+// has no counterpart: the main thread alone reads, attaches and sends.
+
+namespace gasho.g2
+
+/// The texts kept of a session: the latest ones.
+priv const MAX_TEXTS: u64 = 200
+priv const MAX_KEPT: u64 = 4194304
+/// The calls of g2_check not answered yet that are remembered.
+priv const MAX_CALLS: u64 = 50
+/// The cards of one text of a reply.
+priv const MAX_PLACED: u64 = 4
+/// The bytes of cards sent at once (a page, or what was appended).
+priv const MAX_SENT: u64 = 4194304
+
+/// The texts of a session, by their tickets (the latest last), and the calls of g2_check not answered yet: what each
+/// was given, once it is known.
+pub struct Cards {
+    pub texts: Map<str, str>
+    pub calls: Map<str, Option<str>>
+}
+
+pub fn Cards.new() -> Cards {
+    Cards { texts: Map.new(), calls: Map.new() }
+}
+
+pub fn Cards.is_empty(c: Cards) -> bool {
+    c.texts.is_empty() && c.calls.is_empty()
+}
+
+/// As the sessions of Codex and Antigravity keep them in their files: {"texts": {…}, "calls": {…}}, each left out when
+/// empty.
+pub fn Cards.to_json(c: Cards) -> gasho.json.Value {
+    let out = gasho.json.object_new()
+    if !c.texts.is_empty() {
+        let texts = gasho.json.object_new()
+        let keys = c.texts.keys_view()
+        let values = c.texts.values_view()
+        for i in 0..keys.len() { texts.set_str(keys[i], values[i]) }
+        out.set("texts", move texts)
+    }
+    if !c.calls.is_empty() {
+        let calls = gasho.json.object_new()
+        let keys = c.calls.keys_view()
+        let values = c.calls.values_view()
+        for i in 0..keys.len() {
+            match values[i] {
+                .Some(s) => calls.set_str(keys[i], s)
+                .None => calls.set(keys[i], gasho.json.Value.Null)
+            }
+        }
+        out.set("calls", move calls)
+    }
+    out
+}
+
+/// What `to_json` wrote; a field that is not there is empty.
+pub fn Cards.from_json(v: gasho.json.Value) -> Cards {
+    let c = Cards.new()
+    if v.get("texts") is .Some(texts) {
+        if texts is .Obj(all) {
+            let keys = all.keys_view()
+            for i in 0..keys.len() {
+                if texts.str_at(keys[i]) is .Some(s) { let _ = c.texts.put(keys[i].clone(), s.clone()) }
+            }
+        }
+    }
+    if v.get("calls") is .Some(calls) {
+        if calls is .Obj(all) {
+            let keys = all.keys_view()
+            for i in 0..keys.len() {
+                let source: Option<str> = match calls.str_at(keys[i]) {
+                    .Some(s) => .Some(s.clone())
+                    .None => .None
+                }
+                let _ = c.calls.put(keys[i].clone(), move source)
+            }
+        }
+    }
+    c
+}
+
+/// Whether a tool, by its name in a record of Claude Code's form, is Gasho's g2_check.
+pub fn is_check(name: str) -> bool {
+    name == "mcp__gasho__$CHECK"
+}
+
+/// g2_check was called (`id`) with `input`; an agent may tell the call before its input.
+pub fn Cards.called(mut c: Cards, id: str, input: gasho.json.Value) {
+    let source = input.str_at("source")
+    let known: Option<str> = match c.calls.get_cloned_str(id) {
+        .Some(k) => move k
+        .None => .None
+    }
+    let next: Option<str> = match move source {
+        .Some(s) => if s.len() <= gasho.g2rusl.limits.SOURCE { .Some(s.clone()) } else { move known }
+        .None => move known
+    }
+    let _ = c.calls.put(id.clone(), move next)
+    if c.calls.len() > MAX_CALLS {
+        let first = c.calls.keys_view()[0].clone()
+        let _ = c.calls.shift_remove(first)
+    }
+}
+
+/// A tool's call ended: the text of one of g2_check that did not fail is the session's.
+pub fn Cards.answered(mut c: Cards, id: str, is_error: bool) {
+    let taken = c.calls.shift_remove(id.clone())
+    if move taken is .Some(source) {
+        if move source is .Some(s) {
+            if !is_error { c.add(move s) }
+        }
+    }
+}
+
+/// Takes the text of a call that has ended.
+pub fn Cards.add(mut c: Cards, move source: str) {
+    if source.len() > gasho.g2rusl.limits.SOURCE { return }
+    let t = gasho.g2rusl.ticket(source)
+    let _ = c.texts.shift_remove(t.clone())
+    let _ = c.texts.put(move t, move source)
+    c.trim()
+}
+
+/// Takes the texts of an older part of the session's record: those known already stay the later ones.
+pub fn Cards.add_older(mut c: Cards, move older: Cards) {
+    let Cards { texts, calls: _ } = move older
+    let newer = std.mem.replace(mut c.texts, move texts)
+    let keys = newer.keys_view()
+    let values = newer.values_view()
+    for i in 0..keys.len() {
+        let _ = c.texts.shift_remove(keys[i].clone())
+        let _ = c.texts.put(keys[i].clone(), values[i].clone())
+    }
+    c.trim()
+}
+
+/// Leaves out the oldest past what is kept.
+priv fn Cards.trim(mut c: Cards) {
+    let bytes: u64 = 0
+    let values = c.texts.values_view()
+    for v in values { bytes += v.len() }
+    while c.texts.len() > MAX_TEXTS || bytes > MAX_KEPT {
+        if c.texts.is_empty() { break }
+        let first = c.texts.keys_view()[0].clone()
+        if c.texts.shift_remove(first) is .Some(source) { bytes -= source.len() }
+    }
+}
+
+/// Whether an entry is the agent's own words: only those have cards.
+priv fn is_the_agents(e: gasho.proto.TranscriptEntry) -> bool {
+    e.role == gasho.proto.TranscriptEntryRole.Assistant && !(e.is_sidechain is .Some(v) && v)
+}
+
+/// Puts the cards of the agent's texts into `entries`, about to be sent: each text's ticket that the session has a text
+/// of gets that text, checked again (none for one that no longer passes). Past MAX_SENT, the older go without.
+pub fn Cards.attach(c: Cards, mut words: Words, mut entries: Vec<gasho.proto.TranscriptEntry>) {
+    if c.texts.is_empty() || !places_any(c, entries) { return }
+    let left = MAX_SENT
+    let n = entries.len()
+    for back in 0..n {
+        let i = n - 1 - back
+        if !is_the_agents(entries[i]) { continue }
+        for j in 0..entries[i].blocks.len() {
+            let block = std.mem.replace(mut entries[i].blocks[j], gasho.proto.TranscriptBlock.Image)
+            let next = match move block {
+                .Text(t) => {
+                    let found: Vec<gasho.proto.ReplyCard> = []
+                    for ticket in tickets(t.text) {
+                        if found.len() == MAX_PLACED { break }
+                        let source = match c.texts.get_cloned_str(ticket) {
+                            .Some(s) => s.clone()
+                            .None => { continue }
+                        }
+                        let said = match words.of(source) {
+                            .Some(w) => w.clone()
+                            .None => { continue }
+                        }
+                        let size = source.len() + said.len()
+                        if size > left {
+                            left = 0
+                            break
+                        }
+                        left -= size
+                        found.push(gasho.proto.ReplyCard { source: move source, ticket: ticket.clone(), words: move said })
+                    }
+                    let cards: Option<Vec<gasho.proto.ReplyCard>> = if found.is_empty() { .None } else { .Some(move found) }
+                    gasho.proto.TranscriptBlock.Text(gasho.proto.TranscriptBlockText { cards: move cards, text: t.text.clone() })
+                }
+                other => move other
+            }
+            entries[i].blocks[j] = move next
+        }
+    }
+}
+
+/// Whether any of the agent's texts in `entries` places a text the session has.
+priv fn places_any(c: Cards, entries: Vec<gasho.proto.TranscriptEntry>) -> bool {
+    for e in entries {
+        if !is_the_agents(e) { continue }
+        for b in e.blocks {
+            if b is .Text(t) {
+                for ticket in tickets(t.text) {
+                    if c.texts.get_cloned_str(ticket) is .Some(_) { return true }
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn run_of(line: str, mark: u32) -> u64 {
+    let n: u64 = 0
+    for c in line.chars() {
+        if c != mark { break }
+        n += 1
+    }
+    n
+}
+
+/// A fence that is open: its mark, and how long it is.
+@derive(Copy)
+priv struct Fence {
+    mark: u32
+    long: u64
+}
+
+/// The tickets a text places, each once, in order: `[g2:6tqf2d]` alone on its line, outside fenced code.
+pub fn tickets(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !text.contains("[g2:") { return out }
+    let fence: Option<Fence> = .None
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        let first: Option<u32> = .None
+        for c in line.chars() {
+            if c == '`' || c == '~' { first = .Some(c) }
+            break
+        }
+        let long: u64 = match first {
+            .Some(m) => run_of(line, m)
+            .None => 0u64
+        }
+        if fence is .Some(open) {
+            if first is .Some(c) && c == open.mark && long >= open.long && chars_in(line) == long { fence = .None }
+            continue
+        }
+        if first is .Some(c) && long >= 3 {
+            // A line of backticks closed in itself (```foo```) is code in a sentence, as CommonMark has it.
+            if !(c == '`' && line[long..line.len()].contains("`")) {
+                fence = .Some(Fence { mark: c, long: long })
+                continue
+            }
+        }
+        if line.len() != 11 || !line.starts_with("[g2:") || !line.ends_with("]") { continue }
+        let t = line[4..10].clone()
+        let b = std.bytes.of_str(t)
+        let fits = true
+        for i in 0..b.len() {
+            if !((b[i] >= '0' && b[i] <= '9') || (b[i] >= 'a' && b[i] <= 'z')) { fits = false }
+        }
+        if fits && !out.contains(t) { out.push(move t) }
+    }
+    out
+}

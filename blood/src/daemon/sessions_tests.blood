@@ -1238,3 +1238,120 @@ test "a launch in a folder that is not there says so, and an input that waits is
         assert d.sessions.managed.pending("s1") == 0u64
     }
 }
+
+// ---- the cards of a reply (4rtofl/Gasho.Daemon#410) -----------------------------------------------------------------
+
+priv fn record(kind: str, uuid: str, content: str) -> str {
+    let model = if kind == "assistant" { "\"model\":\"claude-opus-5-5\"" } else { "\"role\":\"user\"" }
+    "{\"type\":\"$kind\",\"uuid\":\"$uuid\",\"message\":{$model,\"content\":$content}}"
+}
+
+priv fn quoted(s: str) -> str {
+    gasho.json.write(gasho.json.Value.Str(s.clone()))
+}
+
+/// The records Claude Code writes of a call of g2_check with `source`, its answer, and a reply that places it.
+priv fn card_records(n: u64, source: str) -> Vec<str> {
+    let id = "toolu_$n"
+    let (said, _) = gasho.g2.answer(source)
+    [
+        record("assistant", "c$n", "[{\"type\":\"tool_use\",\"id\":\"$id\",\"name\":\"mcp__gasho__g2_check\",\"input\":{\"source\":${quoted(source)}}}]"),
+        record("user", "d$n", "[{\"type\":\"tool_result\",\"tool_use_id\":\"$id\",\"content\":[{\"type\":\"text\",\"text\":${quoted(said)}}]}]"),
+        record("assistant", "e$n", "[{\"type\":\"text\",\"text\":${quoted(reply_placing(source))}}]"),
+    ]
+}
+
+priv fn reply_placing(source: str) -> str {
+    "結論です。\n\n${gasho.g2.line_of(source)}\n\n以上です。"
+}
+
+/// The first block of the entry `uuid` among `entries`, as it is sent.
+priv fn block_of(entries: Vec<gasho.json.Value>, uuid: str) -> gasho.json.Value {
+    for e in entries {
+        if e.str_at("uuid") != .Some(uuid.clone()) { continue }
+        if e.get("blocks") is .Some(blocks) {
+            if blocks is .Arr(a) { return a[0].clone() }
+        }
+    }
+    assert false
+    gasho.json.object_new()
+}
+
+/// The cards of the entry `uuid`: their texts, each with its words and a ticket that the text places.
+priv fn cards_sent(entries: Vec<gasho.json.Value>, uuid: str) -> Vec<str> {
+    let block = block_of(entries, uuid)
+    let out: Vec<str> = []
+    if block.get("cards") is .Some(cards) {
+        if cards is .Arr(a) {
+            let text = (block.str_at("text") ?? "".clone()).clone()
+            for c in a {
+                assert text.contains("[g2:${c.str_at("ticket") ?? "".clone()}]")
+                assert !(c.str_at("words") ?? "".clone()).is_empty()
+                out.push((c.str_at("source") ?? "".clone()).clone())
+            }
+        }
+    }
+    out
+}
+
+priv fn entries_of(messages: Vec<gasho.json.Value>) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    for m in messages {
+        if m.get("entries") is .Some(e) {
+            if e is .Arr(a) { for x in a { out.push(x.clone()) } }
+        }
+    }
+    out
+}
+
+test "a reply with a ticket its session passed is sent with the whole text also opened again and in a fork" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = open_loop()?
+        defer close_loop(move l)
+        let bike = std.sys.Fs.read_text("../g2rusl/fixtures/good/bike.g2")?
+        let choose = std.sys.Fs.read_text("../g2rusl/fixtures/good/choose.g2")?
+        let (d, file) = following_s1(mut l, tmp.path().clone(), "/bin/false")?
+        // Appended as it is written: a text longer than what is shown of a tool's input is whole.
+        let length: u64 = 0
+        for _ in bike.chars() { length += 1 }
+        assert length > 2000
+        let from = mark(d)
+        for line in card_records(1u64, bike) { append_line(file, line)? }
+        // A ticket of another session's text, and one of none.
+        append_line(file, record("assistant", "o1", "[{\"type\":\"text\",\"text\":${quoted("${reply_placing(choose)}\n\n[g2:zzzzzz]")}}]"))?
+        event(mut d, mut l, "Stop")
+        pump(mut d, mut l, 400u64)
+        let told = entries_of(since(d, from, "transcript.append"))
+        let whole = bike.clone()
+        let got = cards_sent(told, "e1")
+        assert got.len() == 1 && got[0] == whole
+        assert cards_sent(told, "o1").is_empty()
+        let placed = block_of(told, "o1")
+        assert placed.get("cards").is_none()
+        assert (placed.str_at("text") ?? "".clone()).contains("[g2:zzzzzz]")
+
+        let from = mark(d)
+        page_request(mut d, mut l, 50i64)
+        let page = entries_of([wait_one(mut d, mut l, from, "transcript.page")])
+        let got = cards_sent(page, "e1")
+        assert got.len() == 1 && got[0] == whole
+        assert cards_sent(page, "o1").is_empty()
+
+        // gasho-daemon started again reads them from the record; so does a fork, whose transcript has the records copied.
+        let again = std.test.TempDir.new_in("/tmp", "gs")?
+        defer again.close() catch { _ => {} }
+        make_dirs("${again.path()}/claude/projects/p")
+        write_text("${again.path()}/claude/projects/p/s1.jsonl", gasho.fsx.read_text(file) ?? "".clone())?
+        let d2 = daemon(again.path().clone(), "/bin/false")
+        track(mut d2, "s1", again.path().clone())
+        follow_now(mut d2, mut l, "s1")
+        let from = mark(d2)
+        page_request(mut d2, mut l, 50i64)
+        let page = entries_of([wait_one(mut d2, mut l, from, "transcript.page")])
+        let got = cards_sent(page, "e1")
+        assert got.len() == 1 && got[0] == whole
+        assert cards_sent(page, "o1").is_empty()
+    }
+}

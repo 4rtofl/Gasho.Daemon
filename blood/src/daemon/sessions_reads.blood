@@ -102,7 +102,8 @@ priv fn answer_page(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemo
     }
     let p = transcript_page(mut d, session_id, before, limit)
     let ReadPage { entries, start, total, error } = move p
-    if !d.sessions.convs[i].meta.cards.is_empty() { note_unported(mut d, "the cards of a reply (g2/cards.rs)") }
+    let entries = entries
+    d.sessions.convs[i].meta.cards.attach(mut d.sessions.words, mut entries)
     let page_turns: Option<Vec<gasho.proto.TranscriptTurn>> = .None
     if turns && error.is_none() {
         let read: Vec<gasho.proto.TranscriptTurn> = []

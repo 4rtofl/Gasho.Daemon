@@ -36,7 +36,7 @@ SPDX-License-Identifier: MPL-2.0
 | git・GitHub・ファイル | `repos.rs`、worktree と GitHub の判定。`dir.get`・`file.get`・`media.get`・git graph・`github.refs`・`file.write` は土台の分担どおり `files.blood` が持つ |
 | アカウント・自動処理 | アカウントごとの環境・使用量・モデル一覧、capabilities の `accounts`・`modelCatalog`・`update`、`automations` |
 | Codex・ACP・Antigravity | 一覧、ページ、過去の会話、使用量 |
-| プラグイン・画面・オーケストレーション | 返答のカード、screen・browser・subtask・reroute |
+| プラグイン・画面・オーケストレーション | screen・browser・subtask・reroute |
 
 `managed.json` を読む処理が無いので、起動の担当が `d.sessions.managed` を埋めるまで、Gasho が起動したセッションの題・トークン・`session.list` は空になる。
 

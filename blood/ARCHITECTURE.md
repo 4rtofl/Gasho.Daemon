@@ -26,6 +26,7 @@ SPDX-License-Identifier: MPL-2.0
 | `src/daemon/plugins.blood`（と `src/plugins/`・`src/plugin_host/`） | | プラグイン（wasm） |
 | `src/daemon/screen.blood`（と `src/screen/`） | | G2RUSL・図・MCP・ブラウザー・画面操作 |
 | `src/g2rusl/` | G2RUSL の言語（crate `g2rusl`）。読み取り・型の検査・評価・描画・書式 | G2RUSL（画面の道具はここを呼ぶ） |
+| `src/g2/` | `g2.rs`・`g2/`（g2_guide・g2_check・返答のカード・簡略化の指示） | G2RUSL |
 | `src/daemon/accounts.blood`（と `src/accounts/`） | | アカウント・自動処理・オーケストレーション・導入と更新 |
 | `src/daemon/shells.blood`・`src/terminal_host/` | | 端末ホスト |
 | `src/testhost/` | 端末ホストを起こす試験の共通の道具 | 端末ホスト |

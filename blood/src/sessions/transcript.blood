@@ -442,7 +442,7 @@ pub struct OpenCall {
 /// Session facts collected from transcript records.
 pub struct TranscriptMeta {
     /// The G2RUSL texts Claude passed through g2_check (g2.rs): the cards its replies place by their tickets.
-    pub cards: gasho.sessions.stubs_a.Cards
+    pub cards: gasho.g2.Cards
     pub title: Option<str>
     /// The name given with /rename or --name (`custom-title`; the last one counts).
     pub custom_title: Option<str>
@@ -493,7 +493,7 @@ pub struct TranscriptMeta {
 
 pub fn TranscriptMeta.new() -> TranscriptMeta {
     TranscriptMeta {
-        cards: gasho.sessions.stubs_a.Cards.new(),
+        cards: gasho.g2.Cards.new(),
         title: .None,
         custom_title: .None,
         git_branch: .None,
@@ -1327,7 +1327,7 @@ priv fn tool_use(
             meta.question = .Some(Question { tool_use_id: i.clone(), input: input.clone(), at: at })
         }
     }
-    if assistant && !side && gasho.sessions.stubs_a.is_check(named) {
+    if assistant && !side && gasho.g2.is_check(named) {
         if full is .Some(i) { meta.cards.called(i, input) }
     }
     let bg_id = id.clone()

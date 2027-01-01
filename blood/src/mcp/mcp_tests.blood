@@ -257,7 +257,7 @@ test "set_steps takes a right list and refuses the others as an error of the too
 
 // Rust: the_cards_tools_and_the_rules_paragraph_are_there_with_g2rusl_alone
 test "the cards tools and the rules paragraph are there with g2rusl alone" {
-    provide { std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
         let on = Tools { visuals: true, g2rusl: true }
         assert on.words() == "visuals,g2rusl"
         assert Tools.of_args(["--tools", on.words()]) == on
@@ -267,7 +267,18 @@ test "the cards tools and the rules paragraph are there with g2rusl alone" {
         assert figures().rule() == VISUALS_RULE_TEXT
         assert code_of(call_of(figures(), "g2_check", "{}")) == "-32602"
         assert code_of(call_of(figures(), "g2_guide", "{}")) == "-32602"
-        // The guide and the check themselves are g2.rs's part (gasho.g2), whose tests check what they say.
+        assert str_of(result_of(on, "g2_guide", "{}"), "content.0.text") == gasho.g2.guide_text()
+
+        let choose = std.sys.Fs.read_text("../g2rusl/fixtures/good/choose.g2")?
+        let right = result_of(on, "g2_check", "{\"source\":${gasho.json.write(gasho.json.Value.Str(choose.clone()))}}")
+        assert text_of(right, "isError") == "false"
+        let ticket = str_of(right, "structuredContent.ticket")
+        assert ticket == gasho.g2rusl.ticket(choose)
+        assert str_of(right, "content.0.text").contains("[g2:$ticket]")
+        let wrong = result_of(on, "g2_check", "{\"source\":\"<Card title=\\\"t\\\">\\n  {none}\\n</Card>\"}")
+        assert text_of(wrong, "structuredContent.ok") == "false"
+        assert text_of(wrong, "structuredContent.diagnostics.0.line") == "2"
+        assert !str_of(wrong, "content.0.text").contains("[g2:")
         assert text_of(result_of(on, "g2_check", "{}"), "isError") == "true"
     }
 }

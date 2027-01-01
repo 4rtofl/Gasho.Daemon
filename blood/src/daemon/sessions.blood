@@ -83,6 +83,8 @@ pub struct State {
     pub launch: Launch
     // ---- scheduled messages, stops and copies (sessions_run.blood) ----
     pub run: RunState
+    /// What the cards of the replies have found of their texts (g2/cards.rs).
+    pub words: gasho.g2.Words
     pub unported: Set<str>
 }
 
@@ -205,6 +207,7 @@ pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.
         busy: new_busy(),
         launch: new_launch(),
         run: new_run(cfg),
+        words: gasho.g2.Words.new(),
         unported: std.Set.new(),
     }
 }
