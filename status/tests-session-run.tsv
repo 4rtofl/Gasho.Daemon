@@ -371,11 +371,11 @@ senju::tests::with_another_session_operating_allow_is_not_offered_and_always_mov
 senju::tests::an_allow_that_comes_after_its_call_stopped_waiting_lets_the_next_call_go_once	ported	blood/src/screen/senju_tests.blood "an allow that comes after its call stopped waiting lets the next call go once"
 senju::tests::grants_go_when_the_session_ends_at_revoke_when_the_senju_stops_and_when_it_is_off_or_removed	ported	blood/src/screen/senju_tests.blood "grants go when the session ends at revoke when the senju stops and when it is off or removed"
 senju::tests::pick_takes_the_only_senju_or_the_one_named	ported	blood/src/screen/senju_tests.blood "pick takes the only senju or the one named"
-senju::tools::tests::the_tools_are_listed_by_their_names_with_short_descriptions	unported	道具の一覧は gasho-daemon mcp（MCP サーバー）の担当
+senju::tools::tests::the_tools_are_listed_by_their_names_with_short_descriptions	ported	blood/src/screen/list_tests.blood "the tools are listed by their names with short descriptions"
 senju::tools::tests::a_call_becomes_the_command_of_its_tool_and_names_its_senju	ported	blood/src/screen/senju_tests.blood "a call becomes the command of its tool and names its senju"
 senju::tools::tests::the_answer_has_the_image_and_says_what_its_pixels_are	ported	blood/src/screen/senju_tests.blood "the answer has the image and says what its pixels are"
-senju::tools::tests::outside_a_session_gasho_started_a_call_is_an_error_that_says_so	unported	call_daemon は gasho-daemon mcp（MCP サーバー）の担当
-senju::tools::tests::a_call_goes_to_the_control_socket_with_the_sessions_key	unported	call_daemon は gasho-daemon mcp（MCP サーバー）の担当
+senju::tools::tests::outside_a_session_gasho_started_a_call_is_an_error_that_says_so	ported	blood/src/screen/list_tests.blood "outside a session gasho started a call is an error that says so"
+senju::tools::tests::a_call_goes_to_the_control_socket_with_the_sessions_key	ported	blood/src/screen/list_tests.blood "a call goes to the control socket with the sessions key"
 screen::tests::session_list_has_the_permission_to_use_a_screen_that_a_session_waits_for	ported	blood/src/daemon/screen_tools_tests.blood "session list has the permission to use a screen that a session waits for"
 screen::tests::allow_sends_this_call_with_the_questions_id_and_the_answer_has_the_screenshot	ported	blood/src/daemon/screen_tools_tests.blood "allow sends this call with the questions id and the answer has the screenshot"
 screen::tests::always_lets_the_rest_of_the_session_go_and_deny_tells_the_agent_and_is_not_asked_again	ported	blood/src/daemon/screen_tools_tests.blood "always lets the rest of the session go and deny tells the agent and is not asked again"

@@ -1,0 +1,1464 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// visual_check (visuals/check.rs): a gasho-ui block's JSON, checked for its shape (errors: it cannot be placed) and its
+// use (warnings: it can, but is not advised), and the block tidied (the prototype's check.ts of 4rtofl/Gasho.Epic#647,
+// as Gasho.Web's check of the shape: the same block can be placed in both, or in neither). The messages are the
+// prototype's.
+//
+// It reads the JSON as JavaScript would: the keys of an object in the order of Object.keys, numbers as JSON.stringify
+// writes them, and the blanks of trim().
+
+namespace gasho.visuals
+
+/// A place in the block (`stats[0].goodWhen`; "" for the whole) and what is wrong there.
+pub struct Issue {
+    pub path: str
+    pub message: str
+}
+
+/// What visual_check finds.
+pub struct CheckResult {
+    pub ok: bool
+    pub errors: Vec<Issue>
+    pub warnings: Vec<Issue>
+    /// The component's name, when it could be read.
+    pub component: Option<str>
+    /// The block to place in the reply as it is (when ok): the tidied JSON in a gasho-ui fence.
+    pub block: Option<str>
+}
+
+priv fn issues_json(list: Vec<Issue>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = []
+    for i in list {
+        let o = gasho.json.object_new()
+        o.set_str("path", i.path)
+        o.set_str("message", i.message)
+        out.push(move o)
+    }
+    gasho.json.Value.Arr(move out)
+}
+
+pub fn CheckResult.to_json(r: CheckResult) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set("ok", gasho.json.Value.Bool(r.ok))
+    if r.component is .Some(c) { o.set_str("component", c) }
+    o.set("errors", issues_json(r.errors))
+    o.set("warnings", issues_json(r.warnings))
+    if r.block is .Some(b) { o.set_str("block", b) }
+    o
+}
+
+priv const TOO_MANY: str = "色を繰り返さないため 8 個までです。小さいものは「その他」にまとめます"
+
+/// Words of a measure that is worse when it goes up (for the warning of a missing goodWhen). `/…/i` of JavaScript,
+/// which folds the case of ASCII letters alone.
+priv fn bad_when_up(s: str) -> bool {
+    let lower = std.text.ascii_lower_str(s)
+    for w in ["費用", "コスト", "料金", "遅延", "待ち", "時間", "失敗", "エラー", "解約", "落ち", "latency", "cost", "error", "fail", "churn"] {
+        if lower.contains(w) { return true }
+    }
+    false
+}
+
+priv fn object_of(move v: Option<gasho.json.Value>) -> Option<Map<str, gasho.json.Value>> {
+    match move v {
+        .Some(x) => match move x {
+            .Obj(m) => .Some(move m)
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+priv fn is_text(v: gasho.json.Value) -> bool {
+    match v {
+        .Str(s) => !gasho.js.trim(s.clone()).is_empty()
+        _ => false
+    }
+}
+
+priv fn ascii_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+/// `^\d{4}-\d{2}-\d{2}$` and a date `Date.parse` reads (V8 takes any day up to 31).
+priv fn is_date(v: Option<gasho.json.Value>) -> bool {
+    let s = match v {
+        .Some(x) => match x.as_str() { .Some(s) => s, .None => { return false } }
+        .None => { return false }
+    }
+    let b = std.bytes.of_str(s)
+    if b.len() != 10 || b[4] != '-' || b[7] != '-' { return false }
+    for i in 0..10u64 {
+        if i != 4u64 && i != 7u64 && !ascii_digit(b[i]) { return false }
+    }
+    let month = (b[5] - '0').to_u32() * 10u32 + (b[6] - '0').to_u32()
+    let day = (b[8] - '0').to_u32() * 10u32 + (b[9] - '0').to_u32()
+    month >= 1u32 && month <= 12u32 && day >= 1u32 && day <= 31u32
+}
+
+priv fn digit_in(c: u8, radix: u64) -> bool {
+    let d: u64 = if c >= '0' && c <= '9' {
+        (c - '0').to_u64()
+    } else if c >= 'a' && c <= 'z' {
+        (c - 'a').to_u64() + 10u64
+    } else if c >= 'A' && c <= 'Z' {
+        (c - 'A').to_u64() + 10u64
+    } else {
+        99u64
+    }
+    d < radix
+}
+
+priv fn all_digits(s: [u8], from: u64, to: u64) -> bool {
+    for i in from..to {
+        if !ascii_digit(s[i]) { return false }
+    }
+    true
+}
+
+/// Whether `Number(s)` of a string is a number (not NaN).
+priv fn js_number_text(s: str) -> bool {
+    let t = gasho.js.trim(s)
+    if t.is_empty() || t == "Infinity" || t == "+Infinity" || t == "-Infinity" { return true }
+    let b = std.bytes.of_str(t)
+    if b.len() >= 2 && b[0] == '0' {
+        let radix: u64 = if b[1] == 'x' || b[1] == 'X' { 16u64 } else if b[1] == 'o' || b[1] == 'O' { 8u64 } else if b[1] == 'b' || b[1] == 'B' { 2u64 } else { 0u64 }
+        if radix != 0u64 {
+            for i in 2..b.len() {
+                if !digit_in(b[i], radix) { return false }
+            }
+            return b.len() > 2
+        }
+    }
+    let from: u64 = if b[0] == '+' || b[0] == '-' { 1u64 } else { 0u64 }
+    // The mantissa ends at the first e.
+    let end = b.len()
+    let exp_at: Option<u64> = .None
+    for i in from..b.len() {
+        if b[i] == 'e' || b[i] == 'E' {
+            end = i
+            exp_at = .Some(i + 1)
+            break
+        }
+    }
+    let dot: Option<u64> = .None
+    for i in from..end {
+        if b[i] == '.' {
+            dot = .Some(i)
+            break
+        }
+    }
+    let int_end = match dot { .Some(d) => d, .None => end }
+    let frac_from = match dot { .Some(d) => d + 1, .None => end }
+    let mantissa_ok = all_digits(b.view_of(), from, int_end) && all_digits(b.view_of(), frac_from, end) && !(int_end == from && frac_from == end)
+    let exp_ok = match exp_at {
+        .Some(e) => {
+            let start = if e < b.len() && (b[e] == '+' || b[e] == '-') { e + 1 } else { e }
+            start < b.len() && all_digits(b.view_of(), start, b.len())
+        }
+        .None => true
+    }
+    mantissa_ok && exp_ok
+}
+
+/// A place inside `path`: `path.key` (or `key` at the top) for a key.
+priv fn at(path: str, key: str) -> str {
+    if path.is_empty() { key.clone() } else { "$path.$key" }
+}
+
+priv fn at_i(path: str, i: u64) -> str {
+    "$path[$i]"
+}
+
+priv fn n(x: f64) -> gasho.json.Value {
+    if x.is_finite() { gasho.json.Value.Float(x) } else { gasho.json.Value.Null }
+}
+
+/// Inserts `v` under `k` when there is one (what JSON.stringify keeps of an undefined).
+priv fn put(mut o: Map<str, gasho.json.Value>, k: str, move v: Option<gasho.json.Value>) {
+    if move v is .Some(x) {
+        let _ = o.put(k.clone(), move x)
+    }
+}
+
+priv fn put_str(mut o: Map<str, gasho.json.Value>, k: str, v: Option<str>) {
+    if v is .Some(s) {
+        let _ = o.put(k.clone(), gasho.json.Value.Str(s.clone()))
+    }
+}
+
+priv fn put_num(mut o: Map<str, gasho.json.Value>, k: str, v: Option<f64>) {
+    if v is .Some(x) {
+        let _ = o.put(k.clone(), n(x))
+    }
+}
+
+priv fn numbers_value(v: Vec<f64>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = []
+    for x in v { out.push(n(x)) }
+    gasho.json.Value.Arr(move out)
+}
+
+priv fn strings_value(v: Vec<str>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = []
+    for x in v { out.push(gasho.json.Value.Str(x.clone())) }
+    gasho.json.Value.Arr(move out)
+}
+
+priv fn obj_value(move o: Map<str, gasho.json.Value>) -> gasho.json.Value {
+    gasho.json.Value.Obj(move o)
+}
+
+struct Checker {
+    errors: Vec<Issue>
+    warnings: Vec<Issue>
+    points: u64
+}
+
+priv fn Checker.err(mut c: Checker, path: str, message: str) {
+    c.errors.push(Issue { path: path.clone(), message: message.clone() })
+}
+
+priv fn Checker.warn(mut c: Checker, path: str, message: str) {
+    c.warnings.push(Issue { path: path.clone(), message: message.clone() })
+}
+
+priv fn Checker.text(mut c: Checker, o: Map<str, gasho.json.Value>, key: str, path: str, required: bool) -> Option<str> {
+    match o.get_cloned_str(key) {
+        .None => {
+            if required { c.err(at(path, key), "文字列が要ります") }
+            .None
+        }
+        .Some(v) => {
+            if is_text(v) {
+                match v.as_str() { .Some(s) => .Some(gasho.js.trim(s)), .None => .None }
+            } else {
+                c.err(at(path, key), "空でない文字列で書きます")
+                .None
+            }
+        }
+    }
+}
+
+priv fn Checker.num(mut c: Checker, o: Map<str, gasho.json.Value>, key: str, path: str, required: bool) -> Option<f64> {
+    match o.get_cloned_str(key) {
+        .None => {
+            if required { c.err(at(path, key), "数が要ります") }
+            .None
+        }
+        .Some(v) => match v.as_f64() {
+            .Some(x) => .Some(x)
+            .None => {
+                let quoted = match v.as_str() {
+                    .Some(s) => !gasho.js.trim(s.clone()).is_empty() && js_number_text(s)
+                    .None => false
+                }
+                c.err(at(path, key), if quoted { "数を文字列で書いています（引用符を外す）" } else { "数で書きます" })
+                .None
+            }
+        }
+    }
+}
+
+priv fn Checker.list(mut c: Checker, o: Map<str, gasho.json.Value>, key: str, path: str, min: u64) -> Option<Vec<gasho.json.Value>> {
+    match o.get_cloned_str(key) {
+        .Some(v) => match move v {
+            .Arr(a) => {
+                if a.len() >= min { return .Some(move a) }
+                c.err(at(path, key), "$min 個以上要ります")
+                .None
+            }
+            _ => {
+                c.err(at(path, key), "配列で書きます")
+                .None
+            }
+        }
+        .None => {
+            c.err(at(path, key), "配列が要ります")
+            .None
+        }
+    }
+}
+
+priv fn quoted_list(values: Vec<str>) -> str {
+    let said: Vec<str> = []
+    for v in values { said.push("\"$v\"") }
+    std.text.join(said, "・")
+}
+
+priv fn Checker.one_of(mut c: Checker, o: Map<str, gasho.json.Value>, key: str, path: str, values: Vec<str>) -> Option<str> {
+    let v = match o.get_cloned_str(key) { .Some(v) => move v, .None => { return .None } }
+    if v.as_str() is .Some(s) {
+        if values.contains(s) { return .Some(s.clone()) }
+    }
+    c.err(at(path, key), "${quoted_list(values)} のどれかです")
+    .None
+}
+
+priv fn Checker.numbers(mut c: Checker, o: Map<str, gasho.json.Value>, key: str, path: str, min: u64) -> Option<Vec<f64>> {
+    let v = match o.get_cloned_str(key) { .Some(v) => move v, .None => { return .None } }
+    let list: Vec<f64> = []
+    let ok = false
+    match v {
+        .Arr(a) => {
+            ok = true
+            for x in a {
+                match x.as_f64() {
+                    .Some(f) => list.push(f)
+                    .None => { ok = false }
+                }
+            }
+        }
+        _ => {}
+    }
+    if !ok {
+        c.err(at(path, key), "数の配列で書きます")
+        return .None
+    }
+    if list.len() < min { c.warn(at(path, key), "$min 個未満なので、小さな線は出ません") }
+    c.points += list.len()
+    .Some(move list)
+}
+
+priv fn Checker.texts(mut c: Checker, o: Map<str, gasho.json.Value>, key: str, path: str) -> Option<Vec<str>> {
+    let v = match o.get_cloned_str(key) { .Some(v) => move v, .None => { return .None } }
+    let list: Vec<str> = []
+    let ok = false
+    match v {
+        .Arr(a) => {
+            ok = true
+            for x in a {
+                match x.as_str() {
+                    .Some(s) => list.push(s.clone())
+                    .None => { ok = false }
+                }
+            }
+        }
+        _ => {}
+    }
+    if !ok {
+        c.err(at(path, key), "文字列の配列で書きます")
+        return .None
+    }
+    .Some(move list)
+}
+
+priv fn is_currency(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    if b.len() != 3 { return false }
+    for x in b {
+        if !(x >= 'A' && x <= 'Z') { return false }
+    }
+    true
+}
+
+priv fn Checker.format(mut c: Checker, o: Map<str, gasho.json.Value>, path: str) -> Option<gasho.json.Value> {
+    let v = match o.get_cloned_str("format") { .Some(v) => move v, .None => { return .None } }
+    let p = at(path, "format")
+    let v: Map<str, gasho.json.Value> = match move v {
+        .Obj(m) => move m
+        _ => {
+            c.err(p, "オブジェクトで書きます")
+            return .None
+        }
+    }
+    let f: Map<str, gasho.json.Value> = Map.new()
+    let style = c.one_of(v, "style", p, ["number", "percent", "currency", "duration"])
+    put_str(mut f, "style", style)
+    if v.get_cloned_str("unit") is .Some(unit) {
+        let ok = false
+        if unit.as_str() is .Some(u) {
+            if gasho.js.utf16_len(u.clone()) <= 8u64 {
+                let _ = f.put("unit", gasho.json.Value.Str(u.clone()))
+                ok = true
+            }
+        }
+        if !ok { c.err(at(p, "unit"), "8 文字までの文字列で書きます") }
+    }
+    let currency = false
+    if v.get_cloned_str("currency") is .Some(cur) {
+        if cur.as_str() is .Some(s) {
+            if is_currency(s) {
+                let _ = f.put("currency", gasho.json.Value.Str(s.clone()))
+                currency = true
+            }
+        }
+        if !currency { c.err(at(p, "currency"), "ISO 4217 の 3 文字（JPY・USD）で書きます") }
+    }
+    if v.get_cloned_str("digits") is .Some(d) {
+        let digits: Option<f64> = .None
+        if d.as_f64() is .Some(x) {
+            for k in [0.0f64, 1.0f64, 2.0f64, 3.0f64, 4.0f64, 5.0f64, 6.0f64] {
+                if x == k { digits = .Some(k) }
+            }
+        }
+        match digits {
+            .Some(x) => { let _ = f.put("digits", n(x)) }
+            .None => c.err(at(p, "digits"), "0〜6 の整数で書きます")
+        }
+    }
+    if v.get_cloned_str("compact") is .Some(compact) {
+        match compact.as_bool() {
+            .Some(b) => { let _ = f.put("compact", gasho.json.Value.Bool(b)) }
+            .None => c.err(at(p, "compact"), "true か false で書きます")
+        }
+    }
+    if currency && !((style ?? "".clone()) == "currency") {
+        c.warn(at(p, "currency"), "style が currency でないので、通貨は使われません")
+    }
+    .Some(obj_value(move f))
+}
+
+/// An item with a date (a point, a bar), and what it is written as.
+struct Dated {
+    date: str
+    value: gasho.json.Value
+}
+
+/// Points with a date, put in the order of their dates, one for each date.
+priv fn Checker.series(mut c: Checker, o: Map<str, gasho.json.Value>, key: str, path: str, min: u64) -> Option<Vec<Dated>> {
+    let list = match c.list(o, key, path, min) { .Some(l) => move l, .None => { return .None } }
+    let here = at(path, key)
+    let out: Vec<Dated> = []
+    for i in 0..list.len() {
+        let p = at_i(here, i)
+        let raw: Map<str, gasho.json.Value> = match list[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "{ \"date\", \"value\" } で書きます")
+                continue
+            }
+        }
+        let dated = is_date(raw.get_cloned_str("date"))
+        if !dated { c.err(at(p, "date"), "YYYY-MM-DD で書きます") }
+        let value = c.num(raw, "value", p, true)
+        if dated {
+            if value is .Some(x) {
+                let date = match raw.get_cloned_str("date") { .Some(d) => d.as_str() ?? "".clone(), .None => "".clone() }
+                let m: Map<str, gasho.json.Value> = Map.new()
+                let _ = m.put("date", gasho.json.Value.Str(date.clone()))
+                let _ = m.put("value", n(x))
+                out.push(Dated { date: move date, value: obj_value(move m) })
+            }
+        }
+    }
+    c.points += out.len()
+    .Some(by_date(move out, here, mut c))
+}
+
+/// The items in the order of their dates (a stable sort), the later of two with the same date kept in the place of the
+/// first, as a Map of JavaScript keeps it.
+priv fn by_date(move items: Vec<Dated>, path: str, mut c: Checker) -> Vec<Dated> {
+    let disordered = false
+    for i in 1..items.len() {
+        if items[i].date < items[i - 1].date { disordered = true }
+    }
+    if disordered { c.warn(path, "日付の順に並べ替えました") }
+    let total = items.len()
+    std.Vec.sort_by_key(mut items, |d| d.date.clone())
+    let out: Vec<Dated> = []
+    for x in items {
+        let same = !out.is_empty() && out[out.len() - 1].date == x.date
+        if same {
+            out[out.len() - 1].value = x.value.clone()
+        } else {
+            out.push(Dated { date: x.date.clone(), value: x.value.clone() })
+        }
+    }
+    if out.len() < total { c.warn(path, "同じ日付が ${total - out.len()} 個あったので、後のほうを残しました") }
+    out
+}
+
+priv fn dated_values(items: Vec<Dated>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = []
+    for d in items { out.push(d.value.clone()) }
+    gasho.json.Value.Arr(move out)
+}
+
+// ---- Each component ----------------------------------------------------------------------------------------------
+
+priv fn stat_card(o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<Map<str, gasho.json.Value>> {
+    let list = match c.list(o, "stats", "", 1u64) { .Some(l) => move l, .None => { return .None } }
+    if list.len() > 4u64 { c.warn("stats", "${list.len()} 個あります。5 個以上は表のほうが読みやすいです") }
+    let stats: Vec<gasho.json.Value> = []
+    for i in 0..list.len() {
+        let p = at_i("stats", i)
+        let raw: Map<str, gasho.json.Value> = match list[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "オブジェクトで書きます")
+                stats.push(gasho.json.Value.Null)
+                continue
+            }
+        }
+        let label = c.text(raw, "label", p, true)
+        let value = c.num(raw, "value", p, true)
+        let trend = c.numbers(raw, "trend", p, 2u64)
+        let trend_labels = c.texts(raw, "trendLabels", p)
+        if trend is .Some(t) {
+            if trend_labels is .Some(l) {
+                if t.len() != l.len() { c.warn(at(p, "trendLabels"), "trend と同じ数にします") }
+            }
+        }
+        let previous = c.num(raw, "previous", p, false)
+        let delta = c.num(raw, "delta", p, false)
+        let good_when = c.one_of(raw, "goodWhen", p, ["up", "down", "neither"])
+        if good_when.is_none() && (previous.is_some() || delta.is_some()) {
+            if label is .Some(l) {
+                if bad_when_up(l) { c.warn(at(p, "goodWhen"), "「$l」は増えると悪い指標に見えます。そうなら \"goodWhen\": \"down\" にします") }
+            }
+        }
+        let period = c.text(raw, "period", p, false)
+        let format = c.format(raw, p)
+        c.points += 1u64
+        let s: Map<str, gasho.json.Value> = Map.new()
+        put_str(mut s, "label", label)
+        put_num(mut s, "value", value)
+        if trend is .Some(t) { let _ = s.put("trend", numbers_value(t)) }
+        if trend_labels is .Some(l) { let _ = s.put("trendLabels", strings_value(l)) }
+        put_num(mut s, "previous", previous)
+        put_num(mut s, "delta", delta)
+        put_str(mut s, "goodWhen", good_when)
+        put_str(mut s, "period", period)
+        put(mut s, "format", move format)
+        stats.push(obj_value(move s))
+    }
+    let body: Map<str, gasho.json.Value> = Map.new()
+    let _ = body.put("stats", gasho.json.Value.Arr(move stats))
+    .Some(move body)
+}
+
+priv fn bar_chart(o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<Map<str, gasho.json.Value>> {
+    let variant = c.one_of(o, "variant", "", ["grouped", "stacked"])
+    let series_opt = c.list(o, "series", "", 1u64)
+    let data_opt = c.list(o, "data", "", 1u64)
+    let series_raw = match move series_opt { .Some(l) => move l, .None => { return .None } }
+    let data_raw = match move data_opt { .Some(l) => move l, .None => { return .None } }
+    let keys: Vec<str> = []
+    let known: Set<str> = Set.new()
+    let series: Vec<gasho.json.Value> = []
+    for i in 0..series_raw.len() {
+        let p = at_i("series", i)
+        let raw: Map<str, gasho.json.Value> = match series_raw[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "{ \"key\", \"label\" } で書きます")
+                series.push(gasho.json.Value.Null)
+                continue
+            }
+        }
+        let key = c.text(raw, "key", p, true)
+        let label = c.text(raw, "label", p, true)
+        if key is .Some(k) {
+            if known.contains(k) {
+                c.err(at(p, "key"), "key「$k」が重なっています")
+            } else {
+                known.insert(k.clone())
+                keys.push(k.clone())
+            }
+        }
+        let s: Map<str, gasho.json.Value> = Map.new()
+        put_str(mut s, "key", key)
+        put_str(mut s, "label", label)
+        series.push(obj_value(move s))
+    }
+    if series.len() > MAX_SERIES {
+        c.err("series", TOO_MANY)
+    } else if series.len() > 5u64 {
+        c.warn("series", "系列が 5 を超えると色で見分けにくくなります")
+    }
+    if data_raw.len() > 24u64 { c.warn("data", "項目が ${data_raw.len()} 個あります。24 を超えると横軸のラベルが間引かれます") }
+    let negatives: u64 = 0
+    let data: Vec<gasho.json.Value> = []
+    for i in 0..data_raw.len() {
+        let p = at_i("data", i)
+        let raw: Map<str, gasho.json.Value> = match data_raw[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "オブジェクトで書きます")
+                data.push(gasho.json.Value.Null)
+                continue
+            }
+        }
+        let label = c.text(raw, "label", p, true)
+        let row: Map<str, gasho.json.Value> = Map.new()
+        put_str(mut row, "label", label)
+        for k in keys {
+            match raw.get_cloned_str(k) {
+                .None => c.warn(at(p, k), "値がないので 0 として描きます")
+                .Some(v) => match v.as_f64() {
+                    .Some(x) => {
+                        if x < 0.0 { negatives += 1u64 }
+                        let _ = row.put(k.clone(), n(x))
+                        c.points += 1u64
+                    }
+                    .None => c.err(at(p, k), "数で書きます")
+                }
+            }
+        }
+        for k in gasho.js.keys(raw) {
+            if k != "label" && !known.contains(k) { c.warn(at(p, k), "series に無い key です（描きません）") }
+        }
+        data.push(obj_value(move row))
+    }
+    if negatives > 0u64 { c.warn("data", "負の値が $negatives 個あります。棒グラフでは 0 として描かれるので、増減は文か表で伝えます") }
+    let body: Map<str, gasho.json.Value> = Map.new()
+    put_str(mut body, "variant", variant)
+    let _ = body.put("series", gasho.json.Value.Arr(move series))
+    let _ = body.put("data", gasho.json.Value.Arr(move data))
+    .Some(move body)
+}
+
+priv fn donut_chart(o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<Map<str, gasho.json.Value>> {
+    let variant = c.one_of(o, "variant", "", ["donut", "semi"])
+    let center_label = c.text(o, "centerLabel", "", false)
+    let list = match c.list(o, "data", "", 1u64) { .Some(l) => move l, .None => { return .None } }
+    let total = 0.0
+    let data: Vec<gasho.json.Value> = []
+    for i in 0..list.len() {
+        let p = at_i("data", i)
+        let raw: Map<str, gasho.json.Value> = match list[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "{ \"label\", \"value\" } で書きます")
+                data.push(gasho.json.Value.Null)
+                continue
+            }
+        }
+        let label = c.text(raw, "label", p, true)
+        let value = c.num(raw, "value", p, true)
+        if value is .Some(v) {
+            if v < 0.0 { c.warn(at(p, "value"), "負の値は 0 として描かれます") }
+            if v > 0.0 { total += v }
+        }
+        c.points += 1u64
+        let d: Map<str, gasho.json.Value> = Map.new()
+        put_str(mut d, "label", label)
+        put_num(mut d, "value", value)
+        data.push(obj_value(move d))
+    }
+    if list.len() > MAX_SERIES {
+        c.err("data", TOO_MANY)
+    } else if list.len() > 5u64 {
+        c.warn("data", "項目が ${list.len()} 個あります。6 個以上は角度で見分けにくいので、bar-chart を勧めます")
+    }
+    if list.len() == 1u64 && (variant ?? "".clone()) != "semi" {
+        c.warn("data", "項目が 1 つだけです。割合を見せるなら、残りも項目にします")
+    }
+    if total == 0.0 && c.errors.is_empty() { c.err("data", "合計が 0 なので描けません") }
+    let body: Map<str, gasho.json.Value> = Map.new()
+    put_str(mut body, "variant", variant)
+    put_str(mut body, "centerLabel", center_label)
+    let _ = body.put("data", gasho.json.Value.Arr(move data))
+    .Some(move body)
+}
+
+struct Stage {
+    read: bool
+    label: Option<str>
+    value: Option<f64>
+}
+
+priv fn funnel_chart(o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<Map<str, gasho.json.Value>> {
+    let list = match c.list(o, "stages", "", 2u64) { .Some(l) => move l, .None => { return .None } }
+    let stages: Vec<Stage> = []
+    for i in 0..list.len() {
+        let p = at_i("stages", i)
+        let raw: Map<str, gasho.json.Value> = match list[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "{ \"label\", \"value\" } で書きます")
+                stages.push(Stage { read: false, label: .None, value: .None })
+                continue
+            }
+        }
+        let label = c.text(raw, "label", p, true)
+        let value = c.num(raw, "value", p, true)
+        if value is .Some(v) {
+            if v < 0.0 { c.err(at(p, "value"), "負の値は書けません") }
+        }
+        c.points += 1u64
+        stages.push(Stage { read: true, label: move label, value: value })
+    }
+    for i in 1..stages.len() {
+        if stages[i].value is .Some(value) {
+            if stages[i - 1].value is .Some(prev) {
+                if value > prev {
+                    let prev_label = match stages[i - 1].label { .Some(l) => l.clone(), .None => "undefined".clone() }
+                    c.warn(at_i("stages", i), "前の段階（$prev_label）より多いので、抜けた割合がマイナスになります。順に減る流れでなければ bar-chart を勧めます")
+                }
+            }
+        }
+    }
+    let out: Vec<gasho.json.Value> = []
+    for s in stages {
+        if !s.read {
+            out.push(gasho.json.Value.Null)
+        } else {
+            let m: Map<str, gasho.json.Value> = Map.new()
+            put_str(mut m, "label", s.label)
+            put_num(mut m, "value", s.value)
+            out.push(obj_value(move m))
+        }
+    }
+    let body: Map<str, gasho.json.Value> = Map.new()
+    let _ = body.put("stages", gasho.json.Value.Arr(move out))
+    .Some(move body)
+}
+
+priv fn area_chart(o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<Map<str, gasho.json.Value>> {
+    let raw: Map<str, gasho.json.Value> = match object_of(o.get_cloned_str("ranges")) {
+        .Some(m) => move m
+        .None => Map.new()
+    }
+    if raw.is_empty() {
+        c.err("ranges", "{ \"<期間>\": [{ \"date\", \"value\" }] } で書きます")
+        return .None
+    }
+    let ranges: Map<str, gasho.json.Value> = Map.new()
+    for key in gasho.js.keys(raw) {
+        if c.series(raw, key, "ranges", 2u64) is .Some(s) {
+            let _ = ranges.put(key.clone(), dated_values(s))
+        }
+    }
+    if raw.len() > 4u64 { c.warn("ranges", "期間の切替が 5 つ以上あると、ボタンが狭い画面に収まりません") }
+    let good_when = c.one_of(o, "goodWhen", "", ["up", "down", "neither"])
+    if good_when.is_none() { warn_bad_title(mut c, o, "量") }
+    let default_range = c.text(o, "defaultRange", "", false)
+    let keep: Option<str> = match default_range {
+        .Some(d) => {
+            if ranges.get_cloned_str(d).is_some() {
+                .Some(d.clone())
+            } else {
+                c.warn("defaultRange", "ranges に「$d」が無いので、最初の期間を出します")
+                .None
+            }
+        }
+        .None => .None
+    }
+    let body: Map<str, gasho.json.Value> = Map.new()
+    put_str(mut body, "defaultRange", keep)
+    put_str(mut body, "goodWhen", good_when)
+    let _ = body.put("ranges", obj_value(move ranges))
+    .Some(move body)
+}
+
+/// The warning of a title that reads as a measure worse when it goes up (`what`: 量 or 金額).
+priv fn warn_bad_title(mut c: Checker, o: Map<str, gasho.json.Value>, what: str) {
+    if o.get_cloned_str("title") is .Some(t) {
+        if t.as_str() is .Some(title) {
+            if bad_when_up(title) { c.warn("goodWhen", "「$title」は増えると悪い${what}に見えます。そうなら \"goodWhen\": \"down\" にします") }
+        }
+    }
+}
+
+priv fn negative_value(d: gasho.json.Value) -> bool {
+    match d.get("value") {
+        .Some(v) => match v.as_f64() { .Some(x) => x < 0.0, .None => false }
+        .None => false
+    }
+}
+
+priv fn heatmap(o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<Map<str, gasho.json.Value>> {
+    let unit = c.text(o, "unit", "", false)
+    if unit.is_none() {
+        c.warn("unit", "数えているもの（「コミット」「セッション」）を unit に書くと、ツールチップが読みやすくなります")
+    }
+    let days = match c.series(o, "days", "", 1u64) { .Some(d) => move d, .None => { return .None } }
+    let negative = false
+    for d in days {
+        if negative_value(d.value) { negative = true }
+    }
+    if negative { c.err("days", "負の値は書けません") }
+    if days.len() > 371u64 { c.warn("days", "直近の 53 週だけを描きます") }
+    if days.len() < 14u64 { c.warn("days", "期間が 2 週間より短いと、ムラが見えません。bar-chart のほうが向きます") }
+    let body: Map<str, gasho.json.Value> = Map.new()
+    put_str(mut body, "unit", unit)
+    let _ = body.put("days", dated_values(days))
+    .Some(move body)
+}
+
+priv fn traffic_card(o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<Map<str, gasho.json.Value>> {
+    let unit = c.text(o, "unit", "", false)
+    let channels_opt = c.list(o, "channels", "", 1u64)
+    let ranges_opt = c.list(o, "ranges", "", 1u64)
+    let channels_raw = match move channels_opt { .Some(l) => move l, .None => { return .None } }
+    let ranges_raw = match move ranges_opt { .Some(l) => move l, .None => { return .None } }
+    let ids: Vec<str> = []
+    let known: Set<str> = Set.new()
+    let channels: Vec<gasho.json.Value> = []
+    for i in 0..channels_raw.len() {
+        let p = at_i("channels", i)
+        let raw: Map<str, gasho.json.Value> = match channels_raw[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "{ \"id\", \"label\" } で書きます")
+                channels.push(gasho.json.Value.Null)
+                continue
+            }
+        }
+        let id = c.text(raw, "id", p, true)
+        let label = c.text(raw, "label", p, true)
+        if id is .Some(x) {
+            if !known.contains(x) {
+                known.insert(x.clone())
+                ids.push(x.clone())
+            }
+        }
+        let ch: Map<str, gasho.json.Value> = Map.new()
+        put_str(mut ch, "id", id)
+        put_str(mut ch, "label", label)
+        channels.push(obj_value(move ch))
+    }
+    if channels.len() > MAX_SERIES {
+        c.err("channels", TOO_MANY)
+    } else if channels.len() > 5u64 {
+        c.warn("channels", "出どころが 5 を超えると色で見分けにくくなります")
+    }
+    let ranges: Vec<gasho.json.Value> = []
+    for i in 0..ranges_raw.len() {
+        let p = at_i("ranges", i)
+        let raw: Map<str, gasho.json.Value> = match ranges_raw[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "オブジェクトで書きます")
+                ranges.push(gasho.json.Value.Null)
+                continue
+            }
+        }
+        let id = c.text(raw, "id", p, true)
+        let label = c.text(raw, "label", p, true)
+        let caption = c.text(raw, "caption", p, false)
+        let points: Vec<gasho.json.Value> = []
+        let points_raw: Vec<gasho.json.Value> = match c.list(raw, "points", p, 1u64) { .Some(l) => move l, .None => [] }
+        for j in 0..points_raw.len() {
+            let pp = at_i(at(p, "points"), j)
+            let pt: Map<str, gasho.json.Value> = match points_raw[j].clone() {
+                .Obj(m) => move m
+                _ => Map.new()
+            }
+            let values_raw: Map<str, gasho.json.Value> = match object_of(pt.get_cloned_str("values")) {
+                .Some(m) => move m
+                .None => {
+                    c.err(pp, "{ \"label\", \"values\": { \"<id>\": 数 } } で書きます")
+                    points.push(gasho.json.Value.Null)
+                    continue
+                }
+            }
+            let plabel = c.text(pt, "label", pp, true)
+            let values: Map<str, gasho.json.Value> = Map.new()
+            for x in ids {
+                let place = at(at(pp, "values"), x)
+                match values_raw.get_cloned_str(x) {
+                    .None => c.warn(place, "値がないので 0 として描きます")
+                    .Some(v) => {
+                        let number: Option<f64> = match v.as_f64() { .Some(f) => if f >= 0.0 { Option.Some(f) } else { Option.None }, .None => Option.None }
+                        match number {
+                            .Some(f) => { let _ = values.put(x.clone(), n(f)) }
+                            .None => c.err(place, "0 以上の数で書きます")
+                        }
+                    }
+                }
+                c.points += 1u64
+            }
+            let point: Map<str, gasho.json.Value> = Map.new()
+            put_str(mut point, "label", plabel)
+            let _ = point.put("values", obj_value(move values))
+            points.push(obj_value(move point))
+        }
+        let r: Map<str, gasho.json.Value> = Map.new()
+        put_str(mut r, "id", id)
+        put_str(mut r, "label", label)
+        put_str(mut r, "caption", caption)
+        let _ = r.put("points", gasho.json.Value.Arr(move points))
+        ranges.push(obj_value(move r))
+    }
+    let body: Map<str, gasho.json.Value> = Map.new()
+    put_str(mut body, "unit", unit)
+    let _ = body.put("channels", gasho.json.Value.Arr(move channels))
+    let _ = body.put("ranges", gasho.json.Value.Arr(move ranges))
+    .Some(move body)
+}
+
+/// The currency of the block (ISO 4217), and an error where it is not one.
+priv fn block_currency(o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<str> {
+    let v = o.get_cloned_str("currency")
+    let currency: Option<str> = .None
+    if v is .Some(x) {
+        if x.as_str() is .Some(s) {
+            if is_currency(s) { currency = .Some(s.clone()) }
+        }
+    }
+    if v.is_some() && currency.is_none() { c.err("currency", "ISO 4217 の 3 文字（JPY・USD）で書きます") }
+    currency
+}
+
+priv fn earnings(o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<Map<str, gasho.json.Value>> {
+    let currency = block_currency(o, mut c)
+    let good_when = c.one_of(o, "goodWhen", "", ["up", "down"])
+    if good_when.is_none() { warn_bad_title(mut c, o, "金額") }
+    let list = match c.list(o, "periods", "", 1u64) { .Some(l) => move l, .None => { return .None } }
+    let periods: Vec<gasho.json.Value> = []
+    for i in 0..list.len() {
+        let p = at_i("periods", i)
+        let raw: Map<str, gasho.json.Value> = match list[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "オブジェクトで書きます")
+                periods.push(gasho.json.Value.Null)
+                continue
+            }
+        }
+        let id = c.text(raw, "id", p, true)
+        let label = c.text(raw, "label", p, true)
+        let comparison = c.text(raw, "comparison", p, false)
+        let previous = c.num(raw, "previous", p, false)
+        let trend = c.numbers(raw, "trend", p, 2u64)
+        if trend.is_none() { c.err(at(p, "trend"), "推移の数の配列が要ります") }
+        let trend_labels = c.texts(raw, "trendLabels", p)
+        if trend is .Some(t) {
+            if trend_labels is .Some(l) {
+                if t.len() != l.len() { c.warn(at(p, "trendLabels"), "trend と同じ数にします") }
+            }
+        }
+        let sources_opt = c.list(raw, "sources", p, 1u64)
+        if sources_opt is .Some(s) {
+            if s.len() > MAX_SERIES { c.err(at(p, "sources"), TOO_MANY) }
+        }
+        let sources_raw: Vec<gasho.json.Value> = match move sources_opt { .Some(l) => move l, .None => [] }
+        let sources: Vec<gasho.json.Value> = []
+        for j in 0..sources_raw.len() {
+            let sp = at_i(at(p, "sources"), j)
+            let s: Map<str, gasho.json.Value> = match sources_raw[j].clone() {
+                .Obj(m) => move m
+                _ => {
+                    c.err(sp, "{ \"id\", \"label\", \"amount\" } で書きます")
+                    sources.push(gasho.json.Value.Null)
+                    continue
+                }
+            }
+            let amount = c.num(s, "amount", sp, true)
+            if amount is .Some(a) {
+                if a < 0.0 { c.err(at(sp, "amount"), "0 以上で書きます") }
+            }
+            c.points += 1u64
+            let sid = c.text(s, "id", sp, true)
+            let slabel = c.text(s, "label", sp, true)
+            let change = c.num(s, "change", sp, false)
+            let m: Map<str, gasho.json.Value> = Map.new()
+            put_str(mut m, "id", sid)
+            put_str(mut m, "label", slabel)
+            put_num(mut m, "amount", amount)
+            put_num(mut m, "change", change)
+            sources.push(obj_value(move m))
+        }
+        let period: Map<str, gasho.json.Value> = Map.new()
+        put_str(mut period, "id", id)
+        put_str(mut period, "label", label)
+        put_str(mut period, "comparison", comparison)
+        put_num(mut period, "previous", previous)
+        if trend is .Some(t) { let _ = period.put("trend", numbers_value(t)) }
+        if trend_labels is .Some(l) { let _ = period.put("trendLabels", strings_value(l)) }
+        let _ = period.put("sources", gasho.json.Value.Arr(move sources))
+        periods.push(obj_value(move period))
+    }
+    let body: Map<str, gasho.json.Value> = Map.new()
+    put_str(mut body, "currency", currency)
+    put_str(mut body, "goodWhen", good_when)
+    let _ = body.put("periods", gasho.json.Value.Arr(move periods))
+    .Some(move body)
+}
+
+priv fn candlestick(o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<Map<str, gasho.json.Value>> {
+    let symbol = c.text(o, "symbol", "", true)
+    let name = c.text(o, "name", "", false)
+    let exchange = c.text(o, "exchange", "", false)
+    let currency = block_currency(o, mut c)
+    let list = match c.list(o, "bars", "", 2u64) { .Some(l) => move l, .None => { return .None } }
+    let broken: u64 = 0
+    let bars: Vec<Dated> = []
+    for i in 0..list.len() {
+        let p = at_i("bars", i)
+        let raw: Map<str, gasho.json.Value> = match list[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "オブジェクトで書きます")
+                continue
+            }
+        }
+        let dated = is_date(raw.get_cloned_str("time"))
+        if !dated { c.err(at(p, "time"), "YYYY-MM-DD で書きます") }
+        let open = c.num(raw, "open", p, true)
+        let high = c.num(raw, "high", p, true)
+        let low = c.num(raw, "low", p, true)
+        let close = c.num(raw, "close", p, true)
+        let volume = c.num(raw, "volume", p, false)
+        if !dated || open.is_none() || high.is_none() || low.is_none() || close.is_none() { continue }
+        let op = open ?? 0.0
+        let hi = high ?? 0.0
+        let lo = low ?? 0.0
+        let cl = close ?? 0.0
+        let top = if op > cl { op } else { cl }
+        let bottom = if op < cl { op } else { cl }
+        if hi < top || lo > bottom {
+            if broken < 3u64 { c.err(p, "高値が始値・終値より低いか、安値が始値・終値より高くなっています") }
+            broken += 1u64
+        }
+        c.points += 1u64
+        let date = match raw.get_cloned_str("time") { .Some(d) => d.as_str() ?? "".clone(), .None => "".clone() }
+        let bar: Map<str, gasho.json.Value> = Map.new()
+        let _ = bar.put("time", gasho.json.Value.Str(date.clone()))
+        let _ = bar.put("open", n(op))
+        let _ = bar.put("high", n(hi))
+        let _ = bar.put("low", n(lo))
+        let _ = bar.put("close", n(cl))
+        put_num(mut bar, "volume", volume)
+        bars.push(Dated { date: move date, value: obj_value(move bar) })
+    }
+    if broken > 3u64 { c.err("bars", "ほかにも ${broken - 3u64} 本、値の食い違う足があります") }
+    let bars = by_date(move bars, "bars", mut c)
+    let body: Map<str, gasho.json.Value> = Map.new()
+    put_str(mut body, "symbol", symbol)
+    put_str(mut body, "name", name)
+    put_str(mut body, "exchange", exchange)
+    put_str(mut body, "currency", currency)
+    let _ = body.put("bars", dated_values(bars))
+    .Some(move body)
+}
+
+/// The kinds of a table's columns.
+priv fn column_types() -> Vec<str> {
+    ["text", "number", "sparkline", "delta"]
+}
+
+struct Kind {
+    key: str
+    kind: str
+}
+
+priv fn kind_of(kinds: Vec<Kind>, key: str) -> Option<str> {
+    for k in kinds {
+        if k.key == key { return .Some(k.kind.clone()) }
+    }
+    .None
+}
+
+/// A table (the tables of a reply). Its cells are not points: a table is held to its rows, its cells and the size of its
+/// JSON.
+priv fn data_table(o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<Map<str, gasho.json.Value>> {
+    let points = c.points
+    let columns_opt = c.list(o, "columns", "", 1u64)
+    let rows_opt = c.list(o, "rows", "", 1u64)
+    let columns_raw = match move columns_opt { .Some(l) => move l, .None => { return .None } }
+    let rows_raw = match move rows_opt { .Some(l) => move l, .None => { return .None } }
+    if columns_raw.len() > MAX_COLUMNS { c.err("columns", "列は ${MAX_COLUMNS} つまでです") }
+    // The columns' keys, and the kind of those whose kind could be read.
+    let keys: Set<str> = Set.new()
+    let kinds: Vec<Kind> = []
+    let columns: Vec<gasho.json.Value> = []
+    for i in 0..columns_raw.len() {
+        let p = at_i("columns", i)
+        let raw: Map<str, gasho.json.Value> = match columns_raw[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "{ \"key\", \"label\", \"type\" } で書きます")
+                columns.push(gasho.json.Value.Null)
+                continue
+            }
+        }
+        let key = c.text(raw, "key", p, true)
+        let label = c.text(raw, "label", p, true)
+        let twice = false
+        if key is .Some(k) {
+            twice = keys.contains(k)
+            if twice { c.err(at(p, "key"), "key「$k」が重なっています") }
+            keys.insert(k.clone())
+        }
+        let kind = c.one_of(raw, "type", p, column_types())
+        if raw.get_cloned_str("type").is_none() { c.err(at(p, "type"), "${quoted_list(column_types())} のどれかです") }
+        if key is .Some(k) {
+            if kind is .Some(t) {
+                if !twice { kinds.push(Kind { key: k.clone(), kind: t.clone() }) }
+            }
+        }
+        let primary: Option<bool> = match raw.get_cloned_str("primary") {
+            .None => .None
+            .Some(v) => match v.as_bool() {
+                .Some(b) => .Some(b)
+                .None => {
+                    c.err(at(p, "primary"), "true か false で書きます")
+                    .None
+                }
+            }
+        }
+        let t = kind ?? "".clone()
+        // format and goodWhen are checked in every column; one of the right shape in a column that does not use it is
+        // left out.
+        let errors = c.errors.len()
+        let format = c.format(raw, p)
+        if format.is_some() && c.errors.len() == errors && (t == "text" || t == "delta") {
+            c.warn(at(p, "format"), "number・sparkline の列でないので、format は使われません")
+            format = .None
+        }
+        let good_when = c.one_of(raw, "goodWhen", p, ["up", "down", "neither"])
+        if good_when.is_some() && kind.is_some() && t != "delta" {
+            c.warn(at(p, "goodWhen"), "delta の列でないので、goodWhen は使われません")
+            good_when = .None
+        }
+        if t == "delta" && raw.get_cloned_str("goodWhen").is_none() {
+            if label is .Some(l) {
+                if bad_when_up(l) { c.warn(at(p, "goodWhen"), "「$l」は増えると悪い指標に見えます。そうなら \"goodWhen\": \"down\" にします") }
+            }
+        }
+        let col: Map<str, gasho.json.Value> = Map.new()
+        put_str(mut col, "key", key)
+        put_str(mut col, "label", label)
+        put_str(mut col, "type", kind)
+        if primary is .Some(b) { let _ = col.put("primary", gasho.json.Value.Bool(b)) }
+        put(mut col, "format", move format)
+        put_str(mut col, "goodWhen", good_when)
+        columns.push(obj_value(move col))
+    }
+    if rows_raw.len() > MAX_ROWS { c.err("rows", "行は ${MAX_ROWS} までです") }
+    let cells = rows_raw.len() * columns_raw.len()
+    if cells > MAX_CELLS { c.err("rows", "セルが $cells 個あります。${MAX_CELLS} 個までにします") }
+    let rows: Vec<gasho.json.Value> = []
+    for i in 0..rows_raw.len() {
+        let p = at_i("rows", i)
+        let raw: Map<str, gasho.json.Value> = match rows_raw[i].clone() {
+            .Obj(m) => move m
+            _ => {
+                c.err(p, "オブジェクトで書きます")
+                rows.push(gasho.json.Value.Null)
+                continue
+            }
+        }
+        let row: Map<str, gasho.json.Value> = Map.new()
+        for k in kinds {
+            // A cell that is not there (or null) is empty.
+            let v = match raw.get_cloned_str(k.key) {
+                .Some(v) => move v
+                .None => { continue }
+            }
+            if v.is_null() { continue }
+            let cell: Option<gasho.json.Value> = if k.kind == "text" {
+                match v {
+                    .Str(_) | .Int(_) | .UInt(_) | .Float(_) => .Some(v.clone())
+                    _ => {
+                        c.err(at(p, k.key), "文字列か数で書きます")
+                        .None
+                    }
+                }
+            } else if k.kind == "sparkline" {
+                match c.numbers(raw, k.key, p, 2u64) { .Some(t) => .Some(numbers_value(t)), .None => .None }
+            } else {
+                match c.num(raw, k.key, p, false) { .Some(x) => .Some(n(x)), .None => .None }
+            }
+            put(mut row, k.key, move cell)
+        }
+        for k in gasho.js.keys(raw) {
+            if !keys.contains(k) { c.warn(at(p, k), "columns に無い key です（出しません）") }
+        }
+        rows.push(obj_value(move row))
+    }
+    let default_sort: Option<gasho.json.Value> = match o.get_cloned_str("defaultSort") {
+        .None => .None
+        .Some(v) => match move v {
+            .Obj(s) => sort_of(s, keys, kinds, mut c)
+            _ => {
+                c.err("defaultSort", "{ \"key\", \"dir\" } で書きます")
+                .None
+            }
+        }
+    }
+    // The numbers of the sparklines are not points either.
+    c.points = points
+    let body: Map<str, gasho.json.Value> = Map.new()
+    let _ = body.put("columns", gasho.json.Value.Arr(move columns))
+    let _ = body.put("rows", gasho.json.Value.Arr(move rows))
+    put(mut body, "defaultSort", move default_sort)
+    .Some(move body)
+}
+
+priv fn sort_of(s: Map<str, gasho.json.Value>, keys: Set<str>, kinds: Vec<Kind>, mut c: Checker) -> Option<gasho.json.Value> {
+    let key = c.text(s, "key", "defaultSort", true)
+    let dir = c.one_of(s, "dir", "defaultSort", ["asc", "desc"])
+    let k = match key { .Some(k) => k.clone(), .None => { return .None } }
+    if !keys.contains(k) {
+        c.warn("defaultSort.key", "columns に「$k」が無いので、並べ替えずに出します")
+        return .None
+    }
+    if (kind_of(kinds, k) ?? "".clone()) == "sparkline" {
+        c.warn("defaultSort.key", "sparkline の列では並べ替えられません")
+        return .None
+    }
+    let sort = gasho.json.object_new()
+    sort.set_str("key", k)
+    sort.set_str("dir", dir ?? "asc".clone())
+    .Some(move sort)
+}
+
+/// The keys of its own that a component's block may have; None for one that is not there (data-table only with the
+/// tables).
+priv fn own_keys(component: str, table: bool) -> Option<Vec<str>> {
+    if component == "stat-card" { return .Some(["stats"]) }
+    if component == "bar-chart" { return .Some(["variant", "series", "data"]) }
+    if component == "donut-chart" { return .Some(["variant", "centerLabel", "data"]) }
+    if component == "funnel-chart" { return .Some(["stages"]) }
+    if component == "interactive-area-chart" { return .Some(["defaultRange", "goodWhen", "ranges"]) }
+    if component == "activity-heatmap" { return .Some(["unit", "days"]) }
+    if component == "traffic-card" { return .Some(["unit", "channels", "ranges"]) }
+    if component == "earnings" { return .Some(["currency", "goodWhen", "periods"]) }
+    if component == "candlestick-chart" { return .Some(["symbol", "name", "exchange", "currency", "bars"]) }
+    if component == DATA_TABLE && table { return .Some(["columns", "rows", "defaultSort"]) }
+    .None
+}
+
+priv fn check_body(component: str, o: Map<str, gasho.json.Value>, mut c: Checker) -> Option<Map<str, gasho.json.Value>> {
+    if component == "stat-card" {
+        stat_card(o, mut c)
+    } else if component == "bar-chart" {
+        bar_chart(o, mut c)
+    } else if component == "donut-chart" {
+        donut_chart(o, mut c)
+    } else if component == "funnel-chart" {
+        funnel_chart(o, mut c)
+    } else if component == "interactive-area-chart" {
+        area_chart(o, mut c)
+    } else if component == "activity-heatmap" {
+        heatmap(o, mut c)
+    } else if component == "traffic-card" {
+        traffic_card(o, mut c)
+    } else if component == "earnings" {
+        earnings(o, mut c)
+    } else if component == "candlestick-chart" {
+        candlestick(o, mut c)
+    } else {
+        data_table(o, mut c)
+    }
+}
+
+priv fn names(table: bool) -> str {
+    let ids: Vec<str> = []
+    for e in catalog(table) { ids.push(e.id.clone()) }
+    std.text.join(ids, "・")
+}
+
+/// The JSON of a block, from what the agent gave: the JSON itself, or the block with its fence (```gasho-ui … ```).
+pub fn unfence(input: str) -> str {
+    let t = gasho.js.trim(input)
+    if !t.starts_with("```") { return input.clone() }
+    // The fence's first line (its language) goes; so does the closing fence, if there is one.
+    let rest = t["```".len()..t.len()].clone()
+    let b = std.bytes.of_str(rest)
+    let from = rest.len()
+    for i in 0..b.len() {
+        if b[i] == '\n' {
+            from = i + 1
+            break
+        }
+    }
+    let body = gasho.js.trim_end(rest[from..rest.len()].clone())
+    if body.ends_with("```") {
+        gasho.js.trim_end(body[0..body.len() - "```".len()].clone())
+    } else {
+        gasho.js.trim_end(body)
+    }
+}
+
+priv fn failed(move c: Checker, move component: Option<str>) -> CheckResult {
+    let Checker { errors, warnings, points: _ } = move c
+    CheckResult { ok: false, errors: move errors, warnings: move warnings, component: move component, block: .None }
+}
+
+/// `/,\s*[}\]]/.test(input)`.
+priv fn trailing_comma(input: str) -> bool {
+    let b = std.bytes.of_str(input)
+    for i in 0..b.len() {
+        if b[i] == ',' {
+            let rest = gasho.js.trim_start(input[i + 1..input.len()].clone())
+            if rest.starts_with("}") || rest.starts_with("]") { return true }
+        }
+    }
+    false
+}
+
+/// Checks the JSON of a gasho-ui block (checkVisual of check.ts). `table`: whether data-table is a component (the tables
+/// of a reply); without it, it is one that is not there.
+pub fn check_visual(input: str, table: bool) -> CheckResult {
+    let c = Checker { errors: Vec.new(), warnings: Vec.new(), points: 0u64 }
+    if input.len() > MAX_JSON_BYTES {
+        c.err("", "JSON が ${MAX_JSON_BYTES / 1024u64} KB を超えています。点を減らすか、まとめます")
+        return failed(move c, .None)
+    }
+    let parsed: gasho.json.Value = match try gasho.json.parse(input) {
+        .Ok(v) => v.clone()
+        .Err(e) => {
+            let hint = if trailing_comma(input) {
+                "（最後の要素の後ろの「,」を消します）"
+            } else if input.contains("//") || input.contains("/*") {
+                "（JSON にコメントは書けません）"
+            } else {
+                ""
+            }
+            if hint == "" {
+                c.err("", "JSON として読めません：${e.message}")
+            } else {
+                c.err("", "JSON として読めません$hint")
+            }
+            return failed(move c, .None)
+        }
+    }
+    let value: Map<str, gasho.json.Value> = match move parsed {
+        .Obj(m) => move m
+        _ => {
+            c.err("", "JSON のオブジェクト（{ … }）で書きます")
+            return failed(move c, .None)
+        }
+    }
+    let component: str = match value.get_cloned_str("component") { .Some(v) => v.as_str() ?? "".clone(), .None => "".clone() }
+    if component.is_empty() {
+        c.err("component", "部品の名前が要ります（${names(table)}）")
+        return failed(move c, .None)
+    }
+    if not_in_replies(component) is .Some(why) {
+        c.err("component", "$component：$why")
+        return failed(move c, .Some(component.clone()))
+    }
+    let own: Vec<str> = match own_keys(component, table) {
+        .Some(k) => k.clone()
+        .None => {
+            c.err("component", "「$component」という部品はありません（${names(table)}）")
+            return failed(move c, .Some(component.clone()))
+        }
+    }
+    if value.get_cloned_str("v") is .Some(v) {
+        if !(v.as_f64() is .Some(x) && x == 1.0) { c.err("v", "形の版は 1 です") }
+    }
+    let title = c.text(value, "title", "", false)
+    let caption = c.text(value, "caption", "", false)
+    let source = c.text(value, "source", "", false)
+    let format = c.format(value, "")
+    if title.is_none() && component != "candlestick-chart" && component != "stat-card" {
+        c.warn("title", "題（title）を付けると、何の図かが文を読まなくてもわかります")
+    }
+    if source.is_none() { c.warn("source", "数の出どころ（source）を書くと、読む人が確かめられます") }
+    let body = check_body(component, value, mut c)
+    if c.points > MAX_POINTS { c.err("", "点が ${c.points} 個あります。${MAX_POINTS} 個までにします") }
+    // A shape that could not be read (no body) leaves unknown which keys it uses: no warning about them then.
+    if body.is_some() {
+        let known: Vec<str> = ["v", "component", "title", "caption", "source", "format"]
+        for k in gasho.js.keys(value) {
+            if !known.contains(k) && !own.contains(k) { c.warn(k, "この部品では使わない項目です（無視します）") }
+        }
+    }
+    if !c.errors.is_empty() { return failed(move c, .Some(component.clone())) }
+    let body: Map<str, gasho.json.Value> = match move body {
+        .Some(b) => move b
+        .None => { return failed(move c, .Some(component.clone())) }
+    }
+    let spec: Map<str, gasho.json.Value> = Map.new()
+    let _ = spec.put("v", gasho.json.Value.UInt(1u64))
+    let _ = spec.put("component", gasho.json.Value.Str(component.clone()))
+    put_str(mut spec, "title", title)
+    put_str(mut spec, "caption", caption)
+    put_str(mut spec, "source", source)
+    put(mut spec, "format", move format)
+    let keys = body.keys_view()
+    let values = body.values_view()
+    for i in 0..keys.len() {
+        let _ = spec.put(keys[i].clone(), values[i].clone())
+    }
+    let block = to_block(obj_value(move spec))
+    let Checker { errors, warnings, points: _ } = move c
+    CheckResult { ok: true, errors: move errors, warnings: move warnings, component: .Some(move component), block: .Some(move block) }
+}
+
+priv fn leaf(v: gasho.json.Value) -> bool {
+    match v {
+        .Obj(_) | .Arr(_) => false
+        _ => true
+    }
+}
+
+priv fn write_leaf(v: gasho.json.Value, mut out: str) {
+    match v {
+        .Int(i) => out.push(gasho.js.number_to_string(i.to_f64()))
+        .UInt(u) => out.push(gasho.js.number_to_string(u.to_f64()))
+        .Float(f) => out.push(gasho.js.number_to_string(f))
+        .Str(s) => gasho.js.quote(s, mut out)
+        _ => out.push(gasho.js.stringify(v))
+    }
+}
+
+/// The JSON with each leaf (an array or object with no array nor object in it) on one line: short, and easy to read.
+pub fn stringify(value: gasho.json.Value, indent: str) -> str {
+    let out = ""
+    match value {
+        .Arr(a) => {
+            let flat = true
+            for v in a {
+                if !leaf(v) { flat = false }
+            }
+            if flat {
+                out.push("[")
+                for i in 0..a.len() {
+                    if i > 0 { out.push(", ") }
+                    write_leaf(a[i], mut out)
+                }
+                out.push("]")
+            } else {
+                let inner = "$indent  "
+                out.push("[\n")
+                let items: Vec<str> = []
+                for v in a { items.push("$inner${stringify(v, inner)}") }
+                out.push(std.text.join(items, ",\n"))
+                out.push("\n")
+                out.push(indent)
+                out.push("]")
+            }
+        }
+        .Obj(o) => {
+            let keys = gasho.js.keys(o)
+            let flat = true
+            for k in keys {
+                if o.get_cloned_str(k) is .Some(v) {
+                    if !leaf(v) { flat = false }
+                }
+            }
+            if flat {
+                out.push("{ ")
+                for i in 0..keys.len() {
+                    if i > 0 { out.push(", ") }
+                    gasho.js.quote(keys[i], mut out)
+                    out.push(": ")
+                    if o.get_cloned_str(keys[i]) is .Some(v) { write_leaf(v, mut out) }
+                }
+                out.push(" }")
+            } else {
+                let inner = "$indent  "
+                out.push("{\n")
+                let items: Vec<str> = []
+                for k in keys {
+                    let key = ""
+                    gasho.js.quote(k, mut key)
+                    if o.get_cloned_str(k) is .Some(v) { items.push("$inner$key: ${stringify(v, inner)}") }
+                }
+                out.push(std.text.join(items, ",\n"))
+                out.push("\n")
+                out.push(indent)
+                out.push("}")
+            }
+        }
+        _ => write_leaf(value, mut out)
+    }
+    out
+}
+
+/// The block to place in a reply: the JSON in a gasho-ui fence.
+pub fn to_block(spec: gasho.json.Value) -> str {
+    "```${VISUAL_LANG}\n${stringify(spec, "")}\n```"
+}

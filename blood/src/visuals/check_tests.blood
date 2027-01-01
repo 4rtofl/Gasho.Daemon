@@ -1,0 +1,268 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// visual_check against the prototype's results (tests/fixtures/visuals/check.json), each error and warning, and
+// visual_guide (visuals/tests.rs).
+
+namespace gasho.visuals
+
+priv fn joined(given: Vec<str>) -> str {
+    let v: Vec<str> = given.clone()
+    v.sort()
+    let out: Vec<str> = []
+    for x in v {
+        if out.is_empty() || out[out.len() - 1] != x { out.push(x.clone()) }
+    }
+    std.text.join(out, "|")
+}
+
+priv fn paths(list: Vec<Issue>) -> str {
+    let out: Vec<str> = []
+    for i in list { out.push(i.path.clone()) }
+    joined(out)
+}
+
+priv fn messages(list: Vec<Issue>) -> str {
+    let out: Vec<str> = []
+    for i in list { out.push(i.message.clone()) }
+    joined(out)
+}
+
+priv fn fixture_field(f: gasho.json.Value, key: str, field: str) -> str {
+    let out: Vec<str> = []
+    if f.get(key) is .Some(v) {
+        match v {
+            .Arr(a) => {
+                for i in a { out.push(i.str_at(field) ?? "".clone()) }
+            }
+            _ => {}
+        }
+    }
+    joined(out)
+}
+
+priv fn check(json: str) -> CheckResult {
+    check_visual(json, true)
+}
+
+priv fn warned(r: CheckResult) -> str {
+    paths(r.warnings)
+}
+
+priv fn erred(r: CheckResult) -> str {
+    paths(r.errors)
+}
+
+priv fn stat(s: str) -> CheckResult {
+    check("{\"component\":\"stat-card\",\"source\":\"s\",\"stats\":[$s]}")
+}
+
+priv fn first_message(r: CheckResult) -> str {
+    r.errors[0].message.clone()
+}
+
+// Rust: visual_check_gives_what_the_prototype_gives_for_each_of_its_fixtures
+test "visual_check gives what the prototype gives for each of its fixtures" {
+    provide { std.sys.SystemFs, std.mem.Arena } {
+        let file = gasho.util.join(gasho.util.current_dir(), "../daemon/tests/fixtures/visuals/check.json")
+        let text = gasho.fsx.read_text(file) ?? "".clone()
+        let all: Vec<gasho.json.Value> = match try gasho.json.parse(text) {
+            .Ok(v) => match v { .Arr(a) => a.clone(), _ => [] }
+            .Err(_) => []
+        }
+        assert all.len() == 62u64
+        for f in all {
+            let name = f.str_at("name") ?? "".clone()
+            // A fixture checked for a session without the tables of a reply says so ("tables": false).
+            let table = f.bool_at("tables") ?? true
+            let r = check_visual(f.str_at("json") ?? "".clone(), table)
+            if r.ok != (f.bool_at("ok") ?? false) { dbg(name.clone()) }
+            assert r.ok == (f.bool_at("ok") ?? false)
+            if paths(r.errors) != fixture_field(f, "errors", "path") || paths(r.warnings) != fixture_field(f, "warnings", "path") { dbg(name.clone()) }
+            assert paths(r.errors) == fixture_field(f, "errors", "path")
+            assert paths(r.warnings) == fixture_field(f, "warnings", "path")
+            assert (r.component ?? "<none>".clone()) == (f.str_at("component") ?? "<none>".clone())
+            // The same messages, but where JSON.parse's words are quoted.
+            let words = fixture_field(f, "errors", "message")
+            if !(words.starts_with("JSON として読めません") && words.contains("：")) {
+                if messages(r.errors) != words || messages(r.warnings) != fixture_field(f, "warnings", "message") { dbg(name.clone()) }
+                assert messages(r.errors) == words
+                assert messages(r.warnings) == fixture_field(f, "warnings", "message")
+            }
+            // The tidied block, as JSON.stringify writes it.
+            if (r.block ?? "<none>".clone()) != (f.str_at("block") ?? "<none>".clone()) { dbg(name.clone()) }
+            assert (r.block ?? "<none>".clone()) == (f.str_at("block") ?? "<none>".clone())
+        }
+    }
+}
+
+// Rust: visual_check_takes_the_block_with_its_fence_too
+test "visual_check takes the block with its fence too" {
+    let json = "{ \"component\": \"stat-card\", \"source\": \"gh\", \"stats\": [{ \"label\": \"PR\", \"value\": 3 }] }"
+    assert unfence(json) == json
+    assert unfence("```gasho-ui\n$json\n```") == json
+    assert unfence("\n```gasho-ui\n$json\n```\n\n") == json
+    assert unfence("```json\n$json\n") == json
+    let r = check_visual(unfence("```gasho-ui\n$json\n```"), true)
+    assert r.ok
+    assert (r.block ?? "".clone()) == "```gasho-ui\n{\n  \"v\": 1,\n  \"component\": \"stat-card\",\n  \"source\": \"gh\",\n  \"stats\": [\n    { \"label\": \"PR\", \"value\": 3 }\n  ]\n}\n```"
+}
+
+// Rust: visual_check_says_why_json_cannot_be_read
+test "visual_check says why json cannot be read" {
+    let r = check("{ \"component\": \"stat-card\", \"stats\": [1, 2,] }")
+    assert first_message(r) == "JSON として読めません（最後の要素の後ろの「,」を消します）"
+    let r = check("{ // 題\n \"component\": \"stat-card\" }")
+    assert first_message(r) == "JSON として読めません（JSON にコメントは書けません）"
+    let r = check("{ \"component\": ")
+    assert first_message(r).starts_with("JSON として読めません：")
+    for not_object in ["[1]", "\"stat-card\"", "3", "null"] {
+        let r = check(not_object)
+        assert first_message(r) == "JSON のオブジェクト（{ … }）で書きます"
+    }
+    let long = std.text.join(Vec.filled<str>(65536, "a".clone()), "")
+    let r = check("{\"component\":\"stat-card\",\"x\":\"$long\"}")
+    assert first_message(r) == "JSON が 64 KB を超えています。点を減らすか、まとめます"
+}
+
+// Rust: visual_check_refuses_components_that_are_not_there_or_not_for_replies
+test "visual_check refuses components that are not there or not for replies" {
+    let r = check("{\"component\":\"pie\"}")
+    assert erred(r) == "component"
+    assert first_message(r).starts_with("「pie」という部品はありません（stat-card・bar-chart")
+    for id in ["live-line-chart", "pull-to-refresh"] {
+        let r = check("{\"component\":\"$id\"}")
+        assert !r.ok
+        assert first_message(r).starts_with("$id：")
+    }
+    let r = check("{\"title\":\"x\"}")
+    assert first_message(r).starts_with("部品の名前が要ります")
+}
+
+// Rust: visual_check_finds_each_error_of_the_shape
+test "visual_check finds each error of the shape" {
+    let r = stat("{\"value\":1}")
+    assert erred(r) == "stats[0].label" && first_message(r) == "文字列が要ります"
+    let r = stat("{\"label\":\"PR\",\"value\":\"12\"}")
+    assert first_message(r) == "数を文字列で書いています（引用符を外す）"
+    let r = stat("{\"label\":\"PR\",\"value\":\"たくさん\"}")
+    assert first_message(r) == "数で書きます"
+    let r = stat("{\"label\":\" \",\"value\":1}")
+    assert first_message(r) == "空でない文字列で書きます"
+    let r = stat("{\"label\":\"PR\",\"value\":1,\"trend\":[1,\"2\"],\"goodWhen\":\"better\"}")
+    assert erred(r) == joined(["stats[0].trend", "stats[0].goodWhen"])
+    let r = stat("{\"label\":\"PR\",\"value\":1,\"format\":{\"style\":\"money\",\"unit\":\"とても長い単位の名前\",\"currency\":\"yen\",\"compact\":1}}")
+    assert erred(r) == joined(["stats[0].format.style", "stats[0].format.unit", "stats[0].format.currency", "stats[0].format.compact"])
+    let bar = check("{\"component\":\"bar-chart\",\"title\":\"t\",\"source\":\"s\",\"series\":\"feat\",\"data\":[]}")
+    assert erred(bar) == joined(["series", "data"])
+    assert bar.errors.len() == 2u64
+    assert bar.errors[0].message == "配列で書きます" && bar.errors[1].message == "1 個以上要ります"
+    let funnel = check("{\"component\":\"funnel-chart\",\"title\":\"t\",\"source\":\"s\",\"stages\":[{\"label\":\"a\",\"value\":1}]}")
+    assert first_message(funnel) == "2 個以上要ります"
+    let candle = check("{\"component\":\"candlestick-chart\",\"source\":\"s\",\"symbol\":\"X\",\"bars\":[{\"time\":\"2026-12-01\",\"open\":10,\"high\":9,\"low\":8,\"close\":9},{\"time\":\"2026-12-02\",\"open\":10,\"high\":12,\"low\":11,\"close\":11},{\"time\":\"2026-12-03\",\"open\":10,\"high\":9,\"low\":8,\"close\":9},{\"time\":\"2026-12-04\",\"open\":10,\"high\":9,\"low\":8,\"close\":9},{\"time\":\"2026-12-05\",\"open\":10,\"high\":9,\"low\":8,\"close\":9},{\"time\":\"2026/12/06\",\"open\":10,\"high\":12,\"low\":8,\"close\":11}]}")
+    assert erred(candle) == joined(["bars[0]", "bars[1]", "bars[2]", "bars", "bars[5].time"])
+    let more = false
+    for e in candle.errors {
+        if e.message == "ほかにも 2 本、値の食い違う足があります" { more = true }
+    }
+    assert more
+}
+
+// Rust: visual_check_warns_of_each_use_that_is_not_advised
+test "visual_check warns of each use that is not advised" {
+    let r = check("{\"component\":\"donut-chart\",\"data\":[{\"label\":\"a\",\"value\":1},{\"label\":\"b\",\"value\":2}],\"colors\":[\"red\"]}")
+    assert r.ok
+    assert warned(r) == joined(["title", "source", "colors"])
+    let r = check("{\"component\":\"funnel-chart\",\"title\":\"t\",\"source\":\"s\",\"stages\":[{\"label\":\"Issue\",\"value\":10},{\"label\":\"PR\",\"value\":12}]}")
+    assert warned(r) == "stages[1]"
+    assert r.warnings[0].message.starts_with("前の段階（Issue）より多いので")
+    let items: Vec<str> = []
+    for i in 1..7u64 { items.push("{\"label\":\"項目$i\",\"value\":$i}") }
+    let r = check("{\"component\":\"donut-chart\",\"title\":\"t\",\"source\":\"s\",\"data\":[${std.text.join(items, ",")}]}")
+    assert warned(r) == "data"
+    let r = check("{\"component\":\"bar-chart\",\"title\":\"t\",\"source\":\"s\",\"series\":[{\"key\":\"d\",\"label\":\"差\"}],\"data\":[{\"label\":\"a\",\"d\":-1},{\"label\":\"b\"},{\"label\":\"c\",\"d\":1,\"e\":2}]}")
+    assert warned(r) == joined(["data", "data[1].d", "data[2].e"])
+    let r = check("{\"component\":\"stat-card\",\"source\":\"s\",\"stats\":[{\"label\":\"API の COST\",\"value\":3,\"previous\":2}]}")
+    assert warned(r) == "stats[0].goodWhen"
+    let r = check("{\"component\":\"stat-card\",\"source\":\"s\",\"stats\":[{\"label\":\"費用\",\"value\":3}]}")
+    assert r.warnings.is_empty()
+    let r = check("{\"component\":\"earnings\",\"title\":\"月の料金\",\"source\":\"s\",\"periods\":[{\"id\":\"m\",\"label\":\"今月\",\"trend\":[1,2],\"sources\":[{\"id\":\"a\",\"label\":\"A\",\"amount\":3}]}]}")
+    assert warned(r) == "goodWhen"
+    let r = check("{\"component\":\"interactive-area-chart\",\"title\":\"PR\",\"source\":\"s\",\"ranges\":{\"7D\":[{\"date\":\"2026-12-03\",\"value\":3},{\"date\":\"2026-12-01\",\"value\":1},{\"date\":\"2026-12-01\",\"value\":2}]}}")
+    assert r.warnings.len() == 2u64
+    assert r.warnings[0].message == "日付の順に並べ替えました"
+    assert r.warnings[1].message == "同じ日付が 1 個あったので、後のほうを残しました"
+    assert (r.block ?? "".clone()).contains("{ \"date\": \"2026-12-01\", \"value\": 2 },")
+    let r = check("{\"component\":\"activity-heatmap\",\"title\":\"t\",\"source\":\"s\",\"days\":[{\"date\":\"2026-12-01\",\"value\":1}]}")
+    assert warned(r) == joined(["unit", "days"])
+}
+
+// Rust: the_tidied_block_is_written_as_javascript_writes_it
+test "the tidied block is written as javascript writes it" {
+    let r = check("{\"component\":\"bar-chart\",\"title\":\"年ごと\",\"source\":\"s\",\"format\":{},\"series\":[{\"key\":\"b\",\"label\":\"B\"},{\"key\":\"2026\",\"label\":\"今年\"}],\"data\":[{\"label\":\" 東京 \",\"b\":1.50,\"2026\":1e21}]}")
+    assert r.ok
+    let block = r.block ?? "".clone()
+    assert block.contains("\"format\": {  },")
+    assert block.contains("{ \"2026\": 1e+21, \"label\": \"東京\", \"b\": 1.5 }")
+    assert stringify(gasho.json.Value.Arr(Vec.new()), "") == "[]"
+    // An empty array is no leaf, as in check.ts.
+    let o = gasho.json.object_new()
+    o.set("a", gasho.json.Value.Arr(Vec.new()))
+    assert stringify(o, "") == "{\n  \"a\": []\n}"
+}
+
+// Rust: visual_guide_gives_a_component_or_every_one_with_the_shape_and_the_rules
+test "visual_guide gives a component or every one with the shape and the rules" {
+    let all = guide(.None, true)
+    for e in catalog(true) {
+        assert all.contains("### ${e.id}（${e.name}）")
+        assert all.contains(e.shape)
+        assert all.contains(e.when)
+        assert all.contains(e.r#not)
+    }
+    for common in ["\"v\": 1", "\"component\"", "title", "caption", "source", "format", "goodWhen", "64 KB", "2000 個", "8 個", "色は選べない", "確かめた値だけ", "visual_check"] {
+        assert all.contains(common)
+    }
+    for about in ["bar-chart", "Bar Chart", " BAR-CHART "] {
+        let one = guide(.Some(about.clone()), true)
+        assert one.contains("### bar-chart（Bar Chart）")
+        assert !one.contains("### donut-chart")
+        assert one.contains("## 共通の形")
+    }
+    let want = guide(.Some("リポジトリ別の内訳".clone()), true)
+    assert want.starts_with("# 見せたいもの：リポジトリ別の内訳")
+    assert want.contains("### donut-chart") && want.contains("### traffic-card")
+    let live = guide(.Some("live-line-chart".clone()), true)
+    assert live.contains("返答では使えません") && live.contains("interactive-area-chart")
+    assert guide(.Some("  ".clone()), true) == all
+    let rule = gasho.mcp.VISUALS_RULE_TEXT
+    assert rule.contains("visual_guide") && rule.contains("visual_check") && rule.contains("gasho-ui")
+}
+
+// Rust: visual_guide_tells_of_data_table_only_with_the_tables
+test "visual_guide tells of data-table only with the tables" {
+    let on = guide(.None, true)
+    let off = guide(.None, false)
+    assert on.contains("### data-table（Data Table）")
+    assert on.contains("列 8 つ・行 500・セル（行 × 列）2000")
+    assert on.contains("行が少なくても data-table で書く")
+    assert !off.contains("data-table")
+    for e in catalog(true) {
+        if e.id != "data-table" { assert off.contains("### ${e.id}（${e.name}）") }
+    }
+    let asked = guide(.Some("data-table".clone()), false)
+    assert asked.starts_with("# 見せたいもの：data-table") && !asked.contains("### data-table")
+    assert guide(.Some("表".clone()), false).contains("文か Markdown の表で書く")
+    assert guide(.Some("表".clone()), true).contains("表にするものは data-table で書く")
+    let table_rule = gasho.mcp.TABLE_RULE_TEXT
+    assert table_rule.contains("data-table") && table_rule.contains("Markdown")
+    assert !gasho.mcp.VISUALS_RULE_TEXT.contains("data-table")
+
+    let table = "{\"component\":\"data-table\",\"columns\":[{\"key\":\"a\",\"label\":\"A\",\"type\":\"text\"}],\"rows\":[{\"a\":1}]}"
+    let r = check_visual(table, false)
+    assert !r.ok
+    assert erred(r) == "component"
+    assert !first_message(r).contains("・data-table")
+    assert check(table).ok
+}

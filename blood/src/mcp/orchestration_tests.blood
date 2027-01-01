@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the orchestration tools' listing and rule tell a session (orchestration/tests.rs: those about list() and
+// RULE_TEXT alone).
+
+namespace gasho.mcp
+
+priv fn described(tool: u64, path: str) -> str {
+    let cur = orchestration_list()[tool].clone()
+    for k in path.split(".") {
+        cur = cur.get(k.clone()) ?? gasho.json.Value.Null
+    }
+    cur.as_str() ?? gasho.json.write(cur)
+}
+
+priv fn says(text: str, words: Vec<str>) -> bool {
+    for w in words {
+        if !text.contains(w) {
+            dbg(w.clone())
+            return false
+        }
+    }
+    true
+}
+
+priv const TASK: str = "inputSchema.properties.tasks.items.properties"
+
+// Rust: a_session_is_told_when_the_effort_level_is_its_own_to_choose
+test "a session is told when the effort level is its own to choose" {
+    for said in [described(0, "description"), described(1, "$TASK.effort.description"), ORCHESTRATION_RULE_TEXT.clone()] {
+        assert says(said, ["recommended", "固定", "hard"])
+    }
+}
+
+// Rust: a_session_is_told_to_give_the_folder_of_another_repository_and_which_sessions_can
+test "a session is told to give the folder of another repository and which sessions can" {
+    assert ORCHESTRATION_RULE_TEXT.contains("別のリポジトリ")
+    assert says(described(1, "$TASK.folder.description"), ["別のリポジトリ", "絶対パス", "auto", "danger-full-access"])
+}
+
+// Rust: a_session_is_told_that_its_uncommitted_changes_are_not_in_a_worktree_and_where_it_reads_which
+test "a session is told that its uncommitted changes are not in a worktree and where it reads which" {
+    for said in [described(1, "$TASK.isolation.description"), ORCHESTRATION_RULE_TEXT.clone()] {
+        assert says(said, ["コミットしていない変更は入らない", "notIncluded"])
+    }
+}
+
+// Rust: a_session_is_told_how_to_give_its_uncommitted_changes_and_how_to_take_only_what_was_changed_after
+test "a session is told how to give its uncommitted changes and how to take only what was changed after" {
+    for said in [described(1, "$TASK.includeUncommitted.description"), ORCHESTRATION_RULE_TEXT.clone()] {
+        assert says(said, ["base", "マージ", "任せた元のリポジトリ"])
+    }
+    for own in ["このセッションのリポジトリ", "このセッションのフォルダーに"] {
+        assert !ORCHESTRATION_RULE_TEXT.contains(own)
+    }
+    assert says(ORCHESTRATION_RULE_TEXT.clone(), ["includeUncommitted", "git apply"])
+}
+
+// Rust: a_session_is_told_what_a_usage_limit_does_to_the_work_it_gives
+test "a session is told what a usage limit does to the work it gives" {
+    assert says(described(0, "description"), ["利用枠", "limit"])
+    assert says(described(1, "description"), ["利用枠", "rerouted", "limit", "リセット"])
+    assert says(described(2, "description"), ["利用枠", "rerouted"])
+}
+
+// Rust: a_session_goes_on_without_an_answer_and_may_keep_small_work_and_what_it_was_given_as_a_subagent
+test "a session goes on without an answer and may keep small work and what it was given as a subagent" {
+    assert says(ORCHESTRATION_RULE_TEXT.clone(), ["返事を待たずに進めてよい", "小さな作業は、任せない判断でよい", "Subagent は、この 3 つをせず"])
+}
+
+// Rust: a_session_is_told_to_have_the_fixes_of_a_code_review_reviewed_again_before_it_is_done
+test "a session is told to have the fixes of a code review reviewed again before it is done" {
+    assert says(ORCHESTRATION_RULE_TEXT.clone(), ["重大な指摘（High など）を直したら", "直した差分だけを、もう一度コードレビューに任せてから完了とする", "元の指摘と、直した差分の見方", "軽い指摘だけなら、再レビューを省いてよい"])
+}
+
+// Rust: a_session_is_told_to_show_what_is_left_at_the_end_and_to_clean_up_only_when_the_person_says_so
+test "a session is told to show what is left at the end and to clean up only when the person says so" {
+    assert says(ORCHESTRATION_RULE_TEXT.clone(), ["結果をすべて受け取り、取り込みを終えたら", "取り込んだもの・取り込んでいないもの", "残っている worktree・ブランチ・子のセッション", "片付けるかを聞く", "返事があるまで片付けない", "取り込んでいない変更のあるものは、そう伝えて残す"])
+}
+
+// Rust: a_session_is_told_the_commands_that_clean_up_and_when_a_worktree_needs_force
+test "a session is told the commands that clean up and when a worktree needs force" {
+    assert gasho.cli.WORKTREE_USAGE.contains("  worktree remove <")
+    assert gasho.cli.SESSION_USAGE.contains("  session remove <")
+    assert gasho.cli.WORKTREE_USAGE.contains("[--force]")
+    assert says(ORCHESTRATION_RULE_TEXT.clone(), ["gasho-daemon worktree remove <", "gasho-daemon session remove <", "リモートに無いコミット", "取り込んだと確かめたものだけ、--force を付ける", "ブランチは残る", "Codex なら"])
+}
