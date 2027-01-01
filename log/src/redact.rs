@@ -286,7 +286,9 @@ fn user_end(url: &str) -> Option<usize> {
         return Some(at);
     }
     let (_, port) = host.split_once(':')?;
-    if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+    // What comes right after a port may be the line's: "not handed over to http://host:7740: why".
+    let after = port.trim_start_matches(|c: char| c.is_ascii_digit());
+    if after.len() < port.len() && after.chars().all(|c| ":,.;)]}'".contains(c)) {
         return None;
     }
     // After the ":" is no port, but a password with a "/" or a "?" that should have been encoded. With a "?", the "@" is
