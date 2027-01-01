@@ -39,8 +39,8 @@ use super::redraws::Redraws;
 use super::{PartHost, WasmPlugins, ask, data_files, gh_args, messages, run_rules};
 use crate::daemon::plugin_work::RemoveUnused;
 use crate::github::{ExecCode, GitHubAsk, GitHubProxy};
-use crate::util::aside;
-use crate::{log, log_local};
+use crate::log_local;
+use crate::util::write_log_as;
 
 pub const READ_ONLY: &str =
     "GitHub を変える操作（github.write）は、gasho-plugin.json の kind が write のメソッドの中でだけできます。";
@@ -327,18 +327,20 @@ fn said_of(summary: Option<&str>, args: &[String]) -> String {
     }
 }
 
-/// What gasho-daemon's own log says of a write that `said` is told of: which command it is and of which repository, after
-/// what the plugin says, if it says something. The texts it writes (a title, a comment) are not in the log, and what the
-/// plugin says is not in its files.
-fn logged_of(summary: Option<&str>, said: &str, args: &[String], repo: &str) -> String {
+/// Logs a write that `said` is told of: the same on stdout, or, where the plugin says nothing, which command it is and of
+/// which repository. The files of the log have the command either way, and not what the plugin says. The texts it writes (a
+/// title, a comment) are in neither.
+fn log_write(plugin: &str, summary: Option<&str>, said: &str, args: &[String], repo: &str) {
     // What follows `api` is a path or a flag.
     let words = if args.first().is_some_and(|a| a == "api") { 1 } else { 2 };
     let command = args.iter().take(words).map(String::as_str).collect::<Vec<_>>();
     let command = in_short(&format!("gh {}（{repo}）", command.join(" ")), SUMMARY_MAX);
-    if summary.is_some_and(|s| !in_short(s, SUMMARY_MAX).is_empty()) {
-        return format!("{} {command}", aside(said));
-    }
-    command
+    let kept = format!("plugin {plugin}: {command}");
+    let shown = match summary.map(|s| in_short(s, SUMMARY_MAX)) {
+        Some(s) if !s.is_empty() => format!("plugin {plugin}: {said}"),
+        _ => kept.clone(),
+    };
+    write_log_as(None, module_path!(), &shown, &kept);
 }
 
 /// github.write, and write-noted with its `summary`.
@@ -374,8 +376,7 @@ fn write_github(
         // what is refused is not.
         if write.screen || summary.is_some() {
             // Also here: what is written while the Gasho server cannot be reached is not told later.
-            let logged = logged_of(summary.as_deref(), &said, &args, &options.repo);
-            log!("plugin {}: {logged}", ctx.id);
+            log_write(&ctx.id, summary.as_deref(), &said, &args, &options.repo);
             (ctx.send)(DaemonToHub::PluginOperation {
                 plugin: ctx.id.clone(),
                 request_id: Some(write.request.clone()),

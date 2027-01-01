@@ -151,16 +151,21 @@ fn level_of(line: &str) -> Level {
 /// Writes a line of `log!`, from `module`.
 pub fn write_log(level: Option<Level>, module: &str, line: &str) {
     let (shown, kept) = shown_and_kept(line);
-    let level = level.unwrap_or_else(|| level_of(&kept));
+    write_log_as(level, module, &shown, &kept);
+}
+
+/// A line that stdout has as `shown`, and the files in other words, as `kept`.
+pub fn write_log_as(level: Option<Level>, module: &str, shown: &str, kept: &str) {
+    let level = level.unwrap_or_else(|| level_of(kept));
     let from = module.split_once("::").map_or("main", |(_, m)| m);
     #[cfg(test)]
     {
-        LOGGED.lock().unwrap().push(shown.clone());
-        KEPT.lock().unwrap().push((level, from.into(), kept.clone()));
+        LOGGED.lock().unwrap().push(shown.into());
+        KEPT.lock().unwrap().push((level, from.into(), kept.into()));
     }
     match gasho_log::global() {
-        Some(log) => log.write_as(level, from, &kept, &shown),
-        None => print_log(&shown),
+        Some(log) => log.write_as(level, from, kept, shown),
+        None => print_log(shown),
     }
 }
 
