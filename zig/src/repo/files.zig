@@ -96,7 +96,8 @@ pub fn mtimeMs(at: Io.Timestamp) i64 {
     var ms = @as(f64, @floatFromInt(abs / std.time.ns_per_s)) * 1000.0 + @as(f64, @floatFromInt(abs % std.time.ns_per_s)) / 1e6;
     if (ns < 0) ms = -ms;
     // Math.round rounds halves up.
-    return @intFromFloat(@floor(ms + 0.5));
+    // `as i64` saturates: a file system may hold any time.
+    return std.math.lossyCast(i64, @floor(ms + 0.5));
 }
 
 /// Why `rel` cannot name something inside a session's folder, or null. "" is the folder itself.
@@ -1050,4 +1051,9 @@ test "a utf 8 text is told as before with the name of its encoding when asked" {
     try testing.expectEqual(@as(?[]const u8, null), f.encoding);
     try testing.expectEqual(@as(?bool, true), f.binary);
     try testing.expect(f.writable);
+}
+
+test "a time past what fits is the largest" {
+    try testing.expectEqual(@as(i64, std.math.maxInt(i64)), mtimeMs(.{ .nanoseconds = @as(i96, std.math.maxInt(i64)) * std.time.ns_per_s }));
+    try testing.expectEqual(@as(i64, -1), mtimeMs(.{ .nanoseconds = -1_500_000 }));
 }

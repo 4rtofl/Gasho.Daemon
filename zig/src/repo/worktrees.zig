@@ -124,7 +124,8 @@ fn isMainWorktree(g: *Git, top: []const u8) error{ OutOfMemory, Canceled }!?bool
 /// repository's main worktree. Any other folder is refused.
 pub fn removableWorktree(arena: Allocator, io: Io, dir: []const u8, why: *[]const u8) Error!Removable {
     if (!std.fs.path.isAbsolute(dir)) return fail(why, "フォルダーを絶対パスで指定してください。");
-    const real = try realOf(arena, io, dir) orelse return failFmt(arena, why, "フォルダーがありません：{s}", .{dir});
+    const found = try realOf(arena, io, dir) orelse return failFmt(arena, why, "フォルダーがありません：{s}", .{dir});
+    const real = try common.lossy(arena, found);
     const own = try gitmod.worktreeOf(arena, io, real) orelse return fail(why, "このフォルダーは git のリポジトリではありません。");
     if (!std.mem.eql(u8, own.path, real)) return fail(why, "worktree の中のフォルダーは削除できません。worktree のフォルダーそのものを指定してください。");
     var g: Git = .{ .arena = arena, .io = io };
@@ -253,7 +254,8 @@ pub fn addWorktree(arena: Allocator, io: Io, cwd: []const u8, name: []const u8, 
         if (e != error.Failed) return e;
         return failFmt(arena, why, "worktree を作れませんでした：{s}", .{try g.message()});
     };
-    const same = if (inside.len == 0) path else try std.fs.path.join(arena, &.{ path, std.mem.trimEnd(u8, inside, "/") });
+    // PathBuf::join: the separator git ends the prefix with stays, and joining "" ends the path with one.
+    const same = try std.fmt.allocPrint(arena, "{s}/{s}", .{ path, inside });
     const is_dir = if (Dir.cwd().statFile(io, same, .{})) |st| st.kind == .directory else |e| switch (e) {
         error.Canceled => return error.Canceled,
         else => false,
@@ -506,7 +508,8 @@ test "a worktree is added beside the repository on a branch of its own without r
     try r.env.file("repo/draft.txt", "x");
     const w = try addWorktree(a, io, r.repo, "fix-1", null, &why);
     const folder = try r.env.path("repo-worktrees");
-    try testing.expectEqualStrings(try r.env.path("repo-worktrees/fix-1"), w.cwd);
+    // As PathBuf::join with git's empty prefix.
+    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/fix-1/", .{folder}), w.cwd);
     try testing.expectEqualStrings(head, w.base);
     try testing.expectEqualStrings("fix-1", w.worktree.branch.?);
     try testing.expectEqualStrings("fix-1", try r.env.git(w.cwd, &.{ "rev-parse", "--abbrev-ref", "HEAD" }));
@@ -521,7 +524,7 @@ test "a worktree is added beside the repository on a branch of its own without r
     try r.env.file(try std.fs.path.join(a, &.{ inner, "a.txt" }), "a");
     const base = try r.env.commit(w.cwd, "inner");
     const v = try addWorktree(a, io, inner, "fix-2", null, &why);
-    try testing.expectEqualStrings(try std.fs.path.join(a, &.{ folder, "fix-2/crates/a" }), v.cwd);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}/fix-2/crates/a/", .{folder}), v.cwd);
     try testing.expectEqualStrings(base, v.base);
     try testing.expect(try r.env.exists(try std.fs.path.join(a, &.{ v.cwd, "a.txt" })));
 

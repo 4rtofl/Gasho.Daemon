@@ -114,7 +114,8 @@ pub fn worktreeOf(arena: Allocator, io: Io, cwd: []const u8) Io.Cancelable!?p.Se
     };
     const branch = try branchOf(arena, io, cwd);
     const repo = if (std.mem.eql(u8, std.fs.path.basename(shared), ".git")) std.fs.path.dirname(shared) orelse shared else shared;
-    return .{ .path = top, .repo = repo, .branch = branch };
+    // to_string_lossy: what goes to the Gasho server is UTF-8.
+    return .{ .path = top, .repo = common.lossy(arena, repo) catch return null, .branch = branch };
 }
 
 /// The worktrees in `git worktree list --porcelain`, as git recorded their folders. A bare repository and a prunable
@@ -151,7 +152,7 @@ pub fn listWorktrees(arena: Allocator, io: Io, repo: []const u8, env: Env, failu
             error.OutOfMemory => return error.OutOfMemory,
             else => continue,
         };
-        try found.append(arena, .{ .path = top, .branch = w.branch });
+        try found.append(arena, .{ .path = try common.lossy(arena, top), .branch = w.branch });
     }
     return found.items;
 }
@@ -183,7 +184,7 @@ fn readDirSorted(arena: Allocator, io: Io, dir: []const u8) (Allocator.Error || 
             const st = d.statFile(io, entry.name, .{ .follow_symlinks = false }) catch continue;
             kind = st.kind;
         }
-        try out.append(arena, .{ .name = try arena.dupe(u8, entry.name), .kind = kind });
+        try out.append(arena, .{ .name = try common.lossy(arena, try arena.dupe(u8, entry.name)), .kind = kind });
     }
     std.mem.sort(Entry, out.items, {}, Entry.less);
     return out.items;
@@ -336,4 +337,18 @@ test "find repos stops after the folder limit" {
     // The folder searched is the first of the 11.
     try testing.expectEqual(@as(usize, 10), (try findRepos(a, env.io, env.root, 2, 11, 50)).len);
     try testing.expectEqual(@as(usize, 5), (try findRepos(a, env.io, env.root, 2, 400, 5)).len);
+}
+
+test "a repository in a folder whose name is not utf-8 is told as utf-8" {
+    var env = try t.Env.init("gasho-git-");
+    defer env.deinit();
+    const a = env.arena.allocator();
+    const odd = try env.path("r\xff");
+    // Not every file system takes such a name (macOS).
+    Dir.cwd().createDir(env.io, odd, .default_dir) catch return error.SkipZigTest;
+    _ = try env.git(odd, &.{ "init", "-q", "-b", "main" });
+    const w = (try worktreeOf(a, env.io, odd)).?;
+    try testing.expect(std.unicode.utf8ValidateSlice(w.repo) and std.unicode.utf8ValidateSlice(w.path));
+    var failure: util.RunError = .{};
+    for (try listWorktrees(a, env.io, odd, &.{}, &failure)) |x| try testing.expect(std.unicode.utf8ValidateSlice(x.path));
 }

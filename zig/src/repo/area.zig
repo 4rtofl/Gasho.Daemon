@@ -660,12 +660,13 @@ pub fn init(d: *Daemon) !void {
     });
 }
 
-/// Starts its background tasks (into d.tasks) before the Hub connects.
+/// Reads the folders and the registered repositories before the Hub connects, so that the first capabilities and
+/// `repos` have them (as daemon.rs does), and starts its background tasks (into d.tasks).
 pub fn start(d: *Daemon) !void {
     const s = d.repo.service.?;
-    try d.tasks.concurrent(d.io, Service.refreshFolders, .{s});
+    try s.refreshFolders();
     try task.every(d.io, &d.tasks, folders_refresh, Service.refreshFolders, .{s});
-    try d.tasks.concurrent(d.io, Service.readRegistered, .{s});
+    try s.readRegistered();
     try task.every(d.io, &d.tasks, registered_refresh, Service.periodicTask, .{s});
 }
 

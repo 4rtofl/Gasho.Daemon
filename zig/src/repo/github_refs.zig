@@ -478,7 +478,7 @@ fn checksOf(rollup: json.Value) ?p.GitHubRefItemChecks {
     const state = member(rollup, "state");
     return .{
         .state = if (failed > 0 or is(state, "FAILURE") or is(state, "ERROR")) .failure else if (going > 0) .pending else .success,
-        .done = total - going,
+        .done = total -| going,
         .total = total,
     };
 }
