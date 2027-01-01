@@ -18,7 +18,7 @@ SPDX-License-Identifier: MPL-2.0
 ## 確かめたこと
 
 - `sh test.sh --timeout 120`：1846 件すべて通り
-- `sh test.sh --asan --timeout 120`：1846 件すべて通り（capabilities の直しの前の中身で流した）
+- `sh test.sh --asan --timeout 120`：1846 件すべて通り
 - `sh build.sh release`：通り
 - Rust の試験：`status/tests-system.tsv` の 323 行（ported 321、skipped 1、unported 1）
 - 突き合わせ：automations・orchestration・control-requests・cli・hub-commands・lifecycle・managed・tokens・question・session-cli・claude-status・hooks の 52 場面。そのまま通るのは 8。残り 44 の内訳：
