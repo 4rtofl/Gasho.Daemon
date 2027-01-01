@@ -372,7 +372,9 @@ pub const Daemon = struct {
                 found.codex = .{ .status = x.status, .version = if (x.version) |v| try a.dupe(u8, v) else null };
             }
             c.agents = found;
-            if (d.models) |models| {
+            // The names read from a /model picker since the start, else those of models.json at the start.
+            const read = if (d.session.launched) |l| try l.names.current(d.io, a) else null;
+            if (read orelse d.models) |models| {
                 const pro = if (c.claude_subscription_type) |t| std.mem.eql(u8, t, "pro") else false;
                 var list: std.ArrayList(protocol.ModelOption) = .empty;
                 for (models.options) |o| if (!(pro and std.mem.eql(u8, o.id, "fable"))) try list.append(a, o);

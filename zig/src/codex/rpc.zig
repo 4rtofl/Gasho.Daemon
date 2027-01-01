@@ -97,6 +97,9 @@ pub const Rpc = struct {
     handler: Handler,
     /// The requests queued so far.
     sent: std.atomic.Value(u32) = .init(0),
+    /// The count of requests at which the reads made on connecting are queued too. Inputs that waited for the
+    /// connection are sent after them, as in the Rust version.
+    reads_queued: std.atomic.Value(u32) = .init(0),
     out_mutex: Io.Mutex = .init,
     out_cond: Io.Condition = .init,
     out: std.ArrayList(Out) = .empty,

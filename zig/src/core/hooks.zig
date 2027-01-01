@@ -898,6 +898,9 @@ pub const Server = struct {
         h.reply.abandon();
         if (h.done) |d| d.call(d.ctx, io, !replied);
         if (!replied) return false;
+        // One let go with no decision was let go while another hook was taken: that one is answered first, as in the
+        // Rust version, where the task waiting here runs after the one that let it go.
+        if (said == null or said.?.len == 0) try io.sleep(.fromMilliseconds(5), .awake);
         try writeAnswer(req.server.out, io, .ok, true, said orelse "", !keep);
         return keep;
     }

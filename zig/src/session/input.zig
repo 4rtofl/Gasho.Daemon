@@ -1930,6 +1930,16 @@ fn probeModelsWhenStale(l: *Launched, a: Allocator, unanswered: []const []const 
             });
         }
     }
+    // Not one of an API connection: its picker names other models.
+    if (accounts_area.of(l.d)) |x| for (candidates.items) |*c| {
+        const account = account: {
+            l.lock();
+            defer l.unlock();
+            const m = l.managed.find(c.session_id) orelse break :account null;
+            break :account if (m.account) |id| try a.dupe(u8, id) else null;
+        };
+        if (account) |id| c.api = x.isApi(id);
+    };
     for (candidates.items) |*c| {
         if (try l.c.info(a, c.session_id)) |info| c.idle = info.status == .idle;
     }

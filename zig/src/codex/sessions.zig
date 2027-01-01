@@ -2287,6 +2287,9 @@ pub const CodexSessions = struct {
                 threads.append(a, .{ .id = a.dupe(u8, t.id) catch oom(), .serial = t.serial }) catch oom();
             }
         }
+        // After the read of the limits, which follows the first request made on the connection.
+        const models_after = limits_after + @as(u32, @intCast(@max(threads.items.len, 1)));
+        rpc.reads_queued.store(models_after + 1, .seq_cst);
         {
             var resumes: Io.Group = .init;
             defer resumes.cancel(s.io);
@@ -2300,8 +2303,6 @@ pub const CodexSessions = struct {
         s.changed();
         {
             const theirs = rpc.ref();
-            // After the read of the limits, which follows the first request made on the connection.
-            const models_after = limits_after + @as(u32, @intCast(@max(threads.items.len, 1)));
             if (!s.spawn(readModelsTask, .{ s, theirs, models_after })) theirs.unref();
         }
         return rpc;
@@ -3474,9 +3475,22 @@ pub const CodexSessions = struct {
         var arena = s.scratch();
         defer arena.deinit();
         const a = arena.allocator();
+        if (s.connectionOf(id, serial)) |rpc| {
+            defer rpc.unref();
+            try rpc.awaitSent(rpc.reads_queued.load(.seq_cst));
+        }
         const sent = try s.flush(a, id, serial);
         if (sent.refused) |e| s.event(id, serial, "StopFailure", summaryOf(a, e), null);
         s.changed();
+    }
+
+    /// The connection the thread's inputs go out on, referenced.
+    fn connectionOf(s: *CodexSessions, id: []const u8, serial: u64) ?*Rpc {
+        s.lock();
+        defer s.unlock();
+        const t = s.inner.thread(id, serial) orelse return null;
+        const rpc = s.inner.rpcOf(t.account) orelse return null;
+        return rpc.ref();
     }
 
     // ---- the conversation ----
