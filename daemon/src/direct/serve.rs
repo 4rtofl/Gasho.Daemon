@@ -7,6 +7,7 @@
 // (/media/), and, of its own, to register this machine with a Gasho server (/api/direct/register). Who is let in was
 // decided before: nothing here asks for a registration code or a cookie.
 use std::convert::Infallible;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -293,7 +294,7 @@ async fn media(direct: Arc<Direct>, req: Request<()>) -> Answer {
         return plain(StatusCode::NOT_FOUND, "not found");
     };
     let file = query(&req, "path").unwrap_or_default();
-    if !file.starts_with('/') {
+    if !Path::new(&file).is_absolute() {
         return plain(StatusCode::BAD_REQUEST, "パスの指定が正しくありません。");
     }
     if !direct.is_machine(&machine) {
@@ -355,7 +356,8 @@ async fn media(direct: Arc<Direct>, req: Request<()>) -> Answer {
     if let Some((from, to)) = part {
         put(&mut res, header::CONTENT_RANGE, &format!("bytes {from}-{to}/{size}"));
     }
-    let name: String = url::form_urlencoded::byte_serialize(file.rsplit('/').next().unwrap_or_default().as_bytes())
+    let name = Path::new(&file).file_name().unwrap_or_default().to_string_lossy();
+    let name: String = url::form_urlencoded::byte_serialize(name.as_bytes())
         .collect::<String>()
         .replace('+', "%20");
     let disposition = if shown { "inline" } else { "attachment" };
