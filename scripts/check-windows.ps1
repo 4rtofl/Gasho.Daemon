@@ -103,7 +103,7 @@ try {
 
     '--- 3 signed out and in again'
     Processes | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    Wait-For 'the end of gasho-daemon' { (Processes).Count -eq 0 }
+    Wait-For 'the end of gasho-daemon' { @(Processes).Count -eq 0 }
     if (Answers) { Fail 'something answers with every process of gasho-daemon ended' }
     (New-Object -ComObject WScript.Shell).Run($starts, 0, $false) | Out-Null
     Wait-For 'the service, from the command of the registry' { Answers }
@@ -114,8 +114,8 @@ try {
     & $bin session launch --cwd $folder --name win --prompt hello
     if ($LASTEXITCODE -ne 0) { Fail 'session launch failed' }
     function Terminal { @(Processes | Where-Object Name -EQ 'gasho-terminal-host.exe') }
-    Wait-For 'the terminal of the session' { (Terminal).Count -eq 1 }
-    $terminal = (Terminal)[0].ProcessId
+    Wait-For 'the terminal of the session' { @(Terminal).Count -eq 1 }
+    $terminal = @(Terminal)[0].ProcessId
     function Goes-On {
         Wait-For 'the service' { Answers }
         if (-not (Get-Process -Id $terminal -ErrorAction SilentlyContinue)) { Fail 'the terminal of the session ended' }
@@ -167,12 +167,12 @@ try {
     if (-not (Registered)) { Fail 'uninstall took the start away and refused' }
     & $bin session remove win
     if ($LASTEXITCODE -ne 0) { Fail 'session remove failed' }
-    Wait-For 'the end of the terminal' { (Terminal).Count -eq 0 }
+    Wait-For 'the end of the terminal' { @(Terminal).Count -eq 0 }
     & $bin uninstall
     if ($LASTEXITCODE -ne 0) { Fail "uninstall ended with $LASTEXITCODE" }
     if (Registered) { Fail 'the sign-in still starts gasho-daemon' }
     if (OnPath) { Fail 'the PATH still has gasho-daemon' }
-    if ((Processes).Count) { Fail 'a process of gasho-daemon is left' }
+    if (@(Processes).Count) { Fail 'a process of gasho-daemon is left' }
     if (Test-Path $root) { Fail "$root is left: $((Get-ChildItem -Recurse -Name $root) -join ', ')" }
     if (-not (Test-Path (Join-Path $state 'daemon.json'))) { Fail 'the registration is gone' }
     "✓ gasho-daemon ${From}: installed, started as the sign-in does, updated to $To and back, and taken away"

@@ -410,6 +410,12 @@ impl Drop for Machine {
                 process::signal(pid as i32, process::SIGKILL);
             }
         }
+        // And the server of Codex, which goes on without its sessions.
+        for p in processes_of(&self.home) {
+            if let Some(pid) = p.split(' ').next().and_then(|p| p.parse().ok()) {
+                process::signal(pid, process::SIGKILL);
+            }
+        }
         let _ = std::fs::remove_dir_all(&self.home);
     }
 }
@@ -540,9 +546,7 @@ fn the_files_and_the_history_of_a_folder_with_spaces_and_japanese_are_shown() {
     }
     let g = hub.ask(json!({ "type": "git.graph.get", "sessionId": id }));
     assert_eq!(g["graph"]["commits"][0]["subject"], "はじめの一歩", "{g}");
-    until("the branch of the session", || {
-        (hub.session(&id)?["gitBranch"] == "main").then_some(())
-    });
+    assert_eq!(g["graph"]["head"], "main", "{g}");
 }
 
 /// Opens a terminal in the session's folder, once what is typed is taken.
