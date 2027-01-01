@@ -1197,6 +1197,12 @@ pub fn pieces(arena: Allocator, text: []const u8) Allocator.Error![]const []cons
     return out.items;
 }
 
+/// A sleep as Rust's mocks of Codex and Antigravity wait (tokio's timer): it ends at the next tick of a millisecond
+/// after `d`, so a turn of many pieces takes as long as theirs.
+pub fn timerSleep(io: std.Io, d: std.Io.Duration) std.Io.Cancelable!void {
+    try io.sleep(.fromNanoseconds(d.nanoseconds + std.time.ns_per_ms), .awake);
+}
+
 /// How long the mocks wait between two steps or pieces: GASHO_MOCK_AGENTS_DELAY_MS, else 150 ms; no wait in tests.
 pub fn pace() Io.Duration {
     if (builtin.is_test) return .zero;

@@ -1181,7 +1181,7 @@ pub const Server = struct {
     /// their items end, as Codex ends them once their turn has ended.
     fn endBackground(s: *Server, a: Allocator, thread: []const u8, turn_id: []const u8, cwd: []const u8, left: []const Left) !void {
         for (left) |x| {
-            try s.io.sleep(scenario.backgroundTime(), .awake);
+            try scenario.timerSleep(s.io, scenario.backgroundTime());
             _ = try s.update(a, thread, .{ .ended = .{ .turn = turn_id, .item = x.id, .output = x.background.output } });
             const done = try commandItem(a, x.id, x.background.command, cwd, x.background.output, "completed");
             try s.notify(a, "item/completed", .{ .threadId = thread, .turnId = turn_id, .item = done });
@@ -1258,7 +1258,7 @@ const Work = struct {
         // The commands left running in the background.
         var left: std.ArrayList(Left) = .empty;
         steps: for (reply.steps) |step| {
-            try io.sleep(pace, .awake);
+            try scenario.timerSleep(io, pace);
             if (cancel.load(.seq_cst)) {
                 outcome = .interrupted;
                 break;
@@ -1271,7 +1271,7 @@ const Work = struct {
                     try w.item("item/started", try json.from(a, .{ .type = "agentMessage", .id = id, .text = "" }));
                     for (try scenario.pieces(a, text)) |piece| {
                         try s.notify(a, "item/agentMessage/delta", .{ .threadId = thread, .turnId = turn_id, .itemId = id, .delta = piece });
-                        try io.sleep(.fromNanoseconds(@divTrunc(pace.nanoseconds, 3)), .awake);
+                        try scenario.timerSleep(io, .fromNanoseconds(@divTrunc(pace.nanoseconds, 3)));
                     }
                     try w.turn.events.append(a, .{ .text = .{ .id = id, .text = text } });
                     try w.completed();

@@ -765,7 +765,7 @@ const Agent = struct {
         var answer: ?[]const u8 = null;
         var giving: orchestration.Giving = .init(a);
         steps: for (reply_to.steps) |step| {
-            try io.sleep(pace, .awake);
+            try scenario.timerSleep(io, pace);
             if (p.run.load(.seq_cst) != .run) break;
             const id = try w.nextId();
             switch (step) {
@@ -774,7 +774,7 @@ const Agent = struct {
                     const text = try g.switches(session).told(a, told);
                     for (try scenario.pieces(a, text)) |piece| {
                         try g.update(a, session, .{ .sessionUpdate = "agent_message_chunk", .content = .{ .type = "text", .text = piece } });
-                        try io.sleep(.fromNanoseconds(@divTrunc(pace.nanoseconds, 3)), .awake);
+                        try scenario.timerSleep(io, .fromNanoseconds(@divTrunc(pace.nanoseconds, 3)));
                     }
                     try w.turn.events.append(a, .{ .text = .{ .id = id, .text = text } });
                 },
