@@ -7,14 +7,13 @@
 // gasho-daemon, started by `codex app-server daemon start`, which says where its socket is. It runs on when gasho-daemon
 // ends, with its turns, and the gasho-daemon that starts next stops it once it is not used (StartedServers).
 use std::collections::BTreeMap;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use gasho_os::unix_socket::UnixStream;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::net::UnixStream;
 
 use crate::codex_rpc::reachable;
 use crate::log;
@@ -183,7 +182,7 @@ impl StartedServer {
                 let Ok(stream) = UnixStream::connect(reachable(&self.socket)).await else {
                     return false;
                 };
-                let Some(pid) = stream.peer_cred().ok().and_then(|c| c.pid()) else {
+                let Some(pid) = stream_pid(&stream) else {
                     return false;
                 };
                 std::fs::read_to_string(format!("/proc/{pid}/cgroup")).is_ok_and(|c| in_scope(&c, scope))
@@ -199,14 +198,23 @@ fn in_scope(cgroup: &str, scope: &str) -> bool {
     cgroup.lines().any(|l| l.ends_with(&end))
 }
 
-/// What tells the file of the socket `socket` from one made there later: its inode, which may be used again, and when
-/// it was made.
-fn socket_file(socket: &str) -> Option<String> {
-    let m = std::fs::metadata(socket).ok()?;
-    Some(format!("{}-{}.{:09}", m.ino(), m.mtime(), m.mtime_nsec()))
+/// The process that listens where `stream` is connected to. Asked only of one in a scope, which Windows has none of.
+#[cfg(unix)]
+fn stream_pid(stream: &UnixStream) -> Option<i32> {
+    stream.peer_cred().ok()?.pid()
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+fn stream_pid(_: &UnixStream) -> Option<i32> {
+    None
+}
+
+/// What tells the file of the socket `socket` from one made there later.
+fn socket_file(socket: &str) -> Option<String> {
+    gasho_os::fs::mark_of(std::path::Path::new(socket))
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

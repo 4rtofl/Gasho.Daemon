@@ -1391,5 +1391,5 @@ pub(super) fn failed(e: &str) -> gasho_protocol::CommandResult {
     error(e)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -11,6 +11,7 @@ description = "Runs the hub parts of Gasho's plugins of plugin API 2 (WebAssembl
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+gasho-os = { path = "../os", features = ["tokio"] }
 gasho-protocol = { path = "../protocol" }
 gasho-wasm-host = { path = "../wasm-host" }
 indexmap = "2"

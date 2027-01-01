@@ -28,7 +28,7 @@ use crate::js;
 use crate::log;
 use crate::plan_usage::{Ask, run_claude};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 /// How many bare `#number` items one `github.refs.resolve` may ask at most.

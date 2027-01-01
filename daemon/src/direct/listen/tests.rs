@@ -2,16 +2,14 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 
 use super::*;
 
 /// Answers each connection let in with a word.
-async fn open(file: &std::path::Path, owner: u32) -> Listening {
+async fn open(file: &std::path::Path, owner: User) -> Listening {
     listen(file, owner, |mut c| {
         tokio::spawn(async move {
             let _ = c.write_all(b"hello").await;
@@ -22,7 +20,7 @@ async fn open(file: &std::path::Path, owner: u32) -> Listening {
 }
 
 async fn told(file: &std::path::Path) -> String {
-    let mut c = UnixStream::connect(file).await.unwrap();
+    let mut c = LocalStream::connect(file).await.unwrap();
     let mut text = String::new();
     // Cut off, it may be told so as an error.
     let read = tokio::time::timeout(Duration::from_secs(10), c.read_to_string(&mut text)).await;
@@ -30,9 +28,12 @@ async fn told(file: &std::path::Path) -> String {
     text
 }
 
-// 4rtofl/Gasho.Daemon#615, 3: a test has one user, so the other is the one the way is opened for.
+// 4rtofl/Gasho.Daemon#615, 3: a test has one user, so the other is the one the way is opened for. On Windows, CI has
+// another user: tests/windows.rs.
+#[cfg(unix)]
 #[tokio::test]
 async fn another_user_of_the_machine_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let own = dir.path().join("own.sock");
     let _own = open(&own, own_user()).await;
@@ -59,7 +60,7 @@ async fn a_way_closed_takes_its_socket_away_and_one_left_behind_is_replaced() {
     assert!(!file.exists());
 
     // As a gasho-daemon that was killed leaves it.
-    drop(std::os::unix::net::UnixListener::bind(&file).unwrap());
+    drop(blocking::LocalListener::bind(&file).unwrap());
     assert!(file.exists());
     let _way = open(&file, own_user()).await;
     assert_eq!(told(&file).await, "hello");

@@ -34,11 +34,11 @@
 // AGY_CLI_FORCE_FILE_TOKEN_STORAGE, so that it keeps the login in that file rather than in the OS's keyring (the
 // Keychain, the Secret Service), which is one for every HOME.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gasho_os::fs::OpenPrivate;
 use gasho_protocol::{
     AccountLogin, AgentAccount, AgentAccountApi, AgentAccounts, AgentKind, AgentStatus, CatalogModel, Int,
     MachineAccounts,
@@ -61,7 +61,7 @@ mod memory;
 mod merge;
 mod pty;
 mod stdio_rpc;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 pub use api::{ApiConn, OTHER_LOGINS, is_api_env, key_of};
@@ -507,7 +507,7 @@ pub fn link_shared(home: &Path, dir: &Path, own: &[&str]) -> std::io::Result<()>
         if std::fs::symlink_metadata(&link).is_ok() {
             continue;
         }
-        std::os::unix::fs::symlink(entry.path(), &link)?;
+        gasho_os::fs::link(&entry.path(), &link)?;
     }
     for entry in std::fs::read_dir(dir)?.flatten() {
         let path = entry.path();
@@ -515,7 +515,7 @@ pub fn link_shared(home: &Path, dir: &Path, own: &[&str]) -> std::io::Result<()>
             continue;
         };
         if target.starts_with(home) && std::fs::metadata(&path).is_err() {
-            let _ = std::fs::remove_file(&path);
+            let _ = gasho_os::fs::remove_link(&path);
         }
     }
     Ok(())
@@ -878,7 +878,7 @@ impl Accounts {
                 // Where Claude Code never ran with "home", it would make these in the account's folder instead of "home"'s.
                 for name in CLAUDE_READ {
                     let shared = self.home_dir(agent).join(name);
-                    if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&shared) {
+                    if let Err(e) = gasho_os::fs::create_private_dir_all(&shared) {
                         log!("cannot make {} {e}", shared.display());
                     }
                 }
@@ -918,7 +918,7 @@ impl Accounts {
         let home = self.home_dir(agent);
         for (level, own) in agent.levels() {
             let here = dir.join(level);
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&here)?;
+            gasho_os::fs::create_private_dir_all(&here)?;
             link_shared(&home.join(level), &here, own)?;
         }
         Ok(())
@@ -1327,12 +1327,12 @@ impl Accounts {
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .mode(0o600)
+                .private()
                 .open(&tmp)
                 .await?;
             f.write_all(format!("{text}\n").as_bytes()).await?;
             // One left by an older gasho-daemon keeps its mode when opened.
-            tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await
+            gasho_os::fs::make_private(&tmp)
         };
         written
             .await
@@ -1529,7 +1529,7 @@ impl Accounts {
         let dir = self.dir(Agent::Claude, &id);
         let key_file = self.key_file(&id);
         let made = (|| {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+            gasho_os::fs::create_private_dir_all(&dir)?;
             // Claude Code asks a folder without it to go through its first start (the theme, the login): also where
             // "home" never did.
             crate::terminal::write_private(&dir.join(".claude.json"), "{\"hasCompletedOnboarding\":true}\n")?;
@@ -1598,14 +1598,10 @@ impl Accounts {
         }
         let id = random_uuid();
         let dir = self.dir(agent, &id);
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| {
-                log!("cannot make {} {e}", dir.display());
-                "アカウントのフォルダーを作れませんでした。".to_string()
-            })?;
+        gasho_os::fs::create_private_dir_all(&dir).map_err(|e| {
+            log!("cannot make {} {e}", dir.display());
+            "アカウントのフォルダーを作れませんでした。".to_string()
+        })?;
         let env = self.env(agent, &id);
         let login_id = random_uuid();
         let started = match agent {

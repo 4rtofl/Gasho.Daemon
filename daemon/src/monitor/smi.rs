@@ -302,5 +302,6 @@ fn ends_with_this_thread(command: &mut tokio::process::Command) {
     }
 }
 
-#[cfg(test)]
+// The stand-ins of nvidia-smi are scripts of sh.
+#[cfg(all(test, unix))]
 pub(crate) mod tests;

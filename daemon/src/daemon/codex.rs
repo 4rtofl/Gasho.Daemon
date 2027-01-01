@@ -822,5 +822,5 @@ fn viewable_image(file: &Path) -> bool {
         || (head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

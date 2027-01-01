@@ -11,7 +11,7 @@
 // go back in the tool's input (updatedInput), as Claude Code's hooks documentation says.
 // A question or a permission dialog that gasho-daemon holds no hook for is shown from the transcript instead, and
 // which call a dialog on the screen is about is told from what it shows.
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 use std::sync::LazyLock;
 
 use gasho_protocol::{
@@ -353,14 +353,14 @@ fn shown_paths(file: &str, cwd: Option<&str>) -> Vec<String> {
     if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
         let rel = relative(Path::new(cwd), Path::new(file));
         let rel = rel.to_string_lossy();
-        if !rel.is_empty() && !rel.starts_with("..") && !rel.starts_with('/') {
+        if !rel.is_empty() && !rel.starts_with("..") && !Path::new(rel.as_ref()).is_absolute() {
             out.push(rel.into_owned());
         }
     }
     let home = home_dir();
     let home = home.to_string_lossy();
-    if let Some(rest) = file.strip_prefix(&format!("{home}/")) {
-        out.push(format!("~/{rest}"));
+    if let Some(rest) = file.strip_prefix(&format!("{home}{MAIN_SEPARATOR}")) {
+        out.push(format!("~{MAIN_SEPARATOR}{rest}"));
     }
     out
 }

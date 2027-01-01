@@ -54,7 +54,7 @@ impl Monitor {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn read_with(&self, source: Source) {
         assert!(self.source.set(source).is_ok(), "it has read already");
     }
@@ -223,5 +223,6 @@ impl Daemon {
     }
 }
 
-#[cfg(test)]
+// With the stand-ins of nvidia-smi, which are scripts of sh. tests/windows.rs has Windows'.
+#[cfg(all(test, unix))]
 mod tests;

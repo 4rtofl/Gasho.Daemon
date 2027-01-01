@@ -5,6 +5,7 @@
 // The notifications made of the hooks for the screens connected directly, as the Gasho server makes them (Gasho.Hub's
 // go/internal/relay/notify.go): which ones there are, in what words, and which are left out.
 use std::collections::HashMap;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -23,7 +24,9 @@ fn label(session: &Value, session_id: &str) -> String {
         return name.into();
     }
     match non_empty(session, "cwd") {
-        Some(cwd) => cwd.rsplit('/').find(|p| !p.is_empty()).unwrap_or(cwd).into(),
+        Some(cwd) => Path::new(cwd)
+            .file_name()
+            .map_or(cwd.into(), |n| n.to_string_lossy().into()),
         None => session_id.chars().take(8).collect(),
     }
 }

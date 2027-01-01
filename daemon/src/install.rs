@@ -49,10 +49,15 @@ pub struct Layout {
     pub service_copy: PathBuf,
 }
 
-/// The layout under GASHO_DAEMON_HOME, else under $XDG_DATA_HOME/gasho/daemon (~/.local/share/gasho/daemon).
+/// The layout under GASHO_DAEMON_HOME, else under $XDG_DATA_HOME/gasho/daemon (~/.local/share/gasho/daemon); on Windows
+/// under %LOCALAPPDATA%\\gasho\\daemon, which no other machine of the user's gets.
 pub fn layout_of() -> Layout {
     let root = match std::env::var("GASHO_DAEMON_HOME") {
         Ok(r) if !r.is_empty() => PathBuf::from(r),
+        _ if cfg!(windows) => std::env::var_os("LOCALAPPDATA")
+            .map_or_else(|| home_dir().join("AppData").join("Local"), PathBuf::from)
+            .join("gasho")
+            .join("daemon"),
         _ => match std::env::var("XDG_DATA_HOME") {
             Ok(x) if !x.is_empty() => PathBuf::from(x),
             _ => home_dir().join(".local").join("share"),
@@ -121,17 +126,12 @@ pub const PROGRAM: &str = "gasho-daemon";
 
 /// gasho-daemon in a folder of `versions` (or wherever a release is unpacked).
 pub fn binary_in(dir: &Path) -> PathBuf {
-    dir.join(PROGRAM)
+    dir.join(gasho_os::fs::program_file(PROGRAM))
 }
 
 /// Whether a file may be run (`fs.accessSync(file, X_OK)`).
 pub fn executable(file: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(c) = std::ffi::CString::new(file.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: access(2) with a NUL-terminated path; it only reads.
-    unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
+    gasho_os::fs::can_run(file)
 }
 
 /// What runs the version installed in `dir`: its gasho-daemon if it may be run (as the service's SERVICE_SCRIPT
@@ -150,7 +150,7 @@ pub fn program_in(dir: &Path, node: &str) -> Option<Vec<String>> {
 /// The layout's versions folder, as configured and as its real path (they differ when a folder above it is a link).
 pub fn versions_dirs(layout: &Layout) -> Vec<PathBuf> {
     let mut dirs = vec![layout.versions.clone()];
-    if let Ok(real) = std::fs::canonicalize(&layout.versions)
+    if let Ok(real) = gasho_os::fs::real_path(&layout.versions)
         && real != layout.versions
     {
         dirs.push(real);
@@ -181,7 +181,7 @@ pub fn install_of(program: &Path, versions_dirs: &[PathBuf]) -> Install {
 /// This program's real path (through ~/.local/bin/gasho-daemon and `current`).
 pub fn this_program() -> PathBuf {
     std::env::current_exe()
-        .and_then(std::fs::canonicalize)
+        .and_then(gasho_os::fs::real_path)
         .unwrap_or_default()
 }
 
@@ -199,7 +199,7 @@ pub fn this_install(layout: &Layout) -> Install {
 
 /// Whether the program at `program` (its real path) is the service's copy of the layout.
 pub fn is_service_copy(program: &Path, layout: &Layout) -> bool {
-    program == layout.service_copy || std::fs::canonicalize(&layout.service_copy).is_ok_and(|c| c == program)
+    program == layout.service_copy || gasho_os::fs::real_path(&layout.service_copy).is_ok_and(|c| c == program)
 }
 
 /// The gasho-daemon whose folder has this program's gasho-terminal-host and claude-plugin/: this program's real path,
@@ -207,14 +207,14 @@ pub fn is_service_copy(program: &Path, layout: &Layout) -> bool {
 /// there, and Updater::prune keeps the versions processes run from).
 pub fn this_release_program() -> PathBuf {
     let program = std::env::current_exe()
-        .map(|e| std::fs::canonicalize(&e).unwrap_or(e))
+        .map(|e| gasho_os::fs::real_path(&e).unwrap_or(e))
         .unwrap_or_default();
     let layout = layout_of();
     if !is_service_copy(&program, &layout) {
         return program;
     }
     let binary = binary_in(&version_dir(&layout, crate::daemon::DAEMON_VERSION));
-    std::fs::canonicalize(&binary).unwrap_or(binary)
+    gasho_os::fs::real_path(&binary).unwrap_or(binary)
 }
 
 /// macOS keeps what the user allowed gasho-daemon (the Documents folder and the like: TCC) by the path of the program
@@ -260,7 +260,7 @@ pub fn copy_start(layout: &Layout, version: &str) -> CopyStart {
     }
     let binary = binary_in(&layout.current);
     if executable(&binary) {
-        return CopyStart::Replace(std::fs::canonicalize(&binary).unwrap_or(binary));
+        return CopyStart::Replace(gasho_os::fs::real_path(&binary).unwrap_or(binary));
     }
     let cli = cli_in(&layout.current);
     if cli.exists() {
@@ -297,6 +297,9 @@ pub fn releases_base() -> String {
 
 /// What runs on the working server to install gasho-daemon, to switch from the TypeScript one, or to set it up again.
 pub fn install_command() -> String {
+    if cfg!(windows) {
+        return format!("irm {}/install.ps1 | iex", releases_base());
+    }
     format!("curl -fsSL {}/install.sh | sh", releases_base())
 }
 
@@ -344,11 +347,15 @@ pub fn service_command_on(os: &str, i: &Install, node: &str, home: &Path, layout
     match i {
         Install::Repo { program } => (vec![program.to_string_lossy().into_owned()], home.to_path_buf()),
         Install::Managed { .. } if os == "macos" => (copy_argv(layout), home.to_path_buf()),
+        Install::Managed { .. } if os == "windows" => (
+            vec![binary_in(&layout.current).to_string_lossy().into_owned()],
+            home.to_path_buf(),
+        ),
         Install::Managed { .. } => (managed_argv(node, layout), home.to_path_buf()),
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

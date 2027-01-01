@@ -40,7 +40,9 @@ pub(crate) fn wait_of_command(command: &str) -> Option<(String, String)> {
         return None;
     }
     let program = words.first()?;
-    if program.rsplit('/').next() != Some("gasho-daemon") || words.get(1..3) != Some(&["session".into(), "wait".into()])
+    let program = program.rsplit(std::path::is_separator).next().unwrap_or_default();
+    if program.strip_suffix(std::env::consts::EXE_SUFFIX) != Some("gasho-daemon") && program != "gasho-daemon"
+        || words.get(1..3) != Some(&["session".into(), "wait".into()])
     {
         return None;
     }

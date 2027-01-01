@@ -819,7 +819,7 @@ impl Daemon {
         if let Err(e) = start_hook_port(port, self.cfg.hook_secret.clone(), on).await {
             // One from before the hook socket has the port, and this state folder's control socket.
             let control = crate::control::control_socket_of(&self.cfg.state_dir);
-            if tokio::net::UnixStream::connect(&control).await.is_ok() {
+            if gasho_os::ipc::LocalStream::connect(&control).await.is_ok() {
                 return Err(another(&control));
             }
             log!(
@@ -2210,7 +2210,7 @@ fn plugin_parts(
         data_dir: cfg.plugin_data_dir.clone(),
         machine: MachineWire {
             id: cfg.machine_id.clone(),
-            name: crate::hostname(),
+            name: gasho_os::machine::hostname(),
         },
         send: {
             let hub = hub.clone();
@@ -2240,7 +2240,7 @@ fn plugin_parts(
         data_dir: cfg.plugin_data_dir.clone(),
         machine: MachineWire {
             id: cfg.machine_id.clone(),
-            name: crate::hostname(),
+            name: gasho_os::machine::hostname(),
         },
         send: {
             let hub = hub.clone();

@@ -4,6 +4,8 @@
 
 // `gasho-terminal-host question-hook <socket>` run as Claude Code runs the hook of its questions, against a Unix socket
 // standing in for gasho-daemon's hook server (4rtofl/Gasho.Epic#1425).
+#![cfg(unix)]
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::net::UnixListener;

@@ -5,8 +5,9 @@
 // Checks the terminals and the update of the direct way (docs/direct-connection.md) as a machine without a registration
 // runs them: releases of two versions are served by a local HTTP server as gasho.4rtofl.org/daemon/ serves them
 // (serve-releases.ts), the first is installed with its install.sh and runs as the service, and a screen connected to
-// direct.sock, which this script is, has it update. CI runs it on macOS (launchd, .github/workflows/ci.yml); on Linux it
-// wants a user systemd. It installs into the machine's own home: run it in a container or on a runner, never at home.
+// direct.sock, which this script is, has it update. CI runs it on macOS (launchd, .github/workflows/ci.yml) and on
+// Windows (gasho-daemon-service, scripts/check-windows-as.ps1); on Linux it wants a user systemd. It installs into the
+// machine's own home: run it in a container or on a runner, never at home.
 //
 //   - the screen is told the newer version, starts a session of the mock agents and types into a terminal
 //   - the update to a version that does not start well (it is killed before its trial ends): the version before is back,
@@ -28,9 +29,10 @@ type Json = Record<string, any>;
 
 const HOME = os.homedir();
 const STATE = path.join(HOME, ".config/gasho");
-const ROOT = path.join(HOME, ".local/share/gasho/daemon");
-const BIN = path.join(HOME, ".local/bin/gasho-daemon");
 const MAC = process.platform === "darwin";
+const WINDOWS = process.platform === "win32";
+const ROOT = WINDOWS ? path.join(process.env.LOCALAPPDATA!, "gasho/daemon") : path.join(HOME, ".local/share/gasho/daemon");
+const BIN = WINDOWS ? path.join(ROOT, "current/gasho-daemon.exe") : path.join(HOME, ".local/bin/gasho-daemon");
 const WAIT_MS = 120_000;
 /** Long enough to end the new version while it is on trial. */
 const TRIAL_MS = 15_000;
@@ -49,6 +51,17 @@ async function until<T>(what: string, f: () => T | undefined | false | Promise<T
 
 function check(ok: unknown, what: string): asserts ok {
   if (!ok) throw new Error(what);
+}
+
+/** Where direct.sock is connected to: on Windows, it is a file that names the pipe. Undefined while there is none. */
+function directSocket(): string | undefined {
+  const file = path.join(STATE, "direct.sock");
+  if (!WINDOWS) return file;
+  try {
+    return fs.readFileSync(file, "utf8").trim() || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A screen connected to direct.sock: a WebSocket by hand, as Node.js's own connects to no Unix socket. */
@@ -75,9 +88,11 @@ class Screen {
   }
 
   static connect(): Promise<Screen | undefined> {
+    const socketPath = directSocket();
+    if (!socketPath) return Promise.resolve(undefined);
     return new Promise((done) => {
       const req = http.request({
-        socketPath: path.join(STATE, "direct.sock"),
+        socketPath,
         path: "/ws/client?operations=latest",
         headers: {
           host: "gasho",
@@ -187,11 +202,28 @@ class Screen {
 /** The service's gasho-daemon; 0 while there is none. */
 function servicePid(): number {
   try {
+    if (WINDOWS) {
+      const query =
+        "$all = Get-CimInstance Win32_Process -Filter \"Name like 'gasho-daemon%'\"; $service = ($all | Where-Object Name -EQ 'gasho-daemon-service.exe').ProcessId; " +
+        "($all | Where-Object { $_.Name -eq 'gasho-daemon.exe' -and $service -contains $_.ParentProcessId }).ProcessId";
+      // Without the modules of the PowerShell 7 that started this script, which Windows PowerShell cannot load.
+      const { PSModulePath: _, ...env } = process.env;
+      return Number(execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", query], { encoding: "utf8", env }));
+    }
     if (!MAC) return Number(execFileSync("systemctl", ["--user", "show", "-p", "MainPID", "--value", "gasho-daemon.service"], { encoding: "utf8" }));
     const agent = execFileSync("launchctl", ["print", `gui/${process.getuid!()}/local.gasho.daemon`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     return Number(/^\s*pid = (\d+)/m.exec(agent)?.[1] ?? 0);
   } catch {
     return 0;
+  }
+}
+
+/** The version `current` leads to. */
+function current(): string {
+  try {
+    return path.basename(fs.readlinkSync(path.join(ROOT, "current")));
+  } catch {
+    return "";
   }
 }
 
@@ -225,8 +257,11 @@ async function main(releases: string, from: string, to: string): Promise<void> {
 
     console.log(`--- install ${from}, and have it open the direct way`);
     const env = { ...process.env, GASHO_DAEMON_RELEASES: base };
-    const install = () => execFileSync("sh", [path.join(releases, from, "install.sh")], { env, stdio: ["ignore", "inherit", "inherit"] });
-    install();
+    const script = (name: string) => path.join(releases, from, name);
+    const [program, given] = WINDOWS
+      ? ["powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script("install.ps1")]]
+      : ["sh", [script("install.sh")]];
+    execFileSync(program, given, { env, stdio: ["ignore", "inherit", "inherit"] });
     execFileSync(BIN, ["direct", "enable"], { stdio: "inherit" });
     // Enabled, it is started as one registered is.
     if (!servicePid()) execFileSync(BIN, ["service", "install"], { stdio: "inherit" });
@@ -235,11 +270,16 @@ async function main(releases: string, from: string, to: string): Promise<void> {
     await until("the newer version", () => s.latest.daemon === to);
     await until("the update", () => s.machine.update?.canUpdate);
     check(s.machine.daemonVersion === from, `gasho-daemon ${s.machine.daemonVersion} runs, not ${from}`);
-    await until("the agents", () => s.machine.agents?.antigravity?.canLaunch);
-    const launched = (await s.ask({ type: "session.launch", cwd: work, agent: "antigravity", trust: true, name: "direct-update" })).result;
+    // Antigravity has not been tried on Windows (docs/windows.md).
+    const agent = WINDOWS ? "claude" : "antigravity";
+    await until("the agents", () => s.machine.agents?.[agent]?.canLaunch);
+    const launched = (await s.ask({ type: "session.launch", cwd: work, agent, trust: true, name: "direct-update" })).result;
     check(launched.ok, `no session: ${launched.error}`);
-    const terminal = await s.terminal(launched.sessionId);
-    s.say({ type: "terminal.input", terminal, data: "kept=42; echo was$kept\r" });
+    // The only one here: of Claude Code, the answer does not say which.
+    const sessionId: string = launched.sessionId ?? (await until("the session", () => s.machine.sessions?.[0]?.sessionId));
+    const terminal = await s.terminal(sessionId);
+    // PowerShell on Windows, a shell of Unix elsewhere.
+    s.say({ type: "terminal.input", terminal, data: `${WINDOWS ? "$" : ""}kept=42; echo was$kept\r` });
     await s.shows(terminal, "was42");
 
     console.log(`--- update to ${to}, which does not start well`);
@@ -251,24 +291,25 @@ async function main(releases: string, from: string, to: string): Promise<void> {
     await update();
     await until(`${to} on trial`, () => trial()?.to === to && trial()!.starts >= 1);
     process.kill(await until("its process", servicePid), "SIGKILL");
-    await until(`${from} to be back`, () => fs.readlinkSync(path.join(ROOT, "current")) === `versions/${from}`);
+    await until(`${from} to be back`, () => current() === from);
     s = await Screen.open();
-    await goesOn(s, launched.sessionId, from, "back");
+    await goesOn(s, sessionId, from, "back");
     await until("why it went back", () => s.machine.update?.rolledBack?.from === to);
     console.log(`✓ went back to ${from}: ${s.machine.update.rolledBack.error}`);
 
     console.log(`--- update to ${to}`);
     await update();
     s = await Screen.open();
-    await goesOn(s, launched.sessionId, to, "new");
+    await goesOn(s, sessionId, to, "new");
     await until("the trial to end", () => !trial() && !s.machine.update?.progress);
-    check(fs.readlinkSync(path.join(ROOT, "current")) === `versions/${to}`, `${to} did not stay`);
-    await goesOn(s, launched.sessionId, to, "stays");
+    check(current() === to, `${to} did not stay`);
+    await goesOn(s, sessionId, to, "stays");
     s.close();
     console.log(`✓ gasho-daemon ${from} was updated to ${to} by a screen connected directly`);
   } finally {
     served.kill();
-    fs.rmSync(work, { recursive: true, force: true });
+    // On Windows, the folder a session works in cannot be removed: it is left to the runner.
+    if (!WINDOWS) fs.rmSync(work, { recursive: true, force: true });
   }
 }
 

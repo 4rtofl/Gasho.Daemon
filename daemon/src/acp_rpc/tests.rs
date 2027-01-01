@@ -1011,6 +1011,7 @@ async fn an_error_is_told_with_its_code_and_a_closed_connection_ends_what_waits(
     until(|| heard.lock().unwrap().contains(&Incoming::Closed)).await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_process_is_spawned_with_its_input_and_output_and_ends_once_its_input_is_closed() {
     let dir = tempfile::tempdir().unwrap();
@@ -1044,4 +1045,34 @@ async fn a_process_is_spawned_with_its_input_and_output_and_ends_once_its_input_
 
     let missing = AcpRpc::spawn("Antigravity", "/nonexistent/agy", &["acp"], "/", &env, hearing().0).err();
     assert_eq!(missing.as_deref(), Some("/nonexistent/agy が見つかりません。"));
+}
+
+// gasho-daemon that ends (an update) hears what its relay had still to say, and then lets go: on Windows, a pipe has no
+// half that closes alone.
+#[tokio::test]
+async fn what_a_relay_sends_until_it_lets_go_is_heard_by_the_gasho_daemon_that_detaches() {
+    let (ours, relay) = gasho_os::ipc::LocalStream::pair().unwrap();
+    let (read, write) = ours.into_split();
+    let heard: Arc<Mutex<Vec<String>>> = Arc::default();
+    let hears = heard.clone();
+    let handler: Handler = Arc::new(move |_, m| {
+        if let Incoming::Notification { method, .. } = m {
+            hears.lock().unwrap().push(method);
+        }
+    });
+    let (rpc, _, reading) = AcpRpc::over_relay("Antigravity", read, write, handler, 1, &[]);
+    reading.go();
+    tokio::spawn(async move {
+        let (read, mut write) = relay.into_split();
+        let first = BufReader::new(read).lines().next_line().await;
+        assert!(matches!(&first, Ok(Some(l)) if l.contains("detach")), "{first:?}");
+        for said in ["one", "two"] {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let line = format!("{}\n", json!({ "jsonrpc": "2.0", "method": said, "params": {} }));
+            let _ = write.write_all(line.as_bytes()).await;
+        }
+        let _ = write.shutdown().await;
+    });
+    rpc.detach().await;
+    assert_eq!(*heard.lock().unwrap(), ["one", "two"]);
 }

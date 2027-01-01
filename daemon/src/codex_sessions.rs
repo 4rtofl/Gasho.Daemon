@@ -706,7 +706,7 @@ impl CodexSessions {
 
     /// An input waiting to be typed into the thread `id` (made in `cwd` when there is none), as `input` leaves it
     /// while the thread is busy.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn wait_for_tests(&self, id: &str, cwd: &str, text: &str) {
         let mut inner = self.lock();
         if !inner.threads.contains_key(id) {
@@ -1213,7 +1213,7 @@ impl CodexSessions {
     }
 
     /// A folder's past threads (see threads_listed), connecting to the app-server first.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub async fn past_threads(
         self: &Arc<Self>,
         folder: &str,
@@ -3629,12 +3629,13 @@ impl CodexSessions {
         let tmp = PathBuf::from(format!("{}.tmp", file.display()));
         let text = format!("{}\n", stringify_pretty(&Value::Array(list)));
         let written = async {
+            use gasho_os::fs::OpenPrivate;
             use tokio::io::AsyncWriteExt;
             let mut f = tokio::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(true)
-                .mode(0o600)
+                .private()
                 .open(&tmp)
                 .await?;
             f.write_all(text.as_bytes()).await?;
@@ -3798,8 +3799,8 @@ async fn repo_trusted_for(cwd: &Path) -> Option<String> {
         .await
         .ok()?;
     let (own, common) = out.trim_end().split_once('\n')?;
-    let own = tokio::fs::canonicalize(own).await.ok()?;
-    let common = tokio::fs::canonicalize(cwd.join(common)).await.ok()?;
+    let own = gasho_os::fs::real_path_async(own).await.ok()?;
+    let common = gasho_os::fs::real_path_async(cwd.join(common)).await.ok()?;
     let main = common.parent()?;
     let dot_git = main.join(".git");
     let its_own = match tokio::fs::read_to_string(&dot_git).await {
@@ -3808,7 +3809,7 @@ async fn repo_trusted_for(cwd: &Path) -> Option<String> {
         Ok(names) => main.join(names.strip_prefix("gitdir:")?.trim()),
         Err(_) => dot_git,
     };
-    (tokio::fs::canonicalize(its_own).await.ok()? == common).then(|| main.to_string_lossy().into_owned())
+    (gasho_os::fs::real_path_async(its_own).await.ok()? == common).then(|| main.to_string_lossy().into_owned())
 }
 
 /// The models Codex offers (model/list, as its own picker lists them: see models_of), up to MODEL_PAGES pages.
@@ -4086,5 +4087,5 @@ fn hook_event(id: &str, cwd: &str, event: &str, summary: Option<String>, tool: O
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

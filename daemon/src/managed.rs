@@ -993,7 +993,7 @@ pub fn is_rename(text: &str) -> bool {
 
 /// Environment for the terminals and the Claude Code they start. Nothing else is inherited: the daemon may itself run
 /// inside Claude Code or zellij (CLAUDECODE, ZELLIJ_SESSION_NAME, …), which would confuse both. XDG_RUNTIME_DIR lets
-/// systemd-run reach the user's systemd.
+/// systemd-run reach the user's systemd. On Windows, with what the system and its programs need (SYSTEM_VARIABLES).
 pub fn clean_env(env: &[(String, String)]) -> IndexMap<String, String> {
     let mut out: IndexMap<String, String> = [
         ("TERM", "xterm-256color"),
@@ -1013,8 +1013,14 @@ pub fn clean_env(env: &[(String, String)]) -> IndexMap<String, String> {
         "LC_ALL",
         "XDG_RUNTIME_DIR",
         "TMPDIR",
-    ] {
-        if let Some((_, v)) = env.iter().find(|(name, v)| name == k && !v.is_empty()) {
+    ]
+    .into_iter()
+    .chain(gasho_os::process::SYSTEM_VARIABLES)
+    {
+        if let Some((_, v)) = env
+            .iter()
+            .find(|(name, v)| gasho_os::process::same_variable(name, k) && !v.is_empty())
+        {
             out.insert(k.to_string(), v.clone());
         }
     }
@@ -1030,10 +1036,7 @@ pub fn own_clean_env() -> IndexMap<String, String> {
 /// A few random bytes, as hex.
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        use std::io::Read;
-        let _ = f.read_exact(&mut buf);
-    }
+    gasho_os::random::fill(&mut buf);
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -1092,21 +1095,13 @@ pub const NO_EXPANSION: &str = "--expand-environment=no";
 
 /// Whether a process runs (`process.kill(pid, 0)`).
 pub fn is_alive(pid: i64) -> bool {
-    let Ok(pid) = i32::try_from(pid) else { return false };
-    if pid <= 0 {
-        return false;
-    }
-    // SAFETY: kill(2) with signal 0 only checks that the process exists and may be signalled.
-    unsafe { libc::kill(pid, 0) == 0 }
+    i32::try_from(pid).is_ok_and(gasho_os::process::is_alive)
 }
 
 /// Sends a signal to a process; nothing happens if it has ended.
 pub fn signal(pid: i64, sig: i32) {
-    if let Ok(pid) = i32::try_from(pid)
-        && pid > 0
-    {
-        // SAFETY: kill(2) only sends a signal.
-        unsafe { libc::kill(pid, sig) };
+    if let Ok(pid) = i32::try_from(pid) {
+        gasho_os::process::signal(pid, sig);
     }
 }
 

@@ -79,7 +79,7 @@ async fn probe(cmd: &str, args: &[&str]) -> Option<String> {
 /// Whether something listens on `socket` (the daemon's hook server, so the daemon is running).
 async fn listening(socket: &Path) -> bool {
     matches!(
-        tokio::time::timeout(Duration::from_secs(2), tokio::net::UnixStream::connect(socket)).await,
+        tokio::time::timeout(Duration::from_secs(2), gasho_os::ipc::LocalStream::connect(socket)).await,
         Ok(Ok(_))
     )
 }
@@ -190,7 +190,7 @@ pub async fn doctor(o: &DoctorInput<'_>) -> Vec<Check> {
         )),
         Ok(creds) => {
             let name = if creds.name.is_empty() {
-                crate::hostname()
+                gasho_os::machine::hostname()
             } else {
                 creds.name.clone()
             };
@@ -437,7 +437,7 @@ fn runnable(program: &str) -> bool {
     if program.is_empty() {
         return false;
     }
-    if program.contains('/') {
+    if program.contains(std::path::is_separator) {
         return crate::install::executable(Path::new(program)) && Path::new(program).is_file();
     }
     crate::self_update::which(program).is_some()
@@ -723,8 +723,12 @@ pub const LAUNCHD_LABEL: &str = "local.gasho.daemon";
 /// The name of the systemd user service.
 pub const SYSTEMD_UNIT: &str = "gasho-daemon.service";
 
-/// Where `service install` writes the service's file: None on a system without systemd or launchd.
+/// Where `service install` writes the service's file: on Windows, what gasho-daemon-service runs (service_json). None on
+/// a system without systemd or launchd.
 pub fn service_file(home: &Path) -> Option<PathBuf> {
+    if cfg!(windows) {
+        return Some(crate::install::layout_of().root.join("service.json"));
+    }
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     service_file_on(home, std::env::consts::OS, xdg.as_deref())
 }
@@ -748,19 +752,32 @@ pub fn service_file_on(home: &Path, os: &str, xdg_config: Option<&str>) -> Optio
     }
 }
 
+/// What gasho-daemon-service runs on Windows (service/src/main.rs), and in which folder. No PATH: it has the user's, as
+/// it is when they sign in.
+pub fn service_json(argv: &[String], cwd: &Path) -> String {
+    let argv: Vec<&str> = argv.iter().map(String::as_str).chain(["run"]).collect();
+    let v = serde_json::json!({ "argv": argv, "cwd": cwd.to_string_lossy() });
+    format!("{}\n", crate::js::stringify_pretty(&v))
+}
+
 /// How long launchd's agent may take to go after `launchctl bootout`, in steps of LAUNCHD_POLL_S seconds (10 s).
+#[cfg(unix)]
 pub const LAUNCHD_GONE_POLLS: u32 = 50;
+#[cfg(unix)]
 const LAUNCHD_POLL_S: f64 = 0.2;
 /// How many quiet tries of `launchctl bootstrap`, a second apart, come before its last one (whose error is shown).
+#[cfg(unix)]
 pub const LAUNCHD_BOOTSTRAP_RETRIES: u32 = 5;
 
 /// A command the service manager is given; one that may fail does so quietly.
+#[cfg(unix)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServiceStep {
     pub argv: Vec<String>,
     pub may_fail: bool,
 }
 
+#[cfg(unix)]
 fn step(argv: &[&str], may_fail: bool) -> ServiceStep {
     ServiceStep {
         argv: argv.iter().map(|s| s.to_string()).collect(),
@@ -773,9 +790,10 @@ fn step(argv: &[&str], may_fail: bool) -> ServiceStep {
 /// which start a release of the Rust gasho-daemon and the TypeScript one alike; TsScript runs TS_SERVICE_SCRIPT on
 /// current's package, as the TypeScript `service install` writes since 0.41.0, and Cli runs Node.js on current's
 /// lib/cli.js, as it wrote before: neither starts a release of the Rust one. None: none of them (changed by hand, or
-/// not managed).
+/// not managed). Current, on Windows, starts current's gasho-daemon as it is (service_json).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ServiceForm {
+    Current,
     Copy,
     Script,
     TsScript,
@@ -787,6 +805,10 @@ pub fn service_form(text: &str, layout: &Layout) -> Option<ServiceForm> {
     let at = |i: usize| argv.get(i).map(String::as_str);
     if argv == [copy_argv(layout), vec!["run".into()]].concat() {
         return Some(ServiceForm::Copy);
+    }
+    let binary = crate::install::binary_in(&layout.current);
+    if cfg!(windows) && argv.len() == 2 && at(0) == Some(&*binary.to_string_lossy()) && at(1) == Some("run") {
+        return Some(ServiceForm::Current);
     }
     let shell = at(0) == Some("/bin/sh") && at(1) == Some("-c");
     let current = layout.current.to_string_lossy().into_owned();
@@ -810,6 +832,7 @@ pub fn service_form(text: &str, layout: &Layout) -> Option<ServiceForm> {
 /// `launchctl print` no longer finds the agent, or after LAUNCHD_GONE_POLLS; bootstrap is tried again a second later
 /// when it fails anyway, quietly but for the last try. The scripts get their values as arguments, never quoted into
 /// them.
+#[cfg(unix)]
 pub fn launchd_replace_commands(label: &str, file: &str, uid: u32) -> Vec<ServiceStep> {
     let domain = format!("gui/{uid}");
     let target = format!("{domain}/{label}");
@@ -828,11 +851,13 @@ pub fn launchd_replace_commands(label: &str, file: &str, uid: u32) -> Vec<Servic
 
 /// The commands that make the service manager read the service's file again and start the daemon with it (stopping
 /// the one it runs now).
+#[cfg(unix)]
 pub fn activate_commands(file: &str, uid: u32) -> Vec<ServiceStep> {
     activate_commands_on(std::env::consts::OS, file, uid)
 }
 
 /// activate_commands on the system `os` names (std::env::consts::OS): launchd on macOS, systemd elsewhere.
+#[cfg(unix)]
 pub fn activate_commands_on(os: &str, file: &str, uid: u32) -> Vec<ServiceStep> {
     if os == "macos" {
         return launchd_replace_commands(LAUNCHD_LABEL, file, uid);
@@ -912,7 +937,7 @@ pub fn cellar_node(node: &str) -> Option<(String, String)> {
 }
 
 pub fn realpath(file: &str) -> Option<String> {
-    std::fs::canonicalize(file)
+    gasho_os::fs::real_path(file)
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -943,8 +968,16 @@ fn unescape_xml(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// The command a service's file runs: the words of systemd's ExecStart, or launchd's ProgramArguments.
+/// The command a service's file runs: the words of systemd's ExecStart, launchd's ProgramArguments, or service_json's.
 pub fn service_argv(text: &str) -> Option<Vec<String>> {
+    if text.starts_with('{') {
+        let v: serde_json::Value = serde_json::from_str(text).ok()?;
+        return v["argv"]
+            .as_array()?
+            .iter()
+            .map(|a| a.as_str().map(String::from))
+            .collect();
+    }
     let exec = regex::Regex::new(r"(?m)^ExecStart=(.*)$").expect("a pattern");
     if let Some(m) = exec.captures(text) {
         let word = regex::Regex::new(r#""((?:[^"\\]|\\.)*)"|(\S+)"#).expect("a pattern");
@@ -980,9 +1013,11 @@ pub fn service_node(text: &str) -> Option<String> {
     {
         return argv.get(4).cloned();
     }
-    argv.into_iter()
-        .next()
-        .filter(|p| Path::new(p).file_name().is_none_or(|n| n != crate::install::PROGRAM))
+    argv.into_iter().next().filter(|p| {
+        Path::new(p)
+            .file_name()
+            .is_none_or(|n| n != crate::install::PROGRAM && *n != *gasho_os::fs::program_file(crate::install::PROGRAM))
+    })
 }
 
 /// The value of `key` in a launchd agent: the <string> after <key>key</key> (the first one).
@@ -1017,5 +1052,5 @@ pub fn copy_plist_of(text: &str, layout: &Layout) -> Option<String> {
     (input(&managed_argv(&node, layout)) == text).then(|| input(&copy_argv(layout)))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

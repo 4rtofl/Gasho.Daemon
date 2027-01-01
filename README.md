@@ -9,7 +9,7 @@ SPDX-License-Identifier: MPL-2.0
 Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サーバーにつなぐマシンごとのプロセス）を、Rust で書くリポジトリです。
 全部の機能がそろうまでは、4rtofl/Gasho.Legacy（旧モノレポ）の `apps/daemon` の TypeScript の gasho-daemon が動いています（切り替えの計画は #11）。
 
-入れ方と、TS 版からの切り替えは [docs/install.md](docs/install.md) にあります（`curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh`）。
+入れ方と、TS 版からの切り替えは [docs/install.md](docs/install.md) にあります（`curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh`）。Windows は [docs/windows.md](docs/windows.md) にあります。
 
 ## 中身
 
@@ -23,6 +23,8 @@ Gasho の gasho-daemon（Claude Code のセッションを起動し、Gasho サ�
 | `protocol-client/` | 同じ `protocol.ts` から作る、画面のアプリと gasho-hub のあいだの Rust の型（`gasho-client-protocol`）。知らない項目を読み飛ばす。gasho-daemon は使わない |
 | `protogen/` | protocol の JSON Schema から Rust の型を作る道具 |
 | `claude-plugin/` | gasho-daemon が起動するセッションに `--plugin-dir` で読ませるスキル。4rtofl/Gasho.Legacy の `apps/daemon/claude-plugin`（8720bef）の写しに、自動処理を作るスキル（`manage-gasho-automations`）を足したもの |
+| `os/` | OS に頼むこと（プロセス、ターミナル、プロセスの間の通信、ファイルの権限とリンク）を、macOS・Linux（`src/unix/`）と Windows（`src/windows/`）で同じ名前の関数にまとめた crate `gasho-os`（[docs/windows.md](docs/windows.md)） |
+| `service/` | Windows でサインインのときに起動し、gasho-daemon を動かし続ける `gasho-daemon-service`（systemd・launchd の代わり） |
 | `scripts/` | リリースのファイル（tarball・`manifest.json`・`install.sh`）を作る処理（`native.ts`・`pack.ts`、install.sh のひな形 `install.sh`、Mac の gasho-daemon と gasho-terminal-host の署名と公証 `sign.ts`）と確かめる処理（`check-release.ts`・`check-install.sh`・`check-session.sh`・`install.test.ts`・`sign.test.ts`）、更新を確かめる道具（`serve-releases.ts`・`next-release.ts`・`check-update.sh`）、GitHub Releases への公開の処理（`release.ts`） |
 | `docs/` | 入れ方（`install.md`）、アカウントの認証情報の守り方（`accounts.md`）、エージェントのモックの有効にし方と見本の会話（`mock-agents.md`）、Codex のセッションを codex-acp で動かす設定（`codex-acp.md`）、gasho-hub を通さずにつなぐ口（`direct-connection.md`）、ハードウェアモニタの読み方（`monitor.md`） |
 
@@ -55,8 +57,11 @@ Rust の gasho-daemon は 1.0.0 から、このリポジトリの GitHub Release
 | ファイル | 中身 |
 |---|---|
 | `gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz` | `gasho-daemon`・`gasho-terminal-host`・`claude-plugin/` が、展開すると一番上に平らに並ぶ（上にフォルダーは無い）。Linux は musl で静的にリンク。darwin-arm64 の gasho-daemon と gasho-terminal-host は、Apple の Developer ID で署名し、公証に通す（下の「署名と公証」）。gasho-daemon は gasho-terminal-host と `claude-plugin/` を自分と同じフォルダーに探す |
+| `gasho-daemon-windows-x64.tar.gz` | `gasho-daemon.exe`・`gasho-terminal-host.exe`・`gasho-daemon-service.exe`・`claude-plugin/`。C の実行時ライブラリーは静的にリンク。署名はしていない |
+| `gasho-plugin-host-windows-x64.tar.gz` | `gasho-plugin-host.exe` だけ。Windows の gasho-hub が使う（[docs/plugin-host.md](docs/plugin-host.md)）。`manifest.json` では `platforms` でなく `pluginHost` に入る |
 | `manifest.json` | `{ "version": "1.0.0", "platforms": { "linux-x64": { "file": "gasho-daemon-linux-x64.tar.gz", "sha256": "…", "size": … }, … } }`。gasho-daemon の更新（#26）が、取った tarball をこれで確かめる |
 | `install.sh` | `scripts/install.sh` に、その版と各 tarball の SHA-256 を書き込んだもの（`pack.ts` の `installScript`）。このマシンの tarball を取って確かめ、展開した `gasho-daemon install` を流す（[docs/install.md](docs/install.md)） |
+| `install.ps1` | `scripts/install.ps1` に、その版と windows-x64 の tarball の SHA-256 を書き込んだもの |
 
 install.sh と gasho-daemon は、これらのファイルを `https://gasho.4rtofl.org/daemon/` から取ります。返すのは Cloudflare Worker です（[infra/install/README.md](infra/install/README.md)）。
 

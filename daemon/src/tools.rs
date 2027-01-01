@@ -66,8 +66,7 @@ impl Sources {
             home: crate::util::home_dir(),
             path: std::env::var("PATH").unwrap_or_default(),
             os: std::env::consts::OS,
-            // SAFETY: geteuid only reads.
-            root: unsafe { libc::geteuid() } == 0,
+            root: gasho_os::machine::is_root(),
             claude: "https://claude.ai/install.sh".into(),
             codex: "https://chatgpt.com/codex/install.sh".into(),
             antigravity: "https://antigravity.google/cli/install.sh".into(),
@@ -81,7 +80,7 @@ impl Sources {
     pub fn which(&self, name: &str) -> Option<PathBuf> {
         std::env::split_paths(&self.path)
             .filter(|d| !d.as_os_str().is_empty())
-            .map(|d| d.join(name))
+            .map(|d| d.join(gasho_os::fs::program_file(name)))
             .find(|f| f.is_file() && crate::install::executable(f))
     }
 
@@ -228,13 +227,13 @@ pub fn own_bin(state_dir: &Path) -> PathBuf {
 pub fn own_bin_on_path(state_dir: &Path) {
     let bin = own_bin(state_dir);
     let path = std::env::var("PATH").unwrap_or_default();
-    if crate::installer::on_path(&bin, &path) || !bin.is_absolute() || bin.to_string_lossy().contains(':') {
+    if crate::installer::on_path(&bin, &path) || !bin.is_absolute() {
         return;
     }
-    let path = if path.is_empty() {
-        bin.display().to_string()
-    } else {
-        format!("{path}:{}", bin.display())
+    let all = std::env::split_paths(&path).filter(|d| !path.is_empty() || !d.as_os_str().is_empty());
+    // One with the sign between the folders in it cannot be there.
+    let Ok(path) = std::env::join_paths(all.chain([bin])) else {
+        return;
     };
     // SAFETY: called at the start of main, before any other thread runs.
     unsafe { std::env::set_var("PATH", path) };
@@ -246,18 +245,18 @@ pub fn link(o: &Sources, state_dir: &Path, program: &str) -> Result<bool, String
     if crate::machine::found(program) {
         return Ok(true);
     }
-    let there = o.bin().join(program);
-    if program.contains('/') || !there.is_file() || !crate::install::executable(&there) {
+    let there = o.bin().join(gasho_os::fs::program_file(program));
+    if program.contains(std::path::is_separator) || !there.is_file() || !crate::install::executable(&there) {
         return Ok(false);
     }
     let dir = own_bin(state_dir);
-    let to = dir.join(program);
+    let to = dir.join(gasho_os::fs::program_file(program));
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     match std::fs::remove_file(&to) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", to.display())),
         _ => {}
     }
-    std::os::unix::fs::symlink(&there, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    gasho_os::fs::link_file(&there, &to).map_err(|e| format!("{}: {e}", to.display()))?;
     Ok(crate::machine::found(program))
 }
 
@@ -266,13 +265,8 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(state_dir: &Path) -> Result<Scratch, String> {
-        use std::os::unix::fs::DirBuilderExt;
         let dir = state_dir.join(FOLDER).join(crate::managed::random_uuid());
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        gasho_os::fs::create_private_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(Scratch(dir))
     }
 }
@@ -357,8 +351,8 @@ async fn run_installer(o: &Sources, tool: SetupToolId, script: &Path, said: &Pat
         .stdin(Stdio::null())
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err));
-    in_own_session(&mut c);
-    let mut child = c.spawn().map_err(|e| format!("導入を始められませんでした：{e}"))?;
+    // In a session of its own: without a terminal, /dev/tty included, and ended as a whole by kill_group.
+    let mut child = gasho_os::process::spawn_session(&mut c).map_err(|e| format!("導入を始められませんでした：{e}"))?;
     let group = child.id();
     let status = match tokio::time::timeout(INSTALL_TIMEOUT, child.wait()).await {
         Ok(status) => status.map_err(|e| e.to_string())?,
@@ -396,24 +390,9 @@ fn last_said(text: &str) -> String {
     last.chars().skip(skip).collect()
 }
 
-/// Has a command run in a session of its own: without a terminal, /dev/tty included, and ended as a whole by
-/// kill_group.
-fn in_own_session(c: &mut tokio::process::Command) {
-    // SAFETY: setsid is async-signal-safe.
-    unsafe {
-        c.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 fn kill_group(pid: Option<u32>) {
     if let Some(pid) = pid {
-        // SAFETY: kill(2) with the group of our child, which in_own_session made; it only sends a signal.
-        unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
+        gasho_os::process::signal_group(pid as i32, gasho_os::process::SIGKILL);
     }
 }
 
@@ -505,7 +484,6 @@ async fn unpack_gh(name: &str, archive: Vec<u8>, dir: &Path, to: &Path) -> Resul
 }
 
 async fn install_gh(o: &Sources, state_dir: &Path, began: impl Fn() + Send + Sync) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new(state_dir)?;
     let (releases, os) = (o.gh.clone(), o.os);
     let (name, archive) = tokio::task::spawn_blocking(move || fetch_gh(&releases, os))
@@ -522,7 +500,7 @@ async fn install_gh(o: &Sources, state_dir: &Path, began: impl Fn() + Send + Syn
     let placed = async {
         let (from, to) = (program.to_string_lossy(), aside.to_string_lossy());
         run("cp", &[&from, &to], &Run::default()).await.map_err(|e| e.message)?;
-        std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        gasho_os::fs::make_program(&aside).map_err(|e| e.to_string())?;
         std::fs::rename(&aside, bin.join("gh")).map_err(|e| e.to_string())
     };
     placed.await.map_err(|e| {
@@ -654,8 +632,8 @@ pub async fn gh_login_start(o: &Sources, gh: &str) -> Result<GhLogin, String> {
     .stdout(Stdio::null())
     .stderr(Stdio::piped())
     .kill_on_drop(true);
-    in_own_session(&mut c);
-    let mut child = c.spawn().map_err(|e| format!("gh を起動できませんでした：{e}"))?;
+    // In a session of its own: without a terminal, /dev/tty included, and ended as a whole by kill_group.
+    let mut child = gasho_os::process::spawn_session(&mut c).map_err(|e| format!("gh を起動できませんでした：{e}"))?;
     let err = child.stderr.take().ok_or("gh の出力を読めません。")?;
     let mut lines = tokio::io::BufReader::new(err).lines();
     let read = async {
@@ -819,5 +797,5 @@ pub fn qwen_login(home: &Path) -> AgentStatus {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

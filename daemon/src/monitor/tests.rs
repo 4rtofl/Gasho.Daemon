@@ -323,6 +323,11 @@ fn this_machine_is_read() {
         "{memory:?}"
     );
 
+    if cfg!(windows) {
+        // Not read there yet: left out, and never said to be none.
+        assert!(disks::read().is_none() && gpu::Gpus::default().read().is_none());
+        return;
+    }
     let disks = disks::read().expect("the disks");
     let root = disks.iter().find(|d| d.mount == "/").expect("/");
     assert!(

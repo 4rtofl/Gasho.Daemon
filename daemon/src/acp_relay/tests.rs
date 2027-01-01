@@ -5,7 +5,6 @@
 // The relay (4rtofl/Gasho.Daemon#350), run in this process (serve) over the stand-in for `agy acp`
 // (acp_rpc/tests.rs), and reached over its real socket: never the real agy. A gasho-daemon that goes away is a
 // connection that detaches (or ends), and the one that starts again is a new connection.
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,9 +13,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use super::{
-    AgentCommand, AttachError, Launch, RelayConfig, Relays, Scope, Speaks, listen, process_launch, relay_command,
-    remove_files, serve,
+    AgentCommand, AttachError, Launch, RelayConfig, Relays, Speaks, listen, relay_command, remove_files, serve,
 };
+#[cfg(unix)]
+use super::{Scope, process_launch};
 use crate::acp_rpc::tests::{FakeAgy, FakeIn, FakeOut, until};
 use crate::acp_rpc::{AcpRpc, Handler, Incoming, RELAY_CLOSE};
 
@@ -120,7 +120,10 @@ struct Relay {
 impl Relay {
     /// A relay started as gasho-daemon starts one, with a conversation of agy's opened in it.
     async fn new(keep: Option<u64>) -> Relay {
-        let dir = tempfile::Builder::new().prefix("gr").tempdir_in("/tmp").unwrap();
+        let dir = tempfile::Builder::new()
+            .prefix("gr")
+            .tempdir_in(gasho_os::fs::short_temp())
+            .unwrap();
         let agy = FakeAgy::new();
         let mut relays = fake_relays(&dir.path().join("relays"), &agy);
         if let Some(k) = keep {
@@ -179,11 +182,15 @@ impl Relay {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_relays_socket_and_what_it_keeps_are_its_users_only() {
     let r = Relay::new(None).await;
     let dir = r.dir.path().join("relays");
-    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let mode = |p: &Path| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    };
     assert_eq!(r.relays.names(), std::slice::from_ref(&r.name));
     assert_eq!(mode(&dir), 0o700);
     assert_eq!(mode(&dir.join(format!("{}.sock", r.name))), 0o600);
@@ -383,7 +390,10 @@ fn files(dir: &Path) -> Vec<String> {
 // 4rtofl/Gasho.Daemon#445: gasho-daemon runs the agent as its own child then, and must not leave another running.
 #[tokio::test(start_paused = true)]
 async fn a_relay_that_does_not_answer_is_told_to_close_which_ends_its_agent_and_its_files_are_removed() {
-    let dir = tempfile::Builder::new().prefix("gr").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("gr")
+        .tempdir_in(gasho_os::fs::short_temp())
+        .unwrap();
     let agy = FakeAgy::new();
     let launch: Launch = {
         let agy = agy.clone();
@@ -419,6 +429,7 @@ async fn a_relay_that_does_not_answer_is_told_to_close_which_ends_its_agent_and_
 }
 
 /// Waits (by the machine's clock, not tokio's) until `f`, or for 5 s: whether it came.
+#[cfg(unix)]
 fn came(f: impl Fn() -> bool) -> bool {
     let end = std::time::Instant::now() + Duration::from_secs(5);
     while !f() {
@@ -430,9 +441,13 @@ fn came(f: impl Fn() -> bool) -> bool {
     true
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_relay_that_does_not_even_read_that_it_is_to_close_is_killed_with_its_agent() {
-    let dir = tempfile::Builder::new().prefix("gr").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("gr")
+        .tempdir_in(gasho_os::fs::short_temp())
+        .unwrap();
     let pids = dir.path().join("pids");
     // In place of the relay, a process that runs another (the agent) and never reads the socket, which this test opens.
     let script = format!("sleep 600 & echo $$ $! . > '{}'; wait", pids.display());
@@ -487,7 +502,10 @@ async fn a_relay_that_does_not_even_read_that_it_is_to_close_is_killed_with_its_
 
 #[tokio::test]
 async fn a_relay_says_its_version_and_one_that_speaks_another_protocol_is_told_apart_and_can_still_be_stopped() {
-    let dir = tempfile::Builder::new().prefix("gr").tempdir_in("/tmp").unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("gr")
+        .tempdir_in(gasho_os::fs::short_temp())
+        .unwrap();
     let agy = FakeAgy::new();
     // A relay of an older version that speaks the same protocol: attached to.
     let older = Arc::new(Mutex::new(Speaks {
