@@ -5442,3 +5442,28 @@ fn where_claude_codes_name_for_the_folder_is_not_sure_no_memory_folder_is_given(
         assert_eq!(memory_given(&f, &f.dir.join("linked"), ACCOUNT).await, None);
     });
 }
+
+// 4rtofl/Gasho.Daemon#637: what `claude agents` says as it fails may be anything; its exit code tells what to look at.
+#[test]
+fn a_list_of_sessions_that_could_not_be_read_has_its_exit_code_in_the_files_of_the_log_and_not_what_claude_said() {
+    rt().block_on(async {
+        let f = fixture();
+        let (d, _) = f.daemon(Arc::new(FakeStart::new(&f)));
+        crate::util::write_program(
+            Path::new(&f.claude),
+            "#!/bin/sh\necho 'no seat for Parnell' >&2\nexit 5\n",
+        );
+        let said = format!("Command failed: {} agents --json\nno seat for Parnell\n", f.claude);
+        d.sweep_claude_tmp().await;
+        d.refresh_wait().await;
+        for line in [
+            "could not clean up the temporary folders of Claude Code",
+            "refresh failed",
+        ] {
+            crate::util::assert_logged(&format!("{line} {said}"), &format!("{line} … (exit code 5)"));
+        }
+        assert_eq!(crate::util::kept_with("Parnell"), Vec::<String>::new());
+        // The person is told all of it.
+        assert_eq!(d.end(&[SID.into()]).await.error, Some(said));
+    });
+}
