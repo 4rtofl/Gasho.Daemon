@@ -11,7 +11,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gasho_log::{Level, Line};
+use gasho_log::{Level, Line, Query, Reader};
 
 const SID: &str = "11111111-2222-4333-8444-555555555555";
 /// As Claude Code titles a conversation after its first message.
@@ -107,21 +107,15 @@ impl Drop for Running {
 
 /// The lines in the folder so far.
 fn lines(dir: &Path) -> Vec<Line> {
-    let Ok(files) = std::fs::read_dir(dir) else {
-        return Vec::new();
+    let q = Query {
+        limit: 10_000,
+        ..Default::default()
     };
-    let mut files: Vec<PathBuf> = files
-        .map(|f| f.unwrap().path())
-        .filter(|f| f.extension().is_some_and(|e| e == "jsonl"))
-        .collect();
-    files.sort();
-    let text: String = files.iter().map(|f| std::fs::read_to_string(f).unwrap()).collect();
-    // The last may be half written.
-    let whole = text.rfind('\n').map_or("", |end| &text[..end]);
-    whole
-        .lines()
-        .map(|l| Line::parse(l).unwrap_or_else(|| panic!("no line of a log: {l}")))
-        .collect()
+    let page = Reader::new(dir).page(&q).unwrap();
+    assert!(page.next.is_none() && page.skipped == 0, "{page:?}");
+    let mut lines = page.lines;
+    lines.reverse();
+    lines
 }
 
 fn line(dir: &Path, what: &str) -> Line {
