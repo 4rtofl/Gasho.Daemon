@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The sample Reactions of the mocks (4rtofl/Gasho.Epic#823; reactions.rs; docs/mock-agents.md): automations with an
+// emoji and without, a draft and a paused one, and their runs, put back at each start with the same ids, so that the
+// Reactions' screens have something to show on the verification stage. They are kept in the mocks' folder, apart from
+// the real ones. Those enabled run at a time, or when a mock's session in the sample folder asks a question, and start
+// a session of the mocks there: GitHub is never read for them.
+namespace gasho.mock
+
+const REACTION_HOUR: i64 = 3600000
+const DAY: i64 = 86400000
+
+/// The ids of the sample Reactions, and of their runs: those of an earlier start are replaced.
+pub const SAMPLE_PREFIX: str = "mock-"
+
+priv fn automation(id: str, name: str, move emoji: Option<str>, now: i64) -> gasho.proto.Automation {
+    // Only the times from this start on run them.
+    gasho.proto.Automation { id: "$SAMPLE_PREFIX$id", name: name.clone(), emoji: emoji, enabled: true, created_at: now - 7 * DAY, active_since: now }
+}
+
+priv fn defined(move a: gasho.proto.Automation, move trigger: gasho.proto.AutomationTrigger, move folder: gasho.proto.AutomationFolder, prompt: str) -> gasho.proto.Automation {
+    let a = move a
+    a.trigger = .Some(move trigger)
+    a.folder = .Some(move folder)
+    a.prompt = .Some(prompt.clone())
+    a
+}
+
+priv fn event(kind: gasho.proto.AutomationEventKind, at: i64) -> gasho.proto.AutomationEvent {
+    gasho.proto.AutomationEvent { kind: kind, at: at }
+}
+
+/// The session `name` in `folder` (one that is not there) that stopped so at `at`.
+priv fn stopped(state: gasho.proto.AutomationSessionState, name: str, folder: str, at: i64) -> gasho.proto.AutomationEvent {
+    let e = event(gasho.proto.AutomationEventKind.Session, at)
+    e.title = .Some(name.clone())
+    e.state = .Some(gasho.automations.session_state_word(state))
+    e.session_id = .Some("${SAMPLE_PREFIX}stopped")
+    e.cwd = .Some(folder.clone())
+    e
+}
+
+/// A run of `a` at `at` that started a session (one that is not there), which replied `summary` `took` later.
+priv fn replied(n: u32, a: gasho.proto.Automation, move e: gasho.proto.AutomationEvent, folder: str, took: i64, summary: str) -> gasho.proto.AutomationRun {
+    let at = e.at
+    gasho.proto.AutomationRun {
+        id: "${SAMPLE_PREFIX}run-$n",
+        automation_id: a.id.clone(),
+        name: a.name.clone(),
+        at: at,
+        event: move e,
+        cwd: .Some(folder.clone()),
+        session_id: .Some("${SAMPLE_PREFIX}session-$n"),
+        summary: .Some(summary.clone()),
+        finished_at: .Some(at + took),
+    }
+}
+
+priv fn schedule(at: str, move days: Option<Vec<gasho.proto.AutomationDay>>) -> gasho.proto.AutomationTrigger {
+    .Schedule(gasho.proto.AutomationTriggerSchedule { at: at.clone(), days: move days })
+}
+
+priv fn on_stop(folder: str, state: gasho.proto.AutomationSessionState, move body: Option<str>) -> gasho.proto.AutomationTrigger {
+    .Session(gasho.proto.AutomationTriggerSession { r#in: folder.clone(), state: .Some(state), body: body })
+}
+
+priv fn path_of(folder: str) -> gasho.proto.AutomationFolder {
+    .Path(gasho.proto.AutomationFolderPath { path: folder.clone() })
+}
+
+/// The sample Reactions and their runs (the oldest first).
+pub struct Samples {
+    pub automations: Vec<gasho.proto.Automation>
+    pub runs: Vec<gasho.proto.AutomationRun>
+}
+
+/// The samples for the sample folder `folder`, as of `now`.
+pub fn reaction_samples(folder: str, now: i64) -> Samples {
+    let weekdays: Vec<gasho.proto.AutomationDay> = [gasho.proto.AutomationDay.Mon, gasho.proto.AutomationDay.Tue, gasho.proto.AutomationDay.Wed, gasho.proto.AutomationDay.Thu, gasho.proto.AutomationDay.Fri]
+    let morning = defined(automation("morning", "朝のまとめ", .Some("☀️".clone()), now), schedule("09:00", .Some(move weekdays)), path_of(folder), "/cur")
+    let release = defined(automation("release", "リリースを見張る", .Some("🚀".clone()), now), schedule("15:00", .None), path_of(folder), "今日のリリースが出たかを確かめて")
+    let night = defined(automation("night", "夜の片付け", .Some("🌙".clone()), now), schedule("23:00", .None), path_of(folder), "/prume")
+    let comment = defined(
+        automation("comment", "コメントに返す", .None, now),
+        .Comment(gasho.proto.AutomationTriggerComment { repo: "4rtofl/Gasho.Epic".clone(), on: .Some(gasho.proto.AutomationCommentOn.Pr), body: .Some("@claude".clone()) }),
+        gasho.proto.AutomationFolder.Worktree,
+        "{url} のコメントに答えてください。",
+    )
+    comment.enabled = false
+    let fridays: Vec<gasho.proto.AutomationDay> = [gasho.proto.AutomationDay.Fri]
+    let weekly = defined(automation("weekly", "weekly report", .None, now), schedule("17:00", .Some(move fridays)), path_of(folder), "今週マージした PR を一覧にして")
+    let answer = defined(
+        automation("answer", "質問に答える", .Some("💬".clone()), now),
+        on_stop(folder, gasho.proto.AutomationSessionState.Question, .None),
+        gasho.proto.AutomationFolder.Worktree,
+        "セッション {session}（{title}）の質問を gasho-daemon session answer で読み、答えてください。",
+    )
+    let confirm = defined(
+        automation("confirm", "確認に答える", .Some("❓".clone()), now),
+        on_stop(folder, gasho.proto.AutomationSessionState.Ended, .Some("❓".clone())),
+        gasho.proto.AutomationFolder.Worktree,
+        "セッション {session}（{title}）の最後の返答を読み、gasho-daemon session send で答えてください。",
+    )
+    confirm.enabled = false
+    let draft = automation("draft", "nightly-e2e", .Some("🧪".clone()), now)
+    draft.draft = .Some(true)
+    draft.enabled = false
+
+    let sched = gasho.proto.AutomationEventKind.Schedule
+    let runs: Vec<gasho.proto.AutomationRun> = []
+    runs.push(replied(1, night, event(sched, now - 3 * DAY), folder, 180000, "マージ済みのワークツリー 4 つと、止まったセッション 2 つを片付けました。"))
+    runs.push(replied(2, morning, event(sched, now - DAY - 2 * REACTION_HOUR), folder, 120000, "/cur の結果です。進んでいる Epic は 3 つです。\n\n| Epic | 状況 |\n|---|---|\n| 見本の Epic A | sub PR 2 件を実装中 |\n| 見本の Epic B | Epic の PR が Approve 待ち |\n| 見本の Epic C | sub-issue 6 件のうち 2 件がマージ済み |"))
+    runs.push(replied(3, release, event(sched, now - 20 * REACTION_HOUR), folder, 120000, "今日のリリース 1.90.2 が出ていました。Web・Daemon・GPUI の 3 つがそろっています。"))
+    let e = event(gasho.proto.AutomationEventKind.Comment, now - 5 * REACTION_HOUR - 60000)
+    e.repo = .Some("4rtofl/Gasho.Epic".clone())
+    e.number = .Some(241)
+    e.title = .Some("見本の PR".clone())
+    e.url = .Some("https://github.com/4rtofl/Gasho.Epic/pull/241#issuecomment-1".clone())
+    e.author = .Some("someone".clone())
+    e.branch = .Some("feat/241-sample".clone())
+    runs.push(gasho.proto.AutomationRun {
+        id: "${SAMPLE_PREFIX}run-4",
+        automation_id: comment.id.clone(),
+        name: comment.name.clone(),
+        at: now - 5 * REACTION_HOUR,
+        event: move e,
+        skipped: .Some(gasho.proto.AutomationSkip.NoWorktree),
+        error: .Some("ブランチ feat/241-sample の worktree がありません。".clone()),
+    })
+    runs.push(replied(5, morning, event(sched, now - 2 * REACTION_HOUR), folder, 120000, "/cur の結果です。昨日から、見本の Epic D が増えて 4 つになりました。止まっているものはありません。"))
+    runs.push(replied(6, morning, event(gasho.proto.AutomationEventKind.Manual, now - 1800000), folder, 40000, "今すぐ動かしたので、/cur を流しました。2 時間前のまとめから変わったものはありません。"))
+    runs.push(replied(7, confirm, stopped(gasho.proto.AutomationSessionState.Ended, "Issue #241 見本の実装", folder, now - 1200000), folder, 60000, "「どちらの進め方にしますか」に、A で進めるよう答えました。"))
+    runs.push(replied(8, answer, stopped(gasho.proto.AutomationSessionState.Question, "Issue #242 見本のレビュー", folder, now - 600000), folder, 60000, "「どの形でまとめますか」に、「表」と答えました。"))
+    let automations: Vec<gasho.proto.Automation> = []
+    automations.push(move morning)
+    automations.push(move release)
+    automations.push(move night)
+    automations.push(move comment)
+    automations.push(move weekly)
+    automations.push(move answer)
+    automations.push(move confirm)
+    automations.push(move draft)
+    for i in 0..automations.len() {
+        let last: Option<i64> = .None
+        for r in runs {
+            if r.automation_id == automations[i].id {
+                let better = match last { .Some(l) => r.at > l, .None => true }
+                if better { last = .Some(r.at) }
+            }
+        }
+        automations[i].last_run_at = last
+    }
+    Samples { automations: automations, runs: runs }
+}
+
+/// Puts the sample Reactions and their runs back in the automations' folder `dir` (the mocks'), for the sample folder
+/// `folder`: those of an earlier start are replaced, the rest (made while the mocks ran) stay.
+pub fn put_sample_reactions(dir: str, folder: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    let samples = reaction_samples(folder, gasho.time.now_ms())
+    let store = gasho.automations.load_store(dir)
+    // The samples first, as if added before; their runs before those made since.
+    let automations: Vec<gasho.proto.Automation> = samples.automations.clone()
+    for a in store.automations {
+        if !a.id.starts_with(SAMPLE_PREFIX) { automations.push(a.clone()) }
+    }
+    let runs: Vec<gasho.proto.AutomationRun> = samples.runs.clone()
+    for r in store.runs {
+        if !r.id.starts_with(SAMPLE_PREFIX) { runs.push(r.clone()) }
+    }
+    runs.sort_by({ a, b => a.at.cmp(b.at) })
+    store.automations = move automations
+    store.runs = move runs
+    store.save_automations()
+    store.save_runs()
+    .Ok(())
+}

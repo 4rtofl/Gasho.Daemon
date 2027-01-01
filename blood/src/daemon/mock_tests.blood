@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The daemon's tests that run the mocks (daemon/conversation/tests.rs, awaiting.rs, automations/tests.rs).
+namespace gasho.daemon.sessions
+
+/// The messages of `kind` sent from `from` on.
+priv fn mk_sent(d: gasho.daemon.Daemon, from: u64, kind: str) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    let all = gasho.hub.outbox_of(d.hub)
+    for i in from..all.len() {
+        match try gasho.json.parse(all[i]) {
+            .Ok(v) => { if v.str_at("type") == .Some(kind.clone()) { out.push(v.clone()) } }
+            .Err(_) => {}
+        }
+    }
+    out
+}
+
+priv fn mk_mark(d: gasho.daemon.Daemon) -> u64 {
+    gasho.hub.outbox_of(d.hub).len()
+}
+
+priv fn mk_last(d: gasho.daemon.Daemon, from: u64, kind: str) -> gasho.json.Value {
+    let found = mk_sent(d, from, kind)
+    assert !found.is_empty()
+    if found.is_empty() { return gasho.json.Value.Null }
+    found[found.len() - 1].clone()
+}
+
+priv fn mk_nothing() -> LtFake needs { gasho.c.C } {
+    LtFake.Screens(std.sync.Shared.new_mutex(lt_screens()))
+}
+
+/// Has `d` follow s1, a session in `cwd`, and waits for the first read of its transcript.
+priv fn mk_follow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, cwd: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+    d.sessions.tracked.push(new_session("s1", cwd))
+    follow(mut d, mut l, "s1", gasho.sessions.transcript.ClaudeState {})
+    for _ in 0..600u64 {
+        if !first_reading(d, "s1") { return }
+        lt_pump(mut d, mut l, fake, 20u64)
+    }
+    assert false
+}
+
+/// A message of the Gasho server, and the first message of `kind` it makes the daemon send.
+priv fn mk_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, message: str, kind: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+    let from = mk_mark(d)
+    lt_message(mut d, mut l, message)
+    for _ in 0..600u64 {
+        let found = mk_sent(d, from, kind)
+        if !found.is_empty() { return found[0].clone() }
+        lt_pump(mut d, mut l, fake, 20u64)
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
+priv fn mk_media(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, path: str, offset: i64) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+    let p = gasho.json.write(gasho.json.text(path))
+    mk_ask(mut d, mut l, fake, "{\"type\":\"media.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",\"path\":$p,\"offset\":$offset,\"length\":1048576}", "media")
+}
+
+// The mock of Claude Code (mock_agents/claude.rs) sends its sample files as Claude Code does: the files it put in its
+// folder are read whole by media.get, and no other file of that folder (4rtofl/Gasho.Daemon#216).
+// Rust: daemon::conversation::tests::the_files_the_mock_of_claude_code_sends_are_read_whole_and_no_other
+test "the files the mock of Claude Code sends are read whole and no other" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let projects = "${f.claude_dir}/projects/p"
+        lt_mkdirs(projects)
+        let work = "${f.dir}/work"
+        lt_mkdirs(work)
+        let files = "${f.dir}/mock-agents/files"
+        gasho.mock.run_for_tests("$projects/s1.jsonl", "s1", work, files, "/mock:files")
+        lt_write("$files/other.txt", "x")
+
+        let d = lt_daemon(f)
+        let fake = mk_nothing()
+        mk_follow(mut d, mut l, fake, work)
+        let names: Vec<str> = []
+        match try std.sys.Fs.list(files) {
+            .Ok(entries) => { for e in entries { if e.name != "other.txt" { names.push(e.name.clone()) } } }
+            .Err(_) => assert false
+        }
+        assert names.len() == 4
+        for name in names {
+            let want: Vec<u8> = match gasho.mock.sample(name) { .Some(b) => b.clone(), .None => Vec.new() }
+            assert !want.is_empty()
+            let got: Vec<u8> = []
+            let mime = ""
+            loop {
+                let m = mk_media(mut d, mut l, fake, "$files/$name", got.len().to_i64())
+                let part = m.get("media") ?? gasho.json.Value.Null
+                assert !part.is_null()
+                if part.is_null() { break }
+                mime = part.str_at("mime") ?? "".clone()
+                let data = part.str_at("data") ?? "".clone()
+                let bytes = std.enc.base64_decode_vec(data, .Standard) catch { _ => Vec.new() }
+                if bytes.is_empty() { break }
+                for b in bytes { got.push(b) }
+                if got.len() >= want.len() { break }
+            }
+            let expected: str = if name.ends_with(".png") { "image/png".clone() } else if name.ends_with(".mp4") { "video/mp4".clone() } else { "application/octet-stream".clone() }
+            assert mime == expected
+            assert got.len() == want.len()
+            for i in 0..got.len() { assert got[i] == want[i] }
+        }
+        let m = mk_media(mut d, mut l, fake, "$files/other.txt", 0)
+        assert m.get("media") is .Some(.Null)
+        lt_release(move fake)
+    }
+}
+
+priv fn mk_page(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, before: Option<i64>) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+    let from: str = match before { .Some(b) => "\"before\":$b,", .None => "".clone() }
+    mk_ask(mut d, mut l, fake, "{\"type\":\"transcript.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",${from}\"limit\":80,\"turns\":true}", "transcript.page")
+}
+
+priv fn mk_error(page: gasho.json.Value) -> str {
+    page.str_at("error") ?? "".clone()
+}
+
+// /mock:older-page-error (4rtofl/Gasho.Epic#1004): with the mocks on, the read of an older page that the mock of Claude
+// Code made fail fails once; the latest page and the read after it go through. With the real agents, the daemon does not
+// look for the mark.
+// Rust: daemon::conversation::tests::the_older_page_the_mock_made_fail_fails_once_with_the_mocks_on_and_not_without_them
+test "the older page the mock made fail fails once with the mocks on and not without them" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let projects = "${f.claude_dir}/projects/p"
+        lt_mkdirs(projects)
+        let work = "${f.dir}/work"
+        lt_mkdirs(work)
+        let home = "${f.dir}/mock-agents"
+        // The scenario's turn, then another: the second page.
+        let prompts: Vec<str> = ["/mock:older-page-error".clone(), "/mock:plain".clone()]
+        for prompt in prompts { gasho.mock.run_for_tests("$projects/s1.jsonl", "s1", work, "$home/files", prompt) }
+
+        let d = lt_daemon(f)
+        d.cfg.mock_home = .Some(home.clone())
+        let fake = mk_nothing()
+        mk_follow(mut d, mut l, fake, work)
+        let latest = mk_page(mut d, mut l, fake, .None)
+        assert mk_error(latest) == ""
+        // The first turn begins before the latest page, the second in it: the screen reads back to the first.
+        let start = latest.i64_at("start") ?? 0i64
+        assert lt_at(latest, "turns.0.index") == "0"
+        assert start > 0
+        let parsed: Option<i64> = try std.num.parse_i64(lt_at(latest, "turns.1.index"))
+        let second = parsed ?? 0i64
+        assert second >= start
+        let failed = mk_page(mut d, mut l, fake, .Some(start))
+        assert mk_error(failed).contains("古いページの読み込みを一度だけ失敗させました")
+        let again = mk_page(mut d, mut l, fake, .Some(start))
+        assert mk_error(again) == "" && again.i64_at("start") == .Some(0i64)
+
+        assert gasho.mock.fail_older_page(home, "s1", "x") is .Ok(_)
+        let real = lt_daemon(f)
+        mk_follow(mut real, mut l, fake, work)
+        let page = mk_page(mut real, mut l, fake, .Some(start))
+        assert mk_error(page) == "" && page.i64_at("start") == .Some(0i64)
+        assert gasho.mock.take_older_page_error(home, "s1") == .Some("x".clone())
+        lt_release(move fake)
+    }
+}
+
+// With the command as the control socket carries it (session.wait, as `gasho-daemon session wait` sends it), Codex's
+// and agy's with the command as gasho-daemon reads it from their commandExecution and tool_call. Each is shown, until
+// the next turn starts.
+// Rust: daemon::awaiting::tests::what_the_mocks_wait_for_is_shown_as_what_the_real_agents_wait_for
+test "what the mocks wait for is shown as what the real agents wait for" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let d = lt_daemon(lt_fix(tmp.path().clone()))
+        d.sessions.managed.add(gasho.managed.ManagedSession { session_id: "s1".clone(), cwd: "/w".clone(), name: "t".clone() })
+        let agents: Vec<gasho.mock.Agent> = [.Claude, .Codex, .Antigravity]
+        let seen: u64 = 0
+        for agent in agents {
+            for s in gasho.mock.all().offered(agent) {
+                for step in s.steps {
+                    if step is .Wait { waits_for, then: then_text } {
+                        let command = gasho.mock.wait_command(waits_for, then_text)
+                        match agent {
+                            .Claude => {
+                                let reply = on_control(mut d, mut l, 1u64, "session.wait", gasho.control.wait_request("s1", waits_for, then_text))
+                                assert reply == .Some("{\"ok\":true}".clone())
+                            }
+                            .Codex => {
+                                let item = gasho.mock.command_item("i1", command, "/w", "", "inProgress")
+                                match gasho.codex.sessions.command_of(item) {
+                                    .Some(c) => command_started(mut d, "s1", c)
+                                    .None => assert false
+                                }
+                            }
+                            .Antigravity => {
+                                let call = gasho.mock.tool_call("c1", command, "pending")
+                                match gasho.antigravity.command_line(call) {
+                                    .Some(c) => command_started(mut d, "s1", c)
+                                    .None => assert false
+                                }
+                            }
+                        }
+                        assert mk_shown(d) == "$waits_for/$then_text"
+                        turn_started(mut d, "s1")
+                        assert mk_shown(d) == ""
+                        seen += 1
+                    }
+                }
+            }
+        }
+        // The scenario "wait", in each agent.
+        assert seen == 3
+    }
+}
+
+priv fn mk_shown(d: gasho.daemon.Daemon) -> str {
+    let one: Vec<gasho.proto.SessionInfo> = [new_session("s1", "/w")]
+    with_awaiting(d, mut one)
+    match one[0].awaiting {
+        .Some(a) => "${a.r#for}/${a.then}"
+        .None => "".clone()
+    }
+}
+
+// The samples of the mocks (mock_agents/reactions.rs), as gasho-daemon has them once it has started with the mocks.
+// Rust: daemon::automations::tests::the_mocks_samples_of_a_stop_reach_the_screens_and_run_when_a_mocks_session_asks_a_question
+test "the mocks samples of a stop reach the screens and run when a session asks a question" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let folder = "${f.dir}/sample"
+        lt_mkdirs(folder)
+        assert gasho.mock.put_sample_reactions(f.dir, folder) is .Ok(_)
+        let d = lt_daemon(f)
+        au_home(f.dir)
+        let fake = LtFake.Starting(std.sync.Shared.new_mutex(lt_start_new(f)))
+        d.sessions.run.runner.stand_in = .Some(Vec.new())
+        let from = mk_mark(d)
+        gasho.daemon.sessions.emit_automations(mut d)
+        au_settle(mut d, mut l, fake)
+        let told = mk_last(d, from, "automations").get("automations") ?? gasho.json.Value.Null
+        let states: Vec<str> = []
+        let ids: Vec<str> = []
+        let bodies: Vec<str> = []
+        if told is .Arr(list) {
+            for i in 0..list.len() {
+                let a = list[i].clone()
+                if lt_at(a, "trigger.type") != "\"session\"" { continue }
+                states.push(lt_at(a, "trigger.state"))
+                bodies.push(lt_at(a, "trigger.body"))
+                ids.push(a.str_at("id") ?? "".clone())
+            }
+        }
+        assert std.text.join(states, ",") == "\"question\",\"ended\""
+        assert bodies.len() == 2 && bodies[1] == "\"❓\""
+        let from = mk_mark(d)
+        lt_message(mut d, mut l, "{\"type\":\"automation.runs\",\"requestId\":\"r\"}")
+        au_settle(mut d, mut l, fake)
+        let kept = mk_last(d, from, "command.result")
+        assert gasho.json.write(kept).contains("\"kind\":\"session\"")
+
+        lt_add(mut d, "m1", "t-m1", lt_own_pid(), folder, "m1 の題")
+        d.sessions.tracked.push(new_session("m1", folder))
+        lt_registry(f, lt_own_pid(), "{\"pid\":${lt_own_pid()},\"status\":\"waiting\"}")
+        assert hold_hook(mut d, 1u64, lt_value("{\"hook_event_name\":\"PermissionRequest\",\"session_id\":\"m1\",\"tool_name\":\"AskUserQuestion\",\"tool_input\":{\"questions\":[{\"question\":\"どの形でまとめますか？\",\"header\":\"形\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}],\"multiSelect\":false}]}}"))
+        let from = mk_mark(d)
+        look_at_stops(mut d, mut l)
+        au_settle(mut d, mut l, fake)
+        let run = mk_last(d, from, "automationRun")
+        assert lt_at(run, "run.automationId") == gasho.json.write(gasho.json.text(ids[0]))
+        assert lt_at(run, "run.event.kind") == "\"session\"" && lt_at(run, "run.event.state") == "\"question\""
+        lt_release(move fake)
+    }
+}

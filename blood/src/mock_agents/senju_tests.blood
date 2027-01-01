@@ -1,0 +1,321 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of senju.rs.
+namespace gasho.mock
+
+// Rust: mock_agents::senju::tests::the_code_is_read_from_what_gasho_hub_pair_prints
+test "the code is read from what gasho-hub pair prints" {
+    let printed = "registration code: K7QX-2M9D\nvalid until 12/15/2026, 3:04:05 PM (single use)\n- browser: open the screen (gasho-web, http://<this server>:7740) and enter the code\n- working server: curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http://<this server>:7742 --code <code>\n"
+    assert code_of(printed) == .Some("K7QX-2M9D".clone())
+    assert code_of("  registration code:   ABC123  \n") == .Some("ABC123".clone())
+    assert code_of("registration code:\n").is_none()
+    assert code_of("error: database is locked\n").is_none()
+    assert code_of("").is_none()
+}
+
+// Rust: mock_agents::senju::tests::the_mocks_are_only_for_a_gasho_server_on_this_machine
+test "the mocks are only for a Gasho server on this machine" {
+    assert on_this_machine("http://127.0.0.1:7742")
+    assert on_this_machine("http://localhost:7742/")
+    assert on_this_machine("http://[::1]:7742")
+    assert !on_this_machine("http://192.168.1.10:7742")
+    assert !on_this_machine("https://gasho.example")
+    assert !on_this_machine("not a url")
+    assert senju_url("http://127.0.0.1:7742") == .Ok("ws://127.0.0.1:7742/ws/senju".clone())
+    assert senju_url("https://localhost") == .Ok("wss://localhost/ws/senju".clone())
+}
+
+// Rust: mock_agents::senju::tests::gasho_hub_is_found_by_the_variable_or_beside_gasho_daemons_folder_as_the_stage_puts_them
+test "gasho-hub is found by the variable or beside gasho-daemon's folder" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer dir.close() catch { _ => {} }
+        let exe = "${dir.path()}/daemon/gasho-daemon"
+        assert hub_program(.None, .Some(exe.clone())).is_none()
+        assert hub_program(.Some("/x/gasho-hub".clone()), .Some(exe.clone())) == .Some("/x/gasho-hub".clone())
+        let hub = "${dir.path()}/hub/gasho-hub"
+        assert try { gasho.fsx.make_dirs("${dir.path()}/hub", 0o777)? } is .Ok(_)
+        std.sys.Fs.write(hub, std.bytes.of_str(""))?
+        assert hub_program(.None, .Some(exe.clone())) == .Some(hub.clone())
+        assert hub_program(.Some("".clone()), .Some(exe.clone())) == .Some(hub.clone())
+        assert hub_program(.None, .None).is_none()
+    }
+}
+
+// Rust: mock_agents::senju::tests::the_three_mocks_can_be_used_are_stopped_and_wait_for_the_person_and_say_they_are_mocks
+test "the three mocks can be used, are stopped and wait for the person" {
+    let m = mocks()
+    assert m.len() == 3
+    assert m[0].name == READY && m[1].name == STOPPED_SENJU && m[2].name == NEEDS_HUMAN
+    for x in m { assert x.name.starts_with("モックの Senju") }
+    let desk = desk_new()
+    let shot_command = gasho.proto.ScreenCommand.Screenshot(gasho.proto.ScreenCommandScreenshot {})
+    match senju_answer(m[1], mut desk, shot_command.clone()).refused {
+        .Some(r) => assert r.kind is .Stopped
+        .None => assert false
+    }
+    match senju_answer(m[2], mut desk, shot_command.clone()).refused {
+        .Some(r) => assert r.kind is .NeedsHuman && r.reason == NEEDS_HUMAN_TEXT
+        .None => assert false
+    }
+    match senju_status(m[2]) {
+        .Status(s) => {
+            assert !s.stopped && s.needs_human == .Some(NEEDS_HUMAN_TEXT.clone())
+            assert s.screens[0].width == WIDTH && s.screens[0].height == HEIGHT
+        }
+        _ => assert false
+    }
+    assert match senju_status(m[1]) { .Status(s) => s.stopped, _ => false }
+}
+
+priv struct Pixels {
+    width: u32
+    height: u32
+    raw: Vec<u8>
+}
+
+priv fn be32(b: [u8], at: u64) -> u32 {
+    (b[at].to_u32() << 24) | (b[at + 1].to_u32() << 16) | (b[at + 2].to_u32() << 8) | b[at + 3].to_u32()
+}
+
+/// The pixels of a PNG that `png` wrote: its width, height and RGB rows.
+priv fn pixels(data: str) -> Pixels {
+    let bytes: Vec<u8> = []
+    match try std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) {
+        .Ok(v) => { for x in v { bytes.push(x) } }
+        .Err(_) => assert false
+    }
+    let head: Vec<u8> = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    for i in 0..8u64 { assert bytes[i] == head[i] }
+    let at: u64 = 8
+    let idat: Vec<u8> = []
+    let width: u32 = 0
+    let height: u32 = 0
+    while at < bytes.len() {
+        let n = be32(bytes[0..bytes.len()], at).to_u64()
+        let kind = std.text.from_utf8_lossy(bytes[at + 4..at + 8])
+        let body = bytes[at + 8..at + 8 + n]
+        assert std.hash.crc32_from(std.hash.crc32(std.bytes.of_str(kind)), body) == be32(bytes[0..bytes.len()], at + 8 + n)
+        if kind == "IHDR" {
+            width = be32(body, 0)
+            height = be32(body, 4)
+            let rest: Vec<u8> = [8, 2, 0, 0, 0]
+            for i in 0..5u64 { assert body[8 + i] == rest[i] }
+        } else if kind == "IDAT" {
+            for x in body { idat.push(x) }
+        }
+        at += 12 + n
+    }
+    let raw: Vec<u8> = []
+    match try std.compress.deflate.inflate_zlib(idat[0..idat.len()], std.compress.deflate.Options.default()) {
+        .Ok(v) => { for x in v { raw.push(x) } }
+        .Err(_) => assert false
+    }
+    assert raw.len() == (height * (width * 3 + 1)).to_u64()
+    Pixels { width: width, height: height, raw: move raw }
+}
+
+priv fn pixel_at(p: Pixels, x: i64, y: i64) -> Rgb {
+    let i = (y * (p.width.to_i64() * 3 + 1) + 1 + x * 3).to_u64()
+    Rgb { r: p.raw[i], g: p.raw[i + 1], b: p.raw[i + 2] }
+}
+
+priv fn same_rgb(a: Rgb, r: u8, g: u8, b: u8) -> bool {
+    a.r == r && a.g == g && a.b == b
+}
+
+// Rust: mock_agents::senju::tests::the_mock_that_can_be_used_draws_its_desktop_and_operations_change_it
+test "the mock that can be used draws its desktop and operations change it" {
+    let desk = desk_new()
+    let ready = mocks()[0].clone()
+    let first = senju_answer(ready, mut desk, gasho.proto.ScreenCommand.Screenshot(gasho.proto.ScreenCommandScreenshot {}))
+    let image: gasho.proto.ScreenImage = match first.image {
+        .Some(i) => i.clone()
+        .None => { assert false
+            shot(desk) }
+    }
+    assert image.width == WIDTH && image.height == HEIGHT && image.mime == "image/png"
+    let p = pixels(image.data)
+    assert p.width.to_i64() == WIDTH && p.height.to_i64() == HEIGHT
+    let bx = BUTTON.left + 20
+    let by = BUTTON.top + 10
+    assert same_rgb(pixel_at(p, bx, by), 0x2a, 0x7d, 0xe1)
+    assert same_rgb(pixel_at(p, 10, 10), 0x2f, 0x4f, 0x5f)
+    // A click on the button: pressed, and the pointer is there.
+    let click = gasho.proto.ScreenCommand.Click(gasho.proto.ScreenCommandClick { x: 940, y: 545 })
+    let r = senju_answer(ready, mut desk, click)
+    assert match r.text { .Some(t) => t.contains("「送る」のボタンが押されました"), .None => false }
+    match r.image {
+        .Some(i) => {
+            let p = pixels(i.data)
+            assert same_rgb(pixel_at(p, bx, by), 0x2e, 0x9e, 0x5b)
+            assert same_rgb(pixel_at(p, 940, 545), 0, 0, 0)
+        }
+        .None => assert false
+    }
+    // Typing fills the field; no screenshot when it is not wanted.
+    let typed = senju_answer(ready, mut desk, .TypeText(gasho.proto.ScreenCommandTypeText { screenshot: .Some(false), text: "こんにちは".clone() }))
+    assert typed.image.is_none()
+    assert typed.text == .Some("「こんにちは」を打ちました（モック）。".clone())
+    assert desk.typed == 5
+    let p = pixels(shot(desk).data)
+    assert same_rgb(pixel_at(p, FIELD.left + 14, FIELD.top + 25), 0x33, 0x33, 0x33)
+    // A zoom of 320 x 200 is 4 times as large, with the screen's colours.
+    let z = senju_answer(ready, mut desk, .Zoom(gasho.proto.ScreenCommandZoom { height: 200, screen: .Some(SCREEN.clone()), width: 320, x: 0, y: 0 }))
+    match z.image {
+        .Some(i) => {
+            assert i.width == 1280 && i.height == 800
+            let p = pixels(i.data)
+            assert same_rgb(pixel_at(p, 20, 20), 0x2f, 0x4f, 0x5f)
+        }
+        .None => assert false
+    }
+    // Out of the screen, or another screen: refused, with why.
+    match senju_answer(ready, mut desk, .Move(gasho.proto.ScreenCommandMove { x: WIDTH, y: 0 })).refused {
+        .Some(x) => assert x.kind is .Failed
+        .None => assert false
+    }
+    match senju_answer(ready, mut desk, .Screenshot(gasho.proto.ScreenCommandScreenshot { screen: .Some("2".clone()) })).refused {
+        .Some(x) => assert x.reason.contains(SCREEN)
+        .None => assert false
+    }
+}
+
+priv fn reg(name: str, id: str) -> Registered {
+    Registered { name: name.clone(), device_id: id.clone(), token: "t-$id" }
+}
+
+priv fn same_reg(a: Option<Registered>, b: Registered) -> bool {
+    match a {
+        .Some(x) => x.name == b.name && x.device_id == b.device_id && x.token == b.token
+        .None => false
+    }
+}
+
+// Rust: mock_agents::senju::tests::the_registrations_are_kept_by_name_in_the_mocks_folder
+test "the registrations are kept by name in the mocks folder" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer dir.close() catch { _ => {} }
+        let home = dir.path().clone()
+        let lock = gasho.c.C.lock_new()
+        keep(home, .Some(reg(READY, "a")), READY, lock)
+        keep(home, .Some(reg(STOPPED_SENJU, "b")), STOPPED_SENJU, lock)
+        keep(home, .Some(reg(READY, "c")), READY, lock)
+        assert same_reg(registered(home, READY, lock), reg(READY, "c"))
+        assert same_reg(registered(home, STOPPED_SENJU, lock), reg(STOPPED_SENJU, "b"))
+        keep(home, .None, READY, lock)
+        assert registered(home, READY, lock).is_none()
+        assert load_registered(home).len() == 1
+        // Why there are none, for the mock agents to say.
+        assert missing_reason(home).is_none()
+        missing(home, .Some("gasho-hub が見つからない".clone()))
+        assert missing_reason(home) == .Some("gasho-hub が見つからない".clone())
+        missing(home, .None)
+        assert missing_reason(home).is_none()
+    }
+}
+
+// ---- A Gasho server's /ws/senju, as the test's ----
+
+priv fn frames_of(c: std.os.Fd, mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Net } {
+    loop {
+        let bad = false
+        if ws_parse(input.view_of(), 0, mut bad) is .Some(f) {
+            let text = std.text.from_utf8_lossy(f.body.view_of())
+            let rest: Vec<u8> = []
+            let data = input.view_of()
+            for i in f.used..data.len() { rest.push(data[i]) }
+            input = std.bytes.Bytes.from_vec(move rest)
+            return .Some(text)
+        }
+        if bad { return .None }
+        match try std.sys.Net.recv_upto(c, mut input, 65536) {
+            .Ok(n) => if n == 0 { return .None },
+            .Err(_) => { return .None }
+        }
+    }
+}
+
+priv fn send_frame(c: std.os.Fd, opcode: u8, body: [u8]) needs { std.sys.Net } {
+    let out = std.bytes.Bytes.new()
+    ws_frame(mut out, opcode, body)
+    let _ = try std.sys.Net.send(c, out.view_of())
+}
+
+priv fn senju_server(move listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } {
+    let heard: Vec<str> = []
+    match try std.sys.Net.accept(listener) {
+        .Ok(c) => {
+            let input = std.bytes.Bytes.new()
+            let request = ""
+            loop {
+                match try std.sys.Net.recv_upto(c, mut input, 65536) {
+                    .Ok(n) => if n == 0 { break },
+                    .Err(_) => break,
+                }
+                request = std.text.from_utf8_lossy(input.view_of())
+                if request.contains("\r\n\r\n") { break }
+            }
+            if ws_accept(request) is .Some(answer) {
+                let _ = try std.sys.Net.send(c, std.bytes.of_str(answer))
+                input = std.bytes.Bytes.new()
+                // hello
+                if frames_of(c, mut input) is .Some(t) { heard.push(t.clone()) }
+                send_frame(c, 1u8, std.bytes.of_str(r#"{"type":"welcome"}"#))
+                if frames_of(c, mut input) is .Some(t) { heard.push(t.clone()) }
+                send_frame(c, 1u8, std.bytes.of_str(r#"{"type":"screen.request","requestId":"r1","session":{"machine":"m","sessionId":"s"},"command":{"type":"screenshot"}}"#))
+                if frames_of(c, mut input) is .Some(t) { heard.push(t.clone()) }
+                let close: Vec<u8> = [(SENJU_OFF >> 8).to_u8(), (SENJU_OFF & 0xffu16).to_u8(), 111, 102, 102]
+                send_frame(c, 8u8, close[0..close.len()])
+                let _ = frames_of(c, mut input)
+            }
+            std.sys.Net.close_quiet(move c)
+        }
+        .Err(_) => {}
+    }
+    std.sys.Net.close_quiet(move listener)
+    heard
+}
+
+// Rust: mock_agents::senju::tests::a_mock_says_hello_its_status_after_welcome_and_answers_screen_requests
+test "a mock says hello, its status after welcome, and answers screen requests" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer dir.close() catch { _ => {} }
+        let home = dir.path().clone()
+        missing(home, .Some("まだ".clone()))
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+        let url = "ws://127.0.0.1:$port/ws/senju"
+        let thread = match std.sys.Thread.spawn(move listener, std.sys.Thread.Options {}, senju_server) {
+            .Ok(t) => move t
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error: _ } = move e
+                std.sys.Net.close_quiet(move arg)
+                assert false
+                return
+            }
+        }
+        let pipe = gasho.c.C.pipe()
+        let stop = (pipe & 0xffffffff).to_i32()
+        let write_end = (pipe >> 32).to_i32()
+        let job = SenjuJob { mock: mocks()[0].clone(), home: home.clone(), server: "".clone(), hub: "".clone(), lock: gasho.c.C.lock_new(), stop: stop }
+        let desk = desk_new()
+        let wait = MOST_WAIT_MS
+        let ended = connect_senju(job, reg(READY, "dev-1"), url, mut desk, mut wait)
+        gasho.c.C.fd_close(stop)
+        gasho.c.C.fd_close(write_end)
+        assert match ended { .Closed(code) => code == SENJU_OFF, _ => false }
+        assert wait == FIRST_WAIT_MS
+        assert missing_reason(home).is_none()
+        let heard = std.sys.Thread.join(move thread)
+        assert heard.len() == 3
+        let hello: gasho.json.Value = gasho.json.parse(heard[0]) catch { _ => gasho.json.Value.Null }
+        assert hello.str_at("type") == .Some("hello".clone()) && hello.str_at("deviceId") == .Some("dev-1".clone()) && hello.str_at("token") == .Some("t-dev-1".clone()) && hello.str_at("senjuVersion") == .Some(SENJU_VERSION.clone()) && hello.str_at("platform") == .Some("x11".clone())
+        assert heard[1].contains("\"type\":\"status\"") && heard[1].contains("\"stopped\":false") && heard[1].contains("\"id\":\"main\"")
+        assert heard[2].contains("screen.result") && heard[2].contains("\"requestId\":\"r1\"") && heard[2].contains("\"width\":1280") && heard[2].contains("image/png")
+    }
+}

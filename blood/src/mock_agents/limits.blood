@@ -1,0 +1,108 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The usage limits of the mock agents (4rtofl/Gasho.Daemon#511; limits.rs): a step Limit of a scenario marks the limit
+// of the model it runs on as nearly used up, or used up, in the mocks' folder, and every mock tells its usage by that
+// mark until the limit is reset, a few minutes later. One limit is marked at a time: with another's used up, a step
+// that would stop at its own goes on, as the session does that takes over from the one that stopped.
+namespace gasho.mock
+
+const LIMIT_FILE: str = "limit.json"
+/// How long after it was marked a limit is reset: long enough to look at, short enough to try it again.
+pub const RESETS_MS: i64 = 300000
+
+pub const LIMIT_CODEX: str = "codex"
+pub const LIMIT_AGY: str = "antigravity"
+pub const LIMIT_QWEN: str = "qwen"
+
+/// What Codex's mock ends a turn with that stops at its limit.
+pub const CODEX_LIMIT_TEXT: str = "You've hit your usage limit. Try again later."
+/// The same of Qwen Code's: its own words before those of the server of its model.
+pub const QWEN_LIMIT_TEXT: str = "Quota exhausted: Your weekly quota has been exceeded. It will reset at a later time."
+
+@derive(Copy, Eq)
+pub enum Limit {
+    /// Nearly used up: the turn goes on.
+    Near
+    /// Used up: the turn stops, as the agent's do.
+    Reached
+}
+
+priv struct Mark {
+    /// LIMIT_CODEX, LIMIT_AGY, LIMIT_QWEN, or one of Claude Code's (claude_limit).
+    who: str
+    percent: u64
+    resets_at: i64
+}
+
+priv fn mark(home: str, now: i64) -> Option<Mark> needs { std.sys.Fs } {
+    let text: str = match gasho.fsx.read_text(gasho.util.join(home, LIMIT_FILE)) { .Some(t) => t.clone(), .None => { return .None } }
+    let v: gasho.json.Value = match try { gasho.json.parse(text)? } { .Ok(v) => v.clone(), .Err(_) => { return .None } }
+    let who: str = match v.get("who") {
+        .Some(x) => match x.as_str() { .Some(s) => s.clone(), .None => { return .None } }
+        .None => { return .None }
+    }
+    let percent = match v.get("percent") { .Some(x) => match x.as_u64() { .Some(n) => n, .None => { return .None } }, .None => { return .None } }
+    let resets_at = match v.get("resets_at") { .Some(x) => match x.as_i64() { .Some(n) => n, .None => { return .None } }, .None => { return .None } }
+    if resets_at <= now { return .None }
+    .Some(Mark { who: who, percent: percent, resets_at: resets_at })
+}
+
+/// A share of a limit used (%), and when it is reset (ms).
+@derive(Copy, Eq)
+pub struct Used {
+    pub percent: u64
+    pub resets_at: i64
+}
+
+/// The share of the limit of `who` that is marked as used; none when it is not marked.
+pub fn limit_used(home: str, who: str, now: i64) -> Option<Used> needs { std.sys.Fs } {
+    match mark(home, now) {
+        .Some(m) => if m.who == who { .Some(Used { percent: m.percent, resets_at: m.resets_at }) } else { .None }
+        .None => .None
+    }
+}
+
+/// Does a step Limit of `who`: when the turn stops there, when the limit is reset (ms).
+pub fn limit_step(home: str, who: str, limit: Limit, now: i64) -> Option<i64> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    if limit == Limit.Reached {
+        if mark(home, now) is .Some(m) {
+            if m.percent >= 100 && m.who != who { return .None }
+        }
+    }
+    let resets_at = now + RESETS_MS
+    let o = gasho.json.object_new()
+    o.set_str("who", who)
+    o.set("percent", .UInt(if limit == Limit.Near { 96 } else { 100 }))
+    o.set("resets_at", gasho.json.num(resets_at))
+    let _ = write_file(gasho.util.join(home, LIMIT_FILE), gasho.json.write(o))
+    if limit == Limit.Reached { .Some(resets_at) } else { .None }
+}
+
+/// A limit of Claude Code's: the week of Opus's or Sonnet's, or the 5 hours of all.
+pub struct ClaudeLimit {
+    pub who: str
+    /// As rate_limit_info names it (rateLimitType).
+    pub kind: str
+    /// As the message calls it ("You've hit your … limit").
+    pub name: str
+}
+
+/// The one that the model `id` stops at.
+pub fn claude_limit(id: str) -> ClaudeLimit {
+    if id.contains("opus") {
+        ClaudeLimit { who: "claude-opus".clone(), kind: "seven_day_opus".clone(), name: "Opus".clone() }
+    } else if id.contains("sonnet") {
+        ClaudeLimit { who: "claude-sonnet".clone(), kind: "seven_day_sonnet".clone(), name: "Sonnet".clone() }
+    } else {
+        ClaudeLimit { who: "claude".clone(), kind: "five_hour".clone(), name: "session".clone() }
+    }
+}
+
+/// What agy's mock says last in a turn that stops at its limit, `left` ms before it is reset: as agy 1.6.4 did, which
+/// ends such a turn without an error.
+pub fn agy_limit_text(left: i64) -> str {
+    let s = left / 1000
+    "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in ${s / 3600}h${s / 60 % 60}m${s % 60}s.\n"
+}

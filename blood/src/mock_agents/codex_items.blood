@@ -1,0 +1,235 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The items and lists of the mock of Codex's app-server, as Codex gives them (codex.rs).
+namespace gasho.mock
+
+pub const QUESTION_ID: str = "q1"
+
+pub fn token_json(u: Usage) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set("totalTokens", gasho.json.num(u.total().to_i64()))
+    v.set("inputTokens", gasho.json.num((u.input + u.cache_read).to_i64()))
+    v.set("cachedInputTokens", gasho.json.num(u.cache_read.to_i64()))
+    v.set("outputTokens", gasho.json.num(u.output.to_i64()))
+    v.set("reasoningOutputTokens", gasho.json.num(0))
+    v
+}
+
+pub fn outcome_word(o: Outcome) -> str {
+    match o {
+        .InProgress => "inProgress".clone()
+        .Completed => "completed".clone()
+        .Failed => "failed".clone()
+        .Interrupted => "interrupted".clone()
+    }
+}
+
+pub fn cx_strings(items: Vec<gasho.json.Value>) -> gasho.json.Value {
+    gasho.json.Value.Arr(items.clone())
+}
+
+pub fn cx_turn_json(t: Turn, cwd: str, with_items: bool) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("id", t.id)
+    v.set_str("status", outcome_word(t.outcome))
+    let error: gasho.json.Value = match t.error {
+        .Some(m) => {
+            let e = gasho.json.object_new()
+            e.set_str("message", m)
+            e.set("codexErrorInfo", if m == CODEX_LIMIT_TEXT { gasho.json.text("usageLimitExceeded") } else { .Null })
+            e
+        }
+        .None => .Null
+    }
+    v.set("error", move error)
+    v.set("startedAt", gasho.json.num(t.started_ms / 1000))
+    v.set("completedAt", match t.completed_ms { .Some(m) => gasho.json.num(m / 1000), .None => .Null })
+    let items: Vec<gasho.json.Value> = if with_items { items_of(t, cwd) } else { [] }
+    v.set("items", gasho.json.Value.Arr(move items))
+    v
+}
+
+priv fn cx_text_content(text: str) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("type", "text")
+    v.set_str("text", text)
+    v
+}
+
+pub fn user_item(t: Turn) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("type", "userMessage")
+    v.set_str("id", "${t.id}-user")
+    v.set("startedAtMs", gasho.json.num(t.started_ms))
+    let c = cx_text_content(t.prompt)
+    let none: Vec<gasho.json.Value> = []
+    c.set("text_elements", gasho.json.Value.Arr(move none))
+    let list: Vec<gasho.json.Value> = [move c]
+    v.set("content", gasho.json.Value.Arr(move list))
+    v
+}
+
+/// A command as Codex runs it, with a shell: in single quotes, or in double quotes when it has one (codex_map.rs,
+/// unwrapped).
+pub fn wrapped(command: str) -> str {
+    if !command.contains("'") { return "/bin/bash -lc '$command'" }
+    let quoted = ""
+    for c in command.chars() {
+        if c == '"' || c == '\\' || c == '$' || c == '`' { quoted.push_char(std.text.Char('\\')) }
+        quoted.push_char(std.text.Char(c))
+    }
+    "/bin/bash -lc \"$quoted\""
+}
+
+pub fn command_item(id: str, command: str, cwd: str, output: str, status: str) -> gasho.json.Value {
+    let done = status != "inProgress"
+    let v = gasho.json.object_new()
+    v.set_str("type", "commandExecution")
+    v.set_str("id", id)
+    v.set_str("command", wrapped(command))
+    v.set_str("cwd", cwd)
+    v.set("processId", .Null)
+    v.set_str("source", "agent")
+    v.set_str("status", status)
+    let action = gasho.json.object_new()
+    action.set_str("type", "unknown")
+    action.set_str("command", command)
+    let actions: Vec<gasho.json.Value> = [move action]
+    v.set("commandActions", gasho.json.Value.Arr(move actions))
+    v.set("aggregatedOutput", if done { gasho.json.text(output) } else { .Null })
+    v.set("exitCode", if status == "completed" { gasho.json.num(0) } else { .Null })
+    v.set("durationMs", if done { gasho.json.num(40) } else { .Null })
+    v
+}
+
+priv fn cx_result(content: gasho.json.Value) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set("content", content.clone())
+    v.set("structuredContent", .Null)
+    v
+}
+
+/// A call of a tool of Gasho's MCP server, as Codex gives it (mcpToolCall): in progress until it has `output`.
+pub fn mcp_item(id: str, tool: str, input: gasho.json.Value, output: Option<str>) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("type", "mcpToolCall")
+    v.set_str("id", id)
+    v.set_str("server", gasho.mcp.SERVER_NAME)
+    v.set_str("tool", tool)
+    v.set_str("status", if output.is_some() { "completed" } else { "inProgress" })
+    v.set("arguments", input.clone())
+    let result: gasho.json.Value = match output {
+        .Some(o) => {
+            let list: Vec<gasho.json.Value> = [cx_text_content(o)]
+            cx_result(gasho.json.Value.Arr(move list))
+        }
+        .None => .Null
+    }
+    v.set("result", move result)
+    v.set("error", .Null)
+    v.set("durationMs", if output.is_some() { gasho.json.num(5) } else { .Null })
+    v
+}
+
+/// A call of a screen tool that ended, as Codex gives it: the content the server answered (its screenshot too), and
+/// failed when it answered an error.
+pub fn screen_item(id: str, tool: str, input: gasho.json.Value, called: Called) -> gasho.json.Value {
+    let item = mcp_item(id, tool, input, .Some("".clone()))
+    item.set("result", cx_result(called.mcp_content()))
+    if called.error() { item.set_str("status", "failed") }
+    item
+}
+
+/// A question of requestUserInput, as Codex asks it: one, with an answer of the person's own besides the options.
+pub fn cx_question_json(q: Question) -> gasho.json.Value {
+    let options: Vec<gasho.json.Value> = []
+    for o in q.options {
+        let v = gasho.json.object_new()
+        v.set_str("label", o.label)
+        v.set_str("description", o.description)
+        options.push(move v)
+    }
+    let v = gasho.json.object_new()
+    v.set_str("id", QUESTION_ID)
+    v.set_str("header", q.header)
+    v.set_str("question", q.question)
+    v.set("isOther", .Bool(true))
+    v.set("isSecret", .Bool(false))
+    v.set("options", gasho.json.Value.Arr(move options))
+    v
+}
+
+/// What the reply to requestUserInput answers (codex_map.rs, reply_of): what was picked and written, joined; None when
+/// nothing was (a refusal answers nothing).
+pub fn cx_answer_of(reply: gasho.json.Value) -> Option<str> {
+    let list: gasho.json.Value = match json_at(reply, "/answers/$QUESTION_ID/answers") { .Some(l) => l.clone(), .None => { return .None } }
+    let said: Vec<str> = []
+    if list is .Arr(items) {
+        for i in items {
+            if i.as_str() is .Some(a) {
+                let a = std.text.trim(a)
+                if !a.is_empty() { said.push(a) }
+            }
+        }
+    }
+    if said.is_empty() { .None } else { .Some(std.text.join(said, ", ")) }
+}
+
+/// A turn's items, as Codex lists them. A question is none: Codex keeps no item of it.
+pub fn items_of(t: Turn, cwd: str) -> Vec<gasho.json.Value> {
+    let items: Vec<gasho.json.Value> = [user_item(t)]
+    for e in t.events {
+        match e {
+            .Question { .. } => {}
+            .Text { id, text } => {
+                let v = gasho.json.object_new()
+                v.set_str("type", "agentMessage")
+                v.set_str("id", id)
+                v.set_str("text", text)
+                items.push(move v)
+            }
+            .Command { id, command, output, status } => items.push(command_item(id, command, cwd, output, status))
+            .Tool { id, name, input, output, error } => {
+                let item = mcp_item(id, name, input, .Some(output.clone()))
+                if error { item.set_str("status", "failed") }
+                items.push(move item)
+            }
+        }
+    }
+    items
+}
+
+/// What skills/list answers: the scenarios that Codex offers, as skills of the first folder asked for, named as "/" lists
+/// them. Their files are not Codex's: nothing reads them.
+pub fn cx_skills_list(scenarios: Scenarios, p: gasho.json.Value) -> gasho.json.Value {
+    let cwd = "/".clone()
+    if p.get("cwds") is .Some(list) {
+        if list is .Arr(items) {
+            if !items.is_empty() {
+                if items[0].as_str() is .Some(c) { cwd = c.clone() }
+            }
+        }
+    }
+    let skills: Vec<gasho.json.Value> = []
+    for s in scenarios.offered(Agent.Codex) {
+        let v = gasho.json.object_new()
+        v.set_str("name", s.command())
+        v.set_str("description", s.listed())
+        v.set_str("shortDescription", s.listed())
+        v.set_str("path", "mock-agents/scenarios/${s.id}.json")
+        v.set_str("scope", "user")
+        v.set("enabled", .Bool(true))
+        skills.push(move v)
+    }
+    let one = gasho.json.object_new()
+    one.set_str("cwd", cwd)
+    one.set("skills", gasho.json.Value.Arr(move skills))
+    let none: Vec<gasho.json.Value> = []
+    one.set("errors", gasho.json.Value.Arr(move none))
+    let list: Vec<gasho.json.Value> = [move one]
+    let v = gasho.json.object_new()
+    v.set("data", gasho.json.Value.Arr(move list))
+    v
+}

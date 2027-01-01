@@ -1,0 +1,261 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The screen tools in the mock agents (4rtofl/Gasho.Daemon#246; screen.rs): a step Call calls one as the real agents
+// do, by what gasho-daemon gave the session for Gasho's MCP server. gasho-daemon gives the server the session's key and
+// its control socket in its environment: in Claude Code's --mcp-config, in Codex's mcp_servers.gasho of thread/start
+// and thread/resume, in the mcpServers of ACP's session/new, load and resume. The mock reads them there and calls the
+// tool with what `gasho-daemon mcp` does with it: over the control socket (screen.call), where gasho-daemon decides it,
+// asks the person when it must, and sends it to the Gasho server. Only the stdio of `gasho-daemon mcp` is left out.
+// The orchestration tools go the same way (orchestration.call; orchestration.blood).
+namespace gasho.mock
+
+/// The screen tools (senju::tools::NAMES), in its order.
+pub fn screen_tool_names() -> Vec<str> {
+    ["screen_screenshot".clone(), "screen_zoom".clone(), "screen_click".clone(), "screen_type_text".clone(), "screen_key".clone(), "screen_scroll".clone(), "screen_move".clone(), "screen_drag".clone(), gasho.senju.DEVICES.clone(), gasho.senju.WAIT.clone()]
+}
+
+/// What a session was given for the tools that gasho-daemon answers: its key and gasho-daemon's control socket, and
+/// which of them it has.
+pub struct ScreenEnv {
+    pub key: str
+    pub socket: str
+    pub screen: bool
+    pub orchestration: bool
+}
+
+/// Whether the session has the tool.
+pub fn ScreenEnv.has(e: ScreenEnv, tool: str) -> bool {
+    if gives(tool) { e.orchestration } else { e.screen }
+}
+
+/// What the mock says when its session has not the tool, and the turn ends. Of a screen tool: why there are no mock
+/// Senjus, when the mocks' folder `home` says it (MISSING_FILE), else how a session is given them.
+pub fn no_tools_text(tool: str, home: Option<str>) -> str needs { std.sys.Fs } {
+    if gives(tool) { return ORCHESTRATION_NO_TOOLS_TEXT.clone() }
+    let why: Option<str> = match home { .Some(h) => missing_reason(h), .None => .None }
+    match why {
+        .Some(w) => "仮の Senju がありません（$w）。このセッションには、Gasho の画面の道具がありません。ここで止めます。"
+        .None => "このセッションには、Gasho の画面の道具がありません。画面の道具は、Beta 機能 senju が On で、Senju（検証ステージでは仮の Senju）が Gasho の端末の一覧にあるときに起動したセッションにだけ渡ります。設定でチャネルを Beta にし、senju を On にしてから、新しいセッションを起動して、もう一度選んでください。ここで止めます。".clone()
+    }
+}
+
+/// What the mock says when a call was refused (the tool answered an error), and the step does not go on: the turn ends.
+pub const SCREEN_REFUSED_TEXT: str = "画面の道具が使えないと答えた（断られた、または確認の答えを待っている）ので、答えの文のとおりにし、同じ呼び出しは繰り返さずに、ここで止めます。"
+
+/// What the mock says when the call of `tool` was refused.
+pub fn refused_text(tool: str) -> str {
+    if gives(tool) { ORCHESTRATION_REFUSED_TEXT.clone() } else { SCREEN_REFUSED_TEXT.clone() }
+}
+
+priv fn env_value(env: gasho.json.Value, name: str) -> Option<str> {
+    match env {
+        .Obj(_) => match env.get(name) {
+            .Some(v) => match v.as_str() { .Some(s) => .Some(s.clone()), .None => .None }
+            .None => .None
+        }
+        .Arr(a) => {
+            for e in a {
+                let said = match e.get("name") { .Some(n) => match n.as_str() { .Some(s) => s == name, .None => false }, .None => false }
+                if said {
+                    return match e.get("value") {
+                        .Some(v) => match v.as_str() { .Some(s) => .Some(s.clone()), .None => .None }
+                        .None => .None
+                    }
+                }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// A server's entry with the screen tools or the orchestration tools: its `--tools` has `screen` or `orchestration`,
+/// and its environment the key and the socket (`env` as an object, as Claude Code and Codex take it, or as ACP's list
+/// of names and values).
+pub fn of_server(entry: gasho.json.Value) -> Option<ScreenEnv> {
+    let args: Vec<gasho.json.Value> = match entry.get("args") {
+        .Some(v) => match v {
+            .Arr(a) => a.clone()
+            _ => { return .None }
+        }
+        .None => { return .None }
+    }
+    let at: Option<u64> = .None
+    for i in 0..args.len() {
+        if args[i].as_str() is .Some(s) && s == gasho.mcp.TOOLS_OPTION {
+            at = .Some(i)
+            break
+        }
+    }
+    let i = match at { .Some(i) => i, .None => { return .None } }
+    if i + 1 >= args.len() { return .None }
+    let tools: str = match args[i + 1].as_str() { .Some(s) => s.clone(), .None => { return .None } }
+    let screen = false
+    let orchestration = false
+    for t in tools.split(",") {
+        let t = std.text.trim(t)
+        if t == "screen" { screen = true }
+        if t == "orchestration" { orchestration = true }
+    }
+    if !screen && !orchestration { return .None }
+    let env: gasho.json.Value = match entry.get("env") { .Some(v) => v.clone(), .None => { return .None } }
+    let key: str = match env_value(env, gasho.senju.KEY_ENV) { .Some(s) => s.clone(), .None => { return .None } }
+    let socket: str = match env_value(env, gasho.senju.SOCKET_ENV) { .Some(s) => s.clone(), .None => { return .None } }
+    if key.is_empty() || socket.is_empty() { return .None }
+    .Some(ScreenEnv { key: key, socket: socket, screen: screen, orchestration: orchestration })
+}
+
+/// Claude Code's: the server gasho of `--mcp-config` (`--mcp-config=<JSON>` or `--mcp-config <JSON>`).
+pub fn of_claude_args(args: Vec<str>) -> Option<ScreenEnv> {
+    let configs: Vec<str> = []
+    for i in 0..args.len() {
+        if args[i].starts_with("--mcp-config=") {
+            configs.push(args[i]["--mcp-config=".len()..args[i].len()].clone())
+        } else if args[i] == "--mcp-config" && i + 1 < args.len() {
+            configs.push(args[i + 1].clone())
+        }
+    }
+    for c in configs {
+        let v: gasho.json.Value = match try { gasho.json.parse(c)? } { .Ok(v) => v.clone(), .Err(_) => { continue } }
+        if v.get("mcpServers") is .Some(servers) {
+            if servers.get(gasho.mcp.SERVER_NAME) is .Some(entry) {
+                if of_server(entry) is .Some(env) { return .Some(env.clone()) }
+            }
+        }
+    }
+    .None
+}
+
+/// Codex's: mcp_servers.gasho in the config of thread/start or thread/resume.
+pub fn of_codex(params: gasho.json.Value) -> Option<ScreenEnv> {
+    let config: gasho.json.Value = match params.get("config") { .Some(c) => c.clone(), .None => { return .None } }
+    let name = gasho.mcp.SERVER_NAME
+    if config.get("mcp_servers.$name") is .Some(entry) { return of_server(entry) }
+    if config.get("mcp_servers") is .Some(servers) {
+        if servers.get(name) is .Some(entry) { return of_server(entry) }
+    }
+    .None
+}
+
+/// Antigravity's: the server gasho of the mcpServers of session/new, load or resume.
+pub fn of_acp(params: gasho.json.Value) -> Option<ScreenEnv> {
+    let list: Vec<gasho.json.Value> = match params.get("mcpServers") {
+        .Some(v) => match v {
+            .Arr(a) => a.clone()
+            _ => { return .None }
+        }
+        .None => { return .None }
+    }
+    for s in list {
+        let named = match s.get("name") { .Some(n) => match n.as_str() { .Some(x) => x == gasho.mcp.SERVER_NAME, .None => false }, .None => false }
+        if named { return of_server(s) }
+    }
+    .None
+}
+
+/// A call's answer, as the MCP tool answers it (tools/call's result: content, isError).
+pub struct Called {
+    pub answer: gasho.json.Value
+}
+
+pub fn Called.error(c: Called) -> bool {
+    match c.answer.get("isError") {
+        .Some(v) => v.as_bool() ?? false
+        .None => false
+    }
+}
+
+priv fn Called.content(c: Called) -> Vec<gasho.json.Value> {
+    match c.answer.get("content") {
+        .Some(v) => match v {
+            .Arr(a) => a.clone()
+            _ => []
+        }
+        .None => []
+    }
+}
+
+priv fn part_of(v: gasho.json.Value, key: str) -> Option<str> {
+    match v.get(key) {
+        .Some(x) => match x.as_str() { .Some(s) => .Some(s.clone()), .None => .None }
+        .None => .None
+    }
+}
+
+priv fn is_image(part: gasho.json.Value) -> bool {
+    match part_of(part, "type") { .Some(t) => t == "image", .None => false }
+}
+
+/// Its texts, a line between them.
+pub fn Called.text(c: Called) -> str {
+    let texts: Vec<str> = []
+    for p in c.content() {
+        if part_of(p, "text") is .Some(t) { texts.push(t.clone()) }
+    }
+    std.text.join(texts, "\n")
+}
+
+/// Whether it has a screenshot.
+pub fn Called.has_image(c: Called) -> bool {
+    for p in c.content() {
+        if is_image(p) { return true }
+    }
+    false
+}
+
+/// The content as Claude Code keeps an MCP tool's result in its transcript: an image as a block with its source.
+pub fn Called.claude_content(c: Called) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = []
+    for p in c.content() {
+        if is_image(p) {
+            let source = gasho.json.object_new()
+            source.set_str("type", "base64")
+            source.set("media_type", match p.get("mimeType") { .Some(x) => x.clone(), .None => gasho.json.text("image/png") })
+            source.set("data", match p.get("data") { .Some(x) => x.clone(), .None => gasho.json.text("") })
+            let block = gasho.json.object_new()
+            block.set_str("type", "image")
+            block.set("source", move source)
+            out.push(move block)
+        } else {
+            out.push(p.clone())
+        }
+    }
+    .Arr(out)
+}
+
+/// The content as the MCP server gave it (Codex's mcpToolCall result).
+pub fn Called.mcp_content(c: Called) -> gasho.json.Value {
+    .Arr(c.content())
+}
+
+/// The content without its images, for the screen of the terminal: what the mock says it got.
+pub fn Called.shown(c: Called) -> str {
+    let text = c.text()
+    if c.has_image() { "[画像] $text" } else { text }
+}
+
+/// Calls the tool `tool` with `input` as `gasho-daemon mcp` does, by what the session was given (`env`): None when it
+/// was not given it (the agent has no such tool; no_tools_text).
+pub fn call_tool(env: Option<ScreenEnv>, tool: str, input: gasho.json.Value) -> Option<Called> needs { std.sys.Clock, gasho.c.C } {
+    let e: ScreenEnv = match env { .Some(e) => e.clone(), .None => { return .None } }
+    if !e.has(tool) { return .None }
+    let op = if gives(tool) { gasho.control.ORCHESTRATION_CALL_OP } else { gasho.control.SCREEN_CALL_OP }
+    .Some(Called { answer: gasho.senju.call_daemon(op, tool, input, .Some(e.key.clone()), .Some(e.socket.clone())) })
+}
+
+/// Checks a step Call of a file that names a screen tool: the tool is one of the screen tools, and its input reads as
+/// its command.
+pub fn screen_check(tool: str, input: gasho.json.Value) -> Result<(), str> {
+    let names = screen_tool_names()
+    if !names.contains(tool) { return .Err("screen は画面の道具（${std.text.join(names, "・")}）のどれかです：$tool") }
+    if !(input is .Obj(_)) { return .Err("screen の input はオブジェクトです".clone()) }
+    if tool != gasho.senju.DEVICES && tool != gasho.senju.WAIT {
+        match gasho.senju.command_of(tool, input.clone()) {
+            .Command { .. } => {}
+            .Wrong(why) => { return .Err(why.clone()) }
+        }
+    }
+    .Ok(())
+}

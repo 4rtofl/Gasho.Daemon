@@ -1,0 +1,142 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of orchestration.rs.
+namespace gasho.mock
+
+/// SUBTASKS after the answers' orchestration_delegate, and after its orchestration_collect.
+pub const GIVEN_LINES: str = "- 許可の要る作業（claude・opus）：起動しました\n- 構成を調べる（codex・gpt-mock）：起動しました"
+pub const COLLECTED_LINES: str = "- 許可の要る作業（claude・opus）：確認待ち（コマンドの実行の許可）\n- 構成を調べる（codex・gpt-mock）：完了「見ました。」"
+
+priv fn json_text(text: str) -> gasho.json.Value {
+    gasho.json.parse(text) catch { _ => gasho.json.Value.Null }
+}
+
+priv fn answer_text(text: str) -> gasho.json.Value {
+    gasho.senju.text_answer(text, false)
+}
+
+/// The answers to orchestration_roster, orchestration_delegate and orchestration_collect.
+pub fn orchestration_answers() -> Vec<gasho.json.Value> {
+    let roster = "{\"roles\":[],\"maxTasks\":8,\"models\":[{\"agent\":\"claude\",\"model\":\"local\",\"account\":\"api-1\"},{\"agent\":\"claude\",\"model\":\"opus\"},{\"agent\":\"claude\",\"model\":\"sonnet\"},{\"agent\":\"codex\",\"model\":\"gpt-mock\"}]}"
+    let delegated = "{\"tasks\":[{\"session\":\"s-1\",\"name\":\"許可の要る作業\",\"agent\":\"claude\",\"model\":\"opus\",\"status\":\"started\",\"isolation\":\"read\"},{\"session\":\"s-2\",\"name\":\"構成を調べる\",\"agent\":\"codex\",\"model\":\"gpt-mock\",\"status\":\"started\",\"isolation\":\"read\"}]}"
+    let collected = "{\"note\":\"確認待ちのものは、…\",\"subtasks\":[{\"session\":\"s-1\",\"name\":\"許可の要る作業\",\"agent\":\"claude\",\"model\":\"opus\",\"status\":\"waiting\",\"reason\":\"コマンドの実行の許可\"},{\"session\":\"s-2\",\"name\":\"構成を調べる\",\"agent\":\"codex\",\"model\":\"gpt-mock\",\"status\":\"done\",\"reply\":\"見ました。\"}]}"
+    [answer_text(roster), answer_text(delegated), answer_text(collected)]
+}
+
+priv fn called(answer: gasho.json.Value) -> Called {
+    Called { answer: answer.clone() }
+}
+
+priv fn same(a: gasho.json.Value, b: str) -> bool {
+    gasho.json.write(a) == gasho.json.write(json_text(b))
+}
+
+priv fn to_of(given: gasho.json.Value, i: u64) -> str {
+    match given.get("tasks") {
+        .Some(t) => match t {
+            .Arr(a) => "${a[i].str_at("agent") ?? "".clone()}/${a[i].str_at("model") ?? "".clone()}"
+            _ => "".clone()
+        }
+        .None => "".clone()
+    }
+}
+
+// Rust: mock_agents::orchestration::tests::a_turn_gives_its_subtasks_to_the_agents_there_are_in_turn_and_waits_for_those_it_gave
+test "a turn gives its subtasks to the agents there are in turn and waits for them" {
+    let answers = orchestration_answers()
+    let turn = giving_new()
+    let tasks = "{\"tasks\":[{\"prompt\":\"一\",\"isolation\":\"read\"},{\"prompt\":\"二\",\"isolation\":\"read\"},{\"prompt\":\"三\",\"isolation\":\"read\"},{\"prompt\":\"四\",\"isolation\":\"read\",\"role\":\"実装\"}]}"
+    // Nothing is known yet: as the scenario says it.
+    assert same(turn.input(gasho.orchestration.DELEGATE, json_text(tasks)), tasks)
+    assert same(turn.input(gasho.orchestration.COLLECT, json_text("{}")), "{}")
+
+    turn.heard(gasho.orchestration.ROSTER, called(answers[0]))
+    let given = turn.input(gasho.orchestration.DELEGATE, json_text(tasks))
+    assert to_of(given, 0) == "claude/opus"
+    assert to_of(given, 1) == "codex/gpt-mock"
+    assert to_of(given, 2) == to_of(given, 0)
+    // One that names its role is left to it.
+    assert to_of(given, 3) == "/"
+
+    turn.heard(gasho.orchestration.DELEGATE, called(answers[1]))
+    assert turn.told("任せた：\n{subtasks}") == "任せた：\n$GIVEN_LINES"
+    assert same(turn.input(gasho.orchestration.COLLECT, json_text("{}")), "{\"sessions\":[\"s-1\",\"s-2\"]}")
+    turn.heard(gasho.orchestration.COLLECT, called(answers[2]))
+    assert turn.told("{subtasks}") == COLLECTED_LINES
+}
+
+// Rust: mock_agents::orchestration::tests::a_turn_with_a_subtask_still_starting_waits_for_all_it_gave
+test "a turn with a subtask still starting waits for all it gave" {
+    let started = "{\"session\":\"s-1\",\"name\":\"一\",\"status\":\"started\"}"
+    let failed = "{\"name\":\"二\",\"status\":\"failed\",\"error\":\"起動できない\"}"
+    let starting = "{\"name\":\"三\",\"status\":\"starting\"}"
+    let turn = giving_new()
+    turn.heard(gasho.orchestration.DELEGATE, called(answer_text("{\"tasks\":[$started,$failed]}")))
+    assert same(turn.input(gasho.orchestration.COLLECT, json_text("{}")), "{\"sessions\":[\"s-1\"]}")
+    turn.heard(gasho.orchestration.DELEGATE, called(answer_text("{\"tasks\":[$started,$failed,$starting]}")))
+    assert same(turn.input(gasho.orchestration.COLLECT, json_text("{}")), "{}")
+}
+
+priv fn tools_of(tools: str) -> Option<ScreenEnv> {
+    of_server(json_text("{\"args\":[\"mcp\",\"--tools\",\"$tools\"],\"env\":{\"GASHO_SCREEN_KEY\":\"k\",\"GASHO_SCREEN_SOCKET\":\"/s/none.sock\"}}"))
+}
+
+priv fn line_of(text: str) -> str {
+    let list: Vec<gasho.json.Value> = [json_text(text)]
+    subtask_lines(list)
+}
+
+// Rust: mock_agents::orchestration::tests::a_subtask_is_told_in_a_line_with_what_it_changed_or_why_it_did_not_start
+test "a subtask is told in a line with what it changed or why it did not start" {
+    assert line_of("{\"name\":\"fix\",\"agent\":\"codex\",\"model\":\"m\",\"status\":\"done\",\"reply\":\"直しました。\\n\\n終わり\",\"changes\":{\"branch\":\"fix-1a2b3c\",\"commits\":[],\"diffStat\":[],\"uncommitted\":[\"?? a.png\"]}}") == "- fix（codex・m）：完了「直しました。 終わり」。ブランチ `fix-1a2b3c`、コミットしていない変更 1 件"
+    // Cut in the middle of what the reply quotes: the branch after it is quoted still.
+    let pad = ""
+    for _ in 0..75u64 { pad = "${pad}あ" }
+    let long = "$pad`docs/mock-agents.md` を見ました。"
+    let told = line_of("{\"name\":\"fix\",\"status\":\"done\",\"reply\":\"$long\",\"changes\":{\"branch\":\"fix-1a2b3c\"}}")
+    assert told.ends_with("docs/…」。ブランチ `fix-1a2b3c`")
+    let ticks: u64 = 0
+    for c in told.chars() { if c == '`' { ticks += 1 } }
+    assert ticks == 2
+    assert line_of("{\"name\":\"fix\",\"status\":\"failed\",\"error\":\"git のリポジトリではない\"}") == "- fix：失敗（git のリポジトリではない）"
+    assert line_of("{\"name\":\"fix\",\"agent\":\"codex\",\"model\":null,\"status\":\"working\"}") == "- fix（codex）：作業中"
+    let none: Vec<gasho.json.Value> = []
+    assert subtask_lines(none) == "- サブタスクはありません"
+}
+
+// Rust: mock_agents::orchestration::tests::a_step_names_an_orchestration_tool_with_an_input_it_takes
+test "a step names an orchestration tool with an input it takes" {
+    let task = "{\"prompt\":\"p\",\"isolation\":\"read\"}"
+    assert orchestration_check(gasho.orchestration.ROSTER, json_text("{}")) is .Ok(_)
+    assert orchestration_check(gasho.orchestration.DELEGATE, json_text("{\"tasks\":[$task]}")) is .Ok(_)
+    assert orchestration_check(gasho.orchestration.COLLECT, json_text("{\"waitSeconds\":1}")) is .Ok(_)
+    assert orchestration_check(gasho.orchestration.ROSTER, json_text("{\"a\":1}")) is .Err(_)
+    assert orchestration_check(gasho.orchestration.DELEGATE, json_text("{}")) is .Err(_)
+    assert orchestration_check(gasho.orchestration.DELEGATE, json_text("{\"tasks\":[{\"prompt\":\"p\"}]}")) is .Err(_)
+    assert orchestration_check(gasho.orchestration.COLLECT, json_text("{\"wait\":1}")) is .Err(_)
+    assert orchestration_check("screen_screenshot", json_text("{}")) is .Err(_)
+}
+
+// Rust: mock_agents::orchestration::tests::a_session_calls_only_the_tools_it_was_given
+test "a session calls only the tools it was given" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        assert tools_of("visuals,steps").is_none()
+        match tools_of("visuals,steps,orchestration") {
+            .Some(e) => assert !e.screen && e.orchestration && e.key == "k" && e.socket == "/s/none.sock"
+            .None => assert false
+        }
+        match tools_of("visuals,steps,screen,orchestration") {
+            .Some(e) => assert e.screen && e.orchestration
+            .None => assert false
+        }
+        let screen_only = ScreenEnv { key: "k".clone(), socket: "/s/none.sock".clone(), screen: true, orchestration: false }
+        let orchestration_only = ScreenEnv { key: "k".clone(), socket: "/s/none.sock".clone(), screen: false, orchestration: true }
+        assert call_tool(.Some(screen_only), gasho.orchestration.ROSTER, json_text("{}")).is_none()
+        assert call_tool(.Some(orchestration_only), "screen_devices", json_text("{}")).is_none()
+        assert no_tools_text(gasho.orchestration.ROSTER, .None) == ORCHESTRATION_NO_TOOLS_TEXT
+        assert refused_text(gasho.orchestration.DELEGATE) == ORCHESTRATION_REFUSED_TEXT
+        assert refused_text("screen_click") != ORCHESTRATION_REFUSED_TEXT
+    }
+}

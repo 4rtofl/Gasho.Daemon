@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A word as the shlex crate (1.3) quotes it for a POSIX shell, which the mocks write their commands with.
+namespace gasho.mock
+
+const UNQUOTED: u8 = 1
+const SINGLE: u8 = 2
+const DOUBLE: u8 = 4
+
+priv fn unquoted_ok(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == 43u8 || c == 45u8 || c == 46u8 || c == 47u8 || c == 58u8 || c == 64u8 || c == 93u8 || c == 95u8
+}
+
+// What is allowed for the byte: unquoted, in single quotes, in double quotes.
+priv fn allowed(c: u8) -> u8 {
+    if c >= 128u8 { return SINGLE | DOUBLE }
+    let ok: u8 = 0
+    if unquoted_ok(c) { ok = ok | UNQUOTED }
+    // ' ^ \ are not for single quotes.
+    if c != 39u8 && c != 94u8 && c != 92u8 { ok = ok | SINGLE }
+    // ` $ ! ^ are not for double quotes.
+    if c != 96u8 && c != 36u8 && c != 33u8 && c != 94u8 { ok = ok | DOUBLE }
+    ok
+}
+
+/// The word quoted for a shell.
+pub fn shlex_quote(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    if bytes.len() == 0 { return "''".clone() }
+    let out: Vec<u8> = []
+    let from: u64 = 0
+    while from < bytes.len() {
+        let ok: u8 = UNQUOTED | SINGLE | DOUBLE
+        let i = from
+        // A Bash bug: ^ is only allowed right after an opening single quote.
+        if bytes[i] == 94u8 {
+            ok = SINGLE
+            i += 1
+        }
+        while i < bytes.len() {
+            let now = ok & allowed(bytes[i])
+            if now == 0u8 { break }
+            ok = now
+            i += 1
+        }
+        if (ok & UNQUOTED) != 0u8 {
+            for k in from..i { out.push(bytes[k]) }
+        } else if (ok & SINGLE) != 0u8 {
+            out.push(39u8)
+            for k in from..i { out.push(bytes[k]) }
+            out.push(39u8)
+        } else {
+            out.push(34u8)
+            for k in from..i {
+                let c = bytes[k]
+                if c == 36u8 || c == 96u8 || c == 34u8 || c == 92u8 { out.push(92u8) }
+                out.push(c)
+            }
+            out.push(34u8)
+        }
+        from = i
+    }
+    std.text.from_utf8_lossy(out)
+}

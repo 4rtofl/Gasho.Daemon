@@ -1,0 +1,380 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of mock_agents.rs, limits.rs, login.rs, reactions.rs and scheduled.rs.
+namespace gasho.mock
+
+priv fn mt_dir() -> std.test.TempDir needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+}
+
+priv fn mt_mkdir(dir: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    assert try { gasho.fsx.make_dirs(dir, 0o777)? } is .Ok(_)
+}
+
+// Rust: mock_agents::limits::tests::a_limit_is_marked_until_it_is_reset_and_another_model_goes_on_past_its_own
+test "a limit is marked until it is reset and another model goes on past its own" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = mt_dir()?
+        defer dir.close() catch { _ => {} }
+        let home = dir.path()
+        let opus = claude_limit("claude-opus-5-5").who.clone()
+        assert limit_used(home, opus, 0).is_none()
+        assert limit_step(home, opus, Limit.Near, 1000).is_none()
+        match limit_used(home, opus, 1000) {
+            .Some(u) => assert u.percent == 96 && u.resets_at == 1000 + RESETS_MS
+            .None => assert false
+        }
+        // Near is no reason for another to go on.
+        assert limit_step(home, LIMIT_AGY, Limit.Reached, 2000) == .Some(2000 + RESETS_MS)
+        assert limit_used(home, opus, 2000).is_none()
+        assert match limit_used(home, LIMIT_AGY, 2000) { .Some(u) => u.percent == 100, .None => false }
+        assert limit_step(home, LIMIT_CODEX, Limit.Reached, 3000).is_none()
+        assert limit_step(home, LIMIT_AGY, Limit.Reached, 3000) == .Some(3000 + RESETS_MS)
+        let later = 3000 + RESETS_MS
+        assert limit_used(home, LIMIT_AGY, later).is_none()
+        assert limit_step(home, LIMIT_CODEX, Limit.Reached, later) == .Some(later + RESETS_MS)
+        // As the real ones are told from other failures.
+        match gasho.orchestration.antigravity_hit(agy_limit_text(RESETS_MS), 7) {
+            .Some(hit) => assert hit.resets_at == .Some(7 + RESETS_MS)
+            .None => assert false
+        }
+    }
+}
+
+// Rust: mock_agents::login::tests::a_folder_outside_the_mocks_folder_is_home_and_one_inside_is_an_account
+test "a folder outside the mocks folder is home and one inside is an account" {
+    provide { std.sys.SystemFs, gasho.c.C, std.mem.Arena } {
+        let t = mt_dir()?
+        defer t.close() catch { _ => {} }
+        let mocks = "${t.path()}/mock-agents"
+        let account = "$mocks/accounts/claude/0f8fad5b-d9cb-469f-a165-70867728950e"
+        mt_mkdir(account)
+        mt_mkdir("$mocks/claude")
+        let real = "${t.path()}/.claude"
+        mt_mkdir(real)
+        assert account_of(.Claude, mocks, .None).is_home()
+        assert account_of(.Claude, mocks, .Some(real.clone())).is_home()
+        assert account_of(.Claude, mocks, .Some("$mocks/claude")).is_home()
+        assert account_of(.Claude, mocks, .Some(mocks.clone())).is_home()
+        // Through "..", it is still outside.
+        assert account_of(.Claude, mocks, .Some("$mocks/../.claude")).is_home()
+        assert !account_of(.Claude, mocks, .Some(account.clone())).is_home()
+    }
+}
+
+// Rust: mock_agents::login::tests::home_is_logged_in_until_it_logs_out_and_again_once_reset
+test "home is logged in until it logs out and again once reset" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = mt_dir()?
+        defer t.close() catch { _ => {} }
+        let mocks = t.path().clone()
+        let home = account_of(.Codex, mocks, .None)
+        match home.identity() {
+            .Some(me) => assert me.email == HOME_EMAIL && me.plan == .Some("plus".clone()) && me.n == 0
+            .None => assert false
+        }
+        assert home.log_out() is .Ok(_)
+        assert home.identity().is_none()
+        // Another mock's home is not logged out.
+        assert account_of(.Claude, mocks, .None).identity().is_some()
+        assert reset_logins(mocks) is .Ok(_)
+        assert home.identity().is_some()
+        assert gasho.fsx.exists("$mocks/$AGY_HOME/.gemini/antigravity-cli")
+    }
+}
+
+// Rust: mock_agents::login::tests::each_account_logged_in_gets_an_address_and_a_plan_of_its_own_in_its_login_file
+test "each account logged in gets an address and a plan of its own in its login file" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = mt_dir()?
+        defer t.close() catch { _ => {} }
+        let mocks = t.path().clone()
+        let a = "$mocks/accounts/claude/a"
+        let b = "$mocks/accounts/claude/b"
+        mt_mkdir(a)
+        mt_mkdir(b)
+        let first = account_of(.Claude, mocks, .Some(a.clone()))
+        assert first.identity().is_none()
+        let one: Identity = match first.log_in() { .Ok(i) => i.clone(), .Err(_) => { assert false
+            home_identity(.Claude) } }
+        let two: Identity = match account_of(.Claude, mocks, .Some(b.clone())).log_in() { .Ok(i) => i.clone(), .Err(_) => { assert false
+            home_identity(.Claude) } }
+        assert one.email == "claude-1@example.com" && one.plan == .Some("pro".clone())
+        assert two.email == "claude-2@example.com" && two.plan == .Some("team".clone())
+        assert one.used() != two.used()
+        assert match first.identity() { .Some(i) => i.email == one.email && i.n == one.n, .None => false }
+        assert gasho.fsx.exists("$a/.credentials.json")
+        assert first.log_out() is .Ok(_)
+        assert first.identity().is_none()
+        // agy's login is under its HOME, and tells no plan.
+        let g = "$mocks/accounts/antigravity/g"
+        mt_mkdir(g)
+        match account_of(.Agy, mocks, .Some(g.clone())).log_in() {
+            .Ok(agy) => assert agy.email == "agy-1@example.com" && agy.plan.is_none()
+            .Err(_) => assert false
+        }
+        assert gasho.fsx.exists("$g/$AGY_TOKEN")
+    }
+}
+
+// Rust: mock_agents::login::tests::a_code_shorter_than_the_pages_is_wrong
+test "a code shorter than the pages is wrong" {
+    assert !code_taken("")
+    assert !code_taken(" abc  ")
+    assert code_taken("abcdef")
+    assert code_taken("認可コードです")
+}
+
+// Rust: mock_agents::reactions::tests::the_samples_have_each_kind_and_are_put_back_without_more_of_them
+test "the samples have each kind and are put back without more of them" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = mt_dir()?
+        defer dir.close() catch { _ => {} }
+        let s = reaction_samples("/w", 100 * 86400000)
+        let emoji = false
+        let plain = false
+        let paused_draft = false
+        let paused = false
+        let never = false
+        for a in s.automations {
+            if a.emoji.is_some() { emoji = true }
+            if a.emoji.is_none() && a.draft.is_none() { plain = true }
+            if a.draft == .Some(true) && !a.enabled { paused_draft = true }
+            if a.draft.is_none() && !a.enabled { paused = true }
+            if a.draft.is_none() && a.last_run_at.is_none() { never = true }
+        }
+        // An emoji or not, a draft, a paused one; more than the sidebar shows.
+        assert emoji && plain && paused_draft && paused && s.automations.len() > 5
+        // Runs with a reply, let pass, and run from a screen; one Reaction has never run.
+        let replied_one = false
+        let passed = false
+        let manual = false
+        for r in s.runs {
+            if r.summary.is_some() && r.finished_at.is_some() { replied_one = true }
+            if r.skipped.is_some() && r.error.is_some() { passed = true }
+            if r.event.kind is .Manual { manual = true }
+        }
+        assert replied_one && passed && manual && never
+        // Enabled ones run at a time, or when a session in the sample folder stops: GitHub is never read for them.
+        for a in s.automations {
+            if a.enabled {
+                match a.trigger {
+                    .Some(t) => assert gasho.automations.repo_of(t).is_none()
+                    .None => assert false
+                }
+            }
+        }
+        // Both ways a session stops, and a run on each.
+        for state in ["question".clone(), "ended".clone()] {
+            let on = false
+            for a in s.automations {
+                if a.trigger is .Some(t) {
+                    if t is .Session(x) {
+                        if x.r#in == "/w" && x.state is .Some(w) {
+                            if gasho.automations.session_state_word(w) == state { on = true }
+                        }
+                    }
+                }
+            }
+            assert on
+            let ran = false
+            for r in s.runs {
+                if r.event.kind is .Session && r.event.state == .Some(state.clone()) && r.event.title.is_some() { ran = true }
+            }
+            assert ran
+        }
+        for a in s.automations {
+            if a.emoji is .Some(e) { assert gasho.automations.is_emoji(e) }
+        }
+
+        let d = dir.path().clone()
+        assert put_sample_reactions(d, "/w") is .Ok(_)
+        // One made while the mocks ran stays; the samples are not doubled.
+        let store = gasho.automations.load_store(d)
+        let mine = store.automations[0].clone()
+        mine.id = "a1".clone()
+        mine.name = "mine".clone()
+        store.automations.push(move mine)
+        store.save_automations()
+        assert put_sample_reactions(d, "/w") is .Ok(_)
+        let again = gasho.automations.load_store(d)
+        assert again.automations.len() == s.automations.len() + 1
+        assert again.automations[again.automations.len() - 1].id == "a1"
+        assert again.runs.len() == s.runs.len()
+        for i in 1..again.runs.len() {
+            assert again.runs[i - 1].at <= again.runs[i].at
+        }
+    }
+}
+
+// Rust: mock_agents::scheduled::tests::the_samples_are_put_back_at_each_start_beside_the_messages_made_and_load_in_each_state
+test "the sample messages are put back beside those made and load in each state" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = mt_dir()?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/scheduled-messages.json"
+        assert put_sample_messages(file) is .Ok(_)
+        let made = scheduled_samples(0)[0].clone()
+        made.id = "made".clone()
+        let list = gasho.scheduled.load(file, 0).list()
+        let raw: Vec<gasho.proto.ScheduledMessage> = []
+        let written = std.sys.Fs.read(file)?
+        match try { gasho.json.parse(std.text.from_utf8_lossy(written.view_of()))? } {
+            .Ok(v) => match v {
+                .Arr(a) => {
+                    for x in a { raw.push(gasho.proto.ScheduledMessage.read(x.clone())?) }
+                }
+                _ => assert false
+            }
+            .Err(_) => assert false
+        }
+        raw.push(move made)
+        std.sys.Fs.write(file, std.bytes.of_str(gasho.scheduled.to_json(raw)))?
+        assert put_sample_messages(file) is .Ok(_)
+
+        let loaded = gasho.scheduled.load(file, gasho.time.now_ms()).list()
+        assert loaded.len() == 4 && list.len() == 3
+        assert loaded[0].id == "mock-scheduled-waiting" && loaded[0].state is .Waiting && loaded[0].error.is_none()
+        assert loaded[1].id == "mock-scheduled-stopped" && loaded[1].state is .Failed && loaded[1].error == .Some(gasho.scheduled.STOPPED.clone())
+        assert loaded[2].id == "mock-scheduled-no-session" && loaded[2].state is .Failed && loaded[2].error == .Some(gasho.scheduled.NO_SESSION.clone())
+        assert loaded[3].id == "made" && loaded[3].state is .Failed && loaded[3].error == .Some(gasho.scheduled.STOPPED.clone())
+        assert loaded[0].send_at % 900000 == 0
+    }
+}
+
+// Rust: mock_agents::tests::the_mocks_are_on_by_the_environment_or_the_flag_of_run_only
+test "the mocks are on by the environment or the flag of run only" {
+    let none: Vec<str> = []
+    let flagged: Vec<str> = ["run".clone(), ENABLE_FLAG.clone()]
+    let run: Vec<str> = ["run".clone()]
+    assert enabled(.Some("1".clone()), none)
+    assert enabled(.Some(" TRUE ".clone()), none)
+    assert enabled(.None, flagged)
+    assert !enabled(.None, run)
+    assert !enabled(.Some("0".clone()), none)
+    assert !enabled(.Some("".clone()), none)
+}
+
+// Rust: mock_agents::tests::the_command_of_a_mock_runs_this_program_with_its_folder_quoted_for_the_shell
+test "the command of a mock runs this program with its folder quoted for the shell" {
+    let t = command_text("/opt/it's/gasho-daemon", "/s/mock-agents", "/w/見本", .None, "codex")
+    assert t.starts_with("#!/bin/sh\n")
+    assert !t.contains(DELAY_ENV)
+    assert t.contains("GASHO_MOCK_HOME='/s/mock-agents'\nGASHO_MOCK_AGENTS_FOLDER='/w/見本'\nexport GASHO_MOCK_HOME GASHO_MOCK_AGENTS_FOLDER\n")
+    assert t.ends_with("exec '/opt/it'\\''s/gasho-daemon' mock-agent codex \"$$@\"\n")
+}
+
+priv fn mt_config(dir: str) -> gasho.config.DaemonConfig {
+    gasho.config.DaemonConfig {
+        hub_url: "ws://127.0.0.1:1".clone(),
+        server: .None,
+        machine_id: "m".clone(),
+        token: "t".clone(),
+        hook_port: 0,
+        hook_secret: .None,
+        claude_dir: "$dir/home/.claude",
+        claude_bin: "claude".clone(),
+        codex_bin: "codex".clone(),
+        agy_bin: "agy".clone(),
+        qwen_bin: "qwen".clone(),
+        codex_acp_bin: "codex-acp".clone(),
+        agy_hooks_file: "$dir/home/.gemini/config/hooks.json",
+        agy_home: "$dir/home",
+        codex_home: .None,
+        accounts_dir: .None,
+        automations_dir: .None,
+        reactions_dir: "$dir/reactions",
+        poll_interval_ms: 60000,
+        state_dir: "$dir/state",
+        plugin_data_dir: "$dir/plugin-data",
+        plugin_cache_dir: "$dir/plugin-cache",
+        run_plugins: false,
+        gh_bin: "gh".clone(),
+        attachments_dir: "$dir/attachments",
+        claude_tmp_dir: "$dir/claude-tmp",
+        hibernate_after_ms: .None,
+        mock_home: .None,
+    }
+}
+
+// Rust: mock_agents::tests::with_the_mocks_on_the_accounts_and_every_home_are_the_mocks_own_and_without_them_nothing_changes
+test "with the mocks on the accounts and every home are the mocks own" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, std.sys.Random.Live, gasho.c.C, std.mem.Arena } {
+        let dir = mt_dir()?
+        defer dir.close() catch { _ => {} }
+        let d = dir.path().clone()
+        let cfg = mt_config(d)
+        // Without the mocks: the accounts in the state folder, and the homes the person has.
+        assert cfg.accounts_state_dir() == "$d/state"
+        assert cfg.codex_home.is_none()
+        assert cfg.agy_home == "$d/home"
+        // A logout of "home" before is forgotten at the start.
+        let home = "$d/state/mock-agents"
+        mt_mkdir("$home/$LOGGED_OUT")
+        std.sys.Fs.write("$home/$LOGGED_OUT/claude", std.bytes.of_str(""))?
+        let program = "$d/gasho-daemon"
+        assert cfg.automations_state_dir() == "$d/state"
+        assert cfg.mock_home.is_none()
+        assert prepare(mut cfg, program, "/w", .None) == .Ok(home.clone())
+        assert cfg.mock_home == .Some(home.clone())
+        assert cfg.accounts_state_dir() == home
+        // The automations are the mocks' own, with the sample Reactions.
+        assert cfg.automations_state_dir() == home
+        assert cfg.reactions_dir == "$home/reactions"
+        let store = gasho.automations.load_store(home)
+        let draft = false
+        for a in store.automations { if a.draft == .Some(true) { draft = true } }
+        assert draft
+        assert !gasho.fsx.exists("$d/state/automations.json")
+        assert cfg.claude_dir == "$home/claude"
+        assert cfg.codex_home == .Some("$home/codex")
+        assert cfg.agy_home == "$home/$AGY_HOME"
+        assert gasho.fsx.exists("${cfg.agy_home}/.gemini/antigravity-cli")
+        assert !gasho.fsx.exists("$home/$LOGGED_OUT")
+        // Nothing of the person's homes was made.
+        assert !gasho.fsx.exists("$d/home")
+    }
+}
+
+// Rust: mock_agents::tests::a_mock_started_with_a_clean_environment_has_the_sample_folder_and_the_delay_of_the_start
+test "a mock started with a clean environment has the sample folder and the delay of the start" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, std.sys.Random.Live, gasho.c.C, std.mem.Arena } {
+        let dir = mt_dir()?
+        defer dir.close() catch { _ => {} }
+        let d = dir.path().clone()
+        let cfg = mt_config(d)
+        // In place of this program: says what the mock would read.
+        let program = "$d/gasho-daemon"
+        let script = "#!/bin/sh\nprintf '%s\\n' \"$$GASHO_MOCK_HOME\" \"$$GASHO_MOCK_AGENTS_FOLDER\" \"$$GASHO_MOCK_AGENTS_DELAY_MS\" \"$$*\"\n"
+        assert write_file(program, script) is .Ok(_)
+        assert make_executable(program) is .Ok(_)
+        let home: str = match prepare(mut cfg, program, "/w/見本 's", .Some("1200".clone())) {
+            .Ok(h) => h.clone()
+            .Err(_) => { assert false
+                "".clone() }
+        }
+        let command = "env -i PATH=/usr/bin:/bin ${cfg.claude_bin} -p"
+        assert run_command(command, "", 10000) == .Some("$home\n/w/見本 's\n1200\nmock-agent claude -p\n")
+    }
+}
+
+// Rust: mock_agents::tests::the_samples_are_put_back_in_place_with_the_same_ids_at_each_start
+test "the samples are put back in place with the same ids at each start" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live, std.sys.Random.Live, gasho.c.C, std.mem.Arena } {
+        let dir = mt_dir()?
+        defer dir.close() catch { _ => {} }
+        let d = dir.path().clone()
+        assert put_samples(d, "/w") is .Ok(_)
+        assert put_samples(d, "/w") is .Ok(_)
+        let codex = codex_store_of("$d/codex").all()
+        assert codex.len() == 1 && codex[0].id == SAMPLE_CODEX
+        let agy = agy_store_in("$d/agy").all()
+        assert agy.len() == 1 && agy[0].id == SAMPLE_AGY
+        let folder = "$d/claude/projects/${gasho.sessions.history.project_dir_name("/w")}"
+        let files: Vec<str> = []
+        for e in std.sys.Fs.list(folder)? { files.push(e.name.clone()) }
+        assert files.len() == 1 && files[0] == "$SAMPLE_CLAUDE.jsonl"
+    }
+}

@@ -1,0 +1,877 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of scenario.rs, and what they read of the scenarios.
+namespace gasho.mock
+
+priv const IDS: str = "plain handoff ask error limit long images figures g2-choose g2-move g2-draw g2-solid g2-sound g2-live g2-wrong steps wait question turn-done turn-ask plan files background subagent reaction screen screen-operate screen-refused older-page-error orchestrate-read orchestrate-worktree orchestrate-ask orchestrate-mixed orchestrate-limit orchestrate-near orchestrate-stop limit-near switches leave-plan"
+
+pub fn test_ids() -> Vec<str> {
+    let out: Vec<str> = []
+    for s in IDS.split(" ") { out.push(s.clone()) }
+    out
+}
+
+pub fn scenario_named(id: str) -> Scenario needs { std.sys.Clock, std.sys.Stdio } {
+    match all().get(id) {
+        .Some(s) => s.clone()
+        .None => {
+            assert false
+            all().list[0].clone()
+        }
+    }
+}
+
+pub fn figures_text() -> str {
+    std.text.trim_end(scenario_text("figures.md") ?? "".clone())
+}
+
+/// The command the scenario "ask" asks to run.
+pub fn asked_command() -> str needs { std.sys.Clock, std.sys.Stdio } {
+    for s in scenario_named("ask").steps {
+        if s is .Command { command, ask, .. } {
+            if ask { return command.clone() }
+        }
+    }
+    assert false
+    "".clone()
+}
+
+/// What the turn of the scenario "error" fails with.
+pub fn fail_message() -> str needs { std.sys.Clock, std.sys.Stdio } {
+    let steps = scenario_named("error").steps.clone()
+    match steps[steps.len() - 1] {
+        .Fail(m) => m.clone()
+        _ => {
+            assert false
+            "".clone()
+        }
+    }
+}
+
+/// The input of the `i`th set_steps of the scenario "steps".
+pub fn set_steps_input(i: u64) -> gasho.json.Value needs { std.sys.Clock, std.sys.Stdio } {
+    let n: u64 = 0
+    for s in scenario_named("steps").steps {
+        if s is .Tool { input, .. } {
+            if n == i { return input.clone() }
+            n += 1
+        }
+    }
+    assert false
+    .Null
+}
+
+/// A scenario of a file added to scenarios/, of the kinds of steps there are, offered by Claude Code and Codex.
+pub fn added_file() -> File {
+    File { name: "hello.json".clone(), text: r#"{ "id": "hello", "name": "あいさつ", "description": "あいさつを返す", "agents": ["claude", "codex"], "order": 900, "words": ["こんばんは"], "steps": [{ "text": "「{quoted}」、こんばんは。" }, { "command": "date", "output": "Sun Dec 13" }, { "text": "以上です。" }] }"#.clone() }
+}
+
+/// The scenarios of scenarios/ and `more`.
+pub fn scenarios_with(move more: Vec<File>) -> Scenarios {
+    let list = files()
+    for f in more { list.push(f.clone()) }
+    match load(list) {
+        .Ok(s) => s.clone()
+        .Err(_) => {
+            assert false
+            Scenarios { list: [] }
+        }
+    }
+}
+
+priv fn offered_ids(s: Scenarios, agent: Agent) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in s.offered(agent) { out.push(x.id.clone()) }
+    out
+}
+
+priv fn chosen(text: str, agent: Agent) -> str needs { std.sys.Clock, std.sys.Stdio } {
+    all().choose(text, .None, agent).id.clone()
+}
+
+priv fn steps_of(text: str, agent: Agent) -> Vec<Step> needs { std.sys.Clock, std.sys.Stdio } {
+    reply_to(text, .None, 0, agent).steps.clone()
+}
+
+priv fn kind(s: Step) -> str {
+    match s {
+        .Text(_) => "text".clone()
+        .Command { .. } => "command".clone()
+        .Wait { .. } => "wait".clone()
+        .Question(_) => "question".clone()
+        .Plan(_) => "plan".clone()
+        .Tool { .. } => "set_steps".clone()
+        _ => "other".clone()
+    }
+}
+
+priv fn kinds_of(steps: Vec<Step>) -> str {
+    let out: Vec<str> = []
+    for s in steps { out.push(kind(s)) }
+    std.text.join(out, " ")
+}
+
+priv fn text_of(s: Step) -> str {
+    match s {
+        .Text(t) => t.clone()
+        _ => "".clone()
+    }
+}
+
+// Rust: mock_agents::scenario::tests::the_turns_that_end_done_and_asking_are_titled_by_the_mark_of_their_last_reply
+test "the turns that end done and asking are titled by the mark of their last reply" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        for id in ["turn-done".clone(), "turn-ask".clone()] {
+            let s = scenario_named(id)
+            for a in agents() { assert s.offered_to(a) }
+            let last = ""
+            for step in s.steps {
+                if step is .Text(t) { last = t.clone() }
+            }
+            let title: str = if id == "turn-done" { "フォルダーの中を見た".clone() } else { "どちらの進め方にしますか".clone() }
+            match gasho.sessions.turn_titles.by_mark(last) {
+                .Some(made) => {
+                    assert made.text == title
+                    if id == "turn-done" { assert made.state is .Done } else { assert made.state is .Ask }
+                }
+                .None => assert false
+            }
+        }
+    }
+}
+
+// Rust: mock_agents::scenario::tests::every_file_of_the_folder_is_embedded_and_read_as_a_scenario
+test "every file of the folder is embedded and read as a scenario" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        let on_disk: Vec<str> = []
+        for e in std.sys.Fs.list("../daemon/src/mock_agents/scenarios")? { on_disk.push(e.name.clone()) }
+        on_disk.sort_by({ a, b => a.cmp(b) })
+        let embedded: Vec<str> = []
+        for f in files() { embedded.push(f.name.clone()) }
+        assert embedded == on_disk
+        let s = all()
+        let ids: Vec<str> = []
+        for x in s.list { ids.push(x.id.clone()) }
+        assert ids == test_ids()
+        // The plan, the files, the subagents, the Reactions and the older page that fails only in Claude Code; the work
+        // in the background in Claude Code and Codex.
+        assert offered_ids(s, .Claude).len() == 39
+        assert offered_ids(s, .Codex).len() == 34
+        assert offered_ids(s, .Antigravity).len() == 33
+        for id in ["plan".clone(), "files".clone(), "subagent".clone(), "reaction".clone(), "older-page-error".clone()] {
+            assert !offered_ids(s, .Codex).contains(id)
+        }
+        assert offered_ids(s, .Codex).contains("background".clone())
+        assert !offered_ids(s, .Antigravity).contains("background".clone())
+    }
+}
+
+priv fn refused_with(more: Vec<(str, str)>) -> str {
+    let list: Vec<File> = []
+    for f in files() {
+        let replaced = false
+        for (n, _) in more {
+            if n == f.name { replaced = true }
+        }
+        if !replaced { list.push(f.clone()) }
+    }
+    for (n, t) in more { list.push(File { name: n.clone(), text: t.clone() }) }
+    match load(list) {
+        .Ok(_) => {
+            assert false
+            "".clone()
+        }
+        .Err(e) => e.clone()
+    }
+}
+
+priv fn one(id: str, rest: str) -> str {
+    "{ \"id\": \"$id\", \"name\": \"名\", \"description\": \"説明\", \"agents\": [\"claude\"], \"order\": 1$rest }"
+}
+
+priv fn with_agents(agents: str, rest: str) -> str {
+    "{ \"id\": \"x\", \"name\": \"名\", \"description\": \"説明\", \"agents\": [$agents], \"order\": 1$rest }"
+}
+
+priv fn refused_x(text: str) -> str {
+    let more: Vec<(str, str)> = [("x.json".clone(), text.clone())]
+    refused_with(more)
+}
+
+// Rust: mock_agents::scenario::tests::a_file_of_a_wrong_shape_or_with_a_kind_of_step_not_known_is_refused
+test "a file of a wrong shape or with a kind of step not known is refused" {
+    let q2 = r#"{ "question": "?", "header": "h", "options": [{ "label": "a" }, { "label": "b" }] }"#.clone()
+    let q1 = r#"{ "question": "?", "header": "h", "options": [{ "label": "a" }] }"#.clone()
+    let qsame = r#"{ "question": "?", "header": "h", "options": [{ "label": "a" }, { "label": " a" }] }"#.clone()
+    let qcolour = r#"{ "question": "?", "header": "h", "options": [{ "label": "a", "colour": 1 }, { "label": "b" }] }"#.clone()
+    let sample = r#", "sample": { "order": 9, "prompt": "p" }, "steps": "#.clone()
+    let two = r#""claude", "codex""#.clone()
+    let cases: Vec<(str, str)> = [
+        (one("x", r#", "steps": [{ "sleep": 3 }]"#), "種類".clone()),
+        (one("x", r#", "steps": [{ "wait": "CI" }]"#), "then".clone()),
+        (one("x", r#", "steps": [{ "wait": "CI", "then": " " }]"#), "then".clone()),
+        (one("x", r#", "steps": [{ "wait": 3, "then": "b" }]"#), "文字列".clone()),
+        (one("x", ", \"steps\": [$q1]"), "options".clone()),
+        (one("x", ", \"steps\": [$qsame]"), "options".clone()),
+        (one("x", ", \"steps\": [$qcolour]"), "colour".clone()),
+        (one("x", r#", "steps": [{ "question": "?", "options": [] }]"#), "header".clone()),
+        (one("x", ", \"steps\": [{ \"text\": \"{answer}\" }, $q2]"), "{answer}".clone()),
+        (one("x", r#", "steps": [{ "text": "{answer}" }]"#), "{answer}".clone()),
+        (one("x", r#", "steps": [{ "text": "{subtasks}" }, { "orchestration": "orchestration_collect" }]"#), "{subtasks}".clone()),
+        (one("x", r#", "steps": [{ "orchestration": "orchestration_nope" }]"#), "orchestration_nope".clone()),
+        (one("x", r#", "steps": [{ "orchestration": "orchestration_delegate" }]"#), "tasks".clone()),
+        (one("x", "$sample[{ \"orchestration\": \"orchestration_roster\" }]"), "sample".clone()),
+        (one("x", r#", "steps": [{ "plan": "" }]"#), "plan".clone()),
+        (one("x", r#", "steps": [{ "plan_mode": "off" }]"#), "plan_mode".clone()),
+        (one("x", "$sample[{ \"plan_mode\": true }]"), "sample".clone()),
+        (one("x", "$sample[{ \"text\": \"{switches}\" }]"), "sample".clone()),
+        (one("x", r#", "steps": [{ "automation": "--on" }]"#), "引数".clone()),
+        (one("x", r#", "steps": [{ "automation": [] }]"#), "引数".clone()),
+        (one("x", r#", "steps": [{ "automation": ["--on", ""] }]"#), "引数".clone()),
+        (with_agents(two, r#", "steps": [{ "automation": ["--on", "schedule"] }]"#), "automation".clone()),
+        (with_agents(two, r#", "steps": [{ "plan": "p" }]"#), "plan".clone()),
+        (one("x", "$sample[$q2]"), "sample".clone()),
+        (one("x", "$sample[{ \"wait\": \"a\", \"then\": \"b\" }]"), "sample".clone()),
+        (one("x", "$sample[{ \"image\": \"a.png\" }]"), "sample".clone()),
+        (one("x", r#", "steps": [{ "image": "/tmp/a.png" }]"#), "image".clone()),
+        (one("x", r#", "steps": [{ "image": "../a.png" }]"#), "image".clone()),
+        (one("x", r#", "steps": [{ "image": "a//b.png" }]"#), "image".clone()),
+        (one("x", r#", "steps": [{ "image": "a.txt" }]"#), "image".clone()),
+        (one("x", r#", "steps": [{ "image": "a.png", "alt": "b" }]"#), "alt".clone()),
+        (one("x", r#", "steps": [{ "send_file": [] }]"#), "send_file".clone()),
+        (one("x", r#", "steps": [{ "send_file": "gasho-mock-sample.png" }]"#), "send_file".clone()),
+        (one("x", r#", "steps": [{ "send_file": ["nope.png"] }]"#), "nope.png".clone()),
+        (one("x", r#", "steps": [{ "send_file": ["gasho-mock-sample.png"], "display": "a" }]"#), "display".clone()),
+        (with_agents(two, r#", "steps": [{ "send_file": ["gasho-mock-sample.png"] }]"#), "send_file".clone()),
+        (one("x", r#", "steps": [{ "background": " " }]"#), "background".clone()),
+        (one("x", r#", "steps": [{ "background": "a", "seconds": 3 }]"#), "seconds".clone()),
+        (with_agents(r#""claude", "antigravity""#, r#", "steps": [{ "background": "a" }]"#), "antigravity".clone()),
+        (one("x", r#", "steps": [{ "subagent": "a", "prompt": "p" }]"#), "result".clone()),
+        (one("x", r#", "steps": [{ "subagent": "a", "result": "r" }]"#), "prompt".clone()),
+        (one("x", r#", "steps": [{ "subagent": "a", "prompt": "p", "result": "r", "in_background": 1 }]"#), "in_background".clone()),
+        (with_agents(r#""codex""#, r#", "steps": [{ "subagent": "a", "prompt": "p", "result": "r" }]"#), "subagent".clone()),
+        (one("x", "$sample[{ \"background\": \"a\" }]"), "sample".clone()),
+        (one("x", r#", "steps": [{ "text": "a", "fail": "b" }]"#), "ちょうど 1 つ".clone()),
+        (one("x", r#", "steps": [{ "command": "ls", "outptu": "" }]"#), "outptu".clone()),
+        (one("x", r#", "steps": [{ "command": "ls", "ask": "yes" }]"#), "ask".clone()),
+        (one("x", r#", "steps": [{ "text": 3 }]"#), "文字列".clone()),
+        (one("x", r#", "steps": [{ "text_file": "nope.md" }]"#), "nope.md".clone()),
+        (one("x", r#", "steps": [{ "text_file": "plain.json" }]"#), "plain.json".clone()),
+        (one("x", r#", "steps": [{ "tool": "nope" }]"#), "nope".clone()),
+        (one("x", r#", "steps": [{ "tool": "set_steps", "input": {} }]"#), "set_steps".clone()),
+        (one("x", r#", "steps": [{ "fail": "a" }, { "text": "b" }]"#), "最後".clone()),
+        (one("x", r#", "steps": []"#), "steps".clone()),
+        (one("x", r#", "steps": [{ "text": "a" }], "colour": 1"#), "colour".clone()),
+        (one("x", r#", "steps": [{ "text": "a" }], "words": ["Hello"]"#), "小文字".clone()),
+        (one("x", ""), "steps".clone()),
+        (with_agents(r#""gemini""#, r#", "steps": [{ "text": "a" }]"#), "gemini".clone()),
+        (with_agents("", r#", "steps": [{ "text": "a" }]"#), "agents".clone()),
+        (r#"{ "id": "x", "name": "", "description": "説明", "agents": ["codex"], "order": 1, "steps": [{ "text": "a" }] }"#.clone(), "name".clone()),
+        ("not json".clone(), "x.json".clone()),
+    ]
+    for (text, said) in cases {
+        let e = refused_x(text)
+        assert e.starts_with("x.json: ") && e.contains(said)
+    }
+    // The file is named after its id.
+    let named: Vec<(str, str)> = [("y.json".clone(), one("x", r#", "steps": [{ "text": "a" }]"#))]
+    assert refused_with(named).contains("x.json")
+    // One fallback, offered to every agent.
+    let e = refused_x(one("x", r#", "fallback": true, "steps": [{ "text": "a" }]"#))
+    assert e.contains("ちょうど 1 つ")
+    let plain = std.text.replace(scenario_text("plain.json") ?? "".clone(), "\n    \"codex\",", "")
+    let changed: Vec<(str, str)> = [("plain.json".clone(), plain)]
+    let e = refused_with(changed)
+    assert e.contains("どのエージェント")
+}
+
+// Rust: mock_agents::scenario::tests::a_scenario_of_the_kinds_of_steps_there_are_is_added_with_its_file_and_runs_where_it_is_offered
+test "a scenario added with its file runs where it is offered" {
+    let more: Vec<File> = [added_file()]
+    let s = scenarios_with(move more)
+    let listed = offered_ids(s, .Claude)
+    assert listed[listed.len() - 1] == "hello"
+    assert offered_ids(s, .Codex).contains("hello".clone())
+    assert !offered_ids(s, .Antigravity).contains("hello".clone())
+    for text in ["/mock:hello".clone(), "こんばんは".clone()] {
+        let hello = s.choose(text, .None, .Claude)
+        assert hello.id == "hello"
+        let steps = s.answer(hello, text, 0, .Claude).steps.clone()
+        assert text_of(steps[0]) == "「$text」、こんばんは。"
+        assert match steps[1] { .Command { command, ask, .. } => !ask && command == "date", _ => false }
+    }
+    // Not where it is not offered; nor are its words listed there.
+    assert s.choose("/mock:hello", .None, .Antigravity).id == "plain"
+    let steps = s.answer(s.choose("やあ", .None, .Codex), "やあ", 0, .Codex).steps.clone()
+    assert text_of(steps[2]).contains("「こんばんは」：あいさつを返す")
+    let steps = s.answer(s.choose("やあ", .None, .Antigravity), "やあ", 0, .Antigravity).steps.clone()
+    assert !text_of(steps[2]).is_empty() && !text_of(steps[2]).contains("こんばんは")
+}
+
+// Rust: mock_agents::scenario::tests::a_scenario_named_after_the_slash_or_by_the_skill_of_codex_runs_before_the_words
+test "a scenario named after the slash or by the skill of codex runs before the words" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        let s = all()
+        for agent in agents() {
+            for id in test_ids() {
+                if !scenario_named(id).offered_to(agent) { continue }
+                let text = "/mock:$id"
+                assert s.choose(text, .None, agent).id == id
+                assert s.choose("  $text 長い 許可", .None, agent).id == id
+            }
+        }
+        assert s.choose("/mock:long", .Some("mock:steps".clone()), .Codex).id == "steps"
+        // Not where it is not offered.
+        assert chosen("/mock:plan", .Codex) == "plain"
+        assert chosen("/mock:plan", .Antigravity) == "plain"
+        // Without the prefix, or not a scenario: the words choose, else the fallback.
+        assert chosen("/long", .Claude) == "long"
+        assert chosen("/ask", .Claude) == "plain"
+        assert chosen("/mock:nope", .Claude) == "plain"
+        assert chosen("話の中の /mock:ask", .Claude) == "plain"
+    }
+}
+
+// Rust: mock_agents::scenario::tests::the_head_of_an_id_runs_the_one_scenario_it_begins
+test "the head of an id runs the one scenario it begins" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        for agent in agents() {
+            assert chosen("/mock:as", agent) == "ask"
+            assert chosen("/mock:qu 何か", agent) == "question"
+            let steps = steps_of("/mock:as", agent)
+            assert match steps[1] { .Command { ask, .. } => ask, _ => false }
+        }
+        // "st": the steps only; "su": the subagent, in Claude Code; "s": several.
+        assert chosen("/mock:st", .Codex) == "steps"
+        assert chosen("/mock:st", .Claude) == "steps"
+        assert chosen("/mock:su", .Claude) == "subagent"
+        assert chosen("/mock:s", .Codex) == "plain"
+        assert chosen("/mock:s", .Claude) == "plain"
+        assert chosen("/mock:pla", .Claude) == "plain"
+        assert chosen("/mock:plan", .Claude) == "plan"
+        assert chosen("/mock:pla", .Codex) == "plain"
+        assert chosen("/mock:p", .Codex) == "plain"
+        assert all().choose("/mock:b", .Some("mock:b".clone()), .Codex).id == "background"
+    }
+}
+
+// Rust: mock_agents::scenario::tests::a_mock_command_that_names_no_scenario_gets_the_list_of_those_the_agent_offers
+test "a mock command that names no scenario gets the list of those the agent offers" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        for agent in agents() {
+            let several: (str, str) = if agent == Agent.Claude {
+                ("/mock:p".clone(), "「/mock:p」で始まるシナリオが、いくつかあります。".clone())
+            } else {
+                ("/mock:w-".clone(), "「/mock:w-」というシナリオはありません。".clone())
+            }
+            let cases: Vec<(str, str)> = [("/mock:nope".clone(), "「/mock:nope」というシナリオはありません。".clone()), ("/mock:".clone(), "「/mock:」というシナリオはありません。".clone()), several, ("  /mock:zz 長い 許可".clone(), "「/mock:zz」というシナリオはありません。".clone())]
+            for (text, first) in cases {
+                let reply = reply_to(text, .None, 0, agent)
+                assert reply.steps.len() == 1
+                let said = text_of(reply.steps[0])
+                assert said.starts_with(first)
+                let listed: Vec<str> = []
+                for l in said.split("\n") {
+                    if l.starts_with("- `/mock:") { listed.push(l.clone()) }
+                }
+                let want: Vec<str> = []
+                for s in all().offered(agent) { want.push("- `/${s.command()}`（${s.name}）：${s.description}") }
+                assert listed == want
+                assert reply.usage.output > 40
+            }
+        }
+        // Not where it is not offered: the plan is none of Codex's.
+        let steps = steps_of("/mock:plan", .Codex)
+        let t = text_of(steps[0])
+        assert steps.len() == 1 && t.starts_with("「/mock:plan」というシナリオはありません。") && !t.contains("/mock:plan`")
+        // Not a /mock:…: as before.
+        let steps = steps_of("/ask", .Claude)
+        assert match steps[1] { .Command { command, .. } => command == "ls", _ => false }
+    }
+}
+
+// ---- The answers and the sample conversation as replies.json keeps them ----
+
+/// A value written with its keys in order, and the figures as "<figures.md>".
+priv fn canon(v: gasho.json.Value) -> str {
+    match v {
+        .Str(s) => if s == figures_text() { "\"<figures.md>\"".clone() } else { gasho.json.write(v) }
+        .Arr(a) => {
+            let out: Vec<str> = []
+            for x in a { out.push(canon(x)) }
+            "[${std.text.join(out, ",")}]"
+        }
+        .Obj(m) => {
+            let keys: Vec<str> = []
+            for k in m.keys_view() { keys.push(k.clone()) }
+            keys.sort_by({ a, b => a.cmp(b) })
+            let out: Vec<str> = []
+            for k in keys {
+                let inner: gasho.json.Value = v.get(k) ?? gasho.json.Value.Null
+                out.push("$k:${canon(inner)}")
+            }
+            "{${std.text.join(out, ",")}}"
+        }
+        _ => gasho.json.write(v)
+    }
+}
+
+priv fn strs(list: Vec<str>) -> gasho.json.Value {
+    let out: Vec<gasho.json.Value> = []
+    for s in list { out.push(gasho.json.text(s)) }
+    gasho.json.Value.Arr(move out)
+}
+
+priv fn opt_text(v: Option<str>) -> gasho.json.Value {
+    match v { .Some(s) => gasho.json.text(s), .None => .Null }
+}
+
+priv fn step_json(s: Step) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    match s {
+        .Text(t) => o.set_str("text", t)
+        .Command { command, output, ask } => {
+            o.set_str("command", command)
+            o.set_str("output", output)
+            o.set("ask", .Bool(ask))
+        }
+        .Tool { name, input, output } => {
+            o.set_str("tool", name)
+            o.set("input", input.clone())
+            o.set_str("output", output)
+        }
+        .Call { tool, input, may_refuse } => {
+            o.set_str("call", tool)
+            o.set("input", input.clone())
+            o.set("may_refuse", .Bool(may_refuse))
+        }
+        .Wait { waits_for, then } => {
+            o.set_str("wait", waits_for)
+            o.set_str("then", then)
+        }
+        .Automation(args) => o.set("automation", strs(args))
+        .Question(q) => o.set("question", question_json(q))
+        .Plan(p) => o.set_str("plan", p)
+        .Image(rel) => o.set_str("image", rel)
+        .SendFile { files, caption } => {
+            o.set("send_file", strs(files))
+            o.set("caption", opt_text(caption))
+        }
+        .Background(b) => {
+            o.set_str("background", b.command)
+            o.set_str("output", b.output)
+            o.set("description", opt_text(b.description))
+        }
+        .Subagent(a) => {
+            o.set_str("subagent", a.description)
+            o.set_str("type", a.kind)
+            o.set_str("prompt", a.prompt)
+            o.set_str("result", a.result)
+            o.set("in_background", .Bool(a.background))
+        }
+        .OlderPageError(m) => o.set_str("older_page_error", m)
+        .PlanMode(on) => o.set("plan_mode", .Bool(on))
+        .Limit(l) => o.set_str("limit", if l == Limit.Near { "near" } else { "reached" })
+        .Fail(m) => o.set_str("fail", m)
+    }
+    o
+}
+
+// Rust: mock_agents::scenario::tests::the_answers_by_the_words_and_the_sample_conversation_are_as_they_were
+test "the answers by the words and the sample conversation are as they were" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read("../daemon/src/mock_agents/testdata/replies.json")?.view_of())
+        let kept: gasho.json.Value = match try { gasho.json.parse(text)? } {
+            .Ok(v) => v.clone()
+            .Err(_) => { assert false
+                .Null }
+        }
+        let replies: gasho.json.Value = kept.get("replies") ?? gasho.json.Value.Null
+        let sample: gasho.json.Value = kept.get("sample") ?? gasho.json.Value.Null
+        let list: Vec<gasho.json.Value> = []
+        if replies is .Arr(a) {
+            for r in a { list.push(r.clone()) }
+        }
+        assert !list.is_empty()
+        for agent in agents() {
+            for r in list {
+                let prompt: str = r.str_at("prompt") ?? "".clone()
+                let n: u64 = (r.i64_at("n") ?? 0i64).to_u64()
+                let reply = reply_to(prompt, .None, n, agent)
+                let steps: Vec<gasho.json.Value> = []
+                for s in reply.steps { steps.push(step_json(s)) }
+                let got = gasho.json.object_new()
+                got.set_str("prompt", prompt)
+                got.set("n", gasho.json.num(n.to_i64()))
+                got.set("steps", gasho.json.Value.Arr(move steps))
+                got.set("usage", usage_value(reply.usage))
+                assert canon(got) == canon(r)
+            }
+            let c = sample_conversation("s1", "/w", 10000000, agent)
+            assert canon(conversation_json(c)) == canon(sample)
+        }
+    }
+}
+
+// Rust: mock_agents::scenario::tests::the_words_of_a_message_choose_its_scenario_and_the_fallback_tells_of_the_slash_and_the_words
+test "the words of a message choose its scenario and the fallback tells of the slash" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        let asks = false
+        for s in steps_of("許可をください", .Claude) {
+            if s is .Command { ask, .. } { if ask { asks = true } }
+        }
+        assert asks
+        let error = steps_of("Show me an ERROR", .Claude)
+        assert match error[error.len() - 1] { .Fail(m) => m == fail_message(), _ => false }
+        let long = std.text.trim_end(scenario_text("long.md") ?? "".clone())
+        let reply = steps_of("長い返事を", .Claude)
+        assert reply.len() == 1 && text_of(reply[0]) == long
+        for text in ["図を見せて".clone(), "Show me the VISUALS".clone(), "gasho-ui のブロックを".clone()] {
+            let reply = steps_of(text, .Claude)
+            assert reply.len() == 1 && text_of(reply[0]) == figures_text()
+        }
+        // The first in their order comes first.
+        let reply = steps_of("長い返事で、図も", .Claude)
+        assert reply.len() == 1 && text_of(reply[0]) == long
+        let steps = steps_of("こんにちは", .Claude)
+        assert match steps[1] { .Command { command, ask, .. } => !ask && command == "ls", _ => false }
+        let t = text_of(steps[2])
+        assert t.contains("「/」") && t.contains("/mock:")
+        assert t.contains("「許可」") && t.contains("「図」") && t.contains("「工程」")
+        assert t.contains("「画像」")
+    }
+}
+
+// Rust: mock_agents::scenario::tests::a_session_that_is_told_what_it_goes_on_with_takes_the_results_of_the_subtasks
+test "a session told what it goes on with takes the results of the subtasks" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        let limit = gasho.proto.OrchestrationLimit {
+            agent: .Codex,
+            account: .None,
+            window: gasho.proto.OrchestrationLimitWindow { minutes: .Some(300i64) },
+            kind: .Reached,
+        }
+        let subtasks: Vec<gasho.orchestration.Given> = []
+        let said: Vec<gasho.daemon.sessions.Said> = []
+        let told = gasho.orchestration.Story {
+            name: "エラーの直し".clone(),
+            limit: limit,
+            goal: .Some("長い図の工程を許可してほしい".clone()),
+            subtasks: move subtasks,
+            said: move said,
+        }.told()
+        for agent in agents() {
+            let steps = steps_of(told, agent)
+            assert match steps[1] { .Call { tool, .. } => tool == gasho.orchestration.COLLECT, _ => false }
+        }
+    }
+}
+
+priv fn images_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let first = true
+    for r in text.split("![") {
+        if first {
+            first = false
+            continue
+        }
+        match try r.find("](") {
+            .Ok(a) => {
+                let rest = r[a + 2..r.len()].clone()
+                match try rest.find(")") {
+                    .Ok(b) => out.push(rest[0..b].clone())
+                    .Err(_) => {}
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+    out
+}
+
+// Rust: mock_agents::scenario::tests::the_images_are_a_png_written_in_the_folder_one_of_the_web_and_one_not_there
+test "the images are a png written in the folder, one of the web and one not there" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture, gasho.c.C, std.mem.Arena } {
+        for agent in agents() {
+            for text in ["画像を見せて".clone(), "Show me an IMAGE".clone(), "/mock:images".clone(), "図と画像".clone()] {
+                let steps = steps_of(text, agent)
+                assert steps.len() == 2
+                assert match steps[0] { .Image(rel) => rel == "gasho-mock/mock-image.png", _ => false }
+                let found = images_in(text_of(steps[1]))
+                assert found.len() == 3
+                assert found[0] == "gasho-mock/mock-image.png"
+                assert found[1].starts_with("https://raw.githubusercontent.com/4rtofl/Gasho.Web/")
+                let parts: Vec<str> = []
+                for p in found[1].split("/") { parts.push(p.clone()) }
+                let sha = parts[5].clone()
+                assert sha.len() == 40
+                for c in sha.chars() { assert (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+                assert found[2] == "gasho-mock/missing-image.png"
+            }
+        }
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer dir.close() catch { _ => {} }
+        let cwd = dir.path().clone()
+        assert write_image(cwd, "gasho-mock/mock-image.png") is .Ok(_)
+        let png = std.sys.Fs.read("$cwd/gasho-mock/mock-image.png")?
+        let b = png.view_of()
+        let want = image_bytes()
+        assert b.len() == want.len()
+        for i in 0..b.len() { assert b[i] == want[i] }
+        // A PNG of 192 × 120: its signature, then IHDR with the width and the height.
+        let head: Vec<u8> = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+        for i in 0..8u64 { assert b[i] == head[i] }
+        assert b[12] == 0x49 && b[13] == 0x48 && b[14] == 0x44 && b[15] == 0x52
+        assert b[16] == 0 && b[17] == 0 && b[18] == 0 && b[19] == 192
+        assert b[20] == 0 && b[21] == 0 && b[22] == 0 && b[23] == 120
+        let end: Vec<u8> = [0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]
+        for i in 0..12u64 { assert b[b.len() - 12 + i] == end[i] }
+        // The one not there is not written.
+        assert !gasho.fsx.exists("$cwd/gasho-mock/missing-image.png")
+        // Not known, or not a folder: refused, and the mock goes on.
+        assert write_image("", "gasho-mock/mock-image.png") is .Err(_)
+        let file = "$cwd/a-file"
+        std.sys.Fs.write(file, std.bytes.of_str(""))?
+        assert write_image(file, "gasho-mock/mock-image.png") is .Err(_)
+    }
+}
+
+// Rust: mock_agents::scenario::tests::the_steps_are_written_with_set_steps_before_the_work_and_as_each_step_starts
+test "the steps are written with set_steps before the work and as each step starts" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        for text in ["工程に分けて".clone(), "Use STEPS".clone(), "stepper を見せて".clone()] {
+            let found = false
+            for s in steps_of(text, .Codex) {
+                if s is .Tool { name, .. } { if name == gasho.mcp.SET_STEPS { found = true } }
+            }
+            assert found
+        }
+        let steps = steps_of("工程に分けて調べて", .Codex)
+        assert kinds_of(steps) == "text set_steps command set_steps command set_steps set_steps text"
+        let done: Vec<u64> = []
+        for s in steps {
+            if s is .Tool { input, output, .. } {
+                match try { gasho.sessions.steps.check(input)? } {
+                    .Ok(taken) => {
+                        let (said, _) = gasho.sessions.steps.answer(input)
+                        assert output == said
+                        assert taken.count == 3
+                        done.push(taken.completed)
+                    }
+                    .Err(_) => assert false
+                }
+            }
+        }
+        let want: Vec<u64> = [0, 1, 2, 3]
+        assert done == want
+    }
+}
+
+priv fn blocks_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let first = true
+    for rest in text.split("```${gasho.visuals.VISUAL_LANG}\n") {
+        if first {
+            first = false
+            continue
+        }
+        match try rest.find("\n```") {
+            .Ok(at) => out.push(rest[0..at].clone())
+            .Err(_) => assert false
+        }
+    }
+    out
+}
+
+// Rust: mock_agents::scenario::tests::the_figures_are_every_component_of_the_catalog_as_visual_check_gives_them_and_a_last_one_it_refuses
+test "the figures are every component of the catalog, and a last one it refuses" {
+    let all_blocks = blocks_of(figures_text())
+    let shown: Vec<str> = []
+    for i in 0..all_blocks.len() - 1 {
+        let json = all_blocks[i].clone()
+        let r = gasho.visuals.check_visual(json, true)
+        assert r.ok && r.warnings.is_empty()
+        assert r.block == .Some("```${gasho.visuals.VISUAL_LANG}\n$json\n```")
+        // The numbers are made up, and each figure says so.
+        match try { gasho.json.parse(json)? } {
+            .Ok(v) => assert (v.str_at("source") ?? "".clone()).contains("見本")
+            .Err(_) => assert false
+        }
+        if r.component is .Some(c) {
+            if !shown.contains(c) { shown.push(c.clone()) }
+        }
+    }
+    // A component added to the catalog needs its figure here (scenarios/figures.md).
+    let known: Vec<str> = []
+    for e in gasho.visuals.catalog(true) { known.push(e.id.clone()) }
+    known.sort_by({ a, b => a.cmp(b) })
+    shown.sort_by({ a, b => a.cmp(b) })
+    assert shown == known
+    let r = gasho.visuals.check_visual(all_blocks[all_blocks.len() - 1], true)
+    assert !r.ok && !r.errors.is_empty()
+    // The daemon cuts a text of 40,000 characters.
+    assert std.text.char_count(figures_text()) < 40000
+}
+
+// Rust: mock_agents::scenario::tests::the_scenarios_of_cards_place_a_text_that_g2_check_passed_and_one_places_tickets_that_did_not
+test "the scenarios of cards place a text that g2_check passed, and one places tickets that did not" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        for agent in agents() {
+            for id in test_ids() {
+                if !id.starts_with("g2-") { continue }
+                let steps = steps_of("/mock:$id", agent)
+                assert steps.len() == 2
+                let said = text_of(steps[1])
+                match steps[0] {
+                    .Tool { name, input, output } => {
+                        assert name == gasho.g2.CHECK
+                        let cards = gasho.g2.Cards.new()
+                        cards.add(input.str_at("source") ?? "".clone())
+                        let blocks: Vec<gasho.proto.TranscriptBlock> = [gasho.proto.TranscriptBlock.Text(gasho.proto.TranscriptBlockText { text: said.clone() })]
+                        let entries: Vec<gasho.proto.TranscriptEntry> = [gasho.proto.TranscriptEntry { uuid: "a".clone(), role: gasho.proto.TranscriptEntryRole.Assistant, blocks: move blocks }]
+                        let words = gasho.g2.Words.new()
+                        cards.attach(mut words, mut entries)
+                        let found: u64 = 0
+                        let ticket = ""
+                        if entries[0].blocks[0] is .Text(t) {
+                            if t.cards is .Some(list) {
+                                found = list.len()
+                                if !list.is_empty() { ticket = list[0].ticket.clone() }
+                            }
+                        }
+                        let placed = gasho.g2.tickets(said)
+                        if id == "g2-wrong" {
+                            assert output.starts_with("置けません。") && output.contains("5:")
+                            assert placed.len() == 2 && found == 0
+                        } else {
+                            assert placed.len() == 1 && found == 1
+                            assert output.contains(gasho.g2.placed(ticket))
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+        }
+    }
+}
+
+// Rust: mock_agents::scenario::tests::the_scenarios_that_wait_are_chosen_from_the_slash_and_say_what_was_answered
+test "the scenarios that wait are chosen from the slash and say what was answered" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        for id in ["wait".clone(), "question".clone(), "plan".clone()] {
+            let s = scenario_named(id)
+            assert s.words.is_empty() && s.sample.is_none()
+        }
+        for agent in agents() {
+            // A command, the wait, then a long text of many lines and a list, which ends the turn.
+            let steps = steps_of("/mock:wait", agent)
+            assert kinds_of(steps) == "text command wait text"
+            let last = text_of(steps[steps.len() - 1])
+            let lines: u64 = 0
+            let items: u64 = 0
+            for l in std.text.trim_end(last).split("\n") {
+                lines += 1
+                if l.starts_with("- ") { items += 1 }
+            }
+            assert lines >= 10 && items >= 3
+            // The texts after the question quote what was answered.
+            let steps = steps_of("/mock:question", agent)
+            let after = false
+            let asked = false
+            for s in steps {
+                if s is .Question(_) {
+                    after = true
+                    asked = true
+                    continue
+                }
+                if after && s is .Text(t) {
+                    assert t.contains(ANSWER)
+                    assert answered(t, .Some("表".clone())).contains("「表」")
+                }
+            }
+            assert asked
+        }
+        assert kinds_of(steps_of("/mock:plan", .Claude)) == "text plan text command text"
+        // The command of the wait is one that its text cannot break.
+        let c = wait_command("CI 'の' 結果", "直す \"すぐ\"")
+        let words: Vec<str> = ["gasho-daemon".clone(), "session".clone(), "wait".clone(), "--for".clone(), "CI 'の' 結果".clone(), "--then".clone(), "直す \"すぐ\"".clone()]
+        assert gasho.sessions.awaiting.split(c) == .Some(words)
+    }
+}
+
+// Rust: mock_agents::scenario::tests::the_same_message_gets_the_same_answer_and_the_context_grows_turn_by_turn
+test "the same message gets the same answer and the context grows turn by turn" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        let a = reply_to("やあ", .None, 1, .Antigravity)
+        let b = reply_to("やあ", .None, 1, .Antigravity)
+        assert kinds_of(a.steps) == kinds_of(b.steps) && a.usage == b.usage
+        for i in 0..a.steps.len() { assert canon(step_json(a.steps[i])) == canon(step_json(b.steps[i])) }
+        assert reply_to("やあ", .None, 2, .Antigravity).usage.total() > a.usage.total()
+    }
+}
+
+// Rust: mock_agents::scenario::tests::a_text_is_written_in_pieces_that_make_it_whole
+test "a text is written in pieces that make it whole" {
+    let long = std.text.trim_end(scenario_text("long.md") ?? "".clone())
+    let p = pieces(long)
+    assert p.len() > 5
+    assert std.text.join(p, "") == long
+    for x in p { assert std.text.char_count(x) <= 24 }
+    // The figures, many times longer, in pieces enough to see a block half written, yet not for minutes.
+    let p = pieces(figures_text())
+    assert p.len() >= 200 && p.len() <= 240
+    assert std.text.join(p, "") == figures_text()
+}
+
+// Rust: mock_agents::scenario::tests::the_sample_conversation_has_a_plain_answer_an_allowed_command_the_figures_the_steps_and_an_error
+test "the sample conversation has an answer, a command, the figures, the steps and an error" {
+    provide { std.sys.Clock.Live, std.sys.Stdio.Capture } {
+        let c = sample_conversation("s1", "/w", 10000000, .Claude)
+        assert c.turns.len() == 5
+        assert c.turns[0].outcome is .Completed
+        let ran = false
+        for e in c.turns[1].events {
+            if e is .Command { command, status, .. } {
+                if command == asked_command() && status == "completed" { ran = true }
+            }
+        }
+        assert ran
+        assert c.turns[2].events.len() == 1
+        assert match c.turns[2].events[0] { .Text { text, .. } => text == figures_text(), _ => false }
+        let set: u64 = 0
+        for e in c.turns[3].events {
+            if e is .Tool { name, .. } { if name == gasho.mcp.SET_STEPS { set += 1 } }
+        }
+        assert set == 4
+        assert c.turns[4].outcome is .Failed
+        assert c.turns[4].error == .Some(fail_message())
+        assert c.name == .Some(SAMPLE_TITLE.clone())
+        // Each sample is answered as its words choose.
+        for t in c.turns {
+            let again = sample_turn(t.prompt, 0, t.id, 0, .Claude)
+            assert t.events.len() == again.events.len()
+            for i in 0..t.events.len() { assert canon(event_json(t.events[i])) == canon(event_json(again.events[i])) }
+        }
+    }
+}
+
+// Rust: mock_agents::scenario::tests::a_store_keeps_a_conversation_by_its_id_and_refuses_an_id_that_is_a_path
+test "a store keeps a conversation by its id and refuses an id that is a path" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer dir.close() catch { _ => {} }
+        let store = Store { dir: dir.path().clone() }
+        let c = sample_conversation("abc-1", "/w", 10000000, .Codex)
+        assert store.save(c) is .Ok(_)
+        match store.load("abc-1") {
+            .Some(back) => assert canon(conversation_json(back)) == canon(conversation_json(c))
+            .None => assert false
+        }
+        let list = store.all()
+        assert list.len() == 1 && canon(conversation_json(list[0])) == canon(conversation_json(c))
+        assert store.load("../x").is_none()
+        assert store.save(conversation_new("../x", "/w", 0)) is .Err(_)
+    }
+}

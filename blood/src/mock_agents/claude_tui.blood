@@ -1,0 +1,419 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The screen and the keys of the mock of Claude Code (claude.rs, "The terminal").
+namespace gasho.mock
+
+/// How many columns a character takes in a terminal.
+pub fn width_of(c: std.text.Char) -> u64 {
+    let u: u32 = c
+    let wide = (u >= 0x1100 && u <= 0x115F) || (u >= 0x2E80 && u <= 0x303E) || (u >= 0x3041 && u <= 0x33FF) || (u >= 0x3400 && u <= 0x4DBF) || (u >= 0x4E00 && u <= 0x9FFF) || (u >= 0xA000 && u <= 0xA4CF) || (u >= 0xAC00 && u <= 0xD7A3) || (u >= 0xF900 && u <= 0xFAFF) || (u >= 0xFE30 && u <= 0xFE4F) || (u >= 0xFF00 && u <= 0xFF60) || (u >= 0xFFE0 && u <= 0xFFE6) || (u >= 0x1F300 && u <= 0x1F64F) || (u >= 0x1F900 && u <= 0x1F9FF) || (u >= 0x20000 && u <= 0x3FFFD)
+    if wide { 2 } else { 1 }
+}
+
+/// `line` in lines of at most `width` columns.
+pub fn wrap_line(line: str, width: u64) -> Vec<str> {
+    let width = if width < 4 { 4u64 } else { width }
+    let out: Vec<str> = []
+    let cur = ""
+    let w: u64 = 0
+    for c in line.chars() {
+        let cw = width_of(c)
+        if w + cw > width {
+            out.push(cur.clone())
+            cur = ""
+            w = 0
+        }
+        cur.push_char(c)
+        w += cw
+    }
+    out.push(cur.clone())
+    out
+}
+
+/// The size of the terminal on the standard output.
+pub fn terminal_size() -> (u64, u64) needs { gasho.c.C } {
+    let ws = gasho.c.C.winsize(1)
+    let cols = ws >> 16
+    let rows = ws & 0xffff
+    if cols > 0 && rows > 0 { (cols, rows) } else { (50, 50) }
+}
+
+priv fn sub_or0(a: u64, b: u64) -> u64 {
+    if a > b { a - b } else { 0 }
+}
+
+priv fn at_least(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+priv fn repeated(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+/// What a dialog asks.
+pub enum Asked {
+    /// To run a command (the permission dialog).
+    Command(str)
+    /// Claude's question (AskUserQuestion).
+    Question(Question)
+    /// To approve a plan (ExitPlanMode).
+    Plan(str)
+}
+
+const CHOICES: [str; 3] = ["Yes", "Yes, and don't ask again for this command", "No, and tell Claude what to do differently (esc)"]
+const PLAN_CHOICES: [str; 3] = ["Yes, and auto-accept edits", "Yes, manually approve edits", "No, keep planning"]
+
+/// The most lines of a plan the dialog shows: its choices stay on the screen.
+const PLAN_LINES: u64 = 12
+
+/// A dialog the screen shows: what it asks and the choice under the cursor.
+pub struct Dialog {
+    pub asked: Asked
+    pub selected: u64
+}
+
+/// Its choices, in order.
+pub fn Dialog.choices(d: Dialog) -> Vec<str> {
+    match d.asked {
+        .Command(_) => {
+            let out: Vec<str> = []
+            for i in 0..3u64 { out.push(CHOICES[i].clone()) }
+            out
+        }
+        .Question(q) => {
+            let out: Vec<str> = []
+            for o in q.options { out.push(o.label.clone()) }
+            out
+        }
+        .Plan(_) => {
+            let out: Vec<str> = []
+            for i in 0..3u64 { out.push(PLAN_CHOICES[i].clone()) }
+            out
+        }
+    }
+}
+
+/// The answer of the `i`th choice.
+pub fn Dialog.choose(d: Dialog, i: u64) -> Decided {
+    match d.asked {
+        .Command(_) => if i < 2 { .Allow(.None) } else { decided_stop() }
+        .Plan(_) => if i < 2 { .Allow(.None) } else { decided_stop() }
+        .Question(q) => if i < q.options.len() { .Allow(.Some(with_answer(q, q.options[i].label))) } else { decided_stop() }
+    }
+}
+
+priv fn push_choices(d: Dialog, mut out: Vec<str>, descriptions: Vec<str>, w: u64) {
+    let all = d.choices()
+    for i in 0..all.len() {
+        let mark = if i == d.selected { "❯" } else { " " }
+        out.push(" $mark ${i + 1}. ${all[i]}")
+        if i < descriptions.len() {
+            if !descriptions[i].is_empty() {
+                for l in wrap_line(descriptions[i], sub_or0(w, 7)) {
+                    out.push("      $l")
+                }
+            }
+        }
+    }
+}
+
+/// Its lines at the bottom of a screen `w` columns wide.
+pub fn Dialog.lines(d: Dialog, w: u64) -> Vec<str> {
+    let rule = repeated("─", at_least(sub_or0(w, 1), 8))
+    let out: Vec<str> = [rule]
+    let none: Vec<str> = []
+    match d.asked {
+        .Command(command) => {
+            let dashes = repeated("╌", at_least(sub_or0(w, 1), 8))
+            out.push(" Bash command".clone())
+            out.push(dashes.clone())
+            for l in wrap_line(command, sub_or0(w, 4)) { out.push("   $l") }
+            out.push(dashes)
+            out.push(" Do you want to proceed?".clone())
+            push_choices(d, mut out, none, w)
+            out.push("".clone())
+            out.push(" Esc to cancel".clone())
+        }
+        // As Claude Code 2.1.345 draws it: the heading, the question, the options.
+        .Question(q) => {
+            out.push(" ☐ ${q.header}")
+            out.push("".clone())
+            for l in std.text.lines(q.question) {
+                for part in wrap_line(l, sub_or0(w, 2)) { out.push(" $part") }
+            }
+            out.push("".clone())
+            let descriptions: Vec<str> = []
+            for o in q.options { descriptions.push(o.description.clone()) }
+            push_choices(d, mut out, descriptions, w)
+            out.push("".clone())
+            out.push(" Enter to select · ↑/↓ to navigate · Esc to cancel".clone())
+        }
+        .Plan(plan) => {
+            out.push(" Ready to code?".clone())
+            out.push("".clone())
+            out.push(" Here is Claude's plan:".clone())
+            let shown: Vec<str> = []
+            for l in std.text.lines(plan) {
+                for part in wrap_line(l, sub_or0(w, 4)) { shown.push(part.clone()) }
+            }
+            for i in 0..shown.len() {
+                if i >= PLAN_LINES { break }
+                out.push("   ${shown[i]}")
+            }
+            if shown.len() > PLAN_LINES { out.push("   …".clone()) }
+            out.push("".clone())
+            out.push(" Would you like to proceed?".clone())
+            push_choices(d, mut out, none, w)
+            out.push("".clone())
+            out.push(" Esc to cancel".clone())
+        }
+    }
+    out
+}
+
+/// What the screen shows.
+pub struct Tui {
+    pub banner: Vec<str> = []
+    pub lines: Vec<str> = []
+    pub input: str = ""
+    pub busy: bool = false
+    pub dialog: Option<Dialog> = .None
+    /// Ultracode is on: " ultracode " in the rule above the prompt box, as Claude Code writes it.
+    pub ultracode: bool = false
+    /// Fast mode is on: its `↯` by the prompt (the footer under the box here; Claude Code's documentation says only
+    /// "next to the prompt").
+    pub fast: bool = false
+    /// The permission mode, by the name --permission-mode takes; None (when that was not given) is the manual mode.
+    pub permission_mode: Option<str> = .None
+    /// The mode it was in before plan mode, which it goes back to as it leaves that by itself.
+    pub before_plan: Option<str> = .None
+}
+
+/// The line under the prompt box that says the permission mode, as Claude Code 2.1.327 draws it. Without
+/// --permission-mode it starts in the manual mode, which it also takes as "default". None for a mode it does not know.
+pub fn mode_line(mode: Option<str>) -> Option<str> {
+    let m: str = mode ?? "manual".clone()
+    if m == "manual" || m == "default" { return .Some("⏸ manual mode on · ? for shortcuts".clone()) }
+    if m == "acceptEdits" { return .Some("⏵⏵ accept edits on (shift+tab to cycle)".clone()) }
+    if m == "plan" { return .Some("⏸ plan mode on (shift+tab to cycle)".clone()) }
+    if m == "auto" { return .Some("⏵⏵ auto mode on (shift+tab to cycle)".clone()) }
+    if m == "dontAsk" { return .Some("⏵⏵ don't ask on (shift+tab to cycle)".clone()) }
+    if m == "bypassPermissions" { return .Some("⏵⏵ bypass permissions on (shift+tab to cycle)".clone()) }
+    .None
+}
+
+/// Puts it in plan mode, or back in the mode it was in.
+pub fn Tui.plan(mut t: Tui, on: bool) {
+    if on == (t.permission_mode == .Some("plan".clone())) { return }
+    if on {
+        t.before_plan = t.permission_mode.clone()
+        t.permission_mode = .Some("plan".clone())
+    } else {
+        t.permission_mode = t.before_plan.clone()
+        t.before_plan = .None
+    }
+}
+
+/// Shift+Tab: the next permission mode, as Claude Code 2.1.358 goes round them.
+pub fn Tui.next_mode(mut t: Tui) {
+    let now: str = t.permission_mode ?? "manual".clone()
+    let next = if now == "manual" || now == "default" { "acceptEdits" } else if now == "acceptEdits" { "plan" } else if now == "plan" { "auto" } else { "manual" }
+    t.permission_mode = .Some(next.clone())
+}
+
+/// The screen's lines, `w` columns by `h` rows; the placeholder is drawn dim.
+pub fn Tui.render(t: Tui, w: u64, h: u64) -> Vec<str> {
+    let rule = repeated("─", at_least(sub_or0(w, 1), 8))
+    let bottom: Vec<str> = []
+    if t.dialog is .Some(d) {
+        for l in d.lines(w) { bottom.push(l.clone()) }
+    } else {
+        // Claude Code shows "<effort> · /effort" there only for a while after a change, which the mock makes none.
+        bottom.push(if t.busy { "✻ Working… (esc to interrupt)".clone() } else { "".clone() })
+        bottom.push(if t.ultracode { "${repeated("─", at_least(sub_or0(w, 1), 20) - 12)} ultracode ─" } else { rule.clone() })
+        let long = std.text.char_count(t.input) > 400 || std.text.lines(t.input).len() > 4
+        let shown: str = if long { "[Pasted text #1 +${std.text.lines(t.input).len()} lines]" } else { t.input.clone() }
+        if shown.is_empty() {
+            bottom.push("❯ \u{1b}[2mTry \"このフォルダーを見て\"\u{1b}[22m".clone())
+        } else {
+            let first = true
+            for l in shown.split("\n") {
+                for part in wrap_line(l, sub_or0(w, 3)) {
+                    let mark = if first { "❯" } else { " " }
+                    bottom.push("$mark $part")
+                    first = false
+                }
+            }
+        }
+        bottom.push(rule.clone())
+        let mode: str = mode_line(t.permission_mode.clone()) ?? "? for shortcuts".clone()
+        bottom.push(if t.fast { "  $mode · ↯" } else { "  $mode" })
+    }
+    let top: Vec<str> = t.banner.clone()
+    top.push("".clone())
+    let convo: Vec<str> = []
+    for l in t.lines {
+        for part in wrap_line(l, sub_or0(w, 1)) { convo.push(part.clone()) }
+    }
+    let room = sub_or0(h, bottom.len() + top.len())
+    let skip = sub_or0(convo.len(), room)
+    let screen: Vec<str> = []
+    if skip > 0 {
+        // A long conversation pushes the banner off the screen, as it scrolls away.
+        let room = sub_or0(h, bottom.len())
+        for i in sub_or0(convo.len(), room)..convo.len() { screen.push(convo[i].clone()) }
+    } else {
+        for l in top { screen.push(l.clone()) }
+        for l in convo { screen.push(l.clone()) }
+    }
+    let pad = sub_or0(h, screen.len() + bottom.len())
+    for _ in 0..pad { screen.push("".clone()) }
+    for l in bottom { screen.push(l.clone()) }
+    let out: Vec<str> = []
+    for i in 0..screen.len() {
+        if i >= h { break }
+        out.push(screen[i].clone())
+    }
+    out
+}
+
+/// The line an idle mock Claude Code started with `--permission-mode` (None: without it) draws under its prompt box
+/// (for the tests).
+pub fn footer_for_tests(permission_mode: Option<str>) -> str {
+    let tui = Tui { permission_mode: permission_mode.clone() }
+    let lines = tui.render(50, 50)
+    if lines.is_empty() { "".clone() } else { lines[lines.len() - 1].clone() }
+}
+
+// ---- Keys ----
+
+/// A key, as gasho-daemon's terminal host sends them.
+pub enum Key {
+    Text(str)
+    Paste(str)
+    Enter
+    Esc
+    Backspace
+    ClearLine
+    Up
+    Down
+    ShiftTab
+    Other
+}
+
+priv fn starts_at(bytes: [u8], at: u64, what: str) -> bool {
+    let w = std.bytes.of_str(what)
+    if at + w.len() > bytes.len() { return false }
+    for i in 0..w.len() {
+        if bytes[at + i] != w[i] { return false }
+    }
+    true
+}
+
+priv fn find_from(bytes: [u8], from: u64, what: str) -> Option<u64> {
+    let w = std.bytes.of_str(what)
+    let i = from
+    while i + w.len() <= bytes.len() {
+        if starts_at(bytes, i, what) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn bytes_from(bytes: [u8], from: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in from..bytes.len() { out.push(bytes[i]) }
+    out
+}
+
+priv fn lossy(bytes: [u8], from: u64, to: u64) -> str {
+    let out: Vec<u8> = []
+    for i in from..to { out.push(bytes[i]) }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn push_text(mut keys: Vec<Key>, s: str) {
+    if !keys.is_empty() {
+        if keys[keys.len() - 1] is .Text(t) {
+            let joined = t.clone()
+            joined.push(s)
+            keys[keys.len() - 1] = .Text(joined)
+            return
+        }
+    }
+    keys.push(.Text(s.clone()))
+}
+
+/// The keys in `bytes`, and what is left of them (a part of a key not yet read whole).
+pub fn keys_of(bytes: [u8]) -> (Vec<Key>, Vec<u8>) {
+    let keys: Vec<Key> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        if starts_at(bytes, i, "\u{1b}[200~") {
+            let end: u64 = match find_from(bytes, i, "\u{1b}[201~") {
+                .Some(e) => e
+                .None => { return (keys, bytes_from(bytes, i)) }
+            }
+            let text = std.text.replace(std.text.replace(lossy(bytes, i + 6, end), "\r\n", "\n"), "\r", "\n")
+            keys.push(.Paste(text))
+            i = end + 6
+            continue
+        }
+        let b = bytes[i]
+        if b == 0x1bu8 {
+            if starts_at(bytes, i, "\u{1b}[A") || starts_at(bytes, i, "\u{1b}OA") {
+                keys.push(.Up)
+                i += 3
+            } else if starts_at(bytes, i, "\u{1b}[B") || starts_at(bytes, i, "\u{1b}OB") {
+                keys.push(.Down)
+                i += 3
+            } else if starts_at(bytes, i, "\u{1b}[C") || starts_at(bytes, i, "\u{1b}[D") || starts_at(bytes, i, "\u{1b}OC") || starts_at(bytes, i, "\u{1b}OD") {
+                keys.push(.Other)
+                i += 3
+            } else if starts_at(bytes, i, "\u{1b}[Z") {
+                keys.push(.ShiftTab)
+                i += 3
+            } else if i + 1 < bytes.len() && bytes[i + 1] == 91u8 {
+                // Another sequence: up to its final byte.
+                let j = i + 2
+                while j < bytes.len() && !(bytes[j] >= 0x40u8 && bytes[j] <= 0x7eu8) { j += 1 }
+                keys.push(.Other)
+                i = if j < bytes.len() { j + 1 } else { bytes.len() }
+            } else {
+                keys.push(.Esc)
+                i += 1
+            }
+        } else if b == 13u8 {
+            keys.push(.Enter)
+            i += 1
+        } else if b == 0x7fu8 || b == 0x08u8 {
+            keys.push(.Backspace)
+            i += 1
+        } else if b == 0x15u8 || b == 0x03u8 {
+            keys.push(.ClearLine)
+            i += 1
+        } else if b == 10u8 {
+            push_new_text(mut keys, "\n")
+            i += 1
+        } else if b < 0x20u8 {
+            keys.push(.Other)
+            i += 1
+        } else {
+            // A character: as many bytes as UTF-8 gives it.
+            let n: u64 = if b >= 0xf0u8 { 4 } else if b >= 0xe0u8 { 3 } else if b >= 0xc0u8 { 2 } else { 1 }
+            if bytes.len() - i < n { return (keys, bytes_from(bytes, i)) }
+            push_text(mut keys, lossy(bytes, i, i + n))
+            i += n
+        }
+    }
+    (keys, Vec.new())
+}
+
+// A newline is a key of its own (claude.rs), which a character after it joins.
+priv fn push_new_text(mut keys: Vec<Key>, s: str) {
+    keys.push(.Text(s.clone()))
+}

@@ -1,0 +1,201 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The updates of `agy acp` and Qwen Code's, as the mock sends them (agy.rs).
+namespace gasho.mock
+
+/// The key of the question in agy's form, and of its free answer.
+pub const AGY_QUESTION_KEY: str = "q1"
+pub const AGY_OTHER_KEY: str = "q1_other"
+
+priv fn ag_text(text: str) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("type", "text")
+    v.set_str("text", text)
+    v
+}
+
+priv fn ag_content(text: str) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("type", "content")
+    v.set("content", ag_text(text))
+    let list: Vec<gasho.json.Value> = [move v]
+    gasho.json.Value.Arr(move list)
+}
+
+pub fn message_chunk(kind: str, text: str) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set_str("sessionUpdate", kind)
+    v.set("content", ag_text(text))
+    v
+}
+
+pub fn tool_call(id: str, command: str, status: str) -> gasho.json.Value {
+    let raw = gasho.json.object_new()
+    raw.set_str("CommandLine", command)
+    let v = gasho.json.object_new()
+    v.set_str("sessionUpdate", "tool_call")
+    v.set_str("toolCallId", id)
+    v.set_str("name", "run_command")
+    v.set_str("title", command)
+    v.set_str("kind", "execute")
+    v.set_str("status", status)
+    v.set("rawInput", move raw)
+    v
+}
+
+pub fn tool_done(id: str, command: str, output: str, ok: bool) -> gasho.json.Value {
+    let text: str = if ok { "Command exited with code 0.\n$output" } else { "The user denied this command.".clone() }
+    let raw = gasho.json.object_new()
+    raw.set_str("CommandLine", command)
+    let raw_out = gasho.json.object_new()
+    raw_out.set("exit_code", gasho.json.num(if ok { 0 } else { 1 }))
+    let v = gasho.json.object_new()
+    v.set_str("sessionUpdate", "tool_call_update")
+    v.set_str("toolCallId", id)
+    v.set_str("name", "run_command")
+    v.set_str("title", command)
+    v.set_str("kind", "execute")
+    v.set_str("status", if ok { "completed" } else { "failed" })
+    v.set("rawInput", move raw)
+    v.set("content", ag_content(std.text.trim_end(text)))
+    v.set("rawOutput", move raw_out)
+    v
+}
+
+/// A call of a tool of Gasho's MCP server, pending until it has `output`. It is named as agy's binary names MCP tools
+/// (mcp_<server>_<tool>), with the tool's name as its title. agy 1.6.2 gives what a tool was given within what its own
+/// tool for MCP was: only g2_check's is written so here, as gasho-daemon reads it.
+pub fn mcp_call(id: str, tool: str, input: gasho.json.Value, output: Option<str>) -> gasho.json.Value {
+    let raw: gasho.json.Value = if tool == gasho.g2.CHECK {
+        let w = gasho.json.object_new()
+        w.set_str("ServerName", gasho.mcp.SERVER_NAME)
+        w.set_str("ToolName", tool)
+        w.set("Arguments", input.clone())
+        w
+    } else {
+        input.clone()
+    }
+    let v = gasho.json.object_new()
+    v.set_str("sessionUpdate", if output.is_some() { "tool_call_update" } else { "tool_call" })
+    v.set_str("toolCallId", id)
+    v.set_str("name", "mcp_${gasho.mcp.SERVER_NAME}_$tool")
+    v.set_str("title", tool)
+    v.set_str("kind", "other")
+    v.set_str("status", if output.is_some() { "completed" } else { "pending" })
+    v.set("rawInput", move raw)
+    if output is .Some(o) { v.set("content", ag_content(o)) }
+    v
+}
+
+/// A call of a screen tool, as mcp_call, with what agy puts in the rawInput of a call of an MCP server's tool: the
+/// server's name (ServerName), which gasho-daemon allows without asking, and the tool's (ToolName).
+pub fn screen_call(id: str, tool: str, input: gasho.json.Value, output: Option<str>) -> gasho.json.Value {
+    let raw: gasho.json.Value = if input is .Obj(_) { input.clone() } else { gasho.json.object_new() }
+    raw.set_str("ServerName", gasho.mcp.SERVER_NAME)
+    raw.set_str("ToolName", tool)
+    let call = mcp_call(id, tool, input, output)
+    call.set("rawInput", move raw)
+    call
+}
+
+/// agy's ask_question, as it calls it (one question, its options' labels), still running.
+pub fn question_call(id: str, q: Question) -> gasho.json.Value {
+    let labels: Vec<gasho.json.Value> = []
+    for o in q.options { labels.push(gasho.json.text(o.label)) }
+    let one = gasho.json.object_new()
+    one.set("is_multi_select", .Bool(false))
+    one.set("options", gasho.json.Value.Arr(move labels))
+    one.set_str("question", q.question)
+    let list: Vec<gasho.json.Value> = [move one]
+    let asked = gasho.json.object_new()
+    asked.set("questions", gasho.json.Value.Arr(move list))
+    let v = gasho.json.object_new()
+    v.set_str("sessionUpdate", "tool_call")
+    v.set_str("toolCallId", id)
+    v.set_str("name", "ask_question")
+    v.set_str("status", "in_progress")
+    v.set_str("kind", "other")
+    v.set_str("title", "Run ask_question")
+    v.set("rawInput", asked.clone())
+    v.set("args", move asked)
+    v
+}
+
+/// ask_question ended; agy says nothing in its result, a conversation played back says the answer (`said`).
+pub fn question_done(call: gasho.json.Value, said: Option<str>) -> gasho.json.Value {
+    let v = call.clone()
+    v.set_str("sessionUpdate", "tool_call_update")
+    v.set_str("status", "completed")
+    if said is .Some(t) { v.set("content", ag_content(t)) }
+    v
+}
+
+/// What agy asks of the question of its call `call` (elicitation/create): a form, an option's value its number.
+pub fn question_form(session: str, call: str, q: Question) -> gasho.json.Value {
+    let one_of: Vec<gasho.json.Value> = []
+    for i in 0..q.options.len() {
+        let v = gasho.json.object_new()
+        v.set_str("const", "${i + 1}")
+        v.set_str("title", q.options[i].label)
+        one_of.push(move v)
+    }
+    let first = gasho.json.object_new()
+    first.set_str("type", "string")
+    first.set_str("title", q.question)
+    first.set("oneOf", gasho.json.Value.Arr(move one_of))
+    let other = gasho.json.object_new()
+    other.set_str("type", "string")
+    other.set_str("title", "Other")
+    other.set_str("description", "Optional free-form answer to: ${q.question}")
+    let properties = gasho.json.object_new()
+    properties.set(AGY_QUESTION_KEY, move first)
+    properties.set(AGY_OTHER_KEY, move other)
+    let schema = gasho.json.object_new()
+    schema.set_str("type", "object")
+    schema.set("properties", move properties)
+    let v = gasho.json.object_new()
+    v.set_str("sessionId", session)
+    v.set_str("toolCallId", call)
+    v.set_str("mode", "form")
+    v.set_str("message", "The agent has a question.")
+    v.set("requestedSchema", move schema)
+    v
+}
+
+/// What the reply to the form answers (antigravity, reply_of): the option picked and what was written, joined; None
+/// when it was declined or says nothing.
+pub fn agy_answer_of(reply: gasho.json.Value, q: Question) -> Option<str> {
+    if reply.str_at("action") != .Some("accept".clone()) { return .None }
+    let content: gasho.json.Value = match reply.get("content") { .Some(c) => c.clone(), .None => { return .None } }
+    let said: Vec<str> = []
+    if content.str_at(AGY_QUESTION_KEY) is .Some(v) {
+        let picked: Option<u64> = try std.num.parse_u64(v)
+        let n = picked ?? 0u64
+        if n >= 1 && n <= q.options.len() { said.push(q.options[n - 1].label.clone()) }
+    }
+    if content.str_at(AGY_OTHER_KEY) is .Some(t) {
+        let t = std.text.trim(t)
+        if !t.is_empty() { said.push(t) }
+    }
+    if said.is_empty() { .None } else { .Some(std.text.join(said, "、")) }
+}
+
+/// The commands "/" offers: agy's help, then the scenarios that Antigravity offers, named as "/" lists them.
+pub fn commands_update(scenarios: Scenarios) -> gasho.json.Value {
+    let help = gasho.json.object_new()
+    help.set_str("name", "help")
+    help.set_str("description", "Show help (mock)")
+    let commands: Vec<gasho.json.Value> = [move help]
+    for s in scenarios.offered(Agent.Antigravity) {
+        let v = gasho.json.object_new()
+        v.set_str("name", s.command())
+        v.set_str("description", s.listed())
+        commands.push(move v)
+    }
+    let out = gasho.json.object_new()
+    out.set_str("sessionUpdate", "available_commands_update")
+    out.set("availableCommands", gasho.json.Value.Arr(move commands))
+    out
+}

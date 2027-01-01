@@ -1,0 +1,270 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The logins of the mock agents (4rtofl/Gasho.Daemon#232; login.rs): what the mocks of claude, codex and agy say of an
+// account, and how they log one in and out, as the real CLIs do, so that gasho-daemon's own code for accounts runs as
+// with them.
+//
+// An account is a folder: the one gasho-daemon gives the CLI (CLAUDE_CONFIG_DIR, CODEX_HOME, agy's HOME) when it is
+// one of the mocks' own (under GASHO_MOCK_HOME), else the mocks' "home". A folder elsewhere is never read nor written:
+// it may be a real CLI's. An account added from Gasho is logged in by a file the mock writes in its folder; "home" is
+// always logged in as mock@example.com, until it is logged out: that is kept beside, in logged-out/, and forgotten at
+// each start of gasho-daemon.
+namespace gasho.mock
+
+/// The email address of "home".
+pub const HOME_EMAIL: str = "mock@example.com"
+/// The shortest code a page of the mocks' logins takes: a shorter one is wrong, as a code cut short is.
+pub const MIN_CODE: u64 = 6
+/// The page the mocks' logins give to open.
+pub const LOGIN_PAGE: str = "https://example.com/gasho-mock-login"
+/// Where the mocks' agy keeps its login under its HOME, as agy does.
+pub const AGY_TOKEN: str = ".gemini/antigravity-cli/antigravity-oauth-token"
+/// The folder of the mocks' folder that stands for agy's home folder ("home" of Antigravity).
+pub const AGY_HOME: str = "agy-home"
+/// Where the logouts of "home" are kept, in the mocks' folder.
+pub const LOGGED_OUT: str = "logged-out"
+/// The numbers given to the accounts logged in, in the mocks' folder.
+const COUNTER: str = "logins.json"
+
+@derive(Copy, Eq)
+pub enum Cli {
+    Claude
+    Codex
+    Agy
+}
+
+priv fn Cli.name(c: Cli) -> str {
+    match c {
+        .Claude => "claude".clone()
+        .Codex => "codex".clone()
+        .Agy => "agy".clone()
+    }
+}
+
+/// The variable gasho-daemon gives an account's folder in.
+priv fn Cli.variable(c: Cli) -> str {
+    match c {
+        .Claude => "CLAUDE_CONFIG_DIR".clone()
+        .Codex => "CODEX_HOME".clone()
+        .Agy => "HOME".clone()
+    }
+}
+
+/// The folder of "home", in the mocks' folder `mocks`.
+priv fn Cli.home_of(c: Cli, mocks: str) -> str {
+    match c {
+        .Claude => gasho.util.join(mocks, "claude")
+        .Codex => gasho.util.join(mocks, "codex")
+        .Agy => gasho.util.join(mocks, AGY_HOME)
+    }
+}
+
+/// The file of a login, in an account's folder.
+priv fn Cli.login_file(c: Cli) -> str {
+    match c {
+        .Claude => ".credentials.json".clone()
+        .Codex => "auth.json".clone()
+        .Agy => AGY_TOKEN.clone()
+    }
+}
+
+/// The plans the accounts logged in get, in turn. agy tells none.
+priv fn Cli.plans(c: Cli) -> Vec<str> {
+    match c {
+        .Claude => ["pro".clone(), "team".clone(), "max".clone()]
+        .Codex => ["pro".clone(), "team".clone(), "plus".clone()]
+        .Agy => []
+    }
+}
+
+pub fn Cli.home_plan(c: Cli) -> Option<str> {
+    match c {
+        .Claude => .Some("max".clone())
+        .Codex => .Some("plus".clone())
+        .Agy => .None
+    }
+}
+
+/// Who an account is logged in as: what the mock's login file holds.
+pub struct Identity {
+    pub email: str
+    pub plan: Option<str> = .None
+    /// Its number among the accounts logged in (0 for "home"), which its usage is made from.
+    pub n: u64 = 0
+}
+
+/// The share (%) of the 5 hours' and the week's limits used, made up from its number.
+pub fn Identity.used(i: Identity) -> (u64, u64) {
+    ((12 + 29 * i.n) % 95, (40 + 17 * i.n) % 95)
+}
+
+/// The account a mock runs for.
+pub struct Account {
+    pub cli: Cli
+    pub mocks: str
+    /// Its folder: None for "home".
+    pub dir: Option<str>
+}
+
+priv fn real_path(p: str) -> str needs { std.sys.Fs } {
+    gasho.fsx.canonical(p) catch { _ => { p.clone() } }
+}
+
+// Path::starts_with, on whole parts.
+priv fn under(path: str, root: str) -> bool {
+    path == root || path.starts_with("$root/") || (root == "/" && path.starts_with("/"))
+}
+
+/// The account of `cli` that `given` (the value of its variable) names, among the mocks' accounts in `mocks`.
+pub fn account_of(cli: Cli, mocks: str, given: Option<str>) -> Account needs { std.sys.Fs } {
+    let root = real_path(mocks)
+    let home = real_path(cli.home_of(mocks))
+    let dir: Option<str> = match given {
+        .Some(g) => {
+            if g.is_empty() {
+                .None
+            } else {
+                let d = real_path(g)
+                if under(d, root) && d != root && d != home { .Some(d) } else { .None }
+            }
+        }
+        .None => .None
+    }
+    Account { cli: cli, mocks: mocks.clone(), dir: dir }
+}
+
+/// The account the mock `cli` runs for now, from its environment; None without the mocks' folder.
+pub fn account_current(cli: Cli) -> Option<Account> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let mocks: str = match mock_home() { .Some(m) => m.clone(), .None => { return .None } }
+    let given = gasho.c.env(cli.variable())
+    .Some(account_of(cli, mocks, given.clone()))
+}
+
+/// Its folder: that of "home" in the mocks' folder, or its own.
+pub fn Account.folder(a: Account) -> str {
+    match a.dir { .Some(d) => d.clone(), .None => a.cli.home_of(a.mocks) }
+}
+
+pub fn Account.is_home(a: Account) -> bool {
+    a.dir is .None
+}
+
+priv fn Account.marker(a: Account) -> str {
+    gasho.util.join(gasho.util.join(a.mocks, LOGGED_OUT), a.cli.name())
+}
+
+priv fn identity_of(text: str) -> Option<Identity> {
+    let v: gasho.json.Value = match try { gasho.json.parse(text)? } { .Ok(v) => v.clone(), .Err(_) => { return .None } }
+    let email: str = match v.get("email") {
+        .Some(x) => match x.as_str() { .Some(s) => s.clone(), .None => { return .None } }
+        .None => { return .None }
+    }
+    let plan: Option<str> = match v.get("plan") {
+        .Some(x) => match x {
+            .Null => .None
+            _ => match x.as_str() { .Some(s) => .Some(s.clone()), .None => { return .None } }
+        }
+        .None => .None
+    }
+    let n: u64 = match v.get("n") {
+        .Some(x) => match x.as_u64() { .Some(n) => n, .None => { return .None } }
+        .None => 0
+    }
+    .Some(Identity { email: email, plan: plan, n: n })
+}
+
+/// Who it is logged in as, if it is.
+pub fn Account.identity(a: Account) -> Option<Identity> needs { std.sys.Fs } {
+    match a.dir {
+        .None => if gasho.fsx.exists(a.marker()) { .None } else { .Some(home_identity(a.cli)) }
+        .Some(dir) => {
+            let text: str = match gasho.fsx.read_text(gasho.util.join(dir, a.cli.login_file())) { .Some(t) => t.clone(), .None => { return .None } }
+            identity_of(text)
+        }
+    }
+}
+
+/// Logs it in as the next account of the mock: writes its login file, as the real CLI does. "home" is logged in again.
+pub fn Account.log_in(a: Account) -> Result<Identity, str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let dir: str = match a.dir {
+        .Some(d) => d.clone()
+        .None => {
+            try { std.sys.Fs.remove(a.marker())? } catch { _ => {} }
+            return match a.identity() { .Some(i) => .Ok(i.clone()), .None => .Err("cannot log home in".clone()) }
+        }
+    }
+    let n = a.next_number()
+    let plans = a.cli.plans()
+    let plan: Option<str> = if plans.is_empty() { .None } else { .Some(plans[(n - 1) % plans.len()].clone()) }
+    let id = Identity { email: "${a.cli.name()}-$n@example.com", plan: plan, n: n }
+    let file = gasho.util.join(dir, a.cli.login_file())
+    let o = gasho.json.object_new()
+    o.set("mock", .Bool(true))
+    o.set_str("email", id.email)
+    o.set("plan", match id.plan { .Some(p) => gasho.json.text(p), .None => .Null })
+    o.set("n", .UInt(id.n))
+    o.set_str("loggedInAt", gasho.time.iso(gasho.time.now_ms()))
+    match write_file(file, gasho.json.write(o)) {
+        .Ok(_) => .Ok(id)
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+/// Logs it out: takes its login file away ("home"'s logout is kept until gasho-daemon starts again).
+pub fn Account.log_out(a: Account) -> Result<(), str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match a.dir {
+        .None => write_file(a.marker(), "")
+        .Some(dir) => match try { std.sys.Fs.remove(gasho.util.join(dir, a.cli.login_file()))? } {
+            .Ok(_) => .Ok(())
+            .Err(e) => if gasho.fsx.not_found(e) { .Ok(()) } else { .Err("${e.kind.message()}") }
+        }
+    }
+}
+
+/// The number of the next account logged in of the mock (from 1), kept in the mocks' folder.
+priv fn Account.next_number(a: Account) -> u64 needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let file = gasho.util.join(a.mocks, COUNTER)
+    let counts = gasho.json.object_new()
+    if gasho.fsx.read_text(file) is .Some(t) {
+        if try { gasho.json.parse(t)? } is .Ok(v) {
+            if v is .Obj(_) { counts = v.clone() }
+        }
+    }
+    let n: u64 = match counts.get(a.cli.name()) {
+        .Some(x) => (x.as_u64() ?? 0) + 1
+        .None => 1
+    }
+    counts.set(a.cli.name(), .UInt(n))
+    let _ = write_file(file, gasho.json.write(counts))
+    n
+}
+
+/// Who "home" of `cli` is, logged in.
+pub fn home_identity(cli: Cli) -> Identity {
+    Identity { email: HOME_EMAIL.clone(), plan: cli.home_plan(), n: 0 }
+}
+
+/// Whether a code pasted from the page is one the mock takes.
+pub fn code_taken(code: str) -> bool {
+    std.text.char_count(std.text.trim(code)) >= MIN_CODE
+}
+
+/// The page a login of `cli` gives to open.
+pub fn login_page(cli: Cli) -> str {
+    "$LOGIN_PAGE?agent=${cli.name()}"
+}
+
+/// Makes "home" of each mock logged in again, and the folder of agy's "home": at each start of gasho-daemon.
+pub fn reset_logins(mocks: str) -> Result<(), str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try { std.sys.Fs.remove_tree(gasho.util.join(mocks, LOGGED_OUT))? } {
+        .Ok(_) => {}
+        .Err(e) => { if !gasho.fsx.not_found(e) { return .Err("${e.kind.message()}") } }
+    }
+    let agy = gasho.util.join(gasho.util.join(mocks, AGY_HOME), ".gemini/antigravity-cli")
+    match try { gasho.fsx.make_dirs(agy, 0o777)? } {
+        .Ok(_) => .Ok(())
+        .Err(e) => .Err("$agy: ${e.kind.message()}")
+    }
+}

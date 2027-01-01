@@ -1,0 +1,492 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The mock of Codex's CLI (`gasho-daemon mock-agent codex …`, mock.blood; codex.rs): what gasho-daemon runs of `codex`,
+// and the app-server that `codex app-server daemon start` leaves running, which speaks JSON-RPC over a WebSocket on a
+// Unix socket as Codex's does. Its threads are files of its own (Store) in codex/ of the mocks' folder; it reads and
+// writes nothing of a real Codex. The items and notifications are in codex_items.blood, the server in codex_server.blood.
+namespace gasho.mock
+
+pub const CODEX_VERSION: str = "codex-cli 0.170.0"
+pub const CODEX_MODEL: str = "gpt-5.5-codex-mock"
+const CX_SOCKET_DIR: str = "app-server-control"
+const CX_SOCKET: str = "app-server-control.sock"
+const CX_PID_FILE: str = "mock-app-server.pid"
+
+/// The mock's CODEX_HOME: codex/ in the mocks' folder, where its threads are kept for every account, as the folder of
+/// an account links to "home"'s threads. CODEX_HOME is followed only for an account's own (login.blood): its login and
+/// the socket of its app-server; a real ~/.codex is never read nor written.
+pub fn codex_home() -> Option<str> needs { gasho.c.C, std.mem.Arena } {
+    match mock_home() {
+        .Some(h) => .Some(gasho.util.join(h, "codex"))
+        .None => .None
+    }
+}
+
+/// The folder of the account the mock runs for: that of CODEX_HOME when it is one of the mocks' accounts, else home().
+priv fn own_home() -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match account_current(.Codex) {
+        .Some(a) => .Some(a.folder())
+        .None => .None
+    }
+}
+
+/// Who `account` is logged in as, if it is: "home" without the mocks' folder (in tests).
+pub fn me_of(account: Option<Account>) -> Option<Identity> needs { std.sys.Fs } {
+    match account {
+        .Some(a) => a.identity()
+        .None => .Some(home_identity(.Codex))
+    }
+}
+
+/// Who the account the mock runs for (CODEX_HOME) is logged in as.
+priv fn codex_me() -> Option<Identity> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    me_of(account_current(.Codex))
+}
+
+/// Where the threads of the mock under `home` are kept.
+pub fn codex_store_of(home: str) -> Store {
+    Store { dir: gasho.util.join(home, "mock-threads") }
+}
+
+pub fn codex_main(args: Vec<str>) -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.Unix, std.sys.Threads, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let n = args.len()
+    let a0: str = if n > 0 { args[0].clone() } else { "".clone() }
+    let a1: str = if n > 1 { args[1].clone() } else { "".clone() }
+    let a2: str = if n > 2 { args[2].clone() } else { "".clone() }
+    if n == 1 && (a0 == "--version" || a0 == "-V") {
+        write_all_fd(1, std.bytes.of_str("$CODEX_VERSION\n"))
+        return 0
+    }
+    if n >= 2 && a0 == "login" && a1 == "status" {
+        return match codex_me() {
+            .Some(_) => {
+                write_all_fd(2, std.bytes.of_str("Logged in using ChatGPT (mock)\n"))
+                0
+            }
+            .None => {
+                write_all_fd(2, std.bytes.of_str("Not logged in\n"))
+                1
+            }
+        }
+    }
+    if n >= 1 && a0 == "logout" {
+        if account_current(.Codex) is .Some(account) {
+            if account.log_out() is .Err(e) {
+                write_all_fd(2, std.bytes.of_str("$e\n"))
+                return 1
+            }
+        }
+        write_all_fd(2, std.bytes.of_str("Successfully logged out\n"))
+        return 0
+    }
+    if n == 1 && a0 == "app-server" { return codex_stdio_app_server() }
+    if n >= 3 && a0 == "app-server" && a1 == "daemon" && a2 == "start" { return codex_daemon_start() }
+    if n >= 3 && a0 == "app-server" && a1 == "daemon" && a2 == "stop" { return codex_daemon_stop() }
+    if n == 4 && a0 == "app-server" && a1 == "serve" { return codex_serve(args[2], args[3]) }
+    let said = "the mock of codex does not know: ${std.text.join(args, " ")}\n"
+    write_all_fd(2, std.bytes.of_str(said))
+    2
+}
+
+priv fn cx_now_s() -> i64 needs { std.sys.Clock } {
+    gasho.time.now_ms() / 1000
+}
+
+priv fn cx_plan_value(me: Option<Identity>) -> gasho.json.Value {
+    match me {
+        .Some(m) => match m.plan { .Some(p) => gasho.json.text(p), .None => .Null }
+        .None => .Null
+    }
+}
+
+pub fn rate_limits_of(me: Option<Identity>) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let five_hour: u64 = 0
+    let week: u64 = 0
+    if me is .Some(m) {
+        let (f, w) = m.used()
+        five_hour = f
+        week = w
+    }
+    let now = cx_now_s()
+    let resets = now + 3 * 3600
+    if mock_home() is .Some(h) {
+        if limit_used(h, LIMIT_CODEX, gasho.time.now_ms()) is .Some(u) {
+            five_hour = u.percent
+            resets = u.resets_at / 1000
+        }
+    }
+    let primary = gasho.json.object_new()
+    primary.set("usedPercent", gasho.json.num(five_hour.to_i64()))
+    primary.set("windowDurationMins", gasho.json.num(300))
+    primary.set("resetsAt", gasho.json.num(resets))
+    let secondary = gasho.json.object_new()
+    secondary.set("usedPercent", gasho.json.num(week.to_i64()))
+    secondary.set("windowDurationMins", gasho.json.num(10080))
+    secondary.set("resetsAt", gasho.json.num(now + 3 * 86400))
+    let v = gasho.json.object_new()
+    v.set_str("limitId", "codex")
+    v.set("limitName", .Null)
+    v.set("primary", move primary)
+    v.set("secondary", move secondary)
+    v.set("credits", .Null)
+    v.set("planType", cx_plan_value(me))
+    v
+}
+
+pub fn rate_limits_read(me: Option<Identity>) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let snap = rate_limits_of(me)
+    let by = gasho.json.object_new()
+    by.set("codex", snap.clone())
+    let v = gasho.json.object_new()
+    v.set("rateLimits", snap.clone())
+    v.set("rateLimitsByLimitId", move by)
+    v
+}
+
+pub fn codex_account_value(me: Option<Identity>) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    match me {
+        .Some(m) => {
+            let a = gasho.json.object_new()
+            a.set_str("type", "chatgpt")
+            a.set_str("email", m.email)
+            a.set("planType", match m.plan { .Some(p) => gasho.json.text(p), .None => .Null })
+            v.set("account", move a)
+            v.set("requiresOpenaiAuth", .Bool(false))
+        }
+        .None => {
+            v.set("account", .Null)
+            v.set("requiresOpenaiAuth", .Bool(true))
+        }
+    }
+    v
+}
+
+/// How long a login with a device code waits before it ends by itself, as if the person had entered the code: 40
+/// times pace(), 6 seconds with the default.
+pub fn login_wait_ms() -> u64 needs { gasho.c.C, std.mem.Arena } {
+    pace() * 40
+}
+
+/// The device code a login shows, from its id.
+pub fn user_code(login: str) -> str {
+    let hex = ""
+    let n: u64 = 0
+    for c in login.chars() {
+        let u: u32 = c
+        let digit = (u >= 48 && u <= 57) || (u >= 65 && u <= 70) || (u >= 97 && u <= 102)
+        if !digit { continue }
+        if n == 4 { break }
+        hex.push_char(c)
+        n += 1
+    }
+    "MOCK-${std.text.upper(hex)}"
+}
+
+// A login under way: its id, and when it ends.
+priv struct CxLogin {
+    id: str
+    at: i64
+}
+
+/// The app-server on stdio (what gasho-daemon reads of an account and its login with a device code), for the account
+/// `who` ("home" without one). `said` is what is to be written, a message a line.
+pub struct CxStdio {
+    pub who: Option<Account>
+    pub wait_ms: u64
+    pub said: Vec<str> = []
+    logins: Vec<CxLogin> = []
+}
+
+pub fn codex_stdio_new(who: Option<Account>, wait_ms: u64) -> CxStdio {
+    CxStdio { who: who.clone(), wait_ms: wait_ms }
+}
+
+priv fn cx_reply(id: gasho.json.Value, move result: gasho.json.Value) -> gasho.json.Value {
+    let v = gasho.json.object_new()
+    v.set("id", id.clone())
+    v.set("result", move result)
+    v
+}
+
+/// What a line asks is answered, in `said`.
+pub fn CxStdio.line(mut s: CxStdio, line: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let v: gasho.json.Value = match try { gasho.json.parse(line)? } { .Ok(v) => v.clone(), .Err(_) => { return } }
+    let id: gasho.json.Value = match v.get("id") { .Some(i) => i.clone(), .None => { return } }
+    let method: str = match v.str_at("method") { .Some(m) => m.clone(), .None => { return } }
+    let me = me_of(s.who.clone())
+    let kind: str = match v.get("params") { .Some(p) => p.str_at("type") ?? "".clone(), .None => "".clone() }
+    let answer = gasho.json.object_new()
+    if method == "initialize" {
+        let r = gasho.json.object_new()
+        r.set_str("userAgent", "codex-mock")
+        answer = cx_reply(id, move r)
+    } else if method == "account/read" {
+        answer = cx_reply(id, codex_account_value(me))
+    } else if method == "account/rateLimits/read" {
+        answer = cx_reply(id, rate_limits_read(me))
+    } else if method == "account/login/start" && kind == "chatgptDeviceCode" {
+        let login = gasho.managed.random_uuid()
+        let r = gasho.json.object_new()
+        r.set_str("type", "chatgptDeviceCode")
+        r.set_str("loginId", login)
+        r.set_str("verificationUrl", login_page(.Codex))
+        r.set_str("userCode", user_code(login))
+        answer = cx_reply(id, move r)
+        s.logins.push(CxLogin { id: login.clone(), at: gasho.time.now_ms() + s.wait_ms.to_i64() })
+    } else if method == "account/login/cancel" {
+        let login: str = match v.get("params") { .Some(p) => p.str_at("loginId") ?? "".clone(), .None => "".clone() }
+        let kept: Vec<CxLogin> = []
+        let found = false
+        for l in s.logins {
+            if l.id == login { found = true } else { kept.push(l.clone()) }
+        }
+        s.logins = move kept
+        let r = gasho.json.object_new()
+        r.set_str("status", if found { "canceled" } else { "notFound" })
+        answer = cx_reply(id, move r)
+    } else {
+        let e = gasho.json.object_new()
+        e.set("code", gasho.json.num(-32601))
+        e.set_str("message", "the mock does not do $method")
+        answer.set("id", id.clone())
+        answer.set("error", move e)
+    }
+    s.said.push(gasho.json.write(answer))
+}
+
+/// Ends the logins whose time has come; true while some are under way.
+pub fn CxStdio.tick(mut s: CxStdio) -> bool needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let now = gasho.time.now_ms()
+    let kept: Vec<CxLogin> = []
+    for l in s.logins {
+        if l.at > now {
+            kept.push(l.clone())
+            continue
+        }
+        let done = gasho.json.object_new()
+        done.set_str("loginId", l.id)
+        let failure: Option<str> = match s.who {
+            .Some(a) => match a.log_in() { .Ok(_) => .None, .Err(e) => .Some(e.clone()) }
+            .None => .Some("the mock has no folder".clone())
+        }
+        match failure {
+            .None => {
+                done.set("success", .Bool(true))
+                done.set("error", .Null)
+            }
+            .Some(e) => {
+                done.set("success", .Bool(false))
+                done.set_str("error", e)
+            }
+        }
+        let v = gasho.json.object_new()
+        v.set_str("method", "account/login/completed")
+        v.set("params", move done)
+        s.said.push(gasho.json.write(v))
+    }
+    s.logins = move kept
+    !s.logins.is_empty()
+}
+
+/// `codex app-server` on stdio, for the account of CODEX_HOME. It ends with its input.
+priv fn codex_stdio_app_server() -> i32 needs { std.sys.Fs, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let s = codex_stdio_new(account_current(.Codex), login_wait_ms())
+    let held = std.bytes.Bytes.new()
+    while true {
+        let fds: Vec<i32> = [0]
+        let events: Vec<i32> = [1]
+        let ready = gasho.c.C.poll(fds, mut events, 50)
+        let _ = s.tick()
+        let ended = false
+        if ready > 0 {
+            let buf: Vec<u8> = []
+            for _ in 0..4096u64 { buf.push(0) }
+            let n = gasho.c.C.fd_read(0, mut buf)
+            if n <= 0 {
+                ended = true
+            } else {
+                for i in 0..n.to_u64() { held.push_byte(buf[i]) }
+                while take_line(mut held) is .Some(line) { s.line(line) }
+            }
+        }
+        for line in s.said {
+            let text = "$line\n"
+            write_all_fd(1, std.bytes.of_str(text))
+        }
+        s.said = []
+        if ended { break }
+    }
+    0
+}
+
+/// The first whole line of `held`, taken from it (without its newline).
+pub fn take_line(mut held: std.bytes.Bytes) -> Option<str> {
+    let data = held.view_of()
+    let end: Option<u64> = .None
+    for i in 0..data.len() {
+        if data[i] == 10u8 {
+            end = .Some(i)
+            break
+        }
+    }
+    let at: u64 = match end { .Some(i) => i, .None => { return .None } }
+    let line: Vec<u8> = []
+    for i in 0..at { line.push(data[i]) }
+    let rest: Vec<u8> = []
+    for i in at + 1..data.len() { rest.push(data[i]) }
+    held = std.bytes.Bytes.from_vec(move rest)
+    .Some(std.text.trim_end(std.text.from_utf8_lossy(line)))
+}
+
+/// Where the app-server of `home` listens: in it as Codex's does, or, when that path is too long for a Unix socket (108
+/// bytes), in a folder of its own under XDG_RUNTIME_DIR (else /tmp) named after `home`.
+pub fn cx_socket_of(home: str, runtime: Option<str>) -> str {
+    let socket = gasho.util.join(gasho.util.join(home, CX_SOCKET_DIR), CX_SOCKET)
+    if std.bytes.of_str(socket).len() <= 100 { return socket }
+    // FNV-1a of the folder, for a short name that stays the same.
+    let hash: u64 = 0xcbf29ce484222325
+    for b in std.bytes.of_str(home) {
+        hash = (hash ^ b.to_u64()).wrapping_mul(0x100000001b3u64)
+    }
+    let base: str = match runtime {
+        .Some(d) => if d.is_empty() { "/tmp".clone() } else { d.clone() }
+        .None => "/tmp".clone()
+    }
+    gasho.util.join(gasho.util.join(base, "gasho-mock-codex-${hex16(hash)}"), CX_SOCKET)
+}
+
+priv fn hex16(x: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out: Vec<u8> = []
+    for i in 0..16u64 {
+        let d = (x >> (60 - i * 4)) & 0xf
+        out.push(std.bytes.of_str(digits)[d])
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn can_connect(socket: str) -> bool needs { gasho.c.C } {
+    let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), 1000)
+    if fd < 0 { return false }
+    gasho.c.C.fd_close(fd.to_i32())
+    true
+}
+
+priv fn cx_status_line(status: str, socket: str) needs { gasho.c.C } {
+    let v = gasho.json.object_new()
+    v.set_str("status", status)
+    v.set_str("socketPath", socket)
+    let text = "${gasho.json.write(v)}\n"
+    write_all_fd(1, std.bytes.of_str(text))
+}
+
+priv fn runtime_dir() -> Option<str> needs { gasho.c.C, std.mem.Arena } {
+    gasho.c.env("XDG_RUNTIME_DIR")
+}
+
+/// `codex app-server daemon start`: starts the app-server apart from this process unless it runs, and says where its
+/// socket is, as a line of JSON.
+priv fn codex_daemon_start() -> i32 needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let home: str = match own_home() {
+        .Some(h) => h.clone()
+        .None => {
+            write_all_fd(2, std.bytes.of_str("the mock of codex has no CODEX_HOME\n"))
+            return 1
+        }
+    }
+    let socket = cx_socket_of(home, runtime_dir())
+    if can_connect(socket) {
+        cx_status_line("alreadyRunning", socket)
+        return 0
+    }
+    let exe = gasho.tn.result_text(gasho.c.C.current_exe())
+    if exe.is_empty() {
+        write_all_fd(2, std.bytes.of_str("could not start the mock app-server: no path of this program\n"))
+        return 1
+    }
+    let args: Vec<str> = [exe.clone(), "mock-agent".clone(), "codex".clone(), "app-server".clone(), "serve".clone(), home.clone(), socket.clone()]
+    let spec = gasho.tn.Spec { cwd: gasho.util.current_dir(), failed: "".clone(), paths: [exe.clone()], args: move args, env: gasho.c.environment() }
+    let started: i64 = match try spec.encode() {
+        .Ok(bytes) => gasho.c.C.spawn(bytes, -1i32, -1i32, -1i32, 1u8)
+        .Err(_) => -22i64
+    }
+    if started < 0 {
+        let said = "could not start the mock app-server: ${gasho.tn.os_error(started)}\n"
+        write_all_fd(2, std.bytes.of_str(said))
+        return 1
+    }
+    for _ in 0..100 {
+        if can_connect(socket) {
+            cx_status_line("started", socket)
+            return 0
+        }
+        std.sys.Clock.sleep(std.time.millis(50i64))
+    }
+    let said = "the mock app-server did not open $socket\n"
+    write_all_fd(2, std.bytes.of_str(said))
+    1
+}
+
+/// `codex app-server daemon stop`.
+priv fn codex_daemon_stop() -> i32 needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let home: str = match own_home() { .Some(h) => h.clone(), .None => { return 0 } }
+    let dir = gasho.util.join(home, CX_SOCKET_DIR)
+    let socket = cx_socket_of(home, runtime_dir())
+    let pid_file = gasho.util.join(dir, CX_PID_FILE)
+    if gasho.fsx.read_text(pid_file) is .Some(text) {
+        let pid: Option<i64> = try std.num.parse_i64(std.text.trim(text))
+        if pid is .Some(p) { let _ = gasho.c.C.kill(p.to_i32(), 15) }
+    }
+    let _ = try { std.sys.Fs.remove(pid_file)? }
+    let _ = try { std.sys.Fs.remove(socket)? }
+    // The folder of its own a socket of a long path got (cx_socket_of).
+    let own = gasho.util.parent(socket)
+    let below = "$home/"
+    if !own.is_empty() && own != home && !own.starts_with(below) {
+        let _ = try { std.sys.Fs.remove(own)? }
+    }
+    let v = gasho.json.object_new()
+    v.set_str("status", "stopped")
+    let text = "${gasho.json.write(v)}\n"
+    write_all_fd(1, std.bytes.of_str(text))
+    0
+}
+
+/// `codex app-server serve <home> <socket>`: the app-server, until it is killed.
+priv fn codex_serve(home: str, socket: str) -> i32 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, std.os.Libc, gasho.c.C, std.mem.Arena } {
+    let dir = gasho.util.parent(socket)
+    if dir.is_empty() {
+        write_all_fd(2, std.bytes.of_str("no folder for the socket\n"))
+        return 1
+    }
+    let control = gasho.util.join(home, CX_SOCKET_DIR)
+    for d in [dir.clone(), control.clone()] {
+        if try { std.sys.Fs.make_dir_all(d)? } is .Err(e) {
+            let said = "$d: ${e.kind.message()}\n"
+            write_all_fd(2, std.bytes.of_str(said))
+            return 1
+        }
+    }
+    let _ = try { std.sys.Fs.remove(socket)? }
+    // A write to a connection that went gives an error, not a signal.
+    let _ = gasho.c.C.signal_pipe(0u64)
+    let listener = gasho.c.C.unix_listen(std.bytes.of_str(socket))
+    if listener < 0 {
+        let said = "$socket: ${gasho.tn.os_error(listener)}\n"
+        write_all_fd(2, std.bytes.of_str(said))
+        return 1
+    }
+    let pid = std.sys.Process.pid()
+    let _ = try { std.sys.Fs.write(gasho.util.join(control, CX_PID_FILE), std.bytes.of_str("$pid"))? }
+    // The threads are "home"'s for every account (codex_home).
+    let threads_home: str = codex_home() ?? home.clone()
+    let app = cx_app_new(codex_store_of(threads_home), listener.to_i32())
+    while true {
+        app.poll(1000)
+    }
+    app.close()
+    0
+}

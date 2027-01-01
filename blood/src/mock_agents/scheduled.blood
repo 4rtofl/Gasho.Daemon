@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The sample messages to send at a time of the mocks (4rtofl/Gasho.Epic#849; scheduled.rs; docs/mock-agents.md): one
+// waiting, one that failed because gasho-daemon was stopped at its time, and one whose session was not there, put back
+// at each start with the same ids. They go to the sample conversation of Claude Code (opened, it is that session), and
+// the last to a session that is never there.
+namespace gasho.mock
+
+const HOUR: i64 = 3600000
+const QUARTER: i64 = 900000
+
+priv fn message(id: str, session_id: str, text: str, send_at: i64, now: i64) -> gasho.proto.ScheduledMessage {
+    gasho.proto.ScheduledMessage { id: "$SAMPLE_PREFIX$id", session_id: session_id.clone(), text: text.clone(), send_at: send_at, created_at: now - 26 * HOUR, state: gasho.proto.ScheduledMessageState.Waiting }
+}
+
+priv fn failed(move m: gasho.proto.ScheduledMessage, why: str) -> gasho.proto.ScheduledMessage {
+    let m = move m
+    m.state = gasho.proto.ScheduledMessageState.Failed
+    m.error = .Some(why.clone())
+    m
+}
+
+/// The samples, as of `now`.
+pub fn scheduled_samples(now: i64) -> Vec<gasho.proto.ScheduledMessage> {
+    // On a quarter of an hour, as the screens offer them.
+    let next_day = (now + 24 * HOUR) / QUARTER * QUARTER
+    let out: Vec<gasho.proto.ScheduledMessage> = []
+    out.push(message("scheduled-waiting", SAMPLE_CLAUDE, "使用量が戻ったので、続きをお願いします。", next_day, now))
+    out.push(failed(message("scheduled-stopped", SAMPLE_CLAUDE, "朝の結果をまとめてください。", now - 2 * HOUR, now), gasho.scheduled.STOPPED))
+    let gone = "${SAMPLE_PREFIX}session-gone"
+    out.push(failed(message("scheduled-no-session", gone, "レビューの指摘を直してください。", now - 5 * HOUR, now), gasho.scheduled.NO_SESSION))
+    out
+}
+
+/// Puts the samples back in `file` (gasho-daemon's scheduled-messages.json), in place of those of an earlier start;
+/// the messages made meanwhile stay.
+pub fn put_sample_messages(file: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let kept: Vec<gasho.proto.ScheduledMessage> = []
+    match try std.sys.Fs.read(file) {
+        .Ok(bytes) => match try { gasho.json.parse(std.text.from_utf8_lossy(bytes.view_of()))? } {
+            .Ok(v) => match v {
+                .Arr(a) => {
+                    for x in a {
+                        match try { gasho.proto.ScheduledMessage.read(x.clone())? } {
+                            .Ok(m) => kept.push(m.clone())
+                            .Err(e) => { return .Err("$file: ${e.message}") }
+                        }
+                    }
+                }
+                _ => { return .Err("$file: invalid type: expected a sequence") }
+            }
+            .Err(e) => { return .Err("$file: ${e.message}") }
+        }
+        .Err(e) => {
+            if !gasho.fsx.not_found(e) { return .Err("$file: ${e.kind.message()}") }
+        }
+    }
+    let list = scheduled_samples(gasho.time.now_ms())
+    for m in kept {
+        if !m.id.starts_with(SAMPLE_PREFIX) { list.push(m.clone()) }
+    }
+    let text = gasho.scheduled.to_json(list)
+    match try { gasho.terminals.write_private(file, "$text\n")? } {
+        .Ok(_) => .Ok(())
+        .Err(e) => .Err("$file: ${e.message}")
+    }
+}

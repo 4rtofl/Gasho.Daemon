@@ -1,0 +1,661 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of agy.rs. The mock is driven by its lines here, without gasho-daemon's ACP client.
+namespace gasho.mock
+
+/// How the client answers what the mock asks.
+priv enum AgClient {
+    Allow
+    Deny
+    /// As gasho-daemon allows Gasho's tools (antigravity/pure.blood, gasho_tool_allowed).
+    Gasho
+    Null
+    Form(gasho.proto.PermissionDecision)
+}
+
+priv struct AgHeard {
+    method: str
+    params: gasho.json.Value
+}
+
+priv fn ag_json(text: str) -> gasho.json.Value {
+    gasho.json.parse(text) catch { _ => gasho.json.Value.Null }
+}
+
+priv fn ag_quoted(text: str) -> str {
+    gasho.json.write(gasho.json.Value.Str(text.clone()))
+}
+
+priv fn ag_answer_of_client(client: AgClient, method: str, params: gasho.json.Value) -> gasho.json.Value needs { std.sys.Clock, std.sys.Random } {
+    match client {
+        .Allow => ag_json("{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow\"}}")
+        .Deny => ag_json("{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"deny\"}}")
+        .Gasho => if method == "session/request_permission" {
+            let option: str = match gasho.antigravity.gasho_tool_allowed("ServerName", params) {
+                .Some(o) => o.clone()
+                .None => "deny".clone()
+            }
+            ag_json("{\"outcome\":{\"outcome\":\"selected\",\"optionId\":${ag_quoted(option)}}}")
+        } else {
+            ag_json("{}")
+        }
+        .Null => gasho.json.Value.Null
+        .Form(decision) => {
+            match gasho.antigravity.question_of(params) {
+                .Some(asked) => {
+                    let picked: Vec<i64> = [0]
+                    let answers: Vec<gasho.proto.QuestionAnswer> = [gasho.proto.QuestionAnswer { picked: move picked, text: .Some("急ぎで".clone()) }]
+                    match gasho.antigravity.reply_of(asked.ask.clone(), decision, .Some(move answers)) {
+                        .Ok(v) => v.clone()
+                        .Err(_) => gasho.json.Value.Null
+                    }
+                }
+                .None => gasho.json.Value.Null
+            }
+        }
+    }
+}
+
+priv linear struct AgPeer {
+    app: AcpApp
+    input: i32
+    write_end: i32
+    held: std.bytes.Bytes
+    heard: Vec<AgHeard>
+    next: u64
+}
+
+priv fn ag_peer(store: Store, qwen: bool) -> AgPeer needs { gasho.c.C, std.mem.Arena } {
+    let app = acp_app_new(store, qwen)
+    app.server.pace_ms = 1
+    let pipe = gasho.c.C.pipe()
+    AgPeer { app: move app, input: (pipe & 0xffffffff).to_i32(), write_end: (pipe >> 32).to_i32(), held: std.bytes.Bytes.new(), heard: Vec.new(), next: 1 }
+}
+
+priv fn AgPeer.close(move p: AgPeer) needs { gasho.c.C } {
+    let AgPeer { app, input, write_end, held: _, heard: _, next: _ } = move p
+    app.close()
+    gasho.c.C.fd_close(input)
+    gasho.c.C.fd_close(write_end)
+}
+
+/// Goes on for `ms` at most; the answer with the id `want`, once it came. Requests are answered as `client` says.
+priv fn AgPeer.pump(mut p: AgPeer, client: AgClient, want: i64, ms: i64) -> Option<gasho.json.Value> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let until = gasho.time.now_ms() + ms
+    let got: Option<gasho.json.Value> = .None
+    while got.is_none() && gasho.time.now_ms() < until {
+        let _ = p.app.poll(p.input, mut p.held, 20)
+        let lines = p.app.server.out.clone()
+        p.app.server.out = []
+        for line in lines {
+            let v = ag_json(line.trim().clone())
+            match v.str_at("method") {
+                .Some(method) => {
+                    let params: gasho.json.Value = v.get("params") ?? gasho.json.Value.Null
+                    p.heard.push(AgHeard { method: method.clone(), params: params.clone() })
+                    if v.get("id") is .Some(id) {
+                        let reply = gasho.json.object_new()
+                        reply.set("id", id.clone())
+                        reply.set("result", ag_answer_of_client(client, method, params))
+                        p.app.server.line(gasho.json.write(reply))
+                    }
+                }
+                .None => {
+                    if v.get("id") is .Some(id) {
+                        if id.as_u64() == .Some(want.to_u64()) { got = .Some(v.clone()) }
+                    }
+                }
+            }
+        }
+    }
+    got
+}
+
+/// Sends a request and goes on until its answer.
+priv fn AgPeer.request(mut p: AgPeer, client: AgClient, method: str, params: gasho.json.Value) -> gasho.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let id = p.next
+    p.next += 1
+    let v = gasho.json.object_new()
+    v.set("id", gasho.json.num(id.to_i64()))
+    v.set_str("method", method)
+    v.set("params", params.clone())
+    p.app.server.line(gasho.json.write(v))
+    p.pump(client, id.to_i64(), 10000) ?? gasho.json.Value.Null
+}
+
+priv fn ag_result(v: gasho.json.Value) -> gasho.json.Value {
+    v.get("result") ?? gasho.json.Value.Null
+}
+
+priv fn AgPeer.open(mut p: AgPeer, cwd: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let r = p.request(.Null, "session/new", ag_json("{\"cwd\":${ag_quoted(cwd)},\"mcpServers\":[]}"))
+    ag_result(r).str_at("sessionId") ?? "".clone()
+}
+
+priv fn ag_prompt_params(session: str, text: str) -> gasho.json.Value {
+    ag_json("{\"sessionId\":${ag_quoted(session)},\"prompt\":[{\"type\":\"text\",\"text\":${ag_quoted(text)}}]}")
+}
+
+priv fn AgPeer.updates(p: AgPeer) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    for h in p.heard {
+        if h.method == "session/update" { out.push(h.params.get("update") ?? gasho.json.Value.Null) }
+    }
+    out
+}
+
+priv fn AgPeer.kinds(p: AgPeer) -> Vec<str> {
+    let out: Vec<str> = []
+    for u in p.updates() { out.push(u.str_at("sessionUpdate") ?? "".clone()) }
+    out
+}
+
+priv fn ag_count(list: Vec<str>, want: str) -> u64 {
+    let n: u64 = 0
+    for x in list { if x == want { n += 1 } }
+    n
+}
+
+priv fn AgPeer.written(p: AgPeer) -> str {
+    let out = ""
+    for u in p.updates() {
+        if u.str_at("sessionUpdate") != .Some("agent_message_chunk".clone()) { continue }
+        if u.get("content") is .Some(c) { out = "$out${c.str_at("text") ?? "".clone()}" }
+    }
+    out
+}
+
+/// A session of the mock, and a prompt of `text` in it, to its end; the text it wrote.
+priv fn AgPeer.prompted(mut p: AgPeer, client: AgClient, text: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let id = p.open("/w")
+    let r = p.request(client, "session/prompt", ag_prompt_params(id, text))
+    assert ag_result(r).str_at("stopReason") == .Some("end_turn".clone())
+    id
+}
+
+priv fn ag_state(account: Account) -> gasho.accounts.AccountState needs { std.sys.Fs } {
+    let (said, code) = agy_login_status(account)
+    gasho.accounts.agy_state_of(said, .Some(code.to_i64()))
+}
+
+/// Runs agy_login with `typed` on its input: its exit code and what it wrote.
+priv fn ag_login_with(account: Account, typed: str) -> (i32, str) needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let input = gasho.c.C.pipe()
+    let output = gasho.c.C.pipe()
+    write_all_fd((input >> 32).to_i32(), std.bytes.of_str(typed))
+    gasho.c.C.fd_close((input >> 32).to_i32())
+    let code = agy_login(account, (input & 0xffffffff).to_i32(), (output >> 32).to_i32())
+    gasho.c.C.fd_close((input & 0xffffffff).to_i32())
+    gasho.c.C.fd_close((output >> 32).to_i32())
+    let all: Vec<u8> = []
+    loop {
+        let buf: Vec<u8> = []
+        for _ in 0..4096u64 { buf.push(0) }
+        let n = gasho.c.C.fd_read((output & 0xffffffff).to_i32(), mut buf)
+        if n <= 0 { break }
+        for i in 0..n.to_u64() { all.push(buf[i]) }
+    }
+    gasho.c.C.fd_close((output & 0xffffffff).to_i32())
+    (code, std.text.from_utf8_lossy(all[0..all.len()]).clone())
+}
+
+const AG_ACCOUNT: str = "accounts/antigravity/0f8fad5b-d9cb-469f-a165-70867728950e"
+
+// Rust: mock_agents::agy::tests::login_takes_a_code_of_the_page_once_and_ends_on_a_short_one_as_agy_does
+test "agy login takes a code of the page once and ends on a short one" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let mocks = "${t.path()}/mock-agents"
+        let dir = "$mocks/$AG_ACCOUNT"
+        mt_mkdir(dir)
+        let account = account_of(.Agy, mocks, .Some(dir.clone()))
+        assert ag_state(account).status == .LoginRequired
+        let (code, out) = ag_login_with(account, "abc\n")
+        assert code == 1
+        assert gasho.accounts.url_in(out) == .Some("https://example.com/gasho-mock-login?agent=agy".clone())
+        assert out.split(gasho.accounts.AGY_ASKS).len() == 2
+        assert account.identity().is_none()
+        let (code, _) = ag_login_with(account, "4/0AbCdEfGh\n")
+        assert code == 0
+        let st = ag_state(account)
+        assert st.status == .Available
+        assert st.email == .Some("agy-1@example.com".clone()) && st.plan.is_none()
+        // Where agy keeps its login under HOME, the only thing gasho-daemon keeps of what it wrote.
+        assert gasho.fsx.is_file("$dir/$AGY_TOKEN")
+        assert account.log_out() is .Ok(_)
+        assert ag_state(account).status == .LoginRequired
+        // "home" is signed in as the mocks' own.
+        assert ag_state(account_of(.Agy, mocks, .None)).email == .Some(HOME_EMAIL.clone())
+    }
+}
+
+priv fn near(a: f64, b: u64) -> bool {
+    let d = a - b.to_f64()
+    d < 0.000000001 && d > -0.000000001
+}
+
+// Rust: mock_agents::agy::tests::usage_tells_each_account_s_limits_as_agy_does_and_nothing_without_a_login
+test "agy usage tells each account's limits and nothing without a login" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let mocks = "${t.path()}/mock-agents"
+        let dir = "$mocks/$AG_ACCOUNT"
+        mt_mkdir(dir)
+        let account = account_of(.Agy, mocks, .Some(dir.clone()))
+        let (said, code) = agy_usage_said(account, 0)
+        assert code == 1
+        assert gasho.accounts.agy_usage_of(said, 0).groups.is_empty()
+        let (logged, _) = ag_login_with(account, "4/0AbCdEfGh\n")
+        assert logged == 0
+        let (said, code) = agy_usage_said(account, 0)
+        assert code == 0
+        let read = gasho.accounts.agy_usage_of(said, 0)
+        let me: Identity = match account.identity() {
+            .Some(m) => m.clone()
+            .None => { assert false
+                home_identity(.Agy) }
+        }
+        let (five, week) = me.used()
+        let gemini = read.groups[0].clone()
+        assert gemini.models.len() == 1 && gemini.models[0] == "Gemini 4 (mock)"
+        assert match gemini.five_hour { .Some(w) => near(w.percent, five) && w.resets_at == .Some(7200000i64), .None => false }
+        assert match gemini.weekly { .Some(w) => near(w.percent, week), .None => false }
+        assert match read.groups[1].weekly { .Some(w) => w.resets_at.is_none(), .None => false }
+    }
+}
+
+// Rust: mock_agents::agy::tests::a_prompt_streams_its_answer_runs_a_command_reports_the_context_and_ends_its_turn
+test "an agy prompt streams its answer, runs a command and reports the context" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let p = ag_peer(agy_store_in("${t.path()}/agy"), false)
+        let init = ag_result(p.request(.Allow, "initialize", ag_json("{\"protocolVersion\":1}")))
+        assert match init.get("agentCapabilities") { .Some(c) => match c.get("loadSession") { .Some(b) => gasho.json.write(b) == "true", .None => false }, .None => false }
+        let s = ag_result(p.request(.Allow, "session/new", ag_json("{\"cwd\":\"/w\",\"mcpServers\":[]}")))
+        let id: str = s.str_at("sessionId") ?? "".clone()
+        assert match s.get("configOptions") {
+            .Some(.Arr(list)) => {
+                let found = false
+                for o in list { if o.str_at("category") == .Some("thought_level".clone()) { found = true } }
+                found
+            }
+            _ => false
+        }
+        let r = ag_result(p.request(.Allow, "session/prompt", ag_prompt_params(id, "こんにちは")))
+        assert r.str_at("stopReason") == .Some("end_turn".clone())
+        let k = p.kinds()
+        for want in ["session_info_update".clone(), "agent_message_chunk".clone(), "tool_call".clone(), "tool_call_update".clone(), "usage_update".clone()] {
+            assert ag_count(k, want) > 0
+        }
+        p.close()
+    }
+}
+
+// Rust: mock_agents::agy::tests::a_refused_command_is_not_run_and_an_error_fails_the_prompt
+test "a refused agy command is not run and an error fails the prompt" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let p = ag_peer(agy_store_in("${t.path()}/agy"), false)
+        let id = p.open("/w")
+        let r = ag_result(p.request(.Deny, "session/prompt", ag_prompt_params(id, "許可して")))
+        assert r.str_at("stopReason") == .Some("end_turn".clone())
+        let asked = false
+        for h in p.heard {
+            if h.method != "session/request_permission" { continue }
+            let input = h.params.get("toolCall") ?? gasho.json.Value.Null
+            let raw = input.get("rawInput") ?? gasho.json.Value.Null
+            assert raw.str_at("CommandLine") == .Some(asked_command())
+            asked = true
+        }
+        assert asked
+        let failed = false
+        for u in p.updates() { if u.str_at("status") == .Some("failed".clone()) { failed = true } }
+        assert failed
+        let e = p.request(.Deny, "session/prompt", ag_prompt_params(id, "エラー"))
+        let error = e.get("error") ?? gasho.json.Value.Null
+        assert gasho.json.write(error).contains(fail_message())
+        p.close()
+    }
+}
+
+// Rust: mock_agents::agy::tests::as_qwen_code_it_ends_a_turn_with_an_error_that_tells_a_usage_limit_from_another_failure
+test "as Qwen Code a turn's error tells a usage limit from another failure" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let p = ag_peer(agy_store_in("${t.path()}/agy"), true)
+        let id = p.open("/w")
+        let cases: Vec<(str, bool)> = [("エラー".clone(), false), ("上限".clone(), true)]
+        for (text, limit) in cases {
+            let e = p.request(.Null, "session/prompt", ag_prompt_params(id, text))
+            let error = e.get("error") ?? gasho.json.Value.Null
+            assert match error.get("code") { .Some(c) => gasho.json.write(c) == "-32603", .None => false }
+            let message: str = error.str_at("message") ?? "".clone()
+            // As the real one's are told.
+            let data = error.get("data")
+            assert gasho.orchestration.qwen_hit(message, data.clone()).is_some() == limit
+            if !limit {
+                assert message == "Internal error"
+                assert match data { .Some(d) => d.str_at("details") == .Some(fail_message()), .None => false }
+            }
+        }
+        // What it said until then stays.
+        assert ag_count(p.kinds(), "agent_message_chunk") > 0
+        p.close()
+    }
+}
+
+// Rust: mock_agents::agy::tests::it_ends_when_its_input_closes_also_while_it_waits_for_an_answer
+test "the agy mock ends when its input closes, also while it waits for an answer" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let app = acp_app_new(agy_store_in(t.path()), false)
+        app.server.pace_ms = 1
+        app.server.line("{\"id\":1,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\"}}")
+        let first = ag_json(app.server.out[0].trim().clone())
+        let id: str = ag_result(first).str_at("sessionId") ?? "".clone()
+        let prompt = gasho.json.object_new()
+        prompt.set("id", gasho.json.num(2))
+        prompt.set_str("method", "session/prompt")
+        prompt.set("params", ag_prompt_params(id, "許可"))
+        app.server.line(gasho.json.write(prompt))
+        let pipe = gasho.c.C.pipe()
+        let input = (pipe & 0xffffffff).to_i32()
+        let held = std.bytes.Bytes.new()
+        // Until it asks; the question is never answered.
+        let asked = false
+        let until = gasho.time.now_ms() + 5000
+        while !asked && gasho.time.now_ms() < until {
+            assert app.poll(input, mut held, 20)
+            for line in app.server.out { if line.contains("session/request_permission") { asked = true } }
+        }
+        assert asked
+        gasho.c.C.fd_close((pipe >> 32).to_i32())
+        assert !app.poll(input, mut held, 1000)
+        gasho.c.C.fd_close(input)
+        app.close()
+    }
+}
+
+// Rust: mock_agents::agy::tests::the_sample_conversation_is_listed_and_played_back_by_session_load
+test "the sample conversation is listed and played back by session/load" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let store = agy_store_in("${t.path()}/agy")
+        assert store.save(sample_conversation("sample-agy", "/w", gasho.time.now_ms(), .Antigravity)) is .Ok(_)
+        let p = ag_peer(store, false)
+        let list = ag_result(p.request(.Allow, "session/list", ag_json("{}")))
+        assert match list.get("sessions") {
+            .Some(.Arr(all)) => all[0].str_at("sessionId") == .Some("sample-agy".clone()) && all[0].str_at("title") == .Some(SAMPLE_TITLE.clone())
+            _ => false
+        }
+        let _ = p.request(.Allow, "session/load", ag_json("{\"sessionId\":\"sample-agy\",\"cwd\":\"/w\",\"mcpServers\":[]}"))
+        let k = p.kinds()
+        assert ag_count(k, "user_message_chunk") == 5
+        assert ag_count(k, "tool_call_update") > 0
+        let missing = p.request(.Allow, "session/load", ag_json("{\"sessionId\":\"nope\",\"cwd\":\"/w\"}"))
+        let error = missing.get("error") ?? gasho.json.Value.Null
+        assert match error.get("code") { .Some(c) => gasho.json.write(c) == "-32002", .None => false }
+        p.close()
+    }
+}
+
+// Rust: mock_agents::agy::tests::set_steps_is_a_tool_call_named_as_agy_names_the_tools_of_an_mcp_server
+test "set_steps is a tool call named as agy names the tools of an MCP server" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Capture, std.mem.Arena } {
+        let input = set_steps_input(1)
+        match gasho.antigravity.tool_use(mcp_call("c1", "set_steps", input, .None)) {
+            .Some(.ToolUse(u)) => {
+                assert u.name == "mcp_gasho_set_steps"
+                assert u.summary == .Some("set_steps".clone())
+                assert gasho.json.write(ag_json(u.input)) == gasho.json.write(input)
+            }
+            _ => assert false
+        }
+        let done = mcp_call("c1", "set_steps", input, .Some("工程を受けました".clone()))
+        assert done.str_at("sessionUpdate") == .Some("tool_call_update".clone())
+        assert done.str_at("status") == .Some("completed".clone())
+    }
+}
+
+// Rust: mock_agents::agy::tests::the_slash_lists_the_scenarios_of_antigravity_and_one_chosen_runs
+test "the slash lists the scenarios of Antigravity and one chosen runs" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let p = ag_peer(agy_store_in("${t.path()}/agy"), false)
+        let id = p.open("/w")
+        // They come after the answer to session/new.
+        let _ = p.pump(.Allow, -1, 200)
+        let update: gasho.json.Value = gasho.json.Value.Null
+        for u in p.updates() {
+            if u.str_at("sessionUpdate") == .Some("available_commands_update".clone()) { update = u.clone() }
+        }
+        let got = gasho.antigravity.commands_of(update)
+        let want = all().offered(.Antigravity)
+        assert got.len() == want.len() + 1
+        assert got[0].name == "help"
+        let error_listed = false
+        for i in 0..want.len() {
+            assert got[i + 1].name == want[i].command()
+            assert got[i + 1].description == .Some(want[i].listed())
+            if got[i + 1].name == "mock:error" && got[i + 1].description == .Some("エラー：ターンをエラーで止める".clone()) { error_listed = true }
+        }
+        assert error_listed
+        // What the box has once one is chosen (Gasho.Web's prompt-input.tsx), sent as its text.
+        let e = p.request(.Allow, "session/prompt", ag_prompt_params(id, "/mock:error "))
+        let error = e.get("error") ?? gasho.json.Value.Null
+        assert gasho.json.write(error).contains(fail_message())
+        p.close()
+        let more: Vec<File> = [added_file()]
+        let added = scenarios_with(move more)
+        let names = gasho.antigravity.commands_of(commands_update(added))
+        for s in names { assert s.name != "mock:hello" }
+        assert names.len() == 1 + 33
+    }
+}
+
+priv fn ag_of(p: AgPeer, kind: str) -> Vec<gasho.json.Value> {
+    let out: Vec<gasho.json.Value> = []
+    for u in p.updates() { if u.str_at("sessionUpdate") == .Some(kind.clone()) { out.push(u.clone()) } }
+    out
+}
+
+/// A prompt of `text` with what gasho-daemon tells after it, in the session `id`.
+priv fn AgPeer.next_turn(mut p: AgPeer, id: str, text: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    p.heard = []
+    let params = ag_json("{\"sessionId\":${ag_quoted(id)},\"prompt\":[{\"type\":\"text\",\"text\":${ag_quoted(text)}},{\"type\":\"text\",\"text\":\"<規則>\"}]}")
+    let r = p.request(.Null, "session/prompt", params)
+    assert r.get("error").is_none()
+}
+
+// Rust: mock_agents::agy::tests::plan_and_a_goal_are_switched_as_agys_and_qwen_codes_and_told_and_plan_is_left_by_itself
+test "plan and a goal are switched and told, and plan is left by itself" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let flavors: Vec<bool> = [false, true]
+        for qwen in flavors {
+            let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+            defer t.close() catch { _ => {} }
+            let p = ag_peer(agy_store_in("${t.path()}/agy"), qwen)
+            let id = p.prompted(.Null, "/mock:switches")
+            assert p.written().contains("- Plan：オフ\n- ゴール：なし\n- オーケストレーションの道具：なし")
+            let r = ag_result(p.request(.Null, "session/set_config_option", ag_json("{\"sessionId\":${ag_quoted(id)},\"configId\":\"mode\",\"value\":\"plan\"}")))
+            let mode = ""
+            if r.get("configOptions") is .Some(.Arr(list)) {
+                for o in list { if o.str_at("id") == .Some("mode".clone()) { mode = o.str_at("currentValue") ?? "".clone() } }
+            }
+            assert mode == "plan"
+            p.next_turn(id, "/goal 試験をすべて通す")
+            p.next_turn(id, "/mock:switches")
+            assert p.written().contains("- Plan：オン\n- ゴール：試験をすべて通す\n")
+            assert ag_of(p, "current_mode_update").is_empty()
+            p.next_turn(id, "/mock:leave-plan")
+            assert p.written().contains("- Plan：オフ")
+            let left = ag_of(p, "current_mode_update")
+            assert left.len() == 1 && left[0].str_at("currentModeId") == .Some("default".clone())
+            p.close()
+        }
+    }
+}
+
+// Rust: mock_agents::agy::tests::the_question_is_asked_as_a_form_shown_as_gashos_card_and_its_answer_is_quoted_after_it
+test "the question is asked as a form shown as Gasho's card and its answer is quoted" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let decisions: Vec<gasho.proto.PermissionDecision> = [.Allow, .Deny]
+        for decision in decisions {
+            let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+            defer t.close() catch { _ => {} }
+            let p = ag_peer(agy_store_in("${t.path()}/agy"), false)
+            let _ = p.prompted(.Form(decision), "/mock:question ")
+            let written = p.written()
+            let form: Option<gasho.json.Value> = .None
+            for h in p.heard { if h.method == "elicitation/create" { form = .Some(h.params.clone()) } }
+            let params: gasho.json.Value = form ?? gasho.json.Value.Null
+            let card: gasho.proto.PermissionRequestInfo = match gasho.antigravity.question_of(params) {
+                .Some(a) => a.info.clone()
+                .None => { assert false
+                    return }
+            }
+            assert card.tool_name == "AskUserQuestion"
+            match card.questions {
+                .Some(qs) => {
+                    let q = qs[0].clone()
+                    assert q.question == "調べたことを、どの形でまとめますか？"
+                    assert q.options.len() == 3 && q.options[0].label == "表" && q.options[1].label == "箇条書き" && q.options[2].label == "文章"
+                }
+                .None => assert false
+            }
+            // The form is asked of the call of ask_question that gasho-daemon finds running.
+            let call = ""
+            let completed = false
+            for u in p.updates() {
+                if u.str_at("name") != .Some("ask_question".clone()) { continue }
+                if call.is_empty() { call = u.str_at("toolCallId") ?? "".clone() }
+                if u.str_at("status") == .Some("completed".clone()) { completed = true }
+            }
+            assert params.str_at("toolCallId") == .Some(call.clone())
+            assert completed
+            if decision == .Allow {
+                assert written.contains("「表、急ぎで」でまとめます。")
+            } else {
+                assert written.ends_with(UNANSWERED_TEXT)
+                assert !written.contains("でまとめます")
+            }
+            p.close()
+        }
+    }
+}
+
+// Rust: mock_agents::agy::tests::the_images_write_the_png_in_the_folder_of_the_session_before_the_text
+test "the images write the PNG in the session's folder before the text" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let work = "${t.path()}/work"
+        mt_mkdir(work)
+        let p = ag_peer(agy_store_in("${t.path()}/agy"), false)
+        let id = p.open(work)
+        let r = ag_result(p.request(.Allow, "session/prompt", ag_prompt_params(id, "画像を見せて")))
+        assert r.str_at("stopReason") == .Some("end_turn".clone())
+        let want = image_bytes()
+        match try std.sys.Fs.read("$work/gasho-mock/mock-image.png") {
+            .Ok(got) => {
+                assert got.len() == want.len()
+                for i in 0..got.len() { assert got[i] == want[i] }
+            }
+            .Err(_) => assert false
+        }
+        assert ag_count(p.kinds(), "tool_call") == 0
+        assert p.written().contains("![無い画像](gasho-mock/missing-image.png)")
+        p.close()
+    }
+}
+
+// Rust: mock_agents::agy::tests::the_wait_is_a_command_that_gasho_daemon_reads_as_session_wait
+test "the wait is a command that gasho-daemon reads as session wait" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let p = ag_peer(agy_store_in("${t.path()}/agy"), false)
+        let _ = p.prompted(.Allow, "/mock:wait ")
+        let found: u64 = 0
+        for u in ag_of(p, "tool_call") {
+            if gasho.antigravity.command_line(u) is .Some(line) {
+                if gasho.sessions.awaiting.wait_of_command(line) is .Some(w) {
+                    assert w.waits_for == "CI（ci.yml）の結果" && w.then == "落ちたら直して push し直す"
+                    found += 1
+                }
+            }
+        }
+        assert found == 1
+        let bullets: u64 = 0
+        for l in std.text.lines(p.written()) { if l.starts_with("- ") { bullets += 1 } }
+        assert bullets >= 3
+        p.close()
+    }
+}
+
+// Rust: mock_agents::agy::tests::a_question_played_back_says_its_answer
+test "an agy question played back says its answer" {
+    let options: Vec<Choice> = []
+    let q = Question { header: "h".clone(), question: "どれ？".clone(), options: move options }
+    let done = question_done(question_call("c1", q), .Some("「どれ？」→「A」".clone()))
+    assert done.str_at("status") == .Some("completed".clone())
+    assert gasho.json.write(done).contains("「どれ？」→「A」")
+}
+
+// Rust: mock_agents::agy::tests::the_screen_tools_are_allowed_as_gashos_and_go_to_the_control_socket
+test "the screen tools are allowed as Gasho's and go to the control socket" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let t = std.test.TempDir.new_in("/tmp", "gasho-mock-")?
+        defer t.close() catch { _ => {} }
+        let answers: Vec<gasho.json.Value> = [
+            ag_json("{\"content\":[{\"type\":\"text\",\"text\":\"一覧\"}],\"isError\":false}"),
+            shot_answer(),
+            shot_answer(),
+            refused_answer("止まっています。"),
+            refused_answer("人の操作を待っています。"),
+        ]
+        let d = fake_daemon(answers)?
+        let tools = gasho.mcp.Tools.all()
+        tools.screen = true
+        let server = gasho.session_args.GashoMcp { program: "/g/gasho-daemon".clone(), tools: tools }
+        let mcp = server.with_screen(d.env.key, d.env.socket)
+        let p = ag_peer(agy_store_in("${t.path()}/agy"), false)
+        let params = ag_json("{\"cwd\":\"/w\"}")
+        let list: Vec<gasho.json.Value> = [mcp.acp()]
+        params.set("mcpServers", gasho.json.Value.Arr(move list))
+        let id: str = ag_result(p.request(.Gasho, "session/new", params)).str_at("sessionId") ?? "".clone()
+        for scenario in ["/mock:screen".clone(), "/mock:screen-refused".clone()] {
+            let r = ag_result(p.request(.Gasho, "session/prompt", ag_prompt_params(id, scenario)))
+            assert r.str_at("stopReason") == .Some("end_turn".clone())
+        }
+        let permissions: u64 = 0
+        for h in p.heard { if h.method == "session/request_permission" { permissions += 1 } }
+        assert permissions == 5
+        let failed: Vec<gasho.json.Value> = []
+        for u in ag_of(p, "tool_call_update") { if u.str_at("status") == .Some("failed".clone()) { failed.push(u.clone()) } }
+        assert failed.len() == 2
+        assert failed[0].str_at("name") == .Some("mcp_gasho_screen_screenshot".clone())
+        assert p.written().ends_with("利用者に伝えます（モック）。")
+        p.close()
+
+        // A session given none says so.
+        let p = ag_peer(agy_store_in("${t.path()}/agy"), false)
+        let _ = p.prompted(.Allow, "/mock:screen")
+        assert p.written().contains("Gasho の画面の道具がありません")
+        p.close()
+        let asked = d.asked()
+        let tools_asked: Vec<str> = []
+        for a in asked { tools_asked.push(a.str_at("tool") ?? "".clone()) }
+        assert std.text.join(tools_asked, ",") == "screen_devices,screen_screenshot,screen_zoom,screen_screenshot,screen_screenshot"
+    }
+}

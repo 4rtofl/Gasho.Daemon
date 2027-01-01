@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// codex_sessions/tests.rs's test against the mock of Codex's app-server (mock_agents/codex.rs).
+namespace gasho.codex.sessions
+
+priv struct MockServe {
+    dir: str
+    listener: i32
+}
+
+/// The mock's app-server on its socket until the file `dir/stop` is there.
+priv fn mock_serve(move a: MockServe) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Threads, gasho.c.C } {
+    provide { std.mem.Arena } {
+        let app = gasho.mock.cx_app_new(gasho.mock.codex_store_of(a.dir), a.listener)
+        app.server.background_floor = 500
+        let stop = "${a.dir}/stop"
+        let until = gasho.time.now_ms() + 60000
+        while !gasho.fsx.exists(stop) && gasho.time.now_ms() < until { app.poll(10) }
+        app.close()
+    }
+}
+
+// The mock of Codex (mock_agents/codex.rs) leaves the commands of its scenario "background" running when its turn
+// ends, as Codex does: they are listed in the background, then each ends (4rtofl/Gasho.Daemon#216).
+// Rust: codex_sessions::the_mock_of_codexs_commands_in_the_background_are_listed_until_they_end
+test "the mock of Codex's commands in the background are listed until they end" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-codex-")?
+        defer dir.close() catch { _ => {} }
+        let root = dir.path().clone()
+        let socket = "$root/m.sock"
+        let listener = gasho.c.C.unix_listen(std.bytes.of_str(socket)).to_i32()
+        assert listener >= 0
+        let server = match std.sys.Thread.spawn(MockServe { dir: root.clone(), listener: listener }, std.sys.Thread.Options {}, mock_serve) {
+            .Ok(t) => move t
+            .Err(_) => { assert false
+                return }
+        }
+        let heard = std.sync.Channel.unbounded<Happened>()
+        let sink = heard.sink()
+        let host = Host { file: "$root/t.json", version: "0.0.0".clone(), default_account: "home".clone(), mcp: .None, starter: .Fixed { socket: socket.clone(), started: false, refuse: .None }, describing: .Fixed(Folder {}) }
+        let s = Sessions.new(move host, sink.share())
+        let thread = match try s.launch(Launch { cwd: "/work".clone() }) {
+            .Ok(l) => l.thread_id.clone()
+            .Err(e) => {
+                gasho.util.log(e.message)
+                assert false
+                "".clone()
+            }
+        }
+        assert s.input(thread, CodexInput { text: "/mock:background".clone() }).ok
+
+        assert mock_listed(s, heard, 2) == "shell:npm test,shell:npm run build"
+        assert s.sessions()[0].status == .Idle
+        assert mock_listed(s, heard, 1) == "shell:npm run build"
+        assert mock_listed(s, heard, 0) == ""
+
+        s.shutdown()
+        sink.release()
+        heard.close_drain({ move h => let _ = h })
+        lt_stop(root)
+        std.sys.Thread.join(move server)
+    }
+}
+
+priv fn lt_stop(root: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.write("$root/stop", std.bytes.of_str(""))
+}
+
+/// Waits until `n` works are in the background, and says which.
+priv fn mock_listed(s: Sessions, heard: std.sync.Channel<Happened>, n: u64) -> str needs { std.sys.Clock, std.sys.Stdio } {
+    let until = gasho.time.now_ms() + 10000
+    loop {
+        loop {
+            match heard.try_recv() {
+                .Ok(h) => { let _ = move h }
+                .Err(_) => { break }
+            }
+        }
+        let all = s.sessions()
+        let shown: Vec<str> = []
+        if all.len() > 0 {
+            if all[0].background is .Some(list) {
+                for t in list {
+                    let kind: str = match t.kind { .Shell => "shell".clone(), _ => "other".clone() }
+                    shown.push("$kind:${t.title}")
+                }
+            }
+        }
+        if shown.len() == n { return std.text.join(shown, ",") }
+        if gasho.time.now_ms() > until {
+            gasho.util.log("timed out: background $n")
+            assert false
+            return "".clone()
+        }
+        std.sys.Clock.sleep(std.time.millis(5i64))
+    }
+}
