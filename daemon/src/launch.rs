@@ -3912,6 +3912,7 @@ impl Daemon {
                 self.control_remove_worktree(&path, force).await
             }
             "daemon.status" => self.control_status(),
+            "direct.enable" | "direct.disable" | "direct.status" => self.control_direct(&op).await,
             crate::senju::tools::CALL_OP => self.screen_call(&req).await,
             crate::orchestration::CALL_OP => self.orchestration_call(&req).await,
             "daemon.update" => {

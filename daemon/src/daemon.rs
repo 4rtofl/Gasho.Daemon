@@ -335,6 +335,8 @@ pub struct Daemon {
     limits: orchestration::limits::KnownLimits,
     /// What the orchestration tools go by (orchestration/profiles.rs).
     guide: Mutex<Arc<Guide>>,
+    /// The direct way, when it is not connected to a Gasho server (direct.rs).
+    direct: std::sync::OnceLock<Arc<crate::direct::Direct>>,
     /// Itself, for what starts work of its own from a borrow of it (orchestration/mark.rs).
     me: Arc<std::sync::OnceLock<std::sync::Weak<Daemon>>>,
 }
@@ -600,6 +602,7 @@ impl Daemon {
             handoffs: orchestration::handoff::Handoffs::new(&cfg_state_dir),
             limits: orchestration::limits::KnownLimits::default(),
             guide: Mutex::default(),
+            direct: std::sync::OnceLock::new(),
             me: me.clone(),
         });
         let _ = me.set(Arc::downgrade(&d));
@@ -608,7 +611,11 @@ impl Daemon {
 
     /// Runs the daemon until it is stopped (`quit`). Returns only when it could not start: with the exit code.
     pub async fn run(cfg: DaemonConfig, launched: Launched, update: UpdateSetup) -> i32 {
-        log!("machine {}, Gasho server {}", cfg.machine_id, cfg.hub_url);
+        if cfg.direct {
+            log!("machine {}, without a Gasho server", cfg.machine_id);
+        } else {
+            log!("machine {}, Gasho server {}", cfg.machine_id, cfg.hub_url);
+        }
         let server = crate::config::server_url(&cfg.hub_url).unwrap_or_default();
         if let Some(notice) = crate::config::http_notice(&server) {
             log!("{notice}");
@@ -688,7 +695,14 @@ impl Daemon {
         // After the sessions of Codex kept are loaded: their attachments stay.
         d.prune_attachments();
 
-        hub_client::connect(connector, url, hello, events_tx, follow);
+        if d.cfg.direct {
+            let _ = d
+                .direct
+                .set(crate::direct::Direct::start(&d, connector, events_tx).await);
+        } else {
+            hub_client::connect(connector, url, hello, events_tx, follow);
+        }
+        tokio::spawn(crate::direct::wait_for_children());
         every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
         every(&d, automations::AUTOMATIONS_EVERY, |d| async move {
             d.look_at_automations().await
@@ -842,12 +856,40 @@ impl Daemon {
         std::process::exit(code);
     }
 
+    /// Runs gasho-daemon anew in the place of this one, once it has done what `exit` does: this machine was registered
+    /// while it ran (direct.rs).
+    pub async fn run_anew(&self) {
+        if self.exiting.swap(true, Ordering::SeqCst) {
+            return std::future::pending().await;
+        }
+        // No failure of a version on trial: its next start tries it again.
+        if let Some(u) = self.updater.get() {
+            u.stopped_on_trial();
+        }
+        self.exit().await;
+        let e = crate::direct::exec().await;
+        // Its service starts it again.
+        log!("could not run gasho-daemon anew: {e}");
+        std::process::exit(crate::self_update::UPDATE_EXIT_CODE);
+    }
+
+    /// `direct.enable`, `direct.disable` and `direct.status` of the control socket.
+    pub(crate) async fn control_direct(&self, op: &str) -> Value {
+        match self.direct.get() {
+            Some(d) => d.control(op).await,
+            None => crate::direct::control_registered(op, self.cfg.server.as_deref()),
+        }
+    }
+
     /// Before gasho-daemon ends (exit in daemon.ts): the plan's usage is no longer read, the plugins' daemon parts stop
     /// (each runs its `stop`, killed after a few seconds: PluginRunner::stop_all), so that what they started, as a
     /// command run from a panel, does not stay behind, and the tokens per day are saved. The copies of sessions being
     /// asked (ask_copy.rs) and the sessions' browsers (browser.rs) stop too. The app-servers of Codex and the agents that
     /// run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
+        if let Some(d) = self.direct.get() {
+            d.stop();
+        }
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
         self.github_ref_resolver.stop();

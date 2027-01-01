@@ -32,7 +32,7 @@ Gasho の protocol（gasho-daemon・Gasho サーバー・画面・gasho-senju �
 | ファイル | 中身 |
 |---|---|
 | `schema/protocol.ts` | 4rtofl/Gasho.Legacy の `packages/protocol/src/index.ts`（91a86d8）の写しに、整数のフィールドの印 `Int`（`@asType integer`）を付けたもの。Gasho の protocol にはまだ `Int` が無いので、ここで付けています。どこを `Int` にしたかと根拠は `schema/int-fields.md` |
-| `schema/roots.ts` | `gasho-protocol` に型を作るもの（`DaemonToHub`・`HubToDaemon`・`PairRequest`・`PairResponse`、プラグインの daemon の部分のプロセスとのあいだの `ToHost`・`FromHost`、gasho-senju と Gasho サーバーのあいだの `SenjuToHub`・`HubToSenju`） |
+| `schema/roots.ts` | `gasho-protocol` に型を作るもの（`DaemonToHub`・`HubToDaemon`・`PairRequest`・`PairResponse`、直接つないだ画面のために持った記録の引き継ぎと登録の `HandoverRequest`・`DirectRegisterRequest`・`DirectRegisterResponse`、プラグインの daemon の部分のプロセスとのあいだの `ToHost`・`FromHost`、gasho-senju と Gasho サーバーのあいだの `SenjuToHub`・`HubToSenju`） |
 | `schema/protocol.schema.json` | `protocol.ts` の、`roots.ts` からたどれる型の JSON Schema（ts-json-schema-generator 2.4.0） |
 | `src/generated.rs` | `protocol.schema.json` から `protogen` で作った Rust の型。手で直さない |
 | `schema/client-roots.ts` | `gasho-client-protocol` に型を作るもの（`HubToClient`・`ClientToHub`） |

@@ -113,7 +113,7 @@ pub fn set(state_dir: &Path, name: &str, on: bool) -> Result<bool, String> {
     Ok(before != on)
 }
 
-fn write_over(file: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_over(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
