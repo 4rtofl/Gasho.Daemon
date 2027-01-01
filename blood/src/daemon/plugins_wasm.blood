@@ -15,8 +15,7 @@ const NOT_CONNECTED: str = "Gasho サーバーとつながっていないので�
 const JUST_CONNECTED: str = "Gasho サーバーとつながり直したばかりなので、どの画面に出ているか分かりません。"
 const NOT_LISTED: str = "セッションの一覧を読めなかったので、使っているか分かりません。"
 const ASKED_AGAIN_NS: u64 = 30000000000u64
-const LAUNCH_UNPORTED: str = "unported: session.launch of the plugins' components (launch.rs)"
-const COPY_UNPORTED: str = "unported: ask_copy.rs"
+const NO_COPY_ANSWER: str = "the copy of the session ended without an answer"
 const FETCH_TIMEOUT_MS: u64 = 120000u64
 const FETCH_MAX: u64 = 67108864u64
 
@@ -186,6 +185,172 @@ pub fn after_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon
     drive(mut d, mut l)
 }
 
+// ---- Sessions the components start (plugin_work.rs launch_for_plugin) --------------------------------------------------
+
+/// Starts a session for a plugin's component. A model and an effort level it does not set are those picked in Gasho's
+/// settings, as for the sessions a person starts; one of its own that does not work is told in the warning.
+priv fn launch_for_plugin(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, req: u64, o: gasho.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let agent: Option<gasho.proto.AgentKind> = match o.str_at("agent") {
+        .Some(a) => match try gasho.proto.AgentKind.read(gasho.json.text(a)) {
+            .Ok(k) => .Some(move k)
+            .Err(_) => .Some(.Unrecognized)
+        }
+        .None => .None
+    }
+    let profile: Option<gasho.proto.SessionProfile> = match o.str_at("profile") {
+        .Some(p) => match try gasho.proto.SessionProfile.read(gasho.json.text(p)) {
+            .Ok(k) => .Some(move k)
+            .Err(_) => .Some(.Unrecognized)
+        }
+        .None => .None
+    }
+    let said: Vec<str> = Vec.new()
+    let model: Option<str> = .None
+    let effort: Option<str> = .None
+    let other: Option<gasho.proto.AgentKind> = match agent {
+        .Some(.Codex) => .Some(gasho.proto.AgentKind.Codex)
+        .Some(.Antigravity) => .Some(gasho.proto.AgentKind.Antigravity)
+        .Some(.Qwen) => .Some(gasho.proto.AgentKind.Qwen)
+        _ => Option<gasho.proto.AgentKind>.None
+    }
+    if other is .Some(kind) {
+        model = o.str_at("model")
+        effort = o.str_at("effort")
+        if gasho.daemon.sessions.agent_default(d, kind) is .Some(a) {
+            if model is .None { model = a.model.clone() }
+            if effort is .None { effort = a.effort.clone() }
+        }
+    } else {
+        let default_model: Option<str> = match d.sessions.launch.default_model { .Some(m) => gasho.daemon.sessions.launch_model(.Some(m.clone())), .None => .None }
+        let default_effort: Option<str> = match d.sessions.launch.default_effort { .Some(e) => .Some(gasho.daemon.sessions.effort_word(e)), .None => .None }
+        model = match o.str_at("model") {
+            .Some(m) => if m == "default" {
+                .None
+            } else {
+                // unported: the note for a model the default account's catalog does not have (accounts).
+                match gasho.daemon.sessions.launch_model(.Some(m.clone())) {
+                    .Some(x) => .Some(move x)
+                    .None => {
+                        said.push("モデル「$m」は、Claude Code に渡せない名前のため、使わずに起動しました。")
+                        default_model
+                    }
+                }
+            }
+            .None => default_model
+        }
+        effort = match o.str_at("effort") {
+            .Some(e) => {
+                let word = match try gasho.proto.EffortLevel.read(gasho.json.text(e)) {
+                    .Ok(k) => if k is .Unrecognized { "".clone() } else { gasho.daemon.sessions.effort_word(k) }
+                    .Err(_) => "".clone()
+                }
+                if word.is_empty() {
+                    said.push("Effort「$e」は、Claude Code では選べないため、使わずに起動しました。")
+                    default_effort
+                } else {
+                    .Some(move word)
+                }
+            }
+            .None => default_effort
+        }
+    }
+    let r = gasho.daemon.sessions.LaunchRequest {
+        cwd: o.str_at("cwd") ?? "".clone(),
+        name: o.str_at("name"),
+        trust: o.bool_at("trust") == .Some(true),
+        agent: agent,
+        effort: effort,
+        model: model,
+        profile: profile,
+        options: gasho.managed.StartOptions { tables: o.bool_at("tables") == .Some(true), g2rusl: false, orchestration: false },
+    }
+    d.plugins.next_command += 1
+    let id = "$COMMAND_ID${d.plugins.next_command}"
+    d.plugins.commands.push((id.clone(), req))
+    if said.len() > 0 { d.plugins.launch_said.push((id.clone(), move said)) }
+    d.hub.ask(id)
+    gasho.daemon.sessions.spawn_flow(mut d, mut l, gasho.daemon.sessions.Flow.Launch { r: move r, to: gasho.daemon.sessions.ReplyTo.Hub(id.clone()) })
+}
+
+/// The result of a launch, with what is said of the model and the effort it was asked with before its own warning.
+priv fn with_said(mut d: gasho.daemon.Daemon, id: str, move given: gasho.json.Value) -> gasho.json.Value {
+    let result = move given
+    let i: u64 = 0
+    while i < d.plugins.launch_said.len() {
+        let (n, said) = d.plugins.launch_said[i].clone()
+        if n != id {
+            i += 1
+            continue
+        }
+        let _ = try d.plugins.launch_said.remove(i)
+        if result.bool_at("ok") == .Some(true) {
+            let words = std.mem.replace(mut said, Vec.new())
+            if result.str_at("warning") is .Some(w) { words.push(w) }
+            let joined = "".clone()
+            for w in words {
+                if !joined.is_empty() { joined.push("\n") }
+                joined.push(w)
+            }
+            result.set_str("warning", joined)
+        }
+    }
+    result
+}
+
+// ---- A question asked of a copy of a session (ask.rs) ----------------------------------------------------------------
+
+struct CopyThread {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    req: u64
+    job: gasho.ask_copy.CopyJob
+}
+
+priv fn copy_thread(move t: CopyThread) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.c.C } {
+    let CopyThread { post, req, job } = move t
+    let answer: Result<str, (bool, str)> = provide { std.mem.Arena } {
+        match gasho.ask_copy.run_copy(move job) {
+            .Answer(a) => Result<str, (bool, str)>.Ok(a.clone())
+            .No(e) => match e {
+                .Say(s) => Result<str, (bool, str)>.Err((true, s.clone()))
+                .Log(s) => Result<str, (bool, str)>.Err((false, s.clone()))
+            }
+        }
+    }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Plugins(Event.Copied { req: req, answer: move answer }), { move e => gasho.daemon.drop_event(move e) })
+    gasho.rt.done(move post)
+}
+
+priv fn copy_lost(move t: CopyThread) {
+    let CopyThread { post, req: _, job: _ } = move t
+    gasho.rt.done(move post)
+}
+
+pub fn copy_stop_file(cfg: gasho.config.DaemonConfig, req: u64) -> str {
+    gasho.util.join(cfg.plugin_data_dir, "_copy-stop-$req")
+}
+
+pub fn ask_copy(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, req: u64, session: str, prompt: str, move options: gasho.daemon.sessions.AskCopyOptions) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    if gasho.daemon.sessions.can_ask_copy(mut d, session) is .Some(why) {
+        d.plugins.wasm.can_ask(req, Result<(), str>.Err(why.clone()))
+        return
+    }
+    // The handle is the part's: what fails from here comes to it.
+    d.plugins.wasm.can_ask(req, Result<(), str>.Ok(()))
+    let stop = copy_stop_file(d.cfg, req)
+    match gasho.daemon.sessions.prepare_ask_copy(mut d, session, prompt, options, stop) {
+        .Ready(job) => {
+            let t = CopyThread { post: gasho.rt.post(l), req: req, job: move job }
+            if !gasho.rt.spawn(mut l, move t, copy_thread, copy_lost) {
+                d.plugins.wasm.copy_answered(req, Result<str, (bool, str)>.Err((false, NO_COPY_ANSWER.clone())))
+            }
+        }
+        .No(e) => match e {
+            .Say(s) => d.plugins.wasm.copy_answered(req, Result<str, (bool, str)>.Err((true, s.clone())))
+            .Log(s) => d.plugins.wasm.copy_answered(req, Result<str, (bool, str)>.Err((false, s.clone())))
+        }
+    }
+}
+
 // ---- The messages of the screens --------------------------------------------------------------------------------------
 
 priv fn session_named(d: gasho.daemon.Daemon, id: Option<str>) -> Option<gasho.wasm.Session> {
@@ -324,7 +489,7 @@ priv fn fetch_thread(move job: FetchJob) needs { std.sys.Net, std.sys.Dns, std.s
     let event: Event = provide { std.mem.Arena } {
         Event.Fetched { plugin: plugin.clone(), serial: serial, sha256: sha256.clone(), result: fetch_component(url, bearer) }
     }
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Plugins(move event), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Plugins(move event), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 
@@ -354,7 +519,7 @@ priv fn att_thread(move job: AttJob) needs { std.sys.Net, std.sys.Dns, std.sys.P
             }
         }
     }
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Plugins(move event), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Plugins(move event), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 
@@ -464,13 +629,15 @@ priv fn take_answers(mut d: gasho.daemon.Daemon) needs { std.sys.Net, std.sys.Dn
                 continue
             }
             let _ = try d.plugins.commands.remove(k)
-            d.plugins.wasm.commanded(req, gasho.proto.CommandResult.write(a.result), .None)
+            let result = with_said(mut d, id, gasho.proto.CommandResult.write(a.result))
+            d.plugins.wasm.commanded(req, move result, .None)
         }
     }
 }
 
-/// Why the worktree whose top folder is `top` is used; None when it is not (plugin_work.rs used_by).
-priv fn used_by(i: gasho.json.Value, unused_for_ms: u64, now: i64) -> Option<str> {
+/// Why the worktree whose top folder is `top` is used; None when it is not (plugin_work.rs used_by). `scheduled`: the
+/// sessions with a message to be sent later.
+priv fn used_by(i: gasho.json.Value, scheduled: Vec<str>, unused_for_ms: u64, now: i64) -> Option<str> {
     let status = text_at(i, "status") ?? "".clone()
     let hibernation = text_at(i, "hibernation") ?? "".clone()
     let asking = match i.get("permissionRequests") {
@@ -497,6 +664,21 @@ priv fn used_by(i: gasho.json.Value, unused_for_ms: u64, now: i64) -> Option<str
         }
         .None => false
     }
+    let has = scheduled.contains(text_at(i, "sessionId") ?? "".clone())
+    if !has {
+        if i.get("previousSessionIds") is .Some(ids) {
+            match ids {
+                .Arr(a) => {
+                    for p in a {
+                        if p.as_str() is .Some(p) {
+                            if scheduled.contains(p) { has = true }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     let why: str = if status == "busy" || hibernation == "resuming" {
         "が作業中です".clone()
     } else if status == "waiting" || asking {
@@ -507,6 +689,8 @@ priv fn used_by(i: gasho.json.Value, unused_for_ms: u64, now: i64) -> Option<str
         "が裏で作業中です".clone()
     } else if awaiting is .Some(f) {
         "が待っています（$f）"
+    } else if has {
+        "に、予約した送信があります".clone()
     } else if recent {
         "は、使ったばかりです".clone()
     } else {
@@ -519,7 +703,7 @@ priv fn used_by(i: gasho.json.Value, unused_for_ms: u64, now: i64) -> Option<str
     .Some("セッション「$name」$why。")
 }
 
-priv fn worktree_in_use(mut d: gasho.daemon.Daemon, top: str, unused_for_ms: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+pub fn worktree_in_use(mut d: gasho.daemon.Daemon, top: str, unused_for_ms: u64) -> Option<str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let running = match try gasho.sessions.sessions.read_running(d.cfg.claude_dir) {
         .Ok(r) => Option.Some(r.clone())
         .Err(_) => Option<Vec<gasho.sessions.sessions.Running>>.None
@@ -536,12 +720,17 @@ priv fn worktree_in_use(mut d: gasho.daemon.Daemon, top: str, unused_for_ms: u64
         .None => { return .Some(NOT_LISTED.clone()) }
     }
     if !listed { return .Some(NOT_LISTED.clone()) }
+    if d.sessions.launch.starting.inside(top) { return .Some(gasho.daemon.sessions.STARTING.clone()) }
+    let scheduled: Vec<str> = Vec.new()
+    for m in gasho.daemon.sessions.scheduled_messages(d) {
+        if m.state is .Waiting { scheduled.push(m.session_id.clone()) }
+    }
     let sessions: Vec<gasho.json.Value> = Vec.new()
     for s in gasho.daemon.sessions.plugin_sessions(mut d) { sessions.push(gasho.proto.SessionInfo.write(s)) }
     let now = gasho.time.now_ms()
     for s in sessions {
         if !gasho.util.is_inside(text_at(s, "cwd") ?? "".clone(), top) { continue }
-        if used_by(s, unused_for_ms, now) is .Some(why) { return .Some(why.clone()) }
+        if used_by(s, scheduled, unused_for_ms, now) is .Some(why) { return .Some(why.clone()) }
     }
     // A Claude Code that runs there and is not listed.
     for r in running {
@@ -566,6 +755,22 @@ priv fn worktree_in_use(mut d: gasho.daemon.Daemon, top: str, unused_for_ms: u64
             return .Some("動いているのにセッションの一覧に出ていないセッション「$name」があります。")
         }
     }
+    // Nor one Gasho started.
+    for m in d.sessions.managed.list {
+        if m.hibernated.is_some() || !gasho.util.is_inside(m.cwd, top) || !gasho.managed.is_alive(m.pid) { continue }
+        let listed = false
+        for s in sessions {
+            let id = text_at(s, "sessionId") ?? "".clone()
+            if d.sessions.unlisted.contains(id) { continue }
+            match number_at(s, "pid") {
+                .Some(p) => { if p.to_i64() == m.pid { listed = true } }
+                .None => {
+                    if s.get("hibernation").is_none() && m.session_id == id { listed = true }
+                }
+            }
+        }
+        if !listed { return .Some("動いているのにセッションの一覧に出ていないセッション「${m.name}」があります。") }
+    }
     .None
 }
 
@@ -577,14 +782,19 @@ fn drive(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) n
         d.plugins.wasm.events()
         d.plugins.wasm.fire()
         take_answers(mut d)
+        let removed = std.mem.replace(mut d.plugins.unused_done, Vec.new())
+        for r in removed {
+            let (req, result, in_use) = r.clone()
+            d.plugins.wasm.commanded(req, move result, in_use)
+        }
         say(mut d)
         if d.plugins.wasm.wants.len() == 0 { break }
         let wants = std.mem.replace(mut d.plugins.wasm.wants, Vec.new())
         for w in wants { want(mut d, mut l, w.clone()) }
     }
     d.plugins.driving = false
-    // No copy is asked yet (ask_copy.rs): there is none to stop.
-    d.plugins.wasm.copy_stops.clear()
+    let stops = std.mem.replace(mut d.plugins.wasm.copy_stops, Vec.new())
+    for req in stops { gasho.ask_copy.put_flag(copy_stop_file(d.cfg, req)) }
     let stopped = std.mem.replace(mut d.plugins.wasm.stopped, Vec.new())
     for s in stopped {
         let (session, said) = s.clone()
@@ -638,25 +848,21 @@ priv fn want(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
             }
         }
         .Command { req, command } => ask_command(mut d, mut l, req, move command)
-        // unported: launch.rs, for the components' sessions.launch and start.
-        .Launch { req, plugin: _, options: _ } => d.plugins.wasm.commanded(req, result_value(false, .Some(LAUNCH_UNPORTED.clone())), .None)
+        .Launch { req, plugin: _, options } => launch_for_plugin(mut d, mut l, req, options)
         .RemoveUnused { req, path, branch, force, pushed, unused_for_ms } => {
-            match worktree_in_use(mut d, path, unused_for_ms) {
-                .Some(why) => d.plugins.wasm.commanded(req, result_value(false, .None), .Some(why.clone()))
-                .None => {
-                    let c = gasho.json.object_new()
-                    c.set_str("type", "worktree.remove")
-                    c.set_str("path", path)
-                    if branch is .Some(b) { c.set_str("branch", b) }
-                    c.set("force", gasho.json.Value.Bool(force))
-                    c.set("pushed", gasho.wasm.str_list(pushed))
-                    ask_command(mut d, mut l, req, move c)
-                }
+            let r = gasho.daemon.sessions.RemoveWorktreeRequest { path: path.clone(), branch: branch.clone(), force: force, pushed: pushed.clone(), unused_for_ms: .Some(unused_for_ms) }
+            gasho.daemon.sessions.spawn_flow(mut d, mut l, gasho.daemon.sessions.Flow.RemoveUnused { r: move r, req: req })
+        }
+        .CanAsk { req, session } => {
+            match gasho.daemon.sessions.can_ask_copy(mut d, session) {
+                .Some(why) => d.plugins.wasm.can_ask(req, Result<(), str>.Err(why.clone()))
+                .None => d.plugins.wasm.can_ask(req, Result<(), str>.Ok(()))
             }
         }
-        // unported: ask_copy.rs (whether a session can be asked a copy of, and the copy).
-        .CanAsk { req, session: _ } => d.plugins.wasm.can_ask(req, .Err(COPY_UNPORTED.clone()))
-        .AskCopy { req, session: _, prompt: _, model: _, effort: _, timeout_ms: _ } => d.plugins.wasm.can_ask(req, .Err(COPY_UNPORTED.clone()))
+        .AskCopy { req, session, prompt, model, effort, timeout_ms } => {
+            let options = gasho.daemon.sessions.AskCopyOptions { model: model.clone(), effort: effort.clone(), timeout_ms: timeout_ms ?? 90000u64 }
+            ask_copy(mut d, mut l, req, session, prompt, move options)
+        }
         .Messages { req, session, max } => {
             let most = gasho.plugins.msg_limit(max)
             let said = match gasho.daemon.sessions.said_in(mut d, session, most) {

@@ -28,19 +28,19 @@ priv fn sp_automation(d: gasho.daemon.Daemon, root: str, state: str, body: str) 
     lt_write("$dir/automations.json", "{\"automations\":[{\"id\":\"a1\",\"name\":\"answer\",\"enabled\":true,\"activeSince\":$at,\"createdAt\":$at,\"trigger\":{\"type\":\"session\",\"in\":\"$root\"$s$b},\"folder\":{\"type\":\"worktree\"},\"prompt\":\"p\"}]}")
 }
 
-priv fn sp_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, event: str, more: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sp_hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, event: str, more: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let _ = on_hook(mut d, mut l, 1u64, lt_value("{\"hook_event_name\":\"$event\",\"session_id\":\"$id\",\"cwd\":\"/w\"$more}"))
 }
 
 /// The next stop is told from the last one by its time (ms).
 priv fn sp_moment() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(2i64)) }
 
-priv fn sp_goes_on(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sp_goes_on(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     sp_moment()
     sp_hook(mut d, mut l, id, "UserPromptSubmit", ",\"prompt\":\"続けて\"")
 }
 
-priv fn sp_ends(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, reply: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sp_ends(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, reply: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     sp_hook(mut d, mut l, id, "Stop", ",\"last_assistant_message\":\"$reply\"")
 }
 
@@ -58,7 +58,7 @@ priv fn sp_asks(mut d: gasho.daemon.Daemon, hook_id: u64, id: str, text: str) ne
 }
 
 /// The person answers the question in the terminal.
-priv fn sp_answered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, text: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+priv fn sp_answered(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, text: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     sp_moment()
     sp_hook(mut d, mut l, id, "PostToolUse", ",\"tool_name\":\"AskUserQuestion\",\"tool_input\":${sp_question(text)}")
 }
@@ -95,7 +95,7 @@ priv fn sp_look(mut d: gasho.daemon.Daemon, status: gasho.proto.SessionStatus) -
 }
 
 test "a session that asks a question starts a session in its folder once for each question" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -135,7 +135,7 @@ test "a session that asks a question starts a session in its folder once for eac
 }
 
 test "a turn whose last reply has the words starts a session once and one without them none" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -171,7 +171,7 @@ test "a turn whose last reply has the words starts a session once and one withou
 }
 
 test "a turn that a hook has go on starts a session once when claude is done" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -195,7 +195,7 @@ test "a turn that a hook has go on starts a session once when claude is done" {
 }
 
 test "a turn that ended to go on later by itself starts nothing" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -221,7 +221,7 @@ test "a turn that ended to go on later by itself starts nothing" {
 }
 
 test "a session that stops outside the automations folder starts nothing" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -248,7 +248,7 @@ test "a session that stops outside the automations folder starts nothing" {
 }
 
 test "a session answered or gone on before the start starts nothing" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -281,7 +281,7 @@ test "a session answered or gone on before the start starts nothing" {
 }
 
 test "the sessions of the automations start nothing when they stop" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?
@@ -306,7 +306,7 @@ test "the sessions of the automations start nothing when they stop" {
 }
 
 test "a permission and a plan to approve start nothing" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let tmp = std.test.TempDir.new_in("/tmp", "gs")?
         defer tmp.close() catch { _ => {} }
         let l = lt_loop()?

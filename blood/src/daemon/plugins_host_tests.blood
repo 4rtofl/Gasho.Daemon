@@ -64,7 +64,7 @@ test "a daemon.js of SDK 1.32 answers over fd 3" {
             let failed = match try std.sys.Fs.read("$dir/data/probe/failed") { .Ok(b) => std.text.from_utf8_lossy(b), .Err(_) => "".clone() }
             assert failed.contains("\"killed\":true") && failed.contains("stopped (took too long or was aborted)")
             stop(mut p, mut l)
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
         }
     }
 }
@@ -86,7 +86,7 @@ test "the end of the process is told, and the calls under way are answered" {
             assert !next(mut p, mut l, 0u64, "plugin.response", ["\"held\"", STOPPED]).is_empty()
             assert !next(mut p, mut l, 0u64, "plugin.status", ["\"state\":\"stopped\""]).is_empty()
             stop(mut p, mut l)
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
         }
     }
 }
@@ -132,7 +132,7 @@ test "a version taken back while it started, and a long error of a daemon.js" {
             assert status.contains("\"$cut\"")
             assert status.contains("\"state\":\"running\"")
             stop(mut p, mut l)
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
         }
     }
 }

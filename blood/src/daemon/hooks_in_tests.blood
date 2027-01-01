@@ -193,7 +193,7 @@ test "the hook server answers a pre tool use only when claude code may go on wit
 }
 
 test "the prompt hook is answered at once with what is told with the message" {
-    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-hook-")?
         defer dir.close() catch { _ => {} }
         let d = held_daemon(dir.path())

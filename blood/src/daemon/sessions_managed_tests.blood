@@ -41,7 +41,7 @@ priv fn md_config(dir: str) -> gasho.config.DaemonConfig {
 
 // Rust: tests::the_forks_kept_in_managed_json_are_remembered_for_the_tokens_also_one_that_has_ended
 test "the forks kept in managed json are remembered for the tokens also one that has ended" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
         defer dir.close() catch { _ => {} }
         std.sys.Fs.make_dir_all("${dir.path()}/state")?
@@ -63,7 +63,7 @@ test "the forks kept in managed json are remembered for the tokens also one that
 
 // Rust: tests::saves_close_together_are_written_one_at_a_time_and_the_last_state_is_kept
 test "saves close together are written one at a time and the last state is kept" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
         defer dir.close() catch { _ => {} }
         let d = gasho.daemon.new(md_config(dir.path()))
@@ -82,7 +82,7 @@ test "saves close together are written one at a time and the last state is kept"
 
 // managed.json read at the start (launch.rs load_managed).
 test "the sessions whose claude code has ended are dropped and hibernated ones stay when managed json is read" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
         defer dir.close() catch { _ => {} }
         std.sys.Fs.make_dir_all("${dir.path()}/state")?
@@ -101,7 +101,7 @@ test "the sessions whose claude code has ended are dropped and hibernated ones s
 
 // asleep.rs remember and remember_effort.
 test "the effort and the scheduled work of a running session are kept in managed json" {
-    provide { std.sys.Host, gasho.c.C, std.mem.Arena } {
+    provide { std.sys.Host, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
         let dir = std.test.TempDir.new_in("/tmp", "gasho-mg-")?
         defer dir.close() catch { _ => {} }
         let d = gasho.daemon.new(md_config(dir.path()))

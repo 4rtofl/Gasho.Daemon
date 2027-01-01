@@ -379,7 +379,7 @@ pub fn bg_at_prompt(t: view std.sync.Shared<std.sync.Mutex<BgTerm>>) -> bool nee
 pub fn bg_end(move t: std.sync.Shared<std.sync.Mutex<BgTerm>>) needs { std.sys.Threads } { std.sync.Shared.release_mutex(move t) }
 
 /// session.interrupt, or session.stopTask of `task` ("" is all of them): its result.
-pub fn bg_stop_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, task: Option<str>, interrupt: bool, req: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+pub fn bg_stop_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, task: Option<str>, interrupt: bool, req: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
     let from = lt_mark(d)
     let kind = if interrupt { "session.interrupt" } else { "session.stopTask" }
     let more = match task { .Some(t) => ",\"taskId\":\"$t\"", .None => "".clone() }

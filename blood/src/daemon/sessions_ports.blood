@@ -88,7 +88,7 @@ pub fn with_screen_and_browsers(mut d: gasho.daemon.Daemon, mut sessions: Vec<ga
 }
 
 pub fn see_subtasks(mut d: gasho.daemon.Daemon, sessions: Vec<gasho.proto.SessionInfo>) {
-    note_unported(mut d, "see_subtasks (daemon/orchestration) and sessions_now (plugins)")
+    note_unported(mut d, "see_subtasks (daemon/orchestration)")
 }
 
 pub fn reroutes_went_on(mut d: gasho.daemon.Daemon, session_id: str) {

@@ -109,6 +109,8 @@ pub struct State {
     pub closed: bool
     pub serial: u64
     pub reaping: bool
+    /// The agents the daemon parts run (plugins_runs.blood).
+    pub runs: Vec<Run>
     /// The folders changed: the parts are told after what is being handled.
     pub folders_dirty: bool
     // ---- the components (plugins_wasm.blood) ----
@@ -123,13 +125,17 @@ pub struct State {
     /// (the request id of a command a component asked for, the component's request)
     pub commands: Vec<(str, u64)>
     pub next_command: u64
+    /// (the request id of a launch a component asked for, what is said of its model and effort)
+    pub launch_said: Vec<(str, Vec<str>)>
+    /// The worktrees removed for components (or why not): (the component's request, its result, why it is used).
+    pub unused_done: Vec<(u64, gasho.json.Value, Option<str>)>
     pub driving: bool
     /// The shim's event fd on the loop; 0 before it is watched.
     pub engine_token: u64
 }
 
 pub fn new(cfg: gasho.config.DaemonConfig) -> State needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
-    State { wasm: component_host(cfg), sessions_seen: .None, attach: gasho.plugins.att_new(), attach_waits: Vec.new(), attach_tokens: Vec.new(), commands: Vec.new(), next_command: 0u64, driving: false, engine_token: 0u64, slots: Vec.new(), procs: Vec.new(), waiting: Vec.new(), stops: Vec.new(), topics: Vec.new(), fetches: Vec.new(), gh: gasho.github.proxy(), gh_waits: Vec.new(), last_status: "".clone(), closed: false, serial: 0u64, reaping: false, folders_dirty: false }
+    State { wasm: component_host(cfg), sessions_seen: .None, attach: gasho.plugins.att_new(), attach_waits: Vec.new(), attach_tokens: Vec.new(), commands: Vec.new(), next_command: 0u64, launch_said: Vec.new(), unused_done: Vec.new(), driving: false, engine_token: 0u64, slots: Vec.new(), procs: Vec.new(), waiting: Vec.new(), stops: Vec.new(), topics: Vec.new(), fetches: Vec.new(), gh: gasho.github.proxy(), gh_waits: Vec.new(), last_status: "".clone(), closed: false, serial: 0u64, reaping: false, runs: Vec.new(), folders_dirty: false }
 }
 
 fn next_serial(mut d: gasho.daemon.Daemon) -> u64 {
@@ -521,6 +527,8 @@ fn ended(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, s
     let plugin = d.plugins.procs[i].plugin.clone()
     let hash = d.plugins.procs[i].hash.clone()
     let heard = d.plugins.procs[i].heard
+    // Nobody is left to stop the agents it ran.
+    runs_stop_of(mut d, serial)
     while true {
         let k = match proc_of(d.plugins, serial) { .Some(k) => k, .None => { break } }
         if d.plugins.procs[k].pending.is_empty() { break }
@@ -579,7 +587,7 @@ priv fn session_wire(mut d: gasho.daemon.Daemon, id: str) -> Option<gasho.proto.
         }
         let managed = gasho.daemon.sessions.managed_index(d, id)
         let name: Option<str> = match managed {
-            .Some(m) => .Some(d.sessions.managed[m].name.clone())
+            .Some(m) => .Some(d.sessions.managed.list[m].name.clone())
             .None => s.name.clone()
         }
         let named: Option<str> = match name {
@@ -982,6 +990,8 @@ pub enum Event {
     Attached { url: str, answer: gasho.plugins.AttAnswer }
     /// Only those signed in see the attachment: gh is asked for its token.
     AttachNeedsToken { url: str, until: u64 }
+    /// A copy of a session a component asked ended: what it answered, or Err((for the person, words)).
+    Copied { req: u64, answer: Result<str, (bool, str)> }
 }
 
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
@@ -989,6 +999,10 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
         .Gh { key, serial, write, code, number, killed, message, stdout, stderr } => gh_done(mut d, mut l, key, serial, write, move code, number, killed, move message, stdout, stderr)
         .Fetched { plugin, serial, sha256, result } => d.plugins.wasm.fetched(plugin, serial, sha256, move result)
         .Attached { url, answer } => attached(mut d, url, answer)
+        .Copied { req, answer } => {
+            std.sys.Fs.remove(gasho.util.join(d.cfg.plugin_data_dir, "_copy-stop-$req")) catch { _ => {} }
+            d.plugins.wasm.copy_answered(req, move answer)
+        }
         .AttachNeedsToken { url, until } => {
             let n = next_serial(mut d)
             let id: i64 = -(n.to_i64())

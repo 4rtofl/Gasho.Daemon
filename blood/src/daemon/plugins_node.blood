@@ -18,7 +18,6 @@ const STOPPED: str = "プラグインの処理が途中で止まりました。"
 const READ_ONLY: str = "GitHub を変える操作（ctx.github.write）は、gasho-plugin.json の kind が write のメソッドの中でだけできます。"
 const NO_NODE: str = "Node.js（node）が見つかりません。gasho-daemon の PATH から node を起動できるようにしてください。"
 const OLD_SDK: str = "このプラグインの daemon.js は古い SDK でビルドされています。SDK 1.32 以降でビルドし直してください。"
-const RUNS_UNPORTED: str = "unported: ctx.runs (plugin_runs.rs)"
 
 /// Whom a call of a part answers.
 pub enum Who {
@@ -299,6 +298,7 @@ priv fn log_lines(plugin: str, lines: Vec<str>) needs { std.sys.Stdio, std.sys.C
 pub fn on_fd(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, token: u64) -> bool needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.os.Libc, gasho.wasm.Shim, gasho.wasm.Sys, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     // The components' engine has something: after_event reads it.
     if token == d.plugins.engine_token && token != 0u64 { return true }
+    if run_fd(mut d, mut l, token) { return true }
     for i in 0..d.plugins.procs.len() {
         let serial = d.plugins.procs[i].serial
         if d.plugins.procs[i].socket.token == token {
@@ -362,8 +362,9 @@ priv fn receive(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
             let n = gasho.js.utf16_len(e.topic)
             if n > 0 && n <= 100 { part_event(mut d, mut l, serial, e.topic, e.data.clone(), e.retain) }
         }
-        // unported: ctx.runs (plugin_runs.rs): told at once that the agent did not run.
-        .Run(r) => send_to(mut d, mut l, serial, gasho.proto.ToHost.RunExit(gasho.proto.ToHostRunExit { error: .Some(RUNS_UNPORTED.clone()), id: r.id }))
+        .Run(r) => run_start(mut d, mut l, serial, r)
+        .RunInput(m) => run_input(mut d, serial, m)
+        .RunStop(m) => run_stop(mut d, serial, m.id)
         _ => {}
     }
 }
@@ -398,7 +399,7 @@ priv fn gh_thread(move job: GhJob) needs { std.sys.Process, std.sys.Clock, gasho
             }
         }
     }
-    let _ = gasho.rt.send(post, gasho.daemon.Event.Plugins(move event), { move e => let _ = e })
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Plugins(move event), { move e => gasho.daemon.drop_event(move e) })
     gasho.rt.done(move post)
 }
 
@@ -541,6 +542,10 @@ priv fn reap(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
 }
 
 fn on_process_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    if name == "plugins.run" {
+        runs_tick(mut d, mut l)
+        return
+    }
     if name == "plugins.reap" {
         reap(mut d, mut l)
         return
@@ -614,9 +619,16 @@ pub fn stop_all(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
                 let status = gasho.c.C.waitpid(d.plugins.procs[i].pid, 0u8)
                 if status == -2i64 { left = true } else { d.plugins.procs[i].exit_status = .Some(status) }
             }
-            if !left { return }
+            if !left { break }
             if std.sys.Clock.now() >= until { break }
             std.sys.Clock.sleep(std.time.millis(20))
         }
+    }
+    // The agents the daemon parts ran end with them.
+    for i in 0..d.plugins.runs.len() { d.plugins.runs[i].stop_wanted = true }
+    let until = std.sys.Clock.now() + STOP_MS * 1000000 * 3u64
+    while !d.plugins.runs.is_empty() && std.sys.Clock.now() < until {
+        runs_look(mut d, mut l)
+        std.sys.Clock.sleep(std.time.millis(20))
     }
 }

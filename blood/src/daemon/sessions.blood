@@ -427,7 +427,7 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
 
 /// The connection to the Gasho server was made.
 pub fn on_ready(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
-    note_unported(mut d, "automations_on_ready, the browsers' views and the plugins' status on connection")
+    note_unported(mut d, "automations_on_ready and the browsers' views on connection")
     launch_on_ready(mut d)
     scheduled_on_ready(mut d)
     d.sessions.sent.forget()

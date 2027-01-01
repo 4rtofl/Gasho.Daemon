@@ -49,7 +49,7 @@ SPDX-License-Identifier: MPL-2.0
 - `home` 以外のアカウントと API 接続（起動・使用量・実行・覗き）、アカウントの CVP の判定
 - オーケストレーション（道具の切り替え、`HANDED_ON`、subtask の起動、handoff）、Reaction と `automation_id`
 - browsers の rekey と掃除、起動時の `prune_attachments`（Codex の会話を読むまで呼ばない）
-- プラグインの作業（`worktree_in_use`・`used_by`・`launch_for_plugin`）と ask-copy
+- プラグインが起動するセッションの、アカウントのカタログに無いモデルの知らせ（accounts）
 
 ## Rust 版との違い
 

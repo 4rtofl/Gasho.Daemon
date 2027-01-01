@@ -109,7 +109,7 @@ priv fn turn(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) ne
         match gasho.rt.next(mut l) {
             .Event(e) => match move e {
                 .Plugins(x) => on_event(mut p.d, mut l, move x)
-                other => { let _ = other }
+                other => gasho.daemon.drop_event(move other)
             },
             .Timer { name, arg } => {
                 if name == "test.until" { break }
@@ -300,7 +300,7 @@ test "runs, reloads, restarts and stops a daemon part" {
             let _ = try std.sys.Fs.remove("$dir/data/probe/stopped")
             stop(mut p, mut l)
             assert gasho.fsx.lexists("$dir/data/probe/stopped")
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
         }
     }
 }
@@ -327,7 +327,7 @@ test "turned off by GASHO_PLUGINS=none, and code not handed over is a failure tr
         let from = p.sent.len()
         plugins(mut p, mut l, entry("probe", V1, "{}"))
         assert !next(mut p, mut l, from, "plugin.code.get", ["\"$V1\""]).is_empty()
-        gasho.rt.close(move l, { move e => let _ = e })
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
     }
 }
 
@@ -347,7 +347,7 @@ test "what a part says of a stopped session is passed with the Stop, cut, and no
             let p = probe(dir, true)
             let s = a_session()
             p.d.sessions.tracked.push(move s)
-            p.d.sessions.managed.push(gasho.daemon.sessions.Managed { session_id: "s1".clone(), name: "n".clone(), cwd: "/w".clone() })
+            p.d.sessions.managed.add(gasho.managed.ManagedSession.new("s1", "z1", 1, "/w", "n"))
             plugins(mut p, mut l, entry("probe", V1, "{}"))
             give(mut p, mut l, "probe", V1, long)
             assert runs(mut p, mut l, 0u64, V1)
@@ -379,7 +379,7 @@ test "what a part says of a stopped session is passed with the Stop, cut, and no
             give(mut p, mut l, "bad", V1, fixture_code("daemon-sdk-1.32.0.mjs"))
             assert !next(mut p, mut l, from, "plugin.status", ["\"id\":\"bad\"", "start failed"]).is_empty()
             stop(mut p, mut l)
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
         }
     }
 }
@@ -461,7 +461,7 @@ test "a close that comes right after a render leaves no view" {
             assert view_answer(mut p, mut l, "e").get("tree") is .Some(_)
             assert view_shows(mut p, mut l, "f", "v2")
             stop(mut p, mut l)
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
         }
     }
 }
@@ -486,7 +486,7 @@ test "an app that draws only the first parts is told what to open" {
                 }
             }
             stop(mut p, mut l)
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
         }
     }
 }
@@ -520,7 +520,7 @@ test "once connected again, the views not asked for are closed" {
             assert !view_shows(mut p, mut l, "f", "v2")
             assert view_shows(mut p, mut l, "g", "v1")
             stop(mut p, mut l)
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
         }
     }
 }
@@ -647,7 +647,7 @@ test "the component runs in place of daemon.js, with no beta feature" {
         on_ready(mut p.d, mut l)
         assert !gasho.json.write(last_status(mut p)).contains(sha)
         stop(mut p, mut l)
-        gasho.rt.close(move l, { move e => let _ = e })
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
 
         // With GASHO_PLUGINS=none, no component runs, and no plugin API 2 is said.
         let other = std.test.TempDir.new_in("/tmp", "gwc")?
@@ -660,7 +660,7 @@ test "the component runs in place of daemon.js, with no beta feature" {
         assert st.str_at("type") == .Some("plugin.status".clone()) && st.get("wasmApi") is .None
         assert !gasho.json.write(st).contains(sha)
         stop(mut none, mut m)
-        gasho.rt.close(move m, { move e => let _ = e })
+        gasho.rt.close(move m, { move e => gasho.daemon.drop_event(move e) })
     }
 }
 
@@ -690,7 +690,7 @@ test "an answer of a daemon.js too large for the Gasho server is an error, said 
             // The daemon part goes on.
             assert ask(mut p, mut l, "echo", "1").contains("\"params\":1")
             stop(mut p, mut l)
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
         }
     }
 }
@@ -748,7 +748,7 @@ test "a daemon part runs its stop when gasho-daemon is gone or sends SIGTERM, an
             let gone = match ready_node(mut l, one.path(), code.clone()) {
                 .Some(x) => move x
                 .None => {
-                    gasho.rt.close(move l, { move e => let _ = e })
+                    gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
                     return
                 }
             }
@@ -762,7 +762,7 @@ test "a daemon part runs its stop when gasho-daemon is gone or sends SIGTERM, an
             let term = match ready_node(mut l, two.path(), code.clone()) {
                 .Some(x) => move x
                 .None => {
-                    gasho.rt.close(move l, { move e => let _ = e })
+                    gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
                     return
                 }
             }
@@ -779,7 +779,7 @@ test "a daemon part runs its stop when gasho-daemon is gone or sends SIGTERM, an
             let busy = match ready_node(mut l, three.path(), stuck) {
                 .Some(x) => move x
                 .None => {
-                    gasho.rt.close(move l, { move e => let _ = e })
+                    gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
                     return
                 }
             }
@@ -790,7 +790,7 @@ test "a daemon part runs its stop when gasho-daemon is gone or sends SIGTERM, an
             assert !gasho.fsx.lexists("${three.path()}/stopped")
             close_fd(mut l, busy.out.fd)
             close_fd(mut l, busy.err.fd)
-            gasho.rt.close(move l, { move e => let _ = e })
+            gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
         }
     }
 }

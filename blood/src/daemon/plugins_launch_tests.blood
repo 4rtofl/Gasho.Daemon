@@ -1,0 +1,807 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// launch/tests/plugins.rs and in_use.rs: what a plugin's component does with sessions and worktrees. The harness is
+// sessions_launch_fakes_tests.blood.
+
+namespace gasho.daemon.plugins
+
+/// The connection to the Gasho server is `secs` old.
+priv fn pl_connected(mut d: gasho.daemon.Daemon, secs: u64) needs { std.sys.Clock } {
+    d.hub.on_event(.Ready, std.sys.Clock.now() - secs * 1000000000u64)
+    d.hub.flush_queued()
+}
+
+/// Starts a session as a plugin's component does; the args Claude Code was given come with the answer.
+priv fn pl_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, st: view std.sync.Shared<std.sync.Mutex<gasho.daemon.sessions.LtStart>>, options: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let v = match try gasho.json.parse(options) {
+        .Ok(v) => move v
+        .Err(_) => {
+            assert false
+            gasho.json.Value.Null
+        }
+    }
+    launch_for_plugin(mut d, mut l, 7u64, v)
+    let id = "$COMMAND_ID${d.plugins.next_command}"
+    for _ in 0..3000u64 {
+        for i in 0..d.hub.answered.len() {
+            if d.hub.answered[i].request_id == id {
+                let a = match try d.hub.answered.remove(i) {
+                    .Ok(a) => move a
+                    .Err(_) => { return gasho.json.Value.Null }
+                }
+                return with_said(mut d, id, gasho.proto.CommandResult.write(a.result))
+            }
+        }
+        gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 5u64)
+    }
+    assert false
+    gasho.json.Value.Null
+}
+
+/// How many sessions Claude Code was asked to start.
+priv fn pl_started(st: view std.sync.Shared<std.sync.Mutex<gasho.daemon.sessions.LtStart>>) -> u64 {
+    let n = 0u64
+    std.sync.Shared.with_mutex(st, { mut s => n = s.started.len() })
+    n
+}
+
+/// The args of the first start.
+priv fn pl_args(st: view std.sync.Shared<std.sync.Mutex<gasho.daemon.sessions.LtStart>>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    std.sync.Shared.with_mutex(st, { mut s =>
+        for a in s.started[0u64].args { out.push(a.clone()) }
+    })
+    out
+}
+
+/// --model, --effort and their values, of the only start.
+priv fn pl_picked(st: view std.sync.Shared<std.sync.Mutex<gasho.daemon.sessions.LtStart>>) -> str {
+    assert pl_started(st) == 1u64
+    let a = pl_args(st)
+    "${a[1u64]} ${a[2u64]} ${a[3u64]} ${a[4u64]}"
+}
+
+priv fn pl_options(f: gasho.daemon.sessions.LtFix, more: str) -> str {
+    "{\"cwd\":\"${f.folder}\",\"name\":\"p\",\"trust\":true$more}"
+}
+
+// Rust: a_session_a_plugin_starts_has_the_models_picked_in_gasho_unless_it_says_another (none). The note for a model
+// the account's catalog does not have is not ported (accounts).
+test "a session a plugin starts has the models picked in Gasho: none" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        d.sessions.launch.default_model = .Some("opus".clone())
+        d.sessions.launch.default_effort = .Some(gasho.proto.EffortLevel.High)
+        let r = pl_launch(mut d, mut l, fake, st, pl_options(f, ""))
+        assert gasho.daemon.sessions.lt_ok(r) && gasho.daemon.sessions.lt_at(r, "sessionId") == "\"${gasho.daemon.sessions.LT_SID}\""
+        assert pl_picked(st) == "--model opus --effort high"
+        assert gasho.daemon.sessions.lt_warning(r).is_empty()
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_session_a_plugin_starts_has_the_models_picked_in_gasho_unless_it_says_another (a model). The note for a model
+// the account's catalog does not have is not ported (accounts).
+test "a session a plugin starts has the models picked in Gasho: a model" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        d.sessions.launch.default_model = .Some("opus".clone())
+        d.sessions.launch.default_effort = .Some(gasho.proto.EffortLevel.High)
+        let r = pl_launch(mut d, mut l, fake, st, pl_options(f, ",\"model\":\"claude-mythos-5-2\""))
+        assert gasho.daemon.sessions.lt_ok(r) && gasho.daemon.sessions.lt_at(r, "sessionId") == "\"${gasho.daemon.sessions.LT_SID}\""
+        assert pl_picked(st) == "--model claude-mythos-5-2 --effort high"
+        assert gasho.daemon.sessions.lt_warning(r).is_empty()
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_session_a_plugin_starts_has_the_models_picked_in_gasho_unless_it_says_another (an effort). The note for a model
+// the account's catalog does not have is not ported (accounts).
+test "a session a plugin starts has the models picked in Gasho: an effort" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        d.sessions.launch.default_model = .Some("opus".clone())
+        d.sessions.launch.default_effort = .Some(gasho.proto.EffortLevel.High)
+        let r = pl_launch(mut d, mut l, fake, st, pl_options(f, ",\"effort\":\"low\""))
+        assert gasho.daemon.sessions.lt_ok(r) && gasho.daemon.sessions.lt_at(r, "sessionId") == "\"${gasho.daemon.sessions.LT_SID}\""
+        assert pl_picked(st) == "--model opus --effort low"
+        assert gasho.daemon.sessions.lt_warning(r).is_empty()
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_session_a_plugin_starts_has_the_models_picked_in_gasho_unless_it_says_another (neither given to Claude Code). The note for a model
+// the account's catalog does not have is not ported (accounts).
+test "a session a plugin starts has the models picked in Gasho: neither given to Claude Code" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        d.sessions.launch.default_model = .Some("opus".clone())
+        d.sessions.launch.default_effort = .Some(gasho.proto.EffortLevel.High)
+        let r = pl_launch(mut d, mut l, fake, st, pl_options(f, ",\"model\":\"a b\",\"effort\":\"huge\""))
+        assert gasho.daemon.sessions.lt_ok(r) && gasho.daemon.sessions.lt_at(r, "sessionId") == "\"${gasho.daemon.sessions.LT_SID}\""
+        assert pl_picked(st) == "--model opus --effort high"
+        assert gasho.daemon.sessions.lt_warning(r).contains("a b") && gasho.daemon.sessions.lt_warning(r).contains("huge")
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_plugin_starts_no_agent_nor_profile_that_is_not_known
+test "a plugin starts no agent nor profile that is not known" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        for more in [",\"agent\":\"newer\"", ",\"profile\":\"poem\""] {
+            let r = pl_launch(mut d, mut l, fake, st, pl_options(f, more))
+            assert gasho.daemon.sessions.lt_error(r).contains("更新してください")
+        }
+        assert pl_started(st) == 0u64
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_session_a_plugin_starts_with_tables_has_the_guide_to_them (true), and
+// a_session_a_plugin_starts_has_no_orchestration_tools
+test "a session a plugin starts with tables true has the guide to them so, and no orchestration tools" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        d.sessions.launch.mcp_program = .Some("/opt/gasho/current/gasho-daemon".clone())
+        let r = pl_launch(mut d, mut l, fake, st, pl_options(f, ",\"tables\":true"))
+        assert gasho.daemon.sessions.lt_ok(r)
+        let told = false
+        let orchestration = false
+        {
+            let args = pl_args(st)
+            for i in 0..args.len() {
+                if args[i] == "--append-system-prompt" { told = args[i + 1u64].contains(gasho.mcp.TABLE_RULE_TEXT) }
+                if args[i].contains("orchestration") { orchestration = true }
+            }
+        }
+        assert told
+        assert !orchestration
+        let seen = false
+        for m in d.sessions.managed.list {
+            if m.session_id != gasho.daemon.sessions.LT_SID { continue }
+            seen = true
+            assert m.tables
+            assert !m.orchestration && m.subtask is .None
+        }
+        assert seen
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_session_a_plugin_starts_with_tables_has_the_guide_to_them (false), and
+// a_session_a_plugin_starts_has_no_orchestration_tools
+test "a session a plugin starts with tables false has the guide to them so, and no orchestration tools" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        d.sessions.launch.mcp_program = .Some("/opt/gasho/current/gasho-daemon".clone())
+        let r = pl_launch(mut d, mut l, fake, st, pl_options(f, ",\"tables\":false"))
+        assert gasho.daemon.sessions.lt_ok(r)
+        let told = false
+        let orchestration = false
+        {
+            let args = pl_args(st)
+            for i in 0..args.len() {
+                if args[i] == "--append-system-prompt" { told = args[i + 1u64].contains(gasho.mcp.TABLE_RULE_TEXT) }
+                if args[i].contains("orchestration") { orchestration = true }
+            }
+        }
+        assert !told
+        assert !orchestration
+        let seen = false
+        for m in d.sessions.managed.list {
+            if m.session_id != gasho.daemon.sessions.LT_SID { continue }
+            seen = true
+            assert !m.tables
+            assert !m.orchestration && m.subtask is .None
+        }
+        assert seen
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_session_uses_its_worktree_while_it_works_waits_or_was_used_a_short_while_ago
+priv fn pl_used(more: str, scheduled: Vec<str>) -> str {
+    let text = "{\"sessionId\":\"s1\",\"cwd\":\"/w\",\"name\":\"直す\",\"startedAt\":1000$more}"
+    match try gasho.json.parse(text) {
+        .Ok(v) => used_by(v, scheduled, 60000u64, 1000000i64) ?? "".clone()
+        .Err(_) => "bad json".clone()
+    }
+}
+
+test "a session uses its worktree while it works, waits or was used a short while ago" {
+    let none: Vec<str> = Vec.new()
+    let old = ",\"status\":\"idle\",\"lastActivityAt\":940000"
+    assert pl_used(old, none) == ""
+    let cases: Vec<(str, str)> = [
+        (",\"status\":\"busy\",\"lastActivityAt\":940000".clone(), "作業中".clone()),
+        ("$old,\"hibernation\":\"resuming\"", "作業中".clone()),
+        (",\"status\":\"waiting\",\"lastActivityAt\":940000".clone(), "答えを待って".clone()),
+        ("$old,\"pendingInputs\":1", "入力が待って".clone()),
+        ("$old,\"background\":[{\"id\":\"b\",\"kind\":\"shell\",\"title\":\"build\"}]", "裏で作業中".clone()),
+        ("$old,\"awaiting\":{\"at\":1,\"for\":\"CI の結果\",\"then\":\"直す\"}", "CI の結果".clone()),
+        (",\"status\":\"idle\",\"lastActivityAt\":940001".clone(), "使ったばかり".clone()),
+        ("$old,\"permissionRequests\":[{\"id\":\"p\",\"toolName\":\"Bash\",\"input\":\"{}\",\"at\":1}]", "答えを待って".clone()),
+    ]
+    for c in cases {
+        let (more, said) = c.clone()
+        let why = pl_used(more, none)
+        assert why.contains(said) && why.contains("直す")
+    }
+    // Just started, with nothing said in it yet.
+    match try gasho.json.parse("{\"sessionId\":\"s1\",\"cwd\":\"/w\",\"name\":\"直す\",\"status\":\"idle\",\"startedAt\":999990}") {
+        .Ok(v) => assert (used_by(v, none, 60000u64, 1000000i64) ?? "".clone()).contains("使ったばかり")
+        .Err(_) => assert false
+    }
+    // What is scheduled (one that failed is not given: worktree_in_use takes the waiting ones), by an id the session had
+    // before too.
+    let scheduled: Vec<str> = ["s0".clone()]
+    assert pl_used(old, scheduled) == ""
+    assert pl_used("$old,\"previousSessionIds\":[\"s0\"]", scheduled).contains("予約")
+}
+
+priv fn pl_remove_begin(mut d: gasho.daemon.Daemon, path: str) {
+    let r = gasho.daemon.sessions.RemoveWorktreeRequest { path: path.clone(), unused_for_ms: .Some(0u64) }
+    gasho.daemon.sessions.lt_begin(mut d, gasho.daemon.sessions.Flow.RemoveUnused { r: move r, req: 9u64 })
+}
+
+/// What the removal answered: its result as JSON, or what uses the worktree.
+priv fn pl_removed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake) -> (gasho.json.Value, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    for _ in 0..3000u64 {
+        if !d.plugins.unused_done.is_empty() {
+            let done = match try d.plugins.unused_done.remove(0u64) {
+                .Ok(x) => move x
+                .Err(_) => { return (gasho.json.Value.Null, "".clone()) }
+            }
+            let (_, result, in_use) = move done
+            return (move result, in_use ?? "".clone())
+        }
+        gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 5u64)
+    }
+    assert false
+    (gasho.json.Value.Null, "".clone())
+}
+
+priv fn pl_remove(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, path: str) -> (gasho.json.Value, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    pl_remove_begin(mut d, path)
+    pl_removed(mut d, mut l, fake)
+}
+
+/// The worktree went, and nothing said it was used.
+priv fn pl_gone(answer: (gasho.json.Value, str), path: str) needs { std.sys.Fs, gasho.c.C } {
+    let (r, why) = answer.clone()
+    assert why.is_empty() && gasho.daemon.sessions.lt_ok(r)
+    assert !gasho.fsx.exists(path)
+}
+
+priv fn pl_why(answer: (gasho.json.Value, str)) -> str {
+    let (_, why) = answer.clone()
+    why
+}
+
+/// Has git wait as it counts the changes of repo-done, from when `counts` is there until `go` is.
+priv fn pl_counting(top: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let script = "$top/setup-counting.sh"
+    gasho.daemon.sessions.lt_program("$top/filter", "#!/bin/sh\n: >'$top/counts'\nwhile [ ! -e '$top/go' ]; do sleep 0.05; done\nexec cat\n")
+    gasho.daemon.sessions.lt_program(script, "#!/bin/sh\nset -e\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null\ncd '$top/repo'\ngit config filter.wait.clean '$top/filter'\nmkdir -p .git/info\nprintf '*.txt filter=wait\\n' > .git/info/attributes\ntouch -d '1 hour ago' '$top/repo-done/done.txt'\n")
+    let ran = try { gasho.proc.run(script, Vec.new(), gasho.proc.Run { timeout_ms: 30000u64 })? }
+    assert ran is .Ok(_)
+}
+
+priv fn pl_until(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, path: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    for _ in 0..3000u64 {
+        if gasho.fsx.exists(path) { return }
+        gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 5u64)
+    }
+    assert false
+}
+
+priv fn pl_row(pid: i64, id: str, cwd: str, status: str) -> str {
+    "{\"pid\":$pid,\"sessionId\":\"$id\",\"cwd\":\"$cwd\",\"name\":\"外の作業\",\"status\":\"$status\"}"
+}
+
+// Rust: a_worktree_that_is_used_is_not_removed_and_one_that_is_not_goes_with_its_sessions
+test "a worktree that is used is not removed, and one that is not goes with its sessions" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        gasho.daemon.sessions.lt_repo(top)
+        let done = "$top/repo-done"
+        let wip = "$top/repo-wip"
+        let mine = gasho.daemon.sessions.lt_child(f.dir, false)
+        gasho.daemon.sessions.lt_write_agents(f, "[${pl_row(mine, "mine", done, "idle")}]")
+        gasho.daemon.sessions.lt_registry(f, mine, pl_row(mine, "mine", done, "busy"))
+        gasho.daemon.sessions.lt_add(mut d, "mine", "t-mine", mine, done, "done-impl")
+        assert pl_why(pl_remove(mut d, mut l, fake, done)).contains("作業中")
+        gasho.daemon.sessions.lt_registry(f, mine, pl_row(mine, "mine", done, "idle"))
+        gasho.daemon.sessions.lt_refresh(mut d, mut l, fake)
+        let made = gasho.daemon.sessions.schedule_create(mut d, mut l, "mine", "続けて", gasho.time.now_ms() + 600000i64)
+        assert pl_why(pl_remove(mut d, mut l, fake, done)).contains("予約")
+        assert gasho.fsx.exists(done) && gasho.managed.is_alive(mine)
+        let id = made.scheduled_id ?? "".clone()
+        assert gasho.daemon.sessions.schedule_cancel(mut d, mut l, id).ok
+        // As remove: refused for its changes, then removed with its session.
+        gasho.daemon.sessions.lt_write("$done/new.txt", "x")
+        let (r, _) = pl_remove(mut d, mut l, fake, done)
+        assert gasho.daemon.sessions.lt_at(r, "changes.uncommitted") == "1"
+        let cleared = try std.sys.Fs.remove("$done/new.txt")
+        assert cleared is .Ok(_)
+        let (r, why) = pl_remove(mut d, mut l, fake, done)
+        assert why.is_empty() && gasho.daemon.sessions.lt_at(r, "ended") == "[\"mine\"]"
+        assert !gasho.fsx.exists(done) && !gasho.managed.is_alive(mine)
+        gasho.daemon.sessions.lt_kill(mine)
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_worktree_is_not_removed_as_unused_without_the_gasho_server
+test "a worktree is not removed as unused without the Gasho server" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        gasho.daemon.sessions.lt_repo(top)
+        let done = "$top/repo-done"
+        let wip = "$top/repo-wip"
+        d.hub.on_event(.Gone, std.sys.Clock.now())
+        assert pl_why(pl_remove(mut d, mut l, fake, done)).contains("Gasho サーバーとつながっていない")
+        assert gasho.fsx.exists(done)
+        pl_counting(top)
+        pl_connected(mut d, 31u64)
+        pl_remove_begin(mut d, done)
+        pl_until(mut d, mut l, fake, "$top/counts")
+        d.hub.on_event(.Gone, std.sys.Clock.now())
+        gasho.daemon.sessions.lt_write("$top/go", "")
+        assert pl_why(pl_removed(mut d, mut l, fake)).contains("Gasho サーバーとつながっていない")
+        assert gasho.fsx.exists(done)
+        pl_connected(mut d, 5u64)
+        assert pl_why(pl_remove(mut d, mut l, fake, done)).contains("つながり直したばかり")
+        assert gasho.fsx.exists(done)
+        pl_connected(mut d, 31u64)
+        pl_gone(pl_remove(mut d, mut l, fake, done), done)
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_worktree_is_not_removed_as_unused_when_the_sessions_could_not_be_read
+test "a worktree is not removed as unused when the sessions could not be read" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        gasho.daemon.sessions.lt_repo(top)
+        let done = "$top/repo-done"
+        let wip = "$top/repo-wip"
+        // Never read since gasho-daemon started.
+        gasho.daemon.sessions.lt_write(f.agents, "not json")
+        assert pl_why(pl_remove(mut d, mut l, fake, done)).contains("セッションの一覧を読めなかった")
+        assert gasho.fsx.exists(done)
+        // Read: what keeps it is its changes.
+        gasho.daemon.sessions.lt_write_agents(f, "[]")
+        gasho.daemon.sessions.lt_write("$done/new.txt", "x")
+        let (r, _) = pl_remove(mut d, mut l, fake, done)
+        assert gasho.daemon.sessions.lt_at(r, "changes.uncommitted") == "1"
+        let cleared = try std.sys.Fs.remove("$done/new.txt")
+        assert cleared is .Ok(_)
+        // Read before, and not this time.
+        gasho.daemon.sessions.lt_write(f.agents, "not json")
+        assert pl_why(pl_remove(mut d, mut l, fake, done)).contains("セッションの一覧を読めなかった")
+        assert gasho.fsx.exists(done)
+        // "削除…" of a screen does not ask.
+        d.hub.on_event(.Gone, std.sys.Clock.now())
+        pl_screen_remove(mut d, mut l, fake, done)
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_worktree_that_is_not_used_is_removed_where_there_is_no_claude_code
+test "a worktree that is not used is removed where there is no Claude Code" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        gasho.daemon.sessions.lt_repo(top)
+        let done = "$top/repo-done"
+        let wip = "$top/repo-wip"
+        let claude = try std.sys.Fs.remove(f.claude)
+        assert claude is .Ok(_)
+        pl_gone(pl_remove(mut d, mut l, fake, done), done)
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_session_that_runs_but_is_not_listed_keeps_its_worktree
+test "a session that runs but is not listed keeps its worktree" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        gasho.daemon.sessions.lt_repo(top)
+        let done = "$top/repo-done"
+        let wip = "$top/repo-wip"
+        let theirs = gasho.daemon.sessions.lt_child(f.dir, false)
+        let other = gasho.daemon.sessions.lt_child(f.dir, false)
+        gasho.daemon.sessions.lt_registry(f, other, pl_row(other, "other", wip, "idle"))
+        let ended = gasho.daemon.sessions.lt_child(f.dir, false)
+        gasho.daemon.sessions.lt_registry(f, ended, pl_row(ended, "gone", done, "idle"))
+        gasho.daemon.sessions.lt_kill(ended)
+        for _ in 0..1000u64 {
+            if !gasho.managed.is_alive(ended) { break }
+            std.sys.Clock.sleep(std.time.millis(5i64))
+        }
+        gasho.daemon.sessions.lt_registry(f, theirs, pl_row(theirs, "theirs", "$done/sub", "idle"))
+        let why = pl_why(pl_remove(mut d, mut l, fake, done))
+        assert why.contains("一覧に出ていない") && why.contains("外の作業")
+        // Listed a moment ago, and left out since: it is still tracked.
+        gasho.daemon.sessions.lt_write_agents(f, "[${pl_row(theirs, "theirs", done, "idle")}]")
+        gasho.daemon.sessions.lt_refresh(mut d, mut l, fake)
+        gasho.daemon.sessions.lt_write_agents(f, "[]")
+        assert pl_why(pl_remove(mut d, mut l, fake, done)).contains("一覧に出ていない")
+        assert gasho.fsx.exists(done) && gasho.managed.is_alive(theirs)
+        // Listed, it goes with the worktree, as before.
+        gasho.daemon.sessions.lt_write_agents(f, "[${pl_row(theirs, "theirs", done, "idle")}]")
+        let (r, why) = pl_remove(mut d, mut l, fake, done)
+        assert why.is_empty() && gasho.daemon.sessions.lt_at(r, "ended") == "[\"theirs\"]"
+        assert !gasho.fsx.exists(done) && !gasho.managed.is_alive(theirs) && gasho.managed.is_alive(other)
+        gasho.daemon.sessions.lt_kill(theirs)
+        gasho.daemon.sessions.lt_kill(other)
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_session_gasho_started_that_runs_but_is_not_listed_keeps_its_worktree
+test "a session Gasho started that runs but is not listed keeps its worktree" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        gasho.daemon.sessions.lt_repo(top)
+        let done = "$top/repo-done"
+        let wip = "$top/repo-wip"
+        let mine = gasho.daemon.sessions.lt_child(f.dir, false)
+        gasho.daemon.sessions.lt_add(mut d, "mine", "t-mine", mine, done, "done-impl")
+        gasho.daemon.sessions.lt_write_agents(f, "[]")
+        let why = pl_why(pl_remove(mut d, mut l, fake, done))
+        assert why.contains("一覧に出ていない") && why.contains("done-impl")
+        assert gasho.fsx.exists(done) && gasho.managed.is_alive(mine) && d.sessions.managed.has("mine")
+        gasho.daemon.sessions.lt_kill(mine)
+        for _ in 0..1000u64 {
+            if !gasho.managed.is_alive(mine) { break }
+            std.sys.Clock.sleep(std.time.millis(5i64))
+        }
+        pl_gone(pl_remove(mut d, mut l, fake, done), done)
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_session_left_out_of_the_list_while_the_changes_are_counted_keeps_its_worktree
+test "a session left out of the list while the changes are counted keeps its worktree" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        gasho.daemon.sessions.lt_repo(top)
+        let done = "$top/repo-done"
+        let wip = "$top/repo-wip"
+        let theirs = gasho.daemon.sessions.lt_child(f.dir, false)
+        gasho.daemon.sessions.lt_registry(f, theirs, pl_row(theirs, "theirs", done, "idle"))
+        gasho.daemon.sessions.lt_write_agents(f, "[${pl_row(theirs, "theirs", done, "idle")}]")
+        pl_counting(top)
+        pl_remove_begin(mut d, done)
+        pl_until(mut d, mut l, fake, "$top/counts")
+        gasho.daemon.sessions.lt_write_agents(f, "[]")
+        gasho.daemon.sessions.lt_write("$top/go", "")
+        assert pl_why(pl_removed(mut d, mut l, fake)).contains("一覧に出ていない")
+        assert gasho.fsx.exists(done) && gasho.managed.is_alive(theirs)
+        pl_screen_remove(mut d, mut l, fake, done)
+        gasho.daemon.sessions.lt_kill(theirs)
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_worktree_a_session_is_starting_in_is_not_removed
+test "a worktree a session is starting in is not removed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        gasho.daemon.sessions.lt_repo(top)
+        let done = "$top/repo-done"
+        let wip = "$top/repo-wip"
+        let claude = gasho.daemon.sessions.lt_child(f.dir, false)
+        pl_slow(st, claude, done)
+        let first = "first"
+        let first_from = gasho.daemon.sessions.lt_mark(d)
+        gasho.daemon.sessions.lt_begin(mut d, gasho.daemon.sessions.Flow.Launch { r: gasho.daemon.sessions.LaunchRequest { cwd: done.clone(), name: .Some("新しい作業".clone()), trust: true }, to: gasho.daemon.sessions.ReplyTo.Hub("first".clone()) })
+        pl_until_started(mut d, mut l, fake, st, 1u64)
+        assert pl_why(pl_remove(mut d, mut l, fake, done)).contains("起動している途中")
+        assert gasho.fsx.exists(done) && gasho.managed.is_alive(claude)
+        std.sync.Shared.with_mutex(st, { mut s => s.blank_until = 0u64 })
+        let r = gasho.daemon.sessions.lt_answered(mut d, mut l, fake, first_from, first)
+        assert gasho.daemon.sessions.lt_ok(r)
+        let (r, why) = pl_remove(mut d, mut l, fake, done)
+        assert why.is_empty() && gasho.daemon.sessions.lt_at(r, "ended") == "[\"${gasho.daemon.sessions.LT_SID}\"]"
+        assert !gasho.fsx.exists(done) && !gasho.managed.is_alive(claude)
+        gasho.daemon.sessions.lt_kill(claude)
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_worktree_a_session_did_not_start_in_is_removed (a start cannot be aborted here; the one that is given up as untrusted is checked)
+test "a worktree a session did not start in is removed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        gasho.daemon.sessions.lt_repo(top)
+        let done = "$top/repo-done"
+        let wip = "$top/repo-wip"
+        let claude = gasho.daemon.sessions.lt_child(f.dir, false)
+        pl_slow(st, claude, done)
+        let first = "first"
+        let first_from = gasho.daemon.sessions.lt_mark(d)
+        gasho.daemon.sessions.lt_begin(mut d, gasho.daemon.sessions.Flow.Launch { r: gasho.daemon.sessions.LaunchRequest { cwd: done.clone(), name: .Some("新しい作業".clone()), trust: false }, to: gasho.daemon.sessions.ReplyTo.Hub("first".clone()) })
+        pl_until_started(mut d, mut l, fake, st, 1u64)
+        assert !pl_why(pl_remove(mut d, mut l, fake, done)).is_empty()
+        std.sync.Shared.with_mutex(st, { mut s => s.blank_until = 0u64 })
+        let r = gasho.daemon.sessions.lt_answered(mut d, mut l, fake, first_from, first)
+        assert gasho.daemon.sessions.lt_at(r, "needsTrust") == "true"
+        pl_gone(pl_remove(mut d, mut l, fake, done), done)
+        gasho.daemon.sessions.lt_kill(claude)
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_worktree_a_session_begins_to_start_in_while_its_changes_are_counted_is_not_removed
+test "a worktree a session begins to start in while its changes are counted is not removed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        gasho.daemon.sessions.lt_repo(top)
+        let done = "$top/repo-done"
+        let wip = "$top/repo-wip"
+        let claude = gasho.daemon.sessions.lt_child(f.dir, false)
+        pl_slow(st, claude, done)
+        pl_counting(top)
+        pl_remove_begin(mut d, done)
+        pl_until(mut d, mut l, fake, "$top/counts")
+        let first = "first"
+        let first_from = gasho.daemon.sessions.lt_mark(d)
+        gasho.daemon.sessions.lt_begin(mut d, gasho.daemon.sessions.Flow.Launch { r: gasho.daemon.sessions.LaunchRequest { cwd: done.clone(), name: .Some("新しい作業".clone()), trust: true }, to: gasho.daemon.sessions.ReplyTo.Hub("first".clone()) })
+        pl_until_started(mut d, mut l, fake, st, 1u64)
+        gasho.daemon.sessions.lt_write("$top/go", "")
+        assert pl_why(pl_removed(mut d, mut l, fake)).contains("起動している途中")
+        std.sync.Shared.with_mutex(st, { mut s => s.blank_until = 0u64 })
+        let r = gasho.daemon.sessions.lt_answered(mut d, mut l, fake, first_from, first)
+        assert gasho.daemon.sessions.lt_ok(r) && gasho.fsx.exists(done) && gasho.managed.is_alive(claude)
+        gasho.daemon.sessions.lt_kill(claude)
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+// Rust: a_worktree_a_session_begins_to_start_in_while_the_others_are_ended_is_not_removed
+test "a worktree a session begins to start in while the others are ended is not removed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gp")?
+        defer tmp.close() catch { _ => {} }
+        let l = gasho.daemon.sessions.lt_loop()?
+        defer gasho.daemon.sessions.lt_close(move l)
+        let top = tmp.path().clone()
+        let f = gasho.daemon.sessions.lt_fix(top)
+        let d = gasho.daemon.sessions.lt_daemon(f)
+        let st = std.sync.Shared.new_mutex(gasho.daemon.sessions.lt_start_new(f))
+        let fake = gasho.daemon.sessions.LtFake.Starting(std.sync.Shared.share(st))
+        pl_connected(mut d, 31u64)
+        gasho.daemon.sessions.lt_repo(top)
+        let done = "$top/repo-done"
+        let wip = "$top/repo-wip"
+        let claude = gasho.daemon.sessions.lt_child(f.dir, false)
+        pl_slow(st, claude, done)
+        let theirs = gasho.daemon.sessions.lt_child_running(f.dir, "ends() { : >'$top/asked'; while [ ! -e '$top/go' ]; do sleep 0.05; done; exit 0; }; trap ends TERM; while :; do sleep 0.05; done", false)
+        gasho.daemon.sessions.lt_registry(f, theirs, pl_row(theirs, "theirs", done, "idle"))
+        gasho.daemon.sessions.lt_write_agents(f, "[${pl_row(theirs, "theirs", done, "idle")}]")
+        std.sys.Clock.sleep(std.time.millis(200i64))
+        pl_remove_begin(mut d, done)
+        pl_until(mut d, mut l, fake, "$top/asked")
+        let first = "first"
+        let first_from = gasho.daemon.sessions.lt_mark(d)
+        gasho.daemon.sessions.lt_begin(mut d, gasho.daemon.sessions.Flow.Launch { r: gasho.daemon.sessions.LaunchRequest { cwd: done.clone(), name: .Some("新しい作業".clone()), trust: true }, to: gasho.daemon.sessions.ReplyTo.Hub("first".clone()) })
+        pl_until_started(mut d, mut l, fake, st, 1u64)
+        assert gasho.managed.is_alive(theirs)
+        gasho.daemon.sessions.lt_write("$top/go", "")
+        let (r, _) = pl_removed(mut d, mut l, fake)
+        assert !gasho.daemon.sessions.lt_ok(r) && gasho.daemon.sessions.lt_error(r).contains("起動している途中") && gasho.daemon.sessions.lt_error(r).contains("worktree は削除していません。")
+        assert gasho.daemon.sessions.lt_at(r, "ended") == "[\"theirs\"]"
+        assert gasho.fsx.exists(done) && gasho.managed.is_alive(claude) && !gasho.managed.is_alive(theirs)
+        std.sync.Shared.with_mutex(st, { mut s => s.blank_until = 0u64 })
+        let r = gasho.daemon.sessions.lt_answered(mut d, mut l, fake, first_from, first)
+        assert gasho.daemon.sessions.lt_ok(r) && gasho.fsx.exists(done) && gasho.managed.is_alive(claude)
+        gasho.daemon.sessions.lt_kill(claude)
+        gasho.daemon.sessions.lt_kill(theirs)
+        gasho.daemon.sessions.lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+    }
+}
+
+priv fn pl_until_started(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, st: view std.sync.Shared<std.sync.Mutex<gasho.daemon.sessions.LtStart>>, n: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    for _ in 0..3000u64 {
+        if pl_started(st) >= n { return }
+        gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 5u64)
+    }
+    assert false
+}
+
+/// worktree.remove of a screen. Its answer stays in the hub's queue without a connection: the worktree's end is
+/// waited for.
+priv fn pl_screen_remove(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: gasho.daemon.sessions.LtFake, path: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim, std.sys.Env } {
+    let asked = gasho.daemon.sessions.RemoveWorktreeRequest { path: path.clone() }
+    gasho.daemon.sessions.lt_run(mut d, mut l, fake, gasho.daemon.sessions.Flow.RemoveWorktree { r: move asked, to: .Hub("screen".clone()) })
+    for _ in 0..3000u64 {
+        if !gasho.fsx.exists(path) { break }
+        gasho.daemon.sessions.lt_pump(mut d, mut l, fake, 5u64)
+    }
+    assert !gasho.fsx.exists(path)
+}
+
+/// A Claude Code that starts in `folder` and shows nothing until asked to, as the process `pid`.
+priv fn pl_slow(st: view std.sync.Shared<std.sync.Mutex<gasho.daemon.sessions.LtStart>>, pid: i64, folder: str) {
+    std.sync.Shared.with_mutex(st, { mut s =>
+        s.pid = pid
+        s.folder = folder.clone()
+        s.blank_for = .Some(600000000000u64)
+    })
+}

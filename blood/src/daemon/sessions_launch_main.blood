@@ -416,7 +416,7 @@ pub fn on_hub_launch(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
     }
 }
 
-priv fn effort_word(e: gasho.proto.EffortLevel) -> str {
+pub fn effort_word(e: gasho.proto.EffortLevel) -> str {
     let v = gasho.proto.EffortLevel.write(e)
     match v.as_str() { .Some(s) => s.clone(), .None => "".clone() }
 }

@@ -22,16 +22,16 @@ wasm_plugins::files::tests::a_file_written_anew_or_replaced_has_another_stamp	po
 plugins::tests::the_component_runs_in_place_of_daemon_js_with_no_beta_feature	ported	blood/src/daemon/plugins_tests.blood "the component runs in place of daemon.js, with no beta feature"
 plugins::tests::an_answer_of_a_daemon_js_too_large_for_the_gasho_server_is_an_error_said_once	ported	blood/src/daemon/plugins_tests.blood "an answer of a daemon.js too large for the Gasho server is an error, said once"
 plugin_host::tests::a_daemon_part_runs_its_stop_when_gasho_daemon_is_gone_or_sends_sigterm_and_ends_after_5_seconds_when_stop_does_not	ported	blood/src/daemon/plugins_tests.blood "a daemon part runs its stop when gasho-daemon is gone or sends SIGTERM, and ends after 5 seconds when stop does not"
-plugin_runs::tests::runs_the_agent_with_the_accounts_environment_in_the_plugins_folder_and_tells_its_output_and_end	skipped	unported: ctx.runs (plugin_runs.rs; blood/src/daemon/plugins_node.blood の RUNS_UNPORTED)
-plugin_runs::tests::its_stdin_takes_what_is_written_until_it_is_closed	skipped	unported: ctx.runs (plugin_runs.rs; blood/src/daemon/plugins_node.blood の RUNS_UNPORTED)
-plugin_runs::tests::a_stop_ends_its_whole_group	skipped	unported: ctx.runs (plugin_runs.rs; blood/src/daemon/plugins_node.blood の RUNS_UNPORTED)
-plugin_runs::tests::what_it_started_is_stopped_once_it_has_ended	skipped	unported: ctx.runs (plugin_runs.rs; blood/src/daemon/plugins_node.blood の RUNS_UNPORTED)
-plugin_runs::tests::what_it_started_that_ignores_sigterm_is_stopped_too_when_it_holds_none_of_its_output	skipped	unported: ctx.runs (plugin_runs.rs; blood/src/daemon/plugins_node.blood の RUNS_UNPORTED)
-plugin_runs::tests::all_it_wrote_comes_before_its_end	skipped	unported: ctx.runs (plugin_runs.rs; blood/src/daemon/plugins_node.blood の RUNS_UNPORTED)
-plugin_runs::tests::nothing_comes_after_its_end_from_what_left_its_group	skipped	unported: ctx.runs (plugin_runs.rs; blood/src/daemon/plugins_node.blood の RUNS_UNPORTED)
-plugin_runs::tests::past_its_time_it_is_stopped	skipped	unported: ctx.runs (plugin_runs.rs; blood/src/daemon/plugins_node.blood の RUNS_UNPORTED)
-plugin_runs::tests::what_does_not_start_tells_why	skipped	unported: ctx.runs (plugin_runs.rs; blood/src/daemon/plugins_node.blood の RUNS_UNPORTED)
-plugin_runs::tests::text_cut_in_the_middle_of_a_character_waits_for_its_rest	skipped	unported: ctx.runs (plugin_runs.rs; blood/src/daemon/plugins_node.blood の RUNS_UNPORTED)
+plugin_runs::tests::runs_the_agent_with_the_accounts_environment_in_the_plugins_folder_and_tells_its_output_and_end	ported	blood/src/daemon/plugins_runs_tests.blood (only the account "home": the environment of another account is not checked)
+plugin_runs::tests::its_stdin_takes_what_is_written_until_it_is_closed	ported	blood/src/daemon/plugins_runs_tests.blood
+plugin_runs::tests::a_stop_ends_its_whole_group	ported	blood/src/daemon/plugins_runs_tests.blood
+plugin_runs::tests::what_it_started_is_stopped_once_it_has_ended	ported	blood/src/daemon/plugins_runs_tests.blood
+plugin_runs::tests::what_it_started_that_ignores_sigterm_is_stopped_too_when_it_holds_none_of_its_output	ported	blood/src/daemon/plugins_runs_tests.blood
+plugin_runs::tests::all_it_wrote_comes_before_its_end	ported	blood/src/daemon/plugins_runs_tests.blood
+plugin_runs::tests::nothing_comes_after_its_end_from_what_left_its_group	ported	blood/src/daemon/plugins_runs_tests.blood
+plugin_runs::tests::past_its_time_it_is_stopped	ported	blood/src/daemon/plugins_runs_tests.blood
+plugin_runs::tests::what_does_not_start_tells_why	ported	blood/src/daemon/plugins_runs_tests.blood
+plugin_runs::tests::text_cut_in_the_middle_of_a_character_waits_for_its_rest	ported	blood/src/daemon/plugins_runs_tests.blood
 wasm_plugins::tests::a_plugin_with_a_component_is_got_checked_and_runs	ported	blood/src/daemon/components/run_tests.blood "a plugin with a component is got, checked and runs"
 wasm_plugins::tests::a_component_whose_sha256_does_not_match_is_not_run	ported	blood/src/daemon/components/run_tests.blood "a component whose SHA-256 does not match is not run"
 wasm_plugins::tests::a_component_is_got_over_http_from_the_server_of_the_websocket	ported	blood/src/daemon/plugins_tests.blood "a component is got over HTTP from the server of the WebSocket"
