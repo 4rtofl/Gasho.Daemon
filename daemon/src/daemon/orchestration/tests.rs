@@ -1327,6 +1327,29 @@ fn child_wrote(dir: &std::path::Path, lines: &[Value]) {
     std::fs::write(project.join(format!("{CHILD}.jsonl")), text).unwrap();
 }
 
+/// The Claude Code of CHILD, which is this process, wrote that it is in `status` at `at`. The daemon has not read it: its
+/// session stays as child_is made it.
+fn child_state(d: &Arc<Daemon>, dir: &std::path::Path, status: &str, at: i64) {
+    let pid = i64::from(std::process::id());
+    d.managed().get_mut(CHILD).unwrap().pid = Int(pid);
+    let sessions = dir.join("claude-dir/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let state = json!({ "pid": pid, "sessionId": CHILD, "status": status, "statusUpdatedAt": at });
+    std::fs::write(sessions.join(format!("{pid}.json")), state.to_string()).unwrap();
+}
+
+/// An input begins to be typed into CHILD at `at`, as what `gasho-daemon session send` sends.
+fn sent_to_child(d: &Arc<Daemon>, at: i64) -> QueuedInput {
+    let input = QueuedInput {
+        text: "指摘を直して".into(),
+        typing_at: Some(Int(at)),
+        ..QueuedInput::default()
+    };
+    let mut m = d.managed();
+    m.enqueue(CHILD, input);
+    m.next(CHILD, false).unwrap()
+}
+
 fn line(role: &str, block: Value) -> Value {
     json!({ "type": role, "message": { "role": role, "content": [block] } })
 }
@@ -1399,15 +1422,7 @@ async fn a_subtask_on_claude_code_is_told_as_working_from_when_it_is_sent_more_u
     session(&d, true);
     let mut said = turn_ending_with("実装しました。");
     child_said(&d, dir.path(), &said);
-    let pid = i64::from(std::process::id());
-    d.managed().get_mut(CHILD).unwrap().pid = Int(pid);
-    // What its Claude Code wrote of itself last. The daemon has read the first of them only.
-    let wrote = |status: &str, at: i64| {
-        let sessions = dir.path().join("claude-dir/sessions");
-        std::fs::create_dir_all(&sessions).unwrap();
-        let state = json!({ "pid": pid, "sessionId": CHILD, "status": status, "statusUpdatedAt": at });
-        std::fs::write(sessions.join(format!("{pid}.json")), state.to_string()).unwrap();
-    };
+    let wrote = |status: &str, at: i64| child_state(&d, dir.path(), status, at);
     wrote("idle", now_ms() - 120_000);
     let told = async || {
         let t = told_of_child(&d, json!({ "waitSeconds": 0 })).await;
@@ -1415,16 +1430,7 @@ async fn a_subtask_on_claude_code_is_told_as_working_from_when_it_is_sent_more_u
     };
     let done = |reply: &str| (json!("done"), json!(reply));
     let working = (json!("working"), Value::Null);
-    // Typed from `at` on, as `gasho-daemon session send` has it typed.
-    let typed = |at: i64| {
-        let input = QueuedInput {
-            text: "指摘を直して".into(),
-            typing_at: Some(Int(at)),
-            ..QueuedInput::default()
-        };
-        d.managed().enqueue(CHILD, input);
-        d.managed().next(CHILD, false).unwrap();
-    };
+    let typed = |at: i64| sent_to_child(&d, at);
     assert_eq!(told().await, done("実装しました。"));
 
     // What begins no turn (/rename) does not keep it at work for long.
@@ -1447,6 +1453,38 @@ async fn a_subtask_on_claude_code_is_told_as_working_from_when_it_is_sent_more_u
     child_wrote(dir.path(), &said);
     wrote("idle", now_ms());
     assert_eq!(told().await, done("直しました。"));
+}
+
+#[tokio::test]
+async fn a_subtask_on_claude_code_sent_more_is_told_as_waiting_for_the_person_and_as_it_was_once_that_is_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _sent) = make(dir.path());
+    session(&d, true);
+    child_said(&d, dir.path(), &turn_ending_with("実装しました。"));
+    let told = async || told_of_child(&d, json!({ "waitSeconds": 0 })).await;
+    let is_now = |status: SessionStatus| d.state.lock().unwrap().tracked.get_mut(CHILD).unwrap().status = status;
+
+    child_state(&d, dir.path(), "waiting", now_ms());
+    sent_to_child(&d, now_ms());
+    d.managed().typed(CHILD);
+    is_now(SessionStatus::Waiting);
+    let t = told().await;
+    assert_eq!(t["status"], "waiting", "{t}");
+
+    // It could not be typed, and waits to be typed again until the person takes it back.
+    is_now(SessionStatus::Idle);
+    child_state(&d, dir.path(), "idle", now_ms() - 120_000);
+    let input = sent_to_child(&d, now_ms());
+    d.managed().unshift(CHILD, input);
+    let t = told().await;
+    assert_eq!(t["status"], "working", "{t}");
+    assert_eq!(d.managed().drop_where(CHILD, |_| true), 1);
+    let t = told().await;
+    assert_eq!(
+        (&t["status"], &t["reply"]),
+        (&json!("done"), &json!("実装しました。")),
+        "{t}"
+    );
 }
 
 // 4rtofl/Gasho.Daemon#571: it began with what was said on the way, its own beginning was left out, and the answer said

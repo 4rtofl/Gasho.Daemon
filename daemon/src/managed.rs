@@ -787,6 +787,7 @@ impl ManagedSessions {
     /// Puts an input back at the front, e.g. when sending it failed.
     pub fn unshift(&mut self, session_id: &str, input: QueuedInput) {
         self.typing.remove(session_id);
+        self.sent.remove(session_id);
         self.queues.entry(session_id.to_string()).or_default().insert(0, input);
     }
 

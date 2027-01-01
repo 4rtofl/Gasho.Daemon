@@ -1126,6 +1126,53 @@ fn a_subtask_of_claude_code_is_told_as_refused_only_when_the_person_refused_what
     });
 }
 
+// 4rtofl/Gasho.Daemon#622: what was sent to it just now has it told as at work only until the turn of that ends.
+#[test]
+fn a_subtask_of_claude_code_refused_right_after_it_was_sent_its_work_is_told_as_refused_and_not_as_at_work() {
+    rt().block_on(async {
+        let s = setup().await;
+        write_transcript(&s, FORK, &[line("user", json!("a を作る"), now_ms())]);
+        let pid = given_to_claude(&s).await;
+        // As Claude Code writes it: with when it came to be in that state.
+        let wrote = async |status: &str, at: i64| {
+            let state = json!({ "pid": pid, "sessionId": FORK, "cwd": s.folder, "status": status, "statusUpdatedAt": at });
+            let file = s.claude_dir.join("sessions").join(format!("{pid}.json"));
+            std::fs::write(file, state.to_string()).unwrap();
+            s.d.refresh_wait().await;
+        };
+        let told = async || {
+            let call = json!({ "op": "orchestration.call", "key": "k", "tool": "orchestration_collect", "arguments": { "waitSeconds": 0 } });
+            let r = s.d.on_control(call).await;
+            let r: Value = serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            r["subtasks"][0].clone()
+        };
+        wrote("idle", now_ms() - HOUR).await;
+        assert_eq!(told().await["status"], "working", "before its turn begins");
+
+        wrote("busy", now_ms()).await;
+        let input = json!({ "command": "touch a" });
+        let call = json!([{ "type": "text", "text": "作ります" }, { "type": "tool_use", "id": "t1", "name": "Bash", "input": input }]);
+        write_transcript(&s, FORK, &[line("assistant", call, now_ms() - 1_000)]);
+        let hook = json!({ "hook_event_name": "PermissionRequest", "session_id": FORK, "cwd": s.folder,
+                           "tool_name": "Bash", "tool_input": input });
+        let hold = s.d.hold_hook(&hook).unwrap();
+        assert_eq!(told().await["status"], "waiting");
+
+        let info = s.d.plugin_sessions().into_iter().find(|i| i.session_id == FORK).unwrap();
+        let answer = json!({ "type": "permission.answer", "requestId": "r1", "sessionId": FORK, "decision": "deny",
+                             "permissionId": info.permission_requests.unwrap()[0].id });
+        s.d.on_hub_message(serde_json::from_value(answer).unwrap());
+        assert!(hold.reply.await.unwrap().is_some());
+        let failed = json!([{ "type": "tool_result", "tool_use_id": "t1", "content": "denied", "is_error": true }]);
+        let end = line("user", json!("[Request interrupted by user for tool use]"), now_ms());
+        write_transcript(&s, FORK, &[line("user", failed, now_ms()), end]);
+        wrote("idle", now_ms()).await;
+        let t = told().await;
+        assert_eq!(t["status"], "failed", "{t}");
+        assert!(t["error"].as_str().unwrap().contains("断り"), "{t}");
+    });
+}
+
 /// A line of a transcript.
 fn line(role: &str, content: Value, at: i64) -> Value {
     json!({ "type": role, "uuid": format!("{role}-{at}"), "timestamp": crate::util::iso_time(at),
