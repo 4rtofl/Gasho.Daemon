@@ -1,0 +1,581 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A stand-in for `agy acp` (acp_rpc/tests.rs), as far as the tests of the connection and of the relay use it: what it
+// says has the shapes seen of the real one. A connection to it is one process of agy; what it keeps of its
+// conversations outlives the connection. One thread runs every process, over pipes. Never the real agy.
+namespace gasho.acp.fake
+
+priv enum AgyCmd {
+    /// A new process: the descriptor it reads and the one it writes.
+    Process { input: i32, output: i32 }
+    Say { session: str, text: str }
+    Release
+    /// The latest process ends by itself: its output closes.
+    End
+    LogOut
+    State(u64)
+    Stop
+}
+
+/// What the tests ask of the stand-in.
+pub linear struct FakeAgy {
+    cmd: std.sync.Sink<AgyCmd>
+    wake: i32
+    /// The state it answers with, one per `State`.
+    states: std.sync.Channel<str>
+    thread: std.sys.Thread<()>
+}
+
+/// Another handle that can only start processes (the relay's host thread).
+pub linear struct AgyStarter {
+    cmd: std.sync.Sink<AgyCmd>
+    wake: i32
+}
+
+priv linear struct AgyStart {
+    cmd: std.sync.Channel<AgyCmd>
+    wake: i32
+    states: std.sync.Sink<str>
+}
+
+pub struct ProcessFds {
+    /// What the client reads.
+    pub output: i32
+    /// What the client writes.
+    pub input: i32
+}
+
+priv fn agy_send(cmd: std.sync.Sink<AgyCmd>, wake: i32, move c: AgyCmd) needs { gasho.c.C } {
+    match cmd.try_send(move c) {
+        .Ok(_) => {
+            let byte: Vec<u8> = [1]
+            let _ = gasho.c.C.write_fd(wake, byte)
+        }
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+}
+
+priv fn new_process(cmd: std.sync.Sink<AgyCmd>, wake: i32) -> ProcessFds needs { gasho.c.C } {
+    let input = gasho.c.C.pipe()
+    let output = gasho.c.C.pipe()
+    let agent_in = (input & 0xffffffff).to_i32()
+    let client_out = (input >> 32).to_i32()
+    let client_in = (output & 0xffffffff).to_i32()
+    let agent_out = (output >> 32).to_i32()
+    agy_send(cmd, wake, AgyCmd.Process { input: agent_in, output: agent_out })
+    ProcessFds { output: client_in, input: client_out }
+}
+
+pub fn start_agy() -> FakeAgy needs { std.sys.Threads, std.sys.Clock, gasho.c.C } {
+    let pipe = gasho.c.C.pipe()
+    let read = (pipe & 0xffffffff).to_i32()
+    let write = (pipe >> 32).to_i32()
+    gasho.c.C.fd_nonblock(read, 1)
+    let ch = std.sync.Channel.unbounded<AgyCmd>()
+    let sink = ch.sink()
+    let states = std.sync.Channel.unbounded<str>()
+    let start = AgyStart { cmd: move ch, wake: read, states: states.sink() }
+    let thread = match std.sys.Thread.spawn(move start, std.sys.Thread.Options {}, run_agy) {
+        .Ok(t) => move t
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            let AgyStart { cmd, wake: _, states } = move arg
+            cmd.close_drain({ move c => let _ = c })
+            states.release()
+            panic_free_thread()
+        }
+    }
+    FakeAgy { cmd: move sink, wake: write, states: move states, thread: move thread }
+}
+
+/// A thread that does nothing, when the stand-in's cannot be started (the test then fails by what it does not answer).
+priv fn panic_free_thread() -> std.sys.Thread<()> needs { std.sys.Threads } {
+    loop {
+        match std.sys.Thread.spawn(0u8, std.sys.Thread.Options {}, nothing) {
+            .Ok(t) => { return move t }
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg: _, error: _ } = move e
+            }
+        }
+    }
+}
+
+priv fn nothing(move _n: u8) {}
+
+pub fn FakeAgy.starter(a: FakeAgy) -> AgyStarter { AgyStarter { cmd: a.cmd.share(), wake: a.wake } }
+
+pub fn AgyStarter.process(s: AgyStarter) -> ProcessFds needs { gasho.c.C } { new_process(s.cmd, s.wake) }
+
+pub fn AgyStarter.release(move s: AgyStarter) {
+    let AgyStarter { cmd, wake: _ } = move s
+    cmd.release()
+}
+
+pub fn FakeAgy.process(a: FakeAgy) -> ProcessFds needs { gasho.c.C } { new_process(a.cmd, a.wake) }
+
+pub fn FakeAgy.say(a: FakeAgy, session: str, text: str) needs { gasho.c.C } {
+    agy_send(a.cmd, a.wake, AgyCmd.Say { session: session.clone(), text: text.clone() })
+}
+
+pub fn FakeAgy.let_go(a: FakeAgy) needs { gasho.c.C } { agy_send(a.cmd, a.wake, AgyCmd.Release) }
+
+pub fn FakeAgy.end_latest(a: FakeAgy) needs { gasho.c.C } { agy_send(a.cmd, a.wake, AgyCmd.End) }
+
+pub fn FakeAgy.log_out(a: FakeAgy) needs { gasho.c.C } { agy_send(a.cmd, a.wake, AgyCmd.LogOut) }
+
+/// {"running", "asked", "received": […], "said": {session: [[role, text], …]}}
+pub fn FakeAgy.state(a: FakeAgy) -> gasho.json.Value needs { gasho.c.C } {
+    agy_send(a.cmd, a.wake, AgyCmd.State(0))
+    let got = try a.states.recv()
+    match got {
+        .Ok(text) => match try gasho.json.parse(text) {
+            .Ok(v) => v.clone()
+            .Err(_) => gasho.json.Value.Null
+        }
+        .Err(_) => gasho.json.Value.Null
+    }
+}
+
+pub fn FakeAgy.running(a: FakeAgy) -> u64 needs { gasho.c.C } { count_of(a.state(), "running") }
+
+pub fn FakeAgy.asked(a: FakeAgy) -> u64 needs { gasho.c.C } { count_of(a.state(), "asked") }
+
+priv fn count_of(v: gasho.json.Value, key: str) -> u64 {
+    match v.get(key) { .Some(n) => n.as_u64() ?? 0u64, .None => 0u64 }
+}
+
+/// The messages received, in order.
+pub fn FakeAgy.received(a: FakeAgy) -> Vec<gasho.json.Value> needs { gasho.c.C } {
+    match a.state().get("received") {
+        .Some(.Arr(items)) => items.clone()
+        _ => Vec.new()
+    }
+}
+
+/// How many of the messages received are of `method`.
+pub fn FakeAgy.calls(a: FakeAgy, method: str) -> u64 needs { gasho.c.C } {
+    let n: u64 = 0
+    for m in a.received() {
+        if m.str_at("method") == .Some(method.clone()) { n += 1 }
+    }
+    n
+}
+
+/// "role:text" of what was said in a conversation.
+pub fn FakeAgy.said(a: FakeAgy, session: str) -> Vec<str> needs { gasho.c.C } {
+    let out: Vec<str> = []
+    let state = a.state()
+    if state.get("said") is .Some(all) {
+        if all.get(session) is .Some(.Arr(items)) {
+            for x in items {
+                if x.as_str() is .Some(s) { out.push(s.clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// Ends every process, and the thread.
+pub fn FakeAgy.stop(move a: FakeAgy) needs { gasho.c.C } {
+    agy_send(a.cmd, a.wake, AgyCmd.Stop)
+    let FakeAgy { cmd, wake, states, thread } = move a
+    std.sys.Thread.join(move thread)
+    cmd.release()
+    gasho.c.C.fd_close(wake)
+    states.close_drain({ move s => let _ = s })
+}
+
+// ---- the thread ----
+
+priv enum Stage {
+    /// Answers from `at` on, so that a prompt sent right after another is taken first.
+    Starting(u64)
+    Gate
+    Permission(str)
+    Long
+}
+
+priv struct Turn {
+    id: gasho.json.Value
+    session: str
+    text: str
+    kinds: str
+    stage: Stage
+    steered_id: Option<gasho.json.Value>
+    steered_text: str
+}
+
+priv struct Proc {
+    input: i32
+    /// -1 once closed.
+    output: i32
+    rx: std.bytes.Bytes
+    alive: bool
+    turn: Option<Turn>
+    next_ask: u64
+}
+
+priv struct Conversation {
+    id: str
+    said: Vec<str>
+    title: bool
+    level: str
+}
+
+priv struct World {
+    procs: Vec<Proc>
+    conversations: Vec<Conversation>
+    received: Vec<gasho.json.Value>
+    logged_in: bool
+    asked: u64
+    gate_open: u64
+    next: u64
+}
+
+priv fn obj(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => gasho.json.Value.Null
+    }
+}
+
+priv fn quoted(s: str) -> str { gasho.json.write(gasho.json.Value.Str(s.clone())) }
+
+priv fn out_line(mut w: World, p: u64, line: str) needs { gasho.c.C } {
+    if w.procs[p].output < 0 { return }
+    let _ = gasho.tn.write_all(w.procs[p].output, std.bytes.of_str("$line\n"))
+}
+
+priv fn result(mut w: World, p: u64, id: gasho.json.Value, value: str) needs { gasho.c.C } {
+    out_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${gasho.json.write(id)},\"result\":$value}")
+}
+
+priv fn error(mut w: World, p: u64, id: gasho.json.Value, code: i64, message: str) needs { gasho.c.C } {
+    out_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${gasho.json.write(id)},\"error\":{\"code\":$code,\"message\":${quoted(message)}}}")
+}
+
+priv fn update(mut w: World, p: u64, session: str, body: str) needs { gasho.c.C } {
+    out_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":${quoted(session)},\"update\":$body}}")
+}
+
+priv fn chunk(mut w: World, p: u64, session: str, kind: str, text: str) needs { gasho.c.C } {
+    update(mut w, p, session, "{\"sessionUpdate\":${quoted(kind)},\"content\":{\"type\":\"text\",\"text\":${quoted(text)}}}")
+}
+
+priv fn conversation_at(w: World, session: str) -> Option<u64> {
+    for i in 0..w.conversations.len() {
+        if w.conversations[i].id == session { return .Some(i) }
+    }
+    .None
+}
+
+priv fn config_of(level: str) -> str {
+    "[{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"gemini-4-neon\"},{\"id\":\"thought_level\",\"name\":\"Thinking Level\",\"category\":\"thought_level\",\"type\":\"select\",\"currentValue\":${quoted(level)}}]"
+}
+
+priv fn usage(total: i64) -> str {
+    "{\"inputTokens\":${total - 20},\"outputTokens\":20,\"cachedReadTokens\":0,\"cachedWriteTokens\":0,\"thoughtTokens\":5,\"totalTokens\":$total}"
+}
+
+priv fn usage_update(mut w: World, p: u64, session: str, used: u64) needs { gasho.c.C } {
+    update(mut w, p, session, "{\"sessionUpdate\":\"usage_update\",\"used\":$used,\"size\":1048576}")
+}
+
+/// Ends the turn of process `p`: says `reply`, and answers the prompt (and the one sent meanwhile).
+priv fn finish(mut w: World, p: u64, reply: str, stop: str) needs { gasho.c.C } {
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    w.procs[p].turn = .None
+    if turn.steered_id is .Some(second) {
+        // The text being written is written to its end; then the prompt sent meanwhile is answered.
+        chunk(mut w, p, turn.session, "agent_message_chunk", "${reply}足された発言：${turn.steered_text}")
+        usage_update(mut w, p, turn.session, 9900)
+        result(mut w, p, second, "{\"stopReason\":\"end_turn\",\"usage\":${usage(30000)}}")
+        return
+    }
+    if !reply.is_empty() {
+        chunk(mut w, p, turn.session, "agent_message_chunk", reply)
+        if conversation_at(w, turn.session) is .Some(c) { w.conversations[c].said.push("agent:$reply") }
+    }
+    usage_update(mut w, p, turn.session, 9769)
+    result(mut w, p, turn.id, "{\"stopReason\":${quoted(stop)},\"usage\":${usage(19461)}}")
+}
+
+priv fn tool_text(call_id: str, status: str, kind: str) -> str {
+    "{\"sessionUpdate\":${quoted(kind)},\"toolCallId\":${quoted(call_id)},\"name\":\"run_command\",\"args\":{\"CommandLine\":\"touch x.txt\"},\"status\":${quoted(status)},\"kind\":\"execute\",\"title\":\"touch x.txt\",\"rawInput\":{\"CommandLine\":\"touch x.txt\",\"WaitMsBeforeAsync\":5000}}"
+}
+
+/// What follows the gate: a permission to ask, a long text, or the reply.
+priv fn after_gate(mut w: World, p: u64) needs { gasho.c.C } {
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    let session = turn.session.clone()
+    if turn.text.contains("権限") {
+        let call_id = "call_${w.procs[p].next_ask * 1000 + turn.text.len()}"
+        update(mut w, p, session, tool_text(call_id, "in_progress", "tool_call"))
+        update(mut w, p, session, tool_text(call_id, "pending", "tool_call_update"))
+        let ask = "${w.procs[p].next_ask}"
+        w.procs[p].next_ask += 1
+        w.asked += 1
+        let params = "{\"sessionId\":${quoted(session)},\"toolCall\":${tool_text(call_id, "pending", "tool_call")},\"options\":[{\"optionId\":\"allow\",\"name\":\"Allow\",\"kind\":\"allow_once\"},{\"optionId\":\"deny\",\"name\":\"Deny\",\"kind\":\"reject_once\"}]}"
+        out_line(mut w, p, "{\"jsonrpc\":\"2.0\",\"id\":${quoted(ask)},\"method\":\"session/request_permission\",\"params\":$params}")
+        set_stage(mut w, p, .Permission(ask))
+    } else if turn.text.contains("長く") {
+        chunk(mut w, p, session, "agent_message_chunk", "書きはじめ。")
+        set_stage(mut w, p, .Long)
+        if turn.steered_id is .Some(_) { finish(mut w, p, "書きおわり。", "end_turn") }
+    } else {
+        finish(mut w, p, "応答：${turn.text}（${turn.kinds}）", "end_turn")
+    }
+}
+
+priv fn set_stage(mut w: World, p: u64, move stage: Stage) {
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    w.procs[p].turn = .Some(Turn { id: turn.id.clone(), session: turn.session.clone(), text: turn.text.clone(), kinds: turn.kinds.clone(), stage: move stage, steered_id: turn.steered_id.clone(), steered_text: turn.steered_text.clone() })
+}
+
+priv fn begin_turn(mut w: World, p: u64) needs { gasho.c.C } {
+    let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+    let session = turn.session.clone()
+    let title = false
+    if conversation_at(w, session) is .Some(c) {
+        w.conversations[c].said.push("user:${turn.text}")
+        if !w.conversations[c].title {
+            w.conversations[c].title = true
+            title = true
+        }
+    }
+    if title {
+        update(mut w, p, session, "{\"sessionUpdate\":\"session_info_update\",\"title\":\"題\"}")
+    }
+    chunk(mut w, p, session, "agent_thought_chunk", "Thinking about it.")
+    if turn.text.contains("区切り") {
+        chunk(mut w, p, session, "agent_message_chunk", "書きはじめ。")
+        set_stage(mut w, p, .Gate)
+    } else {
+        after_gate(mut w, p)
+    }
+}
+
+priv fn on_message(mut w: World, p: u64, m: gasho.json.Value) needs { std.sys.Clock, gasho.c.C } {
+    w.received.push(m.clone())
+    let id: gasho.json.Value = match m.get("id") { .Some(i) => i.clone(), .None => gasho.json.Value.Null }
+    let method: str = match m.str_at("method") {
+        .Some(s) => s.clone()
+        .None => {
+            // An answer to what the stand-in asked.
+            let key = id.as_str() ?? "".clone()
+            let waiting = match w.procs[p].turn {
+                .Some(t) => match t.stage { .Permission(a) => a == key, _ => false }
+                .None => false
+            }
+            if waiting {
+                let allowed = match m.get("result") {
+                    .Some(r) => match r.get("outcome") { .Some(o) => o.str_at("optionId") == .Some("allow".clone()), .None => false }
+                    .None => false
+                }
+                let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+                let session = turn.session.clone()
+                update(mut w, p, session, tool_text("call", if allowed { "completed" } else { "failed" }, "tool_call_update"))
+                finish(mut w, p, if allowed { "許可を受けました" } else { "" }, "end_turn")
+            }
+            return
+        }
+    }
+    let params: gasho.json.Value = match m.get("params") { .Some(x) => x.clone(), .None => gasho.json.object_new() }
+    let session = params.str_at("sessionId") ?? "".clone()
+    if method == "initialize" {
+        result(mut w, p, id, "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true},\"load_session\":true,\"agentInfo\":{\"name\":\"Antigravity ACP Server\",\"version\":\"1.5.25\"},\"authMethods\":[]}")
+    } else if method == "session/new" {
+        if !w.logged_in {
+            error(mut w, p, id, -32000, "Authentication required")
+            return
+        }
+        w.next += 1
+        let sid = "00000000-0000-4000-8000-00000000000${w.next}"
+        w.conversations.push(Conversation { id: sid.clone(), said: Vec.new(), title: false, level: "high".clone() })
+        result(mut w, p, id, "{\"sessionId\":${quoted(sid)},\"configOptions\":${config_of("high")}}")
+        update(mut w, p, sid, "{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"goal\"},{\"name\":\"compact\"}]}")
+        usage_update(mut w, p, sid, 0)
+    } else if method == "session/set_config_option" {
+        match conversation_at(w, session) {
+            .Some(c) => {
+                w.conversations[c].level = params.str_at("value") ?? "".clone()
+                let config = config_of(w.conversations[c].level)
+                result(mut w, p, id, "{\"configOptions\":$config}")
+                update(mut w, p, session, "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":$config}")
+            }
+            .None => error(mut w, p, id, -32002, "Session not found: $session")
+        }
+    } else if method == "session/prompt" {
+        let text = std.bytes.Bytes.new()
+        let kinds: Vec<str> = []
+        if params.get("prompt") is .Some(.Arr(blocks)) {
+            for b in blocks {
+                if b.str_at("text") is .Some(t) { text.push_str(t) }
+                if b.str_at("type") is .Some(t) { kinds.push(t.clone()) }
+            }
+        }
+        let text = std.text.from_utf8_lossy(text.view_of())
+        if w.procs[p].turn is .Some(_) {
+            // Sent while a turn goes on: the first prompt ends at once, without its usage; the turn goes on.
+            let turn = match w.procs[p].turn { .Some(t) => t.clone(), .None => { return } }
+            result(mut w, p, turn.id, "{\"stopReason\":\"end_turn\"}")
+            w.procs[p].turn = .Some(Turn { id: turn.id.clone(), session: turn.session.clone(), text: turn.text.clone(), kinds: turn.kinds.clone(), stage: turn.stage.clone(), steered_id: .Some(id.clone()), steered_text: text.clone() })
+            if turn.stage is .Long { finish(mut w, p, "書きおわり。", "end_turn") }
+            return
+        }
+        w.procs[p].turn = .Some(Turn { id: id.clone(), session: session.clone(), text: text, kinds: std.text.join(kinds, ","), stage: .Starting(std.sys.Clock.now() + 100000000), steered_id: .None, steered_text: "".clone() })
+    } else if method != "session/cancel" {
+        error(mut w, p, id, -32601, "Method not found: $method")
+    }
+}
+
+priv fn close_output(mut w: World, p: u64) needs { gasho.c.C } {
+    if w.procs[p].output >= 0 {
+        gasho.c.C.fd_close(w.procs[p].output)
+        w.procs[p].output = -1i32
+    }
+}
+
+priv fn exit_process(mut w: World, p: u64) needs { gasho.c.C } {
+    if !w.procs[p].alive { return }
+    w.procs[p].alive = false
+    w.procs[p].turn = .None
+    close_output(mut w, p)
+    gasho.c.C.fd_close(w.procs[p].input)
+}
+
+priv fn state_of(w: World) -> str {
+    let running: u64 = 0
+    for p in w.procs {
+        if p.alive { running += 1 }
+    }
+    let received: Vec<gasho.json.Value> = []
+    for m in w.received { received.push(m.clone()) }
+    let said = gasho.json.object_new()
+    for c in w.conversations {
+        let items: Vec<gasho.json.Value> = []
+        for s in c.said { items.push(gasho.json.text(s)) }
+        said.set(c.id, gasho.json.Value.Arr(move items))
+    }
+    let o = gasho.json.object_new()
+    o.set("running", gasho.json.Value.UInt(running))
+    o.set("asked", gasho.json.Value.UInt(w.asked))
+    o.set("received", gasho.json.Value.Arr(move received))
+    o.set("said", move said)
+    gasho.json.write(o)
+}
+
+priv fn run_agy(move s: AgyStart) needs { std.sys.Clock, gasho.c.C } {
+    let AgyStart { cmd, wake, states } = move s
+    let w = World { procs: Vec.new(), conversations: Vec.new(), received: Vec.new(), logged_in: true, asked: 0, gate_open: 0, next: 0 }
+    serve_agy(mut w, cmd, wake, states)
+    for p in 0..w.procs.len() { exit_process(mut w, p) }
+    gasho.c.C.fd_close(wake)
+    states.release()
+    cmd.close_drain({ move c => let _ = c })
+}
+
+priv fn serve_agy(mut w: World, cmd: std.sync.Channel<AgyCmd>, wake: i32, states: std.sync.Sink<str>) needs { std.sys.Clock, gasho.c.C } {
+    let buf = Vec.filled<u8>(65536, 0)
+    loop {
+        loop {
+            let c = match cmd.try_recv() { .Ok(c) => c, .Err(_) => break }
+            match c {
+                .Process { input, output } => w.procs.push(Proc { input: input, output: output, rx: std.bytes.Bytes.new(), alive: true, turn: .None, next_ask: 1 })
+                .Say { session, text } => {
+                    let latest: Option<u64> = .None
+                    for p in 0..w.procs.len() {
+                        if w.procs[p].output >= 0 { latest = .Some(p) }
+                    }
+                    if latest is .Some(p) { chunk(mut w, p, session, "agent_message_chunk", text) }
+                }
+                .Release => { w.gate_open += 1 }
+                .End => {
+                    let latest: Option<u64> = .None
+                    for p in 0..w.procs.len() {
+                        if w.procs[p].output >= 0 { latest = .Some(p) }
+                    }
+                    if latest is .Some(p) { close_output(mut w, p) }
+                }
+                .LogOut => { w.logged_in = false }
+                .State(_) => {
+                    match states.try_send(state_of(w)) {
+                        .Ok(_) => {}
+                        .Err(e) => {
+                            match move e {
+                                .Full { item } => { let _ = item }
+                                .Closed { item } => { let _ = item }
+                            }
+                        }
+                    }
+                }
+                .Stop => { return }
+            }
+        }
+        // The turns that can go on.
+        let next: u64 = 0
+        for p in 0..w.procs.len() {
+            let stage: Stage = match w.procs[p].turn { .Some(t) => t.stage.clone(), .None => { continue } }
+            match stage {
+                .Starting(at) => {
+                    if std.sys.Clock.now() >= at {
+                        begin_turn(mut w, p)
+                    } else if next == 0 || at < next {
+                        next = at
+                    }
+                }
+                .Gate => {}
+                _ => {}
+            }
+        }
+        for p in 0..w.procs.len() {
+            let gated = match w.procs[p].turn { .Some(t) => match t.stage { .Gate => true, _ => false }, .None => false }
+            if gated && w.gate_open > 0 {
+                w.gate_open -= 1
+                let session = match w.procs[p].turn { .Some(t) => t.session.clone(), .None => "".clone() }
+                chunk(mut w, p, session, "agent_message_chunk", "書きおわり。")
+                after_gate(mut w, p)
+            }
+        }
+        let fds: Vec<i32> = [wake]
+        let events: Vec<i32> = [gasho.tn.READ]
+        for p in w.procs {
+            fds.push(if p.alive { p.input } else { -1i32 })
+            events.push(gasho.tn.READ)
+        }
+        let now = std.sys.Clock.now()
+        let timeout: i64 = if next == 0 { -1i64 } else if next <= now { 0i64 } else { ((next - now) / 1000000 + 1).to_i64() }
+        let _ = gasho.c.C.poll(fds, mut events, timeout)
+        if events[0] != 0 {
+            while gasho.c.C.fd_read(wake, mut buf) >= 65536 {}
+        }
+        for p in 0..w.procs.len() {
+            if p + 1 >= events.len() || events[p + 1] == 0 || !w.procs[p].alive { continue }
+            let n = gasho.c.C.fd_read(w.procs[p].input, mut buf)
+            if n <= 0 {
+                // The input closed: agy ends.
+                exit_process(mut w, p)
+                continue
+            }
+            w.procs[p].rx.push_bytes(buf[0..n.to_u64()])
+            loop {
+                let view = w.procs[p].rx.view_of()
+                let end = std.bytes.find_byte(view, 0, view.len(), '\n')
+                if end >= view.len() { break }
+                let line = std.text.from_utf8_lossy(view[0..end])
+                let left = std.bytes.Bytes.new()
+                left.push_bytes(view[(end + 1)..view.len()])
+                w.procs[p].rx = move left
+                let m = obj(line)
+                if !m.is_null() { on_message(mut w, p, m) }
+            }
+        }
+    }
+}

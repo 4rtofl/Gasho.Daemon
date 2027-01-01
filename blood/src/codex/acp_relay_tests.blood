@@ -1,0 +1,1144 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The relay's tests (acp_relay/tests.rs), and those of the program (daemon/tests/acp_relay.rs). The relay runs in this
+// process over the stand-in for `agy acp` (acp_fake_tests.blood), and is reached over its real socket: never the real
+// agy. A gasho-daemon that goes away is a connection that detaches (or ends), and the one that starts again is a new
+// connection.
+namespace gasho.acp.relay
+
+/// What the host of the tests does with a relay to start.
+priv enum HostMode {
+    /// Serves it over a process of the stand-in.
+    Serving
+    /// Listens, and reads until it is told to close (a relay that does not answer).
+    Silent
+    /// Listens without ever accepting, and starts these words as the relay's process (one that never reads).
+    Script(Vec<str>)
+}
+
+priv linear struct Host {
+    ch: std.sync.Channel<Hosting>
+    starter: gasho.acp.fake.AgyStarter
+    mode: HostMode
+    /// The protocol the relays speak (gn_counter).
+    protocol: u64
+}
+
+priv struct Served {
+    output: i32
+    input: i32
+    listener: i32
+    cfg: RelayConfig
+    speaks: Speaks
+}
+
+priv fn run_served(move s: Served) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let Served { output, input, listener, cfg, speaks } = move s
+    let _ = serve(output, input, listener, cfg, speaks, 4242i64)
+    gasho.c.C.fd_close(output)
+    remove_files(cfg)
+}
+
+priv fn lost_served(move s: Served) needs { gasho.c.C } {
+    let Served { output, input, listener, cfg: _, speaks: _ } = move s
+    gasho.c.C.fd_close(output)
+    gasho.c.C.fd_close(input)
+    gasho.c.C.fd_close(listener)
+}
+
+priv struct Quiet {
+    listener: i32
+    output: i32
+    input: i32
+}
+
+/// Takes connections until one says to close, then closes the stand-in's input, which ends it.
+priv fn run_quiet(move q: Quiet) needs { std.sys.Clock, gasho.c.C } {
+    let Quiet { listener, output, input } = move q
+    let end = std.sys.Clock.now() + 20000000000u64
+    let buf = Vec.filled<u8>(4096, 0)
+    let told = false
+    while !told && std.sys.Clock.now() < end {
+        let fd = gasho.c.C.unix_accept(listener)
+        if fd < 0 {
+            gasho.testhost.sleep_ms(5)
+            continue
+        }
+        let c = fd.to_i32()
+        gasho.c.C.fd_nonblock(c, 0)
+        let got = std.bytes.Bytes.new()
+        loop {
+            let n = gasho.c.C.fd_read(c, mut buf)
+            if n <= 0 { break }
+            got.push_bytes(buf[0..n.to_u64()])
+            if std.text.from_utf8_lossy(got.view_of()).contains(gasho.js.trim(gasho.acp.rpc.RELAY_CLOSE)) {
+                told = true
+                break
+            }
+        }
+        gasho.c.C.fd_close(c)
+    }
+    gasho.c.C.fd_close(listener)
+    gasho.c.C.fd_close(input)
+    gasho.c.C.fd_close(output)
+}
+
+priv fn lost_quiet(move q: Quiet) needs { gasho.c.C } {
+    let Quiet { listener, output, input } = move q
+    gasho.c.C.fd_close(listener)
+    gasho.c.C.fd_close(input)
+    gasho.c.C.fd_close(output)
+}
+
+priv fn say_pid(move reply: std.sync.Sink<i64>, pid: i64) {
+    match reply.try_send(pid) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+    reply.release()
+}
+
+/// The pid the script writes, once its line ends with ".".
+priv fn pids_written(file: str) -> bool needs { std.sys.Fs } {
+    match gasho.fsx.read_text(file) {
+        .Some(t) => gasho.js.trim(t).ends_with(".")
+        .None => false
+    }
+}
+
+priv fn run_host(move h: Host) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C } {
+    provide { std.mem.Arena } {
+        host_loop(move h)
+    }
+}
+
+priv fn host_loop(move h: Host) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let Host { ch, starter, mode, protocol } = move h
+    let threads: Vec<std.sys.Thread<()>> = Vec.new()
+    let listeners: Vec<i32> = []
+    loop {
+        let next = try ch.recv()
+        let hosting = match move next { .Ok(x) => move x, .Err(_) => break }
+        let Hosting { cfg, reply } = move hosting
+        let listener = match listen(cfg.socket) {
+            .Ok(fd) => fd
+            .Err(_) => {
+                say_pid(move reply, -1i64)
+                continue
+            }
+        }
+        match mode {
+            .Serving => {
+                let fds = starter.process()
+                let n = gasho.c.C.counter_get(protocol)
+                let version = if n == PROTOCOL { "1.0.0".clone() } else { "9.0.0".clone() }
+                let served = Served { output: fds.output, input: fds.input, listener: listener, cfg: cfg.clone(), speaks: Speaks { protocol: n, version: version } }
+                match std.sys.Thread.spawn(move served, std.sys.Thread.Options {}, run_served) {
+                    .Ok(t) => threads.push(move t)
+                    .Err(e) => {
+                        let std.sys.Thread.SpawnError { arg, error: _ } = move e
+                        lost_served(move arg)
+                    }
+                }
+                say_pid(move reply, -1i64)
+            }
+            .Silent => {
+                let fds = starter.process()
+                let quiet = Quiet { listener: listener, output: fds.output, input: fds.input }
+                match std.sys.Thread.spawn(move quiet, std.sys.Thread.Options {}, run_quiet) {
+                    .Ok(t) => threads.push(move t)
+                    .Err(e) => {
+                        let std.sys.Thread.SpawnError { arg, error: _ } = move e
+                        lost_quiet(move arg)
+                    }
+                }
+                say_pid(move reply, -1i64)
+            }
+            .Script(words) => {
+                listeners.push(listener)
+                let launch = process_launch("gasho-daemon", ["PATH=/usr/bin:/bin".clone()], Scope.Words(words.clone()))
+                let pid = match launch_relay(launch, cfg) { .Ok(p) => p, .Err(_) => -1i32 }
+                launch_release(move launch)
+                let end = std.sys.Clock.now() + 5000000000u64
+                let pids = "${gasho.util.parent(gasho.util.parent(cfg.socket))}/pids"
+                while !pids_written(pids) && std.sys.Clock.now() < end { gasho.testhost.sleep_ms(20) }
+                say_pid(move reply, pid.to_i64())
+            }
+        }
+    }
+    for fd in listeners { gasho.c.C.fd_close(fd) }
+    match threads.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move t => std.sys.Thread.join(move t) })
+    }
+    starter.release()
+    ch.close_drain({ move x => release_hosting(move x) })
+}
+
+priv fn lost_host(move h: Host) {
+    let Host { ch, starter, mode: _, protocol: _ } = move h
+    starter.release()
+    ch.close_drain({ move x => release_hosting(move x) })
+}
+
+priv linear struct Bench {
+    relays: Relays
+    host: std.sys.Thread<()>
+    protocol: u64
+}
+
+/// Relays of a folder, started by a host thread of `mode`; None when no thread can be.
+priv fn bench(dir: str, agy: gasho.acp.fake.FakeAgy, move mode: HostMode) -> Option<Bench> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C } {
+    let ch = std.sync.Channel.unbounded<Hosting>()
+    let sink = ch.sink()
+    let protocol = gasho.c.C.counter_new(PROTOCOL)
+    let host = Host { ch: move ch, starter: agy.starter(), mode: move mode, protocol: protocol }
+    match std.sys.Thread.spawn(move host, std.sys.Thread.Options {}, run_host) {
+        .Ok(t) => .Some(Bench { relays: Relays.new(dir, Launch.Hosted(move sink)), host: move t, protocol: protocol })
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            lost_host(move arg)
+            sink.release()
+            .None
+        }
+    }
+}
+
+/// Ends the stand-in (and so every relay over it), then the host.
+priv fn Bench.end(move b: Bench, move agy: gasho.acp.fake.FakeAgy) needs { gasho.c.C } {
+    agy.stop()
+    let Bench { relays, host, protocol: _ } = move b
+    relays.release()
+    std.sys.Thread.join(move host)
+}
+
+priv fn agent_in(cwd: str) -> AgentCommand {
+    AgentCommand { bin: "agy".clone(), args: ["acp".clone()], cwd: cwd.clone(), env: ["HOME=/home/me".clone()] }
+}
+
+priv fn parsed_value(text: str) -> gasho.json.Value {
+    match try gasho.json.parse(text) {
+        .Ok(v) => v.clone()
+        .Err(_) => gasho.json.Value.Null
+    }
+}
+
+/// A connection, and what is heard on it: "notification <method> <chunk text>", "request <id> <method>", "closed".
+priv linear struct Ear {
+    ch: std.sync.Channel<gasho.acp.rpc.Incoming>
+    got: Vec<str>
+}
+
+priv fn ear() -> Ear {
+    Ear { ch: std.sync.Channel.unbounded<gasho.acp.rpc.Incoming>(), got: Vec.new() }
+}
+
+priv fn Ear.sink(e: Ear) -> std.sync.Sink<gasho.acp.rpc.Incoming> { e.ch.sink() }
+
+priv fn Ear.hear(mut e: Ear) {
+    loop {
+        match e.ch.try_recv() {
+            .Ok(i) => e.got.push(match i {
+                .Notification { method, params } => {
+                    let text = match params.get("update") {
+                        .Some(u) => if u.str_at("sessionUpdate") == .Some("agent_message_chunk".clone()) {
+                            match u.get("content") { .Some(c) => c.str_at("text") ?? "".clone(), .None => "".clone() }
+                        } else {
+                            "".clone()
+                        }
+                        .None => "".clone()
+                    }
+                    "notification $method|$text"
+                }
+                .Request { id, method, .. } => "request ${gasho.json.write(id)} $method"
+                .Closed => "closed".clone()
+            })
+            .Err(_) => break
+        }
+    }
+}
+
+/// The text the agent wrote in what was heard.
+priv fn Ear.written(mut e: Ear) -> str {
+    e.hear()
+    let out = std.bytes.Bytes.new()
+    for g in e.got {
+        if g.starts_with("notification ") {
+            let at = g.find("|") ?? g.len()
+            if at < g.len() { out.push_str(g[(at + 1)..g.len()]) }
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn Ear.requests(mut e: Ear) -> Vec<str> {
+    e.hear()
+    let out: Vec<str> = []
+    for g in e.got {
+        if g.starts_with("request ") { out.push(g.clone()) }
+    }
+    out
+}
+
+priv fn Ear.closed(mut e: Ear) -> bool {
+    e.hear()
+    for g in e.got {
+        if g == "closed" { return true }
+    }
+    false
+}
+
+priv fn Ear.close(move e: Ear) {
+    let Ear { ch, got: _ } = move e
+    ch.close_drain({ move i => let _ = i })
+}
+
+/// Waits (5 s at most) until the text heard contains `part`.
+priv fn heard_text(mut e: Ear, part: str) -> bool needs { std.sys.Clock, gasho.c.C } {
+    let end = gasho.testhost.now_ms() + 5000
+    while gasho.testhost.now_ms() < end {
+        if e.written().contains(part) { return true }
+        gasho.testhost.sleep_ms(5)
+    }
+    false
+}
+
+priv fn heard_request(mut e: Ear) -> bool needs { std.sys.Clock, gasho.c.C } {
+    let end = gasho.testhost.now_ms() + 5000
+    while gasho.testhost.now_ms() < end {
+        if e.requests().len() > 0 { return true }
+        gasho.testhost.sleep_ms(5)
+    }
+    false
+}
+
+priv fn conn_end(move c: gasho.acp.rpc.Conn) needs { gasho.c.C } {
+    let (rpc, thread) = c.split()
+    rpc.release()
+    std.sys.Thread.join(move thread)
+}
+
+/// Detaches a connection, and waits for it to end.
+priv fn detach_end(move c: gasho.acp.rpc.Conn) needs { std.sys.Clock, gasho.c.C } {
+    let (rpc, thread) = c.split()
+    rpc.detach()
+    rpc.release()
+    std.sys.Thread.join(move thread)
+}
+
+/// A relay started as gasho-daemon starts one, with a conversation of agy's opened in it.
+priv linear struct Opened {
+    name: str
+    conn: gasho.acp.rpc.Conn
+    ear: Ear
+    session: str
+}
+
+priv fn open_in(relays: Relays, dir: str) -> Option<Opened> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let e = ear()
+    match relays.start("Antigravity", agent_in(dir), e.sink()) {
+        .Ok(s) => {
+            let (name, conn) = s.split()
+            let init = match try conn.rpc.request("initialize", parsed_value("{\"protocolVersion\":1,\"clientCapabilities\":{\"elicitation\":{\"form\":{}}}}"), 5000) {
+                .Ok(_) => true
+                .Err(_) => false
+            }
+            let made: gasho.json.Value = match try conn.rpc.request("session/new", parsed_value("{\"cwd\":\"/w\",\"mcpServers\":[]}"), 5000) {
+                .Ok(v) => v.clone()
+                .Err(_) => gasho.json.Value.Null
+            }
+            let session = made.str_at("sessionId") ?? "".clone()
+            if !init || session.is_empty() {
+                conn.rpc.close()
+                conn_end(move conn)
+                e.close()
+                return .None
+            }
+            .Some(Opened { name: name, conn: move conn, ear: move e, session: session })
+        }
+        .Err(_) => {
+            e.close()
+            .None
+        }
+    }
+}
+
+priv fn Opened.end(move o: Opened) needs { gasho.c.C } {
+    let Opened { name: _, conn, ear, session: _ } = move o
+    conn.rpc.close()
+    conn_end(move conn)
+    ear.close()
+}
+
+/// Sends a prompt, not waiting for its answer.
+priv fn prompt(rpc: gasho.acp.rpc.Rpc, session: str, text: str) needs { gasho.c.C } {
+    match try rpc.begin("session/prompt", parsed_value("{\"sessionId\":\"$session\",\"prompt\":[{\"type\":\"text\",\"text\":\"$text\"}]}")) {
+        .Ok(w) => w.forget()
+        .Err(_) => {}
+    }
+}
+
+priv fn said_count(agy: gasho.acp.fake.FakeAgy, session: str, prefix: str) -> u64 needs { gasho.c.C } {
+    let n: u64 = 0
+    for s in agy.said(session) {
+        if s.starts_with(prefix) { n += 1 }
+    }
+    n
+}
+
+/// Waits until the agent has received the prompt `text`.
+priv fn received_prompt(agy: gasho.acp.fake.FakeAgy, session: str, text: str) -> bool needs { std.sys.Clock, gasho.c.C } {
+    let end = gasho.testhost.now_ms() + 5000
+    while gasho.testhost.now_ms() < end {
+        if said_count(agy, session, "user:$text") > 0 { return true }
+        gasho.testhost.sleep_ms(5)
+    }
+    false
+}
+
+/// Waits until the agent has ended its answer to the prompts so far.
+priv fn answered(agy: gasho.acp.fake.FakeAgy, session: str, n: u64) -> bool needs { std.sys.Clock, gasho.c.C } {
+    let end = gasho.testhost.now_ms() + 5000
+    while gasho.testhost.now_ms() < end {
+        if said_count(agy, session, "agent:") >= n { return true }
+        gasho.testhost.sleep_ms(5)
+    }
+    false
+}
+
+priv fn mode_of(path: str) -> i64 needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let ran = match try gasho.proc.run("stat", ["-c".clone(), "%a".clone(), path.clone()], gasho.proc.Run { timeout_ms: 5000u64 }) {
+        .Ok(r) => r.stdout.clone()
+        .Err(_) => "".clone()
+    }
+    let n: Option<i64> = try std.num.parse_i64(gasho.js.trim(ran))
+    n ?? -1i64
+}
+
+priv fn exists_within(path: str, want: bool) -> bool needs { std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let end = gasho.testhost.now_ms() + 5000
+    while gasho.testhost.now_ms() < end {
+        if gasho.fsx.lexists(path) == want { return true }
+        gasho.testhost.sleep_ms(5)
+    }
+    false
+}
+
+priv fn attached_to(relays: Relays, name: str, e: Ear) -> Option<Attached> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.sys.Threads, gasho.c.C } {
+    match relays.attach("Antigravity", name, e.sink()) {
+        .Ok(a) => .Some(move a)
+        .Err(_) => .None
+    }
+}
+
+priv fn number_of_prompt(hello: Hello) -> u64 {
+    let found: u64 = 0
+    for m in hello.inflight {
+        if m.str_at("method") == .Some("session/prompt".clone()) {
+            if m.get("id") is .Some(id) { found = id.as_u64() ?? 0u64 }
+        }
+    }
+    found
+}
+
+priv fn drop_adopted_rest(move v: Vec<gasho.acp.rpc.Adopted>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move a =>
+            let (_, w) = a.split()
+            w.forget()
+        })
+    }
+}
+
+/// The adopted answer of the number `id`; the others are not waited for.
+priv fn take_adopted(move v: Vec<gasho.acp.rpc.Adopted>, id: u64) -> Option<gasho.acp.rpc.Waiting> {
+    let found: Vec<gasho.acp.rpc.Waiting> = Vec.new()
+    let rest: Vec<gasho.acp.rpc.Adopted> = Vec.new()
+    while v.try_pop() is .Some(a) {
+        if a.id == id {
+            let (_, w) = a.split()
+            found.push(move w)
+        } else {
+            rest.push(move a)
+        }
+    }
+    drop_adopted_rest(move v)
+    drop_adopted_rest(move rest)
+    let first: Option<gasho.acp.rpc.Waiting> = found.try_pop()
+    while found.try_pop() is .Some(w) { w.forget() }
+    match found.into_empty() {
+        .Ok(_) => {}
+        .Err(r) => r.drain_with({ move w => w.forget() })
+    }
+    first
+}
+
+priv fn stop_reason(move w: gasho.acp.rpc.Waiting) -> str {
+    match try w.wait() {
+        .Ok(v) => v.str_at("stopReason") ?? "".clone()
+        .Err(e) => e.message.clone()
+    }
+}
+
+// Rust: the_relays_socket_and_what_it_keeps_are_its_users_only
+test "the relays socket and what it keeps are its users only" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gr")?
+        let agy = gasho.acp.fake.start_agy()
+        let rdir = "${dir.path()}/relays"
+        match bench(rdir, agy, .Serving) {
+            .Some(b) => {
+                match open_in(b.relays, dir.path()) {
+                    .Some(r) => {
+                        let names = b.relays.names()
+                        assert names.len() == 1
+                        assert names[0] == r.name
+                        assert mode_of(rdir) == 700
+                        assert mode_of("$rdir/${r.name}.sock") == 600
+                        assert mode_of("$rdir/${r.name}.json") == 600
+                        // What it keeps while nobody is attached goes to a file of its own.
+                        prompt(r.conn.rpc, r.session, "区切り")
+                        assert received_prompt(agy, r.session, "区切り")
+                        r.conn.rpc.detach()
+                        agy.say(r.session, "離れていたあいだ")
+                        let kept = "$rdir/${r.name}.kept"
+                        assert exists_within(kept, true)
+                        assert mode_of(kept) == 600
+                        r.end()
+                    }
+                    .None => { assert false }
+                }
+                b.end(move agy)
+            }
+            .None => { assert false }
+        }
+        dir.close()?
+    }
+}
+
+// Rust: a_new_connection_goes_on_with_the_turn_without_initialize_and_takes_over_the_prompt_with_its_number
+test "a new connection goes on with the turn without initialize and takes over the prompt with its number" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gr")?
+        let agy = gasho.acp.fake.start_agy()
+        match bench("${dir.path()}/relays", agy, .Serving) {
+            .Some(b) => {
+                match open_in(b.relays, dir.path()) {
+                    .Some(r) => {
+                        let Opened { name, conn, ear: first, session } = move r
+                        prompt(conn.rpc, session, "区切り")
+                        assert received_prompt(agy, session, "区切り")
+                        assert heard_text(mut first, "書きはじめ。")
+                        // gasho-daemon goes away mid-turn: the agent goes on, and ends its turn meanwhile.
+                        conn.rpc.detach()
+                        assert !conn.rpc.open()
+                        conn_end(move conn)
+                        first.close()
+                        agy.let_go()
+                        assert answered(agy, session, 1)
+
+                        let e = ear()
+                        match attached_to(b.relays, name, e) {
+                            .Some(a) => {
+                                let (conn, hello, adopted, reading) = a.split()
+                                // The answer to initialize is the relay's: not asked again.
+                                let agent = match hello.initialize { .Some(i) => match i.get("agentInfo") { .Some(x) => x.str_at("name") ?? "".clone(), .None => "".clone() }, .None => "".clone() }
+                                assert agent == "Antigravity ACP Server"
+                                assert agy.calls("initialize") == 1
+                                assert hello.pid == 4242
+                                // The prompt the gasho-daemon before sent is taken over by its number, and its answer
+                                // reaches the new one.
+                                let prompts: u64 = 0
+                                for m in hello.inflight {
+                                    if m.str_at("method") == .Some("session/prompt".clone()) { prompts += 1 }
+                                }
+                                assert prompts == 1
+                                let number = number_of_prompt(hello)
+                                let answer = take_adopted(move adopted, number)
+                                reading.go()
+                                match move answer {
+                                    .Some(w) => { assert stop_reason(move w) == "end_turn" }
+                                    .None => { assert false }
+                                }
+                                // What it said while nobody was attached, in order.
+                                assert heard_text(mut e, "応答")
+                                assert e.written() == "書きおわり。応答：区切り（text）"
+                                // Its own requests are numbered after every number the one before used.
+                                assert hello.next_id > number
+                                let set = match try conn.rpc.request("session/set_config_option", parsed_value("{\"sessionId\":\"$session\",\"configId\":\"thought_level\",\"value\":\"low\"}"), 5000) {
+                                    .Ok(v) => v.get("configOptions").is_some()
+                                    .Err(_) => false
+                                }
+                                assert set
+                                let ids: Vec<u64> = []
+                                for m in agy.received() {
+                                    if m.get("method").is_some() {
+                                        if m.get("id") is .Some(id) {
+                                            if id.as_u64() is .Some(n) {
+                                                assert !ids.contains(n)
+                                                ids.push(n)
+                                            }
+                                        }
+                                    }
+                                }
+                                conn.rpc.close()
+                                conn_end(move conn)
+                            }
+                            .None => { assert false }
+                        }
+                        e.close()
+                    }
+                    .None => { assert false }
+                }
+                b.end(move agy)
+            }
+            .None => { assert false }
+        }
+        dir.close()?
+    }
+}
+
+// Rust: a_permission_asked_while_nobody_was_attached_is_asked_of_the_new_connection_and_its_answer_reaches_the_agent
+test "a permission asked while nobody was attached is asked of the new connection and its answer reaches the agent" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gr")?
+        let agy = gasho.acp.fake.start_agy()
+        match bench("${dir.path()}/relays", agy, .Serving) {
+            .Some(b) => {
+                match open_in(b.relays, dir.path()) {
+                    .Some(r) => {
+                        let Opened { name, conn, ear: first, session } = move r
+                        prompt(conn.rpc, session, "区切り権限")
+                        assert received_prompt(agy, session, "区切り権限")
+                        detach_end(move conn)
+                        first.close()
+                        agy.let_go()
+                        let end = gasho.testhost.now_ms() + 5000
+                        while agy.asked() != 1 && gasho.testhost.now_ms() < end { gasho.testhost.sleep_ms(5) }
+                        assert agy.asked() == 1
+
+                        let e = ear()
+                        match attached_to(b.relays, name, e) {
+                            .Some(a) => {
+                                let (conn, _, adopted, reading) = a.split()
+                                drop_adopted_rest(move adopted)
+                                reading.go()
+                                assert heard_request(mut e)
+                                assert e.requests()[0].ends_with(" session/request_permission")
+                                conn.rpc.respond(gasho.json.text("1"), parsed_value("{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow\"}}"))
+                                assert answered(agy, session, 1)
+                                let said = agy.said(session)
+                                assert said[said.len() - 1] == "agent:許可を受けました"
+                                // Asked once: a connection after this one is not asked again.
+                                detach_end(move conn)
+                                let after = ear()
+                                match attached_to(b.relays, name, after) {
+                                    .Some(a) => {
+                                        let (conn, _, adopted, reading) = a.split()
+                                        drop_adopted_rest(move adopted)
+                                        reading.go()
+                                        gasho.testhost.sleep_ms(100)
+                                        assert after.requests().len() == 0
+                                        conn.rpc.close()
+                                        conn_end(move conn)
+                                    }
+                                    .None => { assert false }
+                                }
+                                after.close()
+                            }
+                            .None => { assert false }
+                        }
+                        e.close()
+                    }
+                    .None => { assert false }
+                }
+                b.end(move agy)
+            }
+            .None => { assert false }
+        }
+        dir.close()?
+    }
+}
+
+// Rust: past_what_it_keeps_only_updates_are_left_out_and_the_next_connection_is_told
+test "past what it keeps only updates are left out and the next connection is told" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gr")?
+        let agy = gasho.acp.fake.start_agy()
+        match bench("${dir.path()}/relays", agy, .Serving) {
+            .Some(b) => {
+                b.relays.keeping(300)
+                match open_in(b.relays, dir.path()) {
+                    .Some(r) => {
+                        let Opened { name, conn, ear: first, session } = move r
+                        prompt(conn.rpc, session, "区切り権限")
+                        assert received_prompt(agy, session, "区切り権限")
+                        assert heard_text(mut first, "書きはじめ。")
+                        detach_end(move conn)
+                        first.close()
+                        for i in 0..50 {
+                            let n = if i < 10 { "0$i" } else { "$i" }
+                            agy.say(session, "出力$n。")
+                        }
+                        agy.let_go()
+                        let end = gasho.testhost.now_ms() + 5000
+                        while agy.asked() != 1 && gasho.testhost.now_ms() < end { gasho.testhost.sleep_ms(5) }
+                        assert agy.asked() == 1
+
+                        let e = ear()
+                        match attached_to(b.relays, name, e) {
+                            .Some(a) => {
+                                let (conn, hello, adopted, reading) = a.split()
+                                assert hello.lost
+                                let answer = take_adopted(move adopted, number_of_prompt(hello))
+                                reading.go()
+                                // The permission is kept, and so is the answer to the prompt: the turn ends.
+                                assert heard_request(mut e)
+                                conn.rpc.respond(gasho.json.text("1"), parsed_value("{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"allow\"}}"))
+                                match move answer {
+                                    .Some(w) => { assert stop_reason(move w) == "end_turn" }
+                                    .None => { assert false }
+                                }
+                                let said = e.written()
+                                assert said.contains("出力00。")
+                                assert !said.contains("出力49。")
+                                // Told once.
+                                detach_end(move conn)
+                                let after = ear()
+                                match attached_to(b.relays, name, after) {
+                                    .Some(a) => {
+                                        let (conn, hello, adopted, reading) = a.split()
+                                        assert !hello.lost
+                                        drop_adopted_rest(move adopted)
+                                        reading.go()
+                                        conn.rpc.close()
+                                        conn_end(move conn)
+                                    }
+                                    .None => { assert false }
+                                }
+                                after.close()
+                            }
+                            .None => { assert false }
+                        }
+                        e.close()
+                    }
+                    .None => { assert false }
+                }
+                b.end(move agy)
+            }
+            .None => { assert false }
+        }
+        dir.close()?
+    }
+}
+
+// Rust: a_close_ends_the_agent_and_the_relay_and_an_agent_that_ends_ends_its_relay
+test "a close ends the agent and the relay and an agent that ends ends its relay" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gr")?
+        let agy = gasho.acp.fake.start_agy()
+        let rdir = "${dir.path()}/relays"
+        match bench(rdir, agy, .Serving) {
+            .Some(b) => {
+                match open_in(b.relays, dir.path()) {
+                    .Some(r) => {
+                        let socket = "$rdir/${r.name}.sock"
+                        r.conn.rpc.close()
+                        assert exists_within(socket, false)
+                        let end = gasho.testhost.now_ms() + 5000
+                        while agy.running() != 0 && gasho.testhost.now_ms() < end { gasho.testhost.sleep_ms(5) }
+                        assert agy.running() == 0
+                        assert b.relays.names().len() == 0
+                        r.end()
+                    }
+                    .None => { assert false }
+                }
+                match open_in(b.relays, dir.path()) {
+                    .Some(r) => {
+                        let Opened { name, conn, ear: first, session: _ } = move r
+                        let socket = "$rdir/$name.sock"
+                        agy.end_latest()
+                        let end = gasho.testhost.now_ms() + 5000
+                        while !first.closed() && gasho.testhost.now_ms() < end { gasho.testhost.sleep_ms(5) }
+                        assert first.closed()
+                        assert exists_within(socket, false)
+                        assert b.relays.names().len() == 0
+                        let e = ear()
+                        match b.relays.attach("Antigravity", name, e.sink()) {
+                            .Ok(a) => {
+                                let (conn, _, adopted, reading) = a.split()
+                                drop_adopted_rest(move adopted)
+                                reading.go()
+                                conn.rpc.close()
+                                conn_end(move conn)
+                                assert false
+                            }
+                            .Err(why) => {
+                                let gone = match why { .Gone => true, _ => false }
+                                assert gone
+                            }
+                        }
+                        e.close()
+                        conn.rpc.close()
+                        conn_end(move conn)
+                        first.close()
+                    }
+                    .None => { assert false }
+                }
+                b.end(move agy)
+            }
+            .None => { assert false }
+        }
+        dir.close()?
+    }
+}
+
+/// The files in a folder.
+priv fn files_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    match try { std.sys.Fs.list(dir)? } {
+        .Ok(entries) => {
+            for e in entries { out.push(e.name.clone()) }
+        }
+        .Err(_) => {}
+    }
+    out
+}
+
+// 4rtofl/Gasho.Daemon#445: gasho-daemon runs the agent as its own child then, and must not leave another running.
+// Rust: a_relay_that_does_not_answer_is_told_to_close_which_ends_its_agent_and_its_files_are_removed
+test "a relay that does not answer is told to close which ends its agent and its files are removed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gr")?
+        let agy = gasho.acp.fake.start_agy()
+        let rdir = "${dir.path()}/relays"
+        match bench(rdir, agy, .Silent) {
+            .Some(b) => {
+                b.relays.waiting(10000, 500, 500)
+                let e = ear()
+                match b.relays.start("Antigravity", agent_in(dir.path()), e.sink()) {
+                    .Ok(s) => {
+                        let (_, conn) = s.split()
+                        conn.rpc.close()
+                        conn_end(move conn)
+                        assert false
+                    }
+                    .Err(why) => { assert why == "中継が答えませんでした。" }
+                }
+                let end = gasho.testhost.now_ms() + 5000
+                while agy.running() != 0 && gasho.testhost.now_ms() < end { gasho.testhost.sleep_ms(5) }
+                assert agy.running() == 0
+                assert files_in(rdir).len() == 0
+                e.close()
+                b.end(move agy)
+            }
+            .None => { assert false }
+        }
+        dir.close()?
+    }
+}
+
+// Rust: a_relay_that_does_not_even_read_that_it_is_to_close_is_killed_with_its_agent
+test "a relay that does not even read that it is to close is killed with its agent" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gr")?
+        let agy = gasho.acp.fake.start_agy()
+        let rdir = "${dir.path()}/relays"
+        let pids = "${dir.path()}/pids"
+        // In place of the relay, a process that runs another (the agent) and never reads the socket, which the host
+        // opens.
+        let script = "sleep 600 & echo $$$$ $$! . > '$pids'; wait"
+        match bench(rdir, agy, .Script(["/bin/sh".clone(), "-c".clone(), script])) {
+            .Some(b) => {
+                b.relays.waiting(10000, 500, 500)
+                let e = ear()
+                match b.relays.start("Antigravity", agent_in(dir.path()), e.sink()) {
+                    .Ok(s) => {
+                        let (_, conn) = s.split()
+                        conn.rpc.close()
+                        conn_end(move conn)
+                        assert false
+                    }
+                    .Err(why) => { assert why == "中継が答えませんでした。" }
+                }
+                let written: Vec<i64> = []
+                for w in gasho.js.trim(gasho.fsx.read_text(pids) ?? "".clone()).split(" ") {
+                    let n: Option<i64> = try std.num.parse_i64(w.clone())
+                    if n is .Some(pid) { written.push(pid) }
+                }
+                assert written.len() == 2
+                let left: Vec<i64> = []
+                for pid in written {
+                    let end = gasho.testhost.now_ms() + 5000
+                    while gasho.testhost.alive(pid) && gasho.testhost.now_ms() < end { gasho.testhost.sleep_ms(20) }
+                    if gasho.testhost.alive(pid) { left.push(pid) }
+                }
+                // Before anything that may fail: none is left by this test.
+                for pid in left { let _ = gasho.c.C.kill(pid.to_i32(), 9i32) }
+                assert left.len() == 0
+                assert files_in(rdir).len() == 0
+                e.close()
+                b.end(move agy)
+            }
+            .None => { assert false }
+        }
+        dir.close()?
+    }
+}
+
+// Rust: a_relay_says_its_version_and_one_that_speaks_another_protocol_is_told_apart_and_can_still_be_stopped
+test "a relay says its version and one that speaks another protocol is told apart and can still be stopped" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gr")?
+        let agy = gasho.acp.fake.start_agy()
+        match bench("${dir.path()}/relays", agy, .Serving) {
+            .Some(b) => {
+                // A relay of an older version that speaks the same protocol: attached to.
+                let e = ear()
+                match b.relays.start("Antigravity", agent_in(dir.path()), e.sink()) {
+                    .Ok(s) => {
+                        let (name, conn) = s.split()
+                        detach_end(move conn)
+                        let again = ear()
+                        match attached_to(b.relays, name, again) {
+                            .Some(a) => {
+                                let (conn, hello, adopted, reading) = a.split()
+                                assert hello.version == "1.0.0"
+                                drop_adopted_rest(move adopted)
+                                reading.go()
+                                detach_end(move conn)
+                            }
+                            .None => { assert false }
+                        }
+                        again.close()
+
+                        // One of a protocol this version does not speak: told apart, and stopped by the close every
+                        // version takes.
+                        gasho.c.C.counter_set(b.protocol, PROTOCOL + 98)
+                        let other = ear()
+                        match b.relays.start("Antigravity", agent_in(dir.path()), other.sink()) {
+                            .Ok(s) => {
+                                let (second, conn) = s.split()
+                                let told = ear()
+                                match b.relays.attach("Antigravity", second, told.sink()) {
+                                    .Ok(a) => {
+                                        let (c, _, adopted, reading) = a.split()
+                                        drop_adopted_rest(move adopted)
+                                        reading.go()
+                                        c.rpc.close()
+                                        conn_end(move c)
+                                        assert false
+                                    }
+                                    .Err(why) => {
+                                        let version = match why { .Unsupported(h) => h.version.clone(), _ => "".clone() }
+                                        assert version == "9.0.0"
+                                    }
+                                }
+                                told.close()
+                                b.relays.stop(second)
+                                let end = gasho.testhost.now_ms() + 5000
+                                while b.relays.names().len() != 1 && gasho.testhost.now_ms() < end { gasho.testhost.sleep_ms(5) }
+                                let names = b.relays.names()
+                                assert names.len() == 1
+                                assert names[0] == name
+                                conn.rpc.close()
+                                conn_end(move conn)
+                            }
+                            .Err(_) => { assert false }
+                        }
+                        other.close()
+                        b.relays.stop(name)
+                    }
+                    .Err(_) => { assert false }
+                }
+                e.close()
+                b.end(move agy)
+            }
+            .None => { assert false }
+        }
+        dir.close()?
+    }
+}
+
+// Rust: a_relay_runs_from_the_folder_of_the_version_that_started_it_which_an_update_keeps
+// unported: that an update keeps the folder (self_update::versions_in, which the update work has).
+test "a relay runs from the folder of the version that started it" {
+    let program = "/home/me/.local/share/gasho/daemon/versions/1.4.0/gasho-daemon"
+    let config = "/home/me/.config/gasho/acp-relays/antigravity/r1.json"
+    let words = relay_command(program, config)
+    assert words.len() == 3
+    assert words[0] == program
+    assert words[1] == "acp-relay"
+    assert words[2] == config
+}
+
+// ---- the program (daemon/tests/acp_relay.rs) ----
+
+// In place of the agent, a shell script that answers initialize, and nothing else. What gasho-daemon says to the relay
+// is written here as it goes over the socket (protocol 1), so that a change of it is seen.
+const SH_AGENT: str = "while IFS= read -r line; do\n  case \"$$line\" in\n    *'\"method\":\"initialize\"'*)\n      id=$$(printf '%s\\n' \"$$line\" | sed 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/')\n      printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"sh\"}}}\\n' \"$$id\";;\n  esac\ndone\n"
+
+/// gasho-daemon as test.sh builds it (GASHO_TEST_DAEMON names another one, such as the Rust version's).
+priv fn daemon_program() -> str needs { std.sys.Fs, gasho.c.C } {
+    let named = gasho.c.env_non_empty("GASHO_TEST_DAEMON") ?? "out/test/gasho-daemon".clone()
+    match try { std.sys.Fs.resolve(named)? } {
+        .Ok(p) => p
+        .Err(_) => named
+    }
+}
+
+/// A relay of `bin args…`, started as gasho-daemon starts it; its process. "{agent}" in `args` is the script.
+priv fn program_relay(dir: str, name: str, bin: str, args: Vec<str>) -> i32 needs { std.sys.Fs, gasho.c.C } {
+    gasho.testhost.write_program("$dir/agent.sh", SH_AGENT)
+    let words: Vec<str> = []
+    for a in args { words.push(a.replace("{agent}", "$dir/agent.sh")) }
+    let cfg = RelayConfig {
+        name: name.clone(),
+        socket: "$dir/$name.sock",
+        kept: "$dir/$name.kept",
+        bin: bin.clone(),
+        args: words,
+        cwd: dir.clone(),
+        env: ["PATH=${gasho.c.env("PATH") ?? "".clone()}"],
+        keep: 1048576,
+    }
+    let config = "$dir/$name.json"
+    match try { gasho.terminals.write_private(config, cfg.write())? } {
+        .Ok(_) => {}
+        .Err(_) => {}
+    }
+    let env: Vec<str> = ["HOME=$dir", "XDG_CONFIG_HOME=$dir/config", "PATH=${gasho.c.env("PATH") ?? "".clone()}"]
+    gasho.testhost.start([daemon_program(), "acp-relay".clone(), config], env, -1i32).pid
+}
+
+priv fn connect_to(socket: str) -> i32 needs { std.sys.Clock, gasho.c.C } {
+    let end = gasho.testhost.now_ms() + 10000
+    while gasho.testhost.now_ms() < end {
+        let fd = gasho.c.C.unix_connect(std.bytes.of_str(socket), 1000u64)
+        if fd >= 0 { return fd.to_i32() }
+        gasho.testhost.sleep_ms(50)
+    }
+    -1i32
+}
+
+/// The next line from `fd` (what was read past it is in `rest`), within 10 s.
+priv fn read_line_of(fd: i32, mut rest: std.bytes.Bytes) -> gasho.json.Value needs { std.sys.Clock, gasho.c.C } {
+    let end = gasho.testhost.now_ms() + 10000
+    let buf = Vec.filled<u8>(65536, 0)
+    while gasho.testhost.now_ms() < end {
+        let bad = false
+        if next_line(mut rest, false, mut bad) is .Some(line) { return parsed_value(line) }
+        let fds: Vec<i32> = [fd]
+        let events: Vec<i32> = [gasho.tn.READ]
+        let _ = gasho.c.C.poll(fds, mut events, 100i64)
+        if events[0] == 0 { continue }
+        let n = gasho.c.C.fd_read(fd, mut buf)
+        if n <= 0 { break }
+        rest.push_bytes(buf[0..n.to_u64()])
+    }
+    gasho.json.Value.Null
+}
+
+priv fn write_line(fd: i32, line: str) needs { gasho.c.C } {
+    let _ = gasho.tn.write_all(fd, std.bytes.of_str("$line\n"))
+}
+
+priv fn ended_within(pid: i32) -> bool needs { std.sys.Clock, gasho.c.C } {
+    let end = gasho.testhost.now_ms() + 10000
+    while gasho.testhost.now_ms() < end {
+        if gasho.c.C.waitpid(pid, 0u8) != -2 { return true }
+        gasho.testhost.sleep_ms(20)
+    }
+    false
+}
+
+priv fn end_program(pid: i32) needs { gasho.c.C } {
+    if gasho.c.C.waitpid(pid, 0u8) == -2 {
+        let _ = gasho.c.C.kill(pid, 9i32)
+        let _ = gasho.c.C.waitpid(pid, 1u8)
+    }
+}
+
+const ATTACH_LINE: str = "{\"relay\":{\"op\":\"attach\",\"protocol\":1,\"version\":\"1.99.0\"}}"
+
+// Rust: a_relay_outlives_the_connection_of_its_gasho_daemon_keeps_the_answer_to_initialize_and_ends_when_closed
+test "a relay outlives the connection of its gasho-daemon keeps the answer to initialize and ends when closed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-relay-")?
+        let socket = "${dir.path()}/r1.sock"
+        let pid = program_relay(dir.path(), "r1", "/bin/sh", ["{agent}".clone()])
+        assert pid > 0
+        let c = connect_to(socket)
+        assert c >= 0
+        write_line(c, ATTACH_LINE)
+        let rest = std.bytes.Bytes.new()
+        let first = read_line_of(c, mut rest)
+        match first.get("relay") {
+            .Some(hello) => {
+                assert hello.i64_at("protocol") == .Some(1i64)
+                assert hello.str_at("version").is_some()
+                assert (hello.i64_at("pid") ?? 0i64) > 0
+                assert hello.get("initialize").is_some()
+                assert (match hello.get("initialize") { .Some(i) => i.is_null(), .None => false })
+                assert hello.i64_at("nextId") == .Some(1i64)
+            }
+            .None => { assert false }
+        }
+        assert mode_of(socket) == 600
+        write_line(c, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}")
+        let answer = read_line_of(c, mut rest)
+        assert answer.i64_at("id") == .Some(1i64)
+        match answer.get("result") {
+            .Some(r) => { assert (match r.get("agentInfo") { .Some(a) => a.str_at("name") == .Some("sh".clone()), .None => false }) }
+            .None => { assert false }
+        }
+        // gasho-daemon ends without a word (killed): the relay and its agent go on.
+        gasho.c.C.fd_close(c)
+        gasho.testhost.sleep_ms(200)
+        assert gasho.c.C.waitpid(pid, 0u8) == -2
+
+        let c = connect_to(socket)
+        write_line(c, ATTACH_LINE)
+        let rest = std.bytes.Bytes.new()
+        let second = read_line_of(c, mut rest)
+        match second.get("relay") {
+            .Some(hello) => {
+                assert (match hello.get("initialize") { .Some(i) => match i.get("agentInfo") { .Some(a) => a.str_at("name") == .Some("sh".clone()), .None => false }, .None => false })
+                assert hello.i64_at("nextId") == .Some(2i64)
+            }
+            .None => { assert false }
+        }
+        write_line(c, "{\"relay\":{\"op\":\"close\"}}")
+        assert ended_within(pid)
+        assert !gasho.fsx.lexists(socket)
+        assert !gasho.fsx.lexists("${dir.path()}/r1.json")
+        gasho.c.C.fd_close(c)
+        end_program(pid)
+        dir.close()?
+    }
+}
+
+// Rust: a_relay_whose_agent_ends_ends_too_and_takes_its_files_away
+test "a relay whose agent ends ends too and takes its files away" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-relay-")?
+        let socket = "${dir.path()}/r2.sock"
+        let pid = program_relay(dir.path(), "r2", "/bin/sh", ["-c".clone(), "sleep 1".clone()])
+        assert pid > 0
+        let c = connect_to(socket)
+        assert ended_within(pid)
+        assert !gasho.fsx.lexists(socket)
+        assert !gasho.fsx.lexists("${dir.path()}/r2.json")
+        if c >= 0 { gasho.c.C.fd_close(c) }
+        end_program(pid)
+        dir.close()?
+    }
+}

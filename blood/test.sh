@@ -18,6 +18,8 @@ mkdir -p out/test
 "$BLOOD" build gasho.terminalhost.main --release --offline -o out/test/gasho-terminal-host
 # The plugin host's tests run it (check, fd 3). Its hub part is GASHO_HUB_PROBE (and _2_1), named by what built it.
 "$BLOOD" build gasho.pluginhost.main --release --offline -o out/test/gasho-plugin-host
+# The relay's tests of the program run it (acp-relay).
+"$BLOOD" build gasho.daemon.main --release --offline -o out/test/gasho-daemon
 # The shells must not get what the tests' own environment has.
 export GASHO_TEST_LEAK=1
 # One test reads the time zone.

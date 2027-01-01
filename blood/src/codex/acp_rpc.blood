@@ -1,0 +1,854 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// A connection to an agent of the Agent Client Protocol (acp_rpc.rs): JSON-RPC 2.0, one message per line, over the
+// standard input and output of the agent's process, or over the socket of a relay (gasho.acp.relay). One thread owns
+// both descriptors: requests go to it over a channel, and their answers come back on a channel of their own. What the
+// agent says on its own goes to a channel the caller reads, in the order it says it, before any answer that follows.
+//
+// Closing a connection over a relay tells the relay to end the agent (`close`), and `detach` tells it to keep what the
+// agent says. One attached again takes over the requests the gasho-daemon before sent, by their numbers, and numbers
+// its own after them.
+
+namespace gasho.acp.rpc
+
+/// How long the process may take to end once its input is closed, before it is killed: agy ends in less than a second.
+const END_WAIT_MS: u64 = 3000
+/// How long a relay may take to send what it has before it lets the connection go (detach).
+const DETACH_WAIT_MS: u64 = 3000
+
+/// What a relay's connection is told to do, as a line of its own.
+pub const RELAY_CLOSE: str = "{\"relay\":{\"op\":\"close\"}}\n"
+pub const RELAY_DETACH: str = "{\"relay\":{\"op\":\"detach\"}}\n"
+
+/// What the agent says on its own.
+pub enum Incoming {
+    Notification { method: str, params: gasho.json.Value }
+    /// A request, to answer with `respond` or `respond_error`.
+    Request { id: gasho.json.Value, method: str, params: gasho.json.Value }
+    /// The connection ended (the process ended, or its output closed).
+    Closed
+}
+
+priv struct AcpAnswer {
+    result: Option<gasho.json.Value>
+    error: Option<gasho.codex.rpc.RpcError>
+}
+
+priv linear enum AcpCmd {
+    Request { method: str, params: gasho.json.Value, timeout_ms: u64, token: u64, after_ms: u64, reply: std.sync.Sink<AcpAnswer> }
+    /// A message to send as it is.
+    Send(str)
+    /// Stops writing, with a last line ("" for none): what waits for an answer is told the connection ended.
+    Shut(str)
+    /// The relay is told to go on without this gasho-daemon; what waits stays.
+    Detach
+    Cancel(u64)
+    Go
+}
+
+/// A handle of a connection; `share` gives another one, `release` gives one up.
+pub linear struct Rpc {
+    cmd: std.sync.Sink<AcpCmd>
+    /// The write end of the pipe that wakes the connection's thread.
+    wake: i32
+    /// 0 open, 1 writing stopped, 2 ended (gn_counter).
+    state: u64
+    /// Numbers for `canceller`.
+    tokens: u64
+    /// The agent's name, as the errors say it ("Antigravity").
+    name: str
+    /// Over the socket of a relay, not the agent's own input and output.
+    relayed: bool
+}
+
+/// A connection, and the thread that serves it: join it once it has ended.
+pub linear struct Conn {
+    pub rpc: Rpc
+    pub thread: std.sys.Thread<()>
+}
+
+pub fn Conn.split(move c: Conn) -> (Rpc, std.sys.Thread<()>) {
+    let Conn { rpc, thread } = move c
+    (move rpc, move thread)
+}
+
+/// Reading a connection, not begun yet: what is heard is not handled before `go`.
+pub linear struct Reading {
+    cmd: std.sync.Sink<AcpCmd>
+    wake: i32
+    state: u64
+}
+
+pub fn Reading.go(move r: Reading) needs { gasho.c.C } {
+    let Reading { cmd, wake, state } = move r
+    if gasho.c.C.counter_get(state) < 2 {
+        match cmd.try_send(AcpCmd.Go) {
+            .Ok(_) => {
+                let byte: Vec<u8> = [1]
+                let _ = gasho.c.C.write_fd(wake, byte)
+            }
+            .Err(e) => {
+                match move e {
+                    .Full { item } => release_acp_cmd(move item)
+                    .Closed { item } => release_acp_cmd(move item)
+                }
+            }
+        }
+    }
+    cmd.release()
+}
+
+/// Where the answer of a request comes.
+pub linear struct Waiting {
+    ch: std.sync.Channel<AcpAnswer>
+    lost: str
+}
+
+pub fn Waiting.wait(move w: Waiting) -> gasho.json.Value fails { gasho.codex.rpc.RpcError } {
+    let Waiting { ch, lost } = move w
+    let got = try ch.recv()
+    ch.close_drain({ move a => let _ = a })
+    match got {
+        .Ok(a) => {
+            if a.error is .Some(e) { fail e.clone() }
+            match a.result { .Some(v) => v.clone(), .None => gasho.json.Value.Null }
+        }
+        .Err(_) => { fail gasho.codex.rpc.closed(lost) }
+    }
+}
+
+/// The answer is not waited for.
+pub fn Waiting.forget(move w: Waiting) {
+    let Waiting { ch, lost: _ } = move w
+    ch.close_drain({ move a => let _ = a })
+}
+
+/// The answer to a request the gasho-daemon before sent, taken over (`over_relay`).
+pub linear struct Adopted {
+    pub id: u64
+    pub waiting: Waiting
+}
+
+pub fn Adopted.split(move a: Adopted) -> (u64, Waiting) {
+    let Adopted { id, waiting } = move a
+    (id, move waiting)
+}
+
+pub fn Rpc.share(r: Rpc) -> Rpc {
+    Rpc { cmd: r.cmd.share(), wake: r.wake, state: r.state, tokens: r.tokens, name: r.name.clone(), relayed: r.relayed }
+}
+
+pub fn Rpc.release(move r: Rpc) {
+    let Rpc { cmd, wake: _, state: _, tokens: _, name: _, relayed: _ } = move r
+    cmd.release()
+}
+
+pub fn Rpc.relayed(r: Rpc) -> bool { r.relayed }
+
+pub fn Rpc.open(r: Rpc) -> bool needs { gasho.c.C } {
+    gasho.c.C.counter_get(r.state) == 0
+}
+
+priv fn Rpc.lost_text(r: Rpc) -> str { "${r.name} との接続が切れました。" }
+
+priv fn release_acp_cmd(move c: AcpCmd) {
+    match move c {
+        .Request { method: _, params: _, timeout_ms: _, token: _, after_ms: _, reply } => {
+            reply.release()
+        }
+        .Send(_) => {}
+        .Shut(_) => {}
+        .Detach => {}
+        .Cancel(_) => {}
+        .Go => {}
+    }
+}
+
+/// Queues a command and wakes the thread; false once the thread has ended.
+priv fn Rpc.put(r: Rpc, move c: AcpCmd) -> bool needs { gasho.c.C } {
+    if gasho.c.C.counter_get(r.state) >= 2 {
+        release_acp_cmd(move c)
+        return false
+    }
+    match r.cmd.try_send(move c) {
+        .Ok(_) => {
+            let byte: Vec<u8> = [1]
+            let _ = gasho.c.C.write_fd(r.wake, byte)
+            true
+        }
+        .Err(e) => {
+            match move e {
+                .Full { item } => release_acp_cmd(move item)
+                .Closed { item } => release_acp_cmd(move item)
+            }
+            false
+        }
+    }
+}
+
+priv fn Rpc.begin_with(r: Rpc, method: str, move params: gasho.json.Value, timeout_ms: u64, token: u64, after_ms: u64) -> Waiting needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    if !r.open() { fail gasho.codex.rpc.closed(r.lost_text()) }
+    let ch = std.sync.Channel.unbounded<AcpAnswer>()
+    let sink = ch.sink()
+    if !r.put(AcpCmd.Request { method: method.clone(), params: move params, timeout_ms: timeout_ms, token: token, after_ms: after_ms, reply: move sink }) {
+        ch.close_drain({ move a => let _ = a })
+        fail gasho.codex.rpc.closed(r.lost_text())
+    }
+    Waiting { ch: move ch, lost: r.lost_text() }
+}
+
+/// Sends a request: where its answer comes.
+pub fn Rpc.begin(r: Rpc, method: str, move params: gasho.json.Value) -> Waiting needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    r.begin_with(method, move params, 0, 0, 0)?
+}
+
+/// Sends a request; waits for its answer `timeout_ms` at most (0: for ever, a turn takes as long as it takes).
+pub fn Rpc.request(r: Rpc, method: str, move params: gasho.json.Value, timeout_ms: u64) -> gasho.json.Value needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let w = r.begin_with(method, move params, timeout_ms, 0, 0)?
+    w.wait()?
+}
+
+/// A number that `cancel` takes, for one request of `request_cancellable`.
+pub fn Rpc.canceller(r: Rpc) -> u64 needs { gasho.c.C } {
+    let n = gasho.c.C.counter_get(r.tokens) + 1
+    gasho.c.C.counter_set(r.tokens, n)
+    n
+}
+
+/// Sends a request that waits for the person (codex-acp's authenticate), until `cancel(token)` is called: the agent is
+/// then told to give it up (`$$/cancel_request`, ACP's), and its answer is waited for `after_ms` at most.
+pub fn Rpc.request_cancellable(r: Rpc, method: str, move params: gasho.json.Value, token: u64, after_ms: u64) -> gasho.json.Value needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let w = r.begin_with(method, move params, 0, token, after_ms)?
+    w.wait()?
+}
+
+pub fn Rpc.cancel(r: Rpc, token: u64) needs { gasho.c.C } {
+    let _ = r.put(AcpCmd.Cancel(token))
+}
+
+priv fn Rpc.send_message(r: Rpc, move message: gasho.json.Value) needs { gasho.c.C } {
+    if !r.open() { return }
+    let _ = r.put(AcpCmd.Send("${gasho.json.write(message)}\n"))
+}
+
+priv fn jsonrpc_new() -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("jsonrpc", "2.0")
+    o
+}
+
+pub fn Rpc.notify(r: Rpc, method: str, move params: gasho.json.Value) needs { gasho.c.C } {
+    let o = jsonrpc_new()
+    o.set_str("method", method)
+    o.set("params", move params)
+    r.send_message(move o)
+}
+
+pub fn Rpc.respond(r: Rpc, id: gasho.json.Value, move result: gasho.json.Value) needs { gasho.c.C } {
+    let o = jsonrpc_new()
+    o.set("id", id.clone())
+    o.set("result", move result)
+    r.send_message(move o)
+}
+
+pub fn Rpc.respond_error(r: Rpc, id: gasho.json.Value, code: i64, message: str) needs { gasho.c.C } {
+    let e = gasho.json.object_new()
+    e.set("code", gasho.json.num(code))
+    e.set_str("message", message)
+    let o = jsonrpc_new()
+    o.set("id", id.clone())
+    o.set("error", move e)
+    r.send_message(move o)
+}
+
+/// Closes the agent's input, which ends `agy acp` (over a relay, tells the relay to end it); what waits for an answer is
+/// told the connection ended.
+pub fn Rpc.close(r: Rpc) needs { gasho.c.C } {
+    if gasho.c.C.counter_get(r.state) != 0 { return }
+    gasho.c.C.counter_set(r.state, 1)
+    let last = if r.relayed { RELAY_CLOSE.clone() } else { "".clone() }
+    let _ = r.put(AcpCmd.Shut(last))
+}
+
+/// Lets the relay go on without this gasho-daemon (it ends, to start again): the relay sends what it has, then keeps
+/// what the agent says for the next one. Waits until the connection has ended (DETACH_WAIT_MS at most). Nothing of a
+/// connection that is not over a relay.
+pub fn Rpc.detach(r: Rpc) needs { gasho.c.C, std.sys.Clock } {
+    if !r.relayed { return }
+    if gasho.c.C.counter_get(r.state) == 0 {
+        gasho.c.C.counter_set(r.state, 1)
+        let _ = r.put(AcpCmd.Detach)
+    }
+    let end = std.sys.Clock.now() + DETACH_WAIT_MS * 1000000
+    while gasho.c.C.counter_get(r.state) < 2 && std.sys.Clock.now() < end {
+        let none: Vec<i32> = []
+        let events: Vec<i32> = []
+        let _ = gasho.c.C.poll(none, mut events, 5i64)
+    }
+}
+
+/// A connection that is closed unless kept: one given up on does not leave the agent's process running.
+pub linear struct CloseOnDrop {
+    rpc: Rpc
+}
+
+pub fn CloseOnDrop.new(rpc: Rpc) -> CloseOnDrop { CloseOnDrop { rpc: rpc.share() } }
+
+/// Keeps the connection open.
+pub fn CloseOnDrop.keep(move c: CloseOnDrop) {
+    let CloseOnDrop { rpc } = move c
+    rpc.release()
+}
+
+pub fn CloseOnDrop.give_up(move c: CloseOnDrop) needs { gasho.c.C } {
+    let CloseOnDrop { rpc } = move c
+    rpc.close()
+    rpc.release()
+}
+
+// ---- starting ----
+
+/// A program started with pipes to its stdin and from its stdout, its stderr thrown away.
+pub struct Piped {
+    pub pid: i32
+    pub stdin: i32
+    pub stdout: i32
+}
+
+/// Starts `bin args…` in `cwd` with `env` ("NAME=value") only. Err: -errno.
+pub fn spawn_piped(bin: str, args: Vec<str>, cwd: str, env: Vec<str>) -> Result<Piped, i64> needs { gasho.c.C, std.sys.Fs } {
+    // A folder that is not there is not found, as Command::spawn tells it.
+    if !gasho.fsx.is_dir(cwd) { return .Err(-2i64) }
+    let all: Vec<str> = [bin.clone()]
+    for a in args { all.push(a.clone()) }
+    let spec = gasho.tn.Spec { cwd: cwd.clone(), failed: "".clone(), paths: gasho.tn.candidates(bin, env), args: all, env: env.clone() }
+    let bytes = match try spec.encode() { .Ok(b) => b, .Err(_) => { return .Err(-22i64) } }
+    let input = gasho.c.C.pipe()
+    if input < 0 { return .Err(input) }
+    let output = gasho.c.C.pipe()
+    let in_read = (input & 0xffffffff).to_i32()
+    let in_write = (input >> 32).to_i32()
+    if output < 0 {
+        gasho.c.C.fd_close(in_read)
+        gasho.c.C.fd_close(in_write)
+        return .Err(output)
+    }
+    let out_read = (output & 0xffffffff).to_i32()
+    let out_write = (output >> 32).to_i32()
+    let pid = gasho.c.C.spawn(bytes, in_read, out_write, -1i32, 0u8)
+    gasho.c.C.fd_close(in_read)
+    gasho.c.C.fd_close(out_write)
+    if pid < 0 {
+        gasho.c.C.fd_close(in_write)
+        gasho.c.C.fd_close(out_read)
+        return .Err(pid)
+    }
+    .Ok(Piped { pid: pid.to_i32(), stdin: in_write, stdout: out_read })
+}
+
+pub struct SpawnFailed {
+    pub message: str
+}
+
+/// Starts `bin args…` in `cwd` with `env` only, and speaks ACP over its standard input and output. What it writes on its
+/// standard error is not read: agy logs there. The process ends when the connection is closed (its input closes), or is
+/// killed after END_WAIT_MS.
+pub fn spawn(name: str, bin: str, args: Vec<str>, cwd: str, env: Vec<str>, move hear: std.sync.Sink<Incoming>) -> Conn needs { std.sys.Threads, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } fails { SpawnFailed } {
+    match spawn_piped(bin, args, cwd, env) {
+        .Ok(p) => {
+            match try start(name, p.stdout, p.stdin, p.pid, false, 1, Vec.new(), std.bytes.Bytes.new(), move hear, true) {
+                .Ok(c) => move c
+                .Err(e) => { fail SpawnFailed { message: "$bin の入出力を開けませんでした。" } }
+            }
+        }
+        .Err(code) => {
+            hear.release()
+            if code == -2 { fail SpawnFailed { message: "$bin が見つかりません。" } }
+            fail SpawnFailed { message: "$bin を起動できませんでした：${gasho.tn.os_error(code)}" }
+        }
+    }
+}
+
+pub struct NoThread {
+    pub message: str
+}
+
+/// Speaks ACP over the descriptors `read` and `write` (closed by the connection).
+pub fn over(name: str, read: i32, write: i32, move hear: std.sync.Sink<Incoming>) -> Conn needs { std.sys.Threads, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } fails { NoThread } {
+    start(name, read, write, -1i32, false, 1, Vec.new(), std.bytes.Bytes.new(), move hear, true)?
+}
+
+/// A connection over a relay just attached to.
+pub linear struct Relayed {
+    pub conn: Conn
+    pub adopted: Vec<Adopted>
+    pub reading: Reading
+}
+
+pub fn Relayed.split(move r: Relayed) -> (Conn, Vec<Adopted>, Reading) {
+    let Relayed { conn, adopted, reading } = move r
+    (move conn, move adopted, move reading)
+}
+
+/// Speaks ACP over a relay's socket `fd`, once the relay has said what it keeps (`leftover`: what was read past its
+/// first line): the requests numbered from `next_id` on, and `inflight` (the numbers of those the gasho-daemon before
+/// sent, not answered yet) taken over. Nothing is read before `Reading.go`.
+pub fn over_relay(name: str, fd: i32, move leftover: std.bytes.Bytes, move hear: std.sync.Sink<Incoming>, next_id: u64, inflight: Vec<u64>) -> Relayed needs { std.sys.Threads, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } fails { NoThread } {
+    let pending: Vec<AcpPending> = Vec.new()
+    let adopted: Vec<Adopted> = Vec.new()
+    for id in inflight {
+        let ch = std.sync.Channel.unbounded<AcpAnswer>()
+        let sink = ch.sink()
+        pending.push(AcpPending { id: id, method: "".clone(), due: 0, token: 0, after_ms: 0, reply: move sink })
+        adopted.push(Adopted { id: id, waiting: Waiting { ch: move ch, lost: "$name との接続が切れました。" } })
+    }
+    match try start(name, fd, fd, -1i32, true, if next_id > 1 { next_id } else { 1u64 }, move pending, move leftover, move hear, false) {
+        .Ok(conn) => {
+            let reading = Reading { cmd: conn.rpc.cmd.share(), wake: conn.rpc.wake, state: conn.rpc.state }
+            Relayed { conn: move conn, adopted: move adopted, reading: move reading }
+        }
+        .Err(e) => {
+            drop_adopted(move adopted)
+            fail e
+        }
+    }
+}
+
+priv fn drop_adopted(move v: Vec<Adopted>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move a =>
+            let Adopted { id: _, waiting } = move a
+            waiting.forget()
+        })
+    }
+}
+
+// ---- the thread ----
+
+priv struct AcpPending {
+    id: u64
+    method: str
+    /// std.sys.Clock.now() past which it has no answer; 0: never.
+    due: u64
+    token: u64
+    after_ms: u64
+    reply: std.sync.Sink<AcpAnswer>
+}
+
+priv linear struct AcpStart {
+    read: i32
+    write: i32
+    /// The agent's process, -1 when it is not this connection's.
+    child: i32
+    relayed: bool
+    next_id: u64
+    waiting: Vec<AcpPending>
+    inbuf: std.bytes.Bytes
+    going: bool
+    hear: std.sync.Sink<Incoming>
+    cmd: std.sync.Channel<AcpCmd>
+    wake_read: i32
+    wake_write: i32
+    state: u64
+    name: str
+}
+
+priv fn start(name: str, read: i32, write: i32, child: i32, relayed: bool, next_id: u64, move waiting: Vec<AcpPending>, move inbuf: std.bytes.Bytes, move hear: std.sync.Sink<Incoming>, going: bool) -> Conn needs { std.sys.Threads, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, gasho.c.C } fails { NoThread } {
+    let pipe = gasho.c.C.pipe()
+    if pipe < 0 {
+        drop_pending_acp(move waiting)
+        hear.release()
+        fail NoThread { message: "no pipe" }
+    }
+    let wake_read = (pipe & 0xffffffff).to_i32()
+    let wake_write = (pipe >> 32).to_i32()
+    gasho.c.C.fd_nonblock(wake_read, 1)
+    gasho.c.C.fd_nonblock(read, 1)
+    gasho.c.C.fd_nonblock(write, 1)
+    let ch = std.sync.Channel.unbounded<AcpCmd>()
+    let sink = ch.sink()
+    let state = gasho.c.C.counter_new(0)
+    let tokens = gasho.c.C.counter_new(0)
+    let rpc = Rpc { cmd: move sink, wake: wake_write, state: state, tokens: tokens, name: name.clone(), relayed: relayed }
+    let arg = AcpStart { read: read, write: write, child: child, relayed: relayed, next_id: next_id, waiting: move waiting, inbuf: move inbuf, going: going, hear: move hear, cmd: move ch, wake_read: wake_read, wake_write: wake_write, state: state, name: name.clone() }
+    match std.sys.Thread.spawn(move arg, std.sys.Thread.Options {}, run_acp) {
+        .Ok(t) => Conn { rpc: move rpc, thread: move t }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            lost_acp(move arg)
+            rpc.release()
+            fail NoThread { message: "no thread" }
+        }
+    }
+}
+
+priv fn lost_acp(move s: AcpStart) needs { gasho.c.C } {
+    let AcpStart { read, write, child: _, relayed: _, next_id: _, waiting, inbuf: _, going: _, hear, cmd, wake_read, wake_write, state: _, name: _ } = move s
+    gasho.c.C.fd_close(read)
+    if write != read { gasho.c.C.fd_close(write) }
+    gasho.c.C.fd_close(wake_read)
+    gasho.c.C.fd_close(wake_write)
+    drop_pending_acp(move waiting)
+    hear.release()
+    cmd.close_drain({ move c => release_acp_cmd(move c) })
+}
+
+priv fn drop_pending_acp(move v: Vec<AcpPending>) {
+    match v.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move p =>
+            let AcpPending { id: _, method: _, due: _, token: _, after_ms: _, reply } = move p
+            reply.release()
+        })
+    }
+}
+
+priv fn answer_acp(move reply: std.sync.Sink<AcpAnswer>, move a: AcpAnswer) {
+    match reply.try_send(move a) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+    reply.release()
+}
+
+priv fn hear_acp(hear: std.sync.Sink<Incoming>, move what: Incoming) {
+    match hear.try_send(move what) {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+}
+
+priv fn fail_waiting(mut waiting: Vec<AcpPending>, name: str) {
+    while waiting.try_pop() is .Some(p) {
+        let AcpPending { id: _, method: _, due: _, token: _, after_ms: _, reply } = move p
+        answer_acp(move reply, AcpAnswer { result: .None, error: .Some(gasho.codex.rpc.closed("$name との接続が切れました。")) })
+    }
+}
+
+/// What the thread keeps while it serves.
+priv struct Serving {
+    read: i32
+    /// -1 once the agent's input is closed.
+    write: i32
+    child: i32
+    relayed: bool
+    next_id: u64
+    inbuf: std.bytes.Bytes
+    out: std.bytes.Bytes
+    sent: u64
+    /// Nothing more is queued: the write side closes once `out` is written.
+    shut: bool
+    going: bool
+    /// When the process is killed if it still runs; 0 while its input is open.
+    kill_at: u64
+    /// Cancels that came before their request.
+    cancelled: Vec<u64>
+}
+
+priv fn run_acp(move s: AcpStart) needs { std.sys.Clock, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let AcpStart { read, write, child, relayed, next_id, waiting, inbuf, going, hear, cmd, wake_read, wake_write, state, name } = move s
+    let v = Serving { read: read, write: write, child: child, relayed: relayed, next_id: next_id, inbuf: move inbuf, out: std.bytes.Bytes.new(), sent: 0, shut: false, going: going, kill_at: 0, cancelled: Vec.new() }
+    serve_acp(mut v, mut waiting, hear, cmd, wake_read, name)
+    // Not a close: a relay that let this connection go (another gasho-daemon attached) goes on.
+    v.shut = true
+    gasho.c.C.counter_set(state, 2)
+    fail_waiting(mut waiting, name)
+    close_write(mut v)
+    gasho.c.C.fd_close(v.read)
+    hear_acp(hear, Incoming.Closed)
+    reap_agent(mut v)
+    hear.release()
+    cmd.close_drain({ move c => drop_late_cmd(move c, name) })
+    gasho.c.C.fd_close(wake_read)
+    gasho.c.C.fd_close(wake_write)
+    drop_pending_acp(move waiting)
+}
+
+priv fn drop_late_cmd(move c: AcpCmd, name: str) {
+    match move c {
+        .Request { method: _, params: _, timeout_ms: _, token: _, after_ms: _, reply } => {
+            answer_acp(move reply, AcpAnswer { result: .None, error: .Some(gasho.codex.rpc.closed("$name との接続が切れました。")) })
+        }
+        .Send(_) => {}
+        .Shut(_) => {}
+        .Detach => {}
+        .Cancel(_) => {}
+        .Go => {}
+    }
+}
+
+priv fn close_write(mut v: Serving) needs { std.sys.Clock, gasho.c.C } {
+    if v.write < 0 { return }
+    if v.write == v.read {
+        gasho.c.C.shutdown_write(v.write)
+    } else {
+        gasho.c.C.fd_close(v.write)
+    }
+    v.write = -1i32
+    v.out.clear()
+    v.sent = 0
+    v.kill_at = std.sys.Clock.now() + END_WAIT_MS * 1000000
+}
+
+/// Kills the process if it still runs after END_WAIT_MS since its input closed.
+priv fn reap_agent(mut v: Serving) needs { std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    if v.child < 0 { return }
+    let until = if v.kill_at != 0 { v.kill_at } else { std.sys.Clock.now() + END_WAIT_MS * 1000000 }
+    while gasho.c.C.waitpid(v.child, 0u8) == -2 {
+        if std.sys.Clock.now() >= until {
+            gasho.util.log("the agent's process did not end once its input was closed; killing it")
+            let _ = gasho.c.C.kill(v.child, 9i32)
+            let _ = gasho.c.C.waitpid(v.child, 1u8)
+            break
+        }
+        let none: Vec<i32> = []
+        let events: Vec<i32> = []
+        let _ = gasho.c.C.poll(none, mut events, 10i64)
+    }
+    v.child = -1i32
+}
+
+priv fn push_out(mut v: Serving, text: str) {
+    if v.write < 0 { return }
+    v.out.push_str(text)
+}
+
+priv fn flush_out(mut v: Serving) needs { std.sys.Clock, gasho.c.C } {
+    while v.write >= 0 && v.sent < v.out.len() {
+        let n = gasho.c.C.fd_write(v.write, v.out.view_of()[v.sent..v.out.len()])
+        if n > 0 {
+            v.sent += n.to_u64()
+        } else if gasho.tn.is_would_block(n) {
+            return
+        } else {
+            // The agent no longer reads: nothing more is written.
+            close_write(mut v)
+            return
+        }
+    }
+    if v.sent >= v.out.len() {
+        v.out.clear()
+        v.sent = 0
+        if v.shut { close_write(mut v) }
+    }
+}
+
+priv fn take_commands(mut v: Serving, mut waiting: Vec<AcpPending>, cmd: std.sync.Channel<AcpCmd>, name: str) needs { std.sys.Clock, gasho.c.C } {
+    loop {
+        let c = match cmd.try_recv() { .Ok(c) => c, .Err(_) => break }
+        match move c {
+            .Request { method, params, timeout_ms, token, after_ms, reply } => {
+                if v.shut {
+                    answer_acp(move reply, AcpAnswer { result: .None, error: .Some(gasho.codex.rpc.closed("$name との接続が切れました。")) })
+                    continue
+                }
+                let id = v.next_id
+                v.next_id += 1
+                let o = jsonrpc_new()
+                o.set("id", gasho.json.num(id.to_i64()))
+                o.set_str("method", method)
+                o.set("params", move params)
+                push_out(mut v, "${gasho.json.write(o)}\n")
+                let due = if timeout_ms == 0 { 0u64 } else { std.sys.Clock.now() + timeout_ms * 1000000 }
+                waiting.push(AcpPending { id: id, method: move method, due: due, token: token, after_ms: after_ms, reply: move reply })
+                if token != 0 && v.cancelled.contains(token) { cancel_pending(mut v, mut waiting, token) }
+            }
+            .Send(text) => {
+                if !v.shut { push_out(mut v, text) }
+            }
+            .Shut(last) => {
+                if !v.shut {
+                    push_out(mut v, last)
+                    v.shut = true
+                }
+                fail_waiting(mut waiting, name)
+                // A connection closed before it is read still ends.
+                v.going = true
+            }
+            .Detach => {
+                if !v.shut {
+                    push_out(mut v, RELAY_DETACH)
+                    v.shut = true
+                }
+            }
+            .Cancel(token) => {
+                v.cancelled.push(token)
+                cancel_pending(mut v, mut waiting, token)
+            }
+            .Go => { v.going = true }
+        }
+    }
+}
+
+priv fn cancel_pending(mut v: Serving, mut waiting: Vec<AcpPending>, token: u64) needs { std.sys.Clock } {
+    for i in 0..waiting.len() {
+        if waiting[i].token == token {
+            let params = gasho.json.object_new()
+            params.set("requestId", gasho.json.num(waiting[i].id.to_i64()))
+            let o = jsonrpc_new()
+            o.set_str("method", "$$/cancel_request")
+            o.set("params", move params)
+            push_out(mut v, "${gasho.json.write(o)}\n")
+            waiting[i].due = std.sys.Clock.now() + waiting[i].after_ms * 1000000
+        }
+    }
+}
+
+priv fn time_out_acp(mut waiting: Vec<AcpPending>, cancelled: Vec<u64>, name: str) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let i: u64 = 0
+    while i < waiting.len() {
+        if waiting[i].due != 0 && waiting[i].due <= now {
+            let p = match try waiting.remove(i) { .Ok(p) => p, .Err(_) => { break } }
+            let AcpPending { id: _, method, due: _, token, after_ms: _, reply } = move p
+            let text = if token != 0 && cancelled.contains(token) {
+                "$name が $method の取り消しに答えませんでした。"
+            } else {
+                "$name が $method に答えませんでした。"
+            }
+            answer_acp(move reply, AcpAnswer { result: .None, error: .Some(gasho.codex.rpc.other(text)) })
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn serve_acp(mut v: Serving, mut waiting: Vec<AcpPending>, hear: std.sync.Sink<Incoming>, cmd: std.sync.Channel<AcpCmd>, wake_read: i32, name: str) needs { std.sys.Clock, std.sys.Stdio, std.sys.Process, gasho.c.C } {
+    let buf = Vec.filled<u8>(65536, 0)
+    loop {
+        take_commands(mut v, mut waiting, cmd, name)
+        flush_out(mut v)
+        if v.going && !lines_of(mut v, mut waiting, hear, name, false) { return }
+        time_out_acp(mut waiting, v.cancelled, name)
+        let now = std.sys.Clock.now()
+        if v.kill_at != 0 && now >= v.kill_at && v.child >= 0 {
+            if gasho.c.C.waitpid(v.child, 0u8) == -2 {
+                gasho.util.log("the agent's process did not end once its input was closed; killing it")
+                let _ = gasho.c.C.kill(v.child, 9i32)
+                let _ = gasho.c.C.waitpid(v.child, 1u8)
+            }
+            v.child = -1i32
+        }
+        let next: u64 = 0
+        for p in waiting {
+            if p.due != 0 && (next == 0 || p.due < next) { next = p.due }
+        }
+        if v.kill_at != 0 && v.child >= 0 && (next == 0 || v.kill_at < next) { next = v.kill_at }
+        let timeout: i64 = if next == 0 {
+            -1i64
+        } else if next <= now {
+            0i64
+        } else {
+            ((next - now) / 1000000 + 1).to_i64()
+        }
+        let writing = v.write >= 0 && v.sent < v.out.len()
+        let reading = v.going
+        let fds: Vec<i32> = [wake_read, if reading { v.read } else { -1i32 }, if writing { v.write } else { -1i32 }]
+        let events: Vec<i32> = [gasho.tn.READ, gasho.tn.READ, gasho.tn.WRITE]
+        if gasho.c.C.poll(fds, mut events, timeout) < 0 { return }
+        if events[0] != 0 {
+            while gasho.c.C.fd_read(wake_read, mut buf) >= 65536 {}
+        }
+        if reading && events[1] != 0 {
+            let n = gasho.c.C.fd_read(v.read, mut buf)
+            if n > 0 {
+                v.inbuf.push_bytes(buf[0..n.to_u64()])
+            } else if !gasho.tn.is_would_block(n) {
+                // The end: what is left without a newline is a line too.
+                let _ = lines_of(mut v, mut waiting, hear, name, true)
+                return
+            }
+        }
+    }
+}
+
+/// Handles the whole lines of `inbuf` (and with `rest`, what is left); false when one is not UTF-8, which ends the
+/// connection as tokio's lines() does.
+priv fn lines_of(mut v: Serving, mut waiting: Vec<AcpPending>, hear: std.sync.Sink<Incoming>, name: str, rest: bool) -> bool needs { std.sys.Clock, std.sys.Stdio } {
+    let at: u64 = 0
+    loop {
+        let view = v.inbuf.view_of()
+        let end = std.bytes.find_byte(view, at, view.len(), '\n')
+        if end >= view.len() && !(rest && at < view.len()) { break }
+        let stop = if end < view.len() { end } else { view.len() }
+        let cut = if stop > at && view[stop - 1] == '\r' { stop - 1 } else { stop }
+        let line = match try std.text.from_utf8(std.slice.to_vec(view[at..cut])) {
+            .Ok(t) => t
+            .Err(_) => { return false }
+        }
+        at = if end < view.len() { end + 1 } else { view.len() }
+        on_line(mut v, mut waiting, hear, name, line)
+    }
+    if at > 0 {
+        let left = std.bytes.Bytes.new()
+        left.push_bytes(v.inbuf.view_of()[at..v.inbuf.len()])
+        v.inbuf = move left
+    }
+    true
+}
+
+priv fn on_line(mut v: Serving, mut waiting: Vec<AcpPending>, hear: std.sync.Sink<Incoming>, name: str, line: str) needs { std.sys.Clock, std.sys.Stdio } {
+    // A line that is not a message of JSON-RPC is left out: nothing else is to be written there.
+    let m: gasho.json.Value = match try gasho.json.parse(line) {
+        .Ok(v) => v.clone()
+        .Err(_) => gasho.json.Value.Null
+    }
+    if !gasho.json.is_object(m) {
+        if !gasho.js.trim(line).is_empty() { gasho.util.log("the agent wrote a line that is not JSON-RPC") }
+        return
+    }
+    let params = match m.get("params") {
+        .Some(p) => if gasho.json.is_object(p) { p.clone() } else { gasho.json.object_new() }
+        .None => gasho.json.object_new()
+    }
+    if m.str_at("method") is .Some(method) {
+        let id: Option<gasho.json.Value> = match m.get("id") {
+            .Some(id) => if id.is_null() { .None } else { .Some(id.clone()) }
+            .None => .None
+        }
+        let what = match id {
+            .Some(id) => Incoming.Request { id: id.clone(), method: method.clone(), params: move params }
+            .None => Incoming.Notification { method: method.clone(), params: move params }
+        }
+        hear_acp(hear, move what)
+        return
+    }
+    let id = match m.get("id") { .Some(x) => match x.as_u64() { .Some(i) => i, .None => { return } }, .None => { return } }
+    let at: Option<u64> = .None
+    for i in 0..waiting.len() {
+        if waiting[i].id == id { at = .Some(i) }
+    }
+    let i = match at { .Some(i) => i, .None => { return } }
+    let p = match try waiting.remove(i) { .Ok(p) => p, .Err(_) => { return } }
+    let AcpPending { id: _, method: _, due: _, token: _, after_ms: _, reply } = move p
+    let error: Option<gasho.json.Value> = match m.get("error") {
+        .Some(e) => if gasho.json.is_object(e) { .Some(e.clone()) } else { .None }
+        .None => .None
+    }
+    let a = match error {
+        .Some(e) => AcpAnswer {
+            result: .None,
+            error: .Some(gasho.codex.rpc.RpcError {
+                kind: .Failed,
+                message: e.str_at("message") ?? "$name がエラーを返しました。",
+                code: e.i64_at("code"),
+                data: match e.get("data") { .Some(d) => .Some(d.clone()), .None => .None },
+            }),
+        }
+        .None => AcpAnswer { result: .Some(match m.get("result") { .Some(x) => x.clone(), .None => gasho.json.Value.Null }), error: .None }
+    }
+    answer_acp(move reply, move a)
+}

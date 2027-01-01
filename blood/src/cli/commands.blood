@@ -116,6 +116,11 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
         let rest: Vec<str> = Vec.new()
         for i in 1..args.len() { rest.push(args[i].clone()) }
         return gasho.mcp.main(rest)
+    } else if name == "acp-relay" {
+        // Runs an agent over ACP and relays it to gasho-daemon (acp_relay.rs), until it ends.
+        let rest: Vec<str> = Vec.new()
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        return gasho.acp.relay.main(rest)
     } else if name == "wasm-check" {
         let rest: Vec<str> = Vec.new()
         for i in 1..args.len() { rest.push(args[i].clone()) }
@@ -138,7 +143,7 @@ priv fn command(args: Vec<str>, env_code: Option<str>) -> u8 needs { std.sys.Net
         }
         return 0u8
     } else {
-        for known in ["install", "doctor", "service", "antigravity-hooks", "antigravity-hook", "automation", "account", "update", "acp-relay", "mock-agent"] {
+        for known in ["install", "doctor", "service", "antigravity-hooks", "antigravity-hook", "automation", "account", "update", "mock-agent"] {
             // unported: the other commands
             if name == known { fail Failed { message: "unported: $name" } }
         }
