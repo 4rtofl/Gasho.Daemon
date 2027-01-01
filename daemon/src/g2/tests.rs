@@ -416,11 +416,51 @@ fn the_guide_says_how_a_number_is_written_in_a_text_and_what_keeps_its_digits() 
     }
 }
 
+/// Where `said` is in the rule.
+fn at(said: &str) -> usize {
+    RULE_TEXT
+        .find(said)
+        .unwrap_or_else(|| panic!("no {said:?}: {RULE_TEXT}"))
+}
+
+/// 4rtofl/Gasho.Epic#2226: told that a card may be placed, and when in the abstract, no agent ever placed one.
 #[test]
-fn the_rule_says_when_and_in_what_order_and_leaves_the_language_to_the_guide() {
-    for said in [GUIDE, CHECK, "[g2:", "ToolSearch", "1 枚だけ"] {
-        assert!(RULE_TEXT.contains(said), "{said}");
+fn the_rule_tells_to_place_a_card_and_gives_examples_of_when() {
+    assert!(at("1 枚だけ置く。") < at("(a) "), "{RULE_TEXT}");
+    assert!(!RULE_TEXT.contains("置ける"), "{RULE_TEXT}");
+    for (mark, next, said) in [
+        ("(a) ", "(b) ", "見積もり"),
+        ("(b) ", "(c) ", "選んで"),
+        ("(c) ", "(d) ", "印を付けて"),
+        ("(d) ", "1 文で足りるとき", "動き"),
+    ] {
+        let example = &RULE_TEXT[at(mark)..at(next)];
+        assert!(example.contains(said), "{said}: {example}");
     }
+}
+
+#[test]
+fn the_rule_says_when_not_to_place_a_card_and_in_what_order_to_place_one() {
+    let not = &RULE_TEXT[at("1 文で足りるとき")..at("次の順に行う")];
+    for said in ["数の比較や推移", "gasho-ui", "飾り", "置かない。"] {
+        assert!(not.contains(said), "{said}: {not}");
+    }
+    let order = [
+        "次の順に行う",
+        "(1) ToolSearch",
+        "(2) g2_guide を呼び",
+        "(3) G2RUSL の文を書き、g2_check に通す",
+        "(4) g2_check が返した札の行（[g2:…]）だけを",
+    ]
+    .map(at);
+    assert!(order.is_sorted(), "{order:?}: {RULE_TEXT}");
+    for name in [GUIDE, CHECK] {
+        assert!(at(name) > order[0], "{name}: {RULE_TEXT}");
+    }
+}
+
+#[test]
+fn the_rule_is_short_and_leaves_the_language_to_the_guide() {
     assert!(RULE_TEXT.chars().count() < 700, "{}", RULE_TEXT.chars().count());
     assert!(!RULE_TEXT.contains("<Card"));
 }
