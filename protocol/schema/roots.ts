@@ -4,7 +4,8 @@
 
 // The types protogen makes Rust types of: the messages between gasho-daemon and the Gasho server, the registration, the
 // messages between gasho-daemon and the process of a plugin's daemon part, those between gasho-senju and the Gasho
-// server, and those between gasho-hub and gasho-plugin-host (the hub parts of plugins).
+// server, and those between gasho-hub and gasho-plugin-host (the hub parts of plugins). Those between a screen's app and
+// gasho-hub are made apart (client-roots.ts).
 import type {
   DaemonToHub,
   FromHost,

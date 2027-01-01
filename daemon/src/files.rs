@@ -15,7 +15,9 @@ use std::time::UNIX_EPOCH;
 use base64::Engine;
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{EUC_JP, Encoding, SHIFT_JIS, UTF_8, UTF_16BE, UTF_16LE};
-use gasho_protocol::{DirEntry, DirEntryKind, DirListing, FileContent, FileContentImage, FileStamp, Int};
+use gasho_protocol::{
+    DirEntry, DirEntryKind, DirListing, FileContent, FileContentImage, FileContentOtherImage, FileStamp, Int,
+};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
@@ -51,6 +53,16 @@ fn image_type(rel: &str) -> Option<&'static str> {
         ".avif" => "image/avif",
         ".bmp" => "image/bmp",
         ".ico" => "image/x-icon",
+        _ => return None,
+    })
+}
+
+/// Images that not every screen draws (Chromium draws neither), by their extension: FileContent's `other_image`.
+fn other_image_type(rel: &str) -> Option<&'static str> {
+    Some(match extname(rel).to_lowercase().as_str() {
+        ".tif" | ".tiff" => "image/tiff",
+        ".heic" => "image/heic",
+        ".heif" => "image/heif",
         _ => return None,
     })
 }
@@ -501,7 +513,8 @@ pub async fn read_file_at(root: &Path, rel: &str, encoding: Option<&str>) -> Res
         return Err(fail(format!("ふつうのファイルではないので、開けません：{rel}")));
     }
     let mime = image_type(rel);
-    let limit = if mime.is_some() {
+    let other_mime = other_image_type(rel);
+    let limit = if mime.or(other_mime).is_some() {
         MAX_IMAGE_BYTES
     } else {
         MAX_TEXT_BYTES
@@ -512,6 +525,7 @@ pub async fn read_file_at(root: &Path, rel: &str, encoding: Option<&str>) -> Res
         hash: None,
         image: None,
         mtime: Int(mtime_ms(&st)),
+        other_image: None,
         path: rel.into(),
         size: Int(st.len() as i64),
         text: None,
@@ -532,12 +546,24 @@ pub async fn read_file_at(root: &Path, rel: &str, encoding: Option<&str>) -> Res
         return Ok(known);
     }
     known.hash = Some(sha256(&bytes));
+    let data = || base64::engine::general_purpose::STANDARD.encode(&bytes);
     if let Some(mime) = mime {
         known.image = Some(FileContentImage {
             mime: mime.into(),
-            data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            data: data(),
         });
         return Ok(known);
+    }
+    if let Some(mime) = other_mime {
+        known.other_image = Some(FileContentOtherImage {
+            mime: mime.into(),
+            data: data(),
+        });
+        // The rest is said as of any file, for a screen that does not know `other_image`.
+        if bytes.len() > MAX_TEXT_BYTES {
+            known.too_large = Some(true);
+            return Ok(known);
+        }
     }
     let Some(asked) = asked else {
         match decode_text(&bytes) {
@@ -703,6 +729,63 @@ mod tests {
         assert_eq!(decode_text(b"\xef\xbb\xbfhi").as_deref(), Some("\u{feff}hi"));
         assert_eq!(decode_text(b"a\0b"), None);
         assert_eq!(decode_text(b"\xff"), None);
+    }
+
+    #[tokio::test]
+    async fn images_are_sent_with_their_type() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, mime) in [
+            ("a.png", "image/png"),
+            ("a.jpg", "image/jpeg"),
+            ("a.JPEG", "image/jpeg"),
+            ("a.gif", "image/gif"),
+            ("a.webp", "image/webp"),
+            ("a.avif", "image/avif"),
+            ("a.bmp", "image/bmp"),
+            ("a.ico", "image/x-icon"),
+        ] {
+            std::fs::write(tmp.path().join(name), b"a\0b").unwrap();
+            let f = read_file_at(tmp.path(), name, None).await.unwrap();
+            let image = f.image.unwrap();
+            assert_eq!((image.mime.as_str(), image.data.as_str()), (mime, "YQBi"), "{name}");
+            assert_eq!((f.other_image, f.binary), (None, None), "{name}");
+        }
+    }
+
+    // A screen that does not know `otherImage` goes on saying what it said of the file, that it is not text, or is too
+    // large for one: Chromium draws neither.
+    #[tokio::test]
+    async fn a_tiff_or_a_heic_is_sent_apart_from_the_images_every_screen_draws() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, mime) in [
+            ("a.tif", "image/tiff"),
+            ("a.tiff", "image/tiff"),
+            ("a.heic", "image/heic"),
+            ("a.heif", "image/heif"),
+            ("B.TIF", "image/tiff"),
+            ("B.TIFF", "image/tiff"),
+            ("B.HEIC", "image/heic"),
+            ("B.HEIF", "image/heif"),
+        ] {
+            std::fs::write(tmp.path().join(name), b"a\0b").unwrap();
+            let f = read_file_at(tmp.path(), name, None).await.unwrap();
+            let image = f.other_image.unwrap();
+            assert_eq!((image.mime.as_str(), image.data.as_str()), (mime, "YQBi"), "{name}");
+            assert_eq!((f.image, f.binary, f.too_large), (None, Some(true), None), "{name}");
+        }
+        for (name, size) in [("most.tiff", MAX_IMAGE_BYTES), ("more.tiff", MAX_IMAGE_BYTES + 1)] {
+            std::fs::write(tmp.path().join(name), vec![0; size]).unwrap();
+        }
+        std::fs::write(tmp.path().join("text.tiff"), "text").unwrap();
+        let f = read_file_at(tmp.path(), "text.tiff", None).await.unwrap();
+        assert_eq!((f.other_image.is_some(), f.text.as_deref()), (true, Some("text")));
+        let f = read_file_at(tmp.path(), "most.tiff", None).await.unwrap();
+        assert_eq!(
+            (f.other_image.is_some(), f.binary, f.too_large),
+            (true, None, Some(true))
+        );
+        let f = read_file_at(tmp.path(), "more.tiff", None).await.unwrap();
+        assert_eq!((f.other_image, f.binary, f.too_large), (None, None, Some(true)));
     }
 
     #[tokio::test]

@@ -45,9 +45,11 @@ mod env_file;
 mod fast_setting;
 mod files;
 mod folders;
+mod g2;
 mod git;
 mod git_graph;
 mod github;
+mod github_ref_resolve;
 mod github_refs;
 mod hibernate;
 mod history;
@@ -88,6 +90,7 @@ mod terminal;
 mod token_days;
 mod tokens;
 mod tool_hold;
+mod tools;
 mod transcript;
 mod turn_titles;
 mod turns;
@@ -156,7 +159,7 @@ fn usage(command: &str) -> String {
 {UPDATE_USAGE}
 {SETTING_USAGE}
   mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check,
-                                                   set_steps); the sessions Gasho starts are given it
+                                                   set_steps, g2_guide, g2_check); the sessions Gasho starts are given it
   version                                          print the version
 
 install and register take the code from {CODE_ENV} too, when there is no --code.
@@ -539,9 +542,48 @@ fn run_from_service_copy(layout: &Layout) {
     }
 }
 
+/// Takes the state folder for this gasho-daemon until its process ends, however it ends: the lock of a file there,
+/// which stays when gasho-daemon ends (removed, two started at once could each lock a file of their own). What
+/// gasho-daemon starts does not get the file (std opens it close-on-exec). Err: another gasho-daemon has the folder.
+/// Where it cannot be locked, gasho-daemon goes on without, and says so in the log. A version before the lock is found
+/// by its sockets (Daemon::start_hooks).
+fn lock_state(state_dir: &Path) -> Result<(), String> {
+    use std::fs::TryLockError;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = state_dir.join("daemon.lock");
+    let locked = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .map_err(TryLockError::Error)
+        .and_then(|file| file.try_lock().map(|()| file));
+    match locked {
+        // Never closed: the lock goes with the process.
+        Ok(file) => std::mem::forget(file),
+        Err(TryLockError::WouldBlock) => {
+            return Err(format!(
+                "another gasho-daemon runs with this state folder ({} is locked)",
+                path.display()
+            ));
+        }
+        Err(TryLockError::Error(e)) => log!(
+            "cannot lock {}: {e}; another gasho-daemon with this state folder may not be noticed",
+            path.display()
+        ),
+    }
+    Ok(())
+}
+
 /// `run`: the trial first (see the top of this file), then the daemon. A stop by the service manager, kill or Ctrl+C
 /// is taken from before the start is counted, so that one right after it is not taken for a failure.
 fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
+    // Before the runtime, whose threads read the environment.
+    if let Some(state_dir) = credentials_path().parent() {
+        tools::own_bin_on_path(state_dir);
+    }
     match util::raise_open_files() {
         Ok(Some((from, to))) => log!("raised the limit of open files from {from} to {to}"),
         Ok(None) => {}
@@ -584,6 +626,11 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
         };
         let creds = load_credentials(&credentials_path()).map_err(failed)?;
         let mut cfg = load_config(&creds).map_err(failed)?;
+        // Before anything of the state folder is read or changed: another gasho-daemon may be at it.
+        if let Err(e) = lock_state(&cfg.state_dir) {
+            log!("cannot start: {}", failed(e));
+            return Ok(ExitCode::FAILURE);
+        }
         // The mock agents in place of the real ones, when asked for (mock_agents.rs).
         let args: Vec<String> = std::env::args().skip(1).collect();
         if mock_agents::enabled(std::env::var(mock_agents::ENABLE_ENV).ok().as_deref(), &args) {

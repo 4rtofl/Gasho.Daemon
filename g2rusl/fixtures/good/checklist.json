@@ -1,0 +1,44 @@
+[
+  {
+    "state": {},
+    "now": {},
+    "text": [
+      "実機での確かめ",
+      "確かめたこと",
+      "  [ ] 起動：Gasho Canary を開き直す",
+      "  [ ] 通知：別の端末で 1 回受ける",
+      "  [ ] 署名：macOS で警告が出ない",
+      "  [ ] 入力欄：長い文を貼って送る",
+      "0 / 4 済み：0%",
+      "気づいたこと：（空）"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"checklist","val":{"name":"done","label":"確かめたこと","options":[{"value":"起動","label":"起動","note":"Gasho Canary を開き直す"},{"value":"通知","label":"通知","note":"別の端末で 1 回受ける"},{"value":"署名","label":"署名","note":"macOS で警告が出ない"},{"value":"入力欄","label":"入力欄","note":"長い文を貼って送る"}],"value":[]}},"key":"done"},
+      {"part":{"tag":"progress","val":{"label":"0 / 4 済み","value":0}}},
+      {"part":{"tag":"field","val":{"name":"note","label":"気づいたこと","kind":"multiline","value":"","placeholder":"おかしかった所があれば","assumed":false}},"key":"note"},
+      {"part":{"tag":"send","val":{"label":"結果を送る","text":"確かめました：なし。残り：起動、通知、署名、入力欄。","style":"primary","enabled":true,"starts":false}},"key":"#send"},
+      {"part":{"tag":"card","val":{"title":"実機での確かめ","children":[0,1,2,3]}}}
+    ]}
+  },
+  {
+    "state": {"done":["起動","署名"],"note":"長い文で止まる"},
+    "now": {},
+    "text": [
+      "実機での確かめ",
+      "確かめたこと",
+      "  [x] 起動：Gasho Canary を開き直す",
+      "  [ ] 通知：別の端末で 1 回受ける",
+      "  [x] 署名：macOS で警告が出ない",
+      "  [ ] 入力欄：長い文を貼って送る",
+      "2 / 4 済み：50%",
+      "気づいたこと：長い文で止まる"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"checklist","val":{"name":"done","label":"確かめたこと","options":[{"value":"起動","label":"起動","note":"Gasho Canary を開き直す"},{"value":"通知","label":"通知","note":"別の端末で 1 回受ける"},{"value":"署名","label":"署名","note":"macOS で警告が出ない"},{"value":"入力欄","label":"入力欄","note":"長い文を貼って送る"}],"value":["起動","署名"]}},"key":"done"},
+      {"part":{"tag":"progress","val":{"label":"2 / 4 済み","value":0.5}}},
+      {"part":{"tag":"field","val":{"name":"note","label":"気づいたこと","kind":"multiline","value":"長い文で止まる","placeholder":"おかしかった所があれば","assumed":false}},"key":"note"},
+      {"part":{"tag":"send","val":{"label":"結果を送る","text":"確かめました：起動、署名。残り：通知、入力欄。長い文で止まる","style":"primary","enabled":true,"starts":false}},"key":"#send"},
+      {"part":{"tag":"card","val":{"title":"実機での確かめ","children":[0,1,2,3]}}}
+    ]}
+  }
+]

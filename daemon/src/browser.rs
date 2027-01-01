@@ -636,7 +636,7 @@ impl Browsers {
 }
 
 /// Writes `text` beside `file` (0600) and renames it over, so that a write that fails or is cut short leaves the file
-/// as it was. (As terminal.rs's replace_private, which is the sessions', not the browser's to use: .ael/daemon.)
+/// as it was. (As terminal.rs's replace_private, which is the sessions', not the browser's to use.)
 fn replace(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;

@@ -164,13 +164,31 @@ export interface SessionInfo {
   /**
    * Sessions started from Gasho: whether Claude Code's fast mode is on, as its transcript (`/fast`'s "Fast mode ON"),
    * its status line (`fast_mode`) or the `↯` beside its prompt tells. Gasho starts its sessions with fast mode off, and
-   * it stays this session's own (Claude Code's fastModePerSessionOptIn).
+   * it stays this session's own (Claude Code's fastModePerSessionOptIn). Of a session of Codex: true while its service
+   * tier is the fast one, absent otherwise.
    */
   fast?: boolean;
   /**
+   * Sessions started from Gasho: true while the agent only plans (Claude Code's plan mode, Codex's Plan, the `plan` mode
+   * of Antigravity and Qwen Code), whether an input switched it (session.input's `plan`) or the agent or its own screen
+   * did. Absent while it does not, and from a gasho-daemon whose `features` do not have `plan`.
+   */
+  plan?: boolean;
+  /**
+   * Sessions started from Gasho: true while the session has the orchestration tools and they answer, given at its start
+   * (session.launch's `orchestration`) or switched on since (session.input's `orchestration`). Absent while they do not,
+   * and from a gasho-daemon whose `features` do not have `orchestration`.
+   */
+  orchestration?: boolean;
+  /**
+   * Sessions started from Gasho: true while the agent is told to simplify its replies (session.input's `simplify`).
+   * Absent while it is not, and from an older gasho-daemon.
+   */
+  simplify?: boolean;
+  /**
    * Sessions of Claude Code: whether the account it runs with is in the Cyber Verification Program (4rtofl/Gasho.Epic#1069).
-   * Present when the session's account has it on (AgentAccount.cvp; sessions started from Gasho); absent otherwise,
-   * and from a gasho-daemon before it was added (canSetAccountCvp). The status read from a refusal of the API
+   * Present when the session's account is in it (AgentAccount.cvp; sessions started from Gasho); absent otherwise,
+   * and from a gasho-daemon before it was added. Sent again when the account's changes. The status read from a refusal of the API
    * (source "refusal", with its tier) comes with 4rtofl/Gasho.Epic#1080.
    */
   cvp?: SessionCvp;
@@ -620,8 +638,27 @@ export interface SentFiles {
   attach?: boolean;
 }
 
+/**
+ * A checked G2RUSL text that a reply places by its ticket (4rtofl/Gasho.Epic#1460): the reply has the line
+ * `[g2:<ticket>]`, alone on it and outside fenced code, where the screen draws the card (or shows its words).
+ */
+export interface ReplyCard {
+  /** The 6 letters and digits of the ticket ("6tqf2d"), without its brackets. */
+  ticket: string;
+  /** The whole G2RUSL text (32 KB at most), as the session's agent gave it to g2_check. */
+  source: string;
+  /** What the card shows with its first values, in words: 4000 characters at most, a longer one cut with "… (+N chars)". */
+  words: string;
+}
+
 export type TranscriptBlock =
-  | { type: "text"; text: string }
+  /**
+   * `cards`: the G2RUSL texts of the tickets the text places, each once, in the order placed (4 at most). Only tickets
+   * of texts that g2_check passed in the same session; the line of any other ticket has no card and is shown as it is.
+   * `text` is as the agent wrote it, its tickets' lines too. A page has 4 MB of cards at most: the oldest are left out.
+   * Absent without any, and from an older gasho-daemon.
+   */
+  | { type: "text"; text: string; cards?: ReplyCard[] }
   /**
    * `sent`: the call sent files to the person (SendUserFile), which the screen shows instead of the call's fold (an
    * older screen shows the fold, as for any call; an older gasho-daemon does not say). The files are read from the working
@@ -847,9 +884,25 @@ export type AgentStatus = "available" | "loginRequired" | "unknown";
  * What a session of an agent can do besides talking: switch the model, the effort level, ultracode and fast mode, carry files, be
  * forked, list its work in the background, offer skills after "/", and run shell commands after "!". chat: its sessions
  * can be started as chats (session.launch's `profile: "chat"`), for an agent whose chats are told by this rather than by
- * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649).
+ * MachineInfo.profiles (Antigravity's, 4rtofl/Gasho.Epic#649). simplify, plan, goal, orchestration: its sessions take
+ * session.input's field of that name. fast: its sessions take `fast`, on the models that have it (AgentModel.fast, or
+ * CatalogModel's of Claude Code).
  */
-export type AgentOperation = "model" | "effort" | "ultracode" | "fast" | "files" | "fork" | "background" | "skills" | "shell" | "chat";
+export type AgentOperation =
+  | "model"
+  | "effort"
+  | "ultracode"
+  | "fast"
+  | "simplify"
+  | "plan"
+  | "goal"
+  | "orchestration"
+  | "files"
+  | "fork"
+  | "background"
+  | "skills"
+  | "shell"
+  | "chat";
 
 /** An agent installed on a working server. */
 export interface AgentInfo {
@@ -877,6 +930,8 @@ export interface AgentModel {
   efforts: string[];
   /** The one it takes when none is given. */
   defaultEffort?: string;
+  /** Whether it can be used with Fast (session.input's `fast`). Absent when it cannot, and when that is not known. */
+  fast?: boolean;
 }
 
 /** The agents gasho-daemon looked for and found on its working server: one that is not installed is not listed. */
@@ -1054,9 +1109,11 @@ export interface AgentAccount {
    */
   api?: { name: string; model: string };
   /**
-   * Claude Code's accounts but API connections (canSetAccountCvp): whether the person said the account is in the Cyber
-   * Verification Program (account.cvp.set). Its sessions show it from their start (SessionInfo.cvp). Kept on the
-   * working server. Absent for the other accounts.
+   * Claude Code's accounts but API connections: whether gasho-daemon takes the account to be in the Cyber Verification
+   * Program, by whether the models Claude Code offers it (modelCatalog) have Claude Mythos (4rtofl/Gasho.Epic#1442). Its
+   * sessions show it (SessionInfo.cvp). Kept on the working server as last judged, which is told until the models are
+   * read, and while they cannot be. Absent for the other accounts. A gasho-daemon before 4rtofl/Gasho.Epic#1442 tells
+   * what the person set.
    */
   cvp?: boolean;
   /**
@@ -1104,9 +1161,9 @@ export interface MachineAccounts {
 }
 
 /**
- * Where a session's Cyber Verification Program status comes from. account: the setting of its account
+ * Where a session's Cyber Verification Program status comes from. account: that of its account
  * (AgentAccount.cvp); refusal: the latest refusal of the API its transcript records with the program's status
- * (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the setting
+ * (Claude Code's `apiRefusalCyberVerification`, from `stop_details.cyber_verification`), which goes before the account's
  * for this session only and never changes it. "refusal" and SessionCvp.tier are sent from 4rtofl/Gasho.Epic#1080 on:
  * gasho-daemon sends only "account" for now, without a tier.
  */
@@ -1116,7 +1173,7 @@ export type CvpSource = "account" | "refusal";
 export interface SessionCvp {
   /**
    * Whether the program covers the session. The screens decide where it shows: "CVP" after the model's name of the
-   * sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's setting, whatever the model.
+   * sessions of Opus, Sonnet and Mythos only. gasho-daemon sends it from the account's, whatever the model.
    */
   enabled: boolean;
   /**
@@ -1127,6 +1184,70 @@ export interface SessionCvp {
    */
   tier?: string;
   source: CvpSource;
+}
+
+/**
+ * What gasho-daemon installs and logs in on its working server (canSetUpTools, 4rtofl/Gasho.Epic#2163): the agents, Git
+ * and the GitHub CLI.
+ */
+export type SetupToolId = "claude" | "codex" | "antigravity" | "qwen" | "git" | "gh";
+
+/**
+ * How far an installation is. waiting: another one is under way (they go one at a time, since several write the same
+ * shell's settings). downloading: its installer, or the program itself, is being fetched. installing: the installer
+ * runs. checking: the program installed is asked its version. failed: it ended without it (SetupInstall.error); it can be
+ * asked for again.
+ */
+export type SetupInstallState = "waiting" | "downloading" | "installing" | "checking" | "failed";
+
+/** An installation asked for with setup.install, until the tool is installed. */
+export interface SetupInstall {
+  state: SetupInstallState;
+  /** When it was asked for (ms since the epoch, the working server's clock). */
+  startedAt: Int;
+  /** Why it failed, for the person: only when `state` is "failed". */
+  error?: string;
+}
+
+/** Who Git says made a commit, in the working server's global configuration (`git config --global`). */
+export interface GitIdentity {
+  name?: string;
+  email?: string;
+}
+
+/**
+ * A tool on a working server, as setup.get answers and setup.tool tells it. Nothing of it is kept by the Gasho server:
+ * a screen asks for it (setup.get) when it opens and when the working server connects again.
+ */
+export interface SetupTool {
+  id: SetupToolId;
+  /** gasho-daemon finds it. An installed one is never installed again. */
+  installed: boolean;
+  /** Its version, when it told it. */
+  version?: string;
+  /**
+   * Whether it is logged in. Of an agent: with its default account, which new sessions use (MachineInfo.accounts has
+   * them all; one added with account.login.start is made the default with account.default.set). Of Qwen Code: whether a
+   * way to sign in is chosen in its settings. Of the GitHub CLI: to github.com. Absent while it is not installed, and
+   * for Git.
+   */
+  login?: AgentStatus;
+  /**
+   * It can be logged in from Gasho: an agent with account.login.start, the GitHub CLI with setup.github.login. Absent
+   * for Git and for Qwen Code, which is signed in only from its own screen (`/auth`) or its settings.
+   */
+  canLogin?: boolean;
+  /**
+   * It is not installed, and gasho-daemon cannot do it alone: the command the person runs on the working server as its
+   * administrator, which installs it (Git) or a program its installer needs. Then ask again.
+   */
+  manualCommand?: string;
+  /** The installation under way, or the last one while it failed. */
+  install?: SetupInstall;
+  /** The GitHub CLI: the login under way, or the one that failed (AccountLogin.error) until it is given up. */
+  githubLogin?: AccountLogin;
+  /** Git: what its global configuration has. */
+  identity?: GitIdentity;
 }
 
 /** A working server: a machine that runs Claude Code and gasho-daemon. */
@@ -1174,7 +1295,8 @@ export interface MachineInfo {
   /**
    * What gasho-daemon can switch or carry with an input to a session started from Gasho. Absent for a gasho-daemon
    * older than 0.6.0, which can switch the model and carry files, but not the effort level or ultracode. A gasho-daemon
-   * that does not list `fast` refuses a session.input that carries it, so send `fast` only when it is listed.
+   * that does not list `fast` refuses a session.input that carries it, so send `fast` only when it is listed; `plan`,
+   * `goal` and `orchestration` likewise only when they are listed here and in the agent's AgentInfo.operations.
    */
   features?: InputFeature[];
   /** Whether gasho-daemon lists a folder's past conversations and opens one again (session.history, session.resume). */
@@ -1183,6 +1305,16 @@ export interface MachineInfo {
   canEnd?: boolean;
   /** Whether gasho-daemon removes a worktree with its sessions (worktree.remove). */
   canRemoveWorktree?: boolean;
+  /**
+   * Whether gasho-daemon says which worktrees' folders are gone (worktree.check), and tells of each worktree it removes
+   * (worktree.removed). Absent from an older one.
+   */
+  canCheckWorktrees?: boolean;
+  /**
+   * Whether gasho-daemon answers setup.get, setup.install, setup.git, setup.github.login and setup.github.login.cancel,
+   * and sends setup.tool (4rtofl/Gasho.Epic#2163). Absent from an older one.
+   */
+  canSetUpTools?: boolean;
   /** Whether gasho-daemon lists the skills and custom commands a session's Claude Code reads (session.skills). */
   canListSkills?: boolean;
   /** Whether gasho-daemon reads the Claude.ai plan's usage limits with Claude Code's get_usage (usage.get). */
@@ -1207,13 +1339,25 @@ export interface MachineInfo {
    * an older gasho-daemon refuses a session.launch that carries it.
    */
   canLaunchTables?: boolean;
+  /**
+   * Whether gasho-daemon takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410). Send `g2rusl` only when it is true:
+   * an older gasho-daemon refuses a session.launch that carries it.
+   */
+  canLaunchG2rusl?: boolean;
   /** Its gasho-daemon answers browser.open and the messages of its views (IntegratedBrowser). */
   canBrowser?: boolean;
-  /**
-   * Whether gasho-daemon takes session.launch's `browser`. Send `browser` only when it is true: an older gasho-daemon
-   * refuses a session.launch that carries it.
-   */
+  /** Whether gasho-daemon takes session.launch's `browser`. Absent from an older one, which refuses a launch with it. */
   canLaunchBrowser?: boolean;
+  /**
+   * Whether gasho-daemon takes senju and answers screen.result, screen.grant and screen.revoke (the capabilities'
+   * canSenju). Absent from an older one.
+   */
+  canSenju?: boolean;
+  /**
+   * Whether gasho-daemon answers account.cvp.set: only one of before 4rtofl/Gasho.Epic#1442 does, which the Gasho server
+   * still passes on. A newer one reads the state of the Cyber Verification Program itself (AgentAccount.cvp).
+   */
+  canSetAccountCvp?: boolean;
   /**
    * Whether gasho-daemon takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's
    * `model` (4rtofl/Gasho.Daemon#499). Send one only when it is true: an older gasho-daemon starts the session without
@@ -1237,6 +1381,11 @@ export interface MachineInfo {
    * older one.
    */
   canReadGitHubRefs?: boolean;
+  /**
+   * Whether gasho-daemon resolves bare `#number` references from conversation context with Claude Code's Haiku
+   * (github.refs.resolve). Absent from an older one.
+   */
+  canResolveGitHubRefs?: boolean;
   /** Whether gasho-daemon opens a login shell in a session's folder in a terminal (terminal.open). */
   canTerminal?: boolean;
   /** The agents found on this working server (absent from a gasho-daemon that does not look for them). */
@@ -1264,11 +1413,6 @@ export interface MachineInfo {
   canPickAntigravityAccount?: boolean;
   /** Whether gasho-daemon adds an API connection sent from Gasho (account.api.add): while unified-accounts is enabled. */
   canAddApiAccount?: boolean;
-  /**
-   * Whether gasho-daemon keeps the Cyber Verification Program setting of Claude Code's accounts (account.cvp.set,
-   * AgentAccount.cvp) and sends SessionInfo.cvp. Absent from an older one.
-   */
-  canSetAccountCvp?: boolean;
   /** The accounts saved on this working server (absent from a gasho-daemon that does not manage them). */
   accounts?: MachineAccounts;
   /** Whether gasho-daemon reads the usage limits of each saved account of Claude Code and Codex (usage.get's agent, account). */
@@ -1647,6 +1791,18 @@ export interface ServerInfo {
    */
   agentDefaults?: AgentDefaults;
   /**
+   * The kinds of notification the home lists and counts, and the bells of the sidebar and the tabs ring for, the same
+   * for every browser. Notifications of the other kinds are still made, kept and read as before. Changed with
+   * homeNotificationKinds.set. Absent from an older Gasho server: all.
+   */
+  homeNotificationKinds?: NotificationKind[];
+  /**
+   * Its writes to its database (hub.db) fail (a full disk, an I/O error, no permission): what it relays still goes on,
+   * but the events, notifications, records of operations and working servers as last seen are not kept meanwhile.
+   * Absent while the writes work, and from an older Gasho server.
+   */
+  dbWriteFailed?: DbWriteFailure;
+  /**
    * What the person changed of the orchestration (`{}`: nothing). Absent from an older Gasho server, which keeps none.
    * Changed with orchestration.set.
    */
@@ -1656,8 +1812,38 @@ export interface ServerInfo {
    * every browser. At first "in-progress" and "in-review"; empty when all were removed. Absent from an older Gasho server.
    */
   headings?: WorktreeHeading[];
+  /**
+   * The order of the sidebar's items and the ones in 「その他のツール」 (4rtofl/Gasho.Epic#768), the same for every
+   * browser. Changed with sidebarItems.set. Absent while nobody has changed them, and from an older Gasho server: the
+   * default order, every item shown.
+   */
+  sidebarItems?: SidebarItemsPrefs;
   /** The release channel (absent from an older Gasho server: Beta). Changed with server.channel.set. */
   releaseChannel?: ReleaseChannel;
+}
+
+/** How the writes of the Gasho server to its database fail (ServerInfo.dbWriteFailed). */
+export interface DbWriteFailure {
+  /** When they began to fail (ms since the epoch). */
+  since: Int;
+  /** When one last failed (ms since the epoch); told again a minute after the last time at the earliest. */
+  at: Int;
+  /** Why it failed (the database's error). */
+  error: string;
+}
+
+/**
+ * The order of the items at the top of the sidebar and the ones put away in 「その他のツール」 (ServerInfo.sidebarItems,
+ * 4rtofl/Gasho.Epic#768), the same for every browser and screen. The items' ids are "home", "devices", "plugins",
+ * "automations", and a plugin's "plugin:<plugin id>:<item id>"; 「設定」 (and a phone's 「アカウント」) is never in them
+ * and stays last. An item not in `order` (a plugin installed since) goes right after the item before it in the default
+ * order; an id in `order` that no screen shows now (a plugin removed, an item of one screen only) is kept. Both empty:
+ * the default order, every item shown.
+ */
+export interface SidebarItemsPrefs {
+  order: string[];
+  /** Only plugins' items ("plugin:" first): Gasho's own are always shown. */
+  hidden: string[];
 }
 
 /** The latest published versions, as the Gasho server last looked them up on the package registry. */
@@ -1675,6 +1861,11 @@ export interface LatestVersions {
   hubAhead?: boolean;
   /** Why the Gasho server's version could not be looked up (it is published later than gasho-daemon). */
   hubError?: string;
+  /**
+   * gasho-senju (https://gasho.4rtofl.org/senju/latest.json), for updating the Senjus from Gasho (senju.update). Absent
+   * from an older Gasho server, and while it could not be looked up.
+   */
+  senju?: string;
   /** When they were last looked up (ms since the epoch). */
   checkedAt?: Int;
   /** Why the last look-up failed. */
@@ -1817,6 +2008,12 @@ export interface FileContent {
    */
   encoding?: string;
   image?: { mime: string; data: string };
+  /**
+   * An image that not every screen can draw (a TIFF or a HEIC), up to 5 MB too. The other fields say of it what they
+   * say of any file (over 1 MB, `tooLarge` is true), for a screen that does not know this one. Absent from a
+   * gasho-daemon before 4rtofl/Gasho.Daemon#377.
+   */
+  otherImage?: { mime: string; data: string };
   binary?: boolean;
   tooLarge?: boolean;
   /** gasho-daemon may write it (the file's permissions; false for a text in another encoding than UTF-8). */
@@ -1845,6 +2042,10 @@ export interface TranscriptPage {
 // them from the person's operations it relayed (answers to questions with `screen`, screen.grant, screen.revoke).
 // gasho-daemon and gasho-senju drop a message with a field they do not know (as every message gasho-daemon reads): the
 // Gasho server sends each only the fields its version (hello's daemonVersion, senjuVersion) knows.
+// gasho-senju is updated from Gasho (4rtofl/Gasho.Epic#1979): an app sends the Gasho server senju.update, the Gasho
+// server sends that gasho-senju update, and gasho-senju answers with update.result and tells how far it is in its
+// status (`update`), which the Gasho server passes on to the browsers and the apps (SenjuInfo.update), never to a
+// gasho-daemon.
 
 /** What a call of a screen tool needs: view (screenshot, zoom), or operate (input too; it includes view). */
 export type ScreenLevel = "view" | "operate";
@@ -1883,6 +2084,30 @@ export interface ScreenSession {
   name?: string;
 }
 
+/**
+ * A step of an update of gasho-senju (senju.update), in order: installing the version (downloading it, and checking
+ * that it is what was published), and restarting as it.
+ */
+export type SenjuUpdateStep = "install" | "restart";
+
+/**
+ * Updating gasho-senju from Gasho (senju.update), as DaemonUpdateInfo tells of gasho-daemon. gasho-senju tells it in
+ * its status, and the Gasho server passes it on to the browsers and the apps (SenjuInfo.update). gasho-senju downloads
+ * a version only from the place it was published at, which gasho-senju itself knows: no message names a URL.
+ */
+export interface SenjuUpdateInfo {
+  /** Whether senju.update can be sent. */
+  canUpdate: boolean;
+  /** Why it cannot (the way it was installed cannot be updated from Gasho), for people. */
+  reason?: string;
+  /** An update under way: the version it goes to, and its step (since `at`, ms since the epoch). */
+  progress?: { version: string; step: SenjuUpdateStep; at: Int };
+  /** The last update, when it failed before the switch; nothing was changed. */
+  failed?: { version: string; error: string; at: Int };
+  /** The last update that went back by itself: the version that did not start, and why. */
+  rolledBack?: { from: string; to: string; error?: string; at: Int };
+}
+
 /** A Senju, as the Gasho server tells gasho-daemon (senju) and browsers (snapshot's `senju`, senju). */
 export interface SenjuInfo {
   /** The id of its registered device. */
@@ -1914,6 +2139,13 @@ export interface SenjuInfo {
    * had it drops that session's grant to operate.
    */
   operator?: ScreenSession;
+  /**
+   * Updating it from Gasho (senju.update), as it last told in its status; absent from a gasho-senju that cannot be
+   * told to update (one before `update`), and from an older Gasho server. Only for the browsers and the apps
+   * (snapshot's `senju`, senju): the Gasho server leaves it out of the `devices` of the senju it sends a gasho-daemon,
+   * which drops a message with a field it does not know and has no use for it.
+   */
+  update?: SenjuUpdateInfo;
 }
 
 /** A level of a Senju's screens a session may use (SessionInfo.screenGrants). */
@@ -2037,15 +2269,38 @@ export interface ScreenResult {
 // gasho-senju -> gasho-hub (over the WebSocket it connects with its device's token, as gasho-daemon does)
 export type SenjuToHub =
   | { type: "hello"; deviceId: string; token: string; senjuVersion: string; platform: SenjuPlatform }
-  /** Its state: sent after welcome, and whenever it changes. `commands`: as SenjuInfo.commands. */
-  | { type: "status"; stopped: boolean; needsHuman?: string; screens: SenjuScreen[]; commands?: ScreenAction[] }
-  | { type: "screen.result"; requestId: string; result: ScreenResult };
+  /**
+   * Its state: sent after welcome, and whenever it changes. `commands`: as SenjuInfo.commands. `update`: as
+   * SenjuInfo.update, from a gasho-senju that takes update (also one that cannot be updated: canUpdate false, with the
+   * reason); sent again whenever a step of an update begins or ends.
+   */
+  | {
+      type: "status";
+      stopped: boolean;
+      needsHuman?: string;
+      screens: SenjuScreen[];
+      commands?: ScreenAction[];
+      update?: SenjuUpdateInfo;
+    }
+  | { type: "screen.result"; requestId: string; result: ScreenResult }
+  /**
+   * The answer to update. ok: the update began (how it goes on is told in status's `update`, and by gasho-senju
+   * connecting again as the new version). Not ok: nothing was changed, and `error` says why, for people (it cannot be
+   * updated from Gasho, the version is older than the running one, another update is under way).
+   */
+  | { type: "update.result"; requestId: string; ok: boolean; error?: string };
 
 // gasho-hub -> gasho-senju
 export type HubToSenju =
   | { type: "welcome" }
   /** A call of a session's screen tool, allowed by the Senju's policy or a grant of the person's: `session` makes it. */
-  | { type: "screen.request"; requestId: string; session: ScreenSession; command: ScreenCommand };
+  | { type: "screen.request"; requestId: string; session: ScreenSession; command: ScreenCommand }
+  /**
+   * Updates gasho-senju to `version` (x.y.z; the app's senju.update), answered with update.result. Sent only to a
+   * gasho-senju whose status had `update`: an older one reads it as a type it does not know and does not answer.
+   * gasho-senju refuses a version older than the one it runs.
+   */
+  | { type: "update"; requestId: string; version: string };
 
 // ---- plugins (docs/plugins.md) ----
 
@@ -2330,9 +2585,10 @@ export interface PluginInfo {
   /**
    * Its hub part (plugin API 2, hub.wasm) as gasho-plugin-host runs it on the Gasho server: only while the plugin has
    * one that the Gasho server's gasho-plugin-host serves. The screen draws the views of the hub part only with it
-   * (plugin.view.* without `machine`); without it, as before (web.js, or the daemon part).
+   * (plugin.view.* without `machine`); without it, as before (web.js, or the daemon part). `wasm`: always true, as what
+   * runs there is its component.
    */
-  hub?: { state: PluginDaemonState; error?: string };
+  hub?: { state: PluginDaemonState; error?: string; wasm?: boolean };
   /** Its components (plugin API 2), for an app that runs a part itself (Gasho.GPUI, the app part). */
   components?: PluginComponent[];
 }
@@ -4035,6 +4291,10 @@ export type DaemonToHub =
       canEnd?: boolean;
       /** Answers worktree.remove. */
       canRemoveWorktree?: boolean;
+      /** Answers worktree.check, and sends worktree.removed. */
+      canCheckWorktrees?: boolean;
+      /** Answers setup.get, setup.install, setup.git and setup.github.login(.cancel), and sends setup.tool. */
+      canSetUpTools?: boolean;
       /** Answers session.skills. */
       canListSkills?: boolean;
       /** Answers usage.get. */
@@ -4057,6 +4317,8 @@ export type DaemonToHub =
        * carries it (it knows no such field), so it is sent only to one that says this.
        */
       canLaunchTables?: boolean;
+      /** Takes session.launch's `g2rusl` (4rtofl/Gasho.Daemon#410), sent only to one that says this, as `tables` is. */
+      canLaunchG2rusl?: boolean;
       /**
        * Takes a model of Codex's, Antigravity's or Qwen Code's (AgentModel.id) in session.launch's `model`
        * (4rtofl/Gasho.Daemon#499), and starts nothing on one the agent does not offer. An older gasho-daemon starts the
@@ -4074,6 +4336,8 @@ export type DaemonToHub =
       canListCloneable?: boolean;
       /** Answers github.refs. */
       canReadGitHubRefs?: boolean;
+      /** Answers github.refs.resolve. */
+      canResolveGitHubRefs?: boolean;
       /**
        * Finds the Gasho server again at /.well-known/gasho-hub when the URL it registered with opens no WebSocket, and
        * keeps the new URL (4rtofl/Gasho.Epic#4).
@@ -4093,8 +4357,6 @@ export type DaemonToHub =
       canPickAntigravityAccount?: boolean;
       /** Answers account.api.add. */
       canAddApiAccount?: boolean;
-      /** Answers account.cvp.set, and sends AgentAccount.cvp and SessionInfo.cvp. */
-      canSetAccountCvp?: boolean;
       /** The accounts saved on the working server, and the logins under way (sent again when they change). */
       accounts?: MachineAccounts;
       /** Answers usage.get with agent and account. */
@@ -4127,6 +4389,18 @@ export type DaemonToHub =
   | { type: "command.result"; requestId: string; result: CommandResult }
   /** The registered repositories and their worktrees: sent once connected, and whenever they change. */
   | { type: "repos"; repos: RegisteredRepo[] }
+  /**
+   * gasho-daemon removed a worktree, whoever asked (a screen, `gasho-daemon worktree remove` or a plugin): sent after
+   * the repositories without it (repos). It does not say which one: it is the time to ask worktree.check, whose answer
+   * alone says that a worktree is gone (4rtofl/Gasho.Epic#1082).
+   */
+  | { type: "worktree.removed" }
+  /**
+   * A tool as it is now: sent at each step of an installation or a login of the GitHub CLI that a screen asked for
+   * (setup.install, setup.github.login), and once Git's identity was set. The Gasho server passes it on to every screen
+   * and keeps nothing of it.
+   */
+  | { type: "setup.tool"; tool: SetupTool }
   /**
    * The automations (MachineInfo.automations): sent once connected, and whenever they change.
    */
@@ -4419,9 +4693,16 @@ export type HubToClient =
       /**
        * The Gasho server's records of what it was asked to do (the events named Gasho:…) of the last 48 hours, or the
        * latest ones when fewer, oldest first; `events` holds only the latest of them among the hooks (absent from an
-       * older Gasho server).
+       * older Gasho server). Only the latest 20 to a screen that asked for them (/ws/client?operations=latest) of a
+       * Gasho server that tells `sentAt`.
        */
       operations?: MachineHookEvent[];
+      /**
+       * The times of the instructions sent from Gasho (Gasho:session.input) of the last 48 hours, the latest 2000 at
+       * most, oldest first (ms since the epoch): to a screen that asked for the latest operations only, which counts the
+       * instructions from them (absent from an older Gasho server, whose operations hold them).
+       */
+      sentAt?: Int[];
       /** The installed plugins (absent from a Gasho server without plugins). */
       plugins?: PluginInfo[];
       /** The catalog of plugins that can be added, as last read (absent from a Gasho server without plugins). */
@@ -4442,6 +4723,11 @@ export type HubToClient =
       usage?: Record<string, MachineUsage>;
       /** The Senjus (the Beta feature senju; absent while it is disabled, and from an older Gasho server). */
       senju?: SenjuInfo[];
+      /**
+       * The Beta features as they were when they were taken away (4rtofl/Gasho.Hub#333), for the apps of before that
+       * read them: frozen, and not to be read by a new one (Gasho.Hub's docs/compatibility.md).
+       */
+      beta?: unknown;
     }
   | { type: "machine"; machine: MachineInfo }
   /**
@@ -4470,6 +4756,18 @@ export type HubToClient =
   | { type: "server.result"; requestId: string; result: CommandResult }
   /** The latest published versions, whenever they were looked up again. */
   | { type: "latest"; latest: LatestVersions }
+  /** The snapshot's `beta`, to a page that said the Beta features it knows (features' `beta`): frozen, as it is there. */
+  | { type: "beta"; beta: unknown }
+  /**
+   * A run of an automation of the working server `machine` (DaemonToHub's automationRun, canReactions,
+   * 4rtofl/Gasho.Epic#823): recorded, or its `summary` and `finishedAt` filled in. A screen replaces the one of the same
+   * id it has.
+   */
+  | { type: "automationRun"; machine: string; run: AutomationRun }
+  /** The working server `machine` removed a worktree (DaemonToHub's worktree.removed), to every screen. */
+  | { type: "worktree.removed"; machine: string }
+  /** A tool of the working server `machine` as it is now (DaemonToHub's setup.tool), to every screen. */
+  | { type: "setup.tool"; machine: string; tool: SetupTool }
   | { type: "machine.removed"; id: string }
   | ({ type: "transcript.page"; machine: string; sessionId: string } & TranscriptPage)
   | { type: "transcript.append"; machine: string; sessionId: string; entries: TranscriptEntry[] }
@@ -4534,6 +4832,12 @@ export type ClientToHub =
     }
   | BrowserViewCommand
   | { type: "transcript.get"; machine: string; sessionId: string; before?: Int; limit: Int; turns?: boolean }
+  /**
+   * The conversations the page shows now (up to 100), in place of those it said before: the Gasho server sends it the
+   * transcript.append of these only (gasho-hub 1.12.0 and later; Gasho.Hub's docs/transcripts.md). A page that never
+   * says it is sent every transcript.append, as is one connected again until it says it again.
+   */
+  | { type: "transcript.watch"; sessions: { machine: string; sessionId: string }[] }
   /** `repo`: one of the session's `repos` (its path); omitted for the repository of the session's folder. */
   | { type: "git.graph.get"; machine: string; sessionId: string; repo?: string }
   /**
@@ -4567,6 +4871,14 @@ export type ClientToHub =
   | { type: "defaultEffort.set"; requestId: string; effort?: EffortLevel }
   /** Changes the model a new session of Claude Code starts with; without `model` (or "default"), Claude Code's own default. */
   | { type: "defaultModel.set"; requestId: string; model?: SessionModel }
+  /** Changes the kinds of notification the home shows, for every browser (ServerInfo.homeNotificationKinds; as defaultAgent.set). */
+  | { type: "homeNotificationKinds.set"; requestId: string; kinds: NotificationKind[] }
+  /**
+   * Changes the order of the sidebar's items and the ones in 「その他のツール」 (ServerInfo.sidebarItems): the whole of
+   * both, ids not shown now included. Both empty: back to the default. `hidden` holds "plugin:" ids only. Answered with
+   * server.result; every browser gets the new server. An older Gasho server does not answer this.
+   */
+  | { type: "sidebarItems.set"; requestId: string; order: string[]; hidden: string[] }
   /**
    * Changes the release channel (answered with server.result; every browser gets the new server, and every gasho-daemon
    * release.channel). An older Gasho server does not answer this.
@@ -4647,9 +4959,10 @@ export type ClientToHub =
   | { type: "presence"; visible: boolean }
   /**
    * What this page takes beyond what every page does, said when it connects: "machine.sessions" (only the sessions that
-   * changed, rather than the whole machine). An older Gasho server ignores it.
+   * changed, rather than the whole machine). An older Gasho server ignores it. `beta`: the Beta features an app of
+   * before knows, which the Gasho server answers with beta; a new one does not say it.
    */
-  | { type: "features"; features: "machine.sessions"[] }
+  | { type: "features"; features: "machine.sessions"[]; beta?: string[] }
   /** Sends the working server again with machine (a page that missed a machine.sessions). */
   | { type: "machine.get"; machine: string }
   /** Sends Web Push to this browser's subscription, for `kinds` (answered with push); again to change the kinds. */
@@ -4673,7 +4986,14 @@ export type ClientToHub =
    * Changes what a Senju lets sessions do without asking (SenjuInfo.policy; the Beta feature senju). Answered with
    * server.result; every browser and gasho-daemon gets senju again. An older Gasho server does not answer this.
    */
-  | { type: "senju.policy.set"; requestId: string; device: string; policy: SenjuPolicy };
+  | { type: "senju.policy.set"; requestId: string; device: string; policy: SenjuPolicy }
+  /**
+   * Updates a Senju's gasho-senju to `version` (LatestVersions.senju; the Beta feature senju), when its
+   * SenjuInfo.update says canUpdate. `device`: SenjuInfo.id. Answered with server.result: ok once gasho-senju began
+   * the update (its update.result), and how it goes on is told in senju (SenjuInfo.update, then its `version`). An
+   * older Gasho server does not answer this.
+   */
+  | { type: "senju.update"; requestId: string; device: string; version: string };
 
 /**
  * A model a session started from Gasho starts with or switches to: one of the /model picker's five, or another `value`
@@ -4688,12 +5008,15 @@ export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 
 /**
  * What can be switched with an input, for this session only. fast: Claude Code's fast mode (Fable 5.2, Opus 5.5 and
- * Opus 5), which draws from usage credits.
+ * Opus 5), which draws from usage credits, and Codex's fast service tier. goal: for that input alone.
  */
-export type SwitchField = "model" | "effort" | "ultracode" | "fast";
+export type SwitchField = "model" | "effort" | "ultracode" | "fast" | "plan" | "goal" | "orchestration";
 
-/** What gasho-daemon can do with an input besides typing it: switch these, and carry files. */
-export type InputFeature = SwitchField | "files";
+/**
+ * What gasho-daemon can do with an input besides typing it: switch these, carry files, and have the replies simplified
+ * (session.input's `simplify`).
+ */
+export type InputFeature = SwitchField | "files" | "simplify";
 
 /** A model as Claude Code's /model picker names it on a working server ("Opus 5.5"; for "default", the model it stands for). */
 export interface ModelOption {
@@ -4751,12 +5074,16 @@ export type SessionCommand =
    * reply (data-table in visual_guide and visual_check, and the rule's paragraph telling its agent to write a table
    * with it), kept with the session when it is woken, opened again or forked; from a screen that shows them (Gasho
    * Canary, Gasho.Web). Absent, it is not given them (4rtofl/Gasho.Daemon#343). Only to a gasho-daemon that says
-   * canLaunchTables: an older one refuses a session.launch with it. `browser`: give the session's agent the browser
-   * tools (IntegratedBrowser), kept as `tables` is. Absent, it is not given them. Only to a gasho-daemon that says
-   * canLaunchBrowser. `orchestration`: the session may give parts of its work to the other agents and models of the
-   * working server (the orchestration_* tools of Gasho's MCP server, and the rule on them), kept with the session as
-   * `tables` is; for Claude Code, Codex and Antigravity. Absent, it is not given them (4rtofl/Gasho.Daemon#500). Only to
-   * a gasho-daemon that says canLaunchOrchestration: an older one refuses a session.launch with it.
+   * canLaunchTables: an older one refuses a session.launch with it.
+   * `browser`: give the session's agent the browser tools (IntegratedBrowser), kept as `tables` is. Absent, it is not
+   * given them. Only to a gasho-daemon that says canLaunchBrowser.
+   * `g2rusl`: give the session G2RUSL, the interactive cards of a reply (g2_guide and g2_check, and the rule's paragraph
+   * on them; 4rtofl/Gasho.Epic#1460), kept with it as `tables` is; from a screen that draws them (Gasho Canary). Absent,
+   * it is not given them. Only to a gasho-daemon that says canLaunchG2rusl.
+   * `orchestration`: the session may give parts of its work to the other agents and models of the working server (the
+   * orchestration_* tools of Gasho's MCP server, and the rule on them), kept with the session as `tables` is; for Claude
+   * Code, Codex and Antigravity. Absent, it is not given them (4rtofl/Gasho.Daemon#500). Only to a gasho-daemon that says
+   * canLaunchOrchestration: an older one refuses a session.launch with it.
    */
   | {
       type: "session.launch";
@@ -4770,6 +5097,7 @@ export type SessionCommand =
       account?: string;
       tables?: boolean;
       browser?: boolean;
+      g2rusl?: boolean;
       orchestration?: boolean;
     }
   /** Makes the folder `name` inside the folder `parent` (gasho-daemon 0.10.0 and later). */
@@ -4802,10 +5130,37 @@ export type SessionCommand =
    */
   | { type: "github.refs"; refs: GitHubRefKey[] }
   /**
+   * Resolves bare `#number` references in a message from the preceding conversation context and known repositories,
+   * using Claude Code's Haiku (`resolvedGitHubRefs`). Results are cached in memory and per session. Only reads; the
+   * operations log does not record it. Only to a gasho-daemon that says canResolveGitHubRefs.
+   */
+  | {
+      type: "github.refs.resolve";
+      sessionId: string;
+      messageKey: string;
+      text: string;
+      numbers: Int[];
+      context?: GitHubRefContextTurn[];
+      defaultRepo?: GitHubRefRepo;
+      repos?: GitHubRefRepo[];
+    }
+  /**
    * `model`, `effort`, `ultracode`, `fast`: switch the session (for this session only) before the text is sent; the
-   * model first, then fast mode. `fast`: Claude Code's `/fast on|off`, refused (`unapplied`) for a model without fast
-   * mode (Sonnet, Haiku) and for agents other than Claude Code. While fast mode is on, Claude Code's auto mode cannot
-   * be used.
+   * model first, then fast mode. `fast`: Claude Code's `/fast on|off` or Codex's service tier, refused (`unapplied`)
+   * for a model without it and for the other agents. While fast mode is on, Claude Code's auto mode cannot be used.
+   * `plan`: from this input on, the agent only plans (true), or goes back to the mode it was in before (false).
+   * `goal`: the text is given as the agent's goal, which it works on until it is reached (Claude Code's, Antigravity's
+   * and Qwen Code's `/goal`, Codex's thread goal). This input's alone: the next one is a message again. Not for a
+   * command (a text that starts with "/" or "!").
+   * `orchestration`: from this input on, the session has the orchestration tools and their rule (true), or its calls of
+   * them are refused (false; the subtasks it gave go on). One started without them keeps its conversation, and is given
+   * them before the text is sent. Refused (`unapplied`) for a chat, a subtask, the conversation of a Reaction and Qwen
+   * Code.
+   * What could not be switched is in the result's `unapplied`, with why in `warning`; the text is sent all the same.
+   * `simplify`: from this input on, tell the agent (true) or no longer tell it (false) to simplify its replies: no
+   * interactive cards, and shorter texts (4rtofl/Gasho.Epic#1460). As it was when absent. It is this session's alone,
+   * kept while it hibernates; a new session and a fork begin without it. What the agent is told is not shown as the
+   * person's message. Only to an agent whose `operations` has it.
    * `files`: saved on the working server and mentioned at the end of the text (`@path`), so Claude reads them.
    * `agentModel`, `agentEffort`: for a session of an agent that lists its models (AgentInfo.models), one of them (its
    * `id`) and one of that model's `efforts`, for this reply and the next ones. One the list does not have is refused.
@@ -4818,6 +5173,10 @@ export type SessionCommand =
       effort?: EffortLevel;
       ultracode?: boolean;
       fast?: boolean;
+      simplify?: boolean;
+      plan?: boolean;
+      goal?: boolean;
+      orchestration?: boolean;
       agentModel?: string;
       agentEffort?: string;
       files?: InputFile[];
@@ -4945,6 +5304,39 @@ export type SessionCommand =
    */
   | { type: "worktree.remove"; path: string; branch?: string; force?: boolean; pushed?: string[]; via?: string }
   /**
+   * Which of `paths` (worktrees' top folders, absolute) have no folder any more: the result's `gone`. It only looks. A
+   * folder that cannot be looked at, for any reason but that it is not there, is not said gone, and neither is a path
+   * that is not absolute. The Gasho server takes 100 of them at most. Only to a gasho-daemon that says
+   * canCheckWorktrees.
+   */
+  | { type: "worktree.check"; paths: string[] }
+  /**
+   * The tools of the working server as they are now (the result's `setupTools`, every SetupToolId). It only looks.
+   * Answered within 35 seconds. This one and the setup.* below go only to a gasho-daemon that says canSetUpTools.
+   */
+  | { type: "setup.get" }
+  /**
+   * Installs a tool the official way of its maker, for the working server's user. `termsAccepted`: the person agreed to
+   * the terms of that product on the screen; without true, nothing is installed and the result says why. Answered once
+   * it has begun (`ok`; its steps follow with setup.tool), or, without beginning: `ok` when it is installed already, and
+   * not when the person is to run a command first (SetupTool.manualCommand). The result has the tool (`setupTools`).
+   * Several can be asked for: one that fails stops none of the others, and can be asked for again.
+   */
+  | { type: "setup.install"; tool: SetupToolId; termsAccepted?: boolean }
+  /**
+   * Sets Git's user.name (1 to 200 characters) and user.email (up to 320, with an "@") in the global configuration. The
+   * result has Git (`setupTools`). Neither is written in a log.
+   */
+  | { type: "setup.git"; name: string; email: string }
+  /**
+   * Logs the GitHub CLI in to github.com with a device code: the result's `login` has the code (`userCode`) to type on
+   * the page `url`. The login ends by itself, told with setup.tool (SetupTool.login, or `githubLogin` with its error).
+   * One at a time: another one that starts gives the one under way up.
+   */
+  | { type: "setup.github.login" }
+  /** Gives a login of the GitHub CLI up. */
+  | { type: "setup.github.login.cancel"; loginId: string }
+  /**
    * Starts logging in a new account of `agent` with the agent's own CLI (canManageAccounts): answered once the CLI has
    * given the URL to open (`login`), within 10 seconds. The account is saved, and listed, once the login is over (with
    * capabilities). One login per agent at a time: another one that starts gives the one under way up. At most 20
@@ -4973,12 +5365,6 @@ export type SessionCommand =
    * "waiting", for a screen to ask first. Answered within 60 seconds.
    */
   | { type: "account.default.set"; agent: AgentKind; account: string }
-  /**
-   * Says whether an account of Claude Code is in the Cyber Verification Program (canSetAccountCvp): kept on the working
-   * server, and listed (AgentAccount.cvp) with capabilities. Its sessions show it at once (SessionInfo.cvp), but one
-   * whose transcript records the program's status goes by that. Refused for an API connection and for the other agents.
-   */
-  | { type: "account.cvp.set"; agent: AgentKind; account: string; enabled: boolean }
   /**
    * Adds an API connection (4rtofl/Gasho.Epic#715) as an account of Claude Code, as `gasho-daemon account add-api` does
    * (canAddApiAccount): `name` 1 to 64 characters and `model` 1 to 200, neither with control characters; `url` https, or
@@ -5093,6 +5479,10 @@ export interface CommandResult {
   ended?: string[];
   /** worktree.remove without `force`: not removed because of these. */
   changes?: WorktreeChanges;
+  /** worktree.check: the paths asked about whose folder is not there, each as it was asked. */
+  gone?: string[];
+  /** setup.get: every tool. setup.install, setup.git: the one it was about, also when it was refused for what it is. */
+  setupTools?: SetupTool[];
   /** session.skills: what can be typed after "/", by name. */
   skills?: SkillInfo[];
   /** repo.cloneable: the repositories, the latest pushed first. */
@@ -5101,7 +5491,9 @@ export interface CommandResult {
   githubRefs?: GitHubRefResult[];
   /** github.refs: why GitHub could not be read (with `error`, and without `githubRefs`). */
   githubError?: GitHubRefsError;
-  /** account.login.start: the login, with the URL to open. */
+  /** github.refs.resolve: the repository resolved for each bare `#number` asked (`repo` null when not an issue/PR or unknown). */
+  resolvedGitHubRefs?: ResolvedGitHubRef[];
+  /** account.login.start, setup.github.login: the login, with the URL to open. */
   login?: AccountLogin;
   /** account.default.set of Codex: how many turns of Codex's sessions under way stopped as its app-server started again. */
   stoppedTurns?: Int;
@@ -5158,6 +5550,27 @@ export interface GitHubRefResult {
  */
 export type GitHubRefsError = "gh-missing" | "gh-auth" | "rate-limit" | "failed";
 
+/** A GitHub repository (`owner/repo`) for github.refs.resolve. */
+export interface GitHubRefRepo {
+  owner: string;
+  repo: string;
+}
+
+/** A preceding turn of conversation context for github.refs.resolve. */
+export interface GitHubRefContextTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
+/**
+ * What github.refs.resolve resolved for a bare `#number`: `repo` null when the number is not an issue/PR reference
+ * or its repository cannot be determined.
+ */
+export interface ResolvedGitHubRef {
+  number: Int;
+  repo: GitHubRefRepo | null;
+}
+
 /** An issue or a pull request, as its card shows it (github.refs). */
 export interface GitHubRefItem {
   kind: "issue" | "pr";
@@ -5187,6 +5600,12 @@ export interface GitHubRefItem {
   changedFiles?: Int;
   headRefName?: string;
   baseRefName?: string;
+  /**
+   * A pull request's checks on its last commit (check runs and commit statuses): how many there are, how many have
+   * ended, and what they come to. failure: one failed, even while others run. pending: some have not ended. success: all
+   * ended well (skipped and neutral ones too). Absent without any check, and from an older gasho-daemon.
+   */
+  checks?: { state: "pending" | "success" | "failure"; done: Int; total: Int };
 }
 
 /** Who opened an issue or a pull request. */

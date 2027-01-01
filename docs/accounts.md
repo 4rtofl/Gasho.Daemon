@@ -10,7 +10,7 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 
 ## 決まり
 
-- 認証情報（トークン）は、各エージェントの CLI が書き、CLI だけが読む。gasho-daemon は認証情報のファイルを読まない・写さない・送らない（ログインし直したアカウントでは、中身を読まずにファイルごと移す。下の「同じアカウントへのログインし直し」）
+- 認証情報（トークン）は、各エージェントの CLI が書き、CLI だけが読む。gasho-daemon は認証情報のファイルを読まない・写さない・送らない（ログインし直したアカウントでは、中身を読まずにファイルごと移す。下の「同じアカウントへのログインし直し」）。読むコードを足しても落ちる試験は無いので、レビューで見る
 - アカウントの状態は CLI に聞く（`claude auth status --json`、Codex の app-server の `account/read`、`agy login --status`）。Claude Code のプランは、そのアカウントの `.claude.json`（`home` は `~/.claude.json`）の `oauthAccount.planDisplayName`（表示名）も読む。`claude auth status` は Ultra のプランも `max` と言うため。`pro` かどうかは `claude auth status` の答えだけで決める（4rtofl/Gasho.Epic#1122）。Gasho サーバーに送るのは、アカウントの id・メールアドレス・プラン・ログインしているか・既定か、だけ。agy はプランを言わないので、Antigravity のアカウントにはプランが無い
 - 置き場所は CLI に任せる。Gasho が暗号化したり、keyring に移したりはしない（CLI の読む場所が変わり、CLI のログインと食い違うため）
 
@@ -20,7 +20,7 @@ gasho-daemon は、working server に Claude Code と Codex のアカウント�
 |---|---|---|
 | `~/.config/gasho/`（state のフォルダー。`GASHO_DAEMON_CONFIG` の置かれたフォルダー） | 下のものと、daemon のほかの状態 | 0700 |
 | `daemon.json` | Gasho サーバーへの登録（マシンのトークン） | 0600 |
-| `accounts.json` | アカウントの id の一覧と既定、Claude Code のアカウントの CVP の設定（`claude.cvp`：CVP が有効と言われたアカウントの id。`account.cvp.set`、4rtofl/Gasho.Epic#1069）、どのアカウントのログインかの ID（`identities`）とフォルダーの別名（`names`）（下の「同じアカウントへのログインし直し」）。認証情報は入らない | 0600 |
+| `accounts.json` | アカウントの id の一覧と既定、Claude Code のアカウントの CVP の判定（`claude.cvp`：CVP が有効と最後に判定したアカウントの id。下の「CVP の判定」）、どのアカウントのログインかの ID（`identities`）とフォルダーの別名（`names`）（下の「同じアカウントへのログインし直し」）。認証情報は入らない | 0600 |
 | `accounts/`・`accounts/<claude\|codex\|antigravity>/` | アカウントごとのフォルダーを入れる | 0700 |
 | `accounts/claude/<id>/` | そのアカウントの `CLAUDE_CONFIG_DIR`。自分のものは `.credentials.json`（Claude Code のログイン。Linux では平文、macOS では Keychain の、`CLAUDE_CONFIG_DIR` ごとの項目）と `.claude.json`（下の「初めての起動の答え」）。ほかは `~/.claude` へのリンク | 0700 |
 | `accounts/claude/<id>/`（API 接続） | その API 接続の `CLAUDE_CONFIG_DIR`。自分のものは `.claude.json`（初回の設定を済ませたしるしと、下の「初めての起動の答え」）。`.credentials.json` は無く、`~/.claude` のものもリンクしない。ほかは `~/.claude` へのリンク | 0700 |
@@ -72,7 +72,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:9 timeout 20 claude -p --no-session-persiste
 
 一覧にあるアカウントに「＋」からもう一度ログインしたときは、行を足しません（`daemon/src/accounts/again.rs`）。
 
-- 「＋」から足した行と同じなら、その行のログインを新しいものに替える。id・既定・CVP の設定と、その行で動くセッションのアカウントは変わらない。同じアカウントの行が 2 つ以上あるとき（前の版で増えたもの）は、ログアウトしている行、既定の行、先に足した行の順に 1 つを選んで替え、ほかの行には触れない。1 つにまとめることはしない
+- 「＋」から足した行と同じなら、その行のログインを新しいものに替える。id・既定・CVP の判定と、その行で動くセッションのアカウントは変わらない。同じアカウントの行が 2 つ以上あるとき（前の版で増えたもの）は、ログアウトしている行、既定の行、先に足した行の順に 1 つを選んで替え、ほかの行には触れない。1 つにまとめることはしない
 - 足した行には無く、ログイン済みの `home` と同じなら、新しいログインは使わずに片付ける。`home` は利用者自身のログインなので、書き換えない。`home` がログアウトしていれば、行を足す
 - 同じかどうかは、次の ID がすべて等しいかで決める。どれかを読めないときは、新しい行として足す
   - Claude Code：`.claude.json` の `oauthAccount` の `accountUuid` と `organizationUuid`
@@ -127,11 +127,12 @@ agy には、設定のフォルダーを変える環境変数が無く、ログ�
 - 休止する前に、次を確かめる。どれかに当たれば、セッションに触れずに断り、セッションは今のアカウントのまま動き続ける
   - Gasho から起動した Claude Code のセッションであること（Codex・Antigravity・Qwen Code は断る）
   - 指定したアカウントが保存されていて、ログインしていること。ログインは、切り替えの直前に `claude auth status --json` で確かめる。API 接続はログインが無いので、保存されていれば通す
-  - API 接続で動いている会話（`claude_account_of` が API 接続を返すもの）ではないこと。会話の中身を別の接続先へ送らない決まりを守るため、ほかの API 接続へも切り替えない。API 接続ではない会話から API 接続への切り替えはできる
+  - API 接続で動いている会話（`claude_account_of` が API 接続を返すもの）ではないこと。会話の中身を別の接続先へ送らない決まりを守るため、ほかの API 接続へも切り替えない。その接続がもう保存されていなくても、同じに断る（使うセッションが残っているあいだ、API 接続だったことを `accounts/api-conversations.json` に覚えておく）。API 接続ではない会話から API 接続への切り替えはできる
   - ターンの最中ではないこと（`hibernate.rs` の `switch_refused`）。セッションの状態が `idle` でない（作業中、許可や質問の答え待ち、Gasho が打ち込んでいる最中）、送る順番を待っている指示がある、バックグラウンドの作業（シェル・モニター・サブエージェント）が動いている、セッションの中で予約した作業（CronCreate・ScheduleWakeup）がある、のどれかなら断る。休止すると、それらが失われるため。自動の休止と違い、しばらく使われていないこと・入力欄が空であること・端末を誰も開いていないことは求めない
   - まだ会話が無い・端末を起動できない・許可のモードを画面から読めない（休止の前と同じモードで起こせない）・古い gasho-daemon が zellij で起動した、のどれでもないこと
 - 休止中のセッションに送られたときは、起こさずに、アカウントだけを替える。次に起きるときに、そのアカウントで起きる
 - 指定したアカウントで起こせなかったときは、元のアカウントに戻して起こし直し、起こせなかった理由を返す
+- セッションのアカウントがログアウトされて、もう保存されていないとき（4rtofl/Gasho.Epic#2155）は、`ManagedSession.account` と `SessionInfo.account` に、無くなったアカウントの id を残す。自動でほかのアカウントへは移さず、起こそうとすると、アカウントを選ぶように断る。切り替えでは、既定のアカウントで動いているとは見なさないので、既定のアカウントも、ほかのログインしているアカウントも選べる。まだ動いているセッションを、選んだアカウントで起こせなかったときは、戻す先が無いので、休止したままにして理由を返す
 - CLI（`gasho-daemon session`）には足していない。画面から使う機能で、セッションの中のエージェントが自分を切り替えようとしても、ターンの最中なので必ず断られるため
 
 ## アカウントの選べるモデル（4rtofl/Gasho.Epic#1159）
@@ -140,10 +141,22 @@ Claude Code のアカウントごとに、選べるモデルの一覧を読み�
 
 - 読み方：アカウントの環境（`Accounts::prepare`。`CLAUDE_CONFIG_DIR` はそのアカウントのフォルダー、`home` は無し）で、`claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence --strict-mcp-config --settings '{"disableAllHooks":true}'` を起動し、標準入力に `initialize` の `control_request` を 1 行送って閉じる。返事（`control_response`）の `models` を読む。モデルには何も聞かないので、プランの使用量は減らない。hook（`SessionEnd` が、無いセッションとして gasho-daemon に届く）・MCP サーバー・transcript は動かさない・残さない。30 秒で答えなければ止める
 - 作業フォルダー：state のフォルダーの `model-catalog/`（空）。プロジェクトの設定や `CLAUDE.md` を読ませないため、どのリポジトリでもない所で起動する
-- 読む頻度：Claude Code のアカウントを読み直すとき（起動時と 5 分ごと、ログイン・ログアウト・既定の切り替えのあと）に、ログインしているアカウント（API 接続は除く）のうち、まだ読んでいない・1 日たった・ログイン（メールアドレスかプラン）が変わったものだけを読む。読めなかったときは 1 時間後に読み直し、それまでに同じログインで読めた一覧があれば、それを使い続ける。ログアウトしたアカウントの一覧は忘れる
+- 読む頻度：Claude Code のアカウントを読み直すとき（起動時と 5 分ごと、ログイン・ログアウト・既定の切り替えのあと）に、ログインしているアカウント（API 接続は除く）のうち、まだ読んでいない・1 日たった・ログイン（メールアドレスかプラン）が変わった・同じアカウントにログインし直した（上の「同じアカウントへのログインし直し」）ものだけを読む。読めなかったときは 1 時間後に読み直し、それまでに同じログインで読めた一覧があれば、それを使い続ける。ログアウトしたアカウントの一覧は忘れる
 - 送るもの：`capabilities` の `accounts.claude.accounts[].modelCatalog`（アカウントごと）と `modelCatalog`（既定のアカウントの一覧。新しいセッションが使う）。モデルの `value`・`resolvedModel`・`displayName`・`description`・`overflow`・`effortLevels`・`fast` だけで、返事の `account`（メールアドレスなど）は読まない・送らない
 - 読めないアカウントには一覧が無く、画面は今までどおり `models`（/model の選択画面から読む 5 つ）を使う
 - 一覧のモデル（`claude-mythos-5-2` など、別名でない `SessionModel`）でも、セッションを始められる（`--model`）・既定のモデルにできる。切り替え（session.input の `model`）は /model の選択画面で、表に無いモデルは「More models」で Enter を押して開き、一覧の `displayName` の行を選んで `s`（このセッションだけ）を押す。Enter はモデルの行では押さない（既定のモデルが保存されるため）。一覧に無いモデル・一覧を読めていないアカウントでは、別名でないモデルに切り替えない
+
+### CVP の判定（4rtofl/Gasho.Epic#1442）
+
+Claude Code のアカウント（API 接続は除く）が CVP（Cyber Verification Program）で有効かは、人が設定するのではなく、読んだ一覧から判定します（`Accounts::refresh_catalogs`、`model_catalog::has_mythos`）。CVP はどの段階でも Mythos を含み、ほかのアカウントの一覧には出ないためです。
+
+- 一覧を読めたら、`value` か `resolvedModel` が `claude-mythos` で始まるモデルがあれば有効、無ければ無効とする。モデルには何も聞かない
+- 判定は `accounts.json` の `claude.cvp` に保存し、変わったときだけ書く。gasho-daemon の起動の直後と、一覧を読めなかったときは、保存した判定を使う。前の gasho-daemon で人が入れた値も同じ所にあり、最初に読めたときの判定で上書きする
+- ログアウトしたアカウント（Gasho の外でログアウトしたものも含む）の判定は消す。ログインの状態を読めなかっただけなら、消さない
+- 別の人（メールアドレス）のログインに替わり、その人の一覧を読めなかったときも、前の人の判定は消す。gasho-daemon が止まっているあいだに替わったときは、前の人が分からないので、一覧を読めるまで（読み直しは 1 時間ごと）保存した判定のままになる
+- 同じアカウントにログインし直して、行のログインを替えたときは、一覧をすぐに読み直して判定する。同じ人なので、一覧を読めないあいだは、メールアドレスが変わっていても判定を残す（ログアウトの扱いになって消えた判定は、読めるまで戻らない）
+- 判定が変わったら、`capabilities`（`accounts.claude.accounts[].cvp`）と、そのアカウントのセッション（`SessionInfo.cvp`、`source` は `account`）をすぐに送り直す
+- Mythos があるかは手がかりで、CVP の状態そのものではない。CVP が承認された・外れたことは、次に一覧を読むまで（最大で 1 日ほど）分からない
 
 ## 誰が読めるか
 

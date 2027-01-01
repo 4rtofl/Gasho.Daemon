@@ -34,6 +34,7 @@ mod sessions_sent;
 pub(crate) mod starting;
 mod stopped;
 mod stopping;
+mod tools;
 mod trial;
 pub(crate) mod wasm_parts;
 
@@ -58,7 +59,7 @@ use crate::git::{github_repo_of, nested_repos, worktree_of};
 use crate::github::GitHubProxy;
 use crate::hook_relay::HookRelay;
 use crate::hooks::{
-    OnReceived, Received, SocketError, hook_socket_of, start_hook_port, start_hook_socket, summarize_hook,
+    Hold, OnReceived, Received, SocketError, hook_socket_of, start_hook_port, start_hook_socket, summarize_hook,
 };
 use crate::hub_client::{self, Hub, HubEvent};
 use crate::launch::Launched;
@@ -130,14 +131,18 @@ const UNLISTED_FOR: Duration = Duration::from_secs(10);
 /// "not found".
 pub(crate) const FIRST_REFRESH_WAIT: Duration = Duration::from_secs(10);
 
-const INPUT_FEATURES: [InputFeature; 5] = [
+const INPUT_FEATURES: [InputFeature; 9] = [
     InputFeature::Model,
     InputFeature::Effort,
     InputFeature::Ultracode,
     InputFeature::Fast,
     InputFeature::Files,
+    InputFeature::Simplify,
+    InputFeature::Plan,
+    InputFeature::Goal,
+    InputFeature::Orchestration,
 ];
-const CLAUDE_OPERATIONS: [AgentOperation; 9] = [
+const CLAUDE_OPERATIONS: [AgentOperation; 13] = [
     AgentOperation::Model,
     AgentOperation::Effort,
     AgentOperation::Ultracode,
@@ -147,19 +152,28 @@ const CLAUDE_OPERATIONS: [AgentOperation; 9] = [
     AgentOperation::Background,
     AgentOperation::Skills,
     AgentOperation::Shell,
+    AgentOperation::Simplify,
+    AgentOperation::Plan,
+    AgentOperation::Goal,
+    AgentOperation::Orchestration,
 ];
 /// What a session of Codex can do from Gasho: files sent with an input, "/" offers its skills (and compacting it), "!"
-/// runs a command, it can be forked, and the work it runs in the background is shown.
-const CODEX_OPERATIONS: [AgentOperation; 5] = [
+/// runs a command, it can be forked, the work it runs in the background is shown, and it can be told to simplify its
+/// replies, put in Plan, given a goal and given the orchestration tools.
+const CODEX_OPERATIONS: [AgentOperation; 9] = [
     AgentOperation::Files,
     AgentOperation::Skills,
     AgentOperation::Shell,
     AgentOperation::Fork,
     AgentOperation::Background,
+    AgentOperation::Simplify,
+    AgentOperation::Plan,
+    AgentOperation::Goal,
+    AgentOperation::Orchestration,
 ];
 
-/// What a session of Codex can do: CODEX_OPERATIONS, and switch the model and the effort level, once Codex has listed
-/// its models.
+/// What a session of Codex can do: CODEX_OPERATIONS, and switch the model, the effort level and Fast, once Codex has
+/// listed its models.
 fn codex_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     let models = models.unwrap_or_default();
     let mut ops = CODEX_OPERATIONS.to_vec();
@@ -168,6 +182,9 @@ fn codex_operations(models: Option<&[AgentModel]>) -> Vec<AgentOperation> {
     }
     if models.iter().any(|m| !m.efforts.is_empty()) {
         ops.push(AgentOperation::Effort);
+    }
+    if models.iter().any(|m| m.fast == Some(true)) {
+        ops.push(AgentOperation::Fast);
     }
     ops
 }
@@ -200,6 +217,8 @@ pub struct State {
     folders: Vec<String>,
     folder_repos: Vec<FolderRepo>,
     registered_repos: Vec<RegisteredRepo>,
+    /// Which read (repos_read) gave `registered_repos`.
+    registered_repos_read: u64,
     repos_sent: String,
     pub(crate) models: Option<Models>,
     emit_pending: bool,
@@ -292,8 +311,12 @@ pub struct Daemon {
     pub(crate) browsers: Arc<crate::browser::Browsers>,
     /// The accounts of Claude Code and Codex saved on this working server, and their default (accounts.rs, #132).
     pub(crate) accounts: Arc<crate::accounts::Accounts>,
+    /// The installations of the agents, Git and the GitHub CLI asked for from Gasho (daemon/tools.rs).
+    pub(crate) tools: tools::Tools,
     /// What github.refs read of GitHub's issues and pull requests, kept a while (github_refs.rs).
     github_refs: crate::github_refs::GitHubRefs,
+    /// Resolves bare `#number` references from conversation context using Haiku (github_ref_resolve.rs).
+    github_ref_resolver: crate::github_ref_resolve::GitHubRefResolver,
     /// What the sessions wait for before they go on by themselves (awaiting.rs).
     awaiting: awaiting::Awaiting,
     /// The automations that start sessions on GitHub's events (automations.rs, 4rtofl/Gasho.Epic#251).
@@ -372,10 +395,12 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         managed: None,
         model: None,
         name: None,
+        orchestration: None,
         pending_inputs: None,
         permission_requests: None,
         queued_inputs: None,
         pid: None,
+        plan: None,
         pr_links: Vec::new(),
         previous_session_ids: None,
         profile: None,
@@ -386,6 +411,7 @@ pub(crate) fn new_session(row: &AgentRow) -> SessionInfo {
         handoff: None,
         resume_error: None,
         session_id: row.session_id.clone().unwrap_or_default(),
+        simplify: None,
         started_at: None,
         status: SessionStatus::Unknown,
         title: None,
@@ -413,6 +439,8 @@ fn failed(error: &str) -> CommandResult {
         cloneable: None,
         github_error: None,
         github_refs: None,
+        resolved_git_hub_refs: None,
+        gone: None,
         conflict: None,
         ended: None,
         error: Some(error.to_string()),
@@ -427,6 +455,7 @@ fn failed(error: &str) -> CommandResult {
         queued: None,
         scheduled_id: None,
         session_id: None,
+        setup_tools: None,
         skills: None,
         trust_warnings: None,
         unapplied: None,
@@ -524,6 +553,10 @@ impl Daemon {
         // An older gasho-daemon kept the release channel the Gasho server said there; there is none now.
         trial::forget_channel(&cfg.state_dir);
         let automations = automations::Automations::load(&cfg.automations_state_dir());
+        let github_ref_resolver = crate::github_ref_resolve::GitHubRefResolver::new(
+            cfg.state_dir.join("github-ref-resolutions"),
+            cfg.plugin_data_dir.join("_ref_resolve"),
+        );
         let d = Arc::new(Daemon {
             codex,
             antigravity,
@@ -556,7 +589,9 @@ impl Daemon {
             shells,
             browsers,
             accounts,
+            tools: tools::Tools::default(),
             github_refs: crate::github_refs::GitHubRefs::default(),
+            github_ref_resolver,
             awaiting: awaiting::Awaiting::default(),
             automations,
             screen: screen::ScreenTools::new(&cfg_state_dir),
@@ -738,6 +773,7 @@ impl Daemon {
                     d.apply_status_line(&p);
                     None
                 }
+                Received::Prompt(p) => d.told_with_prompt(&p).map(Hold::answered),
             })
         };
         let another = |file: &Path| format!("another gasho-daemon answers on {}", file.display());
@@ -812,6 +848,7 @@ impl Daemon {
     pub async fn exit(&self) {
         self.reading.plan_usage.stop();
         self.reading.turn_titles.stop();
+        self.github_ref_resolver.stop();
         tokio::join!(self.plugins.stop_all(), self.ask_copies.stop_all());
         // The app-servers, and the agents in relays, go on with their turns for the gasho-daemon that starts next.
         // Together: launchd kills what has not ended 20 s after it was asked to.
@@ -1606,10 +1643,16 @@ impl Daemon {
     async fn read_repos(self: &Arc<Self>, fresh: bool) {
         let read = self.repos_read.fetch_add(1, Ordering::SeqCst) + 1;
         let repos = self.registered.lock().await.read(fresh).await;
-        if read != self.repos_read.load(Ordering::SeqCst) {
-            return;
+        {
+            let mut s = self.state.lock().unwrap();
+            // A later read that has ended is newer. One still under way is not waited for by who waits for this one
+            // (the removal of a worktree, before it sends worktree.removed): this one is told all the same.
+            if read < s.registered_repos_read {
+                return;
+            }
+            s.registered_repos_read = read;
+            s.registered_repos = repos;
         }
-        self.state.lock().unwrap().registered_repos = repos;
         self.emit_repos();
     }
 
@@ -1639,11 +1682,12 @@ impl Daemon {
         self.refresh_model_catalogs().await;
     }
 
-    /// Reads the models Claude Code offers each account (Accounts::refresh_catalogs); tells the Gasho server when they
-    /// changed.
+    /// Reads the models Claude Code offers each account (Accounts::refresh_catalogs); tells the Gasho server when they,
+    /// or the accounts taken to be in the Cyber Verification Program by them, changed: also its sessions, which show it.
     pub(crate) async fn refresh_model_catalogs(self: &Arc<Self>) {
         if self.accounts.refresh_catalogs(now_ms()).await {
             self.emit_capabilities();
+            self.emit_sessions();
         }
     }
 
@@ -1799,7 +1843,6 @@ impl Daemon {
             can_manage_accounts: Some(true),
             can_manage_antigravity_accounts: Some(true),
             can_add_api_account: Some(true),
-            can_set_account_cvp: Some(true),
             can_read_account_usage: Some(true),
             can_read_antigravity_usage: agy_usage,
             can_pick_account: Some(true),
@@ -1815,6 +1858,7 @@ impl Daemon {
             can_browser: Some(true),
             can_launch_browser: Some(true),
             can_launch_tables: Some(true),
+            can_launch_g2rusl: Some(true),
             can_launch_agent_model: Some(true),
             can_launch_orchestration: Some(true),
             orchestration_defaults: Some(crate::orchestration::profiles::defaults()),
@@ -1824,10 +1868,13 @@ impl Daemon {
             can_list_skills: Some(true),
             can_list_cloneable: Some(true),
             can_read_git_hub_refs: Some(true),
+            can_resolve_git_hub_refs: Some(true),
             can_read_file_encodings: Some(true),
             can_read_usage: Some(true),
             can_terminal: Some(s.can_launch),
             can_remove_worktree: Some(true),
+            can_check_worktrees: Some(true),
+            can_set_up_tools: Some(true),
             can_resume: Some(true),
             claude_subscription_type: s.claude.as_ref().and_then(|c| c.subscription_type.clone()),
             features: Some(INPUT_FEATURES.to_vec()),
@@ -1853,6 +1900,8 @@ impl Daemon {
         // What is asked of Codex's sessions (codex.rs), what the screen reads of a session (reads.rs), and the
         // sessions Gasho starts (launch.rs).
         let Some(m) = self.on_account_message(m) else { return };
+        // The installations and logins of the agents, Git and the GitHub CLI (tools.rs).
+        let Some(m) = self.on_setup_message(m) else { return };
         let Some(m) = self.on_automation_message(m) else {
             return;
         };
@@ -1986,6 +2035,8 @@ impl Daemon {
             | H::UsageGet { .. }
             | H::SessionSkills { .. }
             | H::GithubRefs { .. }
+            | H::GithubRefsResolve { .. }
+            | H::WorktreeCheck { .. }
             | H::FileWrite { .. } => return,
             // Answered by on_asleep_message.
             H::FolderCreate { .. }
@@ -2006,8 +2057,13 @@ impl Daemon {
             | H::AccountLoginCancel { .. }
             | H::AccountLogout { .. }
             | H::AccountDefaultSet { .. }
-            | H::AccountCvpSet { .. }
             | H::AccountApiAdd { .. } => return,
+            // Answered by on_setup_message.
+            H::SetupGet { .. }
+            | H::SetupInstall { .. }
+            | H::SetupGit { .. }
+            | H::SetupGithubLogin { .. }
+            | H::SetupGithubLoginCancel { .. } => return,
             // Answered by on_automation_message.
             H::AutomationSet { .. }
             | H::AutomationRuns { .. }
@@ -2200,7 +2256,9 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    use super::trial::tests::make;
+    use serde_json::json;
+
+    use super::trial::tests::{last_of, make};
 
     // A periodic read of the registered repositories that takes long (here, it waits for their list) is not run again
     // over itself: the next ones are skipped until it ends.
@@ -2225,5 +2283,25 @@ mod tests {
         assert!(first.await.unwrap());
         assert!(!d.repos_periodic.load(Ordering::SeqCst));
         assert!(d.refresh_repos_periodic().await);
+    }
+
+    // 4rtofl/Gasho.Epic#1082: who waited for a read of the repositories (the removal of a worktree, before it sends
+    // worktree.removed) finds them told, also when another read began meanwhile.
+    #[tokio::test]
+    async fn the_repositories_are_told_once_read_also_when_another_read_began_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        let held = d.registered.lock().await;
+        let [first, second] = [(); 2].map(|()| {
+            let d = d.clone();
+            tokio::spawn(async move { d.refresh_repos().await })
+        });
+        while d.repos_read.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        drop(held);
+        first.await.unwrap();
+        assert_eq!(last_of(&mut sent, "repos")["repos"], json!([]));
+        second.await.unwrap();
     }
 }

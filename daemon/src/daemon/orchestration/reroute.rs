@@ -391,10 +391,15 @@ impl Daemon {
             ));
         }
         giver.elsewhere = given.task.folder.is_some();
-        if giver.elsewhere && !giver.leaves_its_folder() {
-            return Err(format!(
-                "{why}。任せたセッションが、フォルダーの外を利用者の確認なしには触れない設定になっているので、ほかのモデルには替えていません。"
-            ));
+        if giver.elsewhere {
+            let in_repo = !giver.leaves_its_folder(false)
+                && giver.leaves_its_folder(true)
+                && super::delegate::in_git_worktree(Path::new(&given.cwd)).await;
+            if !giver.leaves_its_folder(in_repo) {
+                return Err(format!(
+                    "{why}。任せたセッションが、フォルダーの外を利用者の確認なしには触れない設定になっているので、ほかのモデルには替えていません。"
+                ));
+            }
         }
         let mut tried = given.tried.clone();
         let mut unstarted = String::new();

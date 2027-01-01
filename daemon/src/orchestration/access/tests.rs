@@ -144,7 +144,7 @@ fn a_subtask_of_codex_writes_only_where_its_giver_does_and_the_person_answers_wh
     let config = json!({ "config": { "mcp_servers": { "github": { "command": "x" }, "db_1": { "url": "y" } } } });
     let given = |s: Subtask| -> Value {
         let mut params = json!({ "cwd": "/w", "config": { "model_reasoning_effort": "high" } });
-        s.codex_params("/w", &config, &mut params);
+        s.codex_params("/w", None, &config, &mut params);
         params
     };
     for (access, isolation, sandbox, approvals) in [
@@ -185,15 +185,16 @@ fn a_subtask_of_codex_writes_only_where_its_giver_does_and_the_person_answers_wh
 // 4rtofl/Gasho.Daemon#551
 #[test]
 fn a_subtask_of_codex_in_another_folder_goes_without_the_settings_there_and_leaves_it_untrusted() {
-    let config = json!({ "config": {} });
+    // The person has said of it for their own sessions there.
+    let config = json!({ "config": { "projects": { "/a/b.c": { "trust_level": "trusted" } } } });
     for (access, isolation) in [(Access::Auto, Isolation::Worktree), (Access::Auto, Isolation::Read)] {
         let own = subtask(access, isolation, true);
         let mut params = json!({});
-        own.codex_params("/a/b.c", &config, &mut params);
+        own.codex_params("/a/b.c", None, &config, &mut params);
         assert!(params.get("config").is_none(), "{params}");
 
         let other = Subtask { elsewhere: true, ..own };
-        other.codex_params("/a/b.c", &config, &mut params);
+        other.codex_params("/a/b.c", None, &config, &mut params);
         let untrusted = json!({ "trust_level": "untrusted" });
         // Those above it too: Codex looks at each up to the top of the repository by itself.
         assert_eq!(
@@ -211,9 +212,34 @@ fn a_subtask_over_acp_is_put_in_a_mode_that_goes_no_further_than_its_giver() {
         (AgentKind::Codex, ["read-only", "read-only", "agent", "agent"]),
     ] {
         for (access, mode) in ALL.into_iter().zip(modes) {
-            assert_eq!(subtask(access, Isolation::Worktree, false).acp_mode(agent), mode);
+            assert_eq!(subtask(access, Isolation::Worktree, false).acp_mode(agent, false), mode);
             // To change nothing, it asks about each change.
-            assert_eq!(subtask(access, Isolation::Read, false).acp_mode(agent), modes[0]);
+            assert_eq!(subtask(access, Isolation::Read, false).acp_mode(agent, false), modes[0]);
+        }
+    }
+}
+
+// 4rtofl/Gasho.Daemon#610
+#[test]
+fn a_subtask_of_antigravity_that_changes_nothing_goes_as_far_as_its_giver_in_auto_once_its_writes_are_refused() {
+    for foreign in [false, true] {
+        let reads = subtask(Access::Auto, Isolation::Read, foreign);
+        assert!(reads.writes_refused(AgentKind::Antigravity));
+        assert_eq!(reads.acp_mode(AgentKind::Antigravity, true), "auto");
+    }
+    // No other has them refused.
+    for agent in [
+        AgentKind::Antigravity,
+        AgentKind::Qwen,
+        AgentKind::Codex,
+        AgentKind::Claude,
+    ] {
+        for access in ALL {
+            assert!(!subtask(access, Isolation::Worktree, false).writes_refused(agent));
+            if (agent, access) != (AgentKind::Antigravity, Access::Auto) {
+                let reads = subtask(access, Isolation::Read, false);
+                assert!(!reads.writes_refused(agent), "{agent:?} {access:?}");
+            }
         }
     }
 }

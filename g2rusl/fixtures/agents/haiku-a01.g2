@@ -1,0 +1,48 @@
+state speed = 90
+state moving = true
+live t = clock(moving ? speed : 0)
+let crank = t % 720
+let stroke = floor(crank / 180)
+let name = stroke == 0 ? "吸気" : stroke == 1 ? "圧縮" : stroke == 2 ? "燃焼" : "排気"
+let head = 60 + 40 * (1 - cos(crank))
+let pinY = head + 20
+let cpX = 200 + 40 * sin(crank)
+let cpY = 230 - 40 * cos(crank)
+let inOpen = stroke == 0 ? 10 : 0
+let exOpen = stroke == 3 ? 10 : 0
+let spark = crank > 345 && crank < 375
+let gas = stroke == 2 ? "accent" : stroke == 1 ? "soft" : "faint"
+
+<Card title="4 ストロークエンジンの断面" theme="ink" source="見せるための図。弁の開き・点火の位置は描き方の見本で、寸法は比例していない">
+  <Canvas width={400} height={300} label={`シリンダーとピストン。今は${name}の工程で、クランク角は${floor(crank)}度`}>
+    <Circle x={200} y={230} r={40} stroke="faint" dash={[4, 4]} />
+    <Rect x={130} y={30} w={140} h={140} fill="bg" stroke="ink" width={2} />
+    <Rect x={132} y={32} w={136} h={head - 32} fill={gas} opacity={0.5} />
+    <Rect x={132} y={head} w={136} h={14} fill="ink" />
+    <Line x1={200} y1={pinY} x2={cpX} y2={cpY} stroke="soft" width={5} />
+    <Line x1={200} y1={230} x2={cpX} y2={cpY} stroke="ink" width={4} />
+    <Circle x={200} y={230} r={8} fill="soft" />
+    <Circle x={cpX} y={cpY} r={5} fill="ink" />
+    <Rect x={196} y={0} w={8} h={22} fill="ink" />
+    <Line x1={165} y1={0} x2={165} y2={24 + inOpen} stroke="ink" width={3} />
+    <Rect x={152} y={24 + inOpen} w={26} h={6} fill="ink" />
+    <Line x1={235} y1={0} x2={235} y2={24 + exOpen} stroke="ink" width={3} />
+    <Rect x={222} y={24 + exOpen} w={26} h={6} fill="ink" />
+    <If test={spark}>
+      <Circle x={200} y={34} r={13} fill="accent" opacity={0.3} />
+      <Circle x={200} y={34} r={6} fill="accent" />
+    </If>
+    <Label x={200} y={285} align="center" size={16} weight="strong">{name}</Label>
+  </Canvas>
+  <Stack direction="row" gap="small">
+    <Badge tone={stroke == 0 ? "accent" : "neutral"}>1 吸気</Badge>
+    <Badge tone={stroke == 1 ? "accent" : "neutral"}>2 圧縮</Badge>
+    <Badge tone={stroke == 2 ? "accent" : "neutral"}>3 燃焼</Badge>
+    <Badge tone={stroke == 3 ? "accent" : "neutral"}>4 排気</Badge>
+  </Stack>
+  <Stack direction="row">
+    <Slider bind={speed} label="速さ" min={0} max={360} step={30} unit="度/秒" assumed />
+    <Play bind={moving} label="動かす" />
+  </Stack>
+  <Text style="small">クランクは 2 回転（720 度）で 4 つの工程がひと回り。吸気と排気の弁は、その工程のあいだだけ開く。火花は圧縮の終わりに飛ぶ。0 度はピストンが一番上の位置</Text>
+</Card>

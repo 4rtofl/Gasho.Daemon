@@ -1,0 +1,28 @@
+state cells = ["a"]
+state pick = "x"
+state big = false
+live t = clock(big ? 90 : 0)
+let dot = (x, name) => <Circle x={x} y={20} r={6} fill={includes(cells, name) ? "accent" : "faint"} bind={cells} value={name} />
+
+<Card title="形をひととおり" theme="paper">
+  <Canvas width={400} height={200} label="いろいろな形">
+    <Group x={200} y={100} rotate={t} scale={big ? 2 : 1} opacity={0.5}>
+      <Rect x={-10} y={-5} w={20} h={10} radius={2} stroke="ink" width={1.5} dash={[4, 2]} />
+      <Path d="M0 0 L10 10 H20" />
+      <Path points={range(0, 4).map(i => ({ x: i * 10, y: sin(i * 90) * 5 }))} fill="c3" x={5} />
+      <Path points={[{ x: 0, y: 0 }, { x: 5, y: 5 }]} close stroke="#1F5FBF" />
+    </Group>
+    {dot(20, "a")}
+    {dot(40, "b")}
+    <Line x1={0} y1={190} x2={400 / 0} y2={190} arrow />
+    <Circle x={300} y={50} r={20} ry={10} />
+    <Label x={300} y={150} size={14} align="center" weight="strong" bind={pick} value="y">{pick} を選択</Label>
+    <Tag x={350} y={20} bind={big}  value={true}>大</Tag>
+  </Canvas>
+  <Plot label="2 つの系列" height={120} min={0} max={10} unit="件">
+    <Series points={[{ x: "月", y: 1 }, { x: "火", y: null }]} kind="area" label="上" />
+    <Each of={[1, 2]} as="n">
+      <Series points={range(0, 3).map(i => ({ x: i, y: i * n }))} dash />
+    </Each>
+  </Plot>
+</Card>

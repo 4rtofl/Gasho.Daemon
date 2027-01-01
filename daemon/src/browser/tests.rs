@@ -179,6 +179,15 @@ impl Rig {
         Some(rig)
     }
 
+    /// Has the Chromium that is started from now on run with `switch` too.
+    fn run_with(&self, switch: &str) {
+        let mut find = self.find.lock().unwrap();
+        let chromium = find.as_ref().unwrap().display();
+        let program = self.dir.path().join("chromium-with");
+        write_program(&program, &format!("#!/bin/sh\nexec '{chromium}' {switch} \"$@\"\n"));
+        *find = Some(program);
+    }
+
     fn message(&self, v: Value) {
         let m: HubToDaemon = serde_json::from_value(v).unwrap();
         assert_eq!(self.browsers.on_message(m), None);
@@ -1503,14 +1512,17 @@ async fn the_editing_keys_of_every_system_work_in_a_text_field_and_leave_the_pag
         let n = 0;
         const told = () => `${{++n}} ${{t.selectionStart}} ${{t.selectionEnd}} ${{JSON.stringify(t.value).replaceAll(" ", "_")}}`;
         addEventListener("keyup", () => {{ if (document.activeElement === t) document.title = told(); }});
-        let ends = 0;
-        addEventListener("scrollend", () => {{ document.title = `end ${{++ends}} ${{scrollY ? "scrolled" : "top"}}`; }});
+        addEventListener("scroll", () => {{ document.title = scrollY ? "scrolled" : "top"; }});
         </script>"#
     );
     let s = site(&[("/", &page)]);
-    let Some(mut rig) = Rig::page(format!("{}/", s.url)).await else {
-        return;
-    };
+    let Some(mut rig) = Rig::new().await else { return };
+    // Without the animation of a scroll (150 ms), in which Chromium itself loses keys on a busy machine: one that comes
+    // as the animation before it ends (chromium's 0d2942acfb24 mends that), and one whose own is first drawn when it
+    // would already be over.
+    rig.run_with("--disable-smooth-scrolling");
+    rig.open("v", "s", Some(format!("{}/", s.url))).await;
+    rig.loaded("v").await;
     let whole = "one two\nthree four five";
     let mut n = 0;
     for (key, held, caret, to, text) in [
@@ -1571,25 +1583,11 @@ async fn the_editing_keys_of_every_system_work_in_a_text_field_and_leave_the_pag
         rig.key(key, code, None, &["meta"]);
     }
     rig.key("F1", "F1", None, &[]);
-    // Chromium scrolls smoothly: a key that comes before the scroll of the one before has ended is lost, and on a slow
-    // machine a scroll may end where it began. So each key waits for the end of a scroll, and is pressed again only
-    // after one that went nowhere. A key that begins no scroll, as in the field, is never pressed again.
-    let mut ends = 0;
-    for (key, place) in [("End", "scrolled"), ("Home", "top")] {
-        let mut there = false;
-        for _ in 0..5 {
-            rig.key(key, key, None, &[]);
-            ends += 1;
-            let end = format!("end {ends} ");
-            let s = rig.state("v", key, |s| s.shown().title.starts_with(&end)).await;
-            there = s.shown().title.ends_with(place);
-            if there {
-                break;
-            }
-        }
-        assert!(there, "{key} never scrolls the page");
-        assert_eq!(rig.states["v"].tabs.len(), before);
-    }
+    rig.key("End", "End", None, &[]);
+    rig.title("scrolled").await;
+    assert_eq!(rig.states["v"].tabs.len(), before);
+    rig.key("Home", "Home", None, &[]);
+    rig.title("top").await;
 }
 
 #[tokio::test]

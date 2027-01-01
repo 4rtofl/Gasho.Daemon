@@ -18,6 +18,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::log;
 use crate::mcp::StartOptions;
+use crate::orchestration::Switched;
 use crate::orchestration::access::Subtask;
 use crate::util::{js_len, now_ms};
 
@@ -49,6 +50,15 @@ pub struct QueuedInput {
     pub ultracode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<bool>,
+    /// 「回答を簡略化」 from this input on (session.input's `simplify`): the session's own takes it when it is typed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simplify: Option<bool>,
+    /// Plan mode to switch to first, or to leave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<bool>,
+    /// The session, started without them, is given the orchestration tools first (4rtofl/Gasho.Daemon#585).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub orchestration: bool,
     /// Typed while Claude works, too (#15): a text, with files or not (#96), but no switch and no command.
     #[serde(default, skip_serializing_if = "is_false")]
     pub while_busy: bool,
@@ -128,6 +138,13 @@ pub struct ManagedSession {
     /// started before files could be attached cannot open them until it is started again.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reads_attachments: bool,
+    /// Its Claude Code was started with the hook that tells Claude something with a message (session_args::prompt_hooks):
+    /// one started by an older gasho-daemon is told nothing until it is started again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prompt_hook: bool,
+    /// 「回答を簡略化」 is on (g2/simplify.rs): kept while it hibernates; a fork starts without it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub simplify: bool,
     /// The account of Claude Code it was started with (accounts.rs: "home" or a UUID). It wakes, and its forks start,
     /// with that one while sessions pick their accounts (Daemon::claude_account_of). Absent from a session started
     /// before gasho-daemon kept it.
@@ -158,14 +175,25 @@ pub struct ManagedSession {
     /// (mcp::Tools::table).
     #[serde(default, skip_serializing_if = "is_false")]
     pub tables: bool,
+    /// Started with the interactive cards of a reply (session.launch's `g2rusl`): kept as the tables are
+    /// (mcp::Tools::g2rusl).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub g2rusl: bool,
     /// Started with the browser tools (session.launch's `browser`; 4rtofl/Gasho.Daemon#430): kept when it is woken,
     /// opened again or forked (mcp::Tools::browser).
     #[serde(default, skip_serializing_if = "is_false")]
     pub browser: bool,
-    /// Started with the orchestration tools (session.launch's `orchestration`; 4rtofl/Gasho.Daemon#500): kept as
-    /// `tables` is (mcp::Tools::orchestration).
+    /// Started with the orchestration tools (session.launch's `orchestration`; 4rtofl/Gasho.Daemon#500), or given them
+    /// since with an input: kept as `tables` is (mcp::Tools::orchestration).
     #[serde(default, skip_serializing_if = "is_false")]
     pub orchestration: bool,
+    /// How the person has switched them since; a fork has them so too.
+    #[serde(default, skip_serializing_if = "Switched::is_default")]
+    pub switched: Switched,
+    /// The permission mode it was in before plan mode, by the name `--permission-mode` takes, while it is in plan mode
+    /// and Gasho saw the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_plan: Option<String>,
     /// Started by orchestration_delegate: what it is kept to, also when it is woken or forked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtask: Option<Subtask>,
@@ -199,6 +227,9 @@ pub struct Hibernated {
     /// The permission mode it was in: after /clear, `claude --resume` would not go back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
+    /// Nothing was said in it: Claude Code has no conversation to resume, and is started anew under the same id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unused: Option<bool>,
     /// Renamed while hibernated: Claude Code is told with /rename once it runs again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed: Option<bool>,
@@ -270,6 +301,8 @@ impl ManagedSession {
             auto_name: false,
             profile: None,
             reads_attachments: false,
+            prompt_hook: true,
+            simplify: false,
             account: None,
             previous_ids: None,
             released_ids: None,
@@ -278,7 +311,10 @@ impl ManagedSession {
             no_screen: false,
             tables: false,
             browser: false,
+            g2rusl: false,
             orchestration: false,
+            switched: Switched::default(),
+            before_plan: None,
             subtask: None,
             reaction_id: None,
             rest: Map::new(),
@@ -291,6 +327,7 @@ impl ManagedSession {
             no_screen: self.no_screen,
             tables: self.tables,
             browser: self.browser,
+            g2rusl: self.g2rusl,
             orchestration: self.orchestration,
             subtask: self.subtask.clone(),
         }
@@ -302,12 +339,14 @@ impl ManagedSession {
             no_screen,
             tables,
             browser,
+            g2rusl,
             orchestration,
             subtask,
         } = o;
         self.no_screen = no_screen;
         self.tables = tables;
         self.browser = browser;
+        self.g2rusl = g2rusl;
         self.orchestration = orchestration;
         self.subtask = subtask;
     }
@@ -747,6 +786,13 @@ impl ManagedSessions {
     /// The input that is sent next, without taking it off the queue.
     pub fn peek_mut(&mut self, session_id: &str) -> Option<&mut QueuedInput> {
         self.queues.get_mut(session_id)?.first_mut()
+    }
+
+    /// None of the inputs waiting asks for the orchestration tools any more.
+    pub fn ask_no_orchestration(&mut self, session_id: &str) {
+        for input in self.queues.get_mut(session_id).into_iter().flatten() {
+            input.orchestration = false;
+        }
     }
 
     /// The inputs waiting, the next first.

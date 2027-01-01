@@ -129,7 +129,9 @@ impl CodexRpc {
         }
         let hello = json!({
             "clientInfo": { "name": "gasho_daemon", "title": "Gasho", "version": version },
-            "capabilities": null,
+            // For thread/settings/update and turn/start's collaborationMode (Plan). Seen of 0.180.0: all it tells more
+            // for it are notifications that codex_sessions.rs passes over.
+            "capabilities": { "experimentalApi": true },
         });
         if let Err(e) = rpc.request("initialize", hello).await {
             rpc.close();

@@ -382,6 +382,7 @@ pub(super) mod tests {
             "canPickAntigravityAccount",
             "canSenju",
             "canReadGitHubRefs",
+            "canResolveGitHubRefs",
             "canReactions",
         ] {
             assert_eq!(capabilities[can], serde_json::json!(true), "{can}");
@@ -519,6 +520,27 @@ pub(super) mod tests {
         // Started again (woken, opened again, forked): its own.
         assert!(asked.again(d.mcp_tools()).table);
         assert!(!now.again(asked).table);
+    }
+
+    // 4rtofl/Gasho.Daemon#410: the interactive cards of a reply, likewise (session.launch's `g2rusl`,
+    // canLaunchG2rusl); and 「回答を簡略化」 is an input feature an app looks for before it sends it.
+    #[tokio::test]
+    async fn the_cards_of_a_reply_are_given_only_to_a_session_whose_start_asked_for_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, mut sent) = make(dir.path());
+        d.emit_capabilities();
+        let told = last_of(&mut sent, "capabilities");
+        assert_eq!(told["canLaunchG2rusl"], true);
+        assert!(told.to_string().contains("\"simplify\""), "{told}");
+        let now = d.mcp_tools();
+        assert!(!now.g2rusl && !now.rule().contains(crate::g2::RULE_TEXT));
+        let asked = now.asked(&crate::mcp::StartOptions {
+            g2rusl: true,
+            ..Default::default()
+        });
+        assert!(asked.rule().contains(crate::g2::RULE_TEXT));
+        assert!(asked.again(d.mcp_tools()).g2rusl);
+        assert!(!now.again(asked).g2rusl);
     }
 
     #[tokio::test]
@@ -680,6 +702,7 @@ echo '{"data":{"viewer":{"repositories":{"pageInfo":{"hasNextPage":false},"nodes
                 "model",
                 "noScreen",
                 "tables",
+                "g2rusl",
                 "agentModel"
             ])
         );

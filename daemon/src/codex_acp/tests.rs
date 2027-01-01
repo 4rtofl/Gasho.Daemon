@@ -130,13 +130,14 @@ impl Setup {
             screen_keys: self
                 .keyed
                 .then(|| Arc::new(crate::session_args::tests::OneKey::default()) as Arc<dyn ScreenKeys>),
-            start: Arc::new(move |cwd, _chat, account, instructions, handler| {
+            start: Arc::new(move |cwd, _chat, account, instructions, _read_only, handler| {
                 starts
                     .lock()
                     .unwrap()
                     .push((cwd.into(), account.map(String::from), instructions.into()));
                 Ok(acp.connect(handler))
             }),
+            hook_on: Arc::new(|| false),
             describe: Arc::new(|_| Box::pin(async { Some(Folder::default()) })),
             changed: Arc::new(|| {}),
             event: Arc::new(move |e| events.lock().unwrap().push(e)),
@@ -150,7 +151,7 @@ impl Setup {
                 relays: Arc::new(self.relay_set()),
                 on: Arc::new(|| true),
                 // As gasho-daemon starts codex-acp: with the account's CODEX_HOME, and a chat's config in a chat's.
-                command: Arc::new(|cwd: &str, chat: bool, account: Option<&str>, _: &str| {
+                command: Arc::new(|cwd: &str, chat: bool, account: Option<&str>, _: &str, _: bool| {
                     let home = vec![(
                         "CODEX_HOME".to_string(),
                         format!("/state/accounts/codex/{}", account.unwrap_or("home")),
@@ -164,10 +165,12 @@ impl Setup {
                             Vec::new(),
                             &home,
                             chat,
+                            false,
                         ),
                     })
                 }),
             }),
+            resolve_account: None,
         })
     }
 
@@ -216,7 +219,7 @@ impl Setup {
             .flat_map(|e| {
                 let role = e.role;
                 e.blocks.into_iter().filter_map(move |b| match b {
-                    TranscriptBlock::Text { text } => Some((role, text)),
+                    TranscriptBlock::Text { text, .. } => Some((role, text)),
                     TranscriptBlock::ToolUse { name, input, .. } => Some((role, format!("tool_use {name} {input}"))),
                     TranscriptBlock::ToolResult { content, is_error, .. } => {
                         Some((role, format!("tool_result {is_error} {content}")))
@@ -261,7 +264,8 @@ fn blank() -> AgyOptions {
         mcp: None,
         mcp_tools: Arc::new(Tools::default),
         screen_keys: None,
-        start: Arc::new(|_, _, _, _, _| Err("none".into())),
+        start: Arc::new(|_, _, _, _, _, _| Err("none".into())),
+        hook_on: Arc::new(|| false),
         describe: Arc::new(|_| Box::pin(async { None })),
         changed: Arc::new(|| {}),
         event: Arc::new(|_| {}),
@@ -272,6 +276,7 @@ fn blank() -> AgyOptions {
         logged_out: Arc::new(|_| {}),
         models_changed: Arc::new(|| {}),
         relay: None,
+        resolve_account: None,
     }
 }
 
@@ -332,7 +337,7 @@ async fn the_model_and_effort_picked_for_an_input_go_to_codex_acp_as_its_config_
     let switch = AgySwitch {
         model: Some("gpt-5.1-mini".into()),
         agent_effort: Some("high".into()),
-        effort: None,
+        ..AgySwitch::default()
     };
     let r = s.sessions.input(&id, input("切り替えて"), &switch).await;
     assert!(r.ok && r.warning.is_none(), "{r:?}");
@@ -467,12 +472,14 @@ async fn codex_acps_models_are_read_before_any_session_and_named_as_the_app_serv
             name: "gpt-5.2-codex".into(),
             efforts: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
             default_effort: Some("medium".into()),
+            fast: None,
         },
         AgentModel {
             id: "gpt-5.1-mini".into(),
             name: "GPT-5.1-Mini".into(),
             efforts: vec!["medium".into(), "high".into()],
             default_effort: Some("medium".into()),
+            fast: None,
         },
     ];
     let merged = merge_models(Some(models), Some(server.clone())).unwrap();
@@ -1220,7 +1227,10 @@ const INSIDE: &str = "019a0000-0000-7000-8000-000000000003";
 
 fn entry(role: TranscriptEntryRole, text: &str) -> TranscriptEntry {
     TranscriptEntry {
-        blocks: vec![TranscriptBlock::Text { text: text.into() }],
+        blocks: vec![TranscriptBlock::Text {
+            cards: None,
+            text: text.into(),
+        }],
         compaction: None,
         interrupted: None,
         is_sidechain: None,
@@ -1508,6 +1518,7 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
     assert_eq!(
         page[0].blocks,
         vec![TranscriptBlock::Text {
+            cards: None,
             text: "一つめ".into()
         }]
     );
@@ -1529,6 +1540,7 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
     assert_eq!(
         latest.last().unwrap().blocks,
         vec![TranscriptBlock::Text {
+            cards: None,
             text: format!("答え{}", max - 1)
         }]
     );
@@ -1538,8 +1550,14 @@ async fn an_older_page_shows_the_turns_before_and_those_gasho_let_go_of_are_read
     assert_eq!(
         texts,
         vec![
-            TranscriptBlock::Text { text: "質問0".into() },
-            TranscriptBlock::Text { text: "答え0".into() },
+            TranscriptBlock::Text {
+                cards: None,
+                text: "質問0".into()
+            },
+            TranscriptBlock::Text {
+                cards: None,
+                text: "答え0".into()
+            },
         ]
     );
     // Read without opening it (in a process of its own), and once.
@@ -1571,12 +1589,14 @@ async fn a_conversation_is_read_with_session_read_as_its_entries_without_opening
             (
                 TranscriptEntryRole::User,
                 vec![TranscriptBlock::Text {
+                    cards: None,
                     text: "一つめ".into()
                 }]
             ),
             (
                 TranscriptEntryRole::Assistant,
                 vec![TranscriptBlock::Text {
+                    cards: None,
                     text: "応答：一つめ（text）".into()
                 }]
             ),
@@ -1764,6 +1784,73 @@ async fn in_a_relay_past_what_it_keeps_the_last_turn_of_codex_is_read_again() {
     s.idle(&id).await;
     let stops = s.events().iter().filter(|(e, _)| e == "Stop").count();
     assert_eq!(stops, 1);
+}
+
+// ---- the cards of a reply (4rtofl/Gasho.Daemon#410) ----
+
+#[tokio::test]
+async fn the_cards_of_a_conversation_are_read_from_what_codex_acp_plays_back_and_its_fork_has_them() {
+    use crate::g2::tests::{BIKE, CHOOSE, cards_of, reply};
+    let s = Setup::new();
+    let checked = |id: &str, server: &str, source: &str| {
+        json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": "g2_check", "kind": "other", "status": "completed",
+            "rawInput": { "server": server, "tool": "g2_check", "arguments": { "source": source } } })
+        .to_string()
+    };
+    let (own, other) = (checked("k1", "gasho", BIKE), checked("k2", "other", CHOOSE));
+    let (placed, foreign) = (reply(BIKE), reply(CHOOSE));
+    let first = format!("一つめ\n\n{}", crate::g2::simplify::note());
+    s.acp.add_thread(
+        OLD,
+        &s.cwd,
+        Some("前の会話"),
+        "2026-12-19T10:00:00Z",
+        &[
+            ("user", &first),
+            ("update", &own),
+            ("update", &other),
+            ("agent", &placed),
+            ("user", "二つめ"),
+            ("agent", &foreign),
+        ],
+    );
+    s.sessions.history_as(&s.cwd, false, None).await;
+    let id = s.sessions.reopen(OLD, &|_| false, None).await.unwrap();
+    let sources = |id: &str| -> Vec<String> { s.entries(id).iter().flat_map(cards_of).map(|c| c.0).collect() };
+    assert_eq!(sources(&id), [BIKE]);
+    // What was told with a message is not shown as the person's.
+    let by_person: Vec<String> = s
+        .said_by(&id, TranscriptEntryRole::User)
+        .into_iter()
+        .filter(|t| !t.starts_with("tool_result"))
+        .collect();
+    assert_eq!(by_person, ["一つめ", "二つめ"]);
+    let fork = s.sessions.fork(&id, "写し", None).await.unwrap();
+    assert_eq!(sources(&fork), [BIKE]);
+}
+
+#[tokio::test]
+async fn while_replies_are_to_be_simple_a_note_goes_to_codex_acp_after_the_message() {
+    let s = Setup::new();
+    let id = s.launch().await;
+    let simply = AgyInput {
+        simplify: Some(true),
+        ..input("一つめ")
+    };
+    assert!(s.sessions.input(&id, simply, &AgySwitch::default()).await.ok);
+    until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("応答：一つめ"))).await;
+    s.idle(&id).await;
+    let sent = last_prompt(&s.acp);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[1]["text"], json!(crate::g2::simplify::note()));
+    assert_eq!(s.said_by(&id, TranscriptEntryRole::User), ["一つめ"]);
+    let off = AgyInput {
+        simplify: Some(false),
+        ..input("二つめ")
+    };
+    assert!(s.sessions.input(&id, off, &AgySwitch::default()).await.ok);
+    until(|| s.texts(&id).iter().any(|(_, t)| t.starts_with("応答：二つめ"))).await;
+    assert_eq!(last_prompt(&s.acp).len(), 1);
 }
 
 // 4rtofl/Gasho.Daemon#530.

@@ -145,6 +145,7 @@ jobs:
       # part (wasm-host/probe, GASHO_WASM_PROBE, and GASHO_WASM_PROBE_2_0 and _2_1 for plugin API 2.0 and 2.1) and a hub
       # part (plugin-host/probe, GASHO_HUB_PROBE and GASHO_HUB_PROBE_2_1). The tests of wasm_plugins.rs and of
       # gasho-plugin-host run them, and fail without them in CI.
+      # Not with scripts/probes.sh, which does the same: this workflow is main's, and the commit it builds may be older.
       - if: needs.plan.outputs.release == 'true'
         name: the tests' components
         run: |

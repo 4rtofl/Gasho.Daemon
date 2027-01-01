@@ -1,0 +1,26 @@
+{
+  "id": "leave-plan",
+  "name": "Plan を自分で抜ける",
+  "description": "Plan にしたセッションで、エージェントが自分で Plan を抜ける。入力欄の Plan がオフになる",
+  "agents": [
+    "claude",
+    "codex",
+    "antigravity"
+  ],
+  "order": 211,
+  "steps": [
+    {
+      "text": "計画ができたので、Plan を抜けて進めます。"
+    },
+    {
+      "plan_mode": false
+    },
+    {
+      "command": "ls",
+      "output": "README.md\nsrc\ntests"
+    },
+    {
+      "text": "Plan を抜けました（モックなので、実際には何も実行していません）。\n\n{switches}"
+    }
+  ]
+}

@@ -391,6 +391,7 @@ fn status(mock: &Mock) -> SenjuToHub {
             width: Int(WIDTH),
         }],
         stopped: mock.stopped,
+        update: None,
     }
 }
 

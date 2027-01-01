@@ -1,0 +1,75 @@
+data rows = [
+  { name: "relay", repo: "Gasho.Hub", minutes: 14.8, done: true, tags: ["go", "net"] },
+  { name: "login", repo: "Gasho.Daemon", minutes: 31.25, done: false, tags: [] },
+  { name: "draw", repo: "Gasho.GPUI", minutes: 1200, done: true, tags: ["gpu"] }
+]
+data none = []
+state tone = "all"
+state name = ""
+state count = 3
+state note = "1 行目\n2 行目"
+state on = true
+state quiet = false
+state picked = ["relay"]
+state plan = ""
+state page = 2
+let shown = rows.filter(r => tone == "all" || r.done == (tone == "done"))
+let twice = x => x * 2
+let line = (r, i) => <Row title={`${i + 1}. ${r.name}`} subtitle={r.repo} icon="clock">
+  <Badge tone={r.done ? "success" : "warning"}>{r.done ? "済み" : "まだ"}</Badge>
+  {r.minutes} 分
+</Row>
+
+<Card title="部品をひととおり" caption={`${count(rows)} 件`} source="見本の数">
+  <Section title="見せる">
+    <Text style="heading" tone="accent">見出し</Text>
+    合わせて {sum(rows.minutes)} 分、<Text style="strong">{join(rows.name, "・")}</Text>
+    <Divider />
+    <Stack direction="row" gap="small" align="center" spread>
+      <Value label="平均" value={avg(rows.minutes)} format={{ unit: "分", digits: 1 }} tone="success" note="3 件" />
+      <Value label="割合" value={1 / 3 * 100} format="percent" />
+      <Value label="費用" value={-1234.5} format={{ style: "currency", currency: "USD", digits: 2 }} />
+      <Value label="長さ" value={3725} format="duration" />
+      <Value label="無い値" value={max(none)} format="percent" />
+      <Value label="文" value="そのまま" />
+      <Value label="真偽" value={on} />
+      <Value label="並び" value={rows.tags[0]} />
+    </Stack>
+    <Callout tone="warning" title="注意">値は {twice(count)} です。</Callout>
+    <Callout>題なし</Callout>
+    <Progress label="進み" value={0.425} />
+    <Progress label="分からない" />
+    <Code text={"let a = 1\nlet b = 2"} language="rust" />
+    <Diff text={"-a\n+b"} />
+    <Time at="2026-12-23T09:00:00+09:00" format="relative" />
+    <Link href="https://github.com/4rtofl/Gasho.Epic/issues/1460">親の Issue</Link>
+  </Section>
+  <Disclosure summary="並び" open>
+    <Rows>
+      <Each of={shown} as="r">{line(r, r_index)}</Each>
+      <If test={none}><Row title="出ない" /></If>
+    </Rows>
+  </Disclosure>
+  <Select bind={tone} label="絞る">
+    <Option value="all" label="すべて" />
+    <Option value="done" label="済み" badge="軽い" tone="success" />
+    <Option value="left" label="まだ" note="残り" color="c2" />
+  </Select>
+  <Field bind={name} label="名前" placeholder="名前を書く" assumed />
+  <Field bind={count} label="数" />
+  <Field bind={note} label="覚え書き" kind="multiline" />
+  <Checkbox bind={on} label="出す" switch />
+  <Checkbox bind={quiet} label="静かに" />
+  <Checklist bind={picked} label="選んだもの">
+    <Each of={rows} as="r"><Option value={r.name} badge={r.repo} /></Each>
+  </Checklist>
+  <Step bind={page} label="ページ" min={1} max={5} unit="枚目" />
+  <Choice bind={plan} label="案" assumed>
+    <Option value="A" />
+    <Option value="B" label="B 案" note="長いほう" />
+  </Choice>
+  <BarChart title="分" series={[{ key: "m", label: "分" }]} data={rows.map(r => ({ label: r.name, m: r.minutes, n: null }))} format="分" />
+  <Send text={`案 ${plan}、${name}、${join(picked)}、${page}、${count}、${quiet ? "静かに" : ""}`} when={plan != "" && on}>送る</Send>
+  <Send text={note} style="secondary">覚え書きを送る</Send>
+  <Reset>初めに戻す</Reset>
+</Card>

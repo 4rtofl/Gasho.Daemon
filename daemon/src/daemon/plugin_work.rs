@@ -161,6 +161,7 @@ impl Daemon {
             .profile
             .as_ref()
             .map(|p| serde_json::from_value(json!(p)).unwrap_or(SessionProfile::Unrecognized));
+        // A plugin asks for the tables alone: it does not say whether what shows the session shows the cards.
         let options = StartOptions {
             tables: o.tables,
             ..StartOptions::default()

@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use gasho_protocol::{ModelOption, SessionHandoff, SessionModel, SessionParent};
+use gasho_protocol::{ModelOption, SessionHandoff, SessionModel, SessionParent, SwitchField};
 use serde_json::{Value, json};
 
 use super::*;
@@ -18,6 +18,8 @@ use crate::launch::{Launched, Switches};
 use crate::machine::{ClaudeInfo, Models};
 use crate::orchestration::Isolation;
 use crate::orchestration::access::{Access, Subtask};
+use crate::orchestration::tests::{went, went_without};
+use crate::orchestration::{RULE_TEXT, Switched};
 use crate::screen::{Screen, plain_screen};
 use crate::terminal::{BoxFuture as TBoxFuture, SessionTerminal, TerminalStart};
 
@@ -3345,6 +3347,201 @@ fn a_switch_is_told_always_and_answered_only_for_gashos_sessions() {
     });
 }
 
+// ---- an account logged out while a session has it (4rtofl/Gasho.Epic#2155) ----
+
+/// An account no longer saved, which a session may still have.
+const GONE: &str = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
+
+/// The account ACCOUNT is logged out, as account.logout with `force` does while a session has it.
+async fn logged_out(s: &Setup) {
+    s.d.accounts
+        .logout(crate::accounts::Agent::Claude, ACCOUNT)
+        .await
+        .unwrap();
+    assert!(!s.d.accounts.has(crate::accounts::Agent::Claude, ACCOUNT));
+    assert_eq!(s.d.accounts.default_id(crate::accounts::Agent::Claude), "home");
+}
+
+#[test]
+fn a_hibernated_session_whose_account_was_logged_out_goes_to_the_default_account_and_goes_on_with_it() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        logged_out(&s).await;
+        // An input would wake it, and it says why it does not.
+        assert!(input(&s.d, SID, "続きをお願いします").await.ok);
+        waking(&s.d).await;
+        let shown = s.shown().unwrap();
+        assert!(shown["resumeError"].as_str().unwrap().contains("ログアウト"), "{shown}");
+        // It still tells the account that is gone: the screen lets the default one be picked by that.
+        assert_eq!(shown["account"], ACCOUNT);
+
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert!(s.term.t().started.is_empty());
+        assert_eq!(account_of(&s).as_deref(), Some("home"));
+        assert_eq!(s.saved()[0].account.as_deref(), Some("home"));
+        assert_eq!(s.shown().unwrap()["account"], "home");
+
+        // Resumed, the same conversation goes on with it as the same session, and takes the input.
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), None);
+        let term = s.term.clone();
+        until("the input was typed", || {
+            term.entered().iter().any(|e| e == "続きをお願いします")
+        })
+        .await;
+    });
+}
+
+#[test]
+fn a_hibernated_session_whose_account_is_gone_goes_on_with_one_that_is_not_the_default() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(GONE.into());
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        let r = s.d.switch_account(SID, ACCOUNT).await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(account_of(&s).as_deref(), Some(ACCOUNT));
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), Some(account_dir(&s)));
+    });
+}
+
+#[test]
+fn a_running_session_whose_account_was_logged_out_goes_on_with_the_default_account() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        logged_out(&s).await;
+        s.d.refresh_wait().await;
+        assert_eq!(s.shown().unwrap()["account"], ACCOUNT);
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert_eq!(r.session_id.as_deref(), Some(SID));
+        assert!(signalled(&s.first.1));
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.term.t().started[0].args[1..3], ["--resume", SID]);
+        assert_eq!(config_dir(&s, 0), None);
+        assert_eq!(account_of(&s).as_deref(), Some("home"));
+        assert_eq!(s.saved()[0].account.as_deref(), Some("home"));
+    });
+}
+
+#[test]
+fn a_running_session_whose_account_is_gone_stays_hibernated_and_says_why_when_the_one_picked_cannot_start() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        switching(&s);
+        s.d.managed().get_mut(SID).unwrap().account = Some(ACCOUNT.into());
+        logged_out(&s).await;
+        s.term.t().fail_once = true;
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(!r.ok, "{r:?}");
+        let said = r.error.unwrap_or_default();
+        assert!(said.contains("端末を用意できませんでした"), "{said}");
+        assert!(said.contains("元のアカウントはログアウトされている"), "{said}");
+        assert!(s.term.t().started.is_empty());
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_some());
+        assert_eq!(account_of(&s).as_deref(), Some(ACCOUNT));
+        // The session shows why the one picked did not start.
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert!(
+            shown["resumeError"]
+                .as_str()
+                .unwrap()
+                .contains("端末を用意できませんでした"),
+            "{shown}"
+        );
+
+        // It can be picked again.
+        let r = s.d.switch_account(SID, "home").await;
+        assert!(r.ok, "{r:?}");
+        assert!(s.d.resume(SID, None).await.ok);
+        waking(&s.d).await;
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(config_dir(&s, 0), None);
+    });
+}
+
+#[test]
+fn a_switch_to_the_account_a_session_runs_with_is_refused_running_or_hibernated() {
+    // The session's own account, the default, and the one asked for. Without its own, it runs with the default.
+    for (own, default, asked) in [
+        (Some(ACCOUNT), "home", ACCOUNT),
+        (Some("home"), "home", "home"),
+        (None, "home", "home"),
+        (None, ACCOUNT, ACCOUNT),
+    ] {
+        rt().block_on(async {
+            let s = setup().await;
+            switching(&s);
+            s.d.managed().get_mut(SID).unwrap().account = own.map(String::from);
+            if default != "home" {
+                s.d.accounts
+                    .set_default(crate::accounts::Agent::Claude, default)
+                    .await
+                    .unwrap();
+            }
+            let r = s.d.switch_account(SID, asked).await;
+            assert_eq!(r.error.as_deref(), Some(switch::SAME_ACCOUNT), "{own:?} {default}");
+            assert!(!signalled(&s.first.1));
+            s.d.hibernate(SID, "auto").await;
+            let r = s.d.switch_account(SID, asked).await;
+            assert_eq!(r.error.as_deref(), Some(switch::SAME_ACCOUNT), "{own:?} {default}");
+            assert_eq!(account_of(&s).as_deref(), own);
+        });
+    }
+}
+
+#[test]
+fn a_session_of_an_api_connection_never_leaves_it_though_the_connection_was_removed() {
+    rt().block_on(async {
+        let s = setup().await;
+        switching(&s);
+        let api = api_account(&s.d).await;
+        let r = s.d.switch_account(SID, &api).await;
+        assert!(r.ok, "{r:?}");
+        s.d.accounts.remove_api(&api).await.unwrap();
+        for other in ["home", ACCOUNT] {
+            let r = s.d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "running, {other}");
+        }
+        // Saving the sessions does not forget it; nor does a restart.
+        s.d.hibernate(SID, "auto").await;
+        s.term.agents(json!([]));
+        for other in ["home", ACCOUNT] {
+            let r = s.d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "hibernated, {other}");
+        }
+        let (d, _sent) = s.make();
+        d.load_managed().await;
+        d.save_managed().await;
+        for other in ["home", ACCOUNT] {
+            let r = d.switch_account(SID, other).await;
+            assert_eq!(r.error.as_deref(), Some(switch::API_STAYS), "restarted, {other}");
+        }
+        assert_eq!(s.term.t().started.len(), 1);
+        assert_eq!(d.managed().get(SID).unwrap().account.as_deref(), Some(api.as_str()));
+    });
+}
+
 /// The autoMemoryDirectory the `n`th Claude Code started was given, if any.
 fn memory_dir(s: &Setup, n: usize) -> Option<String> {
     let args = s.term.t().started[n].args.clone();
@@ -3468,5 +3665,226 @@ fn the_folder_of_a_session_is_told_to_have_one_starting_while_it_goes_to_another
         assert!(told_as_starting(&s, || s.d.is_waking(SID)).await);
         assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
         assert_eq!(in_use(&s).await, None);
+    });
+}
+
+// ---- the orchestration tools switched with an input (4rtofl/Gasho.Daemon#585) ----
+
+/// The session of `s` runs on under a daemon that knows the program of Gasho's MCP server.
+async fn with_mcp(s: &mut Setup) {
+    let m = s.d.managed().get(SID).cloned().unwrap();
+    s.d.managed().remove(SID);
+    let mcp = Some(PathBuf::from("/opt/gasho/current/gasho-daemon"));
+    (s.d, s.sent) = make(&s.dir, &s.claude_dir, &s.claude, &s.term, END_WAIT, mcp);
+    s.d.managed().add(m);
+    s.d.refresh_wait().await;
+}
+
+fn orchestration(on: bool) -> Switches {
+    Switches {
+        orchestration: Some(on),
+        ..Switches::default()
+    }
+}
+
+/// Sends `text` with `switches`, and waits until it is typed.
+async fn typed(s: &Setup, text: &str, switches: Switches) -> CommandResult {
+    let r = s.d.input("r1", SID, text, switches, Vec::new()).await;
+    until("the input was typed", || s.term.entered().iter().any(|e| e == text)).await;
+    until("nothing is typed", || s.d.launched.flushing.lock().unwrap().is_empty()).await;
+    r
+}
+
+/// What Claude is told with a message now.
+fn told(d: &Arc<Daemon>) -> Option<String> {
+    let told = d.told_with_prompt(&json!({ "hook_event_name": "UserPromptSubmit", "session_id": SID }))?;
+    Some(told["hookSpecificOutput"]["additionalContext"].as_str()?.to_string())
+}
+
+/// Whether the `n`th Claude Code started has the orchestration tools.
+fn has_tools(s: &Setup, n: usize) -> bool {
+    let t = s.term.t();
+    let config = t.started[n].args.iter().find_map(|a| a.strip_prefix("--mcp-config="));
+    config.unwrap().contains(r#""visuals,steps,orchestration""#)
+}
+
+#[test]
+fn a_session_started_without_the_orchestration_tools_comes_back_with_them_before_the_message_that_asks() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        let both = Switches {
+            simplify: Some(true),
+            ..orchestration(true)
+        };
+        went(&typed(&s, "任せて", both).await);
+        // The same conversation, in the mode it was in.
+        assert!(signalled(&s.first.1));
+        let args = s.term.t().started[0].args.clone();
+        assert_eq!(args[1..3], ["--resume", SID]);
+        assert!(args.windows(2).any(|w| w == ["--permission-mode", "auto"]));
+        assert!(has_tools(&s, 0));
+        assert_eq!(s.term.entered(), ["任せて"]);
+        assert!(s.d.managed().get(SID).unwrap().hibernated.is_none());
+        assert_eq!(s.shown().unwrap()["orchestration"], true);
+        // A conversation gone on with keeps the instructions of its start: the rule goes with the message, once.
+        let first = told(&s.d).unwrap();
+        assert!(first.contains(RULE_TEXT) && first.contains(crate::g2::simplify::TOLD));
+        assert_eq!(told(&s.d).as_deref(), Some(crate::g2::simplify::TOLD));
+
+        went(&typed(&s, "続けて", orchestration(true)).await);
+        assert_eq!(s.term.t().started.len(), 1);
+        assert_eq!(told(&s.d).as_deref(), Some(crate::g2::simplify::TOLD));
+        let saved = s.saved().remove(0);
+        assert!(saved.orchestration && saved.switched == Switched::default());
+    });
+}
+
+// Claude Code has no conversation to go on with before the first message.
+#[test]
+fn a_session_nothing_was_said_in_is_started_again_under_its_id_with_the_orchestration_tools_and_the_rule() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        std::fs::remove_file(s.claude_dir.join("projects/p").join(format!("{SID}.jsonl"))).unwrap();
+        with_mcp(&mut s).await;
+        went(&typed(&s, "任せて", orchestration(true)).await);
+        let args = s.term.t().started[0].args.clone();
+        assert_eq!(args[1..3], ["--session-id", SID]);
+        assert!(has_tools(&s, 0) && args.iter().any(|a| a.ends_with(RULE_TEXT)));
+        assert_eq!(told(&s.d), None);
+    });
+}
+
+#[test]
+fn a_hibernated_session_wakes_with_the_orchestration_tools_an_input_asks_for() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        s.d.hibernate_idle().await;
+        s.term.agents(json!([]));
+        s.d.refresh_wait().await;
+        let r = typed(&s, "任せて", orchestration(true)).await;
+        assert!(r.ok && r.queued == Some(true) && r.unapplied.is_none(), "{r:?}");
+        assert_eq!(s.term.t().started.len(), 1);
+        assert!(has_tools(&s, 0));
+        assert!(told(&s.d).unwrap().contains(RULE_TEXT));
+    });
+}
+
+// 4rtofl/Gasho.Daemon#430, 10
+#[test]
+fn a_session_given_the_orchestration_tools_since_keeps_its_browser_tools() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        s.d.managed().get_mut(SID).unwrap().browser = true;
+        went(&typed(&s, "任せて", orchestration(true)).await);
+        let args = s.term.t().started[0].args.join("\n");
+        assert!(args.contains(r#""visuals,steps,browser,orchestration""#), "{args}");
+        assert!(s.d.has_browser(SID));
+    });
+}
+
+// Claude Code takes a while to end, and an input to a session that sleeps wakes it.
+#[test]
+fn an_input_sent_while_the_session_ends_to_be_given_the_orchestration_tools_does_not_bring_it_back_without_them() {
+    rt().block_on(async {
+        for (switches, on) in [(Switches::default(), true), (orchestration(false), false)] {
+            let mut s = setup().await;
+            with_mcp(&mut s).await;
+            let d = s.d.clone();
+            let first =
+                tokio::spawn(async move { d.input("r1", SID, "任せて", orchestration(true), Vec::new()).await });
+            until("it is being ended", || {
+                s.d.managed().get(SID).unwrap().hibernated.is_some()
+            })
+            .await;
+            let r = s.d.input("r2", SID, "続けて", switches, Vec::new()).await;
+            assert!(r.ok && r.queued == Some(true) && r.unapplied.is_none(), "{r:?}");
+            went(&first.await.unwrap());
+            assert_eq!(s.term.entered()[0], "任せて");
+            assert_eq!(s.term.t().started.len(), 1);
+            assert!(has_tools(&s, 0));
+            assert_eq!(s.d.orchestration(SID), Some(on));
+        }
+    });
+}
+
+#[test]
+fn orchestration_switched_off_stays_so_when_the_session_wakes_after_a_restart_and_on_again_is_told_once() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        s.d.managed().get_mut(SID).unwrap().orchestration = true;
+        with_mcp(&mut s).await;
+        assert_eq!(s.d.orchestration(SID), Some(true));
+        went(&typed(&s, "やめて", orchestration(false)).await);
+        assert_eq!(s.d.orchestration(SID), Some(false));
+        assert_eq!(s.shown().unwrap().get("orchestration"), None);
+        // Only its calls are refused: nothing is started again, nor told.
+        assert!(s.term.t().started.is_empty() && !signalled(&s.first.1));
+        assert_eq!(told(&s.d), None);
+
+        s.d.hibernate(SID, "auto").await;
+        s.term.agents(json!([]));
+        let mcp = Some(PathBuf::from("/opt/gasho/current/gasho-daemon"));
+        (s.d, s.sent) = make(&s.dir, &s.claude_dir, &s.claude, &s.term, END_WAIT, mcp);
+        s.d.load_managed().await;
+        s.d.refresh_wait().await;
+        assert_eq!(s.d.orchestration(SID), Some(false));
+        typed(&s, "続き", Switches::default()).await;
+        assert!(has_tools(&s, 0));
+        assert_eq!((s.d.orchestration(SID), told(&s.d)), (Some(false), None));
+
+        went(&typed(&s, "また任せて", orchestration(true)).await);
+        assert_eq!((s.d.orchestration(SID), s.term.t().started.len()), (Some(true), 1));
+        let again = told(&s.d).unwrap();
+        assert!(!again.contains(RULE_TEXT), "{again}");
+        assert_eq!(told(&s.d), None);
+    });
+}
+
+#[test]
+fn a_session_that_cannot_come_back_with_the_orchestration_tools_goes_on_without_them_and_the_text_goes() {
+    rt().block_on(async {
+        let mut s = setup().await;
+        with_mcp(&mut s).await;
+        // Its work in the background would end with its Claude Code: it is left as it is.
+        s.d.state.lock().unwrap().tracked.get_mut(SID).unwrap().background =
+            Some(vec![gasho_protocol::BackgroundTask {
+                command: None,
+                id: "b1".into(),
+                kind: gasho_protocol::BackgroundTaskKind::Shell,
+                started_at: None,
+                title: "npm run dev".into(),
+            }]);
+        let r = typed(&s, "一つめ", orchestration(true)).await;
+        went_without(&r, SwitchField::Orchestration, "バックグラウンド");
+        assert!(s.term.t().started.is_empty() && !signalled(&s.first.1));
+        s.d.state.lock().unwrap().tracked.get_mut(SID).unwrap().background = None;
+
+        s.term.t().fail_once = true;
+        let r = typed(&s, "二つめ", orchestration(true)).await;
+        went_without(&r, SwitchField::Orchestration, "端末を用意できませんでした");
+        assert_eq!(s.term.t().started.len(), 1);
+        assert!(!has_tools(&s, 0));
+        assert_eq!((s.d.orchestration(SID), told(&s.d)), (None, None));
+
+        // Not even without them: the text waits, and the session says why.
+        s.term.t().fail_start = true;
+        let r = s.d.input("r3", SID, "三つめ", orchestration(true), Vec::new()).await;
+        went_without(&r, SwitchField::Orchestration, "端末を用意できませんでした");
+        assert_eq!(r.queued, Some(true));
+        let shown = s.shown().unwrap();
+        assert_eq!(shown["hibernation"], "hibernated");
+        assert!(
+            shown["resumeError"]
+                .as_str()
+                .unwrap()
+                .contains("端末を用意できませんでした")
+        );
+        s.term.t().fail_start = false;
+        assert!(s.d.wake_asked(SID).ok);
+        until("the input was typed", || s.term.entered().iter().any(|e| e == "三つめ")).await;
+        assert!(!has_tools(&s, 1));
     });
 }

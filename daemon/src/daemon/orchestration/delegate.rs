@@ -21,6 +21,7 @@ use super::super::Daemon;
 use super::reroute::{Given, passed};
 use super::{Offer, candidates, model_of, own_effort, with_unread};
 use crate::accounts::{AGY_DIR, Agent};
+use crate::antigravity::SessionAccount;
 use crate::launch::{InputFrom, MAX_INPUT, Switches};
 use crate::log;
 use crate::managed::random_hex;
@@ -31,7 +32,7 @@ use crate::orchestration::profiles::Guide;
 use crate::orchestration::{Delegate, EFFORTS, Isolation, MAX_TASKS, MAX_WAIT_SECONDS, SHORT_WAIT_SECONDS, Task};
 use crate::util::js_len;
 use crate::wasm_plugins::messages::{TAIL_BYTES, read_tail};
-use crate::worktrees::{add_worktree, remove_worktree};
+use crate::worktrees::{add_worktree, carry_uncommitted, remove_worktree, uncommitted};
 
 /// What is left of an input's length for a subtask's instructions, after what Gasho says before them.
 const MAX_PROMPT: usize = MAX_INPUT - 1000;
@@ -43,6 +44,11 @@ const MODE_STEP: Duration = Duration::from_millis(200);
 const MODE_TRIES: usize = 10;
 /// What a subtask is told first in the worktree of the session that had it before.
 const GOING_ON: &str = "この作業は、別のモデルが途中まで進め、利用枠の上限で止まりました。そこまでの変更は、コミットか、コミットしていない変更として、この worktree に残っています。消さずに、git log・git status・git diff で確かめてから、続きを進めてください。";
+
+/// What the session that gives a subtask is told when its uncommitted changes are not in the worktree of it.
+const NOT_INCLUDED: &str = "コミットしていない変更（notIncluded）は、このサブタスクの worktree に入っていません。この作業に要る変更なら、includeUncommitted を true にして任せ直すか、先にコミットしてください。";
+/// The same of what was not included with the uncommitted changes that it asked for.
+const NOT_CARRIED: &str = "次の変更（notIncluded）は、このサブタスクの worktree に持ち込めませんでした。サブモジュールや、フォルダーの中にある別のリポジトリの変更は入りません。";
 
 /// The subtasks being started: those that take longer than orchestration_delegate waits are told of by
 /// orchestration_collect.
@@ -102,6 +108,12 @@ impl Subtasks {
         all.iter().any(|u| u.by == by && u.error.is_none())
     }
 
+    /// Whether one that `by` gave did not start, which is yet to be told (take_unstarted).
+    pub(super) fn failed(&self, by: &str) -> bool {
+        let all = self.unstarted.lock().unwrap();
+        all.iter().any(|u| u.by == by && u.error.is_some())
+    }
+
     /// Those that `by` gave without a session: the name of each, with why it did not start, which is told once (none:
     /// still starting).
     pub(super) fn take_unstarted(&self, by: &str) -> Vec<(String, Option<String>)> {
@@ -111,6 +123,81 @@ impl Subtasks {
         all.retain(|u| u.by != by || u.error.is_none());
         told
     }
+}
+
+/// Minimum version of `agy` whose auto mode was verified with `agy acp` to allow work inside another git repository
+/// without asking (changed in agy 1.5.14 and 1.5.16).
+const AGY_MIN_VERSION: (u64, u64, u64) = (1, 6, 7);
+
+/// Whether auto-mode Antigravity on this machine may delegate to folders inside another git repository.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AgyRepos {
+    /// `agy` is 1.6.7 or newer, and `settings.json` has neither `toolPermission: "strict"` nor `ask`/`deny` rules.
+    Allowed,
+    /// `agy` is older than 1.6.7 or its version is unknown.
+    OldOrUnknownVersion,
+    /// `settings.json` sets `toolPermission` to `strict`.
+    Strict,
+    /// `settings.json` has `ask` or `deny` rules in `permissions`.
+    AskOrDenyRules,
+    /// `settings.json` could not be read or parsed.
+    UnreadableSettings,
+}
+
+/// Whether `version` is a dot-separated numeric version at least `AGY_MIN_VERSION` (1.6.7).
+pub(super) fn agy_version_ok(version: Option<&str>) -> bool {
+    let Some(version) = version else { return false };
+    let mut parts = version.split('.');
+    let mut next = || parts.next()?.parse::<u64>().ok();
+    let (Some(major), Some(minor), Some(patch)) = (next(), next(), next()) else {
+        return false;
+    };
+    if !parts.all(|p| p.parse::<u64>().is_ok()) {
+        return false;
+    }
+    (major, minor, patch) >= AGY_MIN_VERSION
+}
+
+/// Whether `agy` at `version` with user settings in `settings` lets auto mode work inside another git repository
+/// without asking: an absent settings file means agy's defaults, while a broken symlink or one that cannot be read or
+/// parsed is refused.
+pub(super) fn agy_repos_of(version: Option<&str>, settings: &Path) -> AgyRepos {
+    if !agy_version_ok(version) {
+        return AgyRepos::OldOrUnknownVersion;
+    }
+    match std::fs::symlink_metadata(settings) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return AgyRepos::Allowed,
+        Err(_) => return AgyRepos::UnreadableSettings,
+    }
+    let Ok(text) = std::fs::read(settings) else {
+        return AgyRepos::UnreadableSettings;
+    };
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&text) else {
+        return AgyRepos::UnreadableSettings;
+    };
+    if let Some(tp) = map.get("toolPermission").filter(|v| !v.is_null()) {
+        match tp.as_str() {
+            Some("strict") => return AgyRepos::Strict,
+            Some(_) => {}
+            None => return AgyRepos::UnreadableSettings,
+        }
+    }
+    if let Some(perms) = map.get("permissions").filter(|v| !v.is_null()) {
+        let Some(perms) = perms.as_object() else {
+            return AgyRepos::UnreadableSettings;
+        };
+        for key in ["ask", "deny"] {
+            if let Some(rules) = perms.get(key).filter(|v| !v.is_null()) {
+                match rules.as_array() {
+                    Some(a) if !a.is_empty() => return AgyRepos::AskOrDenyRules,
+                    Some(_) => {}
+                    None => return AgyRepos::UnreadableSettings,
+                }
+            }
+        }
+    }
+    AgyRepos::Allowed
 }
 
 /// The session that gives subtasks.
@@ -123,6 +210,8 @@ pub(super) struct Giver {
     pub(super) foreign: bool,
     /// The subtask works in another folder than it (Task::folder).
     pub(super) elsewhere: bool,
+    /// For an Antigravity giver: whether this machine's agy version and settings allow work in another git repository.
+    pub(super) agy_repos: AgyRepos,
 }
 
 impl Giver {
@@ -139,17 +228,64 @@ impl Giver {
     }
 
     /// Whether it works on what is outside of its folder without asking the person, and so may have a subtask do so.
-    /// Antigravity asks in its auto mode too, and `--restricted` holds the file tools of a foreign one to its folder.
-    pub(super) fn leaves_its_folder(&self) -> bool {
-        self.access == Access::Auto && self.agent != AgentKind::Antigravity && !self.foreign
+    /// `in_repo`: the other folder is inside a git repository (not `.git` or outside a work tree). In auto mode, agy
+    /// (verified on `agy acp` 1.6.7+; changed in 1.5.14 and 1.5.16) lets reads, edits, file creation and command writes
+    /// inside a repository through without asking (leaving out protected paths such as `.git`), unless `settings.json`
+    /// sets `toolPermission` to `strict`, has `ask`/`deny` rules, or cannot be read (`agy_repos`); outside a repository
+    /// it still asks. `--restricted` holds the file tools of a foreign one to its folder.
+    pub(super) fn leaves_its_folder(&self, in_repo: bool) -> bool {
+        if self.access != Access::Auto || self.foreign {
+            return false;
+        }
+        if self.agent == AgentKind::Antigravity {
+            in_repo && self.agy_repos == AgyRepos::Allowed
+        } else {
+            true
+        }
     }
 }
 
 /// Why a session that does not leave its folder gives no subtask in `folder`.
-fn held_to_its_folder(folder: &str) -> String {
+fn held_to_its_folder(giver: &Giver, folder: &str) -> String {
+    let tail = "調べものやレビューなら、folder を渡さず、指示文にパスを書いて試せます（このセッションと任せた先の設定によっては、読めないことがあります）。";
+    let ask_repo = "変更が要るなら、そのリポジトリでオーケストレーションを On にしたセッションを起動するよう、利用者に頼んでください。";
+    if giver.agent == AgentKind::Antigravity && giver.access == Access::Auto && !giver.foreign {
+        let why = match giver.agy_repos {
+            AgyRepos::Allowed => {
+                return format!(
+                    "Antigravity の auto モードでは、git リポジトリの外（.git などの保護された場所も含む）を利用者の確認なしには触れないため、このフォルダーの作業は任せられません（{folder}）。変更が要るなら、そのフォルダーでオーケストレーションを On にしたセッションを起動するよう、利用者に頼んでください。{tail}"
+                );
+            }
+            AgyRepos::OldOrUnknownVersion => {
+                "Antigravity（agy）の版が 1.6.7 より古いか分からないため、フォルダーの外を利用者の確認なしに触れるか確かめられず"
+            }
+            AgyRepos::Strict => {
+                "Antigravity の設定（settings.json の toolPermission が strict）により、フォルダーの外を利用者の確認なしには触れないため"
+            }
+            AgyRepos::AskOrDenyRules => {
+                "Antigravity の設定（settings.json の permissions に ask または deny の規則がある）により、フォルダーの外を利用者の確認なしには触れないため"
+            }
+            AgyRepos::UnreadableSettings => {
+                "Antigravity の設定（settings.json）を読めないため、フォルダーの外を利用者の確認なしに触れるか確かめられず"
+            }
+        };
+        return format!("{why}、別のフォルダーの作業は任せられません（{folder}）。{ask_repo}{tail}");
+    }
     format!(
-        "このセッションの設定では、フォルダーの外を利用者の確認なしには触れないため、別のフォルダーの作業は任せられません（{folder}）。変更が要るなら、そのリポジトリでオーケストレーションを On にしたセッションを起動するよう、利用者に頼んでください。調べものやレビューなら、folder を渡さず、指示文にパスを書いて試せます（このセッションと任せた先の設定によっては、読めないことがあります）。"
+        "このセッションの設定では、フォルダーの外を利用者の確認なしには触れないため、別のフォルダーの作業は任せられません（{folder}）。{ask_repo}{tail}"
     )
+}
+
+/// Whether `folder` is inside a git work tree and outside git's metadata (`.git`, submodule git dirs, bare repos).
+pub(super) async fn in_git_worktree(folder: &Path) -> bool {
+    let Ok(real) = tokio::fs::canonicalize(folder).await else {
+        return false;
+    };
+    let Ok(out) = crate::git::git(&real, &["rev-parse", "--is-inside-work-tree", "--is-inside-git-dir"]).await else {
+        return false;
+    };
+    let mut lines = out.lines().map(str::trim);
+    lines.next() == Some("true") && lines.next() == Some("false")
 }
 
 /// The real path of `folder`, which a task of `giver` names; none when it is the giver's own.
@@ -161,12 +297,19 @@ async fn other_folder(giver: &Giver, folder: &str) -> Result<Option<String>, Str
     if real.is_some() && real == tokio::fs::canonicalize(&giver.at.cwd).await.ok() {
         return Ok(None);
     }
-    if !giver.leaves_its_folder() {
-        return Err(held_to_its_folder(folder));
+    if !giver.leaves_its_folder(true) {
+        return Err(held_to_its_folder(giver, folder));
     }
-    real.filter(|r| r.is_dir())
-        .map(|r| Some(r.to_string_lossy().into_owned()))
-        .ok_or_else(|| format!("このフォルダーがありません：{folder}"))
+    let Some(real) = real.filter(|r| r.is_dir()) else {
+        return Err(format!("このフォルダーがありません：{folder}"));
+    };
+    if !giver.leaves_its_folder(false) {
+        let in_repo = in_git_worktree(&real).await;
+        if !giver.leaves_its_folder(in_repo) {
+            return Err(held_to_its_folder(giver, folder));
+        }
+    }
+    Ok(Some(real.to_string_lossy().into_owned()))
 }
 
 /// The model a subtask runs on, and the effort level it starts at (none: the model's own).
@@ -421,12 +564,43 @@ impl Daemon {
     /// The session `me`, as the one that gives a subtask now.
     pub(super) async fn giver(&self, me: &str) -> Result<Giver, String> {
         let at = self.parent_at(me).ok_or("このセッションのフォルダーが分かりません。")?;
+        let agent = self.agent_of(me);
+        let agy_repos = if agent == AgentKind::Antigravity {
+            let account = match self.antigravity.session_account(me) {
+                Some(SessionAccount::Running(id)) if self.accounts.has(Agent::Antigravity, &id) => Some(id),
+                Some(SessionAccount::Hibernated(saved)) => Some(self.agy_account(saved.as_deref())),
+                Some(SessionAccount::Running(_) | SessionAccount::UnknownRunning) | None => None,
+            };
+            match account {
+                Some(id) => {
+                    let version = self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .antigravity
+                        .as_ref()
+                        .and_then(|a| a.version.clone());
+                    let settings = self.accounts.agy_settings(&id);
+                    let repos = agy_repos_of(version.as_deref(), &settings);
+                    // Re-check after reading settings.json: Accounts::logout removes the id before removing its folder.
+                    if self.accounts.has(Agent::Antigravity, &id) {
+                        repos
+                    } else {
+                        AgyRepos::UnreadableSettings
+                    }
+                }
+                None => AgyRepos::UnreadableSettings,
+            }
+        } else {
+            AgyRepos::OldOrUnknownVersion
+        };
         Ok(Giver {
             at,
-            agent: self.agent_of(me),
+            agent,
             access: self.access_of(me).await,
             foreign: self.kept_to(me).is_some_and(|k| k.foreign),
             elsewhere: false,
+            agy_repos,
         })
     }
 
@@ -545,14 +719,27 @@ impl Daemon {
                 "prompt が長すぎます（{MAX_PROMPT} 文字まで）。長い材料は、ファイルのパスで渡してください。"
             ));
         }
-        let made = match task.isolation {
-            Isolation::Read => None,
+        let (made, not_included) = match task.isolation {
+            Isolation::Read if task.include_uncommitted => {
+                return Err("includeUncommitted は、isolation が worktree のときだけ渡せます。read は同じフォルダーで動くので、渡さなくても、コミットしていない変更が見えます。".into());
+            }
+            Isolation::Read => (None, Ok(Vec::new())),
             Isolation::Worktree if giver.access == Access::Read => {
                 return Err("このセッションは、ファイルを変えない設定（計画モードや読み取り専用のサンドボックス）で動いているため、worktree のサブタスクは任せられません。".into());
             }
             Isolation::Worktree => {
+                let folder = Path::new(folder);
+                let (at, left) = if task.include_uncommitted {
+                    let carried = carry_uncommitted(folder)
+                        .await
+                        .map_err(|e| format!("コミットしていない変更を持ち込めなかったため、起動していません：{e}"))?;
+                    (Some(carried.commit), Ok(carried.left))
+                } else {
+                    (None, uncommitted(folder).await)
+                };
                 let _one = self.subtasks.worktrees.lock().await;
-                Some(add_worktree(Path::new(folder), &folder_name(&name)).await?)
+                let made = add_worktree(folder, &folder_name(&name), at.as_deref()).await?;
+                (Some(made), left)
             }
         };
         let cwd = made.as_ref().map(|m| m.cwd.to_string_lossy().into_owned());
@@ -616,12 +803,31 @@ impl Daemon {
         if let Some(l) = limit {
             answer["limit"] = json!(reason_of(&l));
         }
-        if let Some(w) = warning {
-            answer["warning"] = json!(w);
+        let mut warnings = Vec::from_iter(warning);
+        match not_included {
+            Ok(files) if files.is_empty() => {}
+            Ok(files) => {
+                let why = if task.include_uncommitted {
+                    NOT_CARRIED
+                } else {
+                    NOT_INCLUDED
+                };
+                warnings.push(why.into());
+                answer["notIncluded"] = json!(files);
+            }
+            Err(e) => warnings.push(format!(
+                "コミットしていない変更があるかを調べられませんでした（{e}）。あっても、このサブタスクの worktree には入っていません。"
+            )),
+        }
+        if !warnings.is_empty() {
+            answer["warning"] = json!(warnings.join(" "));
         }
         if let Some(m) = made {
             answer["folder"] = json!(m.worktree.path);
             answer["branch"] = json!(m.worktree.branch);
+            if task.include_uncommitted {
+                answer["base"] = json!(m.base);
+            }
         } else if let Some(folder) = &task.folder {
             answer["folder"] = json!(folder);
         }

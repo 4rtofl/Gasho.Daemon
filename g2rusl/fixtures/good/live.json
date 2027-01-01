@@ -1,0 +1,56 @@
+[
+  {
+    "state": {},
+    "now": {},
+    "text": [
+      "GPUI#636 の今",
+      "［レビュー中］",
+      "—",
+      "CI — / —：進行中"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"badge","val":{"label":"レビュー中","tone":"accent"}}},
+      {"part":{"tag":"text","val":{"text":"—","style":"normal","tone":"neutral"}}},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"center","spread":false,"children":[0,1]}}},
+      {"part":{"tag":"progress","val":{"label":"CI — / —"}}},
+      {"part":{"tag":"card","val":{"title":"GPUI#636 の今","children":[2,3]}}}
+    ]}
+  },
+  {
+    "state": {},
+    "now": {"github":{"4rtofl/Gasho.GPUI#636":{"state":"open","draft":true,"title":"app の part を動かす","checks":"failure","checksDone":9,"checksTotal":14}}},
+    "text": [
+      "GPUI#636 の今",
+      "［Draft］",
+      "app の part を動かす",
+      "CI 9 / 14：64.3%",
+      "CI が落ちました：落ちたジョブを読んで直すよう頼めます。"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"badge","val":{"label":"Draft","tone":"neutral"}}},
+      {"part":{"tag":"text","val":{"text":"app の part を動かす","style":"normal","tone":"neutral"}}},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"center","spread":false,"children":[0,1]}}},
+      {"part":{"tag":"progress","val":{"label":"CI 9 / 14","value":0.642857142857}}},
+      {"part":{"tag":"callout","val":{"tone":"danger","title":"CI が落ちました","body":"落ちたジョブを読んで直すよう頼めます。"}}},
+      {"part":{"tag":"send","val":{"label":"直すよう頼む","text":"GPUI#636 の落ちた CI を読んで、直してください。","style":"primary","enabled":true,"starts":true}},"key":"#send"},
+      {"part":{"tag":"card","val":{"title":"GPUI#636 の今","children":[2,3,4,5]}}}
+    ]}
+  },
+  {
+    "state": {},
+    "now": {"github":{"4rtofl/Gasho.GPUI#636":{"state":"merged","draft":false,"title":"済んだ","checks":"success","checksDone":14,"checksTotal":14}}},
+    "text": [
+      "GPUI#636 の今",
+      "［マージ済み］",
+      "済んだ",
+      "CI 14 / 14：100%"
+    ],
+    "tree": {"nodes": [
+      {"part":{"tag":"badge","val":{"label":"マージ済み","tone":"success"}}},
+      {"part":{"tag":"text","val":{"text":"済んだ","style":"normal","tone":"neutral"}}},
+      {"part":{"tag":"stack","val":{"direction":"row","gap":"medium","align":"center","spread":false,"children":[0,1]}}},
+      {"part":{"tag":"progress","val":{"label":"CI 14 / 14","value":1}}},
+      {"part":{"tag":"card","val":{"title":"GPUI#636 の今","children":[2,3]}}}
+    ]}
+  }
+]

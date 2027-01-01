@@ -84,7 +84,7 @@ fn level_after(level: &str, model: &str) -> String {
 pub(crate) struct FakeConversation {
     pub cwd: String,
     pub title: Option<String>,
-    /// What was said: (user or agent, text).
+    /// What was said: (user or agent, text), and other updates ("update", its JSON).
     pub said: Vec<(&'static str, String)>,
     pub model: String,
     /// Empty on a model without thinking levels.
@@ -107,6 +107,10 @@ pub(crate) struct World {
     pub refuse_auto: bool,
     /// agy answers the switch to "auto" without an error, but stays in the mode it was in (not seen of the real agy).
     pub ignore_auto: bool,
+    /// The mode agy offers but refuses to switch to, other than "auto" (as `refuse_auto`: its shape is a guess).
+    pub refuse: Option<&'static str>,
+    /// How many of the next session/load and session/resume fail.
+    pub refuse_open: usize,
     /// configOptions names no model (not seen of the real agy).
     pub without_models: bool,
     /// The models whose turns end at once with this text, as agy ends one at a usage limit: without an error.
@@ -567,6 +571,11 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
         "session/load" | "session/resume" => {
             let said = {
                 let mut w = conn.world.lock().unwrap();
+                if w.refuse_open > 0 {
+                    w.refuse_open -= 1;
+                    drop(w);
+                    return conn.error(&id, -32603, "cannot start the MCP server");
+                }
                 if !w.conversations.contains_key(&session) {
                     drop(w);
                     return conn.error(&id, -32002, &format!("Session not found: {session}"));
@@ -582,6 +591,10 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
             };
             if method == "session/load" {
                 for (role, text) in &said {
+                    if *role == "update" {
+                        conn.update(&session, serde_json::from_str(text).unwrap());
+                        continue;
+                    }
                     let kind = if *role == "user" {
                         "user_message_chunk"
                     } else {
@@ -607,7 +620,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
             {
                 let mut w = conn.world.lock().unwrap();
                 let offered = modes(&w).iter().any(|(m, _, _)| *m == value);
-                let refused = value == "auto" && w.refuse_auto;
+                let refused = (value == "auto" && w.refuse_auto) || w.refuse == Some(value.as_str());
                 let ignored = value == "auto" && w.ignore_auto;
                 let Some(c) = w.conversations.get_mut(&session) else {
                     drop(w);
@@ -624,7 +637,7 @@ fn on_message(conn: &Arc<Conn>, m: Value) {
                         return conn.error(
                             &id,
                             -32603,
-                            "auto mode needs the terminal sandbox, which is not available",
+                            &format!("{value} mode needs the terminal sandbox, which is not available"),
                         );
                     }
                     "mode" if ignored => {}

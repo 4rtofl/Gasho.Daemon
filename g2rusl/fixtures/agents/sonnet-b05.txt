@@ -1,0 +1,22 @@
+どの依存から上げますか
+8 件は見本の値です
+重大：2 件
+壊れる変更あり：3 件
+重さ：［すべて］ 重大 ふつう 軽い
+・auth-core（2.3.1 → 2.3.4） ［重大］
+・http-client（4.1.0 → 5.0.0） ［重大］ ［壊れる変更あり］
+・yaml-parser（1.8.2 → 1.9.0） ［ふつう］
+・orm-kit（3.6.0 → 4.0.1） ［ふつう］ ［壊れる変更あり］
+・logger（0.9.5 → 0.9.8） ［軽い］
+・date-utils（2.0.0 → 2.1.0） ［軽い］
+・ui-icons（6.2.0 → 7.0.0） ［軽い］ ［壊れる変更あり］
+・test-runner（1.4.0 → 1.6.2） ［ふつう］
+上げる依存（返事に書いてください）
+  ・auth-core
+  ・http-client
+  ・yaml-parser
+  ・orm-kit
+  ・logger
+  ・date-utils
+  ・ui-icons
+  ・test-runner

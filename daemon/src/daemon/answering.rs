@@ -5,8 +5,10 @@
 // Answering Claude Code's permission requests and Claude's questions from Gasho (permission.answer; the parts of
 // daemon.ts that 4rtofl/Gasho.Daemon#15 moves): through the PermissionRequest hook the daemon holds (permissions.rs),
 // or, for a session started from Gasho when it holds none (it restarted while the dialog was open, or the hook timed
-// out), from the transcript, by the keys of Claude Code's dialog. Also which requests each session shows, and the
-// answers of `gasho-daemon session answer` to a question (4rtofl/Gasho.Epic#1251).
+// out), from the transcript, by the keys of Claude Code's dialog. Also which requests each session shows, on the
+// screens and in `gasho-daemon session list` (4rtofl/Gasho.Epic#2066), and the answers of `gasho-daemon session answer`
+// to a question (4rtofl/Gasho.Epic#1251).
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,6 +41,8 @@ pub(crate) const TERMINAL_ONLY: &str = "この質問は Gasho から答えられ
 /// How the id of a question shown from the screen only starts (see undelivered_question).
 const UNDELIVERED: &str = "undelivered:";
 const NOT_STARTED_BY_GASHO: &str = "Gasho が起動した Claude Code のセッションではないので、答えられません。";
+/// Why `session answer` refuses a session of Codex, Antigravity or Qwen Code.
+const CLAUDE_ONLY: &str = "session answer は、Claude Code のセッションだけに使えます。このセッションが何を確認しているかは、gasho-daemon session list --json で見られます。";
 const NO_QUESTION: &str = "このセッションは、いま質問を出していません。";
 const NOT_A_QUESTION: &str =
     "このセッションは、質問ではなく、権限の確認か計画の承認で止まっています。session answer では答えられません。";
@@ -71,15 +75,53 @@ fn is_question(r: &PermissionRequestInfo) -> bool {
     r.tool_name == "AskUserQuestion"
 }
 
+/// A request as `gasho-daemon session list --json` has it (see SESSION_USAGE).
+fn listed_ask(r: &PermissionRequestInfo) -> Value {
+    let kind = if is_question(r) || r.questions.is_some() {
+        "question"
+    } else if r.tool_name == "ExitPlanMode" {
+        "plan"
+    } else {
+        "permission"
+    };
+    let mut o = json!({ "kind": kind });
+    if let Some(s) = r.summary.as_deref().filter(|s| !s.is_empty()) {
+        o["summary"] = json!(s);
+    }
+    if kind != "question" {
+        o["toolName"] = json!(r.tool_name);
+    } else if let Some(q) = &r.questions {
+        o["questions"] = json!(q);
+    }
+    o
+}
+
 impl Daemon {
     /// The requests a session waits on now, as the screens show them.
     fn requests_of(&self, session_id: &str) -> Vec<PermissionRequestInfo> {
         let Some(info) = self.state.lock().unwrap().tracked.get(session_id).cloned() else {
             return Vec::new();
         };
-        let mut one = self.launched_view(vec![info]);
-        self.with_permission_requests(&mut one);
-        one.pop().and_then(|i| i.permission_requests).unwrap_or_default()
+        self.requests_in(vec![info]).remove(session_id).unwrap_or_default()
+    }
+
+    /// The requests that these sessions of Claude Code wait on, by session.
+    pub(crate) fn requests_in(&self, tracked: Vec<SessionInfo>) -> HashMap<String, Vec<PermissionRequestInfo>> {
+        let mut sessions = self.launched_view(tracked);
+        self.with_permission_requests(&mut sessions);
+        sessions
+            .into_iter()
+            .filter_map(|i| Some((i.session_id, i.permission_requests?)))
+            .collect()
+    }
+
+    /// What a session waits for the person to answer, as `gasho-daemon session list --json` has it: `requests`, and
+    /// the questions of its screen and browser tools. None while it asks nothing.
+    pub(crate) fn listed_asks(&self, session_id: &str, requests: &[PermissionRequestInfo]) -> Option<Vec<Value>> {
+        let mut of_tools = self.screen_questions(session_id);
+        of_tools.extend(self.browsers.questions(session_id));
+        let asks: Vec<Value> = requests.iter().chain(&of_tools).map(listed_ask).collect();
+        (!asks.is_empty()).then_some(asks)
     }
 
     /// Claude's question that a session waits on now; None while it asks none (a permission or a plan to approve is
@@ -98,6 +140,9 @@ impl Daemon {
         id: Option<&str>,
         answers: Option<&[String]>,
     ) -> Value {
+        if self.codex.has(session_id) || self.acp_has(session_id) {
+            return failure(CLAUDE_ONLY);
+        }
         if !self.managed().has(session_id) {
             return failure(NOT_STARTED_BY_GASHO);
         }

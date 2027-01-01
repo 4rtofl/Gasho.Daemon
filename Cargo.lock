@@ -619,6 +619,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "g2rusl"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "gasho-client-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gasho-daemon"
 version = "0.1.0"
 dependencies = [
@@ -627,6 +643,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "futures-util",
+ "g2rusl",
  "gasho-protocol",
  "gasho-wasm-host",
  "http-body-util",
