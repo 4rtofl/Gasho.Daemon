@@ -272,6 +272,45 @@ pub fn is_own(path: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
 
+    /// Makes the folder `dir`, which lets everybody in, and `file` in it.
+    fn open_to_all(dir: &Path, file: &str) -> std::path::PathBuf {
+        std::fs::create_dir(dir).unwrap();
+        Private::of("D:(A;OICI;FA;;;WD)").unwrap().put_on(dir).unwrap();
+        let file = dir.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        assert!(!is_private(dir).unwrap() && !is_private(&file).unwrap());
+        file
+    }
+
+    // 4rtofl/Gasho.Epic#1571: a folder the user chose may hold other things.
+    #[test]
+    fn a_folder_made_private_alone_leaves_what_it_holds_and_is_private_for_what_comes() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("chosen");
+        let deep = open_to_all(&dir, "theirs/deep.txt");
+        crate::fs::make_private_dir_alone(&dir).unwrap();
+        assert!(is_private(&dir).unwrap());
+        assert!(sddl_of(&dir, DACL_SECURITY_INFORMATION).unwrap().starts_with("D:P"));
+        assert!(!is_private(&dir.join("theirs")).unwrap());
+        assert!(!is_private(&deep).unwrap());
+        let later = dir.join("later");
+        std::fs::write(&later, "").unwrap();
+        assert!(is_private(&later).unwrap());
+    }
+
+    #[test]
+    fn a_folder_made_private_with_what_it_holds_leaves_where_its_links_lead() {
+        let temp = tempfile::tempdir().unwrap();
+        let (dir, elsewhere) = (temp.path().join("own"), temp.path().join("elsewhere"));
+        let own = open_to_all(&dir, "own.txt");
+        let theirs = open_to_all(&elsewhere, "theirs.txt");
+        crate::fs::link_dir(&elsewhere, &dir.join("link")).unwrap();
+        crate::fs::make_private_dir(&dir).unwrap();
+        assert!(is_private(&dir).unwrap() && is_private(&own).unwrap());
+        assert!(!is_private(&elsewhere).unwrap() && !is_private(&theirs).unwrap());
+    }
+
     #[test]
     fn a_list_that_lets_in_another_is_not_private() {
         let me = "S-1-5-21-1-2-3-1001";

@@ -210,6 +210,141 @@ mod tests {
         assert_eq!(folders(r"C:\a;;C:\b;").collect::<Vec<_>>(), [r"C:\a", r"C:\b"]);
     }
 
+    /// What gasho-daemon puts in its folder `root`, with what an update that was cut off left.
+    fn installed(root: &Path) -> Layout {
+        let layout = crate::install::layout_in(root);
+        for file in [
+            "versions/1.27.2/gasho-daemon.exe",
+            "versions/1.27.3/claude-plugin/skills/a/SKILL.md",
+            "versions/.1.27.4-12-abc/gasho-daemon.exe",
+            "versions/.1.27.4-12-abc.tar.gz",
+            "update.json",
+            "trial.json",
+            "trial.json.123.tmp",
+            "rollback.json",
+            "last-error.json",
+            "service.json",
+            "service.pid",
+            "gasho-daemon.log",
+            "gasho-daemon.log.1",
+        ] {
+            put(&root.join(file), "");
+        }
+        let service = crate::setup::service_json(&[binary_in(&layout.current).display().to_string()], root);
+        put(&root.join("service.json.bak"), &service);
+        crate::self_update::switch_to(&layout, "1.27.3").unwrap();
+        layout
+    }
+
+    fn put(file: &Path, text: &str) {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    // The review of 4rtofl/Gasho.Epic#1571: GASHO_DAEMON_HOME may be a folder that holds other things.
+    #[test]
+    fn a_folder_that_holds_nothing_else_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("daemon");
+        let layout = installed(&root);
+        assert_eq!(remove_layout(&layout, None), Ok(vec![]));
+        assert!(!root.exists());
+        // Taken away already.
+        assert_eq!(remove_layout(&layout, None), Ok(vec![]));
+    }
+
+    #[test]
+    fn what_is_not_gasho_daemons_stays_with_the_folder_it_is_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Tools");
+        let elsewhere = dir.path().join("elsewhere");
+        put(&elsewhere.join("keep.txt"), "kept");
+        let layout = installed(&root);
+        let theirs = [
+            "notes.txt",
+            "mine/deep/keep.txt",
+            "versions/mine.txt",
+            "versions/tools/keep.txt",
+            // What was there as service.json before gasho-daemon came.
+            "service.json.bak",
+            "other.json.123.tmp",
+        ];
+        for file in theirs {
+            put(&root.join(file), "kept");
+        }
+        fs::link_dir(&elsewhere, &root.join("link")).unwrap();
+
+        let left = [
+            "link",
+            "mine",
+            "notes.txt",
+            "other.json.123.tmp",
+            "service.json.bak",
+            "versions",
+        ];
+        assert_eq!(remove_layout(&layout, None), Ok(left.map(String::from).into()));
+        assert_eq!(names(&root), left);
+        assert_eq!(names(&layout.versions), ["mine.txt", "tools"]);
+        for file in theirs
+            .map(|f| root.join(f))
+            .into_iter()
+            .chain([root.join("link/keep.txt")])
+        {
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept", "{}", file.display());
+        }
+    }
+
+    #[test]
+    fn current_is_taken_away_as_the_link_it_is_and_nothing_of_where_it_leads() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Tools");
+        let elsewhere = dir.path().join("elsewhere");
+        put(&elsewhere.join("keep.txt"), "kept");
+        let layout = installed(&root);
+        fs::replace_link_dir(&elsewhere, &layout.current, &root.join("aside")).unwrap();
+        assert_eq!(remove_layout(&layout, None), Ok(vec![]));
+        assert!(!root.exists());
+        assert_eq!(names(&elsewhere), ["keep.txt"]);
+
+        // A folder of that name is none that gasho-daemon made.
+        put(&layout.current.join("keep.txt"), "kept");
+        assert_eq!(remove_layout(&layout, None), Ok(vec!["current".into()]));
+        assert_eq!(names(&layout.current), ["keep.txt"]);
+    }
+
+    #[test]
+    fn a_program_that_cannot_go_to_the_temporary_folder_waits_in_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Tools");
+        let layout = installed(&root);
+        let program = layout.versions.join("1.27.2").join("gasho-daemon.exe");
+        let temp = dir.path().join("temp");
+        assert_eq!(
+            put_aside(&layout, &dir.path().join("gasho-daemon.exe"), &temp),
+            Ok(None)
+        );
+        // The temporary folder is on another disk, say: here it is not there.
+        let aside = put_aside(&layout, &program, &temp).unwrap().unwrap();
+        assert_eq!(aside.parent(), Some(root.as_path()));
+        assert_eq!(remove_layout(&layout, Some(&aside)), Ok(vec![]));
+        assert_eq!(names(&root), [aside.file_name().unwrap().to_string_lossy()]);
+
+        std::fs::create_dir(&temp).unwrap();
+        put(&program, "");
+        let aside = put_aside(&layout, &program, &temp).unwrap().unwrap();
+        assert_eq!(aside.parent(), Some(temp.as_path()));
+        assert!(!program.exists());
+    }
+
     #[test]
     fn a_service_is_running_only_while_it_holds_its_file() {
         use std::os::windows::fs::OpenOptionsExt;

@@ -858,6 +858,41 @@ fn the_first_start_makes_the_state_folder_for_this_user_alone() {
     assert!(!d.log.lock().unwrap().join("\n").contains("cannot lock"));
 }
 
+// The review of 4rtofl/Gasho.Epic#1571: the state folder that GASHO_DAEMON_CONFIG chose may hold other things. gasho-daemon
+// closes the folder and what is its own, and leaves who may open the others.
+#[test]
+fn a_chosen_state_folder_is_closed_to_others_and_what_else_it_holds_is_left() {
+    let m = Machine::new("chosen");
+    let chosen = m.home.join("道具");
+    std::fs::create_dir(&chosen).unwrap();
+    let everyone = Command::new("icacls.exe")
+        .arg(&chosen)
+        .args(["/grant", "*S-1-1-0:(OI)(CI)F"])
+        .output()
+        .unwrap();
+    assert!(everyone.status.success(), "{everyone:?}");
+    let (theirs, settings) = (chosen.join("mine").join("keep.txt"), chosen.join("daemon.env"));
+    std::fs::create_dir(theirs.parent().unwrap()).unwrap();
+    std::fs::write(&theirs, "kept").unwrap();
+    std::fs::write(&settings, "GASHO_LATEST_CHECK=off\n").unwrap();
+    assert!(!fs::is_private(&theirs).unwrap() && !fs::is_private(&settings).unwrap());
+
+    let config = chosen.join("daemon.json");
+    let _d = m.run_with(&[("GASHO_DAEMON_CONFIG", config.to_str().unwrap())]);
+    let lock = chosen.join("daemon.lock");
+    until("the lock of the state folder", || lock.is_file().then_some(()));
+    for own in [&chosen, &lock, &settings] {
+        assert!(fs::is_private(own).unwrap(), "{}", own.display());
+    }
+    let open = |file: &Path| std::fs::File::open(file).err().map(|e| e.kind());
+    if let Some((other, refused)) = as_another_user(|| (open(&theirs), open(&settings))) {
+        assert_eq!(other, None, "it lets everybody in, as before");
+        assert_eq!(refused, Some(std::io::ErrorKind::PermissionDenied));
+    }
+    assert!(!fs::is_private(&theirs).unwrap() && !fs::is_private(theirs.parent().unwrap()).unwrap());
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "kept");
+}
+
 /// A screen connected directly: what it was told, and the machine as it knows it.
 struct Screen {
     ws: WebSocket<LocalStream>,

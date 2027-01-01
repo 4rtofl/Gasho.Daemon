@@ -15,6 +15,7 @@
 #   6  update to <to>, which cannot start: 1, and <from> runs again
 #   7  update to the latest (<to>): 0, confirmed
 #   8  uninstall: refused while a session runs; then nothing is left but the registration and the mark of the machine
+#   9  installed into a folder that holds other things (GASHO_DAEMON_HOME), and uninstalled: they are left
 #
 # The mark (%LOCALAPPDATA%\gasho\machine-mark), which gasho-senju and gasho-hub read too, stays the same from 2 to 8.
 #
@@ -184,6 +185,35 @@ try {
     if (Test-Path $root) { Fail "$root is left: $((Get-ChildItem -Recurse -Name $root) -join ', ')" }
     if (-not (Test-Path (Join-Path $state 'daemon.json'))) { Fail 'the registration is gone' }
     if ((Mark) -cne $mark) { Fail 'uninstall took the mark of the machine, which is not of gasho-daemon alone' }
+
+    '--- 9 a folder that holds other things'
+    $root = Join-Path $work '道具 Tools'
+    $bin = Join-Path $root 'current\gasho-daemon.exe'
+    $log = Join-Path $root 'gasho-daemon.log'
+    $theirs = 'notes.txt', 'mine\deep\keep.txt', 'versions\mine.txt'
+    foreach ($f in $theirs) {
+        New-Item -ItemType Directory -Force (Split-Path (Join-Path $root $f)) | Out-Null
+        Set-Content (Join-Path $root $f) 'kept'
+    }
+    $env:GASHO_DAEMON_HOME = $root
+    try {
+        if ((Install $script $base) -ne 0) { Fail 'install.ps1 failed in a folder that holds other things' }
+        Wait-For 'the service' { Answers }
+        $told = @(& $bin uninstall)
+        $code = $LASTEXITCODE
+    }
+    finally { Remove-Item Env:GASHO_DAEMON_HOME }
+    $told | Out-Host
+    if ($code -ne 0) { Fail "uninstall ended with $code in a folder that holds other things" }
+    if (@(Processes).Count) { Fail 'a process of gasho-daemon is left' }
+    if ((Registered) -or (OnPath)) { Fail 'the start or the PATH still has gasho-daemon' }
+    foreach ($f in $theirs) {
+        $path = Join-Path $root $f
+        if (-not (Test-Path $path) -or (Get-Content $path) -ne 'kept') { Fail "uninstall took $f, which is not gasho-daemon's" }
+    }
+    $left = (Get-ChildItem -Recurse -File -Name $root | Sort-Object) -join ', '
+    if ($left -ne (($theirs | Sort-Object) -join ', ')) { Fail "left in ${root}: $left" }
+    if (-not ($told -match 'notes\.txt')) { Fail 'uninstall does not say what it left' }
     "✓ gasho-daemon ${From}: installed, started as the sign-in does, updated to $To and back, and taken away"
 }
 finally {
