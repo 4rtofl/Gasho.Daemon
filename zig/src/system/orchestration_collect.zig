@@ -295,7 +295,8 @@ pub fn collect(d: *Daemon, a: Allocator, me_given: []const u8, q: tools.Collect,
     }
     const longest = delegate.longestWait(d, me_given);
     const wait: i64 = if (q.wait_seconds) |s| @min(longest, @as(i64, @intCast(@min(s, 1_000_000))) * 1000) else longest;
-    const until = util.nowMs() + wait;
+    // By the monotonic clock, as the Rust version waits.
+    const began = Io.Clock.awake.now(d.io);
     const l = o.launched();
     const me = if (try launch.parentAt(l, a, me_given)) |x| x.session_id else me_given;
     // What each that has ended answered: read once.
@@ -353,13 +354,15 @@ pub fn collect(d: *Daemon, a: Allocator, me_given: []const u8, q: tools.Collect,
             if (s == .working) working = true else one_ended = true;
         }
         const over = !working or (q.wait_for == .any and one_ended);
-        if (waits or over or util.nowMs() >= until) {
+        // In nanoseconds, so that the whole of the time has passed when it says so.
+        const left = @as(i96, wait) * std.time.ns_per_ms - began.durationTo(Io.Clock.awake.now(d.io)).toNanoseconds();
+        if (waits or over or left <= 0) {
             var unstarted: std.ArrayList(delegate.Unstarted) = .empty;
             if (q.sessions == null) for (givers.items) |by| try o.subtasks.take(a, by, &unstarted);
             const answer = try told(d, t, found, states, unstarted.items, q.reply_from);
             return state.copy(a, answer);
         }
-        try d.io.sleep(.fromMilliseconds(@max(0, @min(until - util.nowMs(), LOOK_EVERY_MS))), .awake);
+        try d.io.sleep(.fromNanoseconds(@min(left, @as(i96, LOOK_EVERY_MS) * std.time.ns_per_ms)), .awake);
     }
 }
 

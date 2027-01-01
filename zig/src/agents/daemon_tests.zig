@@ -1268,6 +1268,7 @@ test "a_turn_found_cut_before_the_first_connection_is_told_in_the_conversation_o
     try agents.load(f.d);
     f.d.hub.ready.store(true, .seq_cst);
     session_area.onReady(f.d);
+    f.d.session.central.?.emitSessions();
     f.d.hub.flushQueued();
     var w: Fixture.Wait = .{};
     while (true) {
