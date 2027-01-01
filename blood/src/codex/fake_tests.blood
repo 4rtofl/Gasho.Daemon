@@ -17,12 +17,16 @@ pub enum Reply {
     DropClients
     /// Never answers.
     Silent
+    /// Notifications about the thread (method, params), then the result. "{n}" stands for the turns started so far.
+    Said { says: Vec<(str, str)>, hold_ms: u64, result: str }
+    /// `first` for a request without a cursor, `rest` for one with it.
+    Paged { first: str, rest: str }
 }
 
 priv enum Cmd {
     Say { method: str, id: Option<str>, params: str, named: bool }
     Status(str)
-    Handle { method: str, reply: Reply }
+    Handle { method: str, replies: Vec<Reply> }
     DropClients
     Stop
 }
@@ -163,7 +167,14 @@ pub fn Fake.clients(mut f: Fake) -> u64 {
 }
 
 pub fn Fake.handle(f: Fake, method: str, move reply: Reply) needs { gasho.c.C } {
-    f.tell(Cmd.Handle { method: method.clone(), reply: move reply })
+    let replies: Vec<Reply> = Vec.new()
+    replies.push(move reply)
+    f.tell(Cmd.Handle { method: method.clone(), replies: move replies })
+}
+
+/// Each call is answered with the next of `replies`; the last one answers the rest.
+pub fn Fake.handle_each(f: Fake, method: str, move replies: Vec<Reply>) needs { gasho.c.C } {
+    f.tell(Cmd.Handle { method: method.clone(), replies: move replies })
 }
 
 pub fn Fake.set_status(f: Fake, status: str) needs { gasho.c.C } {
@@ -220,7 +231,7 @@ priv fn report(seen: std.sync.Sink<Seen>, move s: Seen) {
 
 priv struct Said {
     status: str
-    handlers: Vec<(str, Reply)>
+    handlers: Vec<(str, Vec<Reply>)>
     /// How many calls of each counted method there were (for the ids a new thread or turn gets).
     forks: u64
     turns: u64
@@ -254,10 +265,10 @@ priv fn serve(move s: Server) needs { gasho.c.C } {
                     for cl in clients { if cl.upgraded { send_text(cl.fd, message) } }
                 }
                 .Status(x) => { said.status = x.clone() }
-                .Handle { method, reply } => {
-                    let kept: Vec<(str, Reply)> = Vec.new()
+                .Handle { method, replies } => {
+                    let kept: Vec<(str, Vec<Reply>)> = Vec.new()
                     for h in said.handlers { if h.0 != method { kept.push((h.0.clone(), h.1.clone())) } }
-                    kept.push((method.clone(), reply.clone()))
+                    kept.push((method.clone(), replies.clone()))
                     said.handlers = move kept
                 }
                 .DropClients => { drop_all(mut clients, seen) }
@@ -441,8 +452,14 @@ priv fn on_message(mut said: Said, fd: i32, text: str, seen: std.sync.Sink<Seen>
     if method == "turn/start" { said.turns += 1 }
     let id = match m.get("id") { .Some(i) => i.clone(), .None => { return false } }
     let chosen: Option<Reply> = .None
-    for h in said.handlers {
-        if h.0 == method { chosen = .Some(h.1.clone()) }
+    for k in 0..said.handlers.len() {
+        if said.handlers[k].0 == method {
+            if said.handlers[k].1.len() > 1 {
+                chosen = match try said.handlers[k].1.remove(0) { .Ok(r) => .Some(move r), .Err(_) => .None }
+            } else if said.handlers[k].1.len() == 1 {
+                chosen = .Some(said.handlers[k].1[0].clone())
+            }
+        }
     }
     let reply = gasho.json.object_new()
     reply.set("id", move id)
@@ -457,6 +474,16 @@ priv fn on_message(mut said: Said, fd: i32, text: str, seen: std.sync.Sink<Seen>
             }
             .DropClients => { return true }
             .Silent => { return false }
+            .Said { says, hold_ms, result } => {
+                let n = "${said.turns}"
+                for x in says { send_text(fd, said_of(x.0, .None, x.1.replace("{n}", n), true)) }
+                if hold_ms > 0 { gasho.testhost.sleep_ms(hold_ms) }
+                reply.set("result", parsed(result.replace("{n}", n)))
+            }
+            .Paged { first, rest } => {
+                let none = match params.get("cursor") { .Some(v) => v.same(gasho.json.Value.Null), .None => true }
+                reply.set("result", parsed(if none { first } else { rest }))
+            }
         }
         .None => reply.set("result", answer_for(said, method, params))
     }

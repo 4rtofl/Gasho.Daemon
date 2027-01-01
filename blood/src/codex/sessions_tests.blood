@@ -157,6 +157,10 @@ priv enum Until {
     Named(str)
     Pending(i64)
     Called(str, u64)
+    NothingWaits
+    Event(str, u64)
+    NotStoppedAtLimit
+    Interrupted
 }
 
 priv fn Setup.holds(mut t: Setup, u: Until) -> bool needs { std.sys.Clock, gasho.c.C } {
@@ -165,6 +169,15 @@ priv fn Setup.holds(mut t: Setup, u: Until) -> bool needs { std.sys.Clock, gasho
         .Named(n) => t.info().name == .Some(n.clone())
         .Pending(n) => t.info().pending_inputs == .Some(n)
         .Called(m, n) => t.count(m) >= n
+        .NothingWaits => t.info().pending_inputs.is_none()
+        .Event(name, n) => t.named(name).len() >= n
+        .NotStoppedAtLimit => !t.s.stopped_at_limit(THREAD)
+        .Interrupted => {
+            t.drain()
+            let found = false
+            for e in t.appended { if e.interrupted == .Some(true) { found = true } }
+            found
+        }
     }
 }
 
@@ -324,6 +337,324 @@ test "an input that Codex refuses is said to be refused and does not wait" {
         assert !r.ok
         assert (r.error ?? "".clone()).contains("thread is archived")
         assert t.info().pending_inputs.is_none()
+        t.close()
+    }
+}
+
+const ACTIVE: str = "{\"status\":{\"type\":\"active\",\"activeFlags\":[]}}"
+const IDLE: str = "{\"status\":{\"type\":\"idle\"}}"
+
+priv fn Setup.idle(t: Setup) needs { gasho.c.C } {
+    t.fake.notify("thread/status/changed", IDLE)
+}
+
+priv fn turn_json(id: str, status: str) -> str {
+    "{\"turn\":{\"id\":\"$id\",\"status\":\"$status\"}}"
+}
+
+priv fn say(method: str, params: str) -> (str, str) {
+    (method.clone(), params.clone())
+}
+
+priv fn says(all: Vec<(str, str)>, hold_ms: u64, result: str) -> gasho.codex.fake.Reply {
+    gasho.codex.fake.Reply.Said { says: all.clone(), hold_ms: hold_ms, result: result.clone() }
+}
+
+priv linear struct Send {
+    s: Sessions
+    input: CodexInput
+}
+
+priv fn send_job(move j: Send) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let Send { s, input } = move j
+    let r = s.input(THREAD, move input)
+    s.release()
+    move r
+}
+
+/// `a` then `b`, `b` while `a` still waits for the answer to its `method` (tokio::join!).
+priv fn Setup.both(mut t: Setup, a: CodexInput, method: str, b: CodexInput) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let job = Send { s: t.s.share(), input: a.clone() }
+    match std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, send_job) {
+        .Ok(thread) => {
+            t.until(.Called(method.clone(), 1))
+            let second = t.input(b.clone())
+            let first = std.sys.Thread.join(move thread)
+            assert first.ok && second.ok
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move e
+            let r = send_job(move arg)
+            let _ = r
+            assert false
+        }
+    }
+}
+
+// Rust: when_codex_refuses_a_waiting_input_the_inputs_after_it_are_still_sent
+test "when Codex refuses a waiting input the inputs after it are still sent" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        let _ = t.input(said("1つ目"))
+        let _ = t.input(said("2つ目"))
+        let _ = t.input(said("3つ目"))
+        let replies: Vec<gasho.codex.fake.Reply> = [
+            .Error("too long".clone()),
+            .Result("{\"turn\":{\"id\":\"turn-3\",\"status\":\"inProgress\"}}".clone()),
+        ]
+        t.fake.handle_each("turn/start", move replies)
+        t.idle()
+        t.until(.Called("turn/start".clone(), 3))
+        assert t.called("turn/start")[2].contains("3つ目")
+        t.until(.NothingWaits)
+        t.until(.Event("StopFailure".clone(), 1))
+        assert (t.named("StopFailure")[0].summary ?? "".clone()).contains("too long")
+        t.close()
+    }
+}
+
+// Rust: when_a_turn_ends_before_turn_start_is_answered_the_input_waiting_behind_it_is_sent
+test "when a turn ends before turn start is answered the input waiting behind it is sent" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        let all: Vec<(str, str)> = [
+            say("thread/status/changed", ACTIVE),
+            say("turn/completed", turn_json("fast-{n}", "completed")),
+            say("thread/status/changed", IDLE),
+        ]
+        t.fake.handle("turn/start", says(all, 100, turn_json("fast-{n}", "completed")))
+        t.both(said("1つ目"), "turn/start", said("2つ目"))
+        t.until(.Called("turn/start".clone(), 2))
+        t.until(.NothingWaits)
+        t.until(.Status(gasho.proto.SessionStatus.Idle))
+        t.close()
+    }
+}
+
+priv fn Setup.shell_turn(t: Setup, id: str) needs { gasho.c.C } {
+    t.fake.notify("thread/status/changed", ACTIVE)
+    t.fake.notify("turn/started", turn_json(id, "inProgress"))
+    t.fake.notify("turn/completed", turn_json(id, "completed"))
+    t.fake.notify("thread/status/changed", IDLE)
+}
+
+// Rust: a_command_for_the_shell_and_compact_are_asked_of_codex_and_what_waits_behind_them_goes_once_their_turn_ends
+test "a command for the shell and compact are asked of Codex and what waits behind them goes once their turn ends" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        let r = t.input(typed("!ls -la"))
+        assert r.ok
+        assert r.queued == .Some(false)
+        assert t.count("thread/shellCommand") == 1
+        assert t.called("thread/shellCommand")[0] == w("{\"threadId\":\"thread-1\",\"command\":\"ls -la\"}")
+        // Its turn is told only by turn/started, which has not come yet: what is sent next waits for it.
+        assert t.info().status == .Busy
+        assert t.input(typed("/compact")).queued == .Some(true)
+        assert t.input(typed("次")).queued == .Some(true)
+        t.shell_turn("shell")
+        t.until(.Called("thread/compact/start".clone(), 1))
+        assert t.called("thread/compact/start")[0] == w("{\"threadId\":\"thread-1\"}")
+        assert t.count("turn/start") == 0
+        t.shell_turn("compaction")
+        t.until(.Called("turn/start".clone(), 1))
+        assert t.called("turn/start")[0].contains("次")
+        assert t.count("thread/shellCommand") == 1
+        t.close()
+    }
+}
+
+// Rust: when_the_turn_of_a_command_for_the_shell_ends_before_codex_answers_the_input_behind_it_is_sent
+test "when the turn of a command for the shell ends before Codex answers the input behind it is sent" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        let all: Vec<(str, str)> = [
+            say("thread/status/changed", ACTIVE),
+            say("turn/started", turn_json("fast", "inProgress")),
+            say("turn/completed", turn_json("fast", "completed")),
+            say("thread/status/changed", IDLE),
+        ]
+        t.fake.handle("thread/shellCommand", says(all, 100, "{}"))
+        t.both(typed("!pwd"), "thread/shellCommand", typed("次"))
+        t.until(.Called("turn/start".clone(), 1))
+        t.until(.NothingWaits)
+        t.close()
+    }
+}
+
+priv fn lost_answer(text: str, method: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let t = setup()
+    t.launch()
+    // Codex may have taken it: the connection ends before the answer.
+    t.fake.handle(method, .DropClients)
+    let r = t.input(typed(text))
+    assert !r.ok
+    assert (r.error ?? "".clone()).contains("実行されたかどうか分かりません")
+    assert t.info().pending_inputs.is_none()
+    // What waits behind it goes once connected again; it does not.
+    assert t.input(typed("次")).queued == .Some(true)
+    t.until(.Called("turn/start".clone(), 1))
+    assert t.called("turn/start")[0].contains("次")
+    assert t.count(method) == 1
+    t.close()
+}
+
+// Rust: a_command_for_the_shell_or_a_compaction_whose_answer_is_lost_with_the_connection_is_not_sent_again
+test "a command for the shell or a compaction whose answer is lost with the connection is not sent again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        lost_answer("!git push", "thread/shellCommand")
+        lost_answer("/compact", "thread/compact/start")
+    }
+}
+
+// Rust: when_codex_takes_a_command_for_the_shell_or_a_compaction_but_starts_no_turn_the_thread_does_not_stay_busy
+test "when Codex takes a command for the shell or a compaction but starts no turn the thread does not stay busy" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.s.host.with_mutex { mut h => h.untold_ms = 300 }
+        t.launch()
+        // No turn, and no change of status: the thread was in a system error already.
+        t.fake.handle("thread/read", .Result("{\"thread\":{\"id\":\"thread-1\",\"status\":{\"type\":\"systemError\"}}}".clone()))
+        assert t.input(typed("/compact")).ok
+        assert t.info().status == .Busy
+        assert t.input(typed("次")).queued == .Some(true)
+        t.until(.Called("thread/read".clone(), 1))
+        t.until(.Called("turn/start".clone(), 1))
+        assert t.called("turn/start")[0].contains("次")
+        t.close()
+    }
+}
+
+// Rust: a_turn_that_starts_after_the_answer_is_not_mistaken_for_one_that_never_came
+test "a turn that starts after the answer is not mistaken for one that never came" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.s.host.with_mutex { mut h => h.untold_ms = 300 }
+        t.launch()
+        t.fake.handle("thread/read", .Result("{\"thread\":{\"id\":\"thread-1\",\"status\":{\"type\":\"idle\"}}}".clone()))
+        assert t.input(typed("!sleep 60")).ok
+        t.fake.notify("thread/status/changed", ACTIVE)
+        t.fake.notify("turn/started", turn_json("shell", "inProgress"))
+        assert t.input(typed("次")).queued == .Some(true)
+        wait_ms(800)
+        assert t.count("thread/read") == 0
+        assert t.count("turn/start") == 0
+        assert t.info().status == .Busy
+        t.close()
+    }
+}
+
+// Rust: interrupting_a_session_busy_with_no_turn_reads_its_status_again
+test "interrupting a session busy with no turn reads its status again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.s.host.with_mutex { mut h => h.untold_ms = 300 }
+        t.launch()
+        // Not read again on its own before the interruption: Codex says it is still at work.
+        let replies: Vec<gasho.codex.fake.Reply> = [
+            .Result("{\"thread\":{\"id\":\"thread-1\",\"status\":{\"type\":\"active\",\"activeFlags\":[]}}}".clone()),
+            .Result("{\"thread\":{\"id\":\"thread-1\",\"status\":{\"type\":\"idle\",\"activeFlags\":[]}}}".clone()),
+        ]
+        t.fake.handle_each("thread/read", move replies)
+        assert t.input(typed("!true")).ok
+        assert t.info().status == .Busy
+        t.until(.Called("thread/read".clone(), 1))
+        wait_ms(50)
+        assert t.info().status == .Busy
+        let r = t.s.interrupt(THREAD)
+        assert r.error == .Some("作業中ではありません。".clone())
+        assert t.count("thread/read") == 2
+        assert t.info().status == .Idle
+        t.close()
+    }
+}
+
+// Rust: a_message_naming_one_of_codexs_skills_after_a_slash_takes_the_skill_and_the_rest_go_as_typed
+test "a message naming one of Codexs skills after a slash takes the skill and the rest go as typed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        t.fake.handle("skills/list", .Result("{\"data\":[{\"cwd\":\"/work\",\"errors\":[],\"skills\":[{\"name\":\"review-agent\",\"description\":\"Review\",\"path\":\"/s/review/SKILL.md\",\"enabled\":true,\"scope\":\"system\"}]}]}".clone()))
+        // Each turn ends before turn/start is answered, so that the next message goes.
+        let all: Vec<(str, str)> = [
+            say("turn/completed", turn_json("turn-{n}", "completed")),
+            say("thread/status/changed", IDLE),
+        ]
+        t.fake.handle("turn/start", says(all, 0, turn_json("turn-{n}", "completed")))
+        let _ = t.input(typed("/review-agent 直前の commit"))
+        assert t.called("skills/list")[0] == w("{\"cwds\":[\"/work\"]}")
+        let first = t.fake.called("turn/start")
+        assert gasho.json.write(gasho.codex.map.get_or_null(first[0], "input")) == w("[{\"type\":\"text\",\"text\":\"/review-agent 直前の commit\",\"text_elements\":[]},{\"type\":\"skill\",\"name\":\"review-agent\",\"path\":\"/s/review/SKILL.md\"}]")
+        let _ = t.input(typed("/plan 明日の作業"))
+        let _ = t.input(typed("review-agent を使って"))
+        t.until(.Called("turn/start".clone(), 3))
+        let sent = t.fake.called("turn/start")
+        assert gasho.json.write(gasho.codex.map.get_or_null(sent[1], "input")) == w("[{\"type\":\"text\",\"text\":\"/plan 明日の作業\",\"text_elements\":[]}]")
+        assert gasho.codex.map.list_at(sent[2], "input").len() == 1
+        // Asked only for a message that names something after "/".
+        assert t.count("skills/list") == 2
+        t.close()
+    }
+}
+
+// Rust: the_events_of_a_turn_are_those_the_gasho_server_makes_notifications_from
+test "the events of a turn are those the gasho server makes notifications from" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        let _ = t.input(said("お願いします"))
+        t.fake.notify("turn/started", turn_json("turn-1", "inProgress"))
+        t.until(.Event("UserPromptSubmit".clone(), 1))
+        let start = t.named("UserPromptSubmit")[0].clone()
+        assert start.summary == .Some("お願いします".clone())
+        assert start.cwd == .Some("/work".clone())
+        t.fake.notify("item/completed", "{\"item\":{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"終わりました\"}}")
+        t.fake.notify("turn/completed", "{\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\",\"items\":[]}}")
+        t.until(.Event("Stop".clone(), 1))
+        assert t.named("Stop")[0].summary == .Some("終わりました".clone())
+        t.fake.notify("turn/completed", "{\"turn\":{\"id\":\"turn-2\",\"status\":\"failed\",\"error\":{\"message\":\"上限です\"}}}")
+        t.until(.Event("StopFailure".clone(), 1))
+        assert t.named("StopFailure")[0].summary == .Some("上限です".clone())
+        t.close()
+    }
+}
+
+priv fn Setup.failed_with(mut t: Setup, n: u64, info: str) -> bool needs { std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    t.fake.notify("turn/completed", "{\"turn\":{\"id\":\"turn-$n\",\"status\":\"failed\",\"error\":{\"message\":\"x\",\"codexErrorInfo\":\"$info\"}}}")
+    t.until(.Event("StopFailure".clone(), n))
+    t.s.stopped_at_limit(THREAD)
+}
+
+// Rust: a_turn_that_codex_ends_at_a_usage_limit_is_known_from_other_failures_until_the_next_one
+test "a turn that Codex ends at a usage limit is known from other failures until the next one" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        assert !t.failed_with(1, "rateLimitExceeded")
+        assert t.failed_with(2, "usageLimitExceeded")
+        t.fake.notify("turn/started", turn_json("turn-3", "inProgress"))
+        t.until(.NotStoppedAtLimit)
+        t.close()
+    }
+}
+
+// Rust: an_interrupted_turn_stops_by_its_id_leaves_its_mark_and_is_no_stop
+test "an interrupted turn stops by its id leaves its mark and is no stop" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        let _ = t.input(said("x"))
+        assert t.s.interrupt(THREAD).ok
+        assert t.called("turn/interrupt")[0] == w("{\"threadId\":\"thread-1\",\"turnId\":\"turn-1\"}")
+        t.fake.notify("turn/completed", turn_json("turn-1", "interrupted"))
+        t.until(.Interrupted)
+        assert t.named("Stop").is_empty()
+        let again = t.s.interrupt(THREAD)
+        assert !again.ok
+        assert again.error == .Some("作業中ではありません。".clone())
         t.close()
     }
 }
