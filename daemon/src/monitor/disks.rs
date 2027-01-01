@@ -4,9 +4,10 @@
 
 // The disks of this machine: how full each file system is, and what the physical disks read and wrote. Which file
 // systems are told is decided before any of them is asked how full it is, as one over the network may not answer.
-// Linux's are here; macos.rs has macOS's.
+// Linux's are here; macos.rs has macOS's, and windows.rs Windows'.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
+#[cfg(unix)]
 use std::ffi::CString;
 use std::path::Path;
 
@@ -32,7 +33,9 @@ const FILES_OF_CONTAINERS: [&str; 3] = ["/etc/hosts", "/etc/hostname", "/etc/res
 pub fn read() -> Option<Vec<MonitorDisk>> {
     #[cfg(target_os = "macos")]
     let disks = super::macos::disks()?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let disks = super::windows::disks()?;
+    #[cfg(not(any(target_os = "macos", windows)))]
     let disks = {
         let mountinfo = std::fs::read("/proc/self/mountinfo").ok()?;
         mounts(&String::from_utf8_lossy(&mountinfo))
@@ -131,6 +134,7 @@ fn unescape(path: &str) -> String {
 }
 
 /// How large the file system at `path` is and how much of it is used, in bytes.
+#[cfg(unix)]
 fn space(path: &str) -> Option<(u64, u64)> {
     let path = CString::new(path).ok()?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -149,6 +153,7 @@ fn space(path: &str) -> Option<(u64, u64)> {
 }
 
 /// The types of statvfs are not the same on every system.
+#[cfg(unix)]
 fn wide(n: impl TryInto<u64>) -> u64 {
     n.try_into().unwrap_or(0)
 }

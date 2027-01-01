@@ -505,6 +505,20 @@ fn a_registered_machine_connects_at_each_start_and_its_registration_is_this_user
     hub.connected(2);
 }
 
+// The hardware monitor (docs/monitor.md), with the made-up values of the mock agents: what is read of this machine is
+// tested in src/monitor/tests.rs.
+#[test]
+fn the_hardware_monitor_is_told_while_someone_looks() {
+    let hub = Hub::start();
+    let (_m, _d) = Machine::connected("monitor", &hub);
+    let can = hub.got("what it can do", |m| m["type"] == "capabilities");
+    assert_eq!(can["canMonitor"], true, "{can}");
+    hub.send(json!({ "type": "monitor.set", "on": true }));
+    let told = hub.got("a sample", |m| m["type"] == "monitor");
+    assert!(told["sample"]["cpu"]["usage"].is_number(), "{told}");
+    hub.send(json!({ "type": "monitor.set", "on": false }));
+}
+
 /// The mark and the OS that the Gasho server is told of this machine, which the next start tells again.
 fn host_told(hub: &Hub) -> Value {
     hub.got("what it runs on", |m| m["type"] == "capabilities")["host"].clone()
