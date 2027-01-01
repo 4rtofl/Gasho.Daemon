@@ -93,7 +93,7 @@ fn qwenFallible(gpa: Allocator, io: Io, args: []const []const u8) !i32 {
 
 /// Speaks ACP on the standard input and output until the input closes.
 fn runStdio(gpa: Allocator, io: Io, store: Store, qwen: bool) !i32 {
-    try serve(gpa, io, File.stdin(), File.stdout(), store, qwen);
+    try speak(gpa, io, File.stdin(), File.stdout(), store, qwen, true);
     return 0;
 }
 
@@ -310,6 +310,8 @@ const Agent = struct {
     /// It stands for Qwen Code.
     qwen: bool,
     group: Io.Group = .init,
+    /// The tasks running apart (a prompt's turn, the commands said after session/new).
+    busy: std.atomic.Value(u32) = .init(0),
 
     fn send(g: *Agent, a: Allocator, v: Value) OutOfMemory!void {
         const text = try std.fmt.allocPrint(a, "{s}\n", .{try json.stringifyAlloc(a, v)});
@@ -463,6 +465,7 @@ const Agent = struct {
     }
 
     fn commands(g: *Agent, session: []const u8) Io.Cancelable!void {
+        defer _ = g.busy.fetchSub(1, .seq_cst);
         try g.io.sleep(.fromMilliseconds(20), .awake);
         var arena: std.heap.ArenaAllocator = .init(g.gpa);
         defer arena.deinit();
@@ -537,7 +540,10 @@ const Agent = struct {
             const kept = try g.arena.allocator().dupe(u8, c.id);
             try g.reply(a, id, .{ .ok = try json.from(a, .{ .sessionId = c.id, .configOptions = try g.configOptions(a, c.id) }) });
             // After the answer, as agy says it.
-            g.group.concurrent(io, commands, .{ g, kept }) catch {};
+            _ = g.busy.fetchAdd(1, .seq_cst);
+            g.group.concurrent(io, commands, .{ g, kept }) catch {
+                _ = g.busy.fetchSub(1, .seq_cst);
+            };
             return;
         }
         if (eq(method, "session/resume") or eq(method, "session/load")) {
@@ -650,7 +656,10 @@ const Agent = struct {
                 .prompt = try kept.dupe(u8, try std.mem.join(a, "\n", texts.items)),
                 .run = flag,
             };
-            g.group.concurrent(io, runPrompt, .{ g, prompt }) catch {};
+            _ = g.busy.fetchAdd(1, .seq_cst);
+            g.group.concurrent(io, runPrompt, .{ g, prompt }) catch {
+                _ = g.busy.fetchSub(1, .seq_cst);
+            };
             return;
         }
         return g.reply(a, id, .{ .err = .{ .code = -32601, .message = "Method not found" } });
@@ -687,6 +696,7 @@ const Agent = struct {
     }
 
     fn runPrompt(g: *Agent, prompt: Prompt) Io.Cancelable!void {
+        defer _ = g.busy.fetchSub(1, .seq_cst);
         var arena: std.heap.ArenaAllocator = .init(g.gpa);
         defer arena.deinit();
         const a = arena.allocator();
@@ -938,6 +948,10 @@ const Agent = struct {
 
 /// Speaks ACP on `input` and `output` until `input` ends.
 pub fn serve(gpa: Allocator, io: Io, input: File, output: File, store: Store, qwen: bool) !void {
+    return speak(gpa, io, input, output, store, qwen, false);
+}
+
+fn speak(gpa: Allocator, io: Io, input: File, output: File, store: Store, qwen: bool, ends_process: bool) !void {
     var agent: Agent = .{ .gpa = gpa, .io = io, .arena = .init(gpa), .out = output, .store = store, .qwen = qwen };
     defer agent.arena.deinit();
     defer agent.waiting.deinit(gpa);
@@ -954,6 +968,11 @@ pub fn serve(gpa: Allocator, io: Io, input: File, output: File, store: Store, qw
         const a = arena.allocator();
         try agent.line(a, try a.dupe(u8, text));
     }
+    // What runs has 500 ms to end; the process then ends with it still running (a cancel would be lost in a write
+    // that fails quietly, and the turn would run to its end).
+    var waited: u32 = 0;
+    while (agent.busy.load(.seq_cst) > 0 and waited < 100) : (waited += 1) io.sleep(.fromMilliseconds(5), .awake) catch break;
+    if (ends_process) std.process.exit(0);
 }
 
 /// A call of a screen tool, as mcpCall, with what agy puts in the rawInput of a call of an MCP server's tool (seen in

@@ -422,6 +422,15 @@ test "the_sample_transcript_is_read_by_gasho_as_a_past_conversation_with_its_tur
     try testing.expect(contains(text, "\"cache_read_input_tokens\""));
 }
 
+test "a_cost_is_not_written_to_a_transcript_that_is_not_there" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const file = try f.path("none.jsonl");
+    var t: claude.Transcript = .init(testing.allocator, io, file, SID, "/w", "m");
+    try t.cost(1.5);
+    try testing.expectError(error.FileNotFound, fs.readFile(f.a(), io, file));
+}
+
 // The script of the steps: set_steps as Claude Code names a tool of Gasho's MCP server.
 test "set_steps_is_named_as_claude_code_names_a_tool_of_gashos_mcp_server" {
     var f = try Fixture.init();

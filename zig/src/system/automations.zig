@@ -479,7 +479,7 @@ pub fn summaryOf(a: Allocator, reply_in: []const u8) Allocator.Error!?[]const u8
 }
 
 /// Whether an automation as kept can be used by this version.
-fn usable(a: Allocator, x: Automation) Allocator.Error!bool {
+pub fn usable(a: Allocator, x: Automation) Allocator.Error!bool {
     if (x.emoji) |e| if (!isEmoji(e)) return false;
     if (x.draft == true) {
         return try checkName(a, x.name) == null and x.trigger == null and x.folder == null and x.prompt == null;

@@ -395,11 +395,11 @@ pub fn modelOf(a: Allocator, arg: ?[]const u8) Allocator.Error!struct { []const 
 }
 
 /// A record of `a` appended to `file`, one line.
-fn appendLine(a: Allocator, io: Io, file: []const u8, record: Value, make_dirs: bool) Allocator.Error!void {
-    if (make_dirs) if (std.fs.path.dirname(file)) |d| fs.makeDirs(io, d, 0o777) catch {};
+fn appendLine(a: Allocator, io: Io, file: []const u8, record: Value, create: bool) Allocator.Error!void {
+    if (create) if (std.fs.path.dirname(file)) |d| fs.makeDirs(io, d, 0o777) catch {};
     const text = try std.fmt.allocPrint(a, "{s}\n", .{try json.stringifyAlloc(a, record)});
     const name = try a.dupeSentinel(u8, file, 0);
-    const fd = std.c.open(name.ptr, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o666));
+    const fd = std.c.open(name.ptr, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = create, .CLOEXEC = true }, @as(std.c.mode_t, 0o666));
     if (fd < 0) return;
     defer _ = std.c.close(fd);
     _ = unix.writeAll(fd, text);

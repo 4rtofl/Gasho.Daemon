@@ -20,6 +20,7 @@ const log = @import("../../base/log.zig").log;
 const codec = @import("../../proto/codec.zig");
 const protocol = @import("../../proto/protocol.zig");
 const mock = @import("mock.zig");
+const system = @import("../../system/automations.zig");
 const Automation = protocol.Automation;
 const Run = protocol.AutomationRun;
 const Event = protocol.AutomationEvent;
@@ -253,17 +254,18 @@ fn readList(comptime File: type, arena: Allocator, io: Io, file: []const u8) All
 const AutomationsFile = struct { automations: []const Automation = &.{} };
 const RunsFile = struct { runs: []const Run = &.{} };
 
-/// automations.rs's Store.load of what the samples are put beside. Which of the automations can be run (`usable`) is
-/// for the automations' own loading (the system area's): what was made while the mocks ran is kept as it is here.
+/// automations.rs's Store.load of what the samples are put beside: one this version cannot run is left out.
 pub fn load(arena: Allocator, io: Io, dir: []const u8) Allocator.Error!Samples {
     const automations = try readList(AutomationsFile, arena, io, try mock.join(arena, dir, AUTOMATIONS_FILE));
     const runs = try readList(RunsFile, arena, io, try mock.join(arena, dir, RUNS_FILE));
-    const list = try arena.dupe(Automation, automations.automations);
-    // `false` read as absent: Automation.draft is only ever true.
-    for (list) |*a| if (a.draft == false) {
-        a.draft = null;
-    };
-    return .{ .automations = list, .runs = try arena.dupe(Run, runs.runs) };
+    var list: std.ArrayList(Automation) = .empty;
+    for (automations.automations) |x| {
+        var one = x;
+        // `false` read as absent: Automation.draft is only ever true.
+        if (one.draft == false) one.draft = null;
+        if (try system.usable(arena, one)) try list.append(arena, one);
+    }
+    return .{ .automations = list.items, .runs = try arena.dupe(Run, runs.runs) };
 }
 
 /// automations.rs's write_json: beside the file and renamed over it, only its owner can read it.
