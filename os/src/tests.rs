@@ -277,3 +277,13 @@ fn the_local_time_and_back() {
     assert_eq!(time::seconds(&mut tm), now);
     assert!(time::offset(now).unwrap().abs() <= 14 * 3600);
 }
+
+#[test]
+fn random_bytes_differ_each_time() {
+    let mut made = std::collections::HashSet::new();
+    for _ in 0..100 {
+        let mut b = [0u8; 16];
+        crate::random::fill(&mut b);
+        assert!(made.insert(b), "{b:?}");
+    }
+}

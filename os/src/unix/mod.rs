@@ -7,6 +7,7 @@ pub mod fs;
 pub mod ipc;
 pub mod machine;
 pub mod process;
+pub mod random;
 pub mod time;
 pub mod tty;
 

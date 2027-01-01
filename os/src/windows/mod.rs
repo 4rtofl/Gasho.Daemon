@@ -8,6 +8,7 @@ pub mod ipc;
 pub mod machine;
 pub mod process;
 pub mod pty;
+pub mod random;
 pub mod registry;
 pub mod security;
 pub mod time;

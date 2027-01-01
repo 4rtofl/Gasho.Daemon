@@ -26,6 +26,8 @@ pub use sys::ipc;
 pub use sys::machine;
 /// Processes: their groups, their ends, those that outlive this one.
 pub use sys::process;
+/// Random bytes nobody can guess.
+pub use sys::random;
 /// The local time.
 pub use sys::time;
 /// The terminal this program runs in.
