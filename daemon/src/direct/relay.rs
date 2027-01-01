@@ -612,7 +612,7 @@ impl Relay {
     }
 
     /// A message of a screen's (ClientToHub).
-    pub fn on_screen(&mut self, screen: u64, mut m: Value) {
+    pub fn on_screen(&mut self, screen: u64, m: Value) {
         if !self.screens.contains_key(&screen) {
             return;
         }
