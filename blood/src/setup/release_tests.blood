@@ -115,6 +115,9 @@ test "a manifest is read with the tarball of each machine and one that is not be
         for p in cases {
             assert parse_of(with_platform(p), .Some("1.2.3".clone())) == "manifest.json の linux-x64 の書き方が正しくありません。"
         }
+        // Of several wrong platforms, the first in the file is named.
+        let two = "{\"version\":\"1.2.3\",\"platforms\":{\"z-z\":{},\"a-a\":{}}}"
+        assert parse_of(two, .None) == "manifest.json の z-z の書き方が正しくありません。"
         assert parse_of("<html>", .None).contains("JSON ではありません")
     }
 }
