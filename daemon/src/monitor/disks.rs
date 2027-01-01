@@ -19,10 +19,11 @@ const SECTOR: u64 = 512;
 
 /// On a device, and yet no disk to fill: images that are read only (snap's, a CD).
 const IMAGES: [&str; 4] = ["squashfs", "erofs", "iso9660", "udf"];
-/// In memory, or of another machine, whatever they say they are mounted from; those of a program (`fuse.`, as sshfs) are
-/// not told either. NTFS, on a disk, is `fuseblk`.
-const ELSEWHERE: [&str; 13] = [
-    "tmpfs", "devtmpfs", "ramfs", "nfs", "nfs4", "cifs", "smb3", "9p", "drvfs", "virtiofs", "ceph", "afs", "ncpfs",
+/// In memory, of the firmware, or of another machine, whatever they say they are mounted from; those of a program
+/// (`fuse.`, as sshfs) are not told either. NTFS, on a disk, is `fuseblk`.
+const ELSEWHERE: [&str; 14] = [
+    "tmpfs", "devtmpfs", "ramfs", "efivarfs", "nfs", "nfs4", "cifs", "smb3", "9p", "drvfs", "virtiofs", "ceph", "afs",
+    "ncpfs",
 ];
 /// The files that Docker mounts into a container: they are on a disk of the host.
 const FILES_OF_CONTAINERS: [&str; 3] = ["/etc/hosts", "/etc/hostname", "/etc/resolv.conf"];
