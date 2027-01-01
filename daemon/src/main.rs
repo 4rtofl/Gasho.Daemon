@@ -41,6 +41,7 @@ mod config;
 mod control;
 mod daemon;
 mod dialogs;
+mod direct;
 mod env_file;
 mod fast_setting;
 mod files;
@@ -124,6 +125,7 @@ use crate::util::home_dir;
 
 /// `gasho-daemon setting`'s lines of the usage.
 const SETTING_USAGE: &str = settings::USAGE;
+const DIRECT_USAGE: &str = direct::USAGE;
 
 fn usage(command: &str) -> String {
     format!(
@@ -159,6 +161,7 @@ fn usage(command: &str) -> String {
 {ACCOUNT_USAGE}
 {UPDATE_USAGE}
 {SETTING_USAGE}
+{DIRECT_USAGE}
   mcp                                              serve Gasho's MCP server on stdio (visual_guide, visual_check,
                                                    set_steps, g2_guide, g2_check); the sessions Gasho starts are given it
   version                                          print the version
@@ -376,7 +379,8 @@ async fn install_release(args: &[String], env_code: Option<String>, layout: &Lay
     if let (Some(server), Some(code)) = (&a.server, &a.code) {
         register_with(server, code, a.name.clone(), a.allow_http)?;
     }
-    let registered = load_credentials(&credentials_path()).is_ok();
+    // Or it runs without a Gasho server, for the screens of this machine.
+    let registered = load_credentials(&credentials_path()).is_ok() || direct::enabled(&state_dir());
 
     println!("installing gasho-daemon {version} in {}", layout.versions.display());
     let node = service_node();
@@ -625,8 +629,11 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
             }
             e
         };
-        let creds = load_credentials(&credentials_path()).map_err(failed)?;
-        let mut cfg = load_config(&creds).map_err(failed)?;
+        // Without a registration it runs all the same: a screen may connect directly (direct.rs).
+        let (mut cfg, server) = match direct::start_of(&credentials_path()).map_err(failed)? {
+            direct::Start::Registered(creds) => (load_config(&creds).map_err(failed)?, Some(creds.server)),
+            direct::Start::Direct(id) => (config::load_direct_config(&id).map_err(failed)?, None),
+        };
         // Before anything of the state folder is read or changed: another gasho-daemon may be at it.
         if let Err(e) = lock_state(&cfg.state_dir) {
             log!("cannot start: {}", failed(e));
@@ -644,7 +651,9 @@ fn run_daemon(install: &Install, layout: &Layout) -> Result<ExitCode, String> {
                 home.display()
             );
             // The mock Senjus, for the screen tools (mock_agents/senju.rs).
-            mock_agents::senju::start(home, creds.server.clone());
+            if let Some(server) = server {
+                mock_agents::senju::start(home, server);
+            }
         }
         let mut launched = launched(&cfg);
         // The sessions run Gasho's MCP server by the program that stays across updates.
@@ -731,6 +740,8 @@ fn main() -> ExitCode {
     }
     // For `install` and `register`; no command hands it on to what it starts.
     let env_code = config::take_code();
+    // Nor what gasho-daemon hands to itself as it runs anew.
+    direct::take_children();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // How this copy was installed (built from a clone, or by `gasho-daemon install`): the command to suggest and what a
     // service runs.
@@ -1034,6 +1045,21 @@ fn main() -> ExitCode {
             println!("{said}");
             ExitCode::SUCCESS
         }),
+        // The direct way (direct.rs): asked of the daemon that runs, or written for the next one.
+        "direct" => (|| {
+            let (next_start, said) = runtime()?.block_on(direct::command(&credentials_path(), &args[1..]))?;
+            println!("{said}");
+            // Installed without a registration, its service has not been started.
+            if next_start
+                && args.get(1).is_some_and(|a| a == "enable")
+                && let Some(file) = setup::service_file(&home_dir()).filter(|f| f.exists())
+                && self_update::current_version(&layout).is_some()
+            {
+                installer::activate(&file)?;
+                println!("started the service ({})", file.display());
+            }
+            Ok(ExitCode::SUCCESS)
+        })(),
         // Gasho's MCP server on stdio, which the sessions Gasho starts are given (mcp.rs).
         "mcp" => Ok(ExitCode::from(mcp::main(&args[1..]) as u8)),
         // The relay of an agent over ACP, started by gasho-daemon (acp_relay.rs).

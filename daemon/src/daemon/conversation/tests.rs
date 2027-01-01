@@ -66,6 +66,7 @@ fn daemon_of(dir: &Path, claude_bin: &str, mock_home: Option<PathBuf>) -> (Arc<D
         server: None,
         machine_id: "m".into(),
         token: "t".into(),
+        direct: false,
         hook_port: 0,
         hook_secret: None,
         claude_dir: dir.join("claude"),

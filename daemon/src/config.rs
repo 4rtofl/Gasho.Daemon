@@ -57,6 +57,15 @@ pub fn load_credentials(file: &Path) -> Result<Credentials, String> {
     })
 }
 
+/// The registration in `file`, or None when there is no such file. Err: there is one that cannot be read, or that lacks
+/// something: it is not taken for none.
+pub fn registered(file: &Path) -> Result<Option<Credentials>, String> {
+    match fs::symlink_metadata(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => load_credentials(file).map(Some),
+    }
+}
+
 /// Writes a file beside `file` and renames it over, so that a save that fails, or ends on the way, leaves the
 /// registration before. Through a link, the file it links to is replaced.
 pub fn save_credentials(file: &Path, c: &Credentials) -> std::io::Result<()> {
@@ -434,6 +443,9 @@ pub struct DaemonConfig {
     pub server: Option<String>,
     pub machine_id: String,
     pub token: String,
+    /// It is not connected to a Gasho server, and opens the direct way where that is enabled (direct.rs): `hub_url` and
+    /// `token` are empty.
+    pub direct: bool,
     pub hook_port: u16,
     pub hook_secret: Option<String>,
     pub claude_dir: PathBuf,
@@ -527,20 +539,32 @@ fn xdg(name: &str, fallback: &[&str]) -> PathBuf {
 }
 
 pub fn load_config(creds: &Credentials) -> Result<DaemonConfig, String> {
-    let state_dir = credentials_path().parent().map(Path::to_path_buf).unwrap_or_default();
     let (hub_url, server) = match std::env::var("GASHO_HUB_URL") {
         Ok(u) => (u, None),
         Err(_) => (daemon_url(&creds.server)?, Some(creds.server.clone())),
     };
+    Ok(DaemonConfig {
+        hub_url,
+        server,
+        token: creds.token.clone(),
+        direct: false,
+        ..load_direct_config(&creds.machine_id)?
+    })
+}
+
+/// The settings of a gasho-daemon that is not connected to a Gasho server (direct.rs).
+pub fn load_direct_config(machine_id: &str) -> Result<DaemonConfig, String> {
+    let state_dir = credentials_path().parent().map(Path::to_path_buf).unwrap_or_default();
     let poll = std::env::var("GASHO_POLL_MS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|v| *v > 0);
     Ok(DaemonConfig {
-        hub_url,
-        server,
-        machine_id: creds.machine_id.clone(),
-        token: creds.token.clone(),
+        hub_url: String::new(),
+        server: None,
+        machine_id: machine_id.into(),
+        token: String::new(),
+        direct: true,
         hook_port: hook_port()?,
         hook_secret: std::env::var("GASHO_HOOK_SECRET").ok().filter(|s| !s.is_empty()),
         claude_dir: std::env::var_os("GASHO_CLAUDE_DIR")
