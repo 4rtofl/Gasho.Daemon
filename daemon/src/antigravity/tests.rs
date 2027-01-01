@@ -1284,7 +1284,7 @@ async fn an_agy_that_ends_right_after_starting_a_conversation_is_kept_as_hiberna
     let mut o = blank();
     o.file = s.file.clone();
     o.describe = Arc::new(|_| Box::pin(async { Some(Folder::default()) }));
-    o.start = Arc::new(|_, _, _, _, handler| {
+    o.start = Arc::new(|_, _, _, _, _, handler| {
         let (client, agent) = tokio::io::duplex(1 << 16);
         let (client_read, client_write) = tokio::io::split(client);
         let (agent_read, mut agent_write) = tokio::io::split(agent);
