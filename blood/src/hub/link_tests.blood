@@ -1,0 +1,650 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// hub_client.rs's tests that need a connection: fake Gasho servers (and a fake gasho-web) that the test's own loop
+// serves, beside the connection's thread. The waits are shortened where the Rust version moves tokio's clock.
+
+namespace gasho.hub
+
+/// What a fake Gasho server does with a connection's hello.
+@derive(Copy, Eq)
+priv enum Answer {
+    Welcome
+    /// welcome, then nothing more is read.
+    WelcomeThenStall
+    /// welcome, closed once the test sets `close_now`.
+    WelcomeThenClose
+    Close
+    /// Nothing is answered, not even the upgrade.
+    Silence
+}
+
+priv struct Peer {
+    fd: i32
+    rx: std.bytes.Bytes
+    upgraded: bool
+    answer: Answer
+    closed: bool
+}
+
+/// A server on 127.0.0.1: a Gasho server (`web` false), or a gasho-web (404 with JSON everywhere, and
+/// /.well-known/gasho-hub answering `well_known`, or redirecting there when `redirect`).
+priv struct Fake {
+    listener: i32
+    port: u16
+    web: bool
+    well_known: Option<str>
+    redirect: bool
+    plan: Vec<Answer>
+    accepted: u64
+    peers: Vec<Peer>
+    /// The paths asked (gasho-web).
+    paths: Vec<str>
+    /// The text messages, hello first (Gasho server).
+    said: Vec<str>
+    pongs: u64
+    close_now: bool
+}
+
+priv fn fake(web: bool, move plan: Vec<Answer>) -> Fake needs { std.sys.Net } {
+    let l = match try std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) {
+        .Ok(l) => move l
+        .Err(_) => {
+            assert false
+            std.os.from_raw(-1i32)
+        }
+    }
+    let port: u16 = std.sys.Net.local_port(l) catch { _ => { 0u16 } }
+    Fake { listener: std.os.into_raw(move l), port: port, web: web, well_known: .None, redirect: false, plan: plan, accepted: 0u64, peers: Vec.new(), paths: Vec.new(), said: Vec.new(), pongs: 0u64, close_now: false }
+}
+
+priv fn gasho_server(move plan: Vec<Answer>) -> Fake needs { std.sys.Net } {
+    fake(false, move plan)
+}
+
+priv fn gasho_web(move well_known: Option<str>, redirect: bool) -> Fake needs { std.sys.Net } {
+    let f = fake(true, Vec.new())
+    f.well_known = move well_known
+    f.redirect = redirect
+    f
+}
+
+priv fn url_of(f: Fake) -> str {
+    "http://127.0.0.1:${f.port}"
+}
+
+priv fn asked(f: Fake, path: str) -> u64 {
+    let n: u64 = 0
+    for p in f.paths {
+        if p == path { n += 1 }
+    }
+    n
+}
+
+priv fn server_frame(fd: i32, opcode: u8, payload: [u8]) needs { gasho.c.C } {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0x80u8 | opcode)
+    out.push_byte(payload.len().to_u8())
+    out.push_bytes(payload)
+    let _ = gasho.tn.write_all(fd, out.view_of())
+}
+
+priv fn close_frame(fd: i32, code: u16) needs { gasho.c.C } {
+    let payload: Vec<u8> = [(code / 256).to_u8(), (code % 256).to_u8()]
+    server_frame(fd, 8u8, payload)
+}
+
+priv fn ping(mut f: Fake) needs { gasho.c.C } {
+    let nothing: Vec<u8> = []
+    for i in 0..f.peers.len() {
+        if !f.peers[i].closed && f.peers[i].upgraded { server_frame(f.peers[i].fd, 9u8, nothing) }
+    }
+}
+
+/// The request's head, once it is all there: its first line and its length.
+priv fn head_of(rx: std.bytes.Bytes) -> Option<(str, u64)> {
+    let end = match gasho.http.find_head_end(rx.view_of()) { .Some(e) => e, .None => { return .None } }
+    let head = std.text.from_utf8_lossy(rx.view_of()[0..end])
+    .Some((head, end + 4))
+}
+
+priv fn upgrade_of(head: str) -> str {
+    let key = ""
+    for line in std.text.split(head, "\r\n") {
+        let l = line.clone()
+        if gasho.config.lower(l).starts_with("sec-websocket-key: ") { key = l[19..l.len()].clone() }
+    }
+    let accept = std.enc.base64_str(std.crypto.sha1(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")), .Standard)
+    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+}
+
+/// The next whole frame of the client (masked) taken out of `rx`: its opcode and payload.
+priv fn take_frame(mut rx: std.bytes.Bytes) -> Option<(u8, Vec<u8>)> {
+    let v = rx.view_of()
+    if v.len() < 2 { return .None }
+    let opcode = v[0] & 0x0fu8
+    let n = (v[1] & 0x7fu8).to_u64()
+    let at: u64 = 2
+    if n == 126 {
+        if v.len() < 4 { return .None }
+        n = v[2].to_u64() * 256 + v[3].to_u64()
+        at = 4
+    } else if n == 127 {
+        if v.len() < 10 { return .None }
+        n = 0
+        for k in 0..8 { n = n * 256 + v[2 + k].to_u64() }
+        at = 10
+    }
+    if v.len() < at + 4 + n { return .None }
+    let payload = std.slice.to_vec(v[(at + 4)..(at + 4 + n)])
+    for i in 0..payload.len() { payload[i] = payload[i] ^ v[at + i % 4] }
+    let rest = std.slice.to_vec(v[(at + 4 + n)..v.len()])
+    rx.clear()
+    rx.push_bytes(rest)
+    .Some((opcode, payload))
+}
+
+priv fn web_answer(mut f: Fake, head: str) -> str {
+    let lines = std.text.split(head, "\r\n")
+    let words = std.text.split(lines[0].clone(), " ")
+    let path = if words.len() > 1 { words[1].clone() } else { "".clone() }
+    f.paths.push(path.clone())
+    let status = "404 Not Found"
+    let location = ""
+    let body = "{\"error\":\"this is gasho-web\",\"hub\":\"x\"}".clone()
+    if path == "/.well-known/gasho-hub" {
+        if f.well_known is .Some(w) {
+            if f.redirect {
+                status = "302 Found"
+                location = "location: $w\r\n"
+                body = "".clone()
+            } else {
+                status = "200 OK"
+                body = w.clone()
+            }
+        }
+    }
+    "HTTP/1.1 $status\r\n${location}content-type: application/json\r\ncontent-length: ${body.len()}\r\nconnection: close\r\n\r\n$body"
+}
+
+priv fn drop_peer(mut f: Fake, i: u64) needs { gasho.c.C } {
+    f.peers[i].closed = true
+    gasho.c.C.fd_close(f.peers[i].fd)
+}
+
+/// Accepts and serves what is there, without waiting.
+priv fn pump(mut f: Fake) needs { std.sys.Net, gasho.c.C } {
+    let fds: Vec<i32> = [f.listener]
+    let events: Vec<i32> = [gasho.tn.READ]
+    let _ = gasho.c.C.poll(fds, mut events, 0i64)
+    if events[0] != 0 {
+        let l = std.os.from_raw(f.listener)
+        match try std.sys.Net.accept(l) {
+            .Ok(c) => {
+                let answer: Answer = if f.plan.len() == 0 {
+                    .Welcome
+                } else if f.accepted < f.plan.len() {
+                    f.plan[f.accepted]
+                } else {
+                    f.plan[f.plan.len() - 1]
+                }
+                f.accepted += 1
+                f.peers.push(Peer { fd: std.os.into_raw(move c), rx: std.bytes.Bytes.new(), upgraded: false, answer: answer, closed: false })
+            }
+            .Err(_) => {}
+        }
+        let _ = std.os.into_raw(move l)
+    }
+    for i in 0..f.peers.len() {
+        if f.peers[i].closed { continue }
+        let answer = f.peers[i].answer
+        if f.close_now && answer == .WelcomeThenClose && f.peers[i].upgraded {
+            close_frame(f.peers[i].fd, 1001u16)
+            f.peers[i].answer = .Welcome
+            f.close_now = false
+        }
+        if answer == .Silence { continue }
+        // Stalled: what comes after the welcome stays in the sockets.
+        if answer == .WelcomeThenStall && f.said.len() > 0 && f.peers[i].upgraded { continue }
+        let one: Vec<i32> = [f.peers[i].fd]
+        let ready: Vec<i32> = [gasho.tn.READ]
+        let _ = gasho.c.C.poll(one, mut ready, 0i64)
+        if ready[0] == 0 { continue }
+        let buf = Vec.filled<u8>(65536, 0)
+        let n = gasho.c.C.fd_read(f.peers[i].fd, mut buf)
+        if n <= 0 {
+            drop_peer(mut f, i)
+            continue
+        }
+        f.peers[i].rx.push_bytes(buf[0..n.to_u64()])
+        if !f.peers[i].upgraded {
+            if head_of(f.peers[i].rx) is .Some(h) {
+                if f.web {
+                    let out = web_answer(mut f, h.0.clone())
+                    let _ = gasho.tn.write_all(f.peers[i].fd, std.bytes.of_str(out))
+                    drop_peer(mut f, i)
+                    continue
+                }
+                let out = upgrade_of(h.0.clone())
+                let _ = gasho.tn.write_all(f.peers[i].fd, std.bytes.of_str(out))
+                let rest = std.slice.to_vec(f.peers[i].rx.view_of()[h.1..f.peers[i].rx.len()])
+                f.peers[i].rx.clear()
+                f.peers[i].rx.push_bytes(rest)
+                f.peers[i].upgraded = true
+            }
+        }
+        while f.peers[i].upgraded && !f.peers[i].closed {
+            let frame = match take_frame(mut f.peers[i].rx) { .Some(x) => x, .None => { break } }
+            if frame.0 == 10u8 { f.pongs += 1 }
+            if frame.0 != 1u8 { continue }
+            let first = f.said.len() == 0 || (std.text.from_utf8_lossy(frame.1.view_of())).contains("\"type\":\"hello\"")
+            f.said.push(std.text.from_utf8_lossy(frame.1.view_of()))
+            if !first { continue }
+            if f.peers[i].answer == .Close {
+                close_frame(f.peers[i].fd, 4001u16)
+            } else {
+                server_frame(f.peers[i].fd, 1u8, std.bytes.of_str("{\"type\":\"welcome\"}"))
+            }
+        }
+    }
+}
+
+priv fn stop(mut f: Fake) needs { gasho.c.C } {
+    for i in 0..f.peers.len() {
+        if !f.peers[i].closed { drop_peer(mut f, i) }
+    }
+    gasho.c.C.fd_close(f.listener)
+}
+
+const HELLO: str = "{\"type\":\"hello\",\"machineId\":\"m1\",\"token\":\"secret\",\"daemonVersion\":\"1.0.12\"}"
+
+/// Connects to the Gasho server's WebSocket of `server` as the daemon does with daemon.json.
+priv fn start(mut l: gasho.rt.Loop<gasho.daemon.Event>, server: str, limits: Limits) -> Link needs { std.sys.Unix, std.sys.Net, std.sys.Threads, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, gasho.native.Native, gasho.c.C } {
+    let url = match try gasho.config.daemon_url(server) {
+        .Ok(u) => u
+        .Err(_) => {
+            assert false
+            "".clone()
+        }
+    }
+    match try connect_within(mut l, url, HELLO, server, limits) {
+        .Ok(k) => move k
+        .Err(_) => {
+            assert false
+            match try connect_within(mut l, url, HELLO, "", limits) {
+                .Ok(k) => move k
+                .Err(_) => { start(mut l, server, limits) }
+            }
+        }
+    }
+}
+
+const NORMAL: Limits = Limits { open_within_ms: 30000u64, silent_for_ms: 90000u64 }
+
+/// One turn of the loop: the fakes are served, and what the connection told is taken into `hub` and `seen`.
+priv fn turn(mut l: gasho.rt.Loop<gasho.daemon.Event>, mut hub: Hub, link: Link, mut fakes: Vec<Fake>, mut seen: Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals, gasho.c.C } {
+    for i in 0..fakes.len() { pump(mut fakes[i]) }
+    gasho.rt.after(mut l, "test.turn", "", 10, 0)
+    loop {
+        match gasho.rt.next(mut l) {
+            .Event(ev) => match move ev {
+                .Hub(e) => {
+                    hub.on_event(e, std.sys.Clock.now())
+                    match e {
+                        .Ready => seen.push("ready".clone())
+                        .Moved(u) => seen.push("moved $u")
+                        .Rejected(why) => seen.push("rejected $why")
+                        .Gone => seen.push("gone".clone())
+                        _ => {}
+                    }
+                }
+                other => gasho.daemon.drop_event(move other)
+            },
+            .Timer { name, .. } => { if name == "test.turn" { break } }
+            .Ready(_) => {}
+            .Signal(_) => {}
+        }
+    }
+    link.flush(mut hub)
+}
+
+priv fn count(seen: Vec<str>, word: str) -> u64 {
+    let n: u64 = 0
+    for s in seen {
+        if s == word { n += 1 }
+    }
+    n
+}
+
+priv fn deadline_passed(since: u64, ms: u64) -> bool needs { std.sys.Clock } {
+    std.sys.Clock.now() - since > ms * 1000000u64
+}
+
+priv fn hook_event(summary: str) -> gasho.proto.DaemonToHub {
+    gasho.proto.DaemonToHub.Hook(gasho.proto.DaemonToHubHook { event: gasho.proto.HookEvent { at: 1, event: "Stop", session_id: "s1", summary: .Some(summary.clone()) } })
+}
+
+priv fn moved_urls(seen: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for s in seen {
+        if s.starts_with("moved ") { out.push(s[6..s.len()].clone()) }
+    }
+    out
+}
+
+// Rust: the daemon's waits are the ones the tests below shorten.
+test "the connection waits 30 seconds to open and 90 seconds of silence" {
+    assert OPEN_WITHIN_MS == 30000
+    assert SILENT_FOR_MS == 90000
+}
+
+// Rust: a_gasho_server_that_falls_silent_is_connected_to_again_and_gets_the_hook_events_kept_meanwhile
+test "a silent gasho server is connected to again and gets the hook events kept meanwhile" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open([std.sys.Signal.Usr1])?
+        let fakes: Vec<Fake> = [gasho_server([Answer.Welcome])]
+        let link = start(mut l, url_of(fakes[0]), Limits { open_within_ms: 5000u64, silent_for_ms: 1500u64 })
+        let hub = new()
+        let seen: Vec<str> = Vec.new()
+        let began = std.sys.Clock.now()
+        while count(seen, "ready") < 1 && !deadline_passed(began, 10000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert count(seen, "ready") == 1
+        let just_now = match hub.connected_for(std.sys.Clock.now()) { .Some(t) => t < 60000000000u64, .None => false }
+        assert just_now
+
+        let began = std.sys.Clock.now()
+        while hub.connected() && !deadline_passed(began, 10000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert !hub.connected()
+        assert hub.connected_for(std.sys.Clock.now()).is_none()
+        hub.send(hook_event("kept"))
+
+        let began = std.sys.Clock.now()
+        while count(seen, "ready") < 2 && !deadline_passed(began, 10000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert count(seen, "ready") == 2
+        assert hub.connected()
+        assert match hub.connected_for(std.sys.Clock.now()) { .Some(t) => t < 60000000000u64, .None => false }
+        hub.flush_queued()
+        let began = std.sys.Clock.now()
+        while fakes[0].said.len() < 3 && !deadline_passed(began, 10000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert fakes[0].said.len() >= 3
+        assert fakes[0].said[1].contains("\"type\":\"hello\"")
+        assert fakes[0].said[2].contains("\"summary\":\"kept\"")
+        link.close()
+        stop(mut fakes[0])
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+// Rust: a_gasho_server_that_falls_silent_while_a_message_is_sent_to_it_is_connected_to_again
+test "a gasho server that falls silent while a message is sent is connected to again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open([std.sys.Signal.Usr1])?
+        let fakes: Vec<Fake> = [gasho_server([Answer.WelcomeThenStall, Answer.Welcome])]
+        let link = start(mut l, url_of(fakes[0]), Limits { open_within_ms: 5000u64, silent_for_ms: 2000u64 })
+        let hub = new()
+        let seen: Vec<str> = Vec.new()
+        let began = std.sys.Clock.now()
+        while count(seen, "ready") < 1 && !deadline_passed(began, 10000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert count(seen, "ready") == 1
+
+        // More than the sockets hold: the rest waits for the Gasho server to read.
+        let large = std.bytes.Bytes.new()
+        for _ in 0..(12 * 1024 * 1024) { large.push_byte('x') }
+        let large = std.text.from_utf8_lossy(large.view_of())
+        for _ in 0..6 { hub.send(hook_event(large)) }
+        turn(mut l, mut hub, link, mut fakes, mut seen)
+        assert hub.pending() > 0
+
+        let began = std.sys.Clock.now()
+        while count(seen, "ready") < 2 && !deadline_passed(began, 15000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert count(seen, "ready") == 2
+        link.close()
+        stop(mut fakes[0])
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+// Rust: a_gasho_server_that_only_pings_is_kept (pings every third of the silence that ends a connection, the last one
+// after two that were missed)
+test "a gasho server that only pings is kept" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open([std.sys.Signal.Usr1])?
+        let fakes: Vec<Fake> = [gasho_server([Answer.Welcome])]
+        let link = start(mut l, url_of(fakes[0]), Limits { open_within_ms: 5000u64, silent_for_ms: 3000u64 })
+        let hub = new()
+        let seen: Vec<str> = Vec.new()
+        let began = std.sys.Clock.now()
+        while count(seen, "ready") < 1 && !deadline_passed(began, 10000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert count(seen, "ready") == 1
+        let ready_at = std.sys.Clock.now()
+
+        let waits: [u64; 5] = [1000u64, 1000u64, 1000u64, 1000u64, 2800u64]
+        for k in 0..5u64 {
+            let before = fakes[0].pongs
+            let from = std.sys.Clock.now()
+            while !deadline_passed(from, waits[k]) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+            ping(mut fakes[0])
+            let from = std.sys.Clock.now()
+            while fakes[0].pongs == before && !deadline_passed(from, 5000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+            assert fakes[0].pongs == before + 1
+        }
+        assert match hub.connected_for(std.sys.Clock.now()) { .Some(t) => t >= std.sys.Clock.now() - ready_at - 100000000u64, .None => false }
+        assert std.sys.Clock.now() - ready_at > 6000000000u64
+        assert count(seen, "gone") == 0
+        link.close()
+        stop(mut fakes[0])
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+// Rust: a_server_that_takes_the_connection_and_answers_nothing_is_connected_to_again
+test "a server that takes the connection and answers nothing is connected to again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open([std.sys.Signal.Usr1])?
+        let fakes: Vec<Fake> = [gasho_server([Answer.Silence])]
+        let link = match try connect_within(mut l, "ws://127.0.0.1:${fakes[0].port}/ws/daemon", HELLO, "", Limits { open_within_ms: 1000u64, silent_for_ms: 90000u64 }) {
+            .Ok(k) => move k
+            .Err(_) => {
+                assert false
+                return
+            }
+        }
+        let hub = new()
+        let seen: Vec<str> = Vec.new()
+        let began = std.sys.Clock.now()
+        while fakes[0].accepted < 2 && !deadline_passed(began, 10000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert fakes[0].accepted >= 2
+        link.close()
+        stop(mut fakes[0])
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+// Rust: where_gasho_web_answers_it_finds_the_gasho_server_at_well_known_keeps_its_url_and_stays_with_it
+test "where gasho web answers, the gasho server named at well-known is found, kept and stayed with" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open([std.sys.Signal.Usr1])?
+        let hub_fake = gasho_server([Answer.WelcomeThenClose, Answer.Welcome])
+        let hub_url = url_of(hub_fake)
+        let web = gasho_web(.Some("{\"hub\":\"$hub_url\"}"), false)
+        let web_url = url_of(web)
+        let fakes: Vec<Fake> = Vec.new()
+        fakes.push(move hub_fake)
+        fakes.push(move web)
+        let link = start(mut l, web_url, NORMAL)
+        let hub = new()
+        let seen: Vec<str> = Vec.new()
+        let began = std.sys.Clock.now()
+        while count(seen, "ready") < 1 && !deadline_passed(began, 15000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert hub.connected()
+        let moved = moved_urls(seen)
+        assert moved.len() == 1 && moved[0] == hub_url
+        // The token and the machine are the same on the new port: no registration again.
+        assert fakes[0].said[0].contains("\"token\":\"secret\"")
+        assert fakes[0].said[0].contains("\"machineId\":\"m1\"")
+        fakes[0].close_now = true
+
+        // Disconnected, it connects to the Gasho server's new URL, without asking gasho-web again.
+        let began = std.sys.Clock.now()
+        while count(seen, "ready") < 2 && !deadline_passed(began, 15000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert count(seen, "ready") == 2
+        let began = std.sys.Clock.now()
+        while fakes[0].said.len() < 2 && !deadline_passed(began, 5000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert fakes[0].said.len() == 2
+        assert fakes[1].paths.len() == 2
+        assert fakes[1].paths[0] == "/ws/daemon"
+        assert fakes[1].paths[1] == "/.well-known/gasho-hub"
+        assert moved_urls(seen).len() == 1
+        link.close()
+        stop(mut fakes[0])
+        stop(mut fakes[1])
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+// Rust: without_an_answer_at_well_known_it_keeps_connecting_to_the_same_url
+test "without an answer at well-known it keeps connecting to the same url" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open([std.sys.Signal.Usr1])?
+        let fakes: Vec<Fake> = [gasho_web(.None, false)]
+        let link = start(mut l, url_of(fakes[0]), NORMAL)
+        let hub = new()
+        let seen: Vec<str> = Vec.new()
+        let began = std.sys.Clock.now()
+        while asked(fakes[0], "/ws/daemon") < 2 && !deadline_passed(began, 15000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert asked(fakes[0], "/ws/daemon") >= 2
+        assert asked(fakes[0], "/.well-known/gasho-hub") >= 1
+        assert !hub.connected()
+        assert count(seen, "ready") == 0
+        assert moved_urls(seen).len() == 0
+        link.close()
+        stop(mut fakes[0])
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+// Rust: a_gasho_server_that_was_named_and_refuses_the_machine_is_not_kept_nor_does_it_stop_the_connecting
+test "a named gasho server that refuses the machine is not kept and the connecting goes on" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open([std.sys.Signal.Usr1])?
+        let hub_fake = gasho_server([Answer.Close])
+        let web = gasho_web(.Some("{\"hub\":\"${url_of(hub_fake)}\"}"), false)
+        let web_url = url_of(web)
+        let fakes: Vec<Fake> = Vec.new()
+        fakes.push(move hub_fake)
+        fakes.push(move web)
+        let link = start(mut l, web_url, NORMAL)
+        let hub = new()
+        let seen: Vec<str> = Vec.new()
+        let began = std.sys.Clock.now()
+        while asked(fakes[1], "/ws/daemon") < 2 && !deadline_passed(began, 15000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert asked(fakes[1], "/ws/daemon") >= 2
+        assert fakes[0].said.len() >= 1
+        // No Rejected: the registration is not the named server's to refuse.
+        for s in seen { assert !s.starts_with("rejected") }
+        assert count(seen, "ready") == 0
+        assert moved_urls(seen).len() == 0
+        link.close()
+        stop(mut fakes[0])
+        stop(mut fakes[1])
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+// Rust: a_redirect_to_another_port_of_the_same_host_is_followed_to_the_gasho_server
+test "a redirect to another port of the same host is followed to the gasho server" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open([std.sys.Signal.Usr1])?
+        let hub_fake = gasho_server([Answer.Welcome])
+        let hub_url = url_of(hub_fake)
+        let there = gasho_web(.Some("{\"hub\":\"$hub_url\"}"), false)
+        let web = gasho_web(.Some("${url_of(there)}/.well-known/gasho-hub"), true)
+        let web_url = url_of(web)
+        let fakes: Vec<Fake> = Vec.new()
+        fakes.push(move hub_fake)
+        fakes.push(move there)
+        fakes.push(move web)
+        let link = start(mut l, web_url, NORMAL)
+        let hub = new()
+        let seen: Vec<str> = Vec.new()
+        let began = std.sys.Clock.now()
+        while count(seen, "ready") < 1 && !deadline_passed(began, 15000) { turn(mut l, mut hub, link, mut fakes, mut seen) }
+        assert count(seen, "ready") == 1
+        let moved = moved_urls(seen)
+        assert moved.len() == 1 && moved[0] == hub_url
+        link.close()
+        stop(mut fakes[0])
+        stop(mut fakes[1])
+        stop(mut fakes[2])
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}
+
+/// One request to /.well-known/gasho-hub served by a thread of its own, for discover_hub on this one.
+priv struct Once {
+    listener: std.os.Fd
+    body: Option<str>
+}
+
+priv fn serve_once(move o: Once) needs { std.sys.Net } {
+    let Once { listener, body } = move o
+    try {
+        let c = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move c)
+        let rx = std.bytes.Bytes.new()
+        while gasho.http.find_head_end(rx.view_of()).is_none() {
+            if std.sys.Net.recv_upto(c, mut rx, 1024)? == 0 { break }
+        }
+        let status = if body.is_some() { "200 OK" } else { "404 Not Found" }
+        let text = body.clone() ?? "{\"error\":\"this is gasho-web\",\"hub\":\"x\"}".clone()
+        std.sys.Net.send(c, std.bytes.of_str("HTTP/1.1 $status\r\ncontent-type: application/json\r\ncontent-length: ${text.len()}\r\nconnection: close\r\n\r\n$text"))?
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+    std.sys.Net.close_quiet(move listener)
+}
+
+priv fn lost_once(move o: Once) needs { std.sys.Net } {
+    let Once { listener, body: _ } = move o
+    std.sys.Net.close_quiet(move listener)
+}
+
+priv struct Nothing {
+    none: u64
+}
+
+/// What discover_hub finds where /.well-known/gasho-hub answers `body`; None for its error.
+priv fn discovered(mut l: gasho.rt.Loop<gasho.daemon.Event>, body: Option<str>) -> Option<str> needs { std.sys.Net, std.sys.Threads, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native, gasho.c.C } {
+    let listener = match try std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) {
+        .Ok(x) => move x
+        .Err(_) => {
+            assert false
+            return .None
+        }
+    }
+    let port: u16 = std.sys.Net.local_port(listener) catch { _ => { 0u16 } }
+    assert gasho.rt.spawn(mut l, Once { listener: move listener, body: body.clone() }, serve_once, lost_once)
+    match gasho.config.discover_hub("http://127.0.0.1:$port") {
+        .Ok(u) => .Some(u.clone())
+        .Err(_) => .None
+    }
+}
+
+// Rust: the_answer_at_well_known_is_the_origin_of_an_http_url_or_nothing
+test "the answer at well-known is the origin of an http url or nothing" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open([std.sys.Signal.Usr1])?
+        let first = discovered(mut l, .Some("{\"hub\":\"http://127.0.0.1:7742/\"}"))
+        assert first == .Some("http://127.0.0.1:7742".clone())
+        let second = discovered(mut l, .Some("{\"hub\":\"https://127.0.0.1:443\"}"))
+        assert second == .Some("https://127.0.0.1".clone())
+        for bad in ["<!doctype html>", "{}", "{\"hub\":7742}", "{\"hub\":\"nonsense\"}", "{\"hub\":\"ftp://box:7742\"}"] {
+            let found = discovered(mut l, .Some(bad.clone()))
+            assert found.is_none()
+        }
+        let none = discovered(mut l, .None)
+        assert none.is_none()
+        gasho.rt.close(move l, { move e => gasho.daemon.drop_event(move e) })
+    }
+}

@@ -18,10 +18,16 @@ pub linear struct HookListeners {
 }
 
 /// Err: another gasho-daemon runs with this state folder. Without the socket or the port the daemon goes on.
-pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.config.DaemonConfig) -> Result<HookListeners, str> needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.config.DaemonConfig) -> Result<HookListeners, str> needs { std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena, gasho.wasm.Sys } {
     let path = gasho.hooks.socket_of(cfg.state_dir, cfg.hook_port)
     let fits = path.len() <= gasho.hooks.MAX_SOCKET_PATH
+    // Only this user may enter the folder of the socket.
+    let refused: Option<str> = .None
     if fits {
+        let _ = try gasho.fsx.make_dirs(gasho.util.parent(path), 0o700u32)
+        refused = own_folder(gasho.util.parent(path))
+    }
+    if fits && refused.is_none() {
         match try std.sys.Unix.connect(path) {
             .Ok(fd) => {
                 std.sys.Net.close_quiet(move fd)
@@ -37,9 +43,10 @@ pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.confi
     if !fits {
         socket_error = .Some("the path is too long")
         gasho.util.log("no hook will arrive: cannot listen on $path: its path is too long (${path.len()} bytes, ${gasho.hooks.MAX_SOCKET_PATH} at most)")
+    } else if refused is .Some(why) {
+        socket_error = .Some(why.clone())
+        gasho.util.log("no hook will arrive: cannot listen on $path: $why")
     } else {
-        // Only this user may enter the folder of the socket.
-        let _ = try gasho.fsx.make_dirs(gasho.util.parent(path), 0o700u32)
         std.sys.Fs.remove(path) catch { _ => {} }
         match try std.sys.Unix.listen_with_mode(path, 128, 0o600u32) {
             .Ok(fd) => {
@@ -65,6 +72,20 @@ pub fn hook_listeners(mut l: gasho.rt.Loop<gasho.daemon.Event>, cfg: gasho.confi
         }
     }
     .Ok(HookListeners { listeners: listeners, ways: ways, rejected_at: 0u64, socket_error: socket_error, port_error: port_error })
+}
+
+/// Makes sure that only this user can enter `dir`: narrows its mode, and refuses another user's. Why not, if not.
+priv fn own_folder(dir: str) -> Option<str> needs { std.sys.Stdio, std.sys.Clock, gasho.c.C, std.mem.Arena, gasho.wasm.Sys } {
+    let m = gasho.wasm.Sys.owner_mode(std.bytes.of_str(dir))
+    if m < 0 { return .Some("$dir: os error ${-m}") }
+    if (m >> 32) != gasho.c.C.getuid().to_i64() { return .Some("$dir belongs to another user") }
+    let mode = (m & 0o777i64).to_u64()
+    if (mode & 0o077) != 0 {
+        let c = match try std.ffi.CStr.from_str(dir) { .Ok(c) => c, .Err(_) => { return .Some("$dir: a path with a zero byte") } }
+        if gasho.c.C.chmod(c, 0o700u32) != 0 { return .Some("$dir: the permissions cannot be set") }
+        gasho.util.log("$dir was ${mode / 64}${mode / 8 % 8}${mode % 8}; it is 700 now")
+    }
+    .None
 }
 
 pub fn on_hook_socket(mut h: HookListeners, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut d: Daemon, token: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {

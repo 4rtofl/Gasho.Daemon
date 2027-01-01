@@ -124,7 +124,7 @@ pub fn frame(opcode: u8, payload: [u8], mask: [u8]) -> std.bytes.Bytes {
     out
 }
 
-priv fn Socket.write_frame(mut s: Socket, opcode: u8, payload: [u8]) needs { std.sys.Net, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
+priv fn Socket.write_frame(mut s: Socket, opcode: u8, payload: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
     let mask = try { std.sys.Random.bytes(4u64)? } catch {
         std.os.Errno { .. } => { fail gasho.net.Bad { message: "no random bytes" } }
     }
@@ -132,12 +132,17 @@ priv fn Socket.write_frame(mut s: Socket, opcode: u8, payload: [u8]) needs { std
     s.conn.send_all(bytes.view_of())?
 }
 
-pub fn Socket.send_text(mut s: Socket, text: str) needs { std.sys.Net, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
+/// Sending fails at `deadline` from now on (a peer that reads nothing); 0 for no limit.
+pub fn Socket.send_by(mut s: Socket, deadline: u64) {
+    s.conn.send_by(deadline)
+}
+
+pub fn Socket.send_text(mut s: Socket, text: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
     s.write_frame(1u8, std.bytes.of_str(text))?
 }
 
 /// Says that this end closes; the server's close frame then ends it.
-pub fn Socket.send_close(mut s: Socket) needs { std.sys.Net, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
+pub fn Socket.send_close(mut s: Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
     if s.closed { return }
     s.closed = true
     let nothing: Vec<u8> = []
@@ -145,7 +150,7 @@ pub fn Socket.send_close(mut s: Socket) needs { std.sys.Net, std.sys.Random, gas
 }
 
 /// Takes the next frame that is complete in the buffer, answering pings.
-pub fn Socket.next(mut s: Socket) -> Event needs { std.sys.Net, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
+pub fn Socket.next(mut s: Socket) -> Event needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, gasho.native.Native } fails { gasho.net.Bad } {
     let b = s.rx.view_of()
     if b.len() < 2 { return .Nothing }
     let fin = (b[0] & 0x80u8) != 0
@@ -226,7 +231,7 @@ pub fn Socket.watch(mut s: Socket, wake: std.os.BorrowedFd) needs { std.sys.Poll
 }
 
 /// Reads what the connection has into the buffer; false once it is closed.
-pub fn Socket.fill(mut s: Socket) -> bool needs { std.sys.Net, gasho.native.Native } fails { gasho.net.Bad } {
+pub fn Socket.fill(mut s: Socket) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, gasho.native.Native } fails { gasho.net.Bad } {
     match s.conn.read_ready(mut s.rx)? {
         .Some(_) => true
         .None => false

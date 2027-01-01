@@ -414,7 +414,7 @@ priv fn echo(out: str, err: str) needs { std.sys.Stdio } {
 /// (`activate`). When one of them fails, all goes back as it was (the version before, its records, its service's file);
 /// the service manager, when it could not start this version, is given that again, so that gasho-daemon is not left
 /// stopped, nor run against a file of another version. Returns what to tell.
-pub fn take_over(layout: gasho.install.Layout, file: str, text: str, before: str, version: str, since: i64, activate_file: |str| -> Option<str>) -> Vec<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { Bad } {
+pub fn take_over(layout: gasho.install.Layout, file: str, text: str, before: str, version: str, since: i64, activate_file: |str| -> Option<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio, gasho.c.C, std.mem.Arena } fails { Bad } {
     let old = gasho.fsx.read_text(file)
     let wrote = write_service_file(file, text)?
     let said = wrote.said.clone()
@@ -422,6 +422,7 @@ pub fn take_over(layout: gasho.install.Layout, file: str, text: str, before: str
         .Ok(r) => move r
         .Err(e) => {
             put_file_back(file, old)
+            for line in said { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) }
             fail Bad { message: "could not switch to $version, so gasho-daemon $before stays: ${gasho.fsx.rust_error(e.kind)}" }
         }
     }
@@ -431,6 +432,8 @@ pub fn take_over(layout: gasho.install.Layout, file: str, text: str, before: str
         records.put_back()
         put_file_back(file, old)
         let _ = activate_file(file)
+        // What was done before it failed is told all the same.
+        for line in said { let _ = try std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) }
         fail Bad { message: "could not restart the service, so gasho-daemon $before stays: $e" }
     }
     said

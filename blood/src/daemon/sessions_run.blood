@@ -132,6 +132,16 @@ priv fn refused_say(text: str) -> PreparedCopy {
     .No(.Say(text.clone()))
 }
 
+priv fn codex_model(d: gasho.daemon.Daemon, session_id: str) -> Option<str> {
+    for i in d.codex.infos {
+        if i.session_id != session_id { continue }
+        if i.model is .Some(m) {
+            if !m.is_empty() { return .Some(m.clone()) }
+        }
+    }
+    .None
+}
+
 /// The copy of the session `session_id` to ask once with `prompt`: it stops when `stop` (a file, gasho.ask_copy.put_flag)
 /// says so.
 pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str, options: AskCopyOptions, stop: str) -> PreparedCopy needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, gasho.c.C, std.mem.Arena } {
@@ -140,9 +150,10 @@ pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str
         .Not(why) => { return .No(.Say(move why)) }
     }
     if !gasho.ask_copy.is_copy_id(session_id) { return refused_say(gasho.ask_copy.BAD_ID) }
-    // unported: the model a session of Codex or Antigravity runs on (copy_model): none of them can be asked yet.
     let model: Option<str> = match found.agent {
         .Claude => options.model.clone()
+        // copy_model: the model the session of Codex runs on. Antigravity's are not kept here (unported).
+        .Codex => codex_model(d, session_id)
         _ => .None
     }
     if model is .Some(m) {
@@ -159,7 +170,7 @@ pub fn prepare_ask_copy(mut d: gasho.daemon.Daemon, session_id: str, prompt: str
     }
     if !lower { return refused_say(gasho.ask_copy.BAD_EFFORT) }
     let cwd = match tracked_index(d, session_id) { .Some(t) => d.sessions.tracked[t].cwd.clone(), .None => "".clone() }
-    let asked = (options.timeout_ms + 500u64) / 1000u64
+    let asked = options.timeout_ms / 1000u64 + (options.timeout_ms % 1000u64 + 500u64) / 1000u64
     let seconds = if asked < gasho.ask_copy.MIN_SECONDS { gasho.ask_copy.MIN_SECONDS } else if asked > gasho.ask_copy.MAX_SECONDS { gasho.ask_copy.MAX_SECONDS } else { asked }
     gasho.fsx.make_dirs(d.sessions.run.copies.root, 448u32) catch { _ => {} }
     d.sessions.run.copies.note_root()

@@ -41,7 +41,11 @@ pub struct TokenDays {
 priv fn positive(v: gasho.json.Value) -> Option<i64> {
     let n = match v.as_f64() { .Some(n) => n, .None => { return .None } }
     if !(n.is_finite() && n > 0.0) { return .None }
-    gasho.proto.int_from_json(v)
+    // Capped: no day uses that many, and a sum or a date made of a broken file's numbers must not overflow.
+    match gasho.proto.int_from_json(v) {
+        .Some(i) => .Some(std.num.min(i, 1000000000000000))
+        .None => .None
+    }
 }
 
 priv fn read_object(file: str) -> Option<Map<str, gasho.json.Value>> needs { std.sys.Fs } {

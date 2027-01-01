@@ -626,14 +626,14 @@ fn Host.daemons_call(mut h: Host, inst: u64, req: u64, plugin: str, machine: str
     }
     let rid = h.next_id("daemons")
     let timeout_ms: Option<i64> = match timeout {
-        .Some(ms) => .Some(ms.to_i64())
+        .Some(ms) => .Some(std.num.min(ms, 9223372036854775807u64).to_i64())
         .None => Option.None
     }
     h.send(gasho.proto.PluginHostToHub.DaemonsCall(gasho.proto.PluginHostToHubDaemonsCall { machine: machine.clone(), method: method.clone(), params: .Some(move parsed), plugin: plugin.clone(), request_id: rid.clone(), summary: summary.clone(), timeout_ms: timeout_ms }))
     let _ = h.daemons_asks.put(rid.clone(), Waited { inst: inst, req: req, keep: .None })
     // The time the part gives is gasho-hub's to keep: this is for one that does not come.
     let wait = match timeout {
-        .Some(ms) => min_u64(ms + DAEMONS_GRACE_MS, DAEMONS_WAIT_MS)
+        .Some(ms) => min_u64(min_u64(ms, DAEMONS_WAIT_MS) + DAEMONS_GRACE_MS, DAEMONS_WAIT_MS)
         .None => DAEMONS_WAIT_MS
     }
     h.after(wait, .Daemons { rid: move rid })

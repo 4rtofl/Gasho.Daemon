@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.daemon.sessions
+
+// Rust: launch::tests::codex_is_never_started_with_claude_in_chrome_nor_where_it_is_not_installed
+test "codex is never started with claude in chrome nor where it is not installed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        // No codex program at lt_config's codex_bin.
+        let d = cd_daemon(f)
+        let c = gasho.daemon.codex.open(mut d, mut l)
+        // The Gasho server's session.launch has no `chrome`: only the control socket (`session launch --chrome`) asks.
+        let st = std.sync.Shared.new_mutex(lt_start_new(f))
+        let fake = LtFake.Starting(std.sync.Shared.share(st))
+        let r = lt_control(mut d, mut l, fake, "{\"op\":\"session.launch\",\"cwd\":\"${f.folder}\",\"agent\":\"codex\",\"chrome\":true,\"name\":\"x\"}")
+        assert gasho.json.write(r).contains("Claude Code のセッションでだけ")
+        assert lt_started_count(st) == 0u64
+        lt_release(move fake)
+        std.sync.Shared.release_mutex(move st)
+        let r = cd_launch(mut d, mut l, c, f, ",\"name\":\"x\",\"trust\":true")
+        assert lt_at(r, "error") == "\"この working server には Codex が入っていません。\""
+        let r = cd_ask(mut d, mut l, c, "{\"type\":\"session.launch\",\"requestId\":\"x\",\"cwd\":\"/nonexistent/folder\",\"name\":\"x\",\"trust\":true}")
+        assert lt_at(r, "error").contains("フォルダーがありません")
+        gasho.daemon.codex.close(move c)
+    }
+}
+
+// Rust: daemon::sessions_sent::tests::hub_call_goes_to_the_gasho_server_only_while_it_says_it_relays_it
+test "hub call goes to the gasho server only while it says it relays it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path().clone())
+        let d = lt_daemon(f)
+        gasho.daemon.plugins.on_ready(mut d, mut l)
+        assert !d.plugins.wasm.relays_hub_calls
+        lt_message(mut d, mut l, "{\"type\":\"hub.features\",\"features\":[\"sessions.changed\"]}")
+        assert !d.plugins.wasm.relays_hub_calls
+        lt_message(mut d, mut l, "{\"type\":\"hub.features\",\"features\":[\"plugin.hub\"]}")
+        assert d.plugins.wasm.relays_hub_calls
+        // Connected again: none until the Gasho server says it again.
+        gasho.daemon.plugins.on_ready(mut d, mut l)
+        assert !d.plugins.wasm.relays_hub_calls
+    }
+}

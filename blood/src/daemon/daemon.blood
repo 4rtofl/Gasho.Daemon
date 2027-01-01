@@ -190,6 +190,8 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
         }
     }
     // The plugins' daemon parts run their `stop` before this process ends.
+    // The copies of sessions being asked stop too, and remove what they made.
+    state.daemon.sessions.run.copies.stop_all()
     gasho.daemon.plugins.stop_all(mut state.daemon, mut l)
     gasho.daemon.screen.stop_browsers(mut state.daemon)
     gasho.daemon.codex.close(move codex)
@@ -239,6 +241,12 @@ priv fn moved(d: Daemon, server: str) needs { std.sys.Fs, std.sys.Stdio, std.sys
     }
 }
 
+/// The soft limit of open files to raise to from `soft` under `hard`, if it would go up (util.rs raised_open_files).
+pub fn raised_open_files(soft: u64, hard: u64) -> Option<u64> {
+    let to = if OPEN_FILES < hard { OPEN_FILES } else { hard }
+    if to > soft { .Some(to) } else { .None }
+}
+
 priv fn raise_open_files() needs { gasho.c.C, std.sys.Stdio, std.sys.Clock } {
     let limit: Vec<u64> = [0u64, 0u64]
     // RLIMIT_NOFILE: 7 on Linux, 8 on macOS.
@@ -248,8 +256,7 @@ priv fn raise_open_files() needs { gasho.c.C, std.sys.Stdio, std.sys.Clock } {
         return
     }
     let from = limit[0]
-    let to = if OPEN_FILES < limit[1] { OPEN_FILES } else { limit[1] }
-    if to <= from { return }
+    let to = match raised_open_files(from, limit[1]) { .Some(t) => t, .None => { return } }
     limit[0] = to
     if gasho.c.C.setrlimit(resource, limit) != 0 {
         gasho.util.log("could not raise the limit of open files: setrlimit failed")

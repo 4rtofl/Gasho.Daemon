@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// The regex crate the Rust version uses, through ../../native/src/lib.rs. A pattern is compiled at each use.
+// The regex crate the Rust version uses, through ../../native/src/lib.rs. A pattern is compiled once (cached there).
 
 namespace gasho.re
 
@@ -20,6 +20,16 @@ priv fn result(len: u64) -> Vec<u8> needs { gasho.c.C } {
 
 pub fn is_match(pattern: str, s: str) -> bool needs { gasho.c.C } {
     let h = compile(pattern)
+    let found = gasho.c.C.re_is_match(h, std.bytes.of_str(s)) != 0
+    gasho.c.C.re_free(h)
+    found
+}
+
+/// `is_match` of a pattern made from what comes in: false when it does not compile (too large), as
+/// `Regex::new(..).is_ok_and(..)` does.
+pub fn try_is_match(pattern: str, s: str) -> bool needs { gasho.c.C } {
+    let h = gasho.c.C.re_new(std.bytes.of_str(pattern))
+    if h == 0 { return false }
     let found = gasho.c.C.re_is_match(h, std.bytes.of_str(s)) != 0
     gasho.c.C.re_free(h)
     found

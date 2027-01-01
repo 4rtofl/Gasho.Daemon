@@ -117,7 +117,7 @@ priv fn launch_claude(c: Ctx, move r: LaunchRequest) -> gasho.proto.CommandResul
     let options = r.options.clone()
     // The tables and interactive cards of the session that launched it (has_tables, has_g2rusl).
     if r.launched_by is .Some(by) {
-        if record_of(by) is .Some(parent) {
+        if find_record(by) is .Some(parent) {
             options.tables = options.tables || parent.tables
             options.g2rusl = options.g2rusl || parent.g2rusl
         }
@@ -539,14 +539,27 @@ pub fn rename_flow(c: Ctx, move r: SentRename) -> gasho.proto.CommandResult need
 
 /// Removes a session started from Gasho.
 pub fn remove_flow(c: Ctx, session_id: str) -> gasho.proto.CommandResult needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
-    if is_codex(session_id) { return codex_remove(c, session_id) }
+    let (result, ended) = remove_session_flow(c, session_id)
+    if ended is .Some(pid) { remove_claude_tmp(c, session_id, pid) }
+    result
+}
+
+/// `remove_flow` without the temporary folder of the session, which the caller removes next for the Claude Code of the
+/// returned PID: Rust does not wait for that before it answers.
+pub fn remove_session_flow(c: Ctx, session_id: str) -> (gasho.proto.CommandResult, Option<i64>) needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    if is_codex(session_id) {
+        let result = codex_remove(c, session_id)
+        // Removed, its tab is no longer pinned.
+        if result.ok { done(Ask.Unpin(session_id.clone())) }
+        return (result, .None)
+    }
     // unported: the sessions of the agents over ACP.
-    if record_of(session_id).is_none() { return failed("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。") }
+    if record_of(session_id).is_none() { return (failed("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。"), .None) }
     // One going to sleep or coming back is removed as what it turns out to be.
     settled_asleep(session_id)
     let m: gasho.managed.ManagedSession = match record_of(session_id) {
         .Some(m) => move m
-        .None => { return failed("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。") }
+        .None => { return (failed("このセッションは削除できません。削除できるのは、Gasho が起動したセッションだけです。"), .None) }
     }
     // Its Claude Code and terminal have ended already; its PID may be another process's by now.
     let asleep = m.hibernated.is_some()
@@ -563,11 +576,10 @@ pub fn remove_flow(c: Ctx, session_id: str) -> gasho.proto.CommandResult needs {
     for x in ids { let _ = try std.sys.Fs.remove_tree(gasho.util.join(c.attachments_dir, x)) }
     done(Ask.CountRemoved(session_id.clone()))
     say("removed session ${m.name} ($session_id); closed its terminal ${m.terminal}")
-    remove_claude_tmp(c, session_id, m.pid)
     wait_refresh()
     // Removed, its tab is no longer pinned.
     done(Ask.Unpin(session_id.clone()))
-    ok_result()
+    (ok_result(), .Some(m.pid))
 }
 
 /// Ends a session's Claude Code with SIGTERM, which keeps its conversation, and closes its terminal. One that does not

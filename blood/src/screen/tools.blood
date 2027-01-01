@@ -101,7 +101,7 @@ pub fn answer_of(command: gasho.proto.ScreenCommand, device_name: str, r: gasho.
         content.push(move part)
         let on = match i.screen { .Some(s) => "（画面 $s）", .None => "".clone() }
         match command {
-            .Zoom(z) => text.push("${device_name}の画面の x=${z.x}〜${z.x + z.width}、y=${z.y}〜${z.y + z.height} を拡大した ${i.width}x${i.height} の画像${on}。この画像の画素は画面の画素ではない。押すときは、画面の座標（この画像の (px, py) は (${z.x} + px×${z.width}/${i.width}, ${z.y} + py×${z.height}/${i.height})）で渡す。")
+            .Zoom(z) => text.push("${device_name}の画面の x=${z.x}〜${z.x.wrapping_add(z.width)}、y=${z.y}〜${z.y.wrapping_add(z.height)} を拡大した ${i.width}x${i.height} の画像${on}。この画像の画素は画面の画素ではない。押すときは、画面の座標（この画像の (px, py) は (${z.x} + px×${z.width}/${i.width}, ${z.y} + py×${z.height}/${i.height})）で渡す。")
             _ => text.push("${device_name}の画面 ${i.width}x${i.height} 画素${on}。座標は、この画像の画素のまま渡す（左上が原点）。")
         }
     }

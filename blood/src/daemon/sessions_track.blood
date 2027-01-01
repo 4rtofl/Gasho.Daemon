@@ -255,7 +255,35 @@ pub fn refreshed_with(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.dae
         gasho.util.log("refresh failed $e")
     } else {
         refresh_from(mut d, mut l, rows)
+        // The screens are read before the sessions are sent (launch.rs refresh): what follows waits for the screens
+        // read asked for above, which starts after what is being handled.
+        if !d.sessions.launch.manual && screens_to_read(d, all_of()) {
+            d.sessions.refresh_screens_target = .Some(d.sessions.launch.screens_started + 1u64)
+            return
+        }
+        refresh_read(mut d)
     }
+    refresh_end(mut d, mut l)
+}
+
+/// The rest of a refresh that read the sessions: the tokens, then the sessions sent.
+priv fn refresh_read(mut d: gasho.daemon.Daemon) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, gasho.c.C, std.mem.Arena } {
+    count_tokens(mut d, .None)
+    emit_sessions(mut d)
+    refreshed(mut d)
+    d.sessions.listed_last = true
+}
+
+/// A screens read ended: a refresh that waits for it goes on.
+pub fn refresh_screens_read(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let target = match d.sessions.refresh_screens_target { .Some(t) => t, .None => { return } }
+    if d.sessions.launch.screens_started < target { return }
+    d.sessions.refresh_screens_target = .None
+    refresh_read(mut d)
+    refresh_end(mut d, mut l)
+}
+
+priv fn refresh_end(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     if take_following_new_ids(mut d) { emit_sessions(mut d) }
     // Also after a failed one: the sessions from before the restart would otherwise show on as if they still ran.
     let first = !d.sessions.refreshed
@@ -319,11 +347,6 @@ priv fn refresh_from(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daem
     after_refresh(mut d, rows, seen)
     forget_conversations(mut d)
     read_managed_screens(mut d, all_of())
-    emit_sessions(mut d)
-    count_tokens(mut d, .None)
-    emit_sessions(mut d)
-    refreshed(mut d)
-    d.sessions.listed_last = true
 }
 
 /// The tracked sessions that `claude agents` left out (`seen` has those it listed) but whose Claude Code still runs them,

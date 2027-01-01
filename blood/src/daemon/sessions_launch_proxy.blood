@@ -58,6 +58,8 @@ pub struct Launch {
     pub screens_wanted: Option<Only>
     /// A read of the screens runs: what is asked for meanwhile is read once it has ended.
     pub screens_running: bool
+    /// How many reads of the screens have been started.
+    pub screens_started: u64
     /// Tests run the flows themselves, on their own thread, with their own Tty: they are queued instead of started.
     pub manual: bool
     pub queued: Vec<Flow>
@@ -103,6 +105,7 @@ pub fn new_launch() -> Launch {
         forget_wanted: Vec.new(),
         screens_wanted: .None,
         screens_running: false,
+        screens_started: 0u64,
         manual: false,
         queued: Vec.new(),
         probing: gasho.sessions.models.Probing.new(),

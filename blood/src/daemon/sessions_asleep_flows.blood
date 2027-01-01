@@ -501,7 +501,7 @@ pub fn resume_flow(c: Ctx, session_id: str, move account: Option<str>, open: boo
     let file = gasho.sessions.transcript.find_transcript(c.claude_dir, session_id)
     if file.is_none() && !open {
         // unported: resume_antigravity and resume_codex: a conversation Claude Code has no transcript for is theirs.
-        return failed("${gasho.sessions.history.NO_RECORD}（unported: Codex と Antigravity の会話は開き直せません）")
+        return failed(gasho.sessions.history.NO_RECORD.clone())
     }
     if !yes(Ask.CanLaunch) { return failed(NO_TERMINAL) }
     // Open in two processes, the conversation would be written by both.

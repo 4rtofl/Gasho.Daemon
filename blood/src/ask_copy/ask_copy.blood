@@ -120,6 +120,8 @@ priv fn slot_file(root: str, i: i64) -> str {
 /// gasho-daemon ends: every copy stops, and none starts after. Waits (at most STOP three times) until each has been
 /// cleaned up.
 pub fn AskCopies.stop_all(c: AskCopies) needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    // No copy was ever made: nothing to stop, and looking would make the lock files.
+    if !gasho.fsx.exists(c.root) { return }
     put_flag(c.closing)
     let until = std.sys.Clock.now() + STOP_NS * 3u64
     while any_running(c.root) && std.sys.Clock.now() < until {

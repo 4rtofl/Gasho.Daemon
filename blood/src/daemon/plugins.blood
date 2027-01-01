@@ -385,7 +385,7 @@ priv fn on_code(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
     match written {
         .Ok(_) => {}
         .Err(e) => {
-            fail_early(mut d, mut l, plugin, hash, "$e")
+            fail_early(mut d, mut l, plugin, hash, gasho.fsx.rust_error(e.kind))
             return
         }
     }

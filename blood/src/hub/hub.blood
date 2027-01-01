@@ -146,10 +146,14 @@ pub fn Hub.flush_queued(mut h: Hub) {
 }
 
 priv fn Hub.push_text(mut h: Hub, text: str) {
-    if h.ready && text.len() <= MAX_MESSAGE {
-        h.pending += text.len()
-        h.outbox.push(text.clone())
+    if !h.ready { return }
+    // Only a hook can be too large here (send_gained keeps no more than MAX_MESSAGE), and nothing goes in its place.
+    if text.len() > MAX_MESSAGE {
+        h.notes.push("hub: a message (hook) of ${text.len()} bytes is too large for the Gasho server: it is dropped")
+        return
     }
+    h.pending += text.len()
+    h.outbox.push(text.clone())
 }
 
 /// What the thread told of the connection itself. A message is for the daemon.

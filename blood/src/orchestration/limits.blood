@@ -220,7 +220,7 @@ pub fn claude_hit(error: gasho.json.Value) -> Option<Hit> {
         .None => .None
     }
     let resets_at: Option<i64> = match info {
-        .Some(i) => match i.i64_at("resetsAt") { .Some(s) => .Some(s * 1000), .None => .None }
+        .Some(i) => match i.i64_at("resetsAt") { .Some(s) => .Some(s.wrapping_mul(1000)), .None => .None }
         .None => .None
     }
     let kind: Option<str> = match info {
@@ -262,7 +262,7 @@ pub const CODEX_ACP_SPENT: i64 = -32003
 pub fn qwen_hit(message: str, data: Option<gasho.json.Value>) -> Option<Hit> {
     let quota: Option<gasho.json.Value> = match data { .Some(d) => d.get("subscriptionQuota"), .None => .None }
     if quota is .Some(q) {
-        let resets_at: Option<i64> = match q.i64_at("resetAt") { .Some(s) => .Some(s * 1000), .None => .None }
+        let resets_at: Option<i64> = match q.i64_at("resetAt") { .Some(s) => .Some(s.wrapping_mul(1000)), .None => .None }
         return .Some(Hit { resets_at: resets_at })
     }
     let details: Option<str> = match data { .Some(d) => d.str_at("details"), .None => .None }
@@ -284,7 +284,7 @@ pub fn antigravity_hit(said: str, at: i64) -> Option<Hit> {
         .Ok(i) => duration_ms(last[(i + "Resets in ".len())..last.len()].clone())
         .Err(_) => .None
     }
-    .Some(Hit { resets_at: match left { .Some(ms) => .Some(at + ms), .None => .None } })
+    .Some(Hit { resets_at: match left { .Some(ms) => .Some(at.wrapping_add(ms)), .None => .None } })
 }
 
 /// "4h20m47s." as milliseconds.
@@ -346,10 +346,11 @@ priv fn floor_i64(p: f64) -> i64 {
 /// "12/25 21:42", on the clock of the machine.
 pub fn local_time(ms: i64) -> str needs { std.sys.Clock } {
     let secs = gasho.time.div_euclid(ms, 1000) * 1000
-    // "2026-12-25T21:42:00.000Z" of the local time.
+    // "2026-12-25T21:42:00.000Z" of the local time. Counted from the end: a year far from now has more digits.
     let t = gasho.time.iso(secs + gasho.time.zone_offset_ms(secs))
-    let month = std.num.parse_u64(t[5..7].clone()) catch { _ => 0u64 }
-    let day = std.num.parse_u64(t[8..10].clone()) catch { _ => 0u64 }
-    let hour = std.num.parse_u64(t[11..13].clone()) catch { _ => 0u64 }
-    "$month/$day $hour:${t[14..16]}"
+    let n = t.len()
+    let month = std.num.parse_u64(t[(n - 19)..(n - 17)].clone()) catch { _ => 0u64 }
+    let day = std.num.parse_u64(t[(n - 16)..(n - 14)].clone()) catch { _ => 0u64 }
+    let hour = std.num.parse_u64(t[(n - 13)..(n - 11)].clone()) catch { _ => 0u64 }
+    "$month/$day $hour:${t[(n - 10)..(n - 8)]}"
 }

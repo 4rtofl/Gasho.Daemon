@@ -122,3 +122,12 @@ test "graph of a repository" {
         }
     }
 }
+
+// A commit's date may be any number: one too large is not converted, and does not stop the process.
+test "a far off commit date does not trap" {
+    let z = "\u{0}"
+    let tips: Map<str, Vec<gasho.proto.GitRef>> = Map.new()
+    let commits = parse_log("${rep("a")}$z${z}me${z}99999999999999999999${z}subject", tips)
+    assert commits.len() == 1
+    assert commits[0].at == 0
+}

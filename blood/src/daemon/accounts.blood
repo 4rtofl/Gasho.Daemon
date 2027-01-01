@@ -63,6 +63,7 @@ pub fn on_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
     // Given up when the person does not finish it.
     if name == "accounts.login" {
         d.accounts.book.login_timed_out(arg)
+        answer_given_up(mut d)
         tell(mut d)
     }
 }
@@ -76,6 +77,7 @@ pub fn on_control(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.
     if op == "daemon.status" { return .Some(status(d)) }
     if op == "daemon.update" {
         let version = request.str_at("version") ?? "".clone()
+        gasho.util.log("daemon.update to $version from the control socket")
         return .Some(gasho.json.write(gasho.proto.CommandResult.write(gasho.daemon.updates.start_update(mut d, mut l, version))))
     }
     if op.starts_with("account.") { return .Some(on_account_control(mut d, op, request)) }

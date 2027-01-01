@@ -249,19 +249,38 @@ pub unsafe extern "C" fn gn_tls_free(h: u64) {
 
 // ---- Regular expressions ---------------------------------------------------------------------------------------------
 
-/// Compiles a pattern of the regex crate. 0 on a bad pattern (the message is the result).
+/// The patterns compiled, so that each is compiled once as the Rust version's `LazyLock` statics are. Patterns made from
+/// what comes in are not many; past the cap the cache starts over.
+static COMPILED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<regex::Regex>>>> =
+    std::sync::LazyLock::new(Default::default);
+const COMPILED_MAX: usize = 1024;
+
+/// Compiles a pattern of the regex crate (or takes it from the cache). 0 on a bad pattern (the message is the result).
 ///
 /// # Safety
 /// `p` readable for `n`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gn_re_new(p: *const u8, n: usize) -> u64 {
-    match regex::Regex::new(unsafe { text(p, n) }) {
-        Ok(re) => Box::into_raw(Box::new(re)) as u64,
-        Err(e) => {
-            set_result(e.to_string().into_bytes());
-            0
-        }
-    }
+    let pattern = unsafe { text(p, n) };
+    let mut cache = COMPILED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let re = match cache.get(pattern) {
+        Some(re) => re.clone(),
+        None => match regex::Regex::new(pattern) {
+            Ok(re) => {
+                if cache.len() >= COMPILED_MAX {
+                    cache.clear();
+                }
+                let re = std::sync::Arc::new(re);
+                cache.insert(pattern.to_string(), re.clone());
+                re
+            }
+            Err(e) => {
+                set_result(e.to_string().into_bytes());
+                return 0;
+            }
+        },
+    };
+    Box::into_raw(Box::new(re)) as u64
 }
 
 /// # Safety
@@ -269,7 +288,7 @@ pub unsafe extern "C" fn gn_re_new(p: *const u8, n: usize) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gn_re_free(h: u64) {
     if h != 0 {
-        drop(unsafe { Box::from_raw(h as *mut regex::Regex) });
+        drop(unsafe { Box::from_raw(h as *mut std::sync::Arc<regex::Regex>) });
     }
 }
 
@@ -280,7 +299,7 @@ pub unsafe extern "C" fn gn_re_free(h: u64) {
 /// `h` is live; `p` readable for `n`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gn_re_captures(h: u64, p: *const u8, n: usize, start: usize) -> u64 {
-    let re = unsafe { &*(h as *const regex::Regex) };
+    let re: &regex::Regex = unsafe { &*(h as *const std::sync::Arc<regex::Regex>) };
     let s = unsafe { text(p, n) };
     if start > s.len() {
         return 0;
@@ -301,7 +320,7 @@ pub unsafe extern "C" fn gn_re_captures(h: u64, p: *const u8, n: usize, start: u
 /// `h` is live; `p` readable for `n`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gn_re_is_match(h: u64, p: *const u8, n: usize) -> u8 {
-    let re = unsafe { &*(h as *const regex::Regex) };
+    let re: &regex::Regex = unsafe { &*(h as *const std::sync::Arc<regex::Regex>) };
     u8::from(re.is_match(unsafe { text(p, n) }))
 }
 
@@ -311,7 +330,7 @@ pub unsafe extern "C" fn gn_re_is_match(h: u64, p: *const u8, n: usize) -> u8 {
 /// `h` is live; the pointers readable for their lengths.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gn_re_replace(h: u64, p: *const u8, n: usize, r: *const u8, rn: usize, all: u8) -> u64 {
-    let re = unsafe { &*(h as *const regex::Regex) };
+    let re: &regex::Regex = unsafe { &*(h as *const std::sync::Arc<regex::Regex>) };
     let s = unsafe { text(p, n) };
     let rep = unsafe { text(r, rn) };
     let out = if all != 0 {

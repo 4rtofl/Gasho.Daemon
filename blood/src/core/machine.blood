@@ -170,9 +170,10 @@ pub fn found(bin: str) -> bool needs { std.sys.Fs, gasho.c.C } {
 }
 
 priv fn executable(path: str) -> bool needs { std.sys.Fs } {
-    match try std.sys.Fs.stat(path) {
-        .Ok(s) => s.kind == .File && (s.mode & 0o111u16) != 0u16
-        .Err(_) => false
+    // Links followed: a program on PATH is often one.
+    match gasho.fsx.stat_follow(path) {
+        .Some(s) => s.kind == .File && (s.mode & 0o111u16) != 0u16
+        .None => false
     }
 }
 

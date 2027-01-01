@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.programtests
+
+/// `gasho-daemon register` with no room to write in (`ulimit -f 0`), its output to /dev/null. Without `cut_short` the
+/// write fails; with it, SIGXFSZ ends gasho-daemon at the write.
+priv fn register_without_room(dir: str, server: str, cut_short: bool, mut fakes: Vec<Fake>) -> i64 needs { std.sys.Net, std.sys.Fs, std.sys.Clock, gasho.c.C } {
+    let trap = if cut_short { "" } else { "trap '' XFSZ; " }
+    let env: Vec<str> = ["HOME=$dir", "PATH=/usr/bin:/bin", "GASHO_DAEMON_CONFIG=$dir/daemon.json", "GASHO_DAEMON_HOME=$dir-installed"]
+    let argv: Vec<str> = ["/bin/sh".clone(), "-c".clone(), "${trap}ulimit -f 0; exec \"$$0\" \"$$@\"", program(), "register".clone(), "--server".clone(), server.clone(), "--code".clone(), "123456".clone(), "--name".clone(), "ubuntu".clone()]
+    let p = spawn(argv, env, "", "/dev/null", "/dev/null", -1i32)
+    wait(p, mut fakes)
+}
+
+// Rust: config::a_registration_that_cannot_be_saved_or_is_cut_short_leaves_the_one_before
+test "a registration that cannot be saved or is cut short leaves the one before" {
+    provide { std.sys.Host, gasho.c.C } {
+        let fakes: Vec<Fake> = [fake(.Pair, false)]
+        let server = url_of(fakes[0])
+        let dir = new_dir("cut-short")
+        let file = "$dir/daemon.json"
+        let before = "{\"server\":\"http://hub:7740\",\"machineId\":\"m1\",\"token\":\"before\",\"name\":\"ubuntu\"}"
+        write_file(file, before)
+        chmod("600", file)
+        // SIGXFSZ is 25: (1 << 16) | 25 as gn_waitpid tells a signal.
+        for cut_short in [false, true] {
+            let code = register_without_room(dir, server, cut_short, mut fakes)
+            assert code == (if cut_short { 65561i64 } else { 1i64 })
+            assert read(file) == before
+            if !cut_short { assert files_in(dir).len() == 1 }
+            // What was cut short is its owner's alone from its start.
+            for f in files_in(dir) { assert mode_of(f) == 0o600u32 }
+        }
+        let p = spawn([program(), "register".clone(), "--server".clone(), server.clone(), "--code".clone(), "123456".clone()], ["HOME=$dir", "PATH=/usr/bin:/bin", "GASHO_DAEMON_CONFIG=$file", "GASHO_DAEMON_HOME=$dir-installed"], "", "/dev/null", "/dev/null", -1i32)
+        assert wait(p, mut fakes) == 0
+        assert read(file).contains("\"token\": \"token-1\"")
+        stop(mut fakes)
+        remove_dir(dir)
+    }
+}

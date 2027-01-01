@@ -178,6 +178,7 @@ pub fn may_set_memory(file: str) -> bool needs { std.sys.Fs } {
             .Ok(v) => v.get(MEMORY_SETTING).is_some()
             .Err(_) => true
         }
-        .None => there(file)
+        // Not there (also a link to nothing) sets nothing.
+        .None => gasho.fsx.exists(file)
     }
 }
