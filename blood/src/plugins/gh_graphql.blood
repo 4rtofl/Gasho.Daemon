@@ -1,0 +1,224 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The operations a GraphQL document holds, read as the grammar says (gh_args/graphql.rs, the October 2021 edition):
+/// enough of it to know where each definition starts and ends, whatever its comments and strings say. A document this
+/// cannot read is refused: GitHub might read it as something else. So is one with a block string: GitHub ends
+/// `"""\""""` sooner than the grammar says, and what is a string here would be an operation there.
+namespace gasho.plugins
+
+/// What an operation does to what it is asked of.
+pub enum GhOperation {
+    Query
+    Mutation
+    Subscription
+}
+
+priv enum GhToken {
+    /// `{ } ( ) [ ] : = ! | & $ @`
+    Mark(u8)
+    /// `...`
+    Spread
+    Name(str)
+    /// A string or a number: only where values are.
+    Value
+}
+
+priv struct GhReader {
+    tokens: Vec<GhToken>
+    at: u64
+}
+
+priv fn gh_peek_mark(r: GhReader, m: u8) -> bool {
+    if r.at >= r.tokens.len() { return false }
+    match r.tokens[r.at] {
+        .Mark(c) => c == m
+        _ => false
+    }
+}
+
+/// The next token's name, when it is one.
+priv fn gh_peek_name(r: GhReader) -> Option<str> {
+    if r.at >= r.tokens.len() { return .None }
+    match r.tokens[r.at] {
+        .Name(n) => .Some(n.clone())
+        _ => .None
+    }
+}
+
+/// The operations of `document`, in their order; why it cannot be read otherwise. All of them count, whichever
+/// `operationName` asks for. There is at least one.
+pub fn gh_operations(document: str) -> Result<Vec<GhOperation>, str> {
+    if document.contains("\"\"\"") { return .Err("\"\"\" の文字列は使えません。値は「-f」の変数で渡してください".clone()) }
+    let tokens = match gh_tokens(document) {
+        .Ok(t) => move t
+        .Err(e) => { return .Err(e) }
+    }
+    let r = GhReader { tokens: move tokens, at: 0u64 }
+    let out: Vec<GhOperation> = []
+    while r.at < r.tokens.len() {
+        // `{ … }` alone is a query.
+        if gh_peek_mark(r, '{') {
+            match gh_group(mut r) {
+                .Ok(_) => {}
+                .Err(e) => { return .Err(e) }
+            }
+            out.push(.Query)
+            continue
+        }
+        let keyword = match gh_peek_name(r) {
+            .Some(k) => k.clone()
+            .None => { return .Err("query・mutation・fragment のほかの定義があります".clone()) }
+        }
+        if keyword == "query" || keyword == "mutation" || keyword == "subscription" {
+            r.at += 1
+            if gh_peek_name(r).is_some() { r.at += 1 }
+            if gh_peek_mark(r, '(') {
+                match gh_group(mut r) {
+                    .Ok(_) => {}
+                    .Err(e) => { return .Err(e) }
+                }
+            }
+            match gh_rest_of_definition(mut r) {
+                .Ok(_) => {}
+                .Err(e) => { return .Err(e) }
+            }
+            out.push(if keyword == "query" { GhOperation.Query } else if keyword == "mutation" { GhOperation.Mutation } else { GhOperation.Subscription })
+        } else if keyword == "fragment" {
+            r.at += 1
+            // fragment <name> on <type>
+            let good = false
+            if gh_peek_name(r) is .Some(n) {
+                r.at += 1
+                if gh_peek_name(r) is .Some(on) {
+                    r.at += 1
+                    if gh_peek_name(r).is_some() {
+                        r.at += 1
+                        good = on == "on" && n != "on"
+                    }
+                }
+            }
+            if !good { return .Err("fragment の形が正しくありません".clone()) }
+            match gh_rest_of_definition(mut r) {
+                .Ok(_) => {}
+                .Err(e) => { return .Err(e) }
+            }
+        } else {
+            return .Err("query・mutation・fragment のほかの定義があります".clone())
+        }
+    }
+    if out.is_empty() { return .Err("query がありません".clone()) }
+    .Ok(move out)
+}
+
+/// What follows the head of a definition: its directives (`@include(if: $x)`, as many as there are) and its selection.
+priv fn gh_rest_of_definition(mut r: GhReader) -> Result<(), str> {
+    while gh_peek_mark(r, '@') {
+        r.at += 1
+        if gh_peek_name(r).is_none() { return .Err("@ のあとに名前がありません".clone()) }
+        r.at += 1
+        if gh_peek_mark(r, '(') {
+            match gh_group(mut r) {
+                .Ok(_) => {}
+                .Err(e) => { return .Err(e) }
+            }
+        }
+    }
+    if !gh_peek_mark(r, '{') { return .Err("{ がありません".clone()) }
+    gh_group(mut r)
+}
+
+/// What is between a bracket and the one that closes it, with those inside it.
+priv fn gh_group(mut r: GhReader) -> Result<(), str> {
+    let open: Vec<u8> = []
+    while r.at < r.tokens.len() {
+        let mark: u8 = match r.tokens[r.at] {
+            .Mark(c) => c
+            _ => 0u8
+        }
+        r.at += 1
+        if mark == '{' {
+            open.push('}')
+        } else if mark == '(' {
+            open.push(')')
+        } else if mark == '[' {
+            open.push(']')
+        } else if mark == '}' || mark == ')' || mark == ']' {
+            let last: Option<u8> = try open.pop()
+            if last != .Some(mark) { return .Err("かっこが合いません".clone()) }
+        }
+        if open.is_empty() { return .Ok(()) }
+    }
+    .Err("かっこが閉じていません".clone())
+}
+
+priv fn gh_letter(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+priv fn gh_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn gh_tokens(document: str) -> Result<Vec<GhToken>, str> {
+    let b = std.bytes.of_str(document)
+    let n = b.len()
+    let out: Vec<GhToken> = []
+    let i: u64 = 0
+    while i < n {
+        let c = b[i]
+        if c == ' ' || c == '\t' || c == '\n' || c == ',' {
+            i += 1
+        } else if c == '\r' && i + 1 < n && b[i + 1] == '\n' {
+            // A lone CR ends a line, and so a comment, for some readers and not for others.
+            i += 2
+        } else if c == '#' {
+            while i < n && b[i] != '\n' && b[i] != '\r' { i += 1 }
+            if i < n && b[i] == '\r' && !(i + 1 < n && b[i + 1] == '\n') { return .Err("改行の文字が正しくありません".clone()) }
+        } else if c == '"' {
+            i = match gh_end_of_string(document, i + 1) {
+                .Ok(e) => e
+                .Err(e) => { return .Err(e) }
+            }
+            out.push(.Value)
+        } else if c == '.' && i + 2 < n && b[i + 1] == '.' && b[i + 2] == '.' {
+            out.push(.Spread)
+            i += 3
+        } else if c == '{' || c == '}' || c == '(' || c == ')' || c == '[' || c == ']' || c == ':' || c == '=' || c == '!' || c == '|' || c == '&' || c == '$' || c == '@' {
+            out.push(.Mark(c))
+            i += 1
+        } else if gh_letter(c) {
+            let end = i
+            while end < n && (gh_letter(b[end]) || gh_digit(b[end])) { end += 1 }
+            out.push(.Name(document[i..end].clone()))
+            i = end
+        } else if gh_digit(c) || c == '-' {
+            let end = i + 1
+            while end < n && (gh_letter(b[end]) || gh_digit(b[end]) || b[end] == '.' || b[end] == '+' || b[end] == '-') { end += 1 }
+            i = end
+            out.push(.Value)
+        } else {
+            return .Err("使えない文字があります".clone())
+        }
+    }
+    .Ok(move out)
+}
+
+/// The end of a string that starts before `from`: on the same line, `\"` does not end it.
+priv fn gh_end_of_string(document: str, from: u64) -> Result<u64, str> {
+    let b = std.bytes.of_str(document)
+    let i = from
+    while i < b.len() {
+        if b[i] == '"' { return .Ok(i + 1) }
+        if b[i] == '\\' {
+            if !(i + 1 < b.len() && b[i + 1] != '\n' && b[i + 1] != '\r') { break }
+            i += 2
+        } else if b[i] == '\n' || b[i] == '\r' {
+            break
+        } else {
+            i += 1
+        }
+    }
+    .Err("文字列が閉じていません".clone())
+}

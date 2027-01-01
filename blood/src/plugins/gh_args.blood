@@ -1,0 +1,748 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// What a component may ask of gh (github.read, github.write), by the arguments it gives (gh_args.rs,
+/// 4rtofl/Gasho.Epic#1338): the subcommands of gh_commands with the flags listed there, and nothing else. The arguments
+/// are read as gh reads them (cobra and pflag, and its own `gh api`); what this does not know, or cannot read, is
+/// refused, with a sentence that says which argument and why. Widening it: a row here, one in the tests, and
+/// docs/wasm-plugins.md.
+///
+/// What gh may do that a component may not have through it:
+/// - ask another host (`--hostname`, a URL, `--repo HOST/OWNER/REPO`)
+/// - read files, stdin or the environment of gasho-daemon (`--input`, `-F key=@file`, `--jq env`, `--template`). Only
+///   github.write takes a text from a file, and only from one in the plugin's data-dir (GhFile, data_files.blood)
+/// - change GitHub in github.read: `gh api` sends a POST as soon as it has a field, and a GraphQL document may hold a
+///   mutation (gh_graphql.blood)
+/// - reach the rest of GitHub's API: settings, webhooks, keys, tokens (gh_listed, GH_CREDENTIALS)
+/// - change another repository than github.write is told (gh_same_repository)
+/// - open a browser or an editor, or run an alias or an extension.
+namespace gasho.plugins
+
+/// github.read or github.write.
+@derive(Copy)
+pub enum GhKind {
+    Read
+    Write
+}
+
+/// A value that names a file for gh to read: `args[index][start..]` is its path.
+pub struct GhFile {
+    pub index: u64
+    pub start: u64
+}
+
+/// What a flag takes, and what its value must be.
+@derive(Copy)
+priv enum GhTakes {
+    /// A flag of its own: `--flag`, `--flag=true`, `--flag=false`.
+    Nothing
+    /// Any text: gh gives it to GitHub, or compares it.
+    Text
+    /// Digits.
+    Number
+    /// The names of `--json`.
+    Fields
+    /// OWNER/REPO of github.com.
+    Repo
+    /// A file whose text gh reads.
+    File
+    /// A jq program.
+    Jq
+    /// `gh api`: a method that changes GitHub.
+    Method
+    /// `gh api -f key=value`: a text as it is.
+    RawField
+    /// `gh api -F key=value`: a number, true, false, null, a text, or `@file`.
+    Field
+}
+
+priv struct GhFlag {
+    long: str
+    /// 0: none.
+    short: u8
+    takes: GhTakes
+}
+
+priv fn gh_flag(long: str, takes: GhTakes) -> GhFlag {
+    GhFlag { long: long.clone(), short: 0u8, takes: takes }
+}
+
+priv fn gh_short(long: str, short: u8, takes: GhTakes) -> GhFlag {
+    GhFlag { long: long.clone(), short: short, takes: takes }
+}
+
+/// What a subcommand takes besides its flags.
+@derive(Copy)
+priv enum GhOperands {
+    None
+    /// The number of an issue or pull request, or a run's ID: no URL (it may name another host) and no branch.
+    Number
+    /// `gh issue transfer <number> <OWNER/REPO>`.
+    NumberAndRepo
+    /// `gh repo list <owner>`.
+    Owner
+    /// `gh api <endpoint>`: gh_rest_path, or "graphql".
+    Endpoint
+}
+
+priv struct GhCommand {
+    kind: GhKind
+    /// "pr list", as it is written: the first arguments, before any flag. No alias (`pr ls`).
+    name: str
+    operands: GhOperands
+    /// Whether it needs `--repo` (without it gh asks git in the folder gasho-daemon runs in).
+    repo: bool
+    flags: Vec<GhFlag>
+}
+
+priv fn gh_repo() -> GhFlag { gh_short("repo", 'R', .Repo) }
+
+priv fn gh_json() -> GhFlag { gh_flag("json", .Fields) }
+
+priv fn gh_jq_flag() -> GhFlag { gh_short("jq", 'q', .Jq) }
+
+priv fn gh_limit() -> GhFlag { gh_short("limit", 'L', .Number) }
+
+priv fn gh_body() -> GhFlag { gh_short("body", 'b', .Text) }
+
+priv fn gh_body_file() -> GhFlag { gh_short("body-file", 'F', .File) }
+
+priv fn gh_comment() -> GhFlag { gh_short("comment", 'c', .Text) }
+
+priv fn gh_read(name: str, operands: GhOperands, move flags: Vec<GhFlag>) -> GhCommand {
+    GhCommand { kind: .Read, name: name.clone(), operands: operands, repo: true, flags: move flags }
+}
+
+priv fn gh_write(name: str, operands: GhOperands, move flags: Vec<GhFlag>) -> GhCommand {
+    GhCommand { kind: .Write, name: name.clone(), operands: operands, repo: true, flags: move flags }
+}
+
+/// Everything a component may run. The flags and their letters are those of gh 2.108 (cli/cli, pkg/cmd): a letter may
+/// mean another flag in another subcommand (`-w` is `--web` in `pr list`, `--workflow` in `run list`).
+priv fn gh_commands() -> Vec<GhCommand> {
+    let all: Vec<GhCommand> = []
+    all.push(gh_read("issue list", .None, [gh_repo(), gh_json(), gh_jq_flag(), gh_limit(), gh_short("state", 's', .Text), gh_short("label", 'l', .Text), gh_short("author", 'A', .Text), gh_flag("app", .Text), gh_short("assignee", 'a', .Text), gh_flag("mention", .Text), gh_short("milestone", 'm', .Text), gh_short("search", 'S', .Text)]))
+    all.push(gh_read("pr list", .None, [gh_repo(), gh_json(), gh_jq_flag(), gh_limit(), gh_short("state", 's', .Text), gh_short("base", 'B', .Text), gh_short("head", 'H', .Text), gh_short("label", 'l', .Text), gh_short("author", 'A', .Text), gh_flag("app", .Text), gh_short("assignee", 'a', .Text), gh_short("search", 'S', .Text), gh_short("draft", 'd', .Nothing)]))
+    all.push(gh_read("issue view", .Number, [gh_repo(), gh_json(), gh_jq_flag(), gh_short("comments", 'c', .Nothing)]))
+    all.push(gh_read("pr view", .Number, [gh_repo(), gh_json(), gh_jq_flag(), gh_short("comments", 'c', .Nothing)]))
+    all.push(gh_read("pr checks", .Number, [gh_repo(), gh_json(), gh_jq_flag(), gh_flag("required", .Nothing)]))
+    all.push(gh_read("run list", .None, [gh_repo(), gh_json(), gh_jq_flag(), gh_limit(), gh_short("workflow", 'w', .Text), gh_short("branch", 'b', .Text), gh_short("user", 'u', .Text), gh_short("event", 'e', .Text), gh_flag("created", .Text), gh_short("commit", 'c', .Text), gh_short("status", 's', .Text), gh_short("all", 'a', .Nothing)]))
+    all.push(gh_read("run view", .Number, [gh_repo(), gh_json(), gh_jq_flag(), gh_short("attempt", 'a', .Number), gh_short("job", 'j', .Number), gh_flag("log", .Nothing), gh_flag("log-failed", .Nothing), gh_short("verbose", 'v', .Nothing), gh_flag("exit-status", .Nothing)]))
+    all.push(gh_read("workflow list", .None, [gh_repo(), gh_json(), gh_jq_flag(), gh_limit(), gh_short("all", 'a', .Nothing)]))
+    all.push(gh_read("label list", .None, [gh_repo(), gh_json(), gh_jq_flag(), gh_limit(), gh_short("search", 'S', .Text), gh_flag("order", .Text), gh_flag("sort", .Text)]))
+    all.push(GhCommand { kind: .Read, name: "repo list".clone(), operands: .Owner, repo: false, flags: [gh_json(), gh_jq_flag(), gh_limit(), gh_flag("visibility", .Text), gh_flag("source", .Nothing), gh_flag("fork", .Nothing), gh_flag("archived", .Nothing), gh_flag("no-archived", .Nothing), gh_short("language", 'l', .Text), gh_flag("topic", .Text)] })
+    all.push(GhCommand { kind: .Read, name: "api".clone(), operands: .Endpoint, repo: false, flags: [gh_short("raw-field", 'f', .RawField), gh_short("field", 'F', .Field), gh_jq_flag(), gh_flag("allow-escape-sequences", .Nothing)] })
+    all.push(GhCommand { kind: .Write, name: "api".clone(), operands: .Endpoint, repo: false, flags: [gh_short("method", 'X', .Method), gh_short("raw-field", 'f', .RawField), gh_short("field", 'F', .Field), gh_jq_flag(), gh_flag("silent", .Nothing), gh_flag("allow-escape-sequences", .Nothing)] })
+    all.push(gh_write("issue close", .Number, [gh_repo(), gh_comment(), gh_short("reason", 'r', .Text)]))
+    all.push(gh_write("pr close", .Number, [gh_repo(), gh_comment()]))
+    all.push(gh_write("issue reopen", .Number, [gh_repo(), gh_comment()]))
+    all.push(gh_write("pr reopen", .Number, [gh_repo(), gh_comment()]))
+    all.push(gh_write("issue edit", .Number, [gh_repo(), gh_short("title", 't', .Text), gh_body(), gh_body_file(), gh_flag("add-assignee", .Text), gh_flag("remove-assignee", .Text), gh_flag("add-label", .Text), gh_flag("remove-label", .Text), gh_flag("add-project", .Text), gh_flag("remove-project", .Text), gh_short("milestone", 'm', .Text), gh_flag("remove-milestone", .Nothing)]))
+    all.push(gh_write("pr edit", .Number, [gh_repo(), gh_short("title", 't', .Text), gh_body(), gh_body_file(), gh_short("base", 'B', .Text), gh_flag("add-reviewer", .Text), gh_flag("remove-reviewer", .Text), gh_flag("add-assignee", .Text), gh_flag("remove-assignee", .Text), gh_flag("add-label", .Text), gh_flag("remove-label", .Text), gh_flag("add-project", .Text), gh_flag("remove-project", .Text), gh_short("milestone", 'm', .Text), gh_flag("remove-milestone", .Nothing)]))
+    all.push(gh_write("issue lock", .Number, [gh_repo(), gh_short("reason", 'r', .Text)]))
+    all.push(gh_write("pr lock", .Number, [gh_repo(), gh_short("reason", 'r', .Text)]))
+    all.push(gh_write("issue unlock", .Number, [gh_repo()]))
+    all.push(gh_write("pr unlock", .Number, [gh_repo()]))
+    all.push(gh_write("issue pin", .Number, [gh_repo()]))
+    all.push(gh_write("issue unpin", .Number, [gh_repo()]))
+    all.push(gh_write("issue transfer", .NumberAndRepo, [gh_repo()]))
+    all.push(gh_write("issue comment", .Number, [gh_repo(), gh_body(), gh_body_file()]))
+    all.push(gh_write("pr comment", .Number, [gh_repo(), gh_body(), gh_body_file()]))
+    // Without --admin, which merges past what the repository asks for.
+    all.push(gh_write("pr merge", .Number, [gh_repo(), gh_short("merge", 'm', .Nothing), gh_short("squash", 's', .Nothing), gh_short("rebase", 'r', .Nothing), gh_flag("auto", .Nothing), gh_flag("disable-auto", .Nothing), gh_short("delete-branch", 'd', .Nothing), gh_flag("match-head-commit", .Text), gh_short("subject", 't', .Text), gh_body(), gh_body_file()]))
+    all.push(gh_write("pr ready", .Number, [gh_repo(), gh_flag("undo", .Nothing)]))
+    all.push(gh_write("pr update-branch", .Number, [gh_repo(), gh_flag("rebase", .Nothing)]))
+    all.push(gh_write("run rerun", .Number, [gh_repo(), gh_flag("failed", .Nothing), gh_short("job", 'j', .Number)]))
+    all
+}
+
+/// Whether gh may be run with `args`: the files it would read (github.write alone), or a sentence for the person that
+/// says which argument is refused and why.
+pub fn gh_check(kind: GhKind, args: Vec<str>) -> Result<Vec<GhFile>, str> needs { gasho.c.C } {
+    let commands = gh_commands()
+    let (at, rest) = match gh_command_of(commands, kind, args) {
+        .Ok(c) => c
+        .Err(why) => { return .Err(why) }
+    }
+    let given = match gh_parse(commands[at].flags, args, rest) {
+        .Ok(g) => move g
+        .Err(why) => { return .Err(gh_refused(commands[at].name, why)) }
+    }
+    match gh_allowed(commands, at, given) {
+        .Ok(files) => .Ok(move files)
+        .Err(why) => .Err(gh_refused(commands[at].name, why))
+    }
+}
+
+/// Whether the repository `args` change (`--repo`, or the path of the REST API) is `repo`, the one github.write is told:
+/// the operations log says that one, and what gasho-daemon kept of it is dropped. `args` are those gh_check allowed. A
+/// GraphQL document names what it changes by an ID: nothing to compare.
+pub fn gh_same_repository(args: Vec<str>, repo: str) -> Result<(), str> {
+    let commands = gh_commands()
+    let (at, rest) = match gh_command_of(commands, .Write, args) {
+        .Ok(c) => c
+        .Err(why) => { return .Err(why) }
+    }
+    let given = match gh_parse(commands[at].flags, args, rest) {
+        .Ok(g) => move g
+        .Err(why) => { return .Err(why) }
+    }
+    let named: Vec<str> = []
+    for g in given.flags {
+        match commands[at].flags[g.flag].takes {
+            .Repo => named.push(g.value.clone())
+            _ => {}
+        }
+    }
+    let endpoint = match commands[at].operands { .Endpoint => true, _ => false }
+    if endpoint && given.operands.len() == 1 {
+        if gh_parts(given.operands[0]) is .Some(p) {
+            if p.len() >= 3 { named.push("${p[1]}/${p[2]}") }
+        }
+    }
+    let want = gasho.github.repo_key(.Some(repo.clone()))
+    for n in named {
+        if gasho.github.repo_key(.Some(n.clone())) != want {
+            return .Err(gh_refused(commands[at].name, "options.repo（「${gh_shown(repo)}」）と、引数のリポジトリ（「${gh_shown(n)}」）が違います。同じにしてください。"))
+        }
+    }
+    .Ok(())
+}
+
+priv fn gh_refused(command: str, why: str) -> str {
+    "このプラグインは、gh の「$command」をこの引数では使えません。$why"
+}
+
+priv fn gh_is_control(c: u32) -> bool {
+    c < 32 || (c >= 127 && c <= 159)
+}
+
+/// An argument as the person is shown it.
+priv fn gh_shown(arg: str) -> str {
+    let out = ""
+    let count: u64 = 0
+    for ch in arg.chars() {
+        let c: u32 = ch
+        if count == 40 {
+            out.push("…")
+            break
+        }
+        if gh_is_control(c) { out.push(" ") } else { out.push(std.text.from_scalar(c)) }
+        count += 1
+    }
+    out
+}
+
+/// The subcommand `args` starts with (its place in gh_commands), and how many of them name it. Written out, before any
+/// flag: cobra also finds it after flags, and by its aliases.
+priv fn gh_command_of(commands: Vec<GhCommand>, kind: GhKind, args: Vec<str>) -> Result<(u64, u64), str> {
+    let first = if args.is_empty() { "".clone() } else { args[0].clone() }
+    let name = first.clone()
+    let count: u64 = 1
+    if args.len() > 1 && first != "api" {
+        name = "$first ${args[1]}"
+        count = 2
+    }
+    let known = false
+    for i in 0..commands.len() {
+        if commands[i].name == name && commands[i].name.split(" ").len() == count {
+            known = true
+            if gh_kind_is(commands[i].kind, kind) { return .Ok((i, count)) }
+        }
+    }
+    let why = if !known {
+        "使えるのは、Gasho.Daemon の docs/wasm-plugins.md にある副コマンドだけです。"
+    } else {
+        match kind {
+            .Read => "GitHub を変えるので、github.write で使います。"
+            .Write => "GitHub を変えないので、github.read で使います。"
+        }
+    }
+    .Err("このプラグインは、gh の「${gh_shown(name)}」を使えません。$why")
+}
+
+priv fn gh_kind_is(a: GhKind, b: GhKind) -> bool {
+    match a {
+        .Read => match b { .Read => true, .Write => false }
+        .Write => match b { .Read => false, .Write => true }
+    }
+}
+
+/// A flag given (its place in the command's flags), with its value: `args[index][start..]`, or "true" for one that takes
+/// none.
+priv struct GhGiven {
+    flag: u64
+    value: str
+    index: u64
+    start: u64
+}
+
+priv struct GhParsed {
+    flags: Vec<GhGiven>
+    operands: Vec<str>
+}
+
+priv fn gh_long_flag(flags: Vec<GhFlag>, name: str) -> Option<u64> {
+    for i in 0..flags.len() {
+        if flags[i].long == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn gh_short_flag(flags: Vec<GhFlag>, letter: u8) -> Option<u64> {
+    for i in 0..flags.len() {
+        if flags[i].short != 0u8 && flags[i].short == letter { return .Some(i) }
+    }
+    .None
+}
+
+priv fn gh_takes_nothing(t: GhTakes) -> bool {
+    match t {
+        .Nothing => true
+        _ => false
+    }
+}
+
+priv fn gh_not_a_flag(arg: str) -> str {
+    "オプション「${gh_shown(arg)}」は使えません（使えるのは、Gasho.Daemon の docs/wasm-plugins.md にあるものだけです）。"
+}
+
+priv fn gh_no_value(long: str) -> str {
+    "「--$long」の値がありません。"
+}
+
+/// Reads the flags and the operands as pflag does (FlagSet.parseArgs), of the flags the command lists.
+priv fn gh_parse(flags: Vec<GhFlag>, args: Vec<str>, from: u64) -> Result<GhParsed, str> {
+    let out_flags: Vec<GhGiven> = []
+    let operands: Vec<str> = []
+    let i = from
+    while i < args.len() {
+        let arg = args[i].clone()
+        let index = i
+        i += 1
+        if arg.contains("\u{0}") { return .Err("引数に、使えない文字（NUL）があります。".clone()) }
+        if arg == "--" { return .Err("「--」は使えません。オプションと値だけを渡してください。".clone()) }
+        if arg.starts_with("--") {
+            let body = arg[2..arg.len()].clone()
+            let eq: Option<u64> = try body.find("=")
+            let name = match eq { .Some(at) => body[0..at].clone(), .None => body.clone() }
+            let flag = match gh_long_flag(flags, name) {
+                .Some(f) => f
+                .None => { return .Err(gh_not_a_flag("--$name")) }
+            }
+            match eq {
+                .Some(at) => {
+                    let value = body[(at + 1)..body.len()].clone()
+                    let start = arg.len() - value.len()
+                    out_flags.push(GhGiven { flag: flag, value: move value, index: index, start: start })
+                }
+                .None => {
+                    if gh_takes_nothing(flags[flag].takes) {
+                        out_flags.push(GhGiven { flag: flag, value: "true".clone(), index: index, start: 0u64 })
+                    } else {
+                        // The next argument, whatever it looks like, is the value of a flag that takes one and was
+                        // given none.
+                        if i >= args.len() { return .Err(gh_no_value(flags[flag].long)) }
+                        out_flags.push(GhGiven { flag: flag, value: args[i].clone(), index: i, start: 0u64 })
+                        i += 1
+                    }
+                }
+            }
+        } else if arg.len() > 1 && arg.starts_with("-") {
+            // -Rvalue, -R=value, -R value, and flags that take nothing put together (-dR value).
+            let bytes = std.bytes.of_str(arg)
+            let at: u64 = 1
+            while at < bytes.len() {
+                let flag = match gh_short_flag(flags, bytes[at]) {
+                    .Some(f) => f
+                    .None => { return .Err(gh_not_a_flag(arg)) }
+                }
+                // A letter of ours is ASCII: what follows it starts a character.
+                let rest = arg[(at + 1)..arg.len()].clone()
+                if rest.len() > 1 && rest.starts_with("=") {
+                    out_flags.push(GhGiven { flag: flag, value: rest[1..rest.len()].clone(), index: index, start: at + 2 })
+                    break
+                }
+                if gh_takes_nothing(flags[flag].takes) {
+                    out_flags.push(GhGiven { flag: flag, value: "true".clone(), index: index, start: 0u64 })
+                    at += 1
+                    continue
+                }
+                if rest.is_empty() {
+                    if i >= args.len() { return .Err(gh_no_value(flags[flag].long)) }
+                    out_flags.push(GhGiven { flag: flag, value: args[i].clone(), index: i, start: 0u64 })
+                    i += 1
+                } else {
+                    out_flags.push(GhGiven { flag: flag, value: move rest, index: index, start: at + 1 })
+                }
+                break
+            }
+        } else {
+            operands.push(move arg)
+        }
+    }
+    .Ok(GhParsed { flags: move out_flags, operands: move operands })
+}
+
+priv const GH_ONLY_GITHUB: str = "github.com の OWNER/REPO だけを使えます。"
+
+priv fn gh_allowed(commands: Vec<GhCommand>, at: u64, given: GhParsed) -> Result<Vec<GhFile>, str> needs { gasho.c.C } {
+    let files: Vec<GhFile> = []
+    let has_repo = false
+    for g in given.flags {
+        let name = commands[at].flags[g.flag].long.clone()
+        if name == "repo" { has_repo = true }
+        let must = ""
+        match commands[at].flags[g.flag].takes {
+            .Nothing => if g.value != "true" && g.value != "false" { must = "true か false にしてください。".clone() }
+            .Number => if !gh_number(g.value) { must = "数字だけにしてください。".clone() }
+            .Fields => {
+                let good = !g.value.is_empty()
+                for b in std.bytes.of_str(g.value) {
+                    if !(gh_alnum(b) || b == ',') { good = false }
+                }
+                if !good { must = "項目の名前を「,」でつないでください。".clone() }
+            }
+            .Repo => if !gh_repository(g.value) { must = GH_ONLY_GITHUB.clone() }
+            .Method => if !(g.value == "POST" || g.value == "PATCH" || g.value == "PUT" || g.value == "DELETE") {
+                must = "POST・PATCH・PUT・DELETE のどれかにしてください。".clone()
+            }
+            .Jq => match gh_jq(g.value) {
+                .Ok(_) => {}
+                .Err(why) => { return .Err(why) }
+            }
+            .File => files.push(GhFile { index: g.index, start: g.start })
+            _ => {}
+        }
+        if !must.is_empty() { return .Err("「--$name」の値「${gh_shown(g.value)}」は使えません。$must") }
+    }
+    if commands[at].repo && !has_repo { return .Err("「--repo OWNER/REPO」が要ります。".clone()) }
+    let n = given.operands.len()
+    match commands[at].operands {
+        .None => {
+            if n > 0 { return .Err("「${gh_shown(given.operands[0])}」は使えません。オプションだけを渡してください。") }
+        }
+        .Number => {
+            if !(n == 1 && gh_number(given.operands[0])) {
+                return .Err("番号を、数字で 1 つだけ渡してください（URL とブランチの名前は使えません）。".clone())
+            }
+        }
+        .NumberAndRepo => {
+            if !(n == 2 && gh_number(given.operands[0]) && gh_repository(given.operands[1])) {
+                return .Err("番号（数字だけ）と、移す先の github.com の OWNER/REPO を渡してください。".clone())
+            }
+        }
+        .Owner => {
+            let good = n == 1 && !given.operands[0].is_empty()
+            if good {
+                for b in std.bytes.of_str(given.operands[0]) {
+                    if !(gh_alnum(b) || b == '-' || b == '_') { good = false }
+                }
+            }
+            if !good { return .Err("持ち主の名前（OWNER）を 1 つだけ渡してください。".clone()) }
+        }
+        .Endpoint => {
+            if n != 1 { return .Err("API の path を 1 つだけ渡してください。".clone()) }
+            match gh_api(commands, at, given.operands[0], given.flags) {
+                .Ok(more) => for f in more {
+                    files.push(GhFile { index: f.index, start: f.start })
+                }
+                .Err(why) => { return .Err(why) }
+            }
+        }
+    }
+    .Ok(move files)
+}
+
+priv fn gh_alnum(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+/// The number of an issue or a pull request, a run's ID, a limit.
+priv fn gh_number(s: str) -> bool {
+    if s.is_empty() || s.len() > 20 { return false }
+    for b in std.bytes.of_str(s) {
+        if !(b >= '0' && b <= '9') { return false }
+    }
+    true
+}
+
+/// OWNER/REPO, or github.com/OWNER/REPO: gh also takes another host before them, and URLs.
+priv fn gh_repository(s: str) -> bool {
+    let rest = if s.starts_with("github.com/") { s[11..s.len()].clone() } else { s.clone() }
+    let cut: Option<u64> = try rest.find("/")
+    match cut {
+        .Some(at) => gh_plain_name(rest[0..at].clone()) && gh_plain_name(rest[(at + 1)..rest.len()].clone())
+        .None => false
+    }
+}
+
+/// The name of an owner or of a repository.
+priv fn gh_plain_name(s: str) -> bool {
+    if s == "" || s == "." || s == ".." { return false }
+    for b in std.bytes.of_str(s) {
+        if !(gh_alnum(b) || b == '-' || b == '_' || b == '.') { return false }
+    }
+    true
+}
+
+/// gh runs a jq program with its own environment (`env`, `$ENV`), and it is refused wherever a program names it, in a
+/// string too (a string may hold a program: "\(env)"). So are the modules, which are files.
+priv fn gh_jq(program: str) -> Result<(), str> needs { gasho.c.C } {
+    // The words: runs of letters and digits of Unicode, and "_".
+    let words = gasho.re.replace_all(r"[^\p{Alphabetic}\p{N}_]+", program, " ")
+    for w in words.split(" ") {
+        if w == "env" || w == "ENV" || w == "import" || w == "include" {
+            return .Err("「--jq」の中で「$w」は使えません。")
+        }
+    }
+    .Ok(())
+}
+
+/// gh fills these in from git, in the folder gasho-daemon runs in: `{owner}`, `{repo}`, `{branch}`, `:owner`, ….
+priv fn gh_placeholder(s: str) -> bool {
+    let braces = s.split("{")
+    for i in 1..braces.len() {
+        let cut: Option<u64> = try braces[i].find("}")
+        if cut is .Some(at) {
+            let name = braces[i][0..at].clone()
+            let lower = !name.is_empty()
+            for b in std.bytes.of_str(name) {
+                if !(b >= 'a' && b <= 'z') { lower = false }
+            }
+            if lower { return true }
+        }
+    }
+    let colons = s.split(":")
+    let names: Vec<str> = ["owner".clone(), "repo".clone(), "branch".clone()]
+    for i in 1..colons.len() {
+        let part = colons[i].clone()
+        for name in names {
+            if !part.starts_with(name) { continue }
+            let after = std.bytes.of_str(part)
+            if after.len() == name.len() { return true }
+            let next = after[name.len()]
+            if !(gh_alnum(next) || next == '_') { return true }
+        }
+    }
+    false
+}
+
+/// A value of `-f` or `-F`, by its place in the arguments.
+priv struct GhValue {
+    raw: bool
+    value: str
+    index: u64
+    start: u64
+}
+
+/// `gh api`: a path of github.com's REST API (GET in github.read, `--method` in github.write), or "graphql".
+priv fn gh_api(commands: Vec<GhCommand>, at: u64, endpoint: str, flags: Vec<GhGiven>) -> Result<Vec<GhFile>, str> {
+    let write = match commands[at].kind { .Write => true, .Read => false }
+    let method = false
+    let fields: Vec<GhValue> = []
+    for g in flags {
+        match commands[at].flags[g.flag].takes {
+            .Method => method = true
+            .RawField => fields.push(GhValue { raw: true, value: g.value.clone(), index: g.index, start: g.start })
+            .Field => fields.push(GhValue { raw: false, value: g.value.clone(), index: g.index, start: g.start })
+            _ => {}
+        }
+    }
+    let graphql = endpoint == "graphql"
+    if !graphql {
+        match gh_rest_path(write, endpoint) {
+            .Ok(_) => {}
+            .Err(why) => { return .Err(why) }
+        }
+        if !write && !fields.is_empty() {
+            return .Err("「-f」「-F」を付けると、GitHub を変える要求（POST）になります。検索の条件は、path の「?」のあとに書いてください。".clone())
+        }
+        if write && !method { return .Err("「--method」（POST・PATCH・PUT・DELETE）が要ります。".clone()) }
+    } else if method {
+        return .Err("graphql に「--method」は使えません。".clone())
+    }
+    let files: Vec<GhFile> = []
+    let names: Vec<str> = []
+    let query: Option<str> = .None
+    for g in fields {
+        let cut: Option<u64> = try g.value.find("=")
+        let eq = match cut {
+            .Some(c) => c
+            .None => { return .Err("「${gh_shown(g.value)}」は、「名前=値」の形にしてください。") }
+        }
+        let key = g.value[0..eq].clone()
+        let value = g.value[(eq + 1)..g.value.len()].clone()
+        if !(gh_name(key) || (!graphql && gh_nested(key))) { return .Err("「${gh_shown(key)}」は、値の名前に使えません。") }
+        if graphql && names.contains(key) { return .Err("「${gh_shown(key)}」が 2 回あります。") }
+        names.push(key.clone())
+        if !g.raw {
+            if value.starts_with("@") {
+                if !write { return .Err("「$key」の値を、ファイルや標準入力から読むことはできません。") }
+                files.push(GhFile { index: g.index, start: g.start + key.len() + 2 })
+            } else if gh_placeholder(value) {
+                return .Err("「$key」の値の「${gh_shown(value)}」は、gh が置き換えます。文字のまま渡すときは「-f」を使ってください。")
+            }
+        }
+        if graphql && key == "query" {
+            if !g.raw { return .Err("graphql の query は、「-f query=…」で渡してください。".clone()) }
+            query = .Some(value.clone())
+        }
+    }
+    if graphql {
+        let document = match query {
+            .Some(q) => q.clone()
+            .None => { return .Err("graphql には、「-f query=…」が要ります。".clone()) }
+        }
+        let credentials: Vec<str> = ["tempCloneToken".clone(), "recoveryCodes".clone()]
+        for field in credentials {
+            if document.contains(field) { return .Err("GraphQL の「$field」は、認証情報なので使えません。") }
+        }
+        // By the word, before the document is read: GitHub may read it otherwise than gh_graphql.blood, and its
+        // keywords have no other spelling.
+        if !write && (document.contains("mutation") || document.contains("subscription")) {
+            return .Err("GraphQL の mutation は GitHub を変えるので、github.write で使います（github.read の query には、コメントや文字列の中にも「mutation」「subscription」と書けません）。".clone())
+        }
+        let operations = match gh_operations(document) {
+            .Ok(o) => move o
+            .Err(why) => { return .Err("GraphQL の文書を読めません（$why）。") }
+        }
+        for o in operations {
+            match o {
+                .Query => {}
+                .Mutation => if !write { return .Err("GraphQL の mutation は GitHub を変えるので、github.write で使います。".clone()) }
+                .Subscription => { return .Err("GraphQL の subscription は使えません。".clone()) }
+            }
+        }
+    }
+    .Ok(move files)
+}
+
+/// A name of GraphQL: neither gh's nested keys (`a[b]`) nor another way to write "query".
+priv fn gh_name(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    if b.is_empty() { return false }
+    if !((b[0] >= 'a' && b[0] <= 'z') || (b[0] >= 'A' && b[0] <= 'Z') || b[0] == '_') { return false }
+    for c in b {
+        if !(gh_alnum(c) || c == '_') { return false }
+    }
+    true
+}
+
+/// A key of the body of a REST request: `labels[]`, `config[url]`.
+priv fn gh_nested(key: str) -> bool {
+    let cut: Option<u64> = try key.find("[")
+    let at = match cut { .Some(c) => c, .None => { return false } }
+    if !key.ends_with("]") || at + 1 > key.len() - 1 { return false }
+    let first = key[0..at].clone()
+    let rest = key[(at + 1)..(key.len() - 1)].clone()
+    if !gh_name(first) { return false }
+    for k in rest.split("][") {
+        if !(k.is_empty() || gh_name(k)) { return false }
+    }
+    true
+}
+
+/// A path of the REST API, with its query, of those a component may use (gh_listed). gh sends a URL ("://") wherever
+/// it says, fills in placeholders, and takes one "/" at the start away; anything but plain characters is refused, and so
+/// are the parts that would make the path another one ("..", "//"), encoded too.
+priv fn gh_rest_path(write: bool, endpoint: str) -> Result<(), str> {
+    let head = "API の path「${gh_shown(endpoint)}」は使えません。"
+    if endpoint.contains("://") { return .Err("${head}github.com の API の path だけを、「repos/OWNER/REPO/…」の形で渡してください。") }
+    if gh_placeholder(endpoint) { return .Err("${head}「{owner}」「:repo」などの置き換えは使えません。") }
+    let extra = std.bytes.of_str("-._~%/?&=,+@:")
+    for b in std.bytes.of_str(endpoint) {
+        let plain = gh_alnum(b)
+        for e in extra {
+            if e == b { plain = true }
+        }
+        if !plain { return .Err("${head}ほかの文字は、「%」の形（URL エンコード）で書いてください。") }
+    }
+    let parts = match gh_parts(endpoint) {
+        .Some(p) => move p
+        .None => { return .Err("${head}「%」の形が正しくないか、使えない文字があります。") }
+    }
+    for p in parts {
+        for q in p.split("/") {
+            if q == "" || q == "." || q == ".." { return .Err("${head}「//」「.」「..」のある path は使えません。") }
+        }
+    }
+    if parts.len() > 0 && gasho.config.lower(parts[0]) == "graphql" { return .Err("${head}GraphQL は、「graphql」と書いてください。") }
+    if !gh_listed(write, parts) { return .Err("${head}使えるのは、Gasho.Daemon の docs/wasm-plugins.md にある path だけです。") }
+    .Ok(())
+}
+
+/// The paths a component may read or change, with all that is under them. The rest of the API also has what a login can
+/// be made of: `repos/O/R` has a token to clone a private repository, others have webhooks, keys, runners' tokens.
+priv fn gh_listed(write: bool, parts: Vec<str>) -> bool {
+    let n = parts.len()
+    if n == 0 { return false }
+    let first = parts[0].clone()
+    if !write {
+        if n == 1 && (first == "user" || first == "rate_limit") { return true }
+        if n >= 2 && first == "user" && parts[1] == "packages" { return true }
+        if n >= 3 && (first == "orgs" || first == "users") && parts[2] == "packages" { return gh_plain_name(parts[1]) }
+    }
+    if first != "repos" || n < 4 { return false }
+    let what = parts[3].clone()
+    let listed = if write {
+        what == "issues" || what == "labels" || what == "milestones" || what == "pulls"
+    } else if what == "actions" {
+        n >= 5 && (parts[4] == "runs" || parts[4] == "jobs" || parts[4] == "workflows")
+    } else {
+        what == "assignees" || what == "branches" || what == "commits" || what == "compare" || what == "issues" || what == "labels" || what == "milestones" || what == "pulls"
+    }
+    listed && gh_plain_name(parts[1]) && gh_plain_name(parts[2])
+}
+
+/// The parts of a path between its "/", each decoded once (`%40o%2Fpkg` is one part: "@o/pkg"), without its query. None
+/// when one is not a text, or would still be another one when decoded again, or read by what takes "\\" for "/".
+priv fn gh_parts(endpoint: str) -> Option<Vec<str>> {
+    let cut: Option<u64> = try endpoint.find("?")
+    let path = match cut { .Some(c) => endpoint[0..c].clone(), .None => endpoint.clone() }
+    if path.starts_with("/") { path = path[1..path.len()].clone() }
+    let out: Vec<str> = []
+    for p in path.split("/") {
+        let bytes = gh_decoded(p)
+        let text: Result<str, std.Malformed> = try std.text.from_utf8_slice(bytes.view_of())
+        let part = match text {
+            .Ok(t) => t.clone()
+            .Err(_) => { return .None }
+        }
+        for ch in part.chars() {
+            let c: u32 = ch
+            if c == 37 || c == 92 || gh_is_control(c) { return .None }
+        }
+        out.push(move part)
+    }
+    .Some(move out)
+}
+
+priv fn gh_hex(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// `%41` as "A".
+priv fn gh_decoded(part: str) -> Vec<u8> {
+    let b = std.bytes.of_str(part)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '%' && i + 2 < b.len() {
+            if gh_hex(b[i + 1]) is .Some(high) {
+                if gh_hex(b[i + 2]) is .Some(low) {
+                    out.push(high * 16 + low)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        out.push(b[i])
+        i += 1
+    }
+    out
+}

@@ -1,0 +1,316 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// The images attached on GitHub (github.read-attachment, with the permission "github.read") (attachments.rs). One that
+/// anyone may read is GitHub's redirect to it without a token: none, the app shows it by its URL. Any other is read with
+/// gh's token, which goes to github.com alone, once, and to nobody else: the redirect that answers it is followed
+/// without it. No error and no log has the token, what gh said, or where the redirect leads (an address signed for a few
+/// minutes). A URL always shows the same image, so what was read is kept for the next asks.
+///
+/// The reading is in steps, as gasho.github.Proxy's: att_begin (on the main thread) says what to do; att_open and
+/// att_signed (on a thread: they wait) read; att_finished keeps the answer. gh's token is asked of the Proxy in between
+/// (att_token_ask), so that it is as old as Rust's at most.
+namespace gasho.plugins
+
+/// The most an image may be, in bytes: GitHub takes images of 10 MB at most.
+pub const ATT_IMAGE_BYTES: u64 = 8388608u64
+/// How much of images is kept, and of how many URLs what is known.
+pub const ATT_KEEP_BYTES: u64 = 33554432u64
+pub const ATT_KEEP_COUNT: u64 = 2000u64
+/// How long an image anyone can read, or one that could not be read, is not read again (ns).
+pub const ATT_OPEN_FOR_NS: u64 = 3600000000000u64
+pub const ATT_FAILED_FOR_NS: u64 = 60000000000u64
+/// How long reading an image may take, in all (ms).
+pub const ATT_TIMEOUT_MS: u64 = 20000u64
+/// How old gh's token may be.
+pub const ATT_TOKEN_MAX_AGE_SECONDS: i64 = 600i64
+/// How many redirects are followed to the image.
+pub const ATT_REDIRECTS: u64 = 3u64
+
+pub const ATT_NOT_AN_ATTACHMENT: str = "読める画像の URL は、https://github.com/user-attachments/assets/<uuid> の形だけです。"
+pub const ATT_NOT_AN_IMAGE: str = "GitHub の添付が、画像ではありません。"
+pub const ATT_TOO_LARGE: str = "GitHub の画像が 8 MB より大きいので、読めません。"
+pub const ATT_NOT_HTTPS: str = "GitHub が、画像を https でない場所に送りました。"
+pub const ATT_NO_TOKEN: str = "この画像を読むには、working server の gh で github.com にログインする必要があります。"
+pub const ATT_NOT_READ: str = "GitHub の画像を読めませんでした。"
+
+/// What a server answered: a redirect's body is not read.
+pub struct AttReply {
+    pub status: u16
+    pub location: Option<str> = .None
+    pub media_type: Option<str> = .None
+    pub body: Vec<u8> = []
+}
+
+/// An image attached on GitHub (wasm-host core.rs GithubImage).
+pub struct AttImage {
+    pub media_type: str
+    pub data: Vec<u8>
+}
+
+/// Asks a server for `url`, following no redirect, with `token` as GitHub takes it. Its error is for the person.
+pub service AttWeb {
+    fn get(url: str, token: Option<str>, timeout_ms: u64) -> Result<AttReply, str>
+}
+
+/// The Web over HTTP(S); `https_only` always, but for the tests.
+pub layer AttWeb.Http(https_only: bool): AttWeb needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } {
+    fn get(url: str, token: Option<str>, timeout_ms: u64) -> Result<AttReply, str> {
+        att_http_get(https_only, url, token, timeout_ms)
+    }
+}
+
+priv fn att_http_get(https_only: bool, url: str, token: Option<str>, timeout_ms: u64) -> Result<AttReply, str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, gasho.native.Native, gasho.c.C } {
+    if https_only && !url.starts_with("https://") { return .Err(ATT_NOT_READ.clone()) }
+    let headers: Vec<gasho.http.Header> = [gasho.http.Header { name: "User-Agent".clone(), value: "gasho-daemon/${gasho.daemon.DAEMON_VERSION}" }]
+    if token is .Some(t) {
+        // HeaderValue::from_str takes no control characters.
+        for b in std.bytes.of_str(t) {
+            if (b < 32 && b != '\t') || b == 127 { return .Err(ATT_NO_TOKEN.clone()) }
+        }
+        headers.push(gasho.http.Header { name: "Authorization".clone(), value: "token $t" })
+    }
+    let request = gasho.http.Request { url: url.clone(), headers: move headers, timeout_ms: timeout_ms, max_redirects: 0u64, max_body: ATT_IMAGE_BYTES }
+    // Not the client's own words, which may have the URL.
+    match try { gasho.http.request(request)? } {
+        .Ok(res) => .Ok(AttReply { status: res.status, location: res.header("location"), media_type: res.header("content-type"), body: if res.status == 200 { res.body.clone() } else { Vec.new() } })
+        .Err(e) => .Err(if e.message.contains("larger than") { ATT_TOO_LARGE.clone() } else { ATT_NOT_READ.clone() })
+    }
+}
+
+priv fn att_is_redirect(status: u16) -> bool {
+    status >= 300 && status < 400
+}
+
+priv fn att_refused(status: u16) -> str {
+    "GitHub がこの画像を返しませんでした（HTTP $status）。"
+}
+
+/// Whether `url` is an image's attached on GitHub.
+pub fn att_is_attachment(url: str) -> bool {
+    let prefix = "https://github.com/user-attachments/assets/"
+    if !url.starts_with(prefix) { return false }
+    let id = url[prefix.len()..url.len()].clone()
+    let parts = id.split("-")
+    let want: Vec<u64> = [8, 4, 4, 4, 12]
+    if parts.len() != 5 { return false }
+    for i in 0..parts.len() {
+        if parts[i].len() != want[i] { return false }
+        for b in std.bytes.of_str(parts[i]) {
+            if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false }
+        }
+    }
+    true
+}
+
+/// "image/png" of a content-type, when it is an image's.
+pub fn att_image_type(content_type: Option<str>) -> Option<str> {
+    let given = match content_type {
+        .Some(t) => t.clone()
+        .None => { return .None }
+    }
+    let first = given.split(";")[0].clone()
+    let t = gasho.config.lower(first.trim())
+    if !t.starts_with("image/") { return .None }
+    let kind = t[6..t.len()].clone()
+    if kind.is_empty() { return .None }
+    for b in std.bytes.of_str(kind) {
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '+' || b == '-') { return .None }
+    }
+    .Some(move t)
+}
+
+/// An image, or none when anyone may read it.
+pub enum AttAnswer {
+    Image(AttImage)
+    Open
+    Failed(str)
+}
+
+pub fn att_copy(a: AttAnswer) -> AttAnswer {
+    match a {
+        .Image(i) => .Image(AttImage { media_type: i.media_type.clone(), data: i.data.clone() })
+        .Open => .Open
+        .Failed(e) => .Failed(e.clone())
+    }
+}
+
+priv struct AttKept {
+    url: str
+    answer: AttAnswer
+    /// Until when it is not read again (std.sys.Clock's ns); an image, always.
+    until: Option<u64>
+}
+
+priv fn att_bytes(a: AttAnswer) -> u64 {
+    match a {
+        .Image(i) => i.data.len()
+        _ => 0u64
+    }
+}
+
+/// What is known of the images, and which are being read.
+pub struct Attachments {
+    /// The least used first.
+    kept: Vec<AttKept>
+    bytes: u64
+    reading: Set<str>
+}
+
+pub fn att_new() -> Attachments {
+    Attachments { kept: Vec.new(), bytes: 0u64, reading: Set.new() }
+}
+
+priv fn att_forget(mut a: Attachments, url: str) -> Option<AttKept> {
+    for i in 0..a.kept.len() {
+        if a.kept[i].url == url {
+            let k = match try a.kept.remove(i) {
+                .Ok(k) => move k
+                .Err(_) => { return .None }
+            }
+            a.bytes -= att_bytes(k.answer)
+            return .Some(move k)
+        }
+    }
+    .None
+}
+
+priv fn att_put(mut a: Attachments, move k: AttKept) {
+    let _ = att_forget(mut a, k.url)
+    a.bytes += att_bytes(k.answer)
+    a.kept.push(move k)
+    while a.kept.len() > 1 && (a.bytes > ATT_KEEP_BYTES || a.kept.len() > ATT_KEEP_COUNT) {
+        let oldest = a.kept[0].url.clone()
+        let _ = att_forget(mut a, oldest)
+    }
+}
+
+/// What is known of `url` at `now`, which is used now.
+pub fn att_known(mut a: Attachments, url: str, now: u64) -> Option<AttAnswer> {
+    let k = match att_forget(mut a, url) {
+        .Some(k) => move k
+        .None => { return .None }
+    }
+    if k.until is .Some(t) {
+        if t <= now { return .None }
+    }
+    let answer = att_copy(k.answer)
+    att_put(mut a, move k)
+    .Some(move answer)
+}
+
+/// Keeps the answer for `url`.
+pub fn att_keep(mut a: Attachments, url: str, answer: AttAnswer, now: u64) {
+    let until: Option<u64> = match answer {
+        .Image(_) => .None
+        .Open => .Some(now + ATT_OPEN_FOR_NS)
+        .Failed(_) => .Some(now + ATT_FAILED_FOR_NS)
+    }
+    att_put(mut a, AttKept { url: url.clone(), answer: att_copy(answer), until: until })
+}
+
+/// What a read of `url` does first.
+pub enum AttStep {
+    /// The answer, from what is kept, or why the URL is not read.
+    Done(AttAnswer)
+    /// The same URL is being read: its answer (att_finished) is this one's too.
+    Wait
+    /// Read it: att_open.
+    Fetch
+}
+
+pub fn att_begin(mut a: Attachments, url: str, now: u64) -> AttStep {
+    if !att_is_attachment(url) { return .Done(.Failed(ATT_NOT_AN_ATTACHMENT.clone())) }
+    if att_known(mut a, url, now) is .Some(answer) { return .Done(att_copy(answer)) }
+    if a.reading.contains(url) { return .Wait }
+    let _ = a.reading.insert(url.clone())
+    .Fetch
+}
+
+/// The read of `url` ended with `answer`.
+pub fn att_finished(mut a: Attachments, url: str, answer: AttAnswer, now: u64) {
+    att_keep(mut a, url, answer, now)
+    let _ = a.reading.remove(url)
+}
+
+/// When a read that starts now must have ended (std.sys.Clock's ns).
+pub fn att_deadline(now: u64) -> u64 {
+    now + ATT_TIMEOUT_MS * 1000000u64
+}
+
+priv fn att_ask_web(url: str, token: Option<str>, until: u64) -> Result<AttReply, str> needs { AttWeb, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if until <= now { return .Err(ATT_NOT_READ.clone()) }
+    let left = (until - now) / 1000000u64
+    AttWeb.get(url, token, if left == 0 { 1u64 } else { left })
+}
+
+/// What the read without a token says.
+pub enum AttOpen {
+    Done(AttAnswer)
+    /// Only those signed in see it: ask for gh's token (att_token_ask), then att_signed.
+    NeedToken
+}
+
+pub fn att_open(url: str, until: u64) -> AttOpen needs { AttWeb, std.sys.Clock } {
+    match att_ask_web(url, .None, until) {
+        .Ok(open) => {
+            if att_is_redirect(open.status) {
+                .Done(.Open)
+            } else if open.status != 404 {
+                .Done(.Failed(att_refused(open.status)))
+            } else {
+                .NeedToken
+            }
+        }
+        .Err(e) => .Done(.Failed(e.clone()))
+    }
+}
+
+/// The ask for gh's token, of gasho.github.Proxy.
+pub fn att_token_ask() -> gasho.github.Ask {
+    gasho.github.Ask { args: ["auth".clone(), "token".clone(), "--hostname".clone(), "github.com".clone()], max_age_seconds: .Some(ATT_TOKEN_MAX_AGE_SECONDS), timeout_ms: .Some(ATT_TIMEOUT_MS.to_i64()) }
+}
+
+/// The token of what gh answered; ATT_NO_TOKEN says nothing of what gh said.
+pub fn att_token_of(answer: Result<gasho.github.ExecOutput, gasho.github.ExecError>) -> Result<str, str> {
+    match answer {
+        .Ok(o) => {
+            let token = o.stdout.trim()
+            if token.is_empty() { .Err(ATT_NO_TOKEN.clone()) } else { .Ok(move token) }
+        }
+        .Err(_) => .Err(ATT_NO_TOKEN.clone())
+    }
+}
+
+pub fn att_signed(url: str, token: Result<str, str>, until: u64) -> AttAnswer needs { AttWeb, std.sys.Clock } {
+    let token = match token {
+        .Ok(t) => t.clone()
+        .Err(e) => { return .Failed(e.clone()) }
+    }
+    let reply = match att_ask_web(url, .Some(move token), until) {
+        .Ok(r) => move r
+        .Err(e) => { return .Failed(e.clone()) }
+    }
+    if !att_is_redirect(reply.status) { return .Failed(att_refused(reply.status)) }
+    for _ in 0..ATT_REDIRECTS {
+        let to = match reply.location {
+            .Some(t) => t.clone()
+            .None => { return .Failed(att_refused(reply.status)) }
+        }
+        if !to.starts_with("https://") { return .Failed(ATT_NOT_HTTPS.clone()) }
+        reply = match att_ask_web(to, .None, until) {
+            .Ok(r) => move r
+            .Err(e) => { return .Failed(e.clone()) }
+        }
+        if !att_is_redirect(reply.status) { break }
+    }
+    if reply.status != 200 { return .Failed(att_refused(reply.status)) }
+    let media_type = match att_image_type(reply.media_type) {
+        .Some(t) => t.clone()
+        .None => { return .Failed(ATT_NOT_AN_IMAGE.clone()) }
+    }
+    if reply.body.len() > ATT_IMAGE_BYTES { return .Failed(ATT_TOO_LARGE.clone()) }
+    .Image(AttImage { media_type: move media_type, data: reply.body.clone() })
+}

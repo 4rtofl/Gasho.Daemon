@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.plugins
+
+priv fn env_of(names: Vec<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for n in names { out.push((n.clone(), "1".clone())) }
+    out
+}
+
+// Rust: only_the_variables_of_the_list_are_given
+test "only the variables of the list are given" {
+    assert run_refused_name(env_of(["GIT_OPTIONAL_LOCKS", "LC_ALL", "LANG", "NO_COLOR"])) == .None
+    let names: Vec<str> = ["PATH", "LD_PRELOAD", "GIT_SSH_COMMAND", "lang", "LANG ", "", "LC_CTYPE", "GH_HOST"]
+    for name in names {
+        assert run_refused_name(env_of(["LANG", name.clone()])) == .Some(name.clone())
+    }
+}
+
+// Rust: a_program_is_looked_for_in_the_absolute_folders_of_path
+test "a program is looked for in the absolute folders of PATH" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-run-")?
+        defer dir.close() catch { _ => {} }
+        let top = gasho.fsx.canonical(dir.path())?
+        let a = "$top/a"
+        let b = "$top/b"
+        std.sys.Fs.create_dir(a)?
+        std.sys.Fs.create_dir(b)?
+        gasho.testhost.write_program("$b/tool", "#!/bin/sh\n")
+        // Not one that runs.
+        std.sys.write_text("$a/tool", "")?
+        let path = ".::bin:$a:$b"
+        assert run_find_program("tool", .Some(path.clone())) == .Some("$b/tool")
+        assert run_find_program("none", .Some(path.clone())) == .None
+        assert run_find_program("", .Some(path.clone())) == .None
+        assert run_find_program("tool", .None) == .None
+        let relative = gasho.util.relative(gasho.util.current_dir(), b)
+        assert run_find_program("tool", .Some(relative.clone())) == .None
+        // What GASHO_CLAUDE_BIN names stays what runs.
+        assert run_find_program("/opt/claude", .None) == .Some("/opt/claude".clone())
+        let found = run_find_program("bin/claude", .None)
+        match found {
+            .Some(f) => assert f.starts_with("/")
+            .None => assert false
+        }
+    }
+}
+
+// Rust: a_command_gets_only_the_absolute_folders_of_path
+test "a command gets only the absolute folders of PATH" {
+    assert run_absolute_path(.Some("/a:/b c".clone())) == .Some("/a:/b c".clone())
+    assert run_absolute_path(.Some(":/a::.:bin:../x:/b:".clone())) == .Some("/a:/b".clone())
+    // An empty PATH would be the folder it runs in.
+    assert run_absolute_path(.Some("".clone())) == .None
+    assert run_absolute_path(.Some(".:bin".clone())) == .None
+    assert run_absolute_path(.None) == .None
+}
+
+// Rust: a_folder_is_allowed_by_where_it_leads
+test "a folder is allowed by where it leads" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-folder-")?
+        defer dir.close() catch { _ => {} }
+        let top = gasho.fsx.canonical(dir.path())?
+        let data = "$top/data"
+        let outside = "$top/outside"
+        let session = "$top/session"
+        gasho.fsx.make_dirs("$data/work", 0o700u32)?
+        gasho.fsx.make_dirs(outside, 0o700u32)?
+        gasho.fsx.make_dirs("$session/inner", 0o700u32)?
+        std.os.symlink(outside, "$data/escape")?
+        std.os.symlink(data, "$top/to-data")?
+        std.os.symlink(session, "$top/to-session")?
+        std.sys.write_text("$data/file", "")?
+        let roots: Vec<str> = ["$top/to-data", "$top/none"]
+        let exact: Vec<str> = ["$top/to-session"]
+        assert run_folder(data, roots, exact) == .Some(data.clone())
+        assert run_folder("$data/work", roots, exact) == .Some("$data/work")
+        assert run_folder("$top/to-data/work/../work", roots, exact) == .Some("$data/work")
+        assert run_folder(session, roots, exact) == .Some(session.clone())
+        let refused: Vec<str> = [outside.clone(), "$data/../outside", "$data/escape", "$data/none", "$data/file", "$top/none", "$session/inner", top.clone(), "data", ""]
+        for r in refused {
+            assert run_folder(r, roots, exact) == .None
+        }
+    }
+}

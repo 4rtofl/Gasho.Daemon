@@ -1,0 +1,61 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What the hosts ask of the system beyond std: what a descriptor is, whose a folder is, and the memory used.
+
+namespace gasho.wasm
+
+pub shareable extern service Sys {
+    fn unix_stream(fd: i32) -> i64 = "gn_unix_stream"
+    fn os_error_len(code: i32) -> u64 = "gn_os_error"
+    fn owner_mode(path: [u8]) -> i64 = "gn_owner_mode"
+    fn max_rss() -> u64 = "gn_max_rss"
+    fn file_size(path: [u8]) -> i64 = "gn_file_size"
+    fn temp_dir(prefix: [u8]) -> i64 = "gn_temp_dir"
+    fn result_copy(mut out: [u8]) -> u64 = "gn_result_copy"
+}
+
+/// An errno as Rust's io::Error shows it.
+pub fn os_error(code: i32) -> str needs { Sys } {
+    let n = Sys.os_error_len(code)
+    let out = Vec.filled<u8>(n, 0)
+    let _ = Sys.result_copy(mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+/// A new folder `<prefix>XXXXXX` that only this user can enter.
+pub fn new_temp_dir(prefix: str) -> str needs { Sys } fails { gasho.wasm.Fail } {
+    let n = Sys.temp_dir(std.bytes.of_str(prefix))
+    if n < 0 { fail gasho.wasm.Fail { message: os_error((-n).to_i32()) } }
+    let out = Vec.filled<u8>(n.to_u64(), 0)
+    let _ = Sys.result_copy(mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+/// Makes a folder (and its parents) that only this user can enter.
+pub fn make_private_dir(dir: str) needs { std.sys.Fs, gasho.c.C, std.mem.Arena } fails { gasho.wasm.Fail } {
+    match try gasho.fsx.make_dirs(dir, 448u32) {
+        .Ok(_) => {}
+        .Err(e) => { fail gasho.wasm.Fail { message: "$dir: $e" } }
+    }
+}
+
+/// The folder of the compiled code: taken only when it is this user's, and made private if others could enter it.
+pub fn private_cache_dir(dir: str) needs { Sys, std.sys.Fs, gasho.c.C, std.mem.Arena } fails { gasho.wasm.Fail } {
+    make_private_dir(dir)?
+    let m = Sys.owner_mode(std.bytes.of_str(dir))
+    if m < 0 { fail gasho.wasm.Fail { message: "$dir: ${os_error((-m).to_i32())}" } }
+    let uid = m / 4294967296
+    let mode = m % 4294967296
+    if uid.to_u64() != gasho.c.C.getuid().to_u64() {
+        fail gasho.wasm.Fail { message: "$dir: この利用者のフォルダーではありません。" }
+    }
+    if (mode & 63) != 0 {
+        let p = match try std.ffi.CStr.from_str(dir) {
+            .Ok(p) => p
+            .Err(_) => { fail gasho.wasm.Fail { message: "$dir: bad path" } }
+        }
+        if gasho.c.C.chmod(p, 448u32) != 0 { fail gasho.wasm.Fail { message: "$dir: cannot change its mode" } }
+    }
+}

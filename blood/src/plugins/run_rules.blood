@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+/// What process.run and process.spawn may be given besides the command's name and its arguments: which program a name
+/// is, which folder it runs in, and which variables it gets (run_rules.rs, 4rtofl/Gasho.Epic#1338).
+namespace gasho.plugins
+
+/// The variables a component may give a command: how it writes its output, nothing that says what it runs or reads. The
+/// rest of its environment is gasho-daemon's own.
+pub const RUN_ENV: [str; 4] = ["GIT_OPTIONAL_LOCKS", "LC_ALL", "LANG", "NO_COLOR"]
+
+/// The first name of `env` (name, value) that is not one of RUN_ENV.
+pub fn run_refused_name(env: Vec<(str, str)>) -> Option<str> {
+    for i in 0..env.len() {
+        let (k, _) = env[i]
+        let known = false
+        for n in RUN_ENV {
+            if n == k { known = true }
+        }
+        if !known { return .Some(k.clone()) }
+    }
+    .None
+}
+
+/// The file that runs for `program` (PartHost::program), as an absolute path: a name is looked for on `path` (PATH, of
+/// gasho-daemon) in the absolute folders alone, as a relative one would be a folder of where the command runs, which the
+/// component may write to. None when there is none.
+pub fn run_find_program(program: str, path: Option<str>) -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    // GASHO_CLAUDE_BIN and the like may be paths.
+    if program.contains("/") { return .Some(gasho.util.resolve(program)) }
+    if program.is_empty() { return .None }
+    let folders = match run_absolute_path(path) {
+        .Some(p) => p.clone()
+        .None => { return .None }
+    }
+    for d in folders.split(":") {
+        let file = gasho.util.join(d, program)
+        if run_is_file(file) && run_executable(file) { return .Some(move file) }
+    }
+    .None
+}
+
+priv fn run_is_file(file: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) {
+        .Ok(s) => s.kind == .File
+        .Err(_) => false
+    }
+}
+
+/// install::executable: access(2) with X_OK.
+priv fn run_executable(file: str) -> bool needs { gasho.c.C, std.mem.Arena } {
+    let c = std.ffi.CStr.from_str(file) catch { _ => { return false } }
+    gasho.c.C.access(c, 1i32) == 0
+}
+
+/// `path` (PATH) with its absolute folders alone, for a command too: what it looks for by a name (`#!/usr/bin/env node`)
+/// is not in the folder it runs in. None when there is none: an empty PATH would be that folder.
+pub fn run_absolute_path(path: Option<str>) -> Option<str> {
+    let given = match path {
+        .Some(p) => p.clone()
+        .None => { return .None }
+    }
+    let folders: Vec<str> = []
+    for d in given.split(":") {
+        if d.starts_with("/") { folders.push(d.clone()) }
+    }
+    if folders.is_empty() { return .None }
+    .Some(std.text.join(folders, ":"))
+}
+
+/// `cwd` without symbolic links and "..", when it is a folder that is one of `exact`, or one of `roots` or in one: these
+/// are read in the same way.
+pub fn run_folder(cwd: str, roots: Vec<str>, exact: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    if !cwd.starts_with("/") { return .None }
+    let real = match try gasho.fsx.canonical(cwd) {
+        .Ok(r) => r.clone()
+        .Err(_) => { return .None }
+    }
+    let is_dir = match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(real)) {
+        .Ok(s) => s.kind == .Dir
+        .Err(_) => false
+    }
+    if !is_dir { return .None }
+    for r in roots {
+        match try gasho.fsx.canonical(r) {
+            .Ok(root) => if gasho.util.is_inside(real, root) { return .Some(move real) }
+            .Err(_) => {}
+        }
+    }
+    for e in exact {
+        match try gasho.fsx.canonical(e) {
+            .Ok(one) => if real == one { return .Some(move real) }
+            .Err(_) => {}
+        }
+    }
+    .None
+}

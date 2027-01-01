@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.plugins
+
+/// (what of `arg` was kept, the text of the copy, the copy), "" for the copy's path when refused.
+priv fn given(data_dir: str, arg: str) -> Result<(str, str, str), str> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let slash: Option<u64> = try arg.find("/")
+    let start = slash ?? arg.len()
+    let args: Vec<str> = ["comment".clone(), arg.clone()]
+    let files: Vec<GhFile> = [GhFile { index: 1u64, start: start }]
+    match data_copied(data_dir, args, files) {
+        .Ok(c) => {
+            assert c.args[0] == "comment"
+            let copy = c.copies[0].clone()
+            let full = c.args[1].clone()
+            let text = gasho.fsx.read_text(full[start..full.len()].clone()) ?? "".clone()
+            data_remove(c.copies)
+            assert !gasho.fsx.exists(copy)
+            .Ok((full[0..start].clone(), move text, move copy))
+        }
+        .Err(e) => .Err(e.clone())
+    }
+}
+
+// Rust: a_file_of_the_data_dir_is_given_as_a_copy
+test "a file of the data-dir is given as a copy" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-data-")?
+        defer dir.close() catch { _ => {} }
+        let data = "${dir.path()}/data"
+        gasho.fsx.make_dirs("$data/tmp", 0o700u32)?
+        std.sys.write_text("$data/tmp/body.md", "本文")?
+        let befores: Vec<str> = ["", "--body-file=", "body=@"]
+        for before in befores {
+            match given(data, "$before$data/tmp/body.md") {
+                .Ok(got) => {
+                    let (kept, text, copy) = got
+                    assert kept == before
+                    assert text == "本文"
+                    assert !copy.starts_with(data)
+                }
+                .Err(e) => {
+                    assert e == ""
+                }
+            }
+        }
+    }
+}
+
+// Rust: nothing_outside_the_data_dir_is_given
+test "nothing outside the data-dir is given" {
+    provide { std.sys.Host, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-data-")?
+        defer dir.close() catch { _ => {} }
+        let top = dir.path().clone()
+        let data = "$top/data"
+        gasho.fsx.make_dirs("$data/folder", 0o700u32)?
+        let secret = "$top/secret"
+        std.sys.write_text(secret, "secret")?
+        std.os.symlink(secret, "$data/link")?
+        std.os.symlink(top, "$data/up")?
+        let large = std.bytes.Bytes.new()
+        for _ in 0u64..(DATA_MAX_TEXT + 1) { large.push_byte('a') }
+        std.sys.Fs.write("$data/large", std.slice.to_vec(large.view_of()))?
+        let made = try { gasho.proc.run("mkfifo".clone(), ["$data/fifo"], gasho.proc.Run {})? }
+        assert made.is_ok()
+        let args: Vec<str> = [secret.clone(), "$data/../secret", "$data/link", "$data/up/secret", "$data/folder", "$data/fifo", "$data/none", "$data/large", "${data}2/secret", data.clone(), "-", "body.md"]
+        for arg in args {
+            match given(data, arg) {
+                .Ok(_) => {
+                    assert arg == ""
+                }
+                .Err(e) => {
+                    assert e.starts_with("このプラグインは、gh に「")
+                }
+            }
+        }
+    }
+}

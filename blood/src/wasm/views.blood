@@ -92,8 +92,8 @@ enum Step {
 pub enum Outcome {
     /// render or contributions: the tree as the part gave it, or why not.
     Tree { token: u64, tree: gasho.json.Value, error: Option<Trap> }
-    /// handle or contribution-event: Some(message) is the plugin's error.
-    Handled { token: u64, failed: Option<str>, error: Option<Trap> }
+    /// handle or contribution-event: Some is the plugin's plugin-error variant.
+    Handled { token: u64, failed: Option<gasho.json.Value>, error: Option<Trap> }
 }
 
 pub struct Views {
@@ -314,17 +314,8 @@ pub fn Views.close(mut v: Views, mut k: Calls, instance: str) needs { Shim } {
     v.let_go(mut k, serial)
 }
 
-priv fn handled_of(ok: gasho.json.Value) -> Option<str> {
-    match ok.get("err") {
-        .Some(e) => {
-            let message = match e.get("val") {
-                .Some(.Str(s)) => s.clone()
-                _ => e.str_at("tag") ?? "".clone()
-            }
-            .Some(message)
-        }
-        .None => .None
-    }
+priv fn handled_of(ok: gasho.json.Value) -> Option<gasho.json.Value> {
+    ok.get("err")
 }
 
 /// Takes the answer of a call: false when it was not one of the views'. What came of it goes to `out`.
@@ -370,7 +361,7 @@ pub fn Views.done(mut v: Views, mut k: Calls, call: u64, ok: gasho.json.Value, e
             v.finish(mut k, serial)
         }
         .Handle { serial, token } => {
-            let failed: Option<str> = if error is .None { handled_of(ok) } else { Option.None }
+            let failed: Option<gasho.json.Value> = if error is .None { handled_of(ok) } else { Option.None }
             let e = trap_option(error)
             out.push(Outcome.Handled { token: token, failed: move failed, error: move e })
             v.finish(mut k, serial)
@@ -380,7 +371,7 @@ pub fn Views.done(mut v: Views, mut k: Calls, call: u64, ok: gasho.json.Value, e
             out.push(Outcome.Tree { token: token, tree: ok.clone(), error: move e })
         }
         .ContributionEvent { token } => {
-            let failed: Option<str> = if error is .None { handled_of(ok) } else { Option.None }
+            let failed: Option<gasho.json.Value> = if error is .None { handled_of(ok) } else { Option.None }
             let e = trap_option(error)
             out.push(Outcome.Handled { token: token, failed: move failed, error: move e })
         }

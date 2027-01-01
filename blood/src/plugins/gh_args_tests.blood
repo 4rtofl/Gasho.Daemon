@@ -1,0 +1,517 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.plugins
+
+/// The refusal of `a`; the test fails when it is allowed.
+priv fn why(kind: GhKind, a: Vec<str>) -> str needs { gasho.c.C } {
+    match gh_check(kind, a) {
+        .Err(e) => e.clone()
+        .Ok(_) => "ALLOWED: ${std.text.join(a, " ")}"
+    }
+}
+
+priv fn refused_in(kind: GhKind, a: Vec<str>) -> bool needs { gasho.c.C } {
+    !why(kind, a).starts_with("ALLOWED")
+}
+
+priv fn allowed_with_no_file(kind: GhKind, a: Vec<str>) -> bool needs { gasho.c.C } {
+    match gh_check(kind, a) {
+        .Ok(f) => f.is_empty()
+        .Err(_) => false
+    }
+}
+
+priv fn files_are(a: Vec<str>, want: Vec<(u64, u64)>) -> bool needs { gasho.c.C } {
+    match gh_check(.Write, a) {
+        .Ok(f) => {
+            if f.len() != want.len() { return false }
+            for i in 0..f.len() {
+                let (x, y) = want[i]
+                if f[i].index != x || f[i].start != y { return false }
+            }
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+priv fn read_why(a: Vec<str>) -> str needs { gasho.c.C } { why(.Read, a) }
+
+priv fn write_why(a: Vec<str>) -> str needs { gasho.c.C } { why(.Write, a) }
+
+/// `pre`, then `more`.
+priv fn join_args(pre: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let out = pre.clone()
+    for m in more { out.push(m.clone()) }
+    out
+}
+
+// Rust: what_the_plugins_give_gh_is_allowed
+test "what the plugins give gh is allowed" {
+    provide { gasho.c.C } {
+        let read = gh_table_read()
+        let write = gh_table_write()
+        for r in read {
+            assert allowed_with_no_file(.Read, r.args)
+        }
+        for r in write {
+            let named: u64 = 0
+            for a in r.args {
+                if a.contains("DATA_DIR") { named += 1 }
+            }
+            match gh_check(.Write, r.args) {
+                .Ok(files) => {
+                    assert files.len() == named
+                    for f in files {
+                        let a = r.args[f.index].clone()
+                        assert a[f.start..a.len()].clone() == "DATA_DIR/body.md"
+                    }
+                }
+                .Err(e) => {
+                    assert false
+                }
+            }
+        }
+        assert read.len() > 60 && write.len() > 40
+    }
+}
+
+// Rust: what_changes_github_is_refused_in_read
+test "what changes GitHub is refused in read" {
+    provide { gasho.c.C } {
+        for r in gh_table_write() {
+            assert refused_in(.Read, r.args)
+        }
+        assert read_why(["issue", "close", "1", "--repo", "o/r"]).contains("github.write")
+        assert write_why(["issue", "view", "1", "--repo", "o/r"]).contains("github.read")
+        let cases: Vec<Vec<str>> = [
+            // A field alone makes a POST of it.
+            ["api", "repos/o/r/labels", "-f", "name=x"],
+            ["api", "repos/o/r/labels", "-fname=x"],
+            ["api", "repos/o/r/labels", "-F", "name=x"],
+            ["api", "repos/o/r/labels", "--field=name=x"],
+            ["api", "repos/o/r/labels", "--raw-field", "name=x"],
+            ["api", "-X", "POST", "repos/o/r/labels"],
+            ["api", "-XPOST", "repos/o/r/labels"],
+            ["api", "-X=POST", "repos/o/r/labels"],
+            ["api", "--method", "DELETE", "repos/o/r"],
+            ["api", "--method=PATCH", "repos/o/r"],
+            ["api", "--input", "x.json", "repos/o/r/labels"],
+            ["api", "--input=-", "repos/o/r/labels"],
+            ["api", "/graphql"],
+            ["api", "%67raphql"],
+        ]
+        for a in cases {
+            assert refused_in(.Read, a)
+        }
+    }
+}
+
+// Rust: what_is_not_listed_is_refused
+test "what is not listed is refused" {
+    provide { gasho.c.C } {
+        let repo: Vec<str> = ["--repo", "o/r"]
+        let none: Vec<str> = []
+        let cases: Vec<Vec<str>> = [
+            [""], none.clone(), ["pr"],
+            ["auth", "token", "--hostname", "github.com"], ["auth", "status"], ["alias", "set", "x", "y"],
+            ["extension", "install", "o/gh-x"], ["config", "get", "git_protocol"], ["secret", "list"],
+            ["repo", "delete", "o/r"], ["repo", "clone", "o/r"], ["pr", "checkout", "1"], ["pr", "diff", "1"],
+            ["run", "download", "1"], ["workflow", "run", "x"], ["gist", "list"], ["my-alias", "1"],
+            // An alias of gh's own, another case, and flags before the subcommand.
+            ["pr", "ls"], ["PR", "list"], ["--repo", "o/r", "pr", "list"], ["pr", "--repo", "o/r", "list"],
+            ["-R", "o/r", "issue", "close", "1"], ["--", "pr", "list"], ["pr list"], ["api"],
+            ["--hostname=x", "api", "user"],
+        ]
+        for a in cases {
+            assert refused_in(.Read, a)
+            assert refused_in(.Write, a)
+        }
+        let mores: Vec<Vec<str>> = [
+            ["--web"], ["-w"], ["-dw"], ["-wR", "o/r"], ["--template", "{{.}}"], ["--template={{.}}"], ["-t", "{{.}}"],
+            ["-t{{.}}"], ["--hostname", "x"], ["--help"], ["-h"], ["--rep", "o/r"], ["--Repo", "o/r"],
+            ["---repo", "o/r"], ["--=x"], ["-é"], ["--", "x"], ["--"], ["-"], ["x"], ["a\u{0}b"], ["--limit"],
+            ["--limit", "x"], ["--limit=-1"], ["--draft=maybe"], ["--json", "number;x"], ["--json="],
+        ]
+        for more in mores {
+            let a = join_args(join_args(["pr", "list"], repo), more)
+            assert refused_in(.Read, a)
+        }
+        let views: Vec<Vec<str>> = [["issue", "view", "1", "--web"], ["issue", "view", "1", "-cw"], ["pr", "checks", "1", "--watch"], ["run", "view", "1", "--web"]]
+        for a in views {
+            assert refused_in(.Read, join_args(a, repo))
+        }
+        let writes: Vec<Vec<str>> = [
+            ["pr", "merge", "1", "--squash", "--admin"], ["pr", "comment", "1", "--web"],
+            ["issue", "comment", "1", "--editor"], ["issue", "comment", "1", "-e"], ["issue", "delete", "1", "--yes"],
+            ["pr", "create", "--fill"], ["pr", "review", "1", "--approve"],
+        ]
+        for a in writes {
+            assert refused_in(.Write, join_args(a, repo))
+        }
+        let apis: Vec<Vec<str>> = [
+            ["api", "user", "--paginate"], ["api", "user", "--include"], ["api", "user", "-i"],
+            ["api", "user", "--verbose"], ["api", "user", "--cache", "1h"], ["api", "user", "-H", "Accept: x"],
+            ["api", "user", "--header=Authorization: x"], ["api", "user", "--preview", "x"],
+            ["api", "user", "--silent"], ["api", "user", "emails"],
+        ]
+        for a in apis {
+            assert refused_in(.Read, a)
+        }
+        assert read_why(["pr", "list", "--repo", "o/r", "--web"]) == "このプラグインは、gh の「pr list」をこの引数では使えません。オプション「--web」は使えません（使えるのは、Gasho.Daemon の docs/wasm-plugins.md にあるものだけです）。"
+    }
+}
+
+// Rust: flags_are_read_as_gh_reads_them
+test "flags are read as gh reads them" {
+    provide { gasho.c.C } {
+        let good: Vec<Vec<str>> = [
+            ["pr", "list", "-R", "o/r", "-L", "5", "-s", "all"],
+            ["pr", "list", "-Ro/r", "-L5", "-s=all"],
+            ["pr", "list", "-R=o/r", "-dL5"],
+            ["pr", "list", "--draft=false", "--repo=github.com/o/r"],
+            ["pr", "list", "--repo", "o/r", "--search", "--web"],
+            ["pr", "list", "--repo", "o/r", "-S--web"],
+            ["pr", "view", "--repo", "o/r", "1", "-c"],
+            ["run", "list", "-R", "o/r", "-w", "ci.yml"],
+            ["api", "user", "-q", ".login"],
+            ["api", "repos/o/r/labels", "--jq", ".[].environments"],
+            ["api", "/repos/o/r/compare/main...o:feat"],
+        ]
+        for a in good {
+            assert allowed_with_no_file(.Read, a)
+        }
+        // The value of --search here is "--repo": o/r is an argument of its own, and there is no --repo.
+        assert refused_in(.Read, ["pr", "list", "--search", "--repo", "o/r"])
+        assert refused_in(.Read, ["pr", "list", "--repo", "o/r", "--search"])
+        assert files_are(["pr", "edit", "1", "-Ro/r", "-F/d/a", "-t", "t"], [(4u64, 2u64)])
+        assert files_are(["pr", "edit", "1", "-Ro/r", "-F=/d/a"], [(4u64, 3u64)])
+        assert files_are(["pr", "edit", "1", "-Ro/r", "--body-file", "/d/a"], [(5u64, 0u64)])
+        assert files_are(["api", "-XPOST", "repos/o/r/labels", "-Fdescription=@/d/a", "-flabels[]=x", "-fa[b][]=y"], [(3u64, 15u64)])
+    }
+}
+
+// Rust: another_host_is_refused
+test "another host is refused" {
+    provide { gasho.c.C } {
+        let repos: Vec<str> = ["example.com/o/r", "https://github.com/o/r", "https://example.com/o/r", "git@example.com:o/r", "github.com/github.com/o/r", "GITHUB.example/o/r", "o", "o/", "/r", "o/..", "o/r/", "", "{owner}/{repo}"]
+        for repo in repos {
+            assert read_why(["pr", "list", "--repo", repo.clone()]).contains("github.com")
+            assert refused_in(.Read, ["pr", "list", "-R$repo"])
+            assert refused_in(.Read, ["pr", "list", "--repo", "o/r", "--repo=$repo"])
+            assert refused_in(.Write, ["issue", "transfer", "1", repo.clone(), "--repo", "o/r"])
+            assert refused_in(.Write, ["pr", "ready", "1", "-R", repo.clone()])
+        }
+        // Without --repo, gh asks git in the folder gasho-daemon runs in.
+        assert read_why(["pr", "list"]).contains("--repo")
+        let numbers: Vec<str> = ["https://example.com/o/r/pull/1", "#1", "feat/x", "", "1 ", "-1"]
+        for number in numbers {
+            assert refused_in(.Read, ["pr", "view", number.clone(), "--repo", "o/r"])
+            assert refused_in(.Read, ["run", "view", number.clone(), "--repo", "o/r"])
+            assert refused_in(.Write, ["pr", "close", number.clone(), "--repo", "o/r"])
+        }
+        assert refused_in(.Read, ["pr", "view", "--repo", "o/r"])
+        assert refused_in(.Write, ["issue", "close", "1", "2", "--repo", "o/r"])
+        assert refused_in(.Read, ["repo", "list", "example.com/o"])
+        assert refused_in(.Read, ["repo", "list"])
+        let paths: Vec<str> = ["https://example.com/x", "https://api.github.com/user", "http://localhost/x", "//example.com/x", "", "/", "repos//r", "repos/o/r/../../../graphql", "repos/o/r/%2e%2E/x", "./user", "repos/{owner}/{repo}", "repos/:owner/:repo/pulls", "repos/o/r/branches/:branch", "repos/o/r issues", "repos/o/r#x", "repos\\o\\r", "repos/o/é"]
+        for path in paths {
+            assert refused_in(.Read, ["api", path.clone()])
+            assert refused_in(.Write, ["api", "--method", "POST", path.clone()])
+        }
+        assert refused_in(.Read, ["api", "--hostname", "example.com", "user"])
+        assert refused_in(.Read, ["api", "--hostname=github.com", "user"])
+        assert refused_in(.Write, ["api", "--method", "POST", "--hostname=example.com", "user/repos"])
+    }
+}
+
+// Rust: files_stdin_and_the_environment_are_refused
+test "files, stdin and the environment are refused" {
+    provide { gasho.c.C } {
+        let query = "query=query($$x: String) { viewer { login } }"
+        let values: Vec<str> = ["x=@/etc/passwd", "x=@-", "x=@", "x={owner}", "x=:branch"]
+        for value in values {
+            assert refused_in(.Read, ["api", "graphql", "-f", query.clone(), "-F", value.clone()])
+        }
+        assert refused_in(.Read, ["api", "graphql", "-F", "query=@query.graphql"])
+        assert refused_in(.Write, ["api", "graphql", "-F", "query=@query.graphql"])
+        assert refused_in(.Write, ["api", "graphql", "-F", "query=query { viewer { login } }"])
+        assert refused_in(.Write, ["api", "--method", "POST", "--input", "x", "repos/o/r/labels"])
+        assert refused_in(.Write, ["api", "--method", "POST", "repos/o/r/labels", "-F", "x={branch}"])
+        let programs: Vec<str> = ["env", "env.HOME", "$$ENV", "$$ENV.PATH", ".[] | env", "\"\\(env)\"", "$$ENV|keys", "import \"x\" as x; .", "include \"x\"; ."]
+        for program in programs {
+            assert read_why(["api", "user", "--jq", program.clone()]).contains("--jq")
+            assert refused_in(.Read, ["api", "user", "-q$program"])
+            assert refused_in(.Read, ["pr", "list", "--repo", "o/r", "--json", "number", "--jq=$program"])
+            assert refused_in(.Write, ["api", "--method", "POST", "repos/o/r/labels", "--jq", program.clone()])
+        }
+        let paths: Vec<str> = ["user", "repos/o/r"]
+        for path in paths {
+            assert refused_in(.Read, ["api", path.clone(), "--template", "{{.}}"])
+            assert refused_in(.Write, ["api", "--method", "POST", path.clone(), "-t", "{{.}}"])
+        }
+    }
+}
+
+// Rust: a_write_of_the_api_names_its_method_and_plain_fields
+test "a write of the api names its method and plain fields" {
+    provide { gasho.c.C } {
+        assert write_why(["api", "repos/o/r/labels", "-f", "name=x"]).contains("--method")
+        let methods: Vec<str> = ["GET", "HEAD", "post", "", "POST x"]
+        for method in methods {
+            assert refused_in(.Write, ["api", "--method", method.clone(), "repos/o/r/labels"])
+        }
+        let fields: Vec<str> = ["name", "=x", "a b=x", "a[=x", "a]=x", "[a]=x", "a[b]c=x", "a[[b]]=x"]
+        for field in fields {
+            assert refused_in(.Write, ["api", "--method", "POST", "repos/o/r/labels", "-f", field.clone()])
+        }
+    }
+}
+
+priv fn ask(query: str) -> Vec<str> {
+    ["api", "graphql", "-f", "query=$query"]
+}
+
+// Rust: a_graphql_document_is_read_for_its_operations
+test "a GraphQL document is read for its operations" {
+    provide { gasho.c.C } {
+        let queries: Vec<str> = [
+            "{ viewer { login } }",
+            "query { viewer { login } }",
+            "query A($$a: [Int!]! = [1, -2.5e3], $$b: In = {k: \"}\"}) @d(x: {y: 1}) { a }",
+            "query { a(b: \"\\\"} query { x }\") }",
+            "query { ...f } fragment f on Mutation @d { a { x } }",
+            "query A { a }, query B { b }",
+            "query {\r\n\ta # é }\r\n}",
+        ]
+        for query in queries {
+            assert allowed_with_no_file(.Read, ask(query))
+            assert allowed_with_no_file(.Write, ask(query))
+        }
+        let mutations: Vec<str> = [
+            "mutation { x }",
+            "mutation M($$a: ID!) { x(a: $$a) }",
+            "  ,\n mutation{x}",
+            "# query\nmutation { x }",
+            "query A { a } mutation B { x }",
+            "{ a } mutation { x }",
+            "query A { a(b: \"\\\\\") } mutation B { x } # \")",
+            "fragment f on T { a } mutation { x }",
+            // The word alone is refused in github.read, wherever this reads it.
+            "# mutation { x }\nquery { a }",
+            "query { a(b: \"mutation { x }\") }",
+            "query mutation { mutation }",
+        ]
+        for query in mutations {
+            assert why(.Read, ask(query)).contains("github.write")
+            assert allowed_with_no_file(.Write, ask(query))
+        }
+        let subs: Vec<str> = ["# subscription\nquery { a }", "query { a(b: \"subscription\") }"]
+        for query in subs {
+            assert refused_in(.Read, ask(query))
+        }
+        let bad: Vec<str> = [
+            "subscription { x }",
+            "query A { a } subscription B { x }",
+            "",
+            " ",
+            "# query { a }",
+            "query",
+            "query A",
+            "query A B { a }",
+            "query { a",
+            "query { a } }",
+            "query { a ) }",
+            "query ($$a: Int { a } mutation { x }",
+            "query { a(b: \"x) }",
+            "query { a(b: \"x\n\") }",
+            "query { a(b: \"x\\\n\") }",
+            // Where a block string ends is not said the same everywhere: none is taken.
+            "query { a(b: \"\"\"x\"\"\") }",
+            "query { a(b: \"\"\"x) }",
+            "\"\"\"x\"\"\" query { a }",
+            "query { a } # \"\"\"",
+            "query A { a(b: \"\"\"\\\\\"\"\") } mutation B { x } # \"\"\") }",
+            "query A { a(b: \"\"\"x\"\"\"\") } mutation B { x } # \") }",
+            "query { a } # x\rmutation { x }",
+            "\rquery { a }",
+            "\u{feff}query { a }",
+            "query { a } x",
+            "query { a } \"x\"",
+            "QUERY { a }",
+            "fragment f on T { a }",
+            "fragment on on T { a }",
+            "query @ { a }",
+            "query { a } extend type T { a: Int }",
+            "query { a .. b }",
+            "query { a % b }",
+            "@file",
+        ]
+        for query in bad {
+            assert refused_in(.Read, ask(query))
+            assert refused_in(.Write, ask(query))
+        }
+        match gh_operations("query A { a } mutation B { b } subscription C { c } { d }") {
+            .Ok(ops) => {
+                let names = ""
+                for o in ops {
+                    names.push(match o { .Query => "q", .Mutation => "m", .Subscription => "s" })
+                }
+                assert names == "qmsq"
+            }
+            .Err(e) => {
+                assert false
+            }
+        }
+    }
+}
+
+// Rust: a_graphql_request_has_one_query_and_plain_variables
+test "a GraphQL request has one query and plain variables" {
+    provide { gasho.c.C } {
+        let query = "query=query($$a: String) { viewer { login } }"
+        let ok: Vec<str> = ["api", "graphql", "-f", query.clone(), "-f", "a=@x {owner}", "-F", "n=1", "-f", "operationName=A"]
+        assert allowed_with_no_file(.Read, ok)
+        let none: Vec<str> = []
+        let mores: Vec<Vec<str>> = [
+            ["-f", "a=1"],
+            none.clone(),
+            ["-f", query.clone(), "-f", "query=mutation { x }"],
+            ["-f", query.clone(), "-f", "query[]=mutation { x }"],
+            ["-f", query.clone(), "-f", "query[a]=x"],
+            ["-f", query.clone(), "-f", "a=1", "-F", "a=2"],
+            ["-f", query.clone(), "-f", "a"],
+            ["-f", query.clone(), "--method", "GET"],
+            ["-f", query.clone(), "--method", "POST"],
+            ["-f", query.clone(), "graphql"],
+            ["-f", " query=query { a }"],
+        ]
+        for more in mores {
+            let a = join_args(["api", "graphql"], more)
+            assert refused_in(.Read, a)
+            assert refused_in(.Write, a)
+        }
+    }
+}
+
+// Rust: a_mutation_behind_a_string_that_ends_elsewhere_is_refused
+test "a mutation behind a string that ends elsewhere is refused" {
+    provide { gasho.c.C } {
+        let keywords: Vec<str> = ["mutation", "subscription", "query"]
+        for keyword in keywords {
+            let query = "query=query A { __type(name: \"\"\"\\\"\"\"\"\"\") { name } } $keyword M { x } #\"\"\") { name } }"
+            let none: Vec<str> = []
+            let mores: Vec<Vec<str>> = [none.clone(), ["-f", "operationName=M"]]
+            for more in mores {
+                let a = join_args(["api", "graphql", "-f", query.clone()], more)
+                assert refused_in(.Read, a)
+                assert refused_in(.Write, a)
+            }
+        }
+    }
+}
+
+// Rust: credentials_of_graphql_are_refused
+test "credentials of GraphQL are refused" {
+    provide { gasho.c.C } {
+        let fields: Vec<str> = ["tempCloneToken", "recoveryCodes"]
+        for field in fields {
+            let queries: Vec<str> = [
+                "query=query { repository(owner: \"o\", name: \"r\") { $field } }",
+                "query=query { a: b { x: $field } }",
+                "query=mutation { x { $field } }",
+            ]
+            for query in queries {
+                assert refused_in(.Read, ["api", "graphql", "-f", query.clone()])
+                assert write_why(["api", "graphql", "-f", query.clone()]).contains(field)
+            }
+        }
+    }
+}
+
+// Rust: only_the_listed_paths_of_the_api_are_allowed
+test "only the listed paths of the api are allowed" {
+    provide { gasho.c.C } {
+        let reads: Vec<str> = ["user", "/user", "rate_limit", "user/packages?package_type=npm", "orgs/o/packages", "users/o/packages/npm/%40o%2Fpkg/versions", "repos/o/r/assignees", "repos/o/r/branches/feat%2Fx", "repos/o/r/commits?sha=x", "repos/o/r/compare/main...o:feat%2Fx", "repos/o/r/issues/1/comments", "repos/o/r/labels", "repos/o/r/milestones", "repos/o/r/pulls/1/files", "repos/o/r/actions/runs/1/jobs", "repos/o/r/actions/jobs/1/logs", "repos/o/r/actions/workflows", "%72epos/o/r/%69ssues"]
+        for path in reads {
+            assert allowed_with_no_file(.Read, ["api", path.clone()])
+        }
+        let refused: Vec<str> = [
+            "repos/o/r", "repos/o/r?x=issues", "repos/o", "repos", "repos/o/r/hooks", "repos/o/r/keys", "repos/o/r/actions",
+            "repos/o/r/actions/variables", "repos/o/r/actions/secrets", "repos/o/r/actions/runners", "repos/o/r/secret-scanning/alerts",
+            "repos/o/r/environments", "repos/o/r/contents/x", "repos/o/r/Issues", "repos/o/r/issues2", "repositories/1", "user/keys",
+            "user/emails", "user/repos", "users/o", "orgs/o", "orgs/o/hooks", "orgs//packages", "orgs/o%2Fx/packages", "rate_limit/x",
+            "notifications", "gists", "applications/x/token",
+            // What is encoded counts as what it is.
+            "repos%2Fo/r/issues", "repos/o%2Fr/issues", "repos/o/r%2Fhooks/issues", "repos/o/r/issues%2F..%2Fhooks",
+            "repos/o/r/issues/..%2Fhooks", "repos/o/r/issues/x%2F..%2F..%2Fhooks", "repos/o/r/issues/%2E%2E/hooks",
+            "repos/o/r/issues/x%2F%2Fy", "repos/o/r/issues/%252E%252E/hooks", "repos/o/r/issues/%5C..%5Chooks",
+            "repos/o/r/issues/%00", "repos/o/r/issues/%zz",
+        ]
+        for path in refused {
+            assert read_why(["api", path.clone()]).contains("path")
+        }
+        let writes: Vec<str> = ["repos/o/r/issues/1", "repos/o/r/labels", "repos/o/r/milestones/1", "repos/o/r/pulls/1/requested_reviewers"]
+        for path in writes {
+            assert allowed_with_no_file(.Write, ["api", "--method", "POST", path.clone()])
+        }
+        let bad: Vec<str> = [
+            "repos/o/r", "repos/o/r/keys", "repos/o/r/hooks", "repos/o/r/collaborators/x", "repos/o/r/actions/runners/registration-token",
+            "repos/o/r/actions/runs/1", "repos/o/r/branches/main/protection", "repos/o/r/assignees", "repos/o/r/git/refs", "repos/o/r/merges",
+            "user", "user/repos", "user/packages/npm/x", "orgs/o/packages/npm/x", "orgs/o/repos",
+        ]
+        let methods: Vec<str> = ["POST", "PATCH", "PUT", "DELETE"]
+        for path in bad {
+            for method in methods {
+                assert write_why(["api", "--method", method.clone(), path.clone()]).contains("path")
+            }
+        }
+    }
+}
+
+priv fn same(a: Vec<str>, repo: str) -> str {
+    match gh_same_repository(a, repo) {
+        .Ok(_) => "".clone()
+        .Err(e) => e.clone()
+    }
+}
+
+// Rust: a_write_names_the_repository_it_changes
+test "a write names the repository it changes" {
+    provide { gasho.c.C } {
+        let good: Vec<Vec<str>> = [
+            ["issue", "pin", "1", "--repo", "O/r"],
+            ["issue", "pin", "1", "-Ro/R"],
+            ["issue", "pin", "1", "--repo=github.com/o/r"],
+            ["issue", "transfer", "1", "o/other", "--repo", "o/r"],
+            ["api", "--method", "POST", "repos/o/r/labels"],
+            ["api", "--method", "POST", "/repos/%6F/R/labels"],
+            // GraphQL names what it changes by an ID.
+            ["api", "graphql", "-f", "query=mutation { x }"],
+        ]
+        for a in good {
+            assert allowed_with_no_file(.Write, a)
+            assert same(a, "o/r") == ""
+            assert same(a, "O/R") == ""
+        }
+        let other: Vec<Vec<str>> = [
+            ["issue", "pin", "1", "--repo", "o/other"],
+            // gh takes the last one.
+            ["issue", "pin", "1", "--repo", "o/r", "--repo", "o/other"],
+            ["issue", "pin", "1", "--repo", "o/other", "-R", "o/r"],
+            ["issue", "transfer", "1", "o/r", "--repo", "o/other"],
+            ["api", "--method", "POST", "repos/o/other/labels"],
+            ["api", "--method", "POST", "repos/other/r/labels", "-f", "name=repos/o/r"],
+        ]
+        for a in other {
+            assert allowed_with_no_file(.Write, a)
+            assert same(a, "o/r").contains("options.repo")
+        }
+        let repos: Vec<str> = ["", "r", "o/r/x"]
+        for repo in repos {
+            assert same(["issue", "pin", "1", "--repo", "o/r"], repo) != ""
+        }
+    }
+}

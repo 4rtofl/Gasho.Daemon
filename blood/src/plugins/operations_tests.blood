@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.plugins
+
+// The operations log (operations.rs has no tests of its own; these check its rules).
+priv fn told(o: OpsOrigin) -> str {
+    match o.told {
+        .Some(r) => match r { .Some(x) => "told $x", .None => "told".clone() }
+        .None => "not told".clone()
+    }
+}
+
+test "only changes of parts of plugin API 2.2 that are not a write method's are told" {
+    assert told(ops_origin(.None, "2.2")) == "told"
+    assert told(ops_origin(.Some((true, "r1".clone())), "2.3")) == "told r1"
+    assert told(ops_origin(.Some((false, "r1".clone())), "2.3")) == "not told"
+    assert told(ops_origin(.None, "2.1")) == "not told"
+}
+
+test "what was done is told only when it was done, on one line" {
+    let origin = ops_origin(.None, "2.2")
+    let done = gasho.json.object_new()
+    done.set("ok", gasho.json.Value.Bool(true))
+    match ops_finish(ops_note(origin, "p", "a\n  b\u{3000}c "), done) {
+        .Some(told) => {
+            let (line, _) = told
+            assert line == "plugin p: a b c"
+        }
+        .None => assert false
+    }
+    assert ops_finish(ops_note(origin, "p", "x"), ops_no_answer()).is_none()
+    assert ops_no_answer().str_at("error") == .Some(OPS_NO_ANSWER.clone())
+    assert ops_note(ops_origin(.None, "2.1"), "p", "x").is_none()
+    assert ops_in_short("abcdef", 4u64) == "abc…"
+    assert ops_in_short("abcd", 4u64) == "abcd"
+}
+
+test "the summaries of the changes" {
+    assert ops_launched(.Some("  名前 ".clone()), "/w") == "セッションを起動：名前（/w）"
+    assert ops_launched(.Some(" ".clone()), "/w") == "セッションを起動：/w"
+    assert ops_launched(.None, "/w") == "セッションを起動：/w"
+    let s = OpsSession { title: .Some("題".clone()), name: .Some("名".clone()), cwd: "/w".clone() }
+    assert ops_of_session("セッションに送信", "s1", .Some(move s)) == "セッションに送信：題（/w）"
+    assert ops_of_session("セッションを削除", "s1", .None) == "セッションを削除：s1"
+    assert ops_worktree_removed("/t", .Some("main".clone()), .None) == "worktree を削除：/t（main）"
+    assert ops_worktree_removed("/t", .None, .Some("feat".clone())) == "worktree を削除：/t（feat）"
+    assert ops_worktree_removed("/t", .None, .None) == "worktree を削除：/t"
+}

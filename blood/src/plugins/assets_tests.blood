@@ -1,0 +1,180 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The images that the plugins' screens show (4rtofl/Gasho.Daemon#476; the numbers are of its 完了の条件).
+
+namespace gasho.plugins
+
+/// An image of `len` bytes that starts as a PNG does, unlike the others of another `n`.
+priv fn png(n: u8, len: u64) -> Vec<u8> {
+    let b: Vec<u8> = [0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n']
+    b.push(n)
+    while b.len() < len { b.push(0u8) }
+    b
+}
+
+priv fn assets_of(dir: str, plugins: Vec<str>) -> Assets needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    let a = asset_new("$dir/images")
+    asset_only(mut a, plugins)
+    a
+}
+
+priv fn asset_found(a: Assets, plugin: str, name: str) -> bool needs { std.os.Libc, std.sys.Fs } {
+    match asset_read(a, plugin, name, 0i64, 1i64) {
+        .Ok(_) => true
+        .Err(_) => false
+    }
+}
+
+priv fn asset_missing(a: Assets, plugin: str, name: str) -> bool needs { std.os.Libc, std.sys.Fs } {
+    match asset_read(a, plugin, name, 0i64, 10i64) {
+        .Ok(_) => false
+        .Err(e) => e.not_found
+    }
+}
+
+priv fn keep_one(a: Assets, plugin: str, n: u8) -> str needs { std.os.Libc, std.sys.Stdio, std.sys.Clock, std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let image = png(n, 400u64)
+    let name = gasho.files.sha256(image.view_of())
+    asset_keep(a, plugin, name, image.view_of())
+    // The clock of a file's times may be coarse.
+    std.sys.Clock.sleep(std.time.millis(20i64))
+    name
+}
+
+// Rust: an_image_is_read_part_by_part_also_after_gasho_daemon_started_again
+test "an image is read part by part also after gasho-daemon started again" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-asset-")?
+        defer dir.close() catch { _ => {} }
+        let image = png(1u8, 3000u64)
+        let name = gasho.files.sha256(image.view_of())
+        let first = assets_of(dir.path(), ["p"])
+        asset_keep(first, "p", name, image.view_of())
+        let a = assets_of(dir.path(), ["p"])
+        let got: Vec<u8> = []
+        let offsets: Vec<i64> = [0i64, 1000i64, 2000i64, 3000i64]
+        for offset in offsets {
+            match asset_read(a, "p", name, offset, 1000i64) {
+                .Ok(part) => {
+                    assert part.mime == "image/png" && part.size == 3000i64 && part.offset == offset
+                    let bytes: Vec<u8> = try { std.enc.base64_decode_vec(std.bytes.of_str(part.data), .Standard)? } catch { _ => Vec.new() }
+                    for x in bytes { got.push(x) }
+                }
+                .Err(e) => {
+                    assert e.error == ""
+                }
+            }
+        }
+        assert got.len() == 3000u64 && got.view_of() == image.view_of()
+        match asset_read(a, "p", name, 0i64, 0i64) {
+            .Ok(part) => {
+                assert part.size == 3000i64 && part.data == ""
+            }
+            .Err(e) => {
+                assert e.error == ""
+            }
+        }
+    }
+}
+
+// Rust: an_image_of_another_plugin_or_of_no_such_name_is_not_found
+test "an image of another plugin or of no such name is not found" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-asset-")?
+        defer dir.close() catch { _ => {} }
+        let a = assets_of(dir.path(), ["p", "q"])
+        let image = png(1u8, 100u64)
+        let name = gasho.files.sha256(image.view_of())
+        asset_keep(a, "p", name, image.view_of())
+        std.sys.Fs.write("${dir.path()}/secret", image.clone())?
+        let other = gasho.files.sha256(std.bytes.of_str("other"))
+        let upper = std.text.ascii_upper_str(name)
+        let cases: Vec<(str, str)> = [("q".clone(), name.clone()), ("p".clone(), other.clone()), ("p".clone(), upper.clone()), ("p".clone(), "../../secret".clone()), ("p".clone(), "".clone()), ("../images/p".clone(), name.clone()), ("".clone(), name.clone())]
+        for i in 0..cases.len() {
+            let (plugin, what) = cases[i]
+            assert asset_missing(a, plugin, what)
+        }
+        assert asset_found(a, "p", name)
+    }
+}
+
+// Rust: the_images_not_used_for_the_longest_go_first
+test "the images not used for the longest go first" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-asset-")?
+        defer dir.close() catch { _ => {} }
+        let a = asset_with("${dir.path()}/images", 1000u64)
+        asset_only(mut a, ["p", "q"])
+        let of_q = keep_one(a, "q", 1u8)
+        let first = keep_one(a, "p", 1u8)
+        let second = keep_one(a, "p", 2u8)
+        // Used again: the second is now the one not used for the longest.
+        assert asset_found(a, "p", first)
+        std.sys.Clock.sleep(std.time.millis(20i64))
+        let third = keep_one(a, "p", 3u8)
+        assert asset_missing(a, "p", second)
+        assert asset_found(a, "p", first)
+        assert asset_found(a, "p", third)
+        assert asset_found(a, "q", of_q)
+        assert ASSET_MAX_BYTES == 100000000u64
+    }
+}
+
+// Rust: the_images_of_a_plugin_that_was_removed_go
+test "the images of a plugin that was removed go" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-asset-")?
+        defer dir.close() catch { _ => {} }
+        let a = assets_of(dir.path(), ["p", "q"])
+        let image = png(1u8, 100u64)
+        let name = gasho.files.sha256(image.view_of())
+        asset_keep(a, "p", name, image.view_of())
+        asset_keep(a, "q", name, image.view_of())
+        asset_only(mut a, ["q"])
+        asset_keep(a, "p", name, image.view_of())
+        assert !gasho.fsx.exists("${dir.path()}/images/p")
+        asset_only(mut a, ["p", "q"])
+        assert asset_missing(a, "p", name)
+        assert asset_found(a, "q", name)
+    }
+}
+
+// Rust: only_the_images_a_browser_shows_safely_are_given
+test "only the images a browser shows safely are given" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Stdio.Null, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-asset-")?
+        defer dir.close() catch { _ => {} }
+        let a = assets_of(dir.path(), ["p"])
+        let images: Vec<(str, Vec<u8>)> = [
+            ("image/png".clone(), png(1u8, 20u64)),
+            ("image/jpeg".clone(), [0xff, 0xd8, 0xff, 0xe0, ' ', 'j', 'p', 'e', 'g']),
+            ("image/gif".clone(), std.slice.to_vec(std.bytes.of_str("GIF89a gif"))),
+            ("image/gif".clone(), std.slice.to_vec(std.bytes.of_str("GIF87a gif"))),
+            ("image/webp".clone(), std.slice.to_vec(std.bytes.of_str("RIFF\u{10}\u{0}\u{0}\u{0}WEBPVP8 "))),
+        ]
+        for i in 0..images.len() {
+            let (mime, image) = images[i]
+            let name = gasho.files.sha256(image.view_of())
+            asset_keep(a, "p", name, image.view_of())
+            match asset_read(a, "p", name, 0i64, 10i64) {
+                .Ok(part) => {
+                    assert part.mime == mime
+                }
+                .Err(e) => {
+                    assert e.error == ""
+                }
+            }
+        }
+        let others: Vec<str> = ["<svg xmlns=\"http://www.w3.org/2000/svg\"/>", "<!doctype html>", "RIFF\u{10}\u{0}\u{0}\u{0}WAVEfmt ", ""]
+        for other in others {
+            let bytes = std.bytes.of_str(other)
+            let name = gasho.files.sha256(bytes)
+            asset_keep(a, "p", name, bytes)
+            assert asset_missing(a, "p", name)
+            std.sys.write_text("${dir.path()}/images/p/$name", other)?
+            assert asset_missing(a, "p", name)
+        }
+    }
+}

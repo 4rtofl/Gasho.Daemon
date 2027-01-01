@@ -1,0 +1,174 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The transcripts of Claude Code are those of the tests of ok's turnsOf and readTail (Gasho.Plugins,
+// ok/test/predict.test.ts): the same input gives the same texts.
+
+namespace gasho.plugins
+
+priv fn msg_quote(t: str) -> str {
+    gasho.json.write(gasho.json.text(t))
+}
+
+/// A user's line of a transcript, with `content` as JSON.
+priv fn msg_user(content: str) -> str {
+    let line = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":"
+    "$line$content}}"
+}
+
+priv fn msg_typed(t: str) -> str {
+    msg_user(msg_quote(t))
+}
+
+priv fn msg_assistant(uuid: str, content: str) -> str {
+    "{\"type\":\"assistant\",\"uuid\":\"$uuid\",\"message\":{\"role\":\"assistant\",\"content\":[$content]}}"
+}
+
+priv fn msg_text(t: str) -> str {
+    let q = msg_quote(t)
+    "{\"type\":\"text\",\"text\":$q}"
+}
+
+/// "role: text" of each, joined by "|".
+priv fn msg_texts(l: Vec<gasho.daemon.sessions.Said>) -> str {
+    let out: Vec<str> = []
+    for m in l { out.push("${m.role}: ${m.text}") }
+    std.text.join(out, "|")
+}
+
+// Rust: what_the_person_typed_and_claudes_texts_are_kept_and_the_rest_is_left_out
+test "what the person typed and Claude's texts are kept and the rest is left out" {
+    provide { std.sys.Clock.Live } {
+        let caveat = "{\"type\":\"user\",\"isMeta\":true,\"message\":{\"role\":\"user\",\"content\":\"<local-command-caveat>caveat</local-command-caveat>\"}}"
+        let lines: Vec<str> = [
+            "{\"type\":\"mode\",\"mode\":\"normal\"}",
+            caveat,
+            msg_typed("<command-name>/model</command-name>"),
+            msg_typed("<local-command-stdout>Set model</local-command-stdout>"),
+            msg_typed("テストを足して<system-reminder>secret</system-reminder>"),
+            msg_assistant("r1", "{\"type\":\"thinking\",\"thinking\":\"hmm\"}"),
+            msg_assistant("r2", "{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}"),
+            msg_user("[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"ok\"}]"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"content\":[${msg_text("subagent")}]}}",
+            msg_assistant("r3", msg_text("足しました。")),
+            msg_assistant("r4", msg_text("コミットしますか？")),
+            "not json",
+        ]
+        let said = msg_of_transcript(std.text.join(lines, "\n"))
+        assert msg_texts(said) == "user: テストを足して|assistant: 足しました。\n\nコミットしますか？"
+        assert said[0].id == .None
+        assert said[1].id == .Some("r4".clone())
+    }
+}
+
+priv fn msg_pasted(t: str) -> str {
+    "<pasted_content id=\"7f3a\">\n$t\n</pasted_content id=\"7f3a\">"
+}
+
+// Rust: the_tags_claude_code_puts_around_pasted_text_are_left_out_of_what_the_person_said_only
+test "the tags Claude Code puts around pasted text are left out of what the person said only" {
+    provide { std.sys.Clock.Live } {
+        let quoted = "記録では ${msg_pasted("例")} になります。"
+        let lines: Vec<str> = [
+            msg_typed("直して。\n${msg_pasted("一行目\n二行目")}"),
+            msg_assistant("r1", msg_text(quoted)),
+            // Pasted by the person: not a command's own line.
+            msg_typed(msg_pasted("<bash-input>ls</bash-input>")),
+        ]
+        assert msg_texts(msg_of_transcript(std.text.join(lines, "\n"))) == "user: 直して。\n一行目\n二行目|assistant: $quoted|user: <bash-input>ls</bash-input>"
+    }
+}
+
+priv fn msg_synthetic(error: bool, t: str) -> str {
+    "{\"type\":\"assistant\",\"uuid\":\"s\",\"isApiErrorMessage\":$error,\"message\":{\"model\":\"<synthetic>\",\"role\":\"assistant\",\"content\":[${msg_text(t)}]}}"
+}
+
+// Rust: claude_codes_own_words_on_resuming_are_left_out_and_an_error_of_the_api_is_not
+test "Claude Code's own words on resuming are left out and an error of the API is not" {
+    provide { std.sys.Clock.Live } {
+        let lines: Vec<str> = [
+            msg_typed("直して"),
+            msg_assistant("r1", msg_text("直しました。")),
+            msg_synthetic(false, "No response requested."),
+            msg_typed("もう一度"),
+            msg_synthetic(true, "API Error: 529"),
+        ]
+        assert msg_texts(msg_of_transcript(std.text.join(lines, "\n"))) == "user: 直して|assistant: 直しました。|user: もう一度|assistant: API Error: 529"
+    }
+}
+
+// Rust: a_text_is_whole_however_long_with_the_ends_trimmed_as_javascript_trims_and_with_its_time
+test "a text is whole however long, with the ends trimmed as JavaScript trims and with its time" {
+    provide { std.sys.Clock.Live } {
+        let long = ""
+        for _ in 0..50000 { long.push("あ") }
+        let first = msg_text("\u{feff}\u{3000}$long")
+        let line = "{\"type\":\"user\",\"uuid\":\"u1\",\"timestamp\":\"2026-12-01T09:30:00.123Z\",\"message\":{\"content\":[$first,{\"type\":\"image\"},${msg_text("二つめ\n")}]}}"
+        let said = msg_of_transcript(line)
+        assert msg_texts(said) == "user: $long\n二つめ"
+        assert said[0].at == .Some(1796117400123u64)
+    }
+}
+
+// Rust: half_a_surrogate_pair_in_a_transcript_does_not_lose_the_message
+test "half a surrogate pair in a transcript does not lose the message" {
+    provide { std.sys.Clock.Live } {
+        let line = r#"{"type":"user","message":{"content":"a\ud83d b\ud83d\ude00 c\\ud83d d\udc00"}}"#
+        assert msg_texts(msg_of_transcript(line)) == "user: a\u{fffd} b\u{1f600} c\\ud83d d\u{fffd}"
+    }
+}
+
+// Rust: the_end_of_a_long_transcript_is_read_from_the_start_of_a_line
+test "the end of a long transcript is read from the start of a line" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-msg-")?
+        defer dir.close() catch { _ => {} }
+        let file = "${dir.path()}/t.jsonl"
+        let last = msg_typed("last")
+        let filler = ""
+        for _ in 0..100 { filler.push("x") }
+        std.sys.write_text(file, "$filler\n$last\n")?
+        assert gasho.daemon.sessions.read_tail(file, last.len() + 10)? == "$last\n"
+        assert gasho.daemon.sessions.read_tail(file, gasho.daemon.sessions.TAIL_BYTES)?.split("\n").len() == 3
+        assert gasho.daemon.sessions.TAIL_BYTES == 2097152u64
+    }
+}
+
+priv fn msg_said(role: str, text: str, id: Option<str>, at: Option<u64>) -> gasho.daemon.sessions.Said {
+    gasho.daemon.sessions.Said { id: id.clone(), role: role.clone(), text: text.clone(), at: at }
+}
+
+priv fn msg_all(l: Vec<gasho.daemon.sessions.Said>) -> str {
+    let out: Vec<str> = []
+    for m in l {
+        let id = m.id ?? "-".clone()
+        let at = m.at ?? 0u64
+        out.push("${m.role} ${m.text} $id $at")
+    }
+    std.text.join(out, "|")
+}
+
+priv fn msg_sample() -> Vec<gasho.daemon.sessions.Said> {
+    [
+        msg_said("user", "a", .Some("1".clone()), .Some(1u64)),
+        msg_said("user", " \n", .Some("2".clone()), .Some(2u64)),
+        msg_said("user", "b", .None, .None),
+        msg_said("assistant", "c", .Some("3".clone()), .Some(3u64)),
+        msg_said("assistant", "d", .Some("4".clone()), .Some(4u64)),
+        msg_said("user", "e", .Some("5".clone()), .Some(5u64)),
+    ]
+}
+
+// Rust: texts_of_one_side_in_a_row_are_one_message_and_the_newest_are_kept
+test "texts of one side in a row are one message and the newest are kept" {
+    let all = "user a\n\nb 1 1|assistant c\n\nd 4 4|user e 5 5"
+    assert msg_all(gasho.daemon.sessions.joined(msg_sample())) == all
+    assert msg_texts(msg_newest(gasho.daemon.sessions.joined(msg_sample()), 2u64)) == "assistant: c\n\nd|user: e"
+    assert msg_all(msg_newest(gasho.daemon.sessions.joined(msg_sample()), 9u64)) == all
+    assert msg_newest(gasho.daemon.sessions.joined(msg_sample()), 0u64).is_empty()
+    // sessions.messages gives 50 at most.
+    assert msg_limit(1000u32) == 50u64
+    assert msg_limit(2u32) == 2u64
+    assert msg_limit(0u32) == 0u64
+}
