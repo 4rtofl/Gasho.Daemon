@@ -13,27 +13,9 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { ROOT } from "./native.ts";
+import { job, steps } from "./workflow.ts";
 
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), "utf8");
-
-/** The lines of the job `name` of a workflow, up to the next job. */
-function job(workflow: string, name: string): string[] {
-  const lines = workflow.split("\n");
-  const start = lines.indexOf(`  ${name}:`);
-  assert.ok(start >= 0, `no job ${name}`);
-  const end = lines.findIndex((l, i) => i > start && /^ {2}\S/.test(l));
-  return lines.slice(start, end < 0 ? undefined : end);
-}
-
-/** The steps of a job, each as its lines (from its "- " to the next step's), without comments. */
-function steps(lines: string[]): string[][] {
-  const out: string[][] = [];
-  for (const line of lines) {
-    if (/^ {6}- /.test(line)) out.push([line]);
-    else if (out.length > 0 && !/^\s*#/.test(line)) out[out.length - 1].push(line);
-  }
-  return out;
-}
 
 /** The lines of a step's `run: |`, without their indentation. */
 function run(step: string[]): string[] {
