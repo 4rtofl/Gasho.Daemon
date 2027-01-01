@@ -12,9 +12,13 @@ const json = @import("../base/json.zig");
 const Daemon = @import("../core/daemon.zig").Daemon;
 const hub = @import("../core/hub.zig");
 const protocol = @import("../proto/protocol.zig");
+const AgySessions = @import("agy.zig").AgySessions;
 
 /// This area's state, a field of Daemon. It has its own lock.
-pub const State = struct {};
+pub const State = struct {
+    /// Codex's sessions over codex-acp (daemon.rs's codex_acp): made by this area's daemon side, null without it.
+    codex_acp: ?*AgySessions = null,
+};
 
 pub fn init(d: *Daemon) !void {
     _ = d;

@@ -14,7 +14,7 @@ SPDX-License-Identifier: MPL-2.0
 
 ## unported（呼ばれると panic）
 
-- 設定 codex-acp が on で codex-acp が見つかったときの道（`agents/codex_acp_sessions.zig`。AgySessions は agents の範囲）
+- 設定 codex-acp が on で codex-acp が見つかったときの道のうち、agents の daemon 側が `agents.State.codex_acp`（`agy.CODEX` の AgySessions）を作る所と、accounts の codex-acp で使用量を読む所（`agents/codex_acp_sessions.zig`。呼ぶ側の関数と AgySessions は移した）
 
 ## まだ無いために違うところ
 
@@ -37,7 +37,7 @@ SPDX-License-Identifier: MPL-2.0
 
 ## codex-acp を on にするときの注意
 
-codex-acp が見つかる機械でこの設定を on にすると、起動時のモデル読みが panic して gasho-daemon が落ちる。agents の AgySessions が移るまで on にしない。
+codex-acp が見つかる機械でこの設定を on にすると、起動時のモデル読みが panic して gasho-daemon が落ちる。agents の daemon 側が `agents.State.codex_acp` を作るまで on にしない。
 
 ## 確かめた結果
 
