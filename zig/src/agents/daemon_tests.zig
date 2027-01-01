@@ -105,7 +105,7 @@ const NoTerminals = struct {
 const AGY = "gasho-test-fake-agy";
 const CODEX_ACP = "gasho-test-fake-codex-acp";
 
-const Fixture = struct {
+pub const Fixture = struct {
     arena: std.heap.ArenaAllocator,
     tmp: fs.TempDir,
     dir: []const u8,
@@ -130,12 +130,12 @@ const Fixture = struct {
     requests: u32 = 0,
 
     /// With the setting acp-relay off: agy runs as gasho-daemon's child.
-    fn init(f: *Fixture) !void {
+    pub fn init(f: *Fixture) !void {
         try f.nothingSet();
         try f.set(settings.acp_relay, false);
     }
 
-    fn nothingSet(f: *Fixture) !void {
+    pub fn nothingSet(f: *Fixture) !void {
         var random: [4]u8 = undefined;
         io.random(&random);
         f.* = .{ .arena = .init(gpa), .tmp = undefined, .dir = undefined, .stand = undefined, .fake_launch = undefined, .folder = undefined };
@@ -150,20 +150,20 @@ const Fixture = struct {
         try fs.makeDirs(io, f.folder, 0o700);
     }
 
-    fn set(f: *Fixture, name: []const u8, on: bool) !void {
+    pub fn set(f: *Fixture, name: []const u8, on: bool) !void {
         var why: Why = .{};
         _ = try settings.set(f.a(), io, f.dir, name, on, &why);
     }
 
     /// Qwen Code too: found by a stand-in `qwen`, whose `--acp` is the stand-in for agy.
-    fn withQwen(f: *Fixture) !void {
+    pub fn withQwen(f: *Fixture) !void {
         try f.init();
         f.qwen = try f.path("qwen");
         try util.writeProgram(io, f.qwen, "#!/bin/sh\necho 0.20.1\n");
     }
 
     /// A `codex` that is logged in, whose app-server is a stand-in, and a stand-in for codex-acp (never the real ones).
-    fn withCodex(f: *Fixture) !void {
+    pub fn withCodex(f: *Fixture) !void {
         f.codex = try FakeCodexAcp.create(gpa, io);
         const socket = try f.path("s.sock");
         f.server = try codex_fake.FakeAppServer.start(gpa, io, socket);
@@ -176,19 +176,19 @@ const Fixture = struct {
         try util.writeProgram(io, try f.path(CODEX_ACP), "#!/bin/sh\necho '@agentclientprotocol/codex-acp 2.16.1'\n");
     }
 
-    fn a(f: *Fixture) Allocator {
+    pub fn a(f: *Fixture) Allocator {
         return f.arena.allocator();
     }
 
-    fn path(f: *Fixture, name: []const u8) ![]const u8 {
+    pub fn path(f: *Fixture, name: []const u8) ![]const u8 {
         return std.fmt.allocPrint(f.a(), "{s}/{s}", .{ f.dir, name });
     }
 
-    fn stringify(f: *Fixture, x: anytype) ![]const u8 {
+    pub fn stringify(f: *Fixture, x: anytype) ![]const u8 {
         return json.stringifyAlloc(f.a(), try json.from(f.a(), x));
     }
 
-    fn connect(
+    pub fn connect(
         ctx: *anyopaque,
         bin: []const u8,
         cwd: []const u8,
@@ -197,8 +197,15 @@ const Fixture = struct {
         handler: acp.Handler,
     ) anyerror!?*acp.AcpRpc {
         const f: *Fixture = @ptrCast(@alignCast(ctx));
-        if (std.mem.eql(u8, bin, AGY) or std.mem.eql(u8, bin, f.qwen)) {
-            return try f.stand.connectIn(&f.d.tasks, cwd, args, handler);
+        if (std.mem.eql(u8, bin, AGY) or std.mem.eql(u8, bin, f.agy_bin) or std.mem.eql(u8, bin, f.qwen)) {
+            // The tests see the HOME of an account added from Gasho as one more word.
+            var words: std.ArrayList([]const u8) = .empty;
+            try words.appendSlice(f.a(), args);
+            for (env) |v| {
+                if (std.mem.eql(u8, v.name, "HOME") and std.mem.find(u8, v.value, "/accounts/antigravity/") != null)
+                    try words.append(f.a(), try std.fmt.allocPrint(f.a(), "HOME={s}", .{v.value}));
+            }
+            return try f.stand.connectIn(&f.d.tasks, cwd, words.items, handler);
         }
         const codex = f.codex orelse return null;
         if (!std.mem.endsWith(u8, bin, CODEX_ACP)) return null;
@@ -220,7 +227,7 @@ const Fixture = struct {
     }
 
     /// A daemon whose agy is the stand-in, found as `status`.
-    fn daemon(f: *Fixture, found: ?protocol.AgentStatus) !void {
+    pub fn daemon(f: *Fixture, found: ?protocol.AgentStatus) !void {
         const cfg: config.DaemonConfig = .{
             .hub_url = "ws://127.0.0.1:1",
             .server = null,
@@ -266,6 +273,7 @@ const Fixture = struct {
         l.plugin_dir = try f.path("claude-plugin");
         l.mcp_program = f.mcp_program;
         f.d.session.wiring = try wiring_mod.Wiring.create(l);
+        try f.d.session.wiring.?.startScreens();
         try accounts_area.init(f.d);
         try orchestration_area.init(f.d);
         try codex_area.init(f.d);
@@ -279,25 +287,26 @@ const Fixture = struct {
         c.mutex.unlock(io);
     }
 
-    fn close(f: *Fixture) void {
+    pub fn close(f: *Fixture) void {
         if (!f.running) return;
         f.running = false;
         agents_area.stop(f.d);
         codex_area.stop(f.d);
         repo_area.stop(f.d);
         f.d.session.central.?.stop();
+        if (f.d.control_server) |s| s.stop();
         f.d.tasks.cancel(io);
         f.d.destroy();
     }
 
     /// gasho-daemon ends, and starts again with what it kept.
-    fn restart(f: *Fixture) !void {
+    pub fn restart(f: *Fixture) !void {
         f.close();
         try f.daemon(.available);
         try agents.load(f.d);
     }
 
-    fn deinit(f: *Fixture) void {
+    pub fn deinit(f: *Fixture) void {
         f.close();
         f.fake_launch.deinit();
         if (f.server) |s| s.stop();
@@ -310,7 +319,7 @@ const Fixture = struct {
     }
 
     /// Takes what has been sent to the Gasho server since the last look.
-    fn sentNow(f: *Fixture) !void {
+    pub fn sentNow(f: *Fixture) !void {
         const h = f.d.hub;
         h.mutex.lockUncancelable(io);
         defer h.mutex.unlock(io);
@@ -322,7 +331,7 @@ const Fixture = struct {
     }
 
     /// A message of the Gasho server's, as its JSON.
-    fn onHub(f: *Fixture, value: anytype) !void {
+    pub fn onHub(f: *Fixture, value: anytype) !void {
         const in = try gpa.create(hubs.Incoming);
         in.* = .{ .arena = .init(gpa), .msg = undefined };
         const al = in.arena.allocator();
@@ -334,10 +343,10 @@ const Fixture = struct {
         f.d.onHubMessage(in);
     }
 
-    const Wait = struct {
+    pub const Wait = struct {
         left: u32 = 2000,
 
-        fn tick(w: *Wait, what: []const u8) !void {
+        pub fn tick(w: *Wait, what: []const u8) !void {
             if (w.left == 0) {
                 std.debug.print("timed out waiting: {s}\n", .{what});
                 return error.TestTimeout;
@@ -347,13 +356,13 @@ const Fixture = struct {
         }
     };
 
-    fn until(f: *Fixture, what: []const u8, ctx: anytype, comptime check: fn (*Fixture, @TypeOf(ctx)) anyerror!bool) !void {
+    pub fn until(f: *Fixture, what: []const u8, ctx: anytype, comptime check: fn (*Fixture, @TypeOf(ctx)) anyerror!bool) !void {
         var w: Wait = .{};
         while (!try check(f, ctx)) try w.tick(what);
     }
 
     /// The message of the type `kind` whose `key` is `value`, once one was sent.
-    fn message(f: *Fixture, kind: []const u8, key: []const u8, value: []const u8) !Value {
+    pub fn message(f: *Fixture, kind: []const u8, key: []const u8, value: []const u8) !Value {
         var w: Wait = .{};
         while (true) {
             try f.sentNow();
@@ -368,13 +377,13 @@ const Fixture = struct {
     }
 
     /// Sends `m` and waits for the command.result of its requestId.
-    fn ask(f: *Fixture, m: anytype) !Value {
+    pub fn ask(f: *Fixture, m: anytype) !Value {
         try f.onHub(m);
         const r = try f.message("command.result", "requestId", m.requestId);
         return r.get("result").?;
     }
 
-    fn lastSessions(f: *Fixture) []const Value {
+    pub fn lastSessions(f: *Fixture) []const Value {
         var i = f.seen.items.len;
         while (i > 0) {
             i -= 1;
@@ -384,13 +393,13 @@ const Fixture = struct {
         return &.{};
     }
 
-    fn listed(f: *Fixture, id: []const u8) ?Value {
+    pub fn listed(f: *Fixture, id: []const u8) ?Value {
         for (f.lastSessions()) |s| if (std.mem.eql(u8, str(s, "sessionId"), id)) return s;
         return null;
     }
 
     /// The agents of the last capabilities that told Antigravity, once one did.
-    fn antigravityTold(f: *Fixture) ?Value {
+    pub fn antigravityTold(f: *Fixture) ?Value {
         var i = f.seen.items.len;
         while (i > 0) {
             i -= 1;
@@ -402,65 +411,65 @@ const Fixture = struct {
         return null;
     }
 
-    fn control(f: *Fixture, req: anytype) !Value {
+    pub fn control(f: *Fixture, req: anytype) !Value {
         const al = f.a();
         const v = try json.from(al, req);
         return session_area.onControl(f.d, al, str(v, "op"), v) orelse error.NotTaken;
     }
 
     /// A session of agy (`agent`) started in the folder.
-    fn launch(f: *Fixture, agent: []const u8) ![]const u8 {
+    pub fn launch(f: *Fixture, agent: []const u8) ![]const u8 {
         const r = try f.control(.{ .op = "session.launch", .cwd = f.folder, .agent = agent });
         try ok(r);
         return str(r, "sessionId");
     }
 
-    fn sessionsOf(f: *Fixture) *agy.AgySessions {
+    pub fn sessionsOf(f: *Fixture) *agy.AgySessions {
         return f.d.agents.antigravity.?;
     }
 
-    fn conversation(f: *Fixture, id: []const u8) ?fake_agy.FakeConversation {
+    pub fn conversation(f: *Fixture, id: []const u8) ?fake_agy.FakeConversation {
         return f.stand.conversation(f.a(), id);
     }
 
-    fn said(f: *Fixture, id: []const u8, text: []const u8) bool {
+    pub fn said(f: *Fixture, id: []const u8, text: []const u8) bool {
         const c = f.conversation(id) orelse return false;
         for (c.said.items) |s| if (std.mem.eql(u8, s.role, "user") and std.mem.eql(u8, s.text, text)) return true;
         return false;
     }
 
     /// Sends `text` to the session, and waits until agy has it.
-    fn send(f: *Fixture, id: []const u8, text: []const u8) !void {
+    pub fn send(f: *Fixture, id: []const u8, text: []const u8) !void {
         try ok(try f.control(.{ .op = "session.input", .sessionId = id, .text = text }));
         var w: Wait = .{};
         while (!f.said(id, text)) try w.tick(text);
     }
 
     /// What `gasho-daemon session list --json` says of the sessions.
-    fn controlSessions(f: *Fixture) ![]const Value {
+    pub fn controlSessions(f: *Fixture) ![]const Value {
         const v = try write_side.controlSessions(f.d.session.central.?, f.a());
         return Value.asArray(v) orelse &.{};
     }
 
-    fn controlSession(f: *Fixture, id: []const u8) !Value {
+    pub fn controlSession(f: *Fixture, id: []const u8) !Value {
         for (try f.controlSessions()) |s| if (std.mem.eql(u8, str(s, "sessionId"), id)) return s;
         return error.NotListed;
     }
 
-    fn only(f: *Fixture) protocol.SessionInfo {
+    pub fn only(f: *Fixture) protocol.SessionInfo {
         return f.sessionsOf().sessions(f.a())[0];
     }
 
-    fn status(f: *Fixture) protocol.SessionStatus {
+    pub fn status(f: *Fixture) protocol.SessionStatus {
         return f.only().status;
     }
 
-    fn untilStatus(f: *Fixture, want: protocol.SessionStatus) !void {
+    pub fn untilStatus(f: *Fixture, want: protocol.SessionStatus) !void {
         var w: Wait = .{};
         while (f.status() != want) try w.tick("the status");
     }
 
-    fn untilAsked(f: *Fixture) ![]const u8 {
+    pub fn untilAsked(f: *Fixture) ![]const u8 {
         var w: Wait = .{};
         while (true) {
             if (f.only().permission_requests) |r| if (r.len > 0) return r[0].id;
@@ -468,7 +477,7 @@ const Fixture = struct {
         }
     }
 
-    fn untilListedAsks(f: *Fixture, id: []const u8) !Value {
+    pub fn untilListedAsks(f: *Fixture, id: []const u8) !Value {
         var w: Wait = .{};
         while (true) {
             if ((try f.controlSession(id)).get("asks")) |x| return x;
@@ -476,7 +485,7 @@ const Fixture = struct {
         }
     }
 
-    fn untilNoneRunning(f: *Fixture) !void {
+    pub fn untilNoneRunning(f: *Fixture) !void {
         var w: Wait = .{};
         while (true) {
             f.stand.lock();
@@ -487,13 +496,13 @@ const Fixture = struct {
         }
     }
 
-    fn lastStart(f: *Fixture) fake_agy.Start {
+    pub fn lastStart(f: *Fixture) fake_agy.Start {
         f.stand.lock();
         defer f.stand.unlock();
         return f.stand.world.starts.items[f.stand.world.starts.items.len - 1];
     }
 
-    fn assistantText(f: *Fixture, id: []const u8) ![]const u8 {
+    pub fn assistantText(f: *Fixture, id: []const u8) ![]const u8 {
         var why: Why = .{};
         const all = try said_zig.saidIn(f.d.session.central.?, f.a(), id, 50, &why);
         var out: std.ArrayList(u8) = .empty;
@@ -501,7 +510,7 @@ const Fixture = struct {
         return out.items;
     }
 
-    fn relays(f: *Fixture) !usize {
+    pub fn relays(f: *Fixture) !usize {
         var dir = Io.Dir.cwd().openDir(io, try f.path("acp-relays/antigravity"), .{ .iterate = true }) catch return 0;
         defer dir.close(io);
         var it = dir.iterate();
@@ -512,7 +521,7 @@ const Fixture = struct {
         return n;
     }
 
-    fn entriesOfPage(f: *Fixture, id: []const u8) ![]const Value {
+    pub fn entriesOfPage(f: *Fixture, id: []const u8) ![]const Value {
         f.requests += 1;
         const rid = try std.fmt.allocPrint(f.a(), "page{d}", .{f.requests});
         try f.onHub(.{ .type = "transcript.get", .requestId = rid, .sessionId = id, .limit = 100 });
@@ -520,7 +529,7 @@ const Fixture = struct {
         return m.get("entries").?.array.items;
     }
 
-    fn withType(f: *Fixture, kind: []const u8) ![]const Value {
+    pub fn withType(f: *Fixture, kind: []const u8) ![]const Value {
         try f.sentNow();
         var out: std.ArrayList(Value) = .empty;
         for (f.seen.items) |m| if (std.mem.eql(u8, str(m, "type"), kind)) try out.append(f.a(), m);
@@ -536,29 +545,29 @@ fn writeFile(path: []const u8, text: []const u8) !void {
 const Constant = struct {
     text: []const u8,
 
-    fn call(ctx: ?*anyopaque, arena: Allocator, _: Value, _: *codex_fake.FakeAppServer) codex_fake.Reply {
+    pub fn call(ctx: ?*anyopaque, arena: Allocator, _: Value, _: *codex_fake.FakeAppServer) codex_fake.Reply {
         const c: *Constant = @ptrCast(@alignCast(ctx));
         return .{ .ok = json.parse(arena, c.text) catch @panic("OOM") };
     }
 
-    fn set(f: *Fixture, method: []const u8, text: []const u8) !void {
+    pub fn set(f: *Fixture, method: []const u8, text: []const u8) !void {
         const c = try f.a().create(Constant);
         c.* = .{ .text = text };
         f.server.?.handle(method, .{ .ctx = c, .call = Constant.call });
     }
 };
 
-fn str(v: Value, key: []const u8) []const u8 {
+pub fn str(v: Value, key: []const u8) []const u8 {
     return Value.asString(v.get(key)) orelse "";
 }
 
-fn ok(r: Value) !void {
+pub fn ok(r: Value) !void {
     if (r.get("ok")) |x| if (x == .bool and x.bool) return;
     std.debug.print("not ok: {s}\n", .{str(r, "error")});
     return error.NotOk;
 }
 
-fn expectJson(f: *Fixture, want: []const u8, got: ?Value) !void {
+pub fn expectJson(f: *Fixture, want: []const u8, got: ?Value) !void {
     const parsed = try json.parse(f.a(), want);
     const have = got orelse return error.Missing;
     if (!have.eql(parsed)) {
@@ -566,7 +575,7 @@ fn expectJson(f: *Fixture, want: []const u8, got: ?Value) !void {
     }
 }
 
-fn expectContains(text: []const u8, part: []const u8) !void {
+pub fn expectContains(text: []const u8, part: []const u8) !void {
     if (std.mem.find(u8, text, part) == null) {
         std.debug.print("'{s}' does not contain '{s}'\n", .{ text, part });
         return error.TestExpectedContains;

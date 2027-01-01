@@ -35,7 +35,7 @@ pub const State = struct {
     agy_read: std.atomic.Value(u64) = .init(0),
     qwen_read: std.atomic.Value(u64) = .init(0),
     /// What `agy usage` last told (usage.get with agent antigravity).
-    agy_usage: AgyUsageCache = undefined,
+    agy_usage: AgyUsageCache = .{ .gpa = undefined, .io = undefined },
     /// The tests' stand-ins for the agents' CLIs.
     stand: ?daemon.Stand = null,
 };
@@ -114,6 +114,8 @@ pub fn deinit(d: *Daemon) void {
         if (s.*) |x| x.destroy();
         s.* = null;
     }
+    d.agents.agy_usage.deinit();
+    d.agents.agy_usage = .init(d.gpa, d.io);
 }
 
 /// Adds what this area can do to `capabilities` before they are sent (daemon.rs's emit_capabilities). What it points

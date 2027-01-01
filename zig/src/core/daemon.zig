@@ -558,7 +558,7 @@ pub const Daemon = struct {
 
     // ---- the control socket -----------------------------------------------------------------------------------------
 
-    fn startControl(d: *Daemon) !void {
+    pub fn startControl(d: *Daemon) !void {
         const a = d.arena.allocator();
         const file = try control.controlSocketOf(a, d.cfg.state_dir);
         var why: Why = .{};
@@ -572,7 +572,7 @@ pub const Daemon = struct {
         }
     }
 
-    fn onControl(ctx: *anyopaque, arena: Allocator, req: json.Value) error{ OutOfMemory, Canceled }!json.Value {
+    pub fn onControl(ctx: *anyopaque, arena: Allocator, req: json.Value) error{ OutOfMemory, Canceled }!json.Value {
         const d: *Daemon = @ptrCast(@alignCast(ctx));
         const op = json.Value.asString(req.get("op")) orelse "";
         if (std.mem.eql(u8, op, "daemon.status")) return update_area.controlStatus(d, arena);

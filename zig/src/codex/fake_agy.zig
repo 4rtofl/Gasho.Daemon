@@ -20,6 +20,7 @@ const proc = @import("../base/proc.zig");
 const acp = @import("acp_rpc.zig");
 const AcpRpc = acp.AcpRpc;
 const Outbox = acp.Outbox;
+const mock_agy = @import("../agents/mock/agy.zig");
 
 const Value = json.Value;
 
@@ -158,7 +159,7 @@ pub const World = struct {
     tool: ?Tool = null,
     /// Where a turn whose prompt says "区切り" waits, once it has begun to write (release).
     gate: Notify = .{},
-    /// The processes are the mock of agy's (mock_agents/agy.rs), which is not ported.
+    /// The processes are the mock of agy's (mock/agy.zig), which keeps its conversations in this folder.
     mock: ?[]const u8 = null,
     /// The output of each process started, the latest last (say, end).
     outs: std.ArrayList(*Conn) = .empty,
@@ -429,11 +430,15 @@ pub const FakeAgy = struct {
         const conn = conn: {
             f.lock();
             defer f.unlock();
-            if (f.world.mock != null) @panic("unported: the mock of agy (mock_agents/agy.rs)");
             const conn = f.one(Conn);
             conn.* = .{ .agy = f, .fd = fds[1] };
             const a = f.arena.allocator();
             f.conns.append(a, conn) catch @panic("OOM");
+            if (f.world.mock) |dir| {
+                const store = mock_agy.storeIn(a, dir) catch @panic("OOM");
+                try f.group.concurrent(f.io, mockTask, .{ f, conn.fd, store });
+                return .{ .fd = fds[0] };
+            }
             f.world.started += 1;
             f.world.running += 1;
             f.world.outs.append(a, conn) catch @panic("OOM");
@@ -442,6 +447,13 @@ pub const FakeAgy = struct {
         try f.group.concurrent(f.io, writeTask, .{conn});
         try f.group.concurrent(f.io, readTask, .{conn});
         return .{ .fd = fds[0] };
+    }
+
+    /// A process that is the mock of agy (mock/agy.zig), until its input ends.
+    fn mockTask(f: *FakeAgy, fd: std.c.fd_t, store: @import("../agents/mock/scenario.zig").Store) Io.Cancelable!void {
+        defer _ = std.c.shutdown(fd, std.c.SHUT.WR);
+        const file: Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
+        mock_agy.serve(f.gpa, f.io, file, file, store, false) catch {};
     }
 
     /// Writes until the process ends (its input closed), with what it was doing.

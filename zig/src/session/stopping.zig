@@ -204,7 +204,8 @@ pub fn stopHandedOn(l: *Launched, a: Allocator, id: []const u8) Error!HandedOn {
     const until = util.nowMs() + HANDED_ON_WAIT_MS;
     var status: ?protocol.SessionStatus = null;
     while (true) {
-        const info = try l.c.info(a, id);
+        // The session as it is shown: one of Codex's or over ACP is not among those tracked (info_of).
+        const info = try @import("../system/orchestration_state.zig").infoOf(l.d, a, id);
         const claude: ?i64 = claude: {
             l.lock();
             defer l.unlock();
