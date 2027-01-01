@@ -175,6 +175,12 @@ gasho-daemon は送らない。gasho-hub（Go、4rtofl/Gasho.Hub#103）が作る
 | HubToClient snapshot.sentAt | `events` の INTEGER 列（`now()`。int64 の ms） | Gasho.Hub go/internal/store の SentTimes |
 | DbWriteFailure.since・at | `now()`（int64 の ms） | Gasho.Hub go/internal/relay/writes.go |
 
+## ソフトの導入（4rtofl/Gasho.Epic#2163）
+
+| 型.フィールド | 根拠 | 箇所 |
+|---|---|---|
+| SetupInstall.startedAt | `now_ms()` | daemon/src/daemon/tools.rs |
+
 ## 印を付けなかった `percent` について
 
 `ContextWindow.percent`・`UsageWindow.percent`・`PlanUsageWindow.percent` は、Claude Code の status line と get_usage の値をそのまま入れていて、整数の保証はない（`ContextWindow.percent` のコメントは「a whole number」だが、確かめていない）。f64 のままにしたのは正しい。

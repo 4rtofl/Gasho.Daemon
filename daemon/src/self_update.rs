@@ -672,6 +672,7 @@ fn result(ok: bool, error: Option<String>) -> CommandResult {
         queued: None,
         scheduled_id: None,
         session_id: None,
+        setup_tools: None,
         skills: None,
         trust_warnings: None,
         unapplied: None,

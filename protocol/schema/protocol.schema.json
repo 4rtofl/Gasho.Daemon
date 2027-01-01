@@ -2447,7 +2447,7 @@
         },
         "login": {
           "$ref": "#/definitions/AccountLogin",
-          "description": "account.login.start: the login, with the URL to open."
+          "description": "account.login.start, setup.github.login: the login, with the URL to open."
         },
         "needsTrust": {
           "description": "session.launch without `trust`: Claude Code asked whether to trust the folder, so nothing was started. `trustWarnings`: what Claude Code pointed out about the folder's own settings while asking (as it wrote it, in English), such as permissions the folder allows in advance.",
@@ -2477,6 +2477,13 @@
         "sessionId": {
           "description": "session.launch, session.fork, session.resume, session.handoff (with `to`): the new session. automation.create, automation.chat: the session of the automation's conversation; automation.run: the session started. session.input: whether the input waits for the session to become idle; session.rename: whether `/rename` does.",
           "type": "string"
+        },
+        "setupTools": {
+          "description": "setup.get: every tool. setup.install, setup.git: the one it was about, also when it was refused for what it is.",
+          "items": {
+            "$ref": "#/definitions/SetupTool"
+          },
+          "type": "array"
         },
         "skills": {
           "description": "session.skills: what can be typed after \"/\", by name.",
@@ -2981,6 +2988,10 @@
               "description": "Takes senju and answers screen.result, screen.grant and screen.revoke: the screen tools of its sessions (4rtofl/Gasho.Daemon#343). The Gasho server tells of the Senjus only to a gasho-daemon that says it (or, for an older one, says senju in the betaFeatures it no longer sends).",
               "type": "boolean"
             },
+            "canSetUpTools": {
+              "description": "Answers setup.get, setup.install, setup.git and setup.github.login(.cancel), and sends setup.tool.",
+              "type": "boolean"
+            },
             "canSwitchAccount": {
               "description": "Answers session.switchAccount.",
               "type": "boolean"
@@ -3108,6 +3119,23 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "tool": {
+              "$ref": "#/definitions/SetupTool"
+            },
+            "type": {
+              "const": "setup.tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tool"
           ],
           "type": "object"
         },
@@ -4795,6 +4823,19 @@
       ],
       "type": "object"
     },
+    "GitIdentity": {
+      "additionalProperties": false,
+      "description": "Who Git says made a commit, in the working server's global configuration (`git config --global`).",
+      "properties": {
+        "email": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "GitRef": {
       "additionalProperties": false,
       "description": "A branch or tag that points at a commit.",
@@ -6166,6 +6207,110 @@
           },
           "required": [
             "paths",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "setup.get",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "termsAccepted": {
+              "type": "boolean"
+            },
+            "tool": {
+              "$ref": "#/definitions/SetupToolId"
+            },
+            "type": {
+              "const": "setup.install",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "tool",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "email": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "setup.git",
+              "type": "string"
+            }
+          },
+          "required": [
+            "email",
+            "name",
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "setup.github.login",
+              "type": "string"
+            }
+          },
+          "required": [
+            "requestId",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "loginId": {
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "const": "setup.github.login.cancel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "loginId",
             "requestId",
             "type"
           ],
@@ -14960,6 +15105,97 @@
         "repo"
       ],
       "type": "object"
+    },
+    "SetupInstall": {
+      "additionalProperties": false,
+      "description": "An installation asked for with setup.install, until the tool is installed.",
+      "properties": {
+        "error": {
+          "description": "Why it failed, for the person: only when `state` is \"failed\".",
+          "type": "string"
+        },
+        "startedAt": {
+          "$ref": "#/definitions/Int",
+          "description": "When it was asked for (ms since the epoch, the working server's clock)."
+        },
+        "state": {
+          "$ref": "#/definitions/SetupInstallState"
+        }
+      },
+      "required": [
+        "state",
+        "startedAt"
+      ],
+      "type": "object"
+    },
+    "SetupInstallState": {
+      "description": "How far an installation is. waiting: another one is under way (they go one at a time, since several write the same shell's settings). downloading: its installer, or the program itself, is being fetched. installing: the installer runs. checking: the program installed is asked its version. failed: it ended without it (SetupInstall.error); it can be asked for again.",
+      "enum": [
+        "waiting",
+        "downloading",
+        "installing",
+        "checking",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "SetupTool": {
+      "additionalProperties": false,
+      "description": "A tool on a working server, as setup.get answers and setup.tool tells it. Nothing of it is kept by the Gasho server: a screen asks for it (setup.get) when it opens and when the working server connects again.",
+      "properties": {
+        "canLogin": {
+          "description": "It can be logged in from Gasho: an agent with account.login.start, the GitHub CLI with setup.github.login. Absent for Git and for Qwen Code, which is signed in only from its own screen (`/auth`) or its settings.",
+          "type": "boolean"
+        },
+        "githubLogin": {
+          "$ref": "#/definitions/AccountLogin",
+          "description": "The GitHub CLI: the login under way, or the one that failed (AccountLogin.error) until it is given up."
+        },
+        "id": {
+          "$ref": "#/definitions/SetupToolId"
+        },
+        "identity": {
+          "$ref": "#/definitions/GitIdentity",
+          "description": "Git: what its global configuration has."
+        },
+        "install": {
+          "$ref": "#/definitions/SetupInstall",
+          "description": "The installation under way, or the last one while it failed."
+        },
+        "installed": {
+          "description": "gasho-daemon finds it. An installed one is never installed again.",
+          "type": "boolean"
+        },
+        "login": {
+          "$ref": "#/definitions/AgentStatus",
+          "description": "Whether it is logged in. Of an agent: with its default account, which new sessions use (MachineInfo.accounts has them all; one added with account.login.start is made the default with account.default.set). Of Qwen Code: whether a way to sign in is chosen in its settings. Of the GitHub CLI: to github.com. Absent while it is not installed, and for Git."
+        },
+        "manualCommand": {
+          "description": "It is not installed, and gasho-daemon cannot do it alone: the command the person runs on the working server as its administrator, which installs it (Git) or a program its installer needs. Then ask again.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Its version, when it told it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "installed"
+      ],
+      "type": "object"
+    },
+    "SetupToolId": {
+      "description": "What gasho-daemon installs and logs in on its working server (canSetUpTools, 4rtofl/Gasho.Epic#2163): the agents, Git and the GitHub CLI.",
+      "enum": [
+        "claude",
+        "codex",
+        "antigravity",
+        "qwen",
+        "git",
+        "gh"
+      ],
+      "type": "string"
     },
     "SkillInfo": {
       "additionalProperties": false,
