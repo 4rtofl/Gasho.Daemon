@@ -234,7 +234,7 @@ launch::a_chat_is_never_started_with_claude_in_chrome_or_with_a_profile_this_ver
 launch::with_a_model_and_an_effort_level_claude_code_starts_with_model_before_effort	ported	zig/src/session/launch_test.zig: "with a model and an effort level claude code starts with model before effort"
 launch::a_session_started_with_an_effort_level_has_it_before_the_first_reply_until_the_transcript_records_another	ported	zig/src/session/launch_test.zig: "a session started with an effort level has it before the first reply until the transcript records another"
 launch::a_session_started_without_an_effort_level_has_none_until_the_transcript_or_the_screen_says_one	ported	zig/src/session/launch_test.zig: "a session started without an effort level has none until the transcript or the screen says one"
-launch::codex_is_never_started_with_claude_in_chrome_nor_where_it_is_not_installed	unported	Codex のセッションの起動が移されていない（@panic("unported: launching a session of another agent")。codex の範囲）
+launch::codex_is_never_started_with_claude_in_chrome_nor_where_it_is_not_installed	ported	zig/src/session/launch_test.zig
 launch::a_launch_from_another_session_remembers_it_as_the_parent_by_the_id_it_has_now	ported	zig/src/session/launch_test.zig: "a launch from another session remembers it as the parent by the id it has now"
 launch::a_session_a_reaction_starts_is_marked_and_saved_and_one_it_starts_is_not	ported	zig/src/session/launch_test.zig: "a session a reaction starts is marked and saved and one it starts is not"
 launch::a_launch_from_the_control_socket_starts_with_the_gasho_servers_default_model_and_effort_level	ported	zig/src/session/launch_test.zig: "a launch from the control socket starts with the gasho servers default model and effort level"

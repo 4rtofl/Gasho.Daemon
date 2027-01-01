@@ -46,6 +46,6 @@ SPDX-License-Identifier: MPL-2.0
 
 ## 次の作業が知るべきこと
 
-- `browser.open` のセッション探しは `central.trackedSession` なので Claude のセッションだけ。Rust の `plugin_session` は Codex と ACP も見る。`codex`・`agents` の作業ができたら `area.zig` の `openTask` に足す
+- `browser.open` のセッション探しは、Claude と Codex のセッションを見る。Rust の `plugin_session` は ACP も見るので、`agents` の作業ができたら `area.zig` の `openTask` に足す
 - `codex`・`agents` は、簡略化の指示に `visual/simplify.zig` の `TOLD`・`note`・`noteOf`・`withoutNote` を使う
 - 会話の札は `visual/cards.zig`、文の検査は `visual/check.zig` の `words`

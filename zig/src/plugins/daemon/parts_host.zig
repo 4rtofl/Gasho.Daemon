@@ -433,7 +433,7 @@ fn askCopy(ctx: *anyopaque, arena: Allocator, id: []const u8, prompt: []const u8
 }
 
 const run_vtable: session_run.Host.VTable = .{
-    // Codex and the ACP agents are not ported: gasho-daemon has no session of theirs.
+    // The ACP agents are not ported: gasho-daemon has no session of theirs.
     .codexSession = codexSession,
     .acpSession = noAcp,
     .agyAccount = agyAccount,

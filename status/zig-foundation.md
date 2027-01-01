@@ -58,7 +58,7 @@ panic も出さず、足りないもの：
 
 - まず `zig/ARCHITECTURE.md` を読んでください。特に、panic は daemon 全体を止めること、`zig build` は呼ばれていない関数を
   解析しないこと
-- `codex`・`agents` は、自分のセッション宛ての `session.*` を `onHubMessage` で先に受けます（今は常に false）
+- `codex`・`agents` は、自分のセッション宛ての `session.*` を `onHubMessage` で先に受けます（`agents` は今は常に false）
 - `detectClaude`・`detectCodex` はアカウントの環境を渡していません（既定のログインだけ）。`system` が直します
 - 各ファイルに仮で置いた他の作業の小さな関数があります（`config.zig` の `agy_hooks::default_file` など、`machine.zig` の
   `plan_display_name` など、`hooks.zig` の `command_of` など）。移したら差し替えてください
