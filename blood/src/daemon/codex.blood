@@ -34,11 +34,6 @@ pub struct State {
     /// What the rest of the daemon asks of a session of Codex (launches and inputs from everywhere, and what the control
     /// socket asks), answered where it came from (`flush`).
     pub asked: Vec<Asked>
-    /// The answers that flows wait for (ReplyTo.Flow), and the last ticket given.
-    pub results: Map<str, gasho.proto.CommandResult>
-    pub tickets: u64
-    /// What the daemon asks of a session of Codex without waiting, as last told.
-    pub facts: Map<str, Facts>
     /// The sessions changed: `infos` is read again, and told.
     pub changed: bool
     pub models_changed: bool
@@ -47,36 +42,10 @@ pub struct State {
 }
 
 pub fn new() -> State {
-    State { infos: Vec.new(), models: .None, info: .None, accounts: "".clone(), requests: Vec.new(), asked: Vec.new(), results: Map.new(), tickets: 0, facts: Map.new(), changed: false, models_changed: false, due: Vec.new() }
-}
-
-/// What the orchestration and the others look at in a session of Codex.
-pub struct Facts {
-    /// Whether the orchestration tools it has answer (none: it has none).
-    pub orchestration: Option<bool>
-    pub chat: bool
-    pub access: gasho.managed.Access
-    pub subtask: Option<gasho.managed.Subtask>
-}
-
-pub fn take_ticket(mut s: State) -> u64 {
-    s.tickets += 1
-    s.tickets
-}
-
-pub fn keep_result(mut s: State, ticket: u64, move result: gasho.proto.CommandResult) {
-    let _ = s.results.put("$ticket", move result)
-}
-
-pub fn take_result(mut s: State, ticket: u64) -> Option<gasho.proto.CommandResult> {
-    s.results.shift_remove("$ticket")
+    State { infos: Vec.new(), models: .None, info: .None, accounts: "".clone(), requests: Vec.new(), asked: Vec.new(), changed: false, models_changed: false, due: Vec.new() }
 }
 
 pub enum Asked {
-    /// The folder's past conversations, Claude Code's (`claude`) and Codex's together, the latest first.
-    History { request_id: str, claude_dir: str, folder: str, subfolders: bool, open: Set<str> }
-    /// The sessions `ids` are now the subtasks of `parent` (handing over).
-    SetParent { ids: Vec<str>, parent: gasho.proto.SessionParent }
     Launch { r: gasho.daemon.sessions.LaunchRequest, to: gasho.daemon.sessions.ReplyTo }
     Input { r: gasho.daemon.sessions.SentInput, to: gasho.daemon.sessions.ReplyTo }
     Rename { r: gasho.daemon.sessions.SentRename, to: gasho.daemon.sessions.ReplyTo }
@@ -254,12 +223,6 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
             }
             infos[k].queued_inputs = .Some(move waiting)
         }
-        let facts: Map<str, Facts> = Map.new()
-        for i in infos {
-            let id = i.session_id.clone()
-            let _ = facts.put(id.clone(), Facts { orchestration: c.sessions.orchestration(id), chat: c.sessions.is_chat(id), access: c.sessions.access(id), subtask: c.sessions.subtask(id) })
-        }
-        d.codex.facts = move facts
         d.codex.infos = move infos
         gasho.daemon.sessions.emit_sessions(mut d)
     }
@@ -272,8 +235,6 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
 
 priv fn answer_asked(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, c: Codex, move a: Asked) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move a {
-        .History { request_id, claude_dir, folder, subfolders, open } => run_job(mut d, mut l, c, .History { request_id: request_id.clone(), claude_dir: claude_dir.clone(), folder: folder.clone(), subfolders: subfolders, open: move open })
-        .SetParent { ids, parent } => c.sessions.set_parent(ids, parent)
         .Launch { r, to } => launch(mut d, mut l, c, move r, move to)
         .Input { r, to } => input(mut d, mut l, c, move r, move to)
         .Rename { r, to } => run_job(mut d, mut l, c, .Rename { to: move to, session_id: r.session_id.clone(), name: r.name.clone() })
@@ -520,7 +481,6 @@ enum Work {
     Fork { to: gasho.daemon.sessions.ReplyTo, session_id: str, name: Option<str>, account: Option<str> }
     Resume { to: gasho.daemon.sessions.ReplyTo, thread_id: str, account: Option<str>, folders: gasho.sessions.chat.ChatFolders }
     Hub(gasho.proto.HubToDaemon)
-    History { request_id: str, claude_dir: str, folder: str, subfolders: bool, open: Set<str> }
 }
 
 linear struct Job {
@@ -629,15 +589,6 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             answered(post, move to, move r)
         }
         .Hub(m) => hub_work(post, s, move m)
-        .History { request_id, claude_dir, folder, subfolders, open } => {
-            let claude = gasho.sessions.history.past_conversations(claude_dir, folder, subfolders, open, gasho.sessions.history.HISTORY_LIMIT)
-            let codex: Vec<gasho.proto.PastConversation> = Vec.new()
-            for t in s.history(folder, subfolders, gasho.sessions.history.HISTORY_LIMIT, CODEX_HISTORY_WAIT_MS) {
-                if codex_conversation(t) is .Some(p) { codex.push(move p) }
-            }
-            let found = gasho.sessions.history.merged(move claude, codex, gasho.sessions.history.HISTORY_LIMIT)
-            let _ = gasho.rt.send(post, gasho.daemon.Event.Sessions(gasho.daemon.sessions.Event.History { request_id: request_id.clone(), conversations: move found }), { move e => gasho.daemon.drop_event(move e) })
-        }
     }
 }
 
@@ -695,30 +646,6 @@ priv fn fork_source_name(source: gasho.proto.SessionInfo) -> str {
     let parts = std.text.split(source.cwd, "/")
     let last: str = if parts.is_empty() { "".clone() } else { parts[parts.len() - 1].clone() }
     gasho.managed.fork_name(last)
-}
-
-/// A thread as a past conversation (history.rs codex_conversation).
-priv fn codex_conversation(thread: gasho.json.Value) -> Option<gasho.proto.PastConversation> needs { std.mem.Arena } {
-    let cwd = match thread.str_at("cwd") { .Some(c) => c.clone(), .None => { return .None } }
-    let id = match thread.str_at("id") { .Some(c) => c.clone(), .None => { return .None } }
-    let named: Option<str> = match thread.str_at("name") {
-        .Some(n) => {
-            let t = gasho.js.trim(n.clone())
-            if t.is_empty() { .None } else { .Some(t) }
-        }
-        .None => .None
-    }
-    let title: Option<str> = match move named {
-        .Some(t) => .Some(t)
-        .None => match thread.str_at("preview") {
-            .Some(p) => match gasho.sessions.history.plain(p) {
-                .Some(text) => .Some(gasho.sessions.history.clip_chars(text, 80u64))
-                .None => .None
-            }
-            .None => .None
-        }
-    }
-    .Some(gasho.proto.PastConversation { agent: .Some(gasho.proto.AgentKind.Codex), cwd: move cwd, last_activity_at: match thread.get("updatedAt") { .Some(v) => v.as_i64() ?? 0i64, .None => 0i64 } * 1000i64, session_id: move id, title: move title })
 }
 
 // ---- Codex itself -------------------------------------------------------------------------------------------------

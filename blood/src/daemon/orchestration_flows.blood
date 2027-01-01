@@ -180,11 +180,8 @@ fn giver_of(me: str) -> Result<Giver, str> needs { gasho.daemon.sessions.Main, g
     let parent = match facts.parent { .Some(p) => p, .None => { return .Err("このセッションのフォルダーが分かりません。".clone()) } }
     let id = parent.session_id.clone()
     let cwd = parent.cwd.clone()
-    let (agent, access): (gasho.proto.AgentKind, gasho.managed.Access) = match facts.codex_access {
-        .Some(a) => (.Codex, a)
-        .None => (.Claude, access_of(me, facts.record.clone()))
-    }
-    .Ok(Giver { session_id: id, cwd: cwd, agent: agent, access: access, foreign: facts.foreign, elsewhere: false })
+    let access = access_of(me, facts.record.clone())
+    .Ok(Giver { session_id: id, cwd: cwd, agent: .Claude, access: access, foreign: facts.foreign, elsewhere: false })
 }
 
 /// `cwd` by its real path, as git names the top folder, and that of its repository (itself outside of one).

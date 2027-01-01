@@ -182,18 +182,12 @@ pub fn history(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Eve
     for t in d.sessions.tracked {
         let _ = open.insert(t.session_id.clone())
     }
-    if d.codex.info is .Some(i) {
-        if i.status == .Available {
-            d.codex.asked.push(.History { request_id: request_id.clone(), claude_dir: d.cfg.claude_dir.clone(), folder: gasho.util.resolve(cwd), subfolders: subfolders, open: move open })
-            return
-        }
-    }
     let job = HistoryJob { post: gasho.rt.post(l), request_id: request_id.clone(), claude_dir: d.cfg.claude_dir.clone(), folder: gasho.util.resolve(cwd), subfolders: subfolders, open: move open }
     let _ = gasho.rt.spawn(mut l, move job, history_work, history_lost)
 }
 
 pub fn history_done(mut d: gasho.daemon.Daemon, request_id: str, move conversations: Vec<gasho.proto.PastConversation>) needs { std.sys.Stdio, std.sys.Clock } {
-    // unported: antigravity_history (Codex's come with Claude Code's: gasho.daemon.codex).
+    note_unported(mut d, "the past conversations of Codex and Antigravity (codex_history, antigravity_history)")
     let none: Vec<gasho.proto.PastConversation> = []
     let result = ok_result()
     result.history = .Some(gasho.sessions.history.merged(move conversations, none, gasho.sessions.history.HISTORY_LIMIT))

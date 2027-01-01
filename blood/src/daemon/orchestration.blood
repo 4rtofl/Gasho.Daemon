@@ -36,10 +36,10 @@ const SAID: u64 = 12
 /// Whether the orchestration tools that the session `id` has answer, or the person has switched them off; none for one
 /// without them.
 pub fn orchestration(d: gasho.daemon.Daemon, id: str) -> Option<bool> {
-    // unported: the sessions of the agents over ACP.
+    // The sessions of Codex and the agents over ACP are not ported.
     match d.sessions.managed.find(id) {
         .Some(k) => if d.sessions.managed.list[k].orchestration { .Some(!d.sessions.managed.list[k].switched.off) } else { .None }
-        .None => match d.codex.facts.get_view(id) { .Some(f) => f.orchestration, .None => .None }
+        .None => .None
     }
 }
 
@@ -49,18 +49,10 @@ pub fn orchestrates(d: gasho.daemon.Daemon, id: str) -> bool {
 
 /// Why the session `id` is not given the orchestration tools with an input, whatever it does now.
 pub fn orchestration_refused(mut d: gasho.daemon.Daemon, id: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
-    let (chat, cwd): (bool, str) = match d.sessions.managed.find(id) {
-        .Some(k) => (d.sessions.managed.list[k].is_chat(), d.sessions.managed.list[k].cwd.clone())
-        .None => match d.codex.facts.get_view(id) {
-            .Some(f) => match gasho.daemon.codex.cwd_of(d.codex, id) {
-                .Some(c) => (f.chat, move c)
-                .None => { return .None }
-            }
-            .None => { return .None }
-        }
-    }
-    if chat { return .Some(CHAT_NO_ORCHESTRATION.clone()) }
+    let k = match d.sessions.managed.find(id) { .Some(k) => k, .None => { return .None } }
+    if d.sessions.managed.list[k].is_chat() { return .Some(CHAT_NO_ORCHESTRATION.clone()) }
     if subtask_of(d, id).is_some() { return .Some(SUBTASK_NO_ORCHESTRATION.clone()) }
+    let cwd = d.sessions.managed.list[k].cwd.clone()
     match gasho.automations.reaction_of_folder(d.cfg, cwd) {
         .Some(_) => .Some(REACTION_NO_ORCHESTRATION.clone())
         .None => .None
@@ -78,10 +70,7 @@ pub fn kept_to(d: gasho.daemon.Daemon, id: str) -> Option<gasho.managed.Subtask>
             .Some(s) => .Some(copy_subtask(s))
             .None => .None
         }
-        .None => match d.codex.facts.get_view(id) {
-            .Some(f) => match f.subtask { .Some(s) => .Some(copy_subtask(s)), .None => .None }
-            .None => .None
-        }
+        .None => .None
     }
 }
 
