@@ -363,6 +363,7 @@ fn a_session_is_told_to_send_the_findings_of_a_review_back_to_the_subtask_that_w
 
 /// What agy's run_command gives of `command`, in its sandbox or outside it. In the sandbox (agy 1.6.7), the folder of
 /// PATH that gasho-daemon is in is there, but not the release that its link goes to.
+#[cfg(unix)]
 fn run_by_agy(command: &str, outside: bool) -> std::process::Output {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
@@ -377,6 +378,7 @@ fn run_by_agy(command: &str, outside: bool) -> std::process::Output {
 }
 
 // 4rtofl/Gasho.Daemon#622: a session of Antigravity was told of the command alone, which its sandbox does not find.
+#[cfg(unix)]
 #[test]
 fn a_session_of_antigravity_is_told_to_send_back_from_outside_its_sandbox_where_gasho_daemon_is_found() {
     let send = "gasho-daemon session send s-2 --text 直して";

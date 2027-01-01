@@ -69,7 +69,7 @@ use crate::plugins::NO_ANSWER;
 pub use assets::Assets;
 pub use attachments::Attachments;
 use commands::Commands;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use imports::{BAD_CWD, NO_PROCESS, NOT_A_COMMAND, NOT_RELAYED, READ_ONLY, READ_ONLY_2};
 use imports::{PartCtx, PartState, SCREENS_WRITE_SINCE};
 

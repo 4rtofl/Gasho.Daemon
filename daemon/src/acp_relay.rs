@@ -877,5 +877,5 @@ async fn attach_over(
     })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod tests;

@@ -1011,6 +1011,7 @@ async fn an_error_is_told_with_its_code_and_a_closed_connection_ends_what_waits(
     until(|| heard.lock().unwrap().contains(&Incoming::Closed)).await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_process_is_spawned_with_its_input_and_output_and_ends_once_its_input_is_closed() {
     let dir = tempfile::tempdir().unwrap();

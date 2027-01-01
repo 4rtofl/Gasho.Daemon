@@ -27,7 +27,7 @@ use crate::hub_client::Hub;
 use crate::media::MediaFailed;
 use crate::wasm_plugins::{self, PartHost};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 /// How long a command run for a component may take.
