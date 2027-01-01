@@ -651,7 +651,8 @@ pub fn global() -> Option<&'static Log> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::step::tempdir;
+    use crate::step::{at, tempdir};
+    use crate::{Query, Reader};
     use std::cell::Cell;
     use std::sync::atomic::AtomicI64;
 
@@ -742,6 +743,37 @@ mod tests {
         let text = |i: usize| Line::parse(held[i]).unwrap().text;
         assert!(text(2).starts_with("2 lines were not written ("), "{}", text(2));
         assert_eq!([text(0), text(3), text(4)], ["one", "four", "five"]);
+    }
+
+    /// Writes half a line at first, and has the test act before the rest of it.
+    fn write_in_two(file: &File, bytes: &[u8]) -> io::Result<usize> {
+        let n = (OS.write)(file, &bytes[..bytes.len().min(ROOM.get())])?;
+        ROOM.set(usize::MAX);
+        step("half");
+        Ok(n)
+    }
+
+    // The line that is being written is broken by it, and no other is.
+    #[test]
+    fn a_panic_within_a_line_is_a_line_of_its_own() {
+        let tmp = tempdir();
+        let os = Os {
+            write: write_in_two,
+            ..OS
+        };
+        let log = Log::open_with(options(tmp.path()), os);
+        log.write(Level::Info, "x", "one");
+        ROOM.set(10);
+        at("half", {
+            let log = log.clone();
+            move || log.panicked("here", "why")
+        });
+        log.write(Level::Info, "x", "two");
+        log.write(Level::Info, "x", "three");
+        let p = Reader::new(tmp.path()).page(&Query::default()).unwrap();
+        let said: Vec<&str> = p.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(said, ["three", "panicked at here: why", "one"]);
+        assert_eq!((p.skipped, log.dropped()), (2, 0));
     }
 
     #[test]

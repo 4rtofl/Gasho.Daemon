@@ -235,7 +235,7 @@ fn what_is_no_line_is_passed_over_and_counted_and_other_files_are_not_read() {
         "20270102-00.jsonl",
         "20270102-0001.jsonl",
         "x20270102-001.jsonl",
-        "20270102-001.jsonl.gz.tmp",
+        "20270102-001.jsonl.gz.0123456789abcdef.tmp",
     ] {
         fs::write(tmp.path().join(name), line(at, "info", "not the log's")).unwrap();
     }
@@ -276,28 +276,52 @@ fn a_line_of_a_later_day_than_its_segment_is_found_by_its_time() {
     assert_eq!((said(&p), p.skipped), (vec!["panicked"], 0));
 }
 
-// Where a file's time is not that of its last line, as on another computer's disk.
+// By when it was last written to, which the system may tell as two seconds earlier than it was; whatever its day is.
 #[test]
-fn the_segment_right_before_the_period_is_read_whatever_its_time_is() {
+fn a_segment_is_read_for_a_period_by_when_it_was_written_and_by_nothing_else() {
     let tmp = tempdir();
-    let today = NOW - NOW % DAY;
-    for (name, text) in [("20261231-000", "two before"), ("20270101-000", "right before")] {
-        let held = line("2027-01-02T00:00:05.000Z", "error", text);
-        fs::write(tmp.path().join(format!("{name}.jsonl")), held).unwrap();
-        written_at(tmp.path(), &format!("{name}.jsonl"), today - DAY / 2);
-    }
-    let at = "2027-01-02T00:00:09.000Z";
-    fs::write(tmp.path().join("20270102-000.jsonl"), line(at, "info", "of the day")).unwrap();
-    written_at(tmp.path(), "20270102-000.jsonl", today + 9000);
-    // On one page, and on a page for each.
-    for limit in [200, 1] {
-        let q = Query {
-            since_ms: Some(today),
-            limit,
-            ..Query::default()
+    for (day, before, text) in [
+        (20_261_230, 2001, "no line"),
+        (20_261_231, 1999, "the day is long before"),
+        (20_270_101, 0, "the day is before"),
+        (20_270_102, 2001, "no line"),
+        (20_270_103, 2001, "no line"),
+    ] {
+        let name = format!("{day}-000.jsonl");
+        // What is no line is counted, if it is looked at.
+        let held = if text == "no line" {
+            "no line\n".into()
+        } else {
+            line("2027-01-02T12:00:00.000Z", "info", text)
         };
-        assert_eq!(all(tmp.path(), q).0, ["of the day", "right before"]);
+        fs::write(tmp.path().join(&name), held).unwrap();
+        written_at(tmp.path(), &name, NOW - before);
     }
+    let q = Query {
+        since_ms: Some(NOW),
+        ..Query::default()
+    };
+    let p = Reader::new(tmp.path()).page(&q).unwrap();
+    assert_eq!(said(&p), ["the day is before", "the day is long before"]);
+    assert_eq!((p.skipped, p.next), (0, None));
+}
+
+// A link may lead anywhere, and what is no file may have who opens it wait for ever.
+#[cfg(unix)]
+#[test]
+fn what_is_no_file_is_not_opened_whatever_its_name_is() {
+    use std::os::unix::{fs::symlink, net::UnixListener};
+    let tmp = tempdir();
+    let at = "2027-01-02T00:00:00.000Z";
+    let [a, b, c] = [0, 1, 2].map(|n| tmp.path().join(format!("20270102-00{n}.jsonl")));
+    fs::write(tmp.path().join("elsewhere"), line(at, "info", "not the log's")).unwrap();
+    symlink(tmp.path().join("elsewhere"), &a).unwrap();
+    put_gz(tmp.path(), "20270102-000.jsonl.gz", &line(at, "info", "one"));
+    let _socket = UnixListener::bind(&b).unwrap();
+    put_gz(tmp.path(), "20270102-001.jsonl.gz", &line(at, "info", "two"));
+    symlink(tmp.path().join("elsewhere"), &c).unwrap();
+    let p = Reader::new(tmp.path()).page(&Query::default()).unwrap();
+    assert_eq!((said(&p), p.skipped), (vec!["two", "one"], 0));
 }
 
 #[test]

@@ -140,6 +140,7 @@ impl Sweeping<'_> {
         let [plain, gz, tmp] = [Kind::Plain, Kind::Gz, Kind::Tmp].map(|k| key.path(self.dir, k));
         // Where there are no locks, another process may be at it: then its file is there.
         let out = open(File::options().write(true).create_new(true), &tmp)?;
+        step("packing");
         let done = pack(file, out).and_then(|packed| {
             step("packed");
             // Who numbers a segment sees the one file or the other.
@@ -222,8 +223,8 @@ mod tests {
         put(&format!("{day}-000.jsonl"), 49);
         put(&format!("{day}-001.jsonl"), 47);
         // Of a sweep that ended, and of one that may be at it.
-        put(&format!("{day}-002.jsonl.gz.tmp"), 49);
-        put(&format!("{day}-003.jsonl.gz.tmp"), 1);
+        put(&format!("{day}-002.jsonl.gz.0123456789abcdef.tmp"), 49);
+        put(&format!("{day}-003.jsonl.gz.0123456789abcdef.tmp"), 1);
         let written = || {
             let all = list(tmp.path()).unwrap().0;
             all[0].written_ms
@@ -244,7 +245,7 @@ mod tests {
             [
                 format!("{day}-000.jsonl.gz"),
                 format!("{day}-001.jsonl"),
-                format!("{day}-003.jsonl.gz.tmp")
+                format!("{day}-003.jsonl.gz.0123456789abcdef.tmp")
             ]
         );
     }

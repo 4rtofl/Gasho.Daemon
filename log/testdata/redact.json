@@ -63,5 +63,8 @@
   {"name": "an at sign within the path of a URL", "secrets": [], "in": "https://host:7742/@scope/name and https://host/@scope/name", "out": "https://host:7742/@scope/name and https://host/@scope/name"},
   {"name": "a Cookie header that starts with quotes, to the end of the text", "secrets": [], "in": "Cookie: \"a\"; session=private-value", "out": "Cookie: …"},
   {"name": "a line break within a value in quotes", "secrets": [], "in": "password=\"two\nlines\" n=1", "out": "password=\"…\" n=1"},
-  {"name": "JSON within JSON within JSON", "secrets": [], "in": "\"{\\\"a\\\":\\\"{\\\\\\\"token\\\\\\\":\\\\\\\"b c\\\\\\\",\\\\\\\"n\\\\\\\":1}\\\"}\"", "out": "\"{\\\"a\\\":\\\"{\\\\\\\"token\\\\\\\":\\\\\\\"…\\\\\\\",\\\\\\\"n\\\\\\\":1}\\\"}\""}
+  {"name": "JSON within JSON within JSON", "secrets": [], "in": "\"{\\\"a\\\":\\\"{\\\\\\\"token\\\\\\\":\\\\\\\"b c\\\\\\\",\\\\\\\"n\\\\\\\":1}\\\"}\"", "out": "\"{\\\"a\\\":\\\"{\\\\\\\"token\\\\\\\":\\\\\\\"…\\\\\\\",\\\\\\\"n\\\\\\\":1}\\\"}\""},
+  {"name": "a key right after Bearer", "secrets": [], "in": "Bearer token: private-value", "out": "Bearer … …"},
+  {"name": "a key right after Bearer, with its value in quotes", "secrets": [], "in": "Bearer token=\"private-value\"", "out": "Bearer …\"…\""},
+  {"name": "a secret that was told, as a URL has it in either case", "secrets": ["p@ss/word+1"], "in": "sent p%40ss%2fword%2B1 to the hub", "out": "sent … to the hub"}
 ]

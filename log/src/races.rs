@@ -11,11 +11,13 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
 
-use crate::lock::try_lock;
+use crate::lock::{Locked, try_lock};
 use crate::step::{at, forget, tempdir};
 use crate::sweep::sweep;
-use crate::{Clock, Level, Limits, Log, Options, Query, Reader, Sweep, SweepReport};
+use crate::time::{day_of, iso};
+use crate::{Clock, Level, Limits, Line, Log, Options, Query, Reader, Sweep, SweepReport, SystemClock};
 
 /// 2027-01-02T03:04:05.678Z
 const NOW: i64 = 1_798_859_045_678;
@@ -278,12 +280,69 @@ fn a_sweep_killed_on_the_way_loses_nothing_and_the_next_puts_it_right() {
     }
 }
 
+// Each takes the segment to be left over, and the other to have ended.
+#[test]
+fn without_locks_a_sweep_does_not_publish_what_another_has_half_compressed() {
+    let tmp = tempdir();
+    let now = SystemClock.now_ms();
+    let line = Line {
+        at: iso(now),
+        level: Level::Info,
+        from: "x".into(),
+        text: "one".into(),
+    };
+    let path = tmp.path().join(format!("{}-000.jsonl", day_of(now)));
+    let mut file = std::fs::File::create(path).unwrap();
+    file.write_all(format!("{}\n", line.to_json()).as_bytes()).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(49 * 3600))
+        .unwrap();
+    drop(file);
+    let without_locks = |dir: &Path, now: i64| sweep(dir, &Limits::default(), now, |_| Ok(Locked::Unsupported));
+    let dir = tmp.path().to_path_buf();
+    at("packed", move || {
+        at("packing", killed);
+        assert!(is_killed(|| without_locks(&dir, now)));
+    });
+    assert_eq!(without_locks(tmp.path(), now).unwrap().sealed, 1);
+    assert_eq!((forget(), held(tmp.path())), (0, vec!["one".to_string()]));
+    // What the killed one left goes once it is as old.
+    assert_eq!(names(tmp.path()).len(), 2);
+    without_locks(tmp.path(), now + 3 * DAY).unwrap();
+    assert_eq!(names(tmp.path()).len(), 1);
+    assert_eq!(held(tmp.path()), ["one"]);
+}
+
+// The second time, all that is seen of a segment is what a sweep has half compressed.
+#[test]
+fn a_reader_goes_by_what_it_saw_of_a_segment_at_either_time() {
+    let [tmp, other] = [tempdir(), tempdir()];
+    for dir in [&tmp, &other] {
+        open(dir.path(), &At::now()).write(Level::Info, "x", "one");
+    }
+    swept(other.path()).unwrap();
+    at("packing", killed);
+    assert!(is_killed(|| swept(tmp.path())));
+    assert_eq!(names(tmp.path()).len(), 2);
+    // Each time there are two names, and then the other sweep is done.
+    for _ in 0..2 {
+        at("listing", || {});
+    }
+    let (from, to) = (other.path().to_path_buf(), tmp.path().to_path_buf());
+    at("listing", move || {
+        let gz = "20270102-000.jsonl.gz";
+        std::fs::copy(from.join(gz), to.join(gz)).unwrap();
+        std::fs::remove_file(to.join("20270102-000.jsonl")).unwrap();
+    });
+    assert_eq!(held(tmp.path()), ["one"]);
+    assert_eq!(forget(), 0);
+}
+
 // Between fork and exec, a child has what this process has open and every lock as another thread left it.
 #[cfg(unix)]
 #[allow(unsafe_code)]
 #[test]
 fn a_child_that_was_forked_writes_nothing_and_waits_for_nothing() {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     unsafe extern "C" {
         fn fork() -> i32;
         fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
@@ -306,11 +365,13 @@ fn a_child_that_was_forked_writes_nothing_and_waits_for_nothing() {
         // SAFETY: it ends the child, with nothing of this process run.
         unsafe { _exit(7) };
     }
+    // With -1, what follows would be for every process there is.
+    assert!(child > 0, "no child was made: {}", io::Error::last_os_error());
     drop(writes);
     let until = Instant::now() + Duration::from_secs(20);
     let mut status = 0;
     // SAFETY: a child of this process, and a status to write to.
-    while unsafe { waitpid(child, &mut status, WNOHANG) } == 0 {
+    while unsafe { waitpid(child, &mut status, WNOHANG) } != child {
         if Instant::now() > until {
             // SAFETY: the same child, which was not waited for yet.
             unsafe {

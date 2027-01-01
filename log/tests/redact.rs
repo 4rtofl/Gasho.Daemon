@@ -94,6 +94,68 @@ fn a_url_within_another_hides_its_user_too() {
     );
 }
 
+// What one of them hides is not passed over by the next: it may be the name of another key, whose value follows.
+#[test]
+fn a_secret_is_hidden_whatever_keys_and_schemes_are_before_it() {
+    const MARK: &str = "MARKprivate";
+    let keys = [
+        "Bearer ",
+        "bearer  ",
+        "Basic ",
+        "token: ",
+        "token=",
+        "Cookie: ",
+        "Authorization: ",
+        "api_key => ",
+    ];
+    let quoted = [
+        "Bearer \"",
+        "password=\"",
+        "secret='",
+        "{\"secret\":\"",
+        "{\\\"token\\\":\\\"",
+        "\"passwd\" :\n\"",
+    ];
+    let r = Redactor::new();
+    let mut wrong = Vec::new();
+    for a in keys.iter().chain(&["", "bad ", "(", "x; "]) {
+        for b in keys.iter().chain(&["", "bad ", "("]) {
+            for c in keys.iter().chain(&quoted) {
+                for after in ["", " and more", "\"", "'", ", x", "\"}", "\nnext"] {
+                    let text = [a, b, c, MARK, after].concat();
+                    let once = r.redact(&text);
+                    let twice = r.redact(&once);
+                    if once.contains(MARK) || twice != once {
+                        wrong.push(format!("{text:?}: {once:?}, then {twice:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of them:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(20)].join("\n")
+    );
+}
+
+#[test]
+fn a_secret_that_was_told_is_hidden_with_its_percent_codes_in_any_case_and_no_other_letter() {
+    let secrets = ["é@b/c-told", "ab12-told"];
+    for (text, want) in [
+        ("x%C3%A9%40b%2Fc-toldx", "x…x"),
+        ("x%c3%A9%40b%2fc-toldx", "x…x"),
+        ("x%c3%a9%40b%2fc-toldx", "x…x"),
+        ("%c3%a9%40B%2fc-told", "%c3%a9%40B%2fc-told"),
+        ("%c3%a9%40b%2fc-Told", "%c3%a9%40b%2fc-Told"),
+        // What is before it is no part of a code of its own.
+        ("%ab12-told", "%…"),
+    ] {
+        assert_eq!(hidden(&secrets, text), want);
+    }
+}
+
 // Wherever a secret is in the user, the query or the fragment of a URL, and whatever is around the URL.
 #[test]
 fn a_secret_of_a_url_is_hidden_wherever_it_is() {
@@ -218,6 +280,10 @@ fn a_long_line_of_what_looks_like_secrets_is_done_soon() {
         "'cookie: a'",
         "password=\"",
         "token:",
+        "token: ",
+        "token=\\'",
+        "cookie: ",
+        "Bearer token: ",
         "http://",
         "http://a?",
         "https://a@",

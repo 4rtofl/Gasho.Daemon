@@ -135,7 +135,7 @@ fn a_sweep_that_ended_on_the_way_is_put_right() {
     let whole = "one\ntwo\n";
     // Ended while it compressed.
     fs::write(tmp.path().join("20261230-000.jsonl"), whole).unwrap();
-    fs::write(tmp.path().join("20261230-000.jsonl.gz.tmp"), "half").unwrap();
+    fs::write(tmp.path().join("20261230-000.jsonl.gz.0123456789abcdef.tmp"), "half").unwrap();
     // Ended before it removed the one it had compressed, which a process then went on with.
     fs::write(tmp.path().join("20261231-000.jsonl"), whole).unwrap();
     put_gz(tmp.path(), "20261231-000.jsonl.gz", "one\n");
