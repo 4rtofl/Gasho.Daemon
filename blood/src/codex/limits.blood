@@ -1,0 +1,170 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The usage limits of the plan Codex uses (codex_limits.rs), from its app-server's account/rateLimits/read and
+// account/rateLimits/updated (4rtofl/Gasho.Epic#56). They are the account's: codex sessions keep one copy and put it
+// in every session of Codex. Over codex-acp, they are read of its quota (quota/status, quota/status_update).
+
+namespace gasho.codex.limits
+
+/// The limit Codex's own use counts against. The app-server may tell others (`limitId`), which Gasho leaves out.
+const CODEX_LIMIT: str = "codex"
+
+/// A window of a snapshot (RateLimitWindow): None without its share. Codex gives times in seconds.
+priv fn window_of(w: Option<gasho.json.Value>) -> Option<gasho.proto.CodexLimitWindow> {
+    let w = match w { .Some(x) => x.clone(), .None => { return .None } }
+    let percent = match w.get("usedPercent") {
+        .Some(v) => match v.as_f64() { .Some(f) => f, .None => { return .None } }
+        .None => { return .None }
+    }
+    let minutes: Option<i64> = match w.get("windowDurationMins") {
+        .Some(v) => match gasho.proto.int_from_json(v) { .Some(m) => if m > 0 { .Some(m) } else { .None }, .None => .None }
+        .None => .None
+    }
+    let resets_at: Option<i64> = match w.get("resetsAt") {
+        .Some(v) => match v.as_f64() { .Some(s) => gasho.proto.int_from_f64(s * 1000.0), .None => .None }
+        .None => .None
+    }
+    .Some(gasho.proto.CodexLimitWindow { percent: percent, minutes: minutes, resets_at: resets_at })
+}
+
+priv fn get_owned(v: gasho.json.Value, key: str) -> Option<gasho.json.Value> {
+    match v.get(key) { .Some(x) => .Some(x.clone()), .None => .None }
+}
+
+/// The limits a snapshot (RateLimitSnapshot) tells at `now`, or None when it tells nothing to go by: one of another
+/// limit, and one without windows (the app-server also tells the credits alone). A snapshot without the plan keeps the
+/// plan known `before`.
+pub fn limits_of(snapshot: Option<gasho.json.Value>, before: Option<gasho.proto.CodexLimits>, now: i64) -> Option<gasho.proto.CodexLimits> {
+    let s = match snapshot { .Some(x) => x.clone(), .None => { return .None } }
+    if !gasho.json.is_object(s) { return .None }
+    if s.str_at("limitId") is .Some(id) {
+        if id != CODEX_LIMIT { return .None }
+    }
+    let primary = window_of(get_owned(s, "primary"))
+    let secondary = window_of(get_owned(s, "secondary"))
+    if primary.is_none() && secondary.is_none() { return .None }
+    let plan: Option<str> = match gasho.util.non_empty(s, "planType") {
+        .Some(p) => .Some(p.clone())
+        .None => match before { .Some(b) => b.plan.clone(), .None => .None }
+    }
+    .Some(gasho.proto.CodexLimits { primary: primary, secondary: secondary, plan: plan, at: now })
+}
+
+/// The minutes of a window as codex-acp writes it (formatRateLimitWindow of its RateLimitsMap.ts): "P7D", "PT5H",
+/// "PT90M". Another (a month) has none.
+priv fn positive(s: str) -> Option<i64> {
+    let n: Option<i64> = try std.num.parse_i64(s)
+    match n {
+        .Some(n) => if n > 0 { Option.Some(n) } else { Option.None }
+        .None => .None
+    }
+}
+
+priv fn minutes_of(window: str) -> Option<i64> {
+    if window.starts_with("PT") {
+        let t = window[2..window.len()].clone()
+        if t.ends_with("H") {
+            return match positive(t[0..t.len() - 1].clone()) { .Some(h) => .Some(h * 60), .None => .None }
+        }
+        if t.ends_with("M") { return positive(t[0..t.len() - 1].clone()) }
+        return .None
+    }
+    if window.starts_with("P") && window.ends_with("D") && window.len() >= 2 {
+        return match positive(window[1..window.len() - 1].clone()) { .Some(d) => .Some(d * 1440), .None => .None }
+    }
+    .None
+}
+
+priv fn int_or(s: str, fallback: Option<i64>) -> Option<i64> {
+    let n: Option<i64> = try std.num.parse_i64(s)
+    match n {
+        .Some(n) => .Some(n)
+        .None => fallback
+    }
+}
+
+/// The time of an RFC 3339 instant in ms, as codex-acp writes `resetsAt` (ms_of_iso of antigravity.rs).
+pub fn ms_of_iso(s: str) -> Option<i64> {
+    let t = match try s.find("T") { .Ok(i) => i, .Err(_) => { return .None } }
+    let date = s[0..t].clone()
+    let time = s[t + 1..s.len()].clone()
+    let d: Vec<str> = date.split("-")
+    if d.len() < 3 { return .None }
+    let y0 = int_or(d[0], .None)?
+    let m = int_or(d[1], .None)?
+    let day = int_or(d[2], .None)?
+    let cut = time.len()
+    let b = std.bytes.of_str(time)
+    for i in 0..b.len() {
+        if b[i] == 'Z' || b[i] == '+' || b[i] == '-' {
+            cut = i
+            break
+        }
+    }
+    let clock = time[0..cut].clone()
+    let offset = time[cut..time.len()].clone()
+    let c: Vec<str> = clock.split(":")
+    if c.len() < 2 { return .None }
+    let h = int_or(c[0], .None)?
+    let min = int_or(c[1], .None)?
+    let sec_text = if c.len() >= 3 { c[2].clone() } else { "0".clone() }
+    let sec_parsed: Option<f64> = try std.num.parse_f64(sec_text)
+    let sec = match sec_parsed { .Some(f) => f, .None => { return .None } }
+    let off: i64 = 0
+    if !offset.is_empty() && offset != "Z" {
+        let sign: i64 = if offset.starts_with("-") { -1 } else { 1 }
+        let p: Vec<str> = offset[1..offset.len()].clone().split(":")
+        let oh = int_or(p[0], .None)?
+        let om_text = if p.len() >= 2 { p[1].clone() } else { "0".clone() }
+        let om = int_or(om_text, .None)?
+        off = sign * (oh * 60 + om)
+    }
+    let days = gasho.js.days_from_civil(y0, m, day)
+    .Some((days * 86400 + h * 3600 + min * 60 - off * 60) * 1000 + (sec * 1000.0).round().to_i64())
+}
+
+/// A meter of codex-acp's quota (QuotaMeter) as a window: None without its share.
+priv fn window_of_meter(m: gasho.json.Value) -> Option<gasho.proto.CodexLimitWindow> {
+    let percent = match m.get("usedPercent") {
+        .Some(v) => match v.as_f64() { .Some(f) => f, .None => { return .None } }
+        .None => { return .None }
+    }
+    let minutes: Option<i64> = match m.str_at("window") { .Some(w) => minutes_of(w), .None => .None }
+    let resets_at: Option<i64> = match m.str_at("resetsAt") { .Some(r) => ms_of_iso(r), .None => .None }
+    .Some(gasho.proto.CodexLimitWindow { percent: percent, minutes: minutes, resets_at: resets_at })
+}
+
+priv fn meter(pool: gasho.json.Value, id: str) -> Option<gasho.proto.CodexLimitWindow> {
+    for m in gasho.codex.map.list_at(pool, "meters") {
+        if m.str_at("meterId") == .Some(id.clone()) { return window_of_meter(m) }
+    }
+    .None
+}
+
+/// The limits codex-acp's quota (quota/status's answer, quota/status_update; its AccountQuota.ts) tells at `now`: the
+/// meters `primary` and `secondary` of the pool `codex`. codex-acp tells no plan: `plan` is the one its auth/status
+/// names. None when the pool has no window.
+pub fn limits_of_quota(quota: gasho.json.Value, plan: Option<str>, now: i64) -> Option<gasho.proto.CodexLimits> {
+    for p in gasho.codex.map.list_at(quota, "pools") {
+        if p.str_at("poolId") != .Some(CODEX_LIMIT.clone()) { continue }
+        let primary = meter(p, "primary")
+        let secondary = meter(p, "secondary")
+        if primary.is_none() && secondary.is_none() { return .None }
+        let kept: Option<str> = match plan {
+            .Some(s) => if s.is_empty() { .None } else { .Some(s.clone()) }
+            .None => .None
+        }
+        return .Some(gasho.proto.CodexLimits { primary: primary, secondary: secondary, plan: kept, at: now })
+    }
+    .None
+}
+
+/// The snapshot of the limit `codex` in an answer to account/rateLimits/read.
+pub fn snapshot_of_read(r: gasho.json.Value) -> Option<gasho.json.Value> {
+    if r.get("rateLimitsByLimitId") is .Some(by) {
+        if by.get(CODEX_LIMIT) is .Some(x) { return .Some(x.clone()) }
+    }
+    get_owned(r, "rateLimits")
+}

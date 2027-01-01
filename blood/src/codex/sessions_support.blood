@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// What codex_sessions.rs takes from the orchestration and the listings.
+namespace gasho.codex.sessions
+
+/// Access::of_codex: of a thread of Codex's app-server, by its sandbox and approvals.
+pub fn access_of_codex(settings: gasho.json.Value) -> gasho.managed.Access {
+    let sandbox: Option<gasho.json.Value> = match settings.get("sandbox") {
+        .Some(x) => Option<gasho.json.Value>.Some(x.clone())
+        .None => settings.get("sandboxPolicy")
+    }
+    let kind: str = match sandbox {
+        .Some(s) => (s.str_at("type") ?? "".clone())
+        .None => ""
+    }
+    let access = if kind == "workspaceWrite" {
+        gasho.managed.Access.Edit
+    } else if kind == "dangerFullAccess" {
+        gasho.managed.Access.Auto
+    } else {
+        gasho.managed.Access.Read
+    }
+    // It asks about each command it does not know to be harmless.
+    if settings.str_at("approvalPolicy") == .Some("untrusted".clone()) && rank(access) > 1 { return .Ask }
+    access
+}
+
+priv fn rank(a: gasho.managed.Access) -> u64 {
+    match a { .Read => 0, .Ask => 1, .Edit => 2, .Auto => 3 }
+}
+
+/// Subtask::codex_params: gives the params of thread/start, thread/resume or thread/fork its sandbox and approvals.
+pub fn subtask_params(sub: gasho.managed.Subtask, cwd: str, config: gasho.json.Value, mut params: gasho.json.Value) {
+    let reads = match sub.isolation { .Read => true, .Worktree => false }
+    let writes = !reads && rank(sub.access) >= 2
+    params.set("sandbox", gasho.json.text(if writes { "workspace-write" } else { "read-only" }))
+    params.set("approvalPolicy", gasho.json.text(if reads { "never" } else { "on-request" }))
+    if !sub.elsewhere && rank(sub.access) == 3 { return }
+    let set: gasho.json.Value = match params.get("config") {
+        .Some(c) => if gasho.json.is_object(c) { c.clone() } else { gasho.json.object_new() }
+        .None => gasho.json.object_new()
+    }
+    if sub.elsewhere {
+        // Codex saves a folder it is to write in as trusted, unless it is told of its trust, and then goes by the
+        // config, the hooks and the rules there. It looks at each folder up to the top of the repository by itself.
+        let projects = gasho.json.object_new()
+        let dir = cwd.clone()
+        loop {
+            let trust = gasho.json.object_new()
+            trust.set_str("trust_level", "untrusted")
+            projects.set(dir, move trust)
+            match parent_folder(dir) {
+                .Some(p) => { dir = p.clone() }
+                .None => break
+            }
+        }
+        set.set("projects", move projects)
+    }
+    if rank(sub.access) == 3 {
+        params.set("config", move set)
+        return
+    }
+    // The person answers, not a model in their place.
+    params.set("approvalsReviewer", gasho.json.text("user"))
+    set.set("sandbox_workspace_write.network_access", gasho.json.Value.Bool(false))
+    set.set("sandbox_workspace_write.writable_roots", gasho.json.Value.Arr(Vec.new()))
+    if sub.foreign {
+        set.set("features.apps", gasho.json.Value.Bool(false))
+        set.set("features.plugins", gasho.json.Value.Bool(false))
+        if gasho.codex.map.at2(config, "config", "mcp_servers") is .Some(servers) {
+            if servers is .Obj(m) {
+                for name in gasho.js.keys(m) { set.set("mcp_servers.$name.enabled", gasho.json.Value.Bool(false)) }
+            }
+        }
+    }
+    params.set("config", move set)
+}
+
+/// The folder above (Path::ancestors): "/a/b" → "/a" → "/" → none.
+priv fn parent_folder(path: str) -> Option<str> {
+    if path == "/" || path.is_empty() { return .None }
+    let bytes = std.bytes.of_str(path)
+    let i = bytes.len()
+    while i > 0 {
+        i -= 1
+        let slash: u8 = '/'
+        if bytes[i] == slash {
+            return .Some(if i == 0u64 { "/".clone() } else { path[0u64..i].clone() })
+        }
+    }
+    .Some("".clone())
+}
+
+/// Whether Codex ended `turn` at a limit of the plan, or at what the person or their organization lets it spend.
+pub fn codex_spent(turn: gasho.json.Value) -> bool {
+    match gasho.codex.map.at2(turn, "error", "codexErrorInfo") {
+        .Some(v) => match v {
+            .Str(s) => s == "usageLimitExceeded" || s == "apiKeySpendLimitExceeded" || s == "projectSpendLimitExceeded" || s == "organizationSpendLimitExceeded"
+            _ => false
+        }
+        .None => false
+    }
+}
+
+/// Tell::text.
+pub fn tell_text(t: gasho.managed.Tell) -> str {
+    match t {
+        .Rule => "利用者が、このセッションの途中でオーケストレーションをオンにしました。ここから先の作業では、次の規則に従ってください。${gasho.mcp.ORCHESTRATION_RULE_TEXT}"
+        .Again => "利用者が、このセッションのオーケストレーションをもう一度オンにしました。orchestration_* の道具をまた使えます。はじめに渡したオーケストレーションの規則に、また従ってください。".clone()
+    }
+}
+
+/// Switched::set.
+pub fn switched_set(mut s: gasho.managed.Switched, on: bool) {
+    if on {
+        if s.off {
+            s.off = false
+            if s.tell.is_none() { s.tell = .Some(gasho.managed.Tell.Again) }
+        }
+    } else {
+        s.off = true
+        // Not told yet: nothing to take back.
+        let again = match s.tell { .Some(t) => match t { .Again => true, .Rule => false }, .None => false }
+        if again { s.tell = .None }
+    }
+}
+
+/// Switched::due.
+pub fn switched_due(s: gasho.managed.Switched) -> Option<gasho.managed.Tell> {
+    if s.off { return .None }
+    match s.tell {
+        .Some(t) => .Some(t.clone())
+        .None => .None
+    }
+}
+
+/// Switched::GIVEN.
+pub fn switched_given() -> gasho.managed.Switched {
+    gasho.managed.Switched { off: false, tell: .Some(gasho.managed.Tell.Rule) }
+}
+
+pub fn name_params(id: str, name: str) -> gasho.json.Value {
+    let p = gasho.json.object_new()
+    p.set_str("threadId", id)
+    p.set_str("name", name)
+    p
+}
+
+/// The line of a message a thread is named after: its first one that says something, not a command (`/…`, `!…`) nor
+/// only files attached (`@path`).
+pub fn name_line(text: str) -> Option<str> {
+    let lines: Vec<str> = text.lines()
+    for raw in lines {
+        let l = gasho.js.trim(raw)
+        if l.is_empty() || l.starts_with("/") || l.starts_with("!") { continue }
+        let words: Vec<str> = l.split_whitespace()
+        let all_files = true
+        for w in words {
+            if !w.starts_with("@") { all_files = false }
+        }
+        if !all_files { return .Some(l.clone()) }
+    }
+    .None
+}

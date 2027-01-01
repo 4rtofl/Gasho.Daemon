@@ -1,0 +1,695 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// Sending to a thread (codex_sessions.rs, "sending").
+namespace gasho.codex.sessions
+
+/// What an input asked to switch that was not, each with why (launch::Left).
+pub struct LeftOut {
+    pub field: gasho.proto.SwitchField
+    pub why: str
+}
+
+pub fn result(ok: bool) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: ok }
+}
+
+pub fn error(e: str) -> gasho.proto.CommandResult {
+    gasho.proto.CommandResult { ok: false, error: .Some(e.clone()) }
+}
+
+/// `r`, of an input that went without the switches `left`.
+pub fn without(move r: gasho.proto.CommandResult, left: Vec<LeftOut>) -> gasho.proto.CommandResult {
+    for l in left {
+        let list: Vec<gasho.proto.SwitchField> = match r.unapplied { .Some(x) => x.clone(), .None => Vec.new() }
+        list.push(l.field.clone())
+        r.unapplied = .Some(move list)
+        r.warning = match r.warning { .Some(w) => .Some("$w ${l.why}"), .None => .Some(l.why.clone()) }
+    }
+    move r
+}
+
+/// What became of the next input to a thread: why Codex did not take it, and what it asked to switch that was not.
+pub struct Sent {
+    pub refused: Option<str> = .None
+    pub left: Vec<LeftOut> = Vec.new()
+}
+
+enum Started {
+    Turn(Option<str>)
+    Untold
+}
+
+/// What an input waiting asks for: a text that starts with "!" is a command for the shell only from Gasho's screen.
+pub fn kind_of(text: str, shell: bool) -> gasho.codex.map.InputKind {
+    let kind = gasho.codex.map.input_kind(text)
+    match kind {
+        .Shell(_) => { if !shell { return .Message } }
+        _ => {}
+    }
+    move kind
+}
+
+/// Whether a turn of `turns` (thread/turns/list) started with `input` (its text and its images), sent at `at` (ms) or
+/// after. The images tell apart inputs of the same text, and those of no text at all (an image alone).
+pub fn sent_since(turns: gasho.json.Value, input: CodexInput, at: i64) -> bool {
+    for t in gasho.codex.map.list_at(turns, "data") {
+        for i in gasho.codex.map.list_at(t, "items") {
+            if i.str_at("type") != .Some("userMessage".clone()) { continue }
+            let started = match i.i64_at("startedAtMs") { .Some(s) => s >= at, .None => false }
+            if !started { continue }
+            let text = std.bytes.Bytes.new()
+            let images: Vec<str> = Vec.new()
+            for c in gasho.codex.map.list_at(i, "content") {
+                if c.str_at("type") == .Some("localImage".clone()) {
+                    if c.str_at("path") is .Some(p) { images.push(p.clone()) }
+                }
+                if c.str_at("text") is .Some(x) { text.push_bytes(std.bytes.of_str(x)) }
+            }
+            if std.text.from_utf8_lossy(text.view_of()) == input.text && images == input.images { return true }
+        }
+    }
+    false
+}
+
+pub fn next_cursor(r: gasho.json.Value) -> Option<str> {
+    match r.str_at("nextCursor") {
+        .Some(c) => if c.is_empty() { .None } else { .Some(c.clone()) }
+        .None => .None
+    }
+}
+
+/// Tells the thread `text` as the developer's, which the conversation does not list.
+pub fn tell_thread(rpc: gasho.codex.rpc.Rpc, id: str, text: str) needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let part = gasho.json.object_new()
+    part.set_str("type", "input_text")
+    part.set_str("text", text)
+    let told = gasho.json.object_new()
+    told.set_str("type", "message")
+    told.set_str("role", "developer")
+    told.set("content", gasho.json.Value.Arr([move part]))
+    let params = gasho.json.object_new()
+    params.set_str("threadId", id)
+    params.set("items", gasho.json.Value.Arr([move told]))
+    let _ = rpc.request("thread/inject_items", move params)?
+}
+
+/// Tells the thread of 「回答を簡略化」 before a message. Whether Codex took it.
+priv fn tell_simplify(rpc: gasho.codex.rpc.Rpc, id: str) -> bool needs { gasho.c.C, std.sys.Stdio, std.sys.Clock } {
+    match try tell_thread(rpc, id, gasho.g2.TOLD) {
+        .Ok(_) => true
+        .Err(e) => {
+            gasho.util.log("could not tell Codex's thread $id to simplify its replies ${e.message}")
+            false
+        }
+    }
+}
+
+pub fn cwds_params(cwd: str) -> gasho.json.Value {
+    let p = gasho.json.object_new()
+    p.set("cwds", gasho.json.Value.Arr([gasho.json.text(cwd)]))
+    p
+}
+
+/// What turn/start takes for a message: with the skill it names after "/", when Codex has one by that name for the
+/// folder. Without one, the text goes as it is.
+priv fn message_input(rpc: gasho.codex.rpc.Rpc, cwd: str, input: CodexInput) -> gasho.json.Value needs { gasho.c.C, std.sys.Stdio, std.sys.Clock } {
+    if gasho.codex.map.slash_name(input.text) is .Some(name) {
+        match try rpc.request("skills/list", cwds_params(cwd)) {
+            .Ok(listed) => {
+                if gasho.codex.map.skill_path(listed, name) is .Some(path) {
+                    return gasho.codex.map.skill_input(input.text, input.images, name, path)
+                }
+            }
+            .Err(e) => gasho.util.log("could not list Codex's skills for $cwd ${e.message}")
+        }
+    }
+    gasho.codex.map.user_input(input.text, input.images)
+}
+
+/// The id of a turn that has not ended.
+pub fn going_on(turn: gasho.json.Value) -> Option<str> {
+    if turn.str_at("status") != .Some("inProgress".clone()) { return .None }
+    turn.str_at("id")
+}
+
+/// The thread's last turn, without its items.
+pub fn last_turn(rpc: gasho.codex.rpc.Rpc, id: str) -> Option<gasho.json.Value> needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let params = gasho.json.object_new()
+    params.set_str("threadId", id)
+    params.set("limit", gasho.json.num(1))
+    params.set_str("sortDirection", "desc")
+    params.set_str("itemsView", "notLoaded")
+    match try rpc.request("thread/turns/list", move params) {
+        .Ok(r) => {
+            let data = gasho.codex.map.list_at(r, "data")
+            if data.is_empty() { .None } else { .Some(data[0].clone()) }
+        }
+        // A thread has no turns to list until its first message: a command for the shell may have run in it.
+        .Err(e) => {
+            if is_rpc_failure(e, "not materialized") { return .None }
+            fail e
+        }
+    }
+}
+
+/// The turn going on in a thread, if one is.
+pub fn active_turn(rpc: gasho.codex.rpc.Rpc, id: str) -> Option<str> needs { gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    match last_turn(rpc, id)? {
+        .Some(t) => going_on(t)
+        .None => .None
+    }
+}
+
+/// The model of the turn of an input that asks for `model`: that one, the last one an input waiting asks for, or the
+/// thread's.
+priv fn model_of_turn(t: CThread, model: Option<str>) -> Option<str> {
+    if model is .Some(m) { return .Some(m.clone()) }
+    let k = t.queue.len()
+    while k > 0 {
+        k -= 1
+        if t.queue[k].model is .Some(m) { return .Some(m.clone()) }
+    }
+    t.info.model.clone()
+}
+
+/// Why an input cannot switch the thread to `model` and `effort`. Codex takes any, and fails the turn on a model it
+/// does not have, or an effort level its model does not.
+priv fn switch_problem(models: Option<Vec<gasho.proto.AgentModel>>, t: CThread, model: Option<str>, effort: Option<str>) -> Option<str> {
+    if model.is_none() && effort.is_none() { return .None }
+    let list = match models { .Some(m) => m.clone(), .None => { return .Some("Codex のモデルの一覧を読めていないため、モデルと Effort を切り替えられません。".clone()) } }
+    if model is .Some(m) {
+        let there = false
+        for x in list { if x.id == m { there = true } }
+        if !there { return .Some("このモデルは、この working server の Codex にありません。".clone()) }
+    }
+    let wanted = match effort { .Some(e) => e.clone(), .None => { return .None } }
+    let takes = false
+    if model_of_turn(t, model.clone()) is .Some(on) {
+        for x in list {
+            if x.id == on {
+                for e in x.efforts { if e == wanted { takes = true } }
+            }
+        }
+    }
+    if takes { .None } else { .Some("この Effort は、このモデルでは選べません。".clone()) }
+}
+
+/// Why the turn of an input that asks for `model` cannot run with Fast: Codex takes the switch and passes over it.
+priv fn without_fast(models: Option<Vec<gasho.proto.AgentModel>>, t: CThread, model: Option<str>) -> Option<str> {
+    let on = model_of_turn(t, model.clone())
+    let name: Option<str> = .None
+    let fast = false
+    if models is .Some(list) {
+        for m in list {
+            if on == .Some(m.id.clone()) {
+                name = .Some(m.name.clone())
+                fast = m.fast == .Some(true)
+            }
+        }
+    }
+    if fast { return .None }
+    let shown = match move name {
+        .Some(n) => move n
+        .None => match on { .Some(o) => o.clone(), .None => "このモデル".clone() }
+    }
+    .Some("$shown では Fast を使えないので、切り替えていません。")
+}
+
+/// An input, with its images, which switches the thread to its `model` and `effort` for its turn and the next ones. A
+/// text that starts with "!" is a command for the shell only when `input.shell` says it was typed in Gasho's screen. A
+/// chat runs no command for the shell. What else it switches and Codex refuses is left as it was, and said so.
+pub fn Sessions.input(s: Sessions, session_id: str, move input: CodexInput) -> gasho.proto.CommandResult needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let left: Vec<LeftOut> = Vec.new()
+    let refused: Option<str> = .None
+    let serial: u64 = 0
+    let first = false
+    let asleep = false
+    let missing = false
+    let held: Vec<CodexInput> = Vec.new()
+    held.push(move input)
+    s.inner.with_mutex { mut i =>
+        match i.index_of(session_id) {
+            .Some(k) => {
+                if held.try_pop() is .Some(q) {
+                    let q = move q
+                    let models = i.models.clone()
+                    match switch_problem(models.clone(), i.threads[k], q.model.clone(), q.effort.clone()) {
+                        .Some(why) => { refused = .Some(why.clone()) }
+                        .None => {
+                            if i.threads[k].info.profile.is_some() { q.shell = false }
+                            if q.fast == .Some(true) {
+                                if without_fast(models.clone(), i.threads[k], q.model.clone()) is .Some(why) {
+                                    q.fast = .None
+                                    left.push(LeftOut { field: .Fast, why: why.clone() })
+                                }
+                            }
+                            if i.threads[k].tools.orchestration {
+                                // Whether its calls are answered is Gasho's to say, also in the turn going on.
+                                if q.orchestration is .Some(on) { switched_set(mut i.threads[k].orchestration, on) }
+                                q.orchestration = .None
+                            } else if q.orchestration == .Some(false) {
+                                q.orchestration = .None
+                                for j in 0..i.threads[k].queue.len() { i.threads[k].queue[j].orchestration = .None }
+                            }
+                            i.threads[k].queue.push(move q)
+                            serial = i.threads[k].serial
+                            first = i.threads[k].queue.len() == 1
+                            asleep = i.threads[k].hibernated.is_some()
+                        }
+                    }
+                }
+            }
+            .None => { missing = true }
+        }
+    }
+    if missing { return error(NO_SESSION) }
+    if refused is .Some(why) { return error(why) }
+    // Sending it can wait long (for the turn going on, or for the thread to be loaded again).
+    s.save()
+    if asleep {
+        s.wake(session_id)
+        let r = result(true)
+        r.queued = .Some(true)
+        return without(move r, left)
+    }
+    if first {
+        let sent = s.flush(session_id, serial)
+        if sent.refused is .Some(e) { return error(e) }
+        for l in sent.left { left.push(LeftOut { field: l.field.clone(), why: l.why.clone() }) }
+    } else {
+        s.flush_in_background(session_id, serial)
+    }
+    s.changed()
+    let queued = s.inner.with_mutex { mut i =>
+        match i.find(session_id, serial) {
+            .Some(k) => !i.threads[k].queue.is_empty()
+            .None => false
+        }
+    }
+    let r = result(true)
+    r.queued = .Some(queued)
+    without(move r, left)
+}
+
+pub fn Sessions.flush_in_background(s: Sessions, id: str, serial: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    s.spawn_work(Work.Flush { id: id.clone(), serial: serial })
+}
+
+pub fn Sessions.flush_telling(s: Sessions, id: str, serial: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let sent = s.flush(id, serial)
+    if sent.refused is .Some(e) {
+        s.event(id, serial, "StopFailure", gasho.codex.map.event_summary(.Some(e.clone())), .None)
+    }
+    s.changed()
+}
+
+/// Starts a turn with the next input, if the thread can take it.
+pub fn Sessions.flush(s: Sessions, id: str, serial: u64) -> Sent needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let out = Sent {}
+    let account = s.inner.with_mutex { mut i =>
+        match i.find(id, serial) { .Some(k) => i.threads[k].account.clone(), .None => "".clone() }
+    }
+    let rpc = match s.rpc_of(account) { .Some(r) => move r, .None => { return move out } }
+    let input: Option<CodexInput> = .None
+    let gives = false
+    let cwd = ""
+    let started: u64 = 0
+    let simplify = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            if !i.threads[k].queue.is_empty() && !i.threads[k].sending && i.threads[k].info.status == gasho.proto.SessionStatus.Idle && i.threads[k].hibernated.is_none() && !i.threads[k].queue[0].recheck {
+                let q = i.threads[k].queue[0].clone()
+                i.threads[k].sending = true
+                i.threads[k].sent_text = .Some(q.text.clone())
+                i.threads[k].queue[0].typing_at = .Some(gasho.time.now_ms())
+                if q.simplify is .Some(on) { i.threads[k].info.simplify = if on { .Some(true) } else { .None } }
+                simplify = i.threads[k].info.simplify == .Some(true)
+                // Not again when an input before it, which waited too, was given them.
+                gives = q.orchestration == .Some(true) && !i.threads[k].tools.orchestration
+                cwd = i.threads[k].info.cwd.clone()
+                started = i.threads[k].turns_started
+                input = .Some(move q)
+            }
+        }
+    }
+    let q = match move input {
+        .Some(q) => move q
+        .None => {
+            rpc.release()
+            return move out
+        }
+    }
+    s.save()
+    if gives {
+        match try s.give_orchestration(rpc, id, serial) {
+            .Ok(_) => {}
+            .Err(why) => {
+                gasho.util.log("could not give Codex's thread $id the orchestration tools ${why.message}")
+                out.left.push(LeftOut { field: .Orchestration, why: "オーケストレーションをオンにできませんでした：${why.message}" })
+                // Not even loaded again without them: the input waits until it is.
+                let waits = false
+                s.inner.with_mutex { mut i =>
+                    if i.find(id, serial) is .Some(k) {
+                        waits = i.threads[k].hibernated.is_some()
+                        if waits {
+                            i.threads[k].sending = false
+                            i.threads[k].sent_text = .None
+                        }
+                        if !i.threads[k].queue.is_empty() {
+                            i.threads[k].queue[0].orchestration = .None
+                            if waits { i.threads[k].queue[0].typing_at = .None }
+                        }
+                    }
+                }
+                if waits {
+                    s.save()
+                    rpc.release()
+                    return move out
+                }
+            }
+        }
+    }
+    for l in s.switch_to(rpc, id, serial, q) { out.left.push(l.clone()) }
+    let kind = kind_of(q.text, q.shell)
+    let once = match kind { .Message => false, _ => true }
+    let answer: Option<Started> = .None
+    let failed: Option<gasho.codex.rpc.RpcError> = .None
+    match kind {
+        .Shell(command) => {
+            let p = gasho.json.object_new()
+            p.set_str("threadId", id)
+            p.set_str("command", command)
+            match try rpc.request("thread/shellCommand", move p) {
+                .Ok(_) => { answer = .Some(Started.Untold) }
+                .Err(e) => { failed = .Some(e.clone()) }
+            }
+        }
+        .Compact => {
+            let p = gasho.json.object_new()
+            p.set_str("threadId", id)
+            match try rpc.request("thread/compact/start", move p) {
+                .Ok(_) => { answer = .Some(Started.Untold) }
+                .Err(e) => { failed = .Some(e.clone()) }
+            }
+        }
+        .Message => {
+            if simplify && !tell_simplify(rpc, id) {
+                // Not shown as on when the agent is not told.
+                s.inner.with_mutex { mut i =>
+                    if i.find(id, serial) is .Some(k) { i.threads[k].info.simplify = .None }
+                }
+            }
+            s.tell_orchestration(rpc, id, serial)
+            let sent = message_input(rpc, cwd, q)
+            let p = gasho.json.object_new()
+            p.set_str("threadId", id)
+            p.set("input", move sent)
+            if q.model is .Some(m) { p.set_str("model", m) }
+            if q.effort is .Some(e) { p.set_str("effort", e) }
+            match try rpc.request("turn/start", move p) {
+                .Ok(v) => {
+                    let turn: Option<str> = match gasho.codex.map.at2(v, "turn", "id") { .Some(x) => x.as_str(), .None => .None }
+                    answer = .Some(Started.Turn(move turn))
+                }
+                .Err(e) => { failed = .Some(e.clone()) }
+            }
+        }
+    }
+    let refused: Option<str> = .None
+    let untold = false
+    let named: Option<str> = .None
+    let goal = false
+    let again = false
+    let same = s.rpc_is(rpc)
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            match answer {
+                .Some(a) => match a {
+                    .Turn(turn) => match turn {
+                        .Some(turn) => {
+                            let _ = try i.threads[k].queue.remove(0)
+                            goal = q.goal
+                            i.threads[k].materialized = true
+                            named = i.threads[k].name_after(q.text)
+                            // Codex keeps them for the next turns, and says nothing of them until loaded again.
+                            if q.model is .Some(m) { i.threads[k].info.model = .Some(m.clone()) }
+                            if q.effort is .Some(e) { i.threads[k].info.agent_effort = .Some(e.clone()) }
+                            if i.threads[k].last_turn_ended != .Some(turn.clone()) {
+                                i.threads[k].turn_id = .Some(turn.clone())
+                                if i.threads[k].info.status == gasho.proto.SessionStatus.Idle { i.threads[k].info.status = .Busy }
+                            }
+                        }
+                        .None => {
+                            i.threads[k].sent_text = .None
+                            let _ = try i.threads[k].queue.remove(0)
+                            refused = .Some("Codex が turn/start に正しく答えませんでした。".clone())
+                        }
+                    }
+                    .Untold => {
+                        let _ = try i.threads[k].queue.remove(0)
+                        // Its turn may have started, and even ended, before the answer came.
+                        if i.threads[k].turns_started == started && i.threads[k].info.status == gasho.proto.SessionStatus.Idle {
+                            i.threads[k].info.status = .Busy
+                            untold = true
+                        }
+                    }
+                }
+                .None => {
+                    if failed is .Some(e) {
+                        let closed = match e.kind { .Closed => true, _ => false }
+                        if closed && once {
+                            // A command for the shell or a compaction may have run: it is not run a second time.
+                            i.threads[k].sent_text = .None
+                            let _ = try i.threads[k].queue.remove(0)
+                            refused = .Some(MAY_HAVE_RUN.clone())
+                        } else if closed {
+                            // Looked for in the thread's turns once connected: sent again if the thread did not take it.
+                            i.threads[k].sent_text = .None
+                            if !i.threads[k].queue.is_empty() { i.threads[k].queue[0].recheck = true }
+                        } else {
+                            i.threads[k].sent_text = .None
+                            let _ = try i.threads[k].queue.remove(0)
+                            refused = .Some(e.message.clone())
+                        }
+                    }
+                }
+            }
+            i.threads[k].sending = false
+            // Nothing else would send the next one: the thread stayed idle, or became idle meanwhile.
+            again = !i.threads[k].queue.is_empty() && i.threads[k].info.status == gasho.proto.SessionStatus.Idle && same
+        }
+    }
+    s.save()
+    // After its turn has started, which Codex goes on from until the goal is reached; also when that has ended.
+    if goal {
+        let p = gasho.json.object_new()
+        p.set_str("threadId", id)
+        p.set_str("objective", q.text)
+        p.set_str("status", "active")
+        match try rpc.request("thread/goal/set", move p) {
+            .Ok(_) => {}
+            .Err(e) => {
+                gasho.util.log("could not set the goal of Codex's thread $id ${e.message}")
+                out.left.push(LeftOut { field: .Goal, why: "発言は送りましたが、ゴールにできませんでした：${e.message}" })
+            }
+        }
+    }
+    if named is .Some(name) { s.tell_name(rpc, id, name) }
+    if again { s.flush_in_background(id, serial) }
+    if untold {
+        let ms = s.host.with_mutex { mut h => h.untold_ms }
+        s.spawn_work(Work.CheckUntold { rpc: rpc.share(), id: id.clone(), serial: serial, started: started, ms: ms })
+    }
+    if move refused is .Some(e) {
+        gasho.util.log("Codex did not take the input for $id $e")
+        out.refused = .Some("Codex が発言を受け付けませんでした：$e")
+    }
+    rpc.release()
+    move out
+}
+
+/// Switches the thread to the Fast and Plan of `input`, about to be sent; those Codex refused, with why. They are set
+/// for the thread apart from turn/start, which would refuse the message with them.
+priv fn Sessions.switch_to(s: Sessions, rpc: gasho.codex.rpc.Rpc, id: str, serial: u64, input: CodexInput) -> Vec<LeftOut> needs { gasho.c.C, std.sys.Stdio, std.sys.Clock } {
+    let left: Vec<LeftOut> = Vec.new()
+    let now: Option<gasho.proto.SessionInfo> = .None
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) { now = .Some(i.threads[k].info.clone()) }
+    }
+    let now = match move now { .Some(n) => move n, .None => { return move left } }
+    if input.fast is .Some(on) {
+        if on != (now.fast == .Some(true)) {
+            let p = gasho.json.object_new()
+            p.set_str("threadId", id)
+            p.set("serviceTier", if on { gasho.json.text(gasho.codex.map.FAST_TIER) } else { gasho.json.Value.Null })
+            match try rpc.request(SETTINGS_UPDATE, move p) {
+                .Ok(_) => {
+                    s.inner.with_mutex { mut i =>
+                        if i.find(id, serial) is .Some(k) { i.threads[k].info.fast = if on { .Some(true) } else { .None } }
+                    }
+                }
+                .Err(e) => left.push(LeftOut { field: .Fast, why: "Fast を切り替えられませんでした：${e.message}" })
+            }
+        }
+    }
+    if input.plan is .Some(on) {
+        if on != (now.plan == .Some(true)) {
+            // Codex sets the mode only together with the model and the effort level it runs with.
+            let settings = gasho.json.object_new()
+            let model: Option<str> = match input.model { .Some(m) => .Some(m.clone()), .None => now.model.clone() }
+            let effort: Option<str> = match input.effort { .Some(e) => .Some(e.clone()), .None => now.agent_effort.clone() }
+            gasho.codex.map.put(mut settings, "model", match model { .Some(m) => .Some(gasho.json.text(m)), .None => .Some(gasho.json.Value.Null) })
+            gasho.codex.map.put(mut settings, "reasoning_effort", match effort { .Some(e) => .Some(gasho.json.text(e)), .None => .Some(gasho.json.Value.Null) })
+            settings.set("developer_instructions", gasho.json.Value.Null)
+            let mode = gasho.json.object_new()
+            mode.set_str("mode", if on { "plan" } else { "default" })
+            mode.set("settings", move settings)
+            let p = gasho.json.object_new()
+            p.set_str("threadId", id)
+            p.set("collaborationMode", move mode)
+            match try rpc.request(SETTINGS_UPDATE, move p) {
+                .Ok(_) => {
+                    s.inner.with_mutex { mut i =>
+                        if i.find(id, serial) is .Some(k) { i.threads[k].info.plan = if on { .Some(true) } else { .None } }
+                    }
+                }
+                .Err(e) => left.push(LeftOut { field: .Plan, why: "Plan を切り替えられませんでした：${e.message}" })
+            }
+        }
+    }
+    for l in left { gasho.util.log("Codex's thread $id ${l.why}") }
+    move left
+}
+
+/// Gives the thread, started without them, the orchestration tools: Codex takes a thread's MCP servers only as it loads
+/// the thread, so it is left and loaded again. Why not, with the thread as it was; it is left hibernated when it is not
+/// loaded again even so.
+priv fn Sessions.give_orchestration(s: Sessions, rpc: gasho.codex.rpc.Rpc, id: str, serial: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let works = false
+    let said = false
+    let known = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            known = true
+            works = !i.threads[k].background.is_empty()
+            said = i.threads[k].materialized
+        }
+    }
+    if !known { fail gasho.codex.rpc.other(NO_SESSION) }
+    if works { fail gasho.codex.rpc.other("バックグラウンドの作業が動いています。切り替えると止まるので、終わってからもう一度オンにしてください。") }
+    // Of a thread nothing was said in, Codex has nothing to load again until it is told something.
+    if !said { tell_thread(rpc, id, tell_text(gasho.managed.Tell.Rule))? }
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            i.threads[k].leaving = true
+            i.threads[k].tools.orchestration = true
+            i.threads[k].orchestration = if said { switched_given() } else { gasho.managed.Switched {} }
+        }
+    }
+    let failed: Option<str> = .None
+    match try s.load_again(rpc, id, serial) {
+        .Ok(_) => {}
+        .Err(e) => {
+            failed = .Some(e.message.clone())
+            s.inner.with_mutex { mut i =>
+                if i.find(id, serial) is .Some(k) {
+                    i.threads[k].tools.orchestration = false
+                    i.threads[k].orchestration = gasho.managed.Switched {}
+                }
+            }
+            match try s.try_resume(rpc, id, serial) {
+                .Ok(_) => {}
+                .Err(again) => {
+                    gasho.util.log("could not load the thread $id ${again.message}")
+                    s.inner.with_mutex { mut i =>
+                        if i.find(id, serial) is .Some(k) { i.threads[k].hibernated = .Some(gasho.time.now_ms()) }
+                    }
+                    s.wake_failed(id, serial, again.message)
+                }
+            }
+        }
+    }
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) { i.threads[k].leaving = false }
+    }
+    if move failed is .Some(why) { fail gasho.codex.rpc.other(why) }
+}
+
+priv fn Sessions.load_again(s: Sessions, rpc: gasho.codex.rpc.Rpc, id: str, serial: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } fails { gasho.codex.rpc.RpcError } {
+    let p = gasho.json.object_new()
+    p.set_str("threadId", id)
+    let _ = rpc.request("thread/unsubscribe", move p)?
+    s.try_resume(rpc, id, serial)?
+}
+
+/// Tells the thread, before a message, what is due of its orchestration tools. With the next one when Codex did not
+/// take it.
+priv fn Sessions.tell_orchestration(s: Sessions, rpc: gasho.codex.rpc.Rpc, id: str, serial: u64) needs { gasho.c.C, std.sys.Stdio, std.sys.Clock } {
+    let due: Option<gasho.managed.Tell> = .None
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) { due = switched_due(i.threads[k].orchestration) }
+    }
+    let due = match move due { .Some(d) => move d, .None => { return } }
+    match try tell_thread(rpc, id, tell_text(due)) {
+        .Ok(_) => {
+            s.inner.with_mutex { mut i =>
+                if i.find(id, serial) is .Some(k) { i.threads[k].orchestration.tell = .None }
+            }
+        }
+        .Err(e) => gasho.util.log("could not tell Codex's thread $id of its orchestration tools ${e.message}")
+    }
+}
+
+/// Reads the thread's status again when the turn of a command for the shell or a compaction has not started a while
+/// after Codex took it.
+pub fn Sessions.check_untold(s: Sessions, rpc: gasho.codex.rpc.Rpc, id: str, serial: u64, started: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let stuck = false
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            stuck = i.threads[k].turns_started == started && i.threads[k].turn_id.is_none() && i.threads[k].info.status == gasho.proto.SessionStatus.Busy
+        }
+    }
+    if stuck && s.rpc_is(rpc) {
+        gasho.util.log("no turn started for the input to $id: reading its status again")
+        s.read_status(rpc, id, serial)
+    }
+}
+
+/// Takes the status Codex gives the thread now in place of a busy one with no turn going on, and sends what waits if it
+/// is idle.
+pub fn Sessions.read_status(s: Sessions, rpc: gasho.codex.rpc.Rpc, id: str, serial: u64) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let p = gasho.json.object_new()
+    p.set_str("threadId", id)
+    let status = gasho.proto.SessionStatus.Unknown
+    match try rpc.request("thread/read", move p) {
+        .Ok(r) => {
+            let st: Option<gasho.json.Value> = match r.get("thread") {
+                .Some(t) => match t.get("status") { .Some(x) => .Some(x.clone()), .None => .None }
+                .None => .None
+            }
+            status = gasho.codex.map.session_status_of(st)
+        }
+        .Err(e) => {
+            gasho.util.log("could not read the status of $id ${e.message}")
+            return
+        }
+    }
+    if status == gasho.proto.SessionStatus.Unknown { return }
+    let flush = false
+    let took = false
+    let same = s.rpc_is(rpc)
+    s.inner.with_mutex { mut i =>
+        if i.find(id, serial) is .Some(k) {
+            if same && i.threads[k].turn_id.is_none() && i.threads[k].info.status == gasho.proto.SessionStatus.Busy && status != i.threads[k].info.status {
+                i.threads[k].info.status = status.clone()
+                flush = status == gasho.proto.SessionStatus.Idle
+                took = true
+            }
+        }
+    }
+    if !took { return }
+    if flush { s.flush_in_background(id, serial) }
+    s.changed()
+}

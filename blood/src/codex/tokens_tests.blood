@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of codex_tokens.rs.
+namespace gasho.codex.tokens
+
+priv fn j(s: str) -> gasho.json.Value {
+    match try gasho.json.parse(s) { .Ok(v) => v, .Err(_) => gasho.json.Value.Null }
+}
+
+priv fn at(iso: str) -> i64 needs { std.sys.Clock } { gasho.js.date_parse(iso) ?? 0 }
+
+/// A total as the app-server reports it: `inputTokens` holds the cached and the cache-written ones.
+priv fn total(input: i64, cached: i64, written: i64, output: i64) -> gasho.sessions.tokens.Usage {
+    let o = gasho.json.object_new()
+    o.set("totalTokens", gasho.json.num(input + output))
+    o.set("inputTokens", gasho.json.num(input))
+    o.set("cachedInputTokens", gasho.json.num(cached))
+    o.set("cacheWriteInputTokens", gasho.json.num(written))
+    o.set("outputTokens", gasho.json.num(output))
+    o.set("reasoningOutputTokens", gasho.json.num(0))
+    usage_of_breakdown(o)
+}
+
+priv fn parts(u: gasho.sessions.tokens.Usage) -> str { "${u.input} ${u.output} ${u.cache_write} ${u.cache_read}" }
+
+priv fn sum_of_days(u: ThreadUsage) -> i64 {
+    let n: i64 = 0
+    for d in u.days { n += d.tokens }
+    n
+}
+
+priv fn days_text(u: ThreadUsage) -> str {
+    let out: Vec<str> = Vec.new()
+    for p in u.days() { out.push("${p.0}=${p.1}") }
+    std.text.join(out, " ")
+}
+
+priv fn input_of(u: ThreadUsage) -> i64 {
+    match u.tokens() { .Some(t) => t.input, .None => -1 }
+}
+
+priv fn io_of(u: ThreadUsage) -> i64 {
+    match u.tokens() { .Some(t) => t.input + t.output, .None => -1 }
+}
+
+priv fn sum_of_tokens(u: ThreadUsage) -> i64 {
+    match u.tokens() { .Some(t) => t.input + t.output + t.cache_write + t.cache_read, .None => -1 }
+}
+
+// Rust: a_breakdown_is_split_into_kinds_that_do_not_overlap
+test "a breakdown is split into kinds that do not overlap" {
+    assert parts(total(1000, 600, 100, 50)) == "300 50 100 600"
+    let older = usage_of_breakdown(j("{\"inputTokens\":10,\"cachedInputTokens\":30,\"outputTokens\":-1}"))
+    assert parts(older) == "0 0 0 30"
+}
+
+priv fn report_of(used: i64, window: str) -> gasho.json.Value {
+    let o = j("{\"last\":{\"totalTokens\":0}}")
+    let last = gasho.json.object_new()
+    last.set("totalTokens", gasho.json.num(used))
+    o.set("last", move last)
+    o.set("modelContextWindow", j(window))
+    o
+}
+
+priv fn shown(c: Option<gasho.proto.ContextWindow>) -> str {
+    match c { .Some(x) => "${x.used} ${x.size} ${x.percent} ${x.at}", .None => "none".clone() }
+}
+
+// Rust: the_context_window_is_the_latest_reply_over_the_models_window
+test "the context window is the latest reply over the model window" {
+    provide { std.sys.Clock.Live } {
+        let now = at("2026-12-08T03:00:00Z")
+        let first = context_of(.None, report_of(2100, "200000"), now)
+        assert shown(first.clone()) == "2100 200000 1.0 $now"
+        assert shown(context_of(first.clone(), report_of(2100, "200000"), now + 60000)) == "2100 200000 1.0 $now"
+        assert shown(context_of(first.clone(), report_of(9000, "200000"), now + 60000)).ends_with(" ${now + 60000}")
+        assert shown(context_of(.None, report_of(300000, "200000"), now)) == "300000 200000 100.0 $now"
+        assert context_of(.None, report_of(2100, "null"), now).is_none()
+        assert context_of(.None, j("{\"last\":{\"totalTokens\":5}}"), now).is_none()
+    }
+}
+
+// Rust: each_report_counts_only_what_the_total_gained_and_an_overflow_takes_nothing_back
+test "each report counts only what the total gained" {
+    provide { std.sys.Clock.Live } {
+        let now = at("2026-12-08T03:00:00Z")
+        let u = ThreadUsage.started()
+        assert u.tokens().is_none()
+        assert u.report(total(1000, 600, 100, 50), now)
+        assert sum_of_days(u) == 1050
+        assert !u.report(total(1000, 600, 100, 50), now)
+        assert u.report(total(3000, 2000, 100, 150), now)
+        assert sum_of_days(u) == 3150
+        assert u.report(gasho.sessions.tokens.Usage {}, now)
+        assert u.report(total(500, 0, 0, 20), now)
+        assert sum_of_days(u) == 3670
+        assert sum_of_tokens(u) == 3670
+    }
+}
+
+// Rust: a_thread_kept_without_its_tokens_counts_only_what_it_uses_from_then_on
+test "a thread kept without its tokens counts only what it uses from then on" {
+    provide { std.sys.Clock.Live } {
+        let now = at("2026-12-08T03:00:00Z")
+        let u = ThreadUsage.awaiting(Vec.new())
+        assert u.report(total(9000, 0, 0, 100), now)
+        assert u.days.len() == 0
+        assert u.hours(now).is_none()
+        let _ = u.report(total(9200, 0, 0, 130), now)
+        assert u.days.len() == 1
+        assert u.days[0].tokens == 230
+        assert input_of(u) == 9200
+    }
+}
+
+// Rust: a_fork_counts_only_what_is_added_to_the_total_it_carries_over
+test "a fork counts only what is added to the total it carries over" {
+    provide { std.sys.Clock.Live } {
+        let now = at("2026-12-08T03:00:00Z")
+        let u = ThreadUsage.from_base(total(9000, 0, 0, 100))
+        assert u.tokens().is_none()
+        assert u.report(total(9200, 0, 0, 130), now)
+        assert sum_of_days(u) == 230
+        assert io_of(u) == 230
+    }
+}
+
+// Rust: a_thread_opened_again_adds_to_the_days_already_counted_for_it
+test "a thread opened again adds to the days already counted for it" {
+    provide { std.sys.Clock.Live } {
+        let now = at("2026-12-08T03:00:00Z")
+        let counted: Vec<Day> = [Day { date: "2026-12-07".clone(), tokens: 500 }, Day { date: "2026-12-08".clone(), tokens: 300 }]
+        let u = ThreadUsage.awaiting(move counted)
+        assert u.report(total(9000, 0, 0, 100), now)
+        assert days_text(u) == "2026-12-07=500 2026-12-08=300"
+        let _ = u.report(total(9200, 0, 0, 130), now)
+        assert days_text(u) == "2026-12-07=500 2026-12-08=530"
+        assert input_of(u) == 9200
+    }
+}
+
+priv fn hours_text(u: ThreadUsage, now: i64) -> str {
+    match u.hours(now) {
+        .Some(h) => {
+            let out: Vec<str> = Vec.new()
+            for p in h { out.push("${p.0}:${p.1.input}") }
+            std.text.join(out, " ")
+        }
+        .None => "none".clone()
+    }
+}
+
+// Rust: hours_and_days_are_those_of_the_report_days_end_at_midnight_in_japan
+test "hours and days are those of the report" {
+    provide { std.sys.Clock.Live } {
+        let u = ThreadUsage.started()
+        let _ = u.report(total(10, 0, 0, 0), at("2026-12-07T14:59:59Z"))
+        let _ = u.report(total(30, 0, 0, 0), at("2026-12-07T15:00:00Z"))
+        assert days_text(u) == "2026-12-07=10 2026-12-08=20"
+        assert hours_text(u, at("2026-12-07T15:30:00Z")) == "${at("2026-12-07T14:00:00Z")}:10 ${at("2026-12-07T15:00:00Z")}:20"
+        assert hours_text(u, at("2026-12-09T14:00:00Z")) == "${at("2026-12-07T15:00:00Z")}:20"
+        assert u.hours(at("2026-12-09T15:00:00Z")).is_none()
+        let _ = u.report(total(31, 0, 0, 0), at("2026-12-09T15:00:00Z"))
+        assert u.hours.len() == 1
+    }
+}
+
+// Rust: what_codex_threads_json_keeps_is_read_back_as_it_was
+test "what codex-threads json keeps is read back as it was" {
+    provide { std.sys.Clock.Live } {
+        let u = ThreadUsage.started()
+        let _ = u.report(total(1000, 600, 100, 50), at("2026-12-08T03:00:00Z"))
+        let kept = u.to_json()
+        assert gasho.json.write(gasho.codex.map.get_or_null(kept, "seen")) == "{\"input\":300,\"output\":50,\"cacheWrite\":100,\"cacheRead\":600}"
+        assert gasho.json.write(gasho.codex.map.get_or_null(kept, "days")) == "[[\"2026-12-08\",1050]]"
+        match ThreadUsage.from_json(kept) {
+            .Some(back) => { assert gasho.json.write(back.to_json()) == gasho.json.write(kept) }
+            .None => { assert false }
+        }
+        assert ThreadUsage.from_json(j("{\"total\":{}}")).is_none()
+        let counted: Vec<Day> = [Day { date: "2026-12-08".clone(), tokens: 300 }]
+        let waiting = ThreadUsage.awaiting(move counted)
+        let kept2 = waiting.to_json()
+        assert gasho.json.write(gasho.codex.map.get_or_null(kept2, "seen")) == "null"
+        match ThreadUsage.from_json(kept2) {
+            .Some(back) => { assert gasho.json.write(back.to_json()) == gasho.json.write(kept2) }
+            .None => { assert false }
+        }
+    }
+}

@@ -33,9 +33,9 @@ pub fn claude_env_of(mut d: gasho.daemon.Daemon, session_id: str) -> Vec<str> ne
 
 // ---- codex, acp, antigravity ------------------------------------------------------------------------------------
 
-/// unported: the sessions of Codex (codex.has): none is known.
+/// Whether `id` is a session of Codex.
 pub fn codex_has(d: gasho.daemon.Daemon, id: str) -> bool {
-    false
+    gasho.daemon.codex.has(d.codex, id)
 }
 
 /// unported: the sessions of the agents over ACP: none is known.
@@ -50,7 +50,7 @@ pub fn agent_turns(mut d: gasho.daemon.Daemon, id: str) -> Option<Vec<gasho.prot
 }
 
 pub fn codex_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
-    note_unported(mut d, "codex_view")
+    for i in d.codex.infos { sessions.push(i.clone()) }
 }
 
 pub fn antigravity_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
@@ -59,12 +59,19 @@ pub fn antigravity_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.prot
 
 /// The folders of the sessions of the other agents, for the folders a session can be launched in.
 pub fn agent_cwds(mut d: gasho.daemon.Daemon, mut cwds: Vec<str>) {
-    note_unported(mut d, "the folders of Codex and ACP sessions")
+    for i in d.codex.infos { cwds.push(i.cwd.clone()) }
+    note_unported(mut d, "the folders of ACP sessions")
 }
 
 /// The agents besides Claude Code in the capabilities. Whether Antigravity is found.
 pub fn agent_infos(mut d: gasho.daemon.Daemon, mut agents: gasho.proto.MachineAgents) -> bool {
-    note_unported(mut d, "codex, antigravity and qwen in the capabilities")
+    if d.codex.info is .Some(i) {
+        let info = i.clone()
+        info.can_launch = .Some(info.status == .Available && d.sessions.can_launch)
+        info.models = d.codex.models.clone()
+        agents.codex = .Some(move info)
+    }
+    note_unported(mut d, "antigravity and qwen in the capabilities")
     false
 }
 
@@ -106,6 +113,16 @@ pub fn forget_stopped_turn(mut d: gasho.daemon.Daemon, session_id: str) needs { 
 /// The parts are told with the next turn of the loop: this is called where there is no loop at hand.
 pub fn plugins_folders_changed(mut d: gasho.daemon.Daemon) {
     d.plugins.folders_dirty = true
+}
+
+/// A folder where a chat was started, kept in chat-folders.json.
+pub fn add_chat_folder(mut d: gasho.daemon.Daemon, dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, gasho.c.C } {
+    let held = std.mem.replace(mut d.sessions.launch.chat_folders, .None)
+    if move held is .Some(folders) {
+        let folders = move folders
+        if folders.add(dir) is .Some(warning) { gasho.util.log(warning) }
+        d.sessions.launch.chat_folders = .Some(move folders)
+    }
 }
 
 // ---- which sessions are a plugin's --------------------------------------------------------------------------------
