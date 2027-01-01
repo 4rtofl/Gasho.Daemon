@@ -224,6 +224,16 @@ priv fn Sessions.open_link(s: Sessions, account: str) -> gasho.codex.rpc.Rpc nee
     // Codex reads them from OpenAI's servers: the threads load meanwhile.
     s.spawn_work(Work.ReadLimits { rpc: rpc.share(), connection: connection })
     s.put_link(account, rpc.share())
+    // A shutdown that looked for the connections before this one was kept does not see it.
+    if s.stopped() {
+        match s.take_link(account) {
+            .Some(link) => link.release()
+            .None => {}
+        }
+        rpc.close()
+        rpc.release()
+        fail gasho.codex.rpc.other("Codex との接続が切れました。")
+    }
     let is_default = account == s.default_account()
     let threads: Vec<(str, u64)> = Vec.new()
     s.inner.with_mutex { mut i =>

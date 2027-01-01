@@ -1322,11 +1322,26 @@ pub fn Sessions.describe(s: Sessions, id: str, serial: u64) -> bool needs { std.
     if !mine { return false }
     let folder: Option<Folder> = .None
     let git = false
+    let gate: u64 = 0
+    let reading: u64 = 0
     s.host.with_mutex { mut h =>
         match h.describing {
             .Git => { git = true }
             .Fixed(f) => { folder = .Some(f.clone()) }
+            .Gated { gate: g, reading: r } => {
+                gate = g
+                reading = r
+            }
             .Nothing => {}
+        }
+    }
+    if gate != 0 {
+        if gasho.c.C.counter_get(gate) != 0 {
+            gasho.c.C.counter_set(reading, 1)
+            while gasho.c.C.counter_get(gate) != 0 && !s.stopped() { std.sys.Clock.sleep(std.time.millis(5i64)) }
+            folder = .Some(Folder {})
+        } else {
+            folder = .Some(Folder { git_branch: .Some("main".clone()) })
         }
     }
     if git {

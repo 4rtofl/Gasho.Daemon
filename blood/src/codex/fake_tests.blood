@@ -42,6 +42,8 @@ priv struct Client {
     fd: i32
     upgraded: bool
     got: std.bytes.Bytes
+    /// It asked to close (tungstenite answers a close by itself).
+    closing: bool
 }
 
 priv linear struct Server {
@@ -277,7 +279,7 @@ priv fn serve(move s: Server) needs { gasho.c.C } {
         }
         if events[1] != 0 {
             let fd = gasho.c.C.unix_accept(listener)
-            if fd >= 0 { clients.push(Client { fd: fd.to_i32(), upgraded: false, got: std.bytes.Bytes.new() }) }
+            if fd >= 0 { clients.push(Client { fd: fd.to_i32(), upgraded: false, got: std.bytes.Bytes.new(), closing: false }) }
         }
         let gone: Vec<i32> = Vec.new()
         let drop_requested = false
@@ -302,6 +304,11 @@ priv fn serve(move s: Server) needs { gasho.c.C } {
                         }
                         .None => break
                     }
+                }
+                if clients[i].closing {
+                    let bye: Vec<u8> = [0x88, 0x00]
+                    write_all(clients[i].fd, bye)
+                    gone.push(clients[i].fd)
                 }
             }
         }
@@ -414,6 +421,7 @@ priv fn next_frame(mut c: Client) -> Option<str> {
         let rest = std.slice.to_vec(b[(at + len)..b.len()])
         c.got.clear()
         c.got.push_bytes(rest)
+        if opcode == 8u8 { c.closing = true }
         if opcode == 1u8 { return .Some(std.text.from_utf8_lossy(payload)) }
     }
 }

@@ -61,6 +61,8 @@ pub enum Describing {
     Git
     /// The same for every folder (tests).
     Fixed(Folder)
+    /// An empty folder, given once `gate` is no longer 0 (tests); `reading` counts those asked for meanwhile.
+    Gated { gate: u64, reading: u64 }
     /// Not known.
     Nothing
 }
