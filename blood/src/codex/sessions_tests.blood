@@ -161,6 +161,12 @@ priv enum Until {
     Event(str, u64)
     NotStoppedAtLimit
     Interrupted
+    Appended(str)
+    NoBackground
+    Background(u64)
+    ToolEvents(u64)
+    Requests(u64)
+    Answered(i64)
 }
 
 priv fn Setup.holds(mut t: Setup, u: Until) -> bool needs { std.sys.Clock, gasho.c.C } {
@@ -172,6 +178,16 @@ priv fn Setup.holds(mut t: Setup, u: Until) -> bool needs { std.sys.Clock, gasho
         .NothingWaits => t.info().pending_inputs.is_none()
         .Event(name, n) => t.named(name).len() >= n
         .NotStoppedAtLimit => !t.s.stopped_at_limit(THREAD)
+        .Appended(uuid) => t.uuids().contains(uuid.clone())
+        .NoBackground => t.info().background.is_none()
+        .Background(n) => background(t).len() == n
+        .ToolEvents(n) => t.told_tools().len() >= n
+        .Requests(n) => match t.info().permission_requests { .Some(r) => r.len() == n, .None => n == 0 }
+        .Answered(id) => {
+            let found = false
+            for a in t.fake.answers() { if a.i64_at("id") == .Some(id) { found = true } }
+            found
+        }
         .Interrupted => {
             t.drain()
             let found = false
@@ -655,6 +671,321 @@ test "an interrupted turn stops by its id leaves its mark and is no stop" {
         let again = t.s.interrupt(THREAD)
         assert !again.ok
         assert again.error == .Some("作業中ではありません。".clone())
+        t.close()
+    }
+}
+
+/// A command as app-server 0.162.0 sends one the agent runs.
+priv fn exec(id: str, command: str, status: str, source: str, extra: str) -> str {
+    "{\"type\":\"commandExecution\",\"id\":\"$id\",\"command\":\"/bin/zsh -lc '$command'\",\"source\":\"$source\",\"status\":\"$status\",\"aggregatedOutput\":null,\"commandActions\":[{\"type\":\"unknown\",\"command\":\"$command\"}]$extra}"
+}
+
+priv fn running(id: str, command: str) -> str {
+    exec(id, command, "inProgress", "unifiedExecStartup", ",\"exitCode\":null")
+}
+
+priv fn item(it: str) -> str {
+    "{\"item\":$it}"
+}
+
+/// The hooks of the tools told so far, as "hook|tool|summary".
+priv fn Setup.told_tools(mut t: Setup) -> Vec<str> {
+    t.drain()
+    let out: Vec<str> = Vec.new()
+    for e in t.events {
+        if e.event.contains("ToolUse") { out.push("${e.event}|${e.tool_name ?? "-".clone()}|${e.summary ?? "-".clone()}") }
+    }
+    move out
+}
+
+priv fn Setup.turn_begun(mut t: Setup) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let _ = t.input(said("お願いします"))
+    t.fake.notify("turn/started", turn_json("turn-1", "inProgress"))
+    t.until(.Event("UserPromptSubmit".clone(), 1))
+}
+
+priv fn background(t: Setup) -> Vec<gasho.proto.BackgroundTask> needs { std.sys.Clock } {
+    match t.info().background {
+        .Some(b) => b.clone()
+        .None => Vec.new()
+    }
+}
+
+priv fn finished_turn() -> str {
+    "{\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\",\"items\":[]}}"
+}
+
+const NO_SHELL: str = "Codex のバックグラウンドのシェルは、Gasho からは止められません。"
+
+// Rust: the_start_and_end_of_a_tool_are_told_as_claude_codes_hooks_tell_them
+test "the start and end of a tool are told as Claude Codes hooks tell them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        t.turn_begun()
+        t.fake.notify("item/started", item(running("e1", "ls -la")))
+        t.fake.notify("item/completed", item(exec("e1", "ls -la", "completed", "unifiedExecStartup", ",\"exitCode\":0")))
+        let patch = "{\"type\":\"fileChange\",\"id\":\"p1\",\"status\":\"inProgress\",\"changes\":[{\"path\":\"/work/a.txt\",\"kind\":{\"type\":\"update\"},\"diff\":\"\"}]}"
+        t.fake.notify("item/started", item(patch))
+        t.fake.notify("item/completed", item(patch.replace("inProgress", "declined")))
+        // A command typed after "!" is the person's: Claude Code runs no hook for its shell mode either.
+        let typed_command = exec("e2", "pwd", "completed", "userShell", ",\"exitCode\":null")
+        t.fake.notify("item/started", item(typed_command))
+        t.fake.notify("item/completed", item(typed_command))
+        t.fake.notify("item/completed", item("{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"済み\"}"))
+        t.until(.Appended("m1".clone()))
+        assert t.commands.len() == 1
+        assert t.commands[0].0 == THREAD
+        assert t.commands[0].1 == "ls -la"
+        let told = t.told_tools()
+        assert told.len() == 4
+        assert told[0] == "PreToolUse|Bash|ls -la"
+        assert told[1] == "PostToolUse|Bash|ls -la"
+        assert told[2] == "PreToolUse|apply_patch|/work/a.txt"
+        assert told[3] == "PostToolUseFailure|apply_patch|/work/a.txt"
+        let pre = t.named("PreToolUse")[0].clone()
+        assert pre.session_id == THREAD
+        assert pre.cwd == .Some("/work".clone())
+        assert pre.notification_type.is_none()
+        t.close()
+    }
+}
+
+// Rust: a_command_still_running_when_its_turn_ends_is_listed_in_the_background_until_it_ends
+test "a command still running when its turn ends is listed in the background until it ends" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        t.turn_begun()
+        t.fake.notify("item/started", item(running("e1", "sleep 60 && echo done")))
+        t.until(.Event("PreToolUse".clone(), 1))
+        // While the turn goes on, the agent may be waiting for it.
+        assert t.info().background.is_none()
+        t.fake.notify("turn/completed", finished_turn())
+        t.until(.Event("Stop".clone(), 1))
+        let listed = background(t)
+        assert listed.len() == 1
+        assert listed[0].id == "e1"
+        assert listed[0].kind == .Shell
+        assert listed[0].title == "sleep 60 && echo done"
+        assert listed[0].command == .Some("sleep 60 && echo done".clone())
+        assert listed[0].started_at.is_some()
+        assert t.s.stop_task(THREAD, .Some("e1".clone())).error == .Some(NO_SHELL.clone())
+        t.fake.notify("item/completed", item(exec("e1", "sleep 60 && echo done", "completed", "unifiedExecStartup", ",\"exitCode\":0").replace("\"aggregatedOutput\":null", "\"aggregatedOutput\":\"done\\n\"")))
+        t.until(.NoBackground)
+        t.until(.Appended("e1:result".clone()))
+        // Its turn has ended: what it works on is no longer the session's.
+        assert t.named("PostToolUse").is_empty()
+        assert t.s.stop_task(THREAD, .Some("e1".clone())).error == .Some("このタスクは、もう終わっています。".clone())
+        t.close()
+    }
+}
+
+// Rust: a_subagent_is_listed_while_it_works_its_tools_are_the_threads_and_stopping_it_interrupts_its_turn
+test "a subagent is listed while it works its tools are the threads and stopping it interrupts its turn" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        t.turn_begun()
+        // As app-server 0.162.0 sent them.
+        let prompt = "hello.txt を読んで\n中身を報告して"
+        let spawn = "{\"type\":\"collabAgentToolCall\",\"id\":\"s1\",\"tool\":\"spawnAgent\",\"status\":\"inProgress\",\"senderThreadId\":\"thread-1\",\"receiverThreadIds\":[],\"prompt\":\"hello.txt を読んで\\n中身を報告して\",\"model\":\"\",\"reasoningEffort\":\"medium\",\"agentsStates\":{}}"
+        t.fake.notify("item/started", item(spawn))
+        let spawned = spawn.replace("inProgress", "completed").replace("\"receiverThreadIds\":[]", "\"receiverThreadIds\":[\"agent-1\"]").replace("\"agentsStates\":{}", "\"agentsStates\":{\"agent-1\":{\"status\":\"pendingInit\",\"message\":null}}")
+        t.fake.notify("item/completed", item(spawned))
+        t.fake.notify("item/started", item(running("e1", "sleep 60")))
+        t.fake.notify("turn/completed", finished_turn())
+        t.until(.Event("Stop".clone(), 1))
+        let listed = background(t)
+        assert listed.len() == 2
+        assert listed[0].id == "agent-1"
+        assert listed[0].kind == .Agent
+        assert listed[0].title == "hello.txt を読んで"
+        assert listed[1].id == "e1"
+        assert listed[1].kind == .Shell
+        assert listed[1].title == "sleep 60"
+
+        // Its own thread: its tools are told as the session's; what it says is its own.
+        t.fake.notify("turn/started", "{\"threadId\":\"agent-1\",\"turn\":{\"id\":\"turn-a\",\"status\":\"inProgress\"}}")
+        t.fake.notify("item/completed", "{\"threadId\":\"agent-1\",\"item\":{\"type\":\"agentMessage\",\"id\":\"said\",\"text\":\"読みます\"}}")
+        t.fake.notify("item/started", "{\"threadId\":\"agent-1\",\"item\":${running("e9", "cat hello.txt")}}")
+        t.until(.ToolEvents(4))
+        let told = t.told_tools()
+        assert told[0] == "PreToolUse|Agent|$prompt"
+        assert told[1] == "PostToolUse|Agent|$prompt"
+        assert told[2] == "PreToolUse|Bash|sleep 60"
+        assert told[3] == "PreToolUse|Bash|cat hello.txt"
+        assert t.named("PreToolUse")[2].session_id == THREAD
+        assert !t.uuids().contains("said".clone())
+
+        // The subagent stops; the command is said to be left running.
+        let r = t.s.stop_task(THREAD, .None)
+        assert r.ok
+        assert r.warning == .Some(NO_SHELL.clone())
+        assert t.count("turn/interrupt") == 1
+        assert t.called("turn/interrupt")[0] == w("{\"threadId\":\"agent-1\",\"turnId\":\"turn-a\"}")
+        t.fake.notify("turn/completed", "{\"threadId\":\"agent-1\",\"turn\":{\"id\":\"turn-a\",\"status\":\"interrupted\"}}")
+        t.until(.Background(1))
+        // Its command ends with its turn, as app-server 0.174.0 told none of its end.
+        t.until(.ToolEvents(5))
+        assert t.told_tools()[4] == "PostToolUseFailure|Bash|cat hello.txt"
+        // Its turn is not the session's.
+        assert t.named("Stop").len() == 1
+        for u in t.uuids() { assert !u.contains("interrupted") }
+        t.close()
+    }
+}
+
+// Rust: an_approval_shows_until_it_is_answered_and_the_answer_goes_back_to_codex
+test "an approval shows until it is answered and the answer goes back to Codex" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        t.fake.ask("11", "item/commandExecution/requestApproval", "{\"command\":\"rm a\",\"proposedExecpolicyAmendment\":[\"rm\",\"a\"]}")
+        t.until(.Requests(1))
+        let asked = match t.info().permission_requests { .Some(r) => r.clone(), .None => Vec.new() }
+        assert asked[0].always == .Some("ずっと・すべての Codex で、「rm a」で始まるコマンド".clone())
+        t.until(.Event("Notification".clone(), 1))
+        let n = t.named("Notification")[0].clone()
+        assert n.notification_type == .Some("permission_prompt".clone())
+        assert n.tool_name == .Some("Bash".clone())
+        assert t.s.answer(THREAD, "codex-11", .Always, .None).is_none()
+        t.until(.Answered(11i64))
+        let found = ""
+        for a in t.fake.answers() {
+            if a.i64_at("id") == .Some(11i64) { found = gasho.json.write(gasho.codex.map.get_or_null(a, "result")) }
+        }
+        assert found == w("{\"decision\":{\"acceptWithExecpolicyAmendment\":{\"execpolicy_amendment\":[\"rm\",\"a\"]}}}")
+        assert t.info().permission_requests.is_none()
+        assert t.s.answer(THREAD, "codex-11", .Allow, .None).is_some()
+        t.close()
+    }
+}
+
+// Rust: an_approval_answered_elsewhere_goes_away
+test "an approval answered elsewhere goes away" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        t.fake.ask("12", "item/commandExecution/requestApproval", "{\"command\":\"ls\"}")
+        t.until(.Requests(1))
+        t.fake.notify("serverRequest/resolved", "{\"requestId\":12}")
+        t.until(.Requests(0))
+        for a in t.fake.answers() { assert a.i64_at("id") != .Some(12i64) }
+        t.close()
+    }
+}
+
+// Rust: what_gasho_cannot_answer_is_refused_at_once_another_clients_thread_is_left_to_that_client
+test "what gasho cannot answer is refused at once another clients thread is left to that client" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        t.fake.ask("13", "mcpServer/elicitation/request", "{}")
+        t.until(.Answered(13i64))
+        for a in t.fake.answers() {
+            if a.i64_at("id") == .Some(13i64) {
+                assert gasho.codex.map.get_or_null(a, "error").i64_at("code") == .Some(-32601i64)
+            }
+        }
+        t.fake.ask("14", "item/commandExecution/requestApproval", "{\"threadId\":\"someone-elses\",\"command\":\"ls\"}")
+        t.fake.notify("thread/status/changed", "{\"threadId\":\"someone-elses\",\"status\":{\"type\":\"active\",\"activeFlags\":[]}}")
+        wait_ms(50)
+        for a in t.fake.answers() { assert a.i64_at("id") != .Some(14i64) }
+        assert t.info().permission_requests.is_none()
+        assert t.info().status == .Idle
+        t.close()
+    }
+}
+
+priv fn uuids_of(es: Vec<gasho.proto.TranscriptEntry>) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for e in es { out.push(e.uuid.clone()) }
+    move out
+}
+
+priv fn joined(all: Vec<str>) -> str {
+    std.text.join(all, ",")
+}
+
+// Rust: the_conversation_is_read_page_by_page_and_what_comes_later_is_added_once
+test "the conversation is read page by page and what comes later is added once" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        t.fake.handle("thread/turns/list", .Paged { first: "{\"data\":[{\"id\":\"t1\",\"status\":\"completed\"}],\"nextCursor\":\"next-turns\"}".clone(), rest: "{\"data\":[{\"id\":\"t2\",\"status\":\"interrupted\"}],\"nextCursor\":null}".clone() })
+        t.fake.handle("thread/items/list", .Paged { first: "{\"data\":[{\"turnId\":\"t1\",\"item\":{\"type\":\"userMessage\",\"id\":\"u1\",\"content\":[{\"type\":\"text\",\"text\":\"a\"}]}}],\"nextCursor\":\"next-items\"}".clone(), rest: "{\"data\":[{\"turnId\":\"t2\",\"item\":{\"type\":\"userMessage\",\"id\":\"u2\",\"content\":[{\"type\":\"text\",\"text\":\"b\"}]}}],\"nextCursor\":null}".clone() })
+        let p = t.s.page(THREAD, .None, 2i64)
+        assert p.error.is_none()
+        assert joined(uuids_of(p.entries)) == "u2,t2:interrupted"
+        assert p.start == 1i64
+        assert p.total == 3i64
+        let before = t.s.page(THREAD, .Some(1i64), 2i64)
+        assert joined(uuids_of(before.entries)) == "u1"
+        let it = item("{\"type\":\"agentMessage\",\"id\":\"m9\",\"text\":\"c\"}")
+        t.fake.notify("item/completed", it)
+        t.fake.notify("item/completed", it)
+        t.until(.Appended("m9".clone()))
+        wait_ms(30)
+        assert joined(t.uuids()) == "m9"
+        assert t.s.page(THREAD, .None, 10i64).total == 4i64
+        t.close()
+    }
+}
+
+priv fn one_turn() -> gasho.codex.fake.Reply {
+    gasho.codex.fake.Reply.Result("{\"data\":[{\"id\":\"t1\",\"status\":\"completed\"}],\"nextCursor\":null}".clone())
+}
+
+// Rust: a_message_the_conversation_has_cut_is_read_again_whole
+test "a message the conversation has cut is read again whole" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        let long = "あ".repeat(50000)
+        let whole_said = "${long}終わり"
+        t.fake.handle("thread/turns/list", one_turn())
+        t.fake.handle("thread/items/list", .Paged { first: "{\"data\":[{\"turnId\":\"t1\",\"item\":{\"type\":\"userMessage\",\"id\":\"u1\",\"content\":[{\"type\":\"text\",\"text\":\"$long\"},{\"type\":\"text\",\"text\":\"b\"}]}},{\"turnId\":\"t1\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m0\",\"text\":\"短い\"}}],\"nextCursor\":\"next-items\"}", rest: "{\"data\":[{\"turnId\":\"t1\",\"item\":{\"type\":\"agentMessage\",\"id\":\"m1\",\"text\":\"$whole_said\"}}],\"nextCursor\":null}" })
+        let entries = t.s.page(THREAD, .None, 10i64).entries.clone()
+        let cut: Vec<str> = Vec.new()
+        for e in entries {
+            if e.blocks.is_empty() { continue }
+            match e.blocks[0] {
+                .Text(x) => { if gasho.codex.map.was_cut(x.text) { cut.push(e.uuid.clone()) } }
+                _ => {}
+            }
+        }
+        assert joined(cut.clone()) == "u1,m1"
+        match try t.s.whole_texts(THREAD, cut) {
+            .Ok(whole) => {
+                assert whole.len() == 2
+                for x in whole {
+                    if x.id == "u1" { assert x.text == "$long\nb" } else { assert x.text == whole_said }
+                }
+            }
+            .Err(_) => { assert false }
+        }
+        t.close()
+    }
+}
+
+// Rust: a_message_read_again_whole_is_without_the_note_told_with_it
+test "a message read again whole is without the note told with it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        let long = "あ".repeat(50000)
+        let sent = gasho.json.write(gasho.json.text("${long}終わり\n\n${gasho.g2.note()}"))
+        t.fake.handle("thread/turns/list", one_turn())
+        t.fake.handle("thread/items/list", .Result("{\"data\":[{\"turnId\":\"t1\",\"item\":{\"type\":\"userMessage\",\"id\":\"u1\",\"content\":[{\"type\":\"text\",\"text\":$sent}]}}],\"nextCursor\":null}"))
+        let ids: Vec<str> = ["u1".clone()]
+        match try t.s.whole_texts(THREAD, ids) {
+            .Ok(whole) => {
+                assert whole.len() == 1
+                assert whole[0].text == "${long}終わり"
+            }
+            .Err(_) => { assert false }
+        }
         t.close()
     }
 }

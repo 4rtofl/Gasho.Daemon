@@ -285,7 +285,10 @@ pub fn Sessions.answer(s: Sessions, session_id: str, permission_id: str, decisio
     let account = s.account_of(session_id)
     let rpc: Vec<gasho.codex.rpc.Rpc> = Vec.new()
     if account is .Some(a) {
-        if s.rpc_of(a) is .Some(r) { rpc.push(r.share()) }
+        match s.rpc_of(a) {
+            .Some(r) => rpc.push(move r)
+            .None => {}
+        }
     }
     let why: Option<str> = .None
     let request: Option<gasho.codex.map.CodexRequest> = .None
