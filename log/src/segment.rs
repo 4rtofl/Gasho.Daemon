@@ -107,7 +107,9 @@ pub(crate) fn list(dir: &Path) -> io::Result<(Vec<Segment>, bool)> {
             gz: None,
             tmp: None,
         });
-        let size = Some(meta.len());
+        // Windows tells the size in a folder's list late while a file is open: of one that is written, it is asked itself.
+        let asked = (cfg!(windows) && kind == Kind::Plain).then(|| fs::metadata(entry.path()).ok());
+        let size = Some(asked.flatten().unwrap_or(meta).len());
         match kind {
             Kind::Plain => s.plain = size,
             Kind::Gz => s.gz = size,
