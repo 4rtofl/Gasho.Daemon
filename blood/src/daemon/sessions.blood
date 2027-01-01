@@ -383,8 +383,8 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     let gasho.sessions.chat.Loaded { folders, warning } = move chats
     if warning is .Some(w) { gasho.util.log(w) }
     d.sessions.launch.chat_folders = .Some(move folders)
-    // The first look at once, then every AUTOMATIONS_EVERY_MS.
-    gasho.rt.after(mut l, "sessions.automations", "", 1u64, AUTOMATIONS_EVERY_MS)
+    // Looked at every AUTOMATIONS_EVERY_MS, the first time after one.
+    gasho.rt.after(mut l, "sessions.automations", "", AUTOMATIONS_EVERY_MS, AUTOMATIONS_EVERY_MS)
     gasho.daemon.screen.start_sweep(mut d, mut l)
     note_unported(mut d, "prune_attachments (the other agents' sessions are not loaded yet) of daemon.rs's run")
     start_scheduled(mut d, mut l)

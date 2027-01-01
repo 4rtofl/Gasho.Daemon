@@ -32,12 +32,16 @@ pub struct State {
     /// The sessions changed: `infos` is read again, and told.
     pub changed: bool
     pub models_changed: bool
+    /// The threads whose turn ended, with the reply, whose title is to be made once their turns are read.
+    pub titles: Vec<(str, str)>
+    /// The turn each thread last began, what a title is made for.
+    pub last_turns: Map<str, gasho.proto.TranscriptTurn>
     /// The timers that came due, done in `flush`.
     pub due: Vec<str>
 }
 
 pub fn new() -> State {
-    State { infos: Vec.new(), models: .None, info: .None, requests: Vec.new(), changed: false, models_changed: false, due: Vec.new() }
+    State { infos: Vec.new(), models: .None, info: .None, requests: Vec.new(), changed: false, models_changed: false, titles: Vec.new(), last_turns: Map.new(), due: Vec.new() }
 }
 
 pub fn has(s: State, session_id: str) -> bool {
@@ -149,6 +153,11 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     for name in due {
         if name == "codex.details" { run_job(mut d, mut l, c, .Details) }
         if name == "codex.detect" { run_job(mut d, mut l, c, .Detect { bin: d.cfg.codex_bin.clone() }) }
+        if name == "codex.models" && d.codex.models.is_none() { run_job(mut d, mut l, c, .Models) }
+    }
+    while d.codex.titles.try_pop() is .Some(t) {
+        let (session_id, reply) = move t
+        run_job(mut d, mut l, c, .TitleTurn { session_id: move session_id, reply: move reply })
     }
     while d.codex.requests.try_pop() is .Some(m) {
         request(mut d, mut l, c, move m)
@@ -156,6 +165,16 @@ pub fn flush(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     if d.codex.changed {
         d.codex.changed = false
         d.codex.infos = c.sessions.sessions()
+        // Each input waiting is sent once the thread's turn has ended, and starts a turn of its own.
+        for i in 0..d.codex.infos.len() {
+            let id = d.codex.infos[i].session_id.clone()
+            let attachments = gasho.util.join(d.cfg.attachments_dir, id)
+            let queued: Vec<gasho.proto.WaitingInput> = []
+            for q in c.sessions.waiting(id) {
+                if q.id is .Some(request) { queued.push(gasho.daemon.sessions.waiting_of(request, q.text, attachments, true)) }
+            }
+            d.codex.infos[i].queued_inputs = .Some(move queued)
+        }
         gasho.daemon.sessions.emit_sessions(mut d)
     }
     if d.codex.models_changed {
@@ -343,6 +362,9 @@ enum Work {
     Load
     Details
     Detect { bin: str }
+    /// read_codex_models: the models Codex offers, once it is found, which starts its app-server.
+    Models
+    TitleTurn { session_id: str, reply: str }
     Wake { request_id: str, session_id: str }
     Launch { request_id: str, dir: str, chat: bool, a: gasho.codex.sessions.Launch }
     Input { request_id: str, session_id: str, input: gasho.codex.sessions.CodexInput, unapplied: Vec<gasho.proto.SwitchField> }
@@ -395,6 +417,21 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             tell(post, .Loaded)
         }
         .Detect { bin } => tell(post, Event.Detected(detect(bin)))
+        .TitleTurn { session_id, reply } => {
+            if s.turns(session_id) is .Some(turns) {
+                if !turns.is_empty() {
+                    let turn = turns[turns.len() - 1].clone()
+                    tell(post, Event.TitleTurn { session_id: session_id.clone(), turn: move turn, reply: reply.clone() })
+                }
+            }
+        }
+        .Models => {
+            match try s.read_models_now() {
+                .Ok(_) => {}
+                .Err(e) => gasho.util.log("could not read the models of Codex ${e.message}")
+            }
+            tell(post, .Loaded)
+        }
         .Wake { request_id, session_id } => {
             s.wake(session_id)
             result_of(post, request_id, success(.Some(session_id.clone())))
@@ -529,13 +566,20 @@ pub enum Event {
     Detected(Option<gasho.proto.AgentInfo>)
     /// A folder where a chat was started.
     ChatFolder(str)
+    /// The last turn of a thread whose turn ended, read.
+    TitleTurn { session_id: str, turn: gasho.proto.TranscriptTurn, reply: str }
 }
 
 pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, move e: Event) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match move e {
         .Heard(h) => heard(mut d, mut l, move h)
         .Reply { request_id, result } => reply(mut d, request_id, move result)
-        .Page(p) => d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(move p))
+        .Page(page) => {
+            let id = page.session_id.clone()
+            let p = move page
+            if p.turns is .Some(t) { p.turns = .Some(gasho.daemon.sessions.titled(mut d, id, t)) }
+            d.hub.send(gasho.proto.DaemonToHub.TranscriptPage(move p))
+        }
         .Loaded => d.codex.changed = true
         .Detected(info) => {
             let same = match d.codex.info {
@@ -543,11 +587,18 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
                 .None => info.is_none()
             }
             if !same {
+                // Not at each refresh, which would start the app-server of a Codex that does not say them again and again.
+                let available = match info { .Some(i) => i.status == .Available, .None => false }
                 d.codex.info = move info
                 gasho.daemon.sessions.emit_capabilities(mut d)
+                if available { d.codex.due.push("codex.models".clone()) }
             }
         }
         .ChatFolder(dir) => gasho.daemon.sessions.add_chat_folder(mut d, dir)
+        .TitleTurn { session_id, turn, reply } => {
+            let _ = d.codex.last_turns.put(session_id.clone(), turn.clone())
+            provide { std.mem.Arena } { gasho.daemon.sessions.make_title(mut d, mut l, session_id, move turn, reply, Vec.new()) }
+        }
     }
 }
 
@@ -564,7 +615,10 @@ priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
             d.hub.send(gasho.proto.DaemonToHub.Hook(gasho.proto.DaemonToHubHook { event: move event }))
         }
         .Append { id, entries } => d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptAppend(gasho.proto.DaemonToHubTranscriptAppend { entries: move entries, session_id: move id }))
-        .Turn { id, turn } => d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptTurn(gasho.proto.DaemonToHubTranscriptTurn { session_id: move id, turn: move turn }))
+        .Turn { id, turn } => {
+            let _ = d.codex.last_turns.put(id.clone(), turn.clone())
+            provide { std.mem.Arena } { gasho.daemon.sessions.tell_turn(mut d, id, move turn) }
+        }
         .TurnEnded { id, reply } => provide { std.mem.Arena } { gasho.daemon.sessions.title_agent_turn(mut d, mut l, id, reply) }
         .Command { id, command } => gasho.daemon.sessions.command_started(mut d, id, command)
         .ModelsChanged => d.codex.models_changed = true

@@ -38,7 +38,7 @@ pub fn codex_has(d: gasho.daemon.Daemon, id: str) -> bool {
     gasho.daemon.codex.has(d.codex, id)
 }
 
-/// Whether `id` is a session of Antigravity or Qwen Code. unported: those of codex-acp (not wired yet).
+/// Whether `id` is a session of Antigravity or Qwen Code (or of codex-acp).
 pub fn acp_has(d: gasho.daemon.Daemon, id: str) -> bool {
     gasho.daemon.antigravity.has(d.antigravity, id)
 }
@@ -51,12 +51,21 @@ pub fn agent_turns(mut d: gasho.daemon.Daemon, id: str) -> Option<Vec<gasho.prot
         turns.push(t.clone())
         return .Some(turns)
     }
-    note_unported(mut d, "the turns of Codex and ACP sessions")
+    if d.codex.last_turns.lookup(id) is .Some(t) {
+        let turns: Vec<gasho.proto.TranscriptTurn> = Vec.new()
+        turns.push(t.clone())
+        return .Some(turns)
+    }
     .None
 }
 
 pub fn codex_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
-    for i in d.codex.infos { sessions.push(i.clone()) }
+    for i in d.codex.infos {
+        let info = i.clone()
+        // A parent by the id it has now.
+        if info.launched_by is .Some(lb) { info.launched_by = .Some(gasho.managed.parent_now(d.sessions.managed, lb.clone())) }
+        sessions.push(move info)
+    }
 }
 
 pub fn antigravity_view(mut d: gasho.daemon.Daemon, mut sessions: Vec<gasho.proto.SessionInfo>) {
@@ -70,12 +79,33 @@ pub fn agent_cwds(mut d: gasho.daemon.Daemon, mut cwds: Vec<str>) {
     for i in d.antigravity.qwen { cwds.push(i.cwd.clone()) }
 }
 
+/// What a session of Codex can do: these, and switch the model, the effort level and Fast, once Codex has listed its
+/// models.
+priv fn codex_operations(models: Option<Vec<gasho.proto.AgentModel>>) -> Vec<gasho.proto.AgentOperation> {
+    let ops: Vec<gasho.proto.AgentOperation> = [.Files, .Skills, .Shell, .Fork, .Background, .Simplify, .Plan, .Goal, .Orchestration]
+    let any = false
+    let efforts = false
+    let fast = false
+    if models is .Some(list) {
+        for m in list {
+            any = true
+            if !m.efforts.is_empty() { efforts = true }
+            if m.fast == .Some(true) { fast = true }
+        }
+    }
+    if any { ops.push(.Model) }
+    if efforts { ops.push(.Effort) }
+    if fast { ops.push(.Fast) }
+    ops
+}
+
 /// The agents besides Claude Code in the capabilities. Whether Antigravity is found.
 pub fn agent_infos(mut d: gasho.daemon.Daemon, mut agents: gasho.proto.MachineAgents) -> bool {
     if d.codex.info is .Some(i) {
         let info = i.clone()
         info.can_launch = .Some(info.status == .Available && d.sessions.can_launch)
         info.models = d.codex.models.clone()
+        info.operations = .Some(codex_operations(d.codex.models.clone()))
         agents.codex = .Some(move info)
     }
     gasho.daemon.antigravity.add_agents(d.antigravity, mut agents)
