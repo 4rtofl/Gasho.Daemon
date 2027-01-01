@@ -448,6 +448,7 @@ test "tail reads what is appended and pages" {
     try testing.expectEqual(5, page.total);
     try testing.expectEqualStrings("u3", page.entries[0].uuid);
     try testing.expectEqualStrings("u4", page.entries[1].uuid);
+    try testing.expectEqual(2, page.entries.len);
     page = try tail.page(io, a, 3, 10);
     try testing.expectEqual(0, page.start);
     try testing.expectEqual(3, page.entries.len);

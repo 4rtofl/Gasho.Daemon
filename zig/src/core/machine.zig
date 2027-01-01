@@ -565,6 +565,7 @@ test "auth" {
     try expectText(null, r.subscription_type);
     r = try claudeAuthOf(a, "oops");
     try testing.expectEqual(AgentStatus.unknown, r.status);
+    try expectText(null, r.subscription_type);
 }
 
 test "a meminfo without MemAvailable or MemTotal tells nothing" {

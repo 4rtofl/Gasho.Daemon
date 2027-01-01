@@ -581,6 +581,9 @@ test "a copy runs with the account of its session and its conversation is remove
     const a = f.arena.allocator();
     try fs.makeDirs(io, try f.fmt("{s}/accounts/antigravity/{s}", .{ f.dir, ACCOUNT }), 0o755);
     try f.agy("$HOME/.gemini/antigravity-cli/brain", "", CHUNKS);
+    // canAskCopy: the session can be run.
+    var why: Why = .{};
+    _ = try session_run.sessionRunnable(f.host().run, a, "a1", &why);
     try testing.expectEqualDeep(Outcome{ .answer = "いま: sleep 25 の完了待ち" }, try f.ask("a1"));
     const home = (try f.env(try f.only("agy", "acp"), "HOME")).?;
     try testing.expect(std.mem.endsWith(u8, home, ACCOUNT));
