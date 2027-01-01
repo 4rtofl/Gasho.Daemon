@@ -8,7 +8,8 @@
 //
 // A read may take long, or never end: statvfs of a disk that does not answer, a driver that hangs. Each kind is read
 // on a thread of its own (Lane), which is asked for one read at a time: one that hangs takes one thread, and neither
-// gasho-daemon nor the other kinds wait for it. No process is started on those threads (runtime() in main.rs).
+// gasho-daemon nor the other kinds wait for it. What a disk or a network did is asked of its driver too, and is a kind
+// of its own beside the CPU and the memory. No process is started on those threads (runtime() in main.rs).
 pub mod disks;
 pub mod gpu;
 #[cfg(target_os = "macos")]
@@ -43,20 +44,21 @@ pub const MAX_SAMPLE: usize = 8 * 1024;
 /// What is read, once it is; none when it could not be, or when the last read has not ended.
 pub type Answer<T> = Pin<Box<dyn Future<Output = Option<T>> + Send>>;
 
-/// What is read in one go: the numbers that the system has at hand.
+/// What is read in one go: the numbers that the kernel has at hand, without asking a device.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Load {
     pub cpu: Option<MonitorSampleCpu>,
     pub memory: Option<MonitorSampleMemory>,
-    pub disk_io: Option<MonitorSampleDiskIo>,
-    pub net: Option<MonitorSampleNet>,
 }
 
 /// Reads a machine.
+///
+/// The share of the CPU and the rates are of the time since the read before for the same `number`, that of who looks
+/// (daemon/monitor.rs). The first read for another number begins anew, whenever it comes to be read, and has none.
 pub trait Probe: Send + Sync {
-    /// The shares and the rates are of the time since the last read; with `first`, they begin anew, and what is
-    /// answered is not to be told.
-    fn load(&self, first: bool) -> Answer<Load>;
+    fn load(&self, number: u64) -> Answer<Load>;
+    fn disk_io(&self, number: u64) -> Answer<MonitorSampleDiskIo>;
+    fn net(&self, number: u64) -> Answer<MonitorSampleNet>;
     /// Without the values of NVIDIA's (smi.rs).
     fn gpus(&self) -> Answer<Vec<MonitorGpu>>;
     fn disks(&self) -> Answer<Vec<MonitorDisk>>;
@@ -119,64 +121,114 @@ impl<I: Send + 'static, T: Send + 'static> Lane<I, T> {
     }
 }
 
-/// This machine, read on three threads.
-struct Machine {
-    load: Lane<bool, Load>,
+/// A machine whose parts are each read on a thread of their own.
+pub struct Machine {
+    load: Lane<u64, Load>,
+    disk_io: Lane<u64, Option<MonitorSampleDiskIo>>,
+    net: Lane<u64, Option<MonitorSampleNet>>,
     gpus: Lane<(), Option<Vec<MonitorGpu>>>,
     disks: Lane<(), Option<Vec<MonitorDisk>>>,
 }
 
 impl Machine {
+    /// This one.
     fn new() -> Machine {
-        let (mut load, mut gpus) = (LoadReader::default(), gpu::Gpus::default());
+        let mut load = Since::<LoadReader>::default();
+        let mut disk_io = Since::<Meter>::default();
+        let mut net = Since::<NetReader>::default();
+        let mut gpus = gpu::Gpus::default();
+        Machine::of(
+            move |number| load.of(number).read(),
+            move |number| read_disk_io(disk_io.of(number)),
+            move |number| net.of(number).read(),
+            move || gpus.read(),
+            disks::read,
+        )
+    }
+
+    /// One whose parts are read so.
+    pub fn of(
+        load: impl FnMut(u64) -> Load + Send + 'static,
+        disk_io: impl FnMut(u64) -> Option<MonitorSampleDiskIo> + Send + 'static,
+        net: impl FnMut(u64) -> Option<MonitorSampleNet> + Send + 'static,
+        mut gpus: impl FnMut() -> Option<Vec<MonitorGpu>> + Send + 'static,
+        mut disks: impl FnMut() -> Option<Vec<MonitorDisk>> + Send + 'static,
+    ) -> Machine {
         Machine {
-            load: Lane::new("load", move |first| load.read(first)),
-            gpus: Lane::new("gpus", move |()| gpus.read()),
-            disks: Lane::new("disks", |()| disks::read()),
+            load: Lane::new("load", load),
+            disk_io: Lane::new("disk-io", disk_io),
+            net: Lane::new("net", net),
+            gpus: Lane::new("gpus", move |()| gpus()),
+            disks: Lane::new("disks", move |()| disks()),
         }
     }
+}
+
+/// What a lane read, when it could.
+fn known<T: Send + 'static>(read: Answer<Option<T>>) -> Answer<T> {
+    Box::pin(async move { read.await.flatten() })
 }
 
 impl Probe for Machine {
-    fn load(&self, first: bool) -> Answer<Load> {
-        self.load.ask(first)
+    fn load(&self, number: u64) -> Answer<Load> {
+        self.load.ask(number)
+    }
+
+    fn disk_io(&self, number: u64) -> Answer<MonitorSampleDiskIo> {
+        known(self.disk_io.ask(number))
+    }
+
+    fn net(&self, number: u64) -> Answer<MonitorSampleNet> {
+        known(self.net.ask(number))
     }
 
     fn gpus(&self) -> Answer<Vec<MonitorGpu>> {
-        let gpus = self.gpus.ask(());
-        Box::pin(async move { gpus.await.flatten() })
+        known(self.gpus.ask(()))
     }
 
     fn disks(&self) -> Answer<Vec<MonitorDisk>> {
-        let disks = self.disks.ask(());
-        Box::pin(async move { disks.await.flatten() })
+        known(self.disks.ask(()))
     }
 }
 
-/// Reads the load, with what the shares and the rates are compared with.
+/// What a reader keeps to compare with, for who looks with one number.
+#[derive(Default)]
+struct Since<R> {
+    number: Option<u64>,
+    kept: R,
+}
+
+impl<R: Default> Since<R> {
+    /// What is kept for `number`: nothing yet, when the read before was for another.
+    fn of(&mut self, number: u64) -> &mut R {
+        if self.number != Some(number) {
+            *self = Since {
+                number: Some(number),
+                kept: R::default(),
+            };
+        }
+        &mut self.kept
+    }
+}
+
+/// Reads the CPU and the memory.
 #[derive(Default)]
 struct LoadReader {
     system: Option<sysinfo::System>,
-    networks: Option<sysinfo::Networks>,
-    net: Meter,
-    disks: Meter,
 }
 
 impl LoadReader {
-    fn read(&mut self, first: bool) -> Load {
+    /// Without the CPU the first time: its share is of the time since the last one.
+    fn read(&mut self) -> Load {
+        let first = self.system.is_none();
         if first {
             // `System` keeps the cores that there were as it was made.
-            *self = LoadReader {
-                system: sysinfo::System::new().ok(),
-                networks: sysinfo::Networks::new().ok(),
-                ..LoadReader::default()
-            };
+            self.system = sysinfo::System::new().ok();
         }
+        let cpu = self.cpu();
         Load {
-            cpu: self.cpu(),
+            cpu: cpu.filter(|_| !first),
             memory: self.memory(),
-            disk_io: self.disk_io(),
-            net: self.net(),
         }
     }
 
@@ -215,43 +267,65 @@ impl LoadReader {
             swap_used: Some(int(system.used_swap().min(swap))),
         })
     }
+}
 
-    fn disk_io(&mut self) -> Option<MonitorSampleDiskIo> {
+/// What the physical disks read and wrote. None the first time.
+fn read_disk_io(meter: &mut Meter) -> Option<MonitorSampleDiskIo> {
+    #[cfg(target_os = "macos")]
+    let now = macos::disk_counters()?;
+    #[cfg(not(target_os = "macos"))]
+    let now = disks::counters(Path::new("/sys/block"))?;
+    Some(disk_io_of(&meter.per_second(Instant::now(), now)?))
+}
+
+fn disk_io_of(rates: &[Rate]) -> MonitorSampleDiskIo {
+    MonitorSampleDiskIo {
+        read_bytes_per_sec: total(rates, |r| r.first),
+        write_bytes_per_sec: total(rates, |r| r.second),
+    }
+}
+
+/// Reads the network.
+#[derive(Default)]
+struct NetReader {
+    #[cfg(target_os = "macos")]
+    networks: Option<sysinfo::Networks>,
+    meter: Meter,
+}
+
+impl NetReader {
+    /// None the first time.
+    fn read(&mut self) -> Option<MonitorSampleNet> {
         #[cfg(target_os = "macos")]
-        let now = macos::disk_counters()?;
+        let now = macos::net_counters(&mut self.networks);
         #[cfg(not(target_os = "macos"))]
-        let now = disks::counters(Path::new("/sys/block"))?;
-        let rates = self.disks.per_second(Instant::now(), now)?;
-        Some(MonitorSampleDiskIo {
-            read_bytes_per_sec: Int(rates.iter().map(|r| r.first).sum()),
-            write_bytes_per_sec: Int(rates.iter().map(|r| r.second).sum()),
-        })
+        let now = interfaces(Path::new("/sys/class/net"));
+        Some(net_of(self.meter.per_second(Instant::now(), now)?))
     }
+}
 
-    fn net(&mut self) -> Option<MonitorSampleNet> {
-        let networks = self.networks.as_mut()?;
-        networks.refresh(true);
-        let names: Vec<String> = networks.keys().map(|n| n.to_string_lossy().into_owned()).collect();
-        let physical = physical(&names, |name| {
-            if cfg!(target_os = "macos") {
-                // en0, en1, …: the others are bridges, tunnels and Apple's own links.
-                name.strip_prefix("en")
-                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            } else {
-                Path::new("/sys/class/net").join(name).join("device").exists()
-            }
-        });
-        let now: Counters = networks
-            .iter()
-            .map(|(name, d)| (name.to_string_lossy(), d))
-            .filter(|(name, _)| physical.iter().any(|p| p == name))
-            .map(|(name, d)| (name.into_owned(), (d.total_received(), d.total_transmitted())))
-            .collect();
-        if now.is_empty() {
-            return None;
-        }
-        Some(net_of(self.net.per_second(Instant::now(), now)?))
-    }
+/// What each interface that is told has received and sent since it is there, in bytes, as `net` (/sys/class/net) tells.
+/// Without one whose counters cannot be read this time: sysinfo has them as 0 then, and all that it ever received would
+/// come as received at once the next time.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn interfaces(net: &Path) -> Counters {
+    let names: Vec<String> = std::fs::read_dir(net)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|i| i.file_name().to_string_lossy().into_owned())
+        .collect();
+    let bytes = |name: &str, counter: &str| {
+        let text = std::fs::read_to_string(net.join(name).join("statistics").join(counter)).ok()?;
+        text.trim().parse::<u64>().ok()
+    };
+    physical(&names, |name| net.join(name).join("device").exists())
+        .into_iter()
+        .filter_map(|name| {
+            let counted = (bytes(&name, "rx_bytes")?, bytes(&name, "tx_bytes")?);
+            Some((name, counted))
+        })
+        .collect()
 }
 
 /// The interfaces that are told: the physical ones, as what goes through a tunnel, a bridge or a container's goes
@@ -266,14 +340,13 @@ fn physical(names: &[String], is: impl Fn(&str) -> bool) -> Vec<String> {
 
 /// All of them together, and the busiest up to now each.
 fn net_of(mut rates: Vec<Rate>) -> MonitorSampleNet {
-    let rx = rates.iter().map(|r| r.first).sum();
-    let tx = rates.iter().map(|r| r.second).sum();
+    let (rx, tx) = (total(&rates, |r| r.first), total(&rates, |r| r.second));
     rates.sort_by_key(|r| std::cmp::Reverse(r.so_far));
     rates.truncate(MAX_INTERFACES);
     rates.sort_by(|a, b| a.name.cmp(&b.name));
     MonitorSampleNet {
-        rx_bytes_per_sec: Int(rx),
-        tx_bytes_per_sec: Int(tx),
+        rx_bytes_per_sec: rx,
+        tx_bytes_per_sec: tx,
         interfaces: Some(
             rates
                 .into_iter()
@@ -297,6 +370,11 @@ struct Rate {
     so_far: u64,
 }
 
+/// Those of all together, at most what a number holds.
+fn total(rates: &[Rate], of: impl Fn(&Rate) -> i64) -> Int {
+    Int(rates.iter().map(of).fold(0, i64::saturating_add))
+}
+
 /// Counters of bytes, which only grow, two for each name: received and sent, or read and written.
 type Counters = BTreeMap<String, (u64, u64)>;
 
@@ -307,28 +385,29 @@ struct Meter {
 }
 
 impl Meter {
-    /// What each gained since the last time; none the first time. One that was not there then is left out, and one that
-    /// began again from 0 gained nothing.
+    /// What each gained since the last time; none when there is nothing to compare with. One that was not counted then
+    /// is left out, and one that began again from 0 too: how much it gained is not known. Both are compared with what
+    /// they have now the next time.
     fn per_second(&mut self, at: Instant, now: Counters) -> Option<Vec<Rate>> {
         let (before, old) = self.last.replace((at, now.clone()))?;
         let seconds = at.checked_duration_since(before)?.as_secs_f64();
         if seconds <= 0.0 {
             return None;
         }
-        let rate = |now: u64, old: u64| (now.saturating_sub(old) as f64 / seconds).round() as i64;
-        Some(
-            now.into_iter()
-                .filter_map(|(name, (first, second))| {
-                    let (old_first, old_second) = *old.get(&name)?;
-                    Some(Rate {
-                        name,
-                        first: rate(first, old_first),
-                        second: rate(second, old_second),
-                        so_far: first.saturating_add(second),
-                    })
+        let rate = |now: u64, old: u64| Some((now.checked_sub(old)? as f64 / seconds).round() as i64);
+        let rates: Vec<Rate> = now
+            .into_iter()
+            .filter_map(|(name, (first, second))| {
+                let (old_first, old_second) = *old.get(&name)?;
+                Some(Rate {
+                    name,
+                    first: rate(first, old_first)?,
+                    second: rate(second, old_second)?,
+                    so_far: first.saturating_add(second),
                 })
-                .collect(),
-        )
+            })
+            .collect();
+        (!rates.is_empty()).then_some(rates)
     }
 }
 

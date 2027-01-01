@@ -88,6 +88,8 @@ struct Screen {
     takes_accounts: bool,
     /// The conversations it shows; None: it never said, and is told of all.
     watches: Option<HashSet<String>>,
+    /// It shows the hardware monitor of this machine.
+    monitor: bool,
 }
 
 /// What a screen waits for.
@@ -137,6 +139,8 @@ pub struct Relay {
     /// The fields of the machine the last capabilities said.
     capabilities: Vec<String>,
     memory: Option<Value>,
+    /// gasho-daemon was told that a screen shows the hardware monitor.
+    monitored: bool,
     usage: HashMap<UsageKey, Usage>,
     token_days: Option<BTreeMap<String, Value>>,
     screens: BTreeMap<u64, Screen>,
@@ -215,6 +219,7 @@ impl Relay {
             machine,
             capabilities: Vec::new(),
             memory: None,
+            monitored: false,
             usage: HashMap::new(),
             token_days: None,
             screens: BTreeMap::new(),
@@ -266,6 +271,7 @@ impl Relay {
         self.asked.clear();
         self.parts.clear();
         self.views.clear();
+        self.tell_monitored();
         self.save_log();
     }
 
@@ -300,6 +306,11 @@ impl Relay {
             "memory" => {
                 self.memory = m.get("memory").filter(|v| v.is_object()).cloned();
                 self.broadcast_of_machine(m);
+            }
+            "monitor" => {
+                m["type"] = "machine.monitor".into();
+                m["machine"] = self.machine["id"].clone();
+                self.send_to(&m, |s| s.monitor);
             }
             "usage" => self.on_usage(&m),
             "token.days" => {
@@ -511,6 +522,7 @@ impl Relay {
                 takes_changes: false,
                 takes_accounts: false,
                 watches: None,
+                monitor: false,
             },
         );
         let mut events: Vec<&Value> = self.log.events.iter().chain(&self.tool_hooks).collect();
@@ -553,6 +565,16 @@ impl Relay {
         });
         for view in views {
             self.tell(json!({ "type": "browser.close", "view": view }));
+        }
+        self.tell_monitored();
+    }
+
+    /// Has gasho-daemon read this machine for the hardware monitor while a screen shows it, and no longer.
+    fn tell_monitored(&mut self) {
+        let shown = self.screens.values().any(|s| s.monitor);
+        if shown != self.monitored {
+            self.monitored = shown;
+            self.tell(json!({ "type": "monitor.set", "on": shown }));
         }
     }
 
@@ -630,6 +652,14 @@ impl Relay {
                 if let Some(s) = self.screens.get_mut(&screen) {
                     s.watches = Some(shown);
                 }
+            }
+            "monitor.watch" => {
+                // Without a machine, or of another one: it shows that of none here.
+                let shows = self.is_this(&m);
+                if let Some(s) = self.screens.get_mut(&screen) {
+                    s.monitor = shows;
+                }
+                self.tell_monitored();
             }
             "transcript.get" | "git.graph.get" | "dir.get" | "file.get" => self.read(screen, &kind, m),
             "notification.read" => {

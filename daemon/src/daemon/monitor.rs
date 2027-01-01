@@ -5,7 +5,7 @@
 // The hardware monitor (4rtofl/Gasho.Epic#2234, docs/monitor.md): while the Gasho server says that someone looks
 // (monitor.set), a loop reads this machine (../monitor.rs) every 2 s and sends what it read. Nobody looking, nothing is
 // read: the loop ends as it is turned off, as the connection is lost, and as a new one begins, where the Gasho server
-// says again whether someone looks.
+// says again whether someone looks. Once gasho-daemon ends, it does not begin again (`close`).
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -13,7 +13,8 @@ use gasho_protocol::{DaemonToHub, HubToDaemon, Int, MonitorSample};
 use tokio::time::MissedTickBehavior;
 
 use super::{Daemon, spawn};
-use crate::monitor::{Answer, Source, fit, gpu};
+use crate::log;
+use crate::monitor::{Answer, Source, fit, gpu, smi};
 use crate::util::now_ms;
 
 const PERIOD: Duration = Duration::from_secs(2);
@@ -23,13 +24,17 @@ const FIRST: Duration = Duration::from_millis(300);
 const READ_LIMIT: Duration = Duration::from_millis(1500);
 /// In how many samples how full the disks are is read once.
 const DISKS_EVERY: u32 = 5;
+/// How long gasho-daemon waits for nvidia-smi to end before it ends itself. The driver may need some time to let it go.
+const END_LIMIT: Duration = Duration::from_secs(3);
 
 /// Whether someone looks. Each time that changes has a number of its own, by which a loop that still waits for a read
-/// sees that it is no longer the one.
+/// sees that it is no longer the one, and by which what is read and told for one is not taken for another's.
 #[derive(Default)]
 struct Watch {
     number: u64,
     on: bool,
+    /// gasho-daemon ends: nobody looks any longer, whatever it is told.
+    over: bool,
 }
 
 pub(crate) struct Monitor {
@@ -64,10 +69,14 @@ impl Monitor {
         })
     }
 
-    /// The number of the loop to start; none when one runs already.
+    fn smi(&self) -> Option<&smi::Smi> {
+        self.source.get()?.smi.as_ref()
+    }
+
+    /// The number of the loop to start; none when one runs already, or as gasho-daemon ends.
     fn begin(&self) -> Option<u64> {
         let mut watch = self.watch.lock().unwrap();
-        if watch.on {
+        if watch.on || watch.over {
             return None;
         }
         watch.on = true;
@@ -95,16 +104,28 @@ impl Monitor {
             watch.on = false;
             watch.number += 1;
         }
-        if let Some(smi) = self.source.get().and_then(|s| s.smi.as_ref()) {
-            smi.want(false);
+        if let Some(smi) = self.smi() {
+            smi.stop();
         }
     }
 
-    /// Stops before gasho-daemon ends, and waits a little for nvidia-smi to end.
-    pub(super) async fn end(&self) {
+    /// Stops for good: gasho-daemon ends, and goes on with the messages that come until it has.
+    pub(super) fn close(&self) {
+        self.watch.lock().unwrap().over = true;
         self.stop();
-        if let Some(smi) = self.source.get().and_then(|s| s.smi.as_ref()) {
-            let _ = tokio::time::timeout(Duration::from_secs(1), smi.ended()).await;
+        if let Some(smi) = self.smi() {
+            smi.close();
+        }
+    }
+
+    /// Stops for good, and waits a little for nvidia-smi to end.
+    pub(super) async fn end(&self) {
+        self.close();
+        if let Some(smi) = self.smi()
+            && tokio::time::timeout(END_LIMIT, smi.ended()).await.is_err()
+        {
+            // It was killed, and ends once the driver lets it go.
+            log!("monitor: nvidia-smi has not ended yet");
         }
     }
 }
@@ -136,15 +157,16 @@ impl Daemon {
             return self.monitor.ended(number);
         }
         let source = self.monitor.source();
-        let mut smi = source.smi.as_ref().map(|smi| {
-            smi.want(true);
-            smi.listen()
-        });
+        let mut smi = source.smi.as_ref().map(|smi| smi.run_for(number));
         // The GPUs that nvidia-smi told of, without their values.
         let mut known = Vec::new();
         let mut disks = None;
-        // What the shares and the rates of the first sample are since.
-        within(source.probe.load(true)).await;
+        // What the share of the CPU and the rates of the first sample are since.
+        tokio::join!(
+            within(source.probe.load(number)),
+            within(source.probe.disk_io(number)),
+            within(source.probe.net(number)),
+        );
         tokio::time::sleep(FIRST).await;
         let mut tick = tokio::time::interval(PERIOD);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -155,8 +177,10 @@ impl Daemon {
             }
             let at = Int(now_ms());
             let read_disks = disks.is_none() || n.is_multiple_of(DISKS_EVERY);
-            let (load, mut gpus, read, told) = tokio::join!(
-                within(source.probe.load(false)),
+            let (load, disk_io, net, mut gpus, read, told) = tokio::join!(
+                within(source.probe.load(number)),
+                within(source.probe.disk_io(number)),
+                within(source.probe.net(number)),
                 within(source.probe.gpus()),
                 async {
                     if read_disks {
@@ -185,8 +209,8 @@ impl Daemon {
                 memory: load.memory,
                 gpus,
                 disks: disks.clone(),
-                disk_io: load.disk_io,
-                net: load.net,
+                disk_io,
+                net,
             });
             // It may have been turned off while it read.
             if !watched() {

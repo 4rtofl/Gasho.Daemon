@@ -19,6 +19,11 @@ const SECTOR: u64 = 512;
 
 /// On a device, and yet no disk to fill: images that are read only (snap's, a CD).
 const IMAGES: [&str; 4] = ["squashfs", "erofs", "iso9660", "udf"];
+/// In memory, or of another machine, whatever they say they are mounted from; those of a program (`fuse.`, as sshfs) are
+/// not told either. NTFS, on a disk, is `fuseblk`.
+const ELSEWHERE: [&str; 13] = [
+    "tmpfs", "devtmpfs", "ramfs", "nfs", "nfs4", "cifs", "smb3", "9p", "drvfs", "virtiofs", "ceph", "afs", "ncpfs",
+];
 /// The files that Docker mounts into a container: they are on a disk of the host.
 const FILES_OF_CONTAINERS: [&str; 3] = ["/etc/hosts", "/etc/hostname", "/etc/resolv.conf"];
 
@@ -77,7 +82,8 @@ fn mounts(mountinfo: &str) -> Vec<Mount> {
         let at = unescape(at);
         let told =
             (source.starts_with("/dev/") && !IMAGES.contains(fs)) || *fs == "zfs" || (at == "/" && *fs == "overlay");
-        let told = told && !FILES_OF_CONTAINERS.contains(&at.as_str());
+        let told =
+            told && !ELSEWHERE.contains(fs) && !fs.starts_with("fuse.") && !FILES_OF_CONTAINERS.contains(&at.as_str());
         // What is mounted over another hides it, also when it is not told itself.
         seen.retain(|(m, _)| m.at != at);
         seen.push((

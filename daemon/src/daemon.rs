@@ -708,7 +708,7 @@ impl Daemon {
             hub_client::connect(connector, url, hello, events_tx, follow);
         }
         tokio::spawn(crate::direct::wait_for_children());
-        every(&d, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
+        d.tell_memory();
         every(&d, automations::AUTOMATIONS_EVERY, |d| async move {
             d.look_at_automations().await
         });
@@ -891,6 +891,8 @@ impl Daemon {
     /// asked (ask_copy.rs), the sessions' browsers (browser.rs) and nvidia-smi (monitor/smi.rs) stop too. The app-servers
     /// of Codex and the agents that run in relays (acp_relay.rs) do not.
     pub async fn exit(&self) {
+        // At once: the messages that come meanwhile are still taken, and would have it start again.
+        self.monitor.close();
         if let Some(d) = self.direct.get() {
             d.stop();
         }
@@ -1718,6 +1720,11 @@ impl Daemon {
         let repos = s.registered_repos.clone();
         drop(s);
         self.hub.send(DaemonToHub::Repos { repos });
+    }
+
+    /// Tells how much of the memory is used, every MEMORY_REFRESH from now on.
+    fn tell_memory(self: &Arc<Self>) {
+        every(self, MEMORY_REFRESH, |d| async move { d.emit_memory().await });
     }
 
     async fn emit_memory(&self) {

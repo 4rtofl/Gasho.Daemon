@@ -222,7 +222,7 @@ pub fn with_nvidia(
                 .collect();
             rows.clone()
         }
-        Told::Off | Told::Silent => known.clone(),
+        Told::Silent => known.clone(),
         Told::Failed => known
             .iter()
             .map(|g| MonitorGpu {
@@ -235,7 +235,7 @@ pub fn with_nvidia(
         return None;
     }
     let mut gpus = cards.unwrap_or_default();
-    if rows.is_empty() && matches!(told, Told::Off | Told::Silent) {
+    if rows.is_empty() && *told == Told::Silent {
         // It has only started: whether it will tell is not known.
         for gpu in gpus.iter_mut().filter(|g| g.vendor == Some(Vendor::Nvidia)) {
             gpu.unreadable = None;

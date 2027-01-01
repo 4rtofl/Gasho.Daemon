@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MPL-2.0
 
-// What macOS tells in its own way: the GPU, how full the disks are, and what they read and wrote.
+// What macOS tells in its own way: the GPU, how full the disks are, and what they and the network did.
 use std::ffi::{CStr, c_char, c_void};
 
 use gasho_protocol::{MonitorDisk, MonitorGpu, MonitorGpuUnreadable, MonitorGpuVendor};
@@ -12,7 +12,7 @@ use objc2_io_kit::{
     IOServiceGetMatchingServices, IOServiceMatching,
 };
 
-use super::{Counters, MAX_GPUS, cut, int, percent};
+use super::{Counters, MAX_GPUS, cut, int, percent, physical};
 
 /// The main port that IOKit takes for its own (kIOMasterPortDefault).
 const MAIN_PORT: libc::mach_port_t = 0;
@@ -73,7 +73,7 @@ pub(super) fn disks() -> Option<Vec<MonitorDisk>> {
         let wrote = libc::getfsstat(all.as_mut_ptr(), bytes, libc::MNT_NOWAIT);
         all.set_len(usize::try_from(wrote).ok()?.min(room));
     }
-    let mut found: Vec<(String, MonitorDisk)> = Vec::new();
+    let mut found = Vec::new();
     for fs in &all {
         let flag = |flag: libc::c_int| fs.f_flags & flag as u32 != 0;
         let device = text(&fs.f_mntfromname);
@@ -87,14 +87,27 @@ pub(super) fn disks() -> Option<Vec<MonitorDisk>> {
             total: int(fs.f_blocks.saturating_mul(size)),
             used: int(fs.f_blocks.saturating_sub(fs.f_bfree).saturating_mul(size)),
         };
-        let device = container(&device).to_string();
+        found.push((device, disk));
+    }
+    Some(once(found))
+}
+
+/// Each space once, by the device it is on: at its shortest place. That of an APFS volume is its container's; a
+/// partition of another kind has its own, whatever is on the same disk.
+fn once(all: Vec<(String, MonitorDisk)>) -> Vec<MonitorDisk> {
+    let mut found: Vec<(String, MonitorDisk)> = Vec::new();
+    for (device, disk) in all {
+        let device = match disk.fs.as_deref() {
+            Some("apfs") => container(&device).to_string(),
+            _ => device,
+        };
         match found.iter_mut().find(|(d, _)| *d == device) {
             Some((_, same)) if disk.mount.len() < same.mount.len() => *same = disk,
             Some(_) => {}
             None => found.push((device, disk)),
         }
     }
-    Some(found.into_iter().map(|(_, disk)| disk).collect())
+    found.into_iter().map(|(_, disk)| disk).collect()
 }
 
 /// "/dev/disk3" of "/dev/disk3s1s1": an APFS container is a disk of its own, and its volumes are its slices.
@@ -111,6 +124,29 @@ fn container(device: &str) -> &str {
 fn text(chars: &[c_char]) -> String {
     // SAFETY: the kernel ends the names of a statfs with a 0, within the array.
     unsafe { CStr::from_ptr(chars.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+/// What each interface that is told has received and sent since it is there, in bytes.
+pub(super) fn net_counters(networks: &mut Option<sysinfo::Networks>) -> Counters {
+    if networks.is_none() {
+        *networks = sysinfo::Networks::new().ok();
+    }
+    let Some(networks) = networks else {
+        return Counters::new();
+    };
+    networks.refresh(true);
+    let names: Vec<String> = networks.keys().map(|n| n.to_string_lossy().into_owned()).collect();
+    // en0, en1, …: the others are bridges, tunnels and Apple's own links.
+    let physical = physical(&names, |name| {
+        name.strip_prefix("en")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    });
+    networks
+        .iter()
+        .map(|(name, d)| (name.to_string_lossy(), d))
+        .filter(|(name, _)| physical.iter().any(|p| p == name))
+        .map(|(name, d)| (name.into_owned(), (d.total_received(), d.total_transmitted())))
+        .collect()
 }
 
 /// What each physical disk has read and written since it is there, in bytes. None without one.

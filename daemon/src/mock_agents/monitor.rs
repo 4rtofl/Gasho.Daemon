@@ -25,10 +25,12 @@ pub fn source() -> Source {
     }
 }
 
-/// How often the load and the GPUs were read.
+/// How often each was read.
 #[derive(Default)]
 struct Mock {
     loads: AtomicU32,
+    disk_ios: AtomicU32,
+    nets: AtomicU32,
     gpus: AtomicU32,
 }
 
@@ -46,7 +48,6 @@ fn bytes(n: f64) -> Int {
 fn load(n: u32) -> Load {
     let cores: Vec<f64> = (0..CORES).map(|c| wave(n + c * 3, 20 + c, 2.0, 96.0)).collect();
     let usage = (cores.iter().sum::<f64>() / f64::from(CORES) * 10.0).round() / 10.0;
-    let (rx, tx) = (bytes(wave(n, 18, 2e4, 9e6)), bytes(wave(n, 24, 8e3, 1.2e6)));
     Load {
         cpu: Some(MonitorSampleCpu {
             usage,
@@ -59,26 +60,33 @@ fn load(n: u32) -> Load {
             swap_total: Some(Int(8 * GIB)),
             swap_used: Some(Int(GIB / 2)),
         }),
-        disk_io: Some(MonitorSampleDiskIo {
-            read_bytes_per_sec: bytes(wave(n, 14, 0.0, 2.4e8)),
-            write_bytes_per_sec: bytes(wave(n, 22, 1e5, 6e7)),
-        }),
-        net: Some(MonitorSampleNet {
-            rx_bytes_per_sec: rx,
-            tx_bytes_per_sec: tx,
-            interfaces: Some(vec![
-                MonitorNet {
-                    name: "enp5s0".into(),
-                    rx_bytes_per_sec: rx,
-                    tx_bytes_per_sec: tx,
-                },
-                MonitorNet {
-                    name: "wlp4s0".into(),
-                    rx_bytes_per_sec: Int(0),
-                    tx_bytes_per_sec: Int(0),
-                },
-            ]),
-        }),
+    }
+}
+
+fn disk_io(n: u32) -> MonitorSampleDiskIo {
+    MonitorSampleDiskIo {
+        read_bytes_per_sec: bytes(wave(n, 14, 0.0, 2.4e8)),
+        write_bytes_per_sec: bytes(wave(n, 22, 1e5, 6e7)),
+    }
+}
+
+fn net(n: u32) -> MonitorSampleNet {
+    let (rx, tx) = (bytes(wave(n, 18, 2e4, 9e6)), bytes(wave(n, 24, 8e3, 1.2e6)));
+    MonitorSampleNet {
+        rx_bytes_per_sec: rx,
+        tx_bytes_per_sec: tx,
+        interfaces: Some(vec![
+            MonitorNet {
+                name: "enp5s0".into(),
+                rx_bytes_per_sec: rx,
+                tx_bytes_per_sec: tx,
+            },
+            MonitorNet {
+                name: "wlp4s0".into(),
+                rx_bytes_per_sec: Int(0),
+                tx_bytes_per_sec: Int(0),
+            },
+        ]),
     }
 }
 
@@ -124,8 +132,16 @@ fn answer<T: Send + 'static>(told: T) -> Answer<T> {
 }
 
 impl Probe for Mock {
-    fn load(&self, _: bool) -> Answer<Load> {
+    fn load(&self, _: u64) -> Answer<Load> {
         answer(load(self.loads.fetch_add(1, Ordering::SeqCst)))
+    }
+
+    fn disk_io(&self, _: u64) -> Answer<MonitorSampleDiskIo> {
+        answer(disk_io(self.disk_ios.fetch_add(1, Ordering::SeqCst)))
+    }
+
+    fn net(&self, _: u64) -> Answer<MonitorSampleNet> {
+        answer(net(self.nets.fetch_add(1, Ordering::SeqCst)))
     }
 
     fn gpus(&self) -> Answer<Vec<MonitorGpu>> {
