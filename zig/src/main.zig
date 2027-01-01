@@ -16,6 +16,8 @@ const json = @import("base/json.zig");
 const log = @import("base/log.zig").log;
 const util = @import("base/util.zig");
 const Why = @import("base/why.zig").Why;
+const osError = @import("base/why.zig").osError;
+const agy_hooks = @import("agents/agy_hooks.zig");
 const embed = @import("embed");
 const config = @import("core/config.zig");
 const control = @import("core/control.zig");
@@ -103,7 +105,10 @@ pub fn main(init: std.process.Init) !u8 {
 fn dispatch(c: *Command) anyerror!u8 {
     const name: []const u8 = if (c.args.len > 0) c.args[0] else "run";
     // agy runs it at each write of a file, and lets the write through if it fails: before anything that could.
-    if (std.mem.eql(u8, name, "antigravity-hook")) @panic("unported: antigravity-hook");
+    if (std.mem.eql(u8, name, "antigravity-hook")) {
+        agy_hooks.hookMain(c.io, c.arena, c.args);
+        return 0;
+    }
     // The daemon's own settings, read by every command; a value set in the shell wins.
     {
         const file = try std.fs.path.join(c.arena, &.{ try c.stateDir(), "daemon.env" });
@@ -127,15 +132,60 @@ fn dispatch(c: *Command) anyerror!u8 {
         .{ "setting", setting },
         .{ "attach", attachCommand },
         .{ "mcp", mcpCommand },
+        .{ "antigravity-hooks", antigravityHooks },
         .{ "acp-relay", acpRelayCommand },
         .{ "version", version },
         .{ "--version", version },
     };
     inline for (commands) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1](c);
-    inline for (.{ "install", "doctor", "service", "antigravity-hooks", "automation", "account", "update", "mock-agent" }) |unported| {
+    inline for (.{ "install", "doctor", "service", "automation", "account", "update", "mock-agent" }) |unported| {
         if (std.mem.eql(u8, name, unported)) @panic("unported: " ++ unported);
     }
     return c.usage();
+}
+
+/// `antigravity-hooks print|install|uninstall` (main.rs).
+fn antigravityHooks(c: *Command) !u8 {
+    const action: []const u8 = if (c.args.len > 1) c.args[1] else "";
+    const file = try agy_hooks.defaultFile(c.arena);
+    const off = try std.fs.path.join(c.arena, &.{ try c.stateDir(), agy_hooks.OFF_FILE });
+    const program = try @import("system/install.zig").lastingProgram(c.arena, c.io);
+    var changed: agy_hooks.Changed = .kept;
+    var done: []const u8 = undefined;
+    var already: []const u8 = undefined;
+    if (std.mem.eql(u8, action, "print")) {
+        var entry = json.empty_object;
+        try json.put(c.arena, &entry, agy_hooks.HOOK_NAME, try agy_hooks.hookEntry(c.arena, program));
+        try c.print("{s}\n", .{try js.stringifyPretty(c.arena, entry)});
+        return 0;
+    } else if (std.mem.eql(u8, action, "install")) {
+        // A command of no program would let every write through.
+        if (program.len == 0) return c.fail("could not tell where this gasho-daemon is, to write it into the hook", .{});
+        changed = try agy_hooks.install(c.arena, c.io, file, program, true, &c.why);
+        Io.Dir.cwd().deleteFile(c.io, off) catch |e| switch (e) {
+            error.FileNotFound => {},
+            else => return c.fail("{s}: {s}", .{ off, try osError(c.arena, e) }),
+        };
+        done = "installed Gasho's hook of Antigravity into";
+        already = "Gasho's hook of Antigravity is in";
+    } else if (std.mem.eql(u8, action, "uninstall")) {
+        changed = try agy_hooks.uninstall(c.arena, c.io, file, &c.why);
+        if (std.fs.path.dirname(off)) |dir| {
+            fs.makeDirs(c.io, dir, 0o777) catch |e| return c.fail("{s}: {s}", .{ dir, try osError(c.arena, e) });
+        }
+        fs.write(c.io, off, "", .{ .mode = 0o666 }) catch |e| return c.fail("{s}: {s}", .{ off, try osError(c.arena, e) });
+        done = "took Gasho's hook of Antigravity out of";
+        already = "Gasho's hook of Antigravity is not in";
+    } else return c.usage();
+    switch (changed) {
+        .written => |backup| if (backup) |b|
+            try c.print("{s} {s} (backup: {s})\n", .{ done, file, b })
+        else
+            try c.print("{s} {s}\n", .{ done, file }),
+        else => try c.print("{s} {s}\n", .{ already, file }),
+    }
+    if (std.mem.eql(u8, action, "uninstall")) try c.print("the daemon will not put it back; antigravity-hooks install does\n", .{});
+    return 0;
 }
 
 fn mcpCommand(c: *Command) !u8 {
