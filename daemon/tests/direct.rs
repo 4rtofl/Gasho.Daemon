@@ -742,8 +742,9 @@ fn a_handover_that_fails_leaves_the_direct_way_and_what_is_kept_and_is_done_agai
     assert!(answer["error"].as_str().unwrap().contains("full"), "{answer}");
     // Its log has why, without the token it was given while it ran (4rtofl/Gasho.Daemon#637).
     let kept = home.kept();
-    assert!(kept.contains("direct: not handed over to"), "{kept}");
-    assert!(kept.contains("full (…)") && !kept.contains("secret"), "{kept}");
+    let why = kept.lines().find(|l| l.contains("direct: not handed over to")).unwrap();
+    assert!(why.contains(r#""level":"warn""#), "{why}");
+    assert!(why.contains("full (…)") && !why.contains("secret"), "{why}");
 
     // The screen goes on, with what it had.
     screen.done(json!({ "type": "heading.add", "title": "あとで" }));

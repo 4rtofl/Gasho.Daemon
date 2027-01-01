@@ -24,7 +24,7 @@ use tokio::time::Instant;
 use crate::config::{self, Credentials};
 use crate::daemon::Daemon;
 use crate::hub_client::{Connector, HubEvent};
-use crate::log;
+use crate::{log, log_warn};
 
 mod commands;
 mod listen;
@@ -65,7 +65,7 @@ pub fn start_of(credentials: &Path) -> Result<Start, String> {
     let registered = config::registered(credentials)?;
     let record = record::read(state_dir);
     if let Err(e) = &record {
-        log!("direct: {e}");
+        log_warn!("direct: {e}");
     }
     let record = record.ok().flatten().unwrap_or_default();
     match registered {
@@ -137,7 +137,7 @@ impl Direct {
         });
         if enabled {
             if let Err(e) = d.open().await {
-                log!("direct: not open: {e}");
+                log_warn!("direct: not open: {e}");
                 *d.wrong.lock().unwrap() = Some(e);
             }
         } else {
@@ -356,7 +356,7 @@ impl Direct {
             }
             Err(e) => {
                 self.relay.lock().unwrap().handing = false;
-                log!("direct: not handed over to {}: {e}", c.server);
+                log_warn!("direct: not handed over to {}: {e}", c.server);
             }
         }
         *self.wrong.lock().unwrap() = done.as_ref().err().cloned();

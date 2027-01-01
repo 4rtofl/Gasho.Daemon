@@ -247,11 +247,11 @@ fn a_folder_that_cannot_be_made_stops_nothing() {
 
 #[test]
 fn why_it_cannot_start_is_left() {
-    let home = Home::new("unregistered");
-    std::fs::remove_file(home.0.join("gasho/daemon.json")).unwrap();
+    let home = Home::new("incomplete");
+    std::fs::write(home.0.join("gasho/daemon.json"), "{}").unwrap();
     let mut daemon = home.run(|_| {});
     assert!(!until("its end", || daemon.0.try_wait().unwrap()).success());
     let why = line(&home.logs(), "cannot start: ");
     assert_eq!(why.level, Level::Error);
-    assert!(why.text.contains("Register this machine first"), "{}", why.text);
+    assert!(why.text.contains("daemon.json is incomplete"), "{}", why.text);
 }

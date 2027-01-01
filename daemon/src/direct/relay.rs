@@ -24,8 +24,8 @@ use super::record::{self, Log, Record};
 use super::{Direct, notify};
 use crate::hub_client::{Hub, HubEvent};
 use crate::js;
-use crate::log;
 use crate::util::{js_len, non_empty, now_ms};
+use crate::{log, log_warn};
 
 /// Who the record says asked, in place of the name of a device registered with the Gasho server.
 const BY: &str = "direct";
@@ -468,7 +468,7 @@ impl Relay {
         if std::mem::take(&mut self.log_waits) {
             self.log.trim(now_ms());
             if let Err(e) = record::write_log(&self.state_dir, &self.log) {
-                log!("direct: {e}");
+                log_warn!("direct: {e}");
             }
         }
     }
