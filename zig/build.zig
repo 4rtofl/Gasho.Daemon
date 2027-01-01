@@ -155,6 +155,11 @@ fn embedded(b: *std.Build) *std.Build.Module {
         }
         append(&out, arena, "};\n");
     }
+    // The mocks' image, and for their tests what their answers were (mock_agents/scenario.rs).
+    append(&out, arena, "pub const mock_image = @embedFile(\"mock-image.png\");\n");
+    _ = files.addCopyFile(.{ .cwd_relative = rootPath(b, "../daemon/src/mock_agents/mock-image.png") }, "mock-image.png");
+    append(&out, arena, "pub const mock_replies_json = @embedFile(\"mock-replies.json\");\n");
+    _ = files.addCopyFile(.{ .cwd_relative = rootPath(b, "../daemon/src/mock_agents/testdata/replies.json") }, "mock-replies.json");
     // The texts g2_guide ends with (g2/guide.rs's EXAMPLES).
     append(&out, arena, "pub const g2_examples = [_][]const u8{\n");
     for ([_][]const u8{ "choose.g2", "sun.g2", "seq.g2" }) |n| {

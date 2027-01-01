@@ -870,7 +870,13 @@ pub fn sendTranscriptPage(c: *Central, request_id: []const u8, session_id: []con
         c.d.hub.send(reply(request_id, session_id, &.{}, 0, 0, "session not found", null));
         return;
     }
-    // unported: with the mock agents on, an older page that a mock made fail (mock_agents.rs).
+    // With the mock agents on only: an older page that a mock made fail (mock_agents.rs).
+    if (before != null) if (c.d.cfg.mock_home) |home| {
+        if (try @import("../agents/mock/mock.zig").takeOlderPageError(a, io, home, session_id)) |e| {
+            c.d.hub.send(reply(request_id, session_id, &.{}, 0, 0, e, null));
+            return;
+        }
+    };
     const conv = c.reading.get(io, session_id) orelse return c.d.hub.send(empty);
     defer conv.release();
     // Waits for the first read of the transcript.

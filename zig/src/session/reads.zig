@@ -51,7 +51,7 @@ fn sendSkills(c: *Central, request_id: []const u8, session_id: []const u8) !void
         return c.d.hub.send(.{ .@"command.result" = .{ .request_id = request_id, .result = .{ .ok = false, .@"error" = no_session } } });
     };
     // The claude.ai account of the session's account, while sessions pick theirs; else home's, as before.
-    const claude_json = try std.fs.path.join(a, &.{ util.homeDir(), ".claude.json" });
+    const claude_json = try c.d.cfg.homeClaudeJson(a);
     const list = try skills.listSkills(a, c.io, .{
         .claude_dir = c.d.cfg.claude_dir,
         .claude_json = claude_json,

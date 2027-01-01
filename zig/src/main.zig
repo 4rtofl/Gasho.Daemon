@@ -134,11 +134,12 @@ fn dispatch(c: *Command) anyerror!u8 {
         .{ "mcp", mcpCommand },
         .{ "antigravity-hooks", antigravityHooks },
         .{ "acp-relay", acpRelayCommand },
+        .{ "mock-agent", mockAgent },
         .{ "version", version },
         .{ "--version", version },
     };
     inline for (commands) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1](c);
-    inline for (.{ "install", "doctor", "service", "automation", "account", "update", "mock-agent" }) |unported| {
+    inline for (.{ "install", "doctor", "service", "automation", "account", "update" }) |unported| {
         if (std.mem.eql(u8, name, unported)) @panic("unported: " ++ unported);
     }
     return c.usage();
@@ -196,6 +197,12 @@ fn acpRelayCommand(c: *Command) !u8 {
     return @import("codex/acp_relay.zig").main(c.gpa, c.io, c.args[1..]);
 }
 
+/// A mock agent, which gasho-daemon runs in place of an agent's CLI when the mocks are on (mock_agents.rs).
+fn mockAgent(c: *Command) !u8 {
+    const code = @import("agents/mock/mock.zig").main(c.gpa, c.io, c.args[1..]);
+    return @intCast(std.math.clamp(code, 0, 255));
+}
+
 fn version(c: *Command) !u8 {
     try c.print("{s}\n", .{daemon.version});
     return 0;
@@ -249,7 +256,17 @@ fn run(c: *Command) !u8 {
     }
     const signals = daemon.watchSignals();
     const creds = try config.loadCredentials(c.arena, c.io, try config.credentialsPath(c.arena), &c.why);
-    const cfg = try config.loadConfig(c.arena, creds, &c.why);
+    var cfg = try config.loadConfig(c.arena, creds, &c.why);
+    // The mock agents in place of the real ones, when asked for (mock_agents.rs).
+    const mock = @import("agents/mock/mock.zig");
+    if (mock.enabled(util.getenv(mock.ENABLE_ENV), c.args)) {
+        const folder = mock.sampleFolder();
+        const program = try @import("system/install.zig").lastingProgram(c.arena, c.io);
+        const home = try mock.prepare(c.arena, c.io, &cfg, program, folder, util.getenv(mock.DELAY_ENV), &c.why);
+        log("mock agents are on: Claude Code, Codex and Antigravity are mocks in {s}; their samples are in {s}", .{ home, folder });
+        // The mock Senjus, for the screen tools (mock_agents/senju.rs).
+        @import("agents/mock/senju.zig").start(c.io, home, creds.server);
+    }
     var ca = try http.bundleFromPem(c.gpa, c.io, embed.cacert_pem);
     defer ca.deinit(c.gpa);
     const d = try daemon.Daemon.create(c.gpa, c.io, cfg);

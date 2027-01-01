@@ -388,7 +388,7 @@ pub const Daemon = struct {
         var arena: std.heap.ArenaAllocator = .init(d.gpa);
         errdefer arena.deinit();
         const a = arena.allocator();
-        const claude_json = try std.fs.path.join(a, &.{ util.homeDir(), ".claude.json" });
+        const claude_json = try d.cfg.homeClaudeJson(a);
         const found = try machine.detectClaude(a, d.io, d.cfg.claude_bin, &.{}, claude_json);
         {
             d.mutex.lockUncancelable(d.io);

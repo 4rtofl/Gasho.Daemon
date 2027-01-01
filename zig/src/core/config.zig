@@ -599,6 +599,13 @@ pub const DaemonConfig = struct {
     /// The mocks' folder while the mock agents are on (mock_agents::prepare); null with the real agents.
     mock_home: ?[]const u8,
 
+    /// The .claude.json of "home". The mocks' "home" (mock_agents.rs) is not the person's: its .claude.json is in its
+    /// folder.
+    pub fn homeClaudeJson(c: DaemonConfig, arena: std.mem.Allocator) std.mem.Allocator.Error![]const u8 {
+        const dir = if (c.mock_home != null) c.claude_dir else util.homeDir();
+        return std.fs.path.join(arena, &.{ dir, ".claude.json" });
+    }
+
     /// Where the saved accounts are kept: accounts_dir, else the state folder.
     pub fn accountsStateDir(c: DaemonConfig) []const u8 {
         return c.accounts_dir orelse c.state_dir;

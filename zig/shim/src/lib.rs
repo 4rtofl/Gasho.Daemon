@@ -192,6 +192,23 @@ pub unsafe extern "C" fn gs_nfc(ptr: *const u8, len: usize, out_len: *mut usize)
     unsafe { give(out.into_bytes(), &mut *out_len) }
 }
 
+// ---- zlib (crate flate2) -----------------------------------------------------------------------------------------
+
+/// `ptr` as a zlib stream at flate2's default level, the same bytes as the Rust gasho-daemon's PNGs have.
+///
+/// # Safety
+/// `ptr`/`len` are bytes; `out_len` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gs_zlib(ptr: *const u8, len: usize, out_len: *mut usize) -> *mut u8 {
+    use std::io::Write;
+    // SAFETY: the caller's.
+    let raw = unsafe { bytes(ptr, len) };
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    let _ = z.write_all(raw);
+    // SAFETY: the caller's.
+    unsafe { give(z.finish().unwrap_or_default(), &mut *out_len) }
+}
+
 // ---- the terminal's screen (crate alacritty_terminal) ------------------------------------------------------------
 
 /// Called with what the terminal answers the program (device status reports and the like).

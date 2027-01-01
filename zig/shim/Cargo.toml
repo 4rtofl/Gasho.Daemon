@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MPL-2.0
 
 # The glue for the crates that the Rust gasho-daemon relies on and Zig has no equivalent of: regular expressions,
-# the terminal screen, the guess at a text's encoding and Unicode's NFC. It holds no logic of Gasho's. A static
+# the terminal screen, the guess at a text's encoding, Unicode's NFC and zlib as the mock Senjus' PNGs have it. It holds no logic of Gasho's. A static
 # library with a C ABI (src/lib.rs, declared for Zig in ../src/base/shim.zig). Versions are those of the root
 # Cargo.lock. The WebAssembly glue (../../wasm-shim) is a dependency, so that one static library of Rust is linked.
 [package]
@@ -19,6 +19,7 @@ crate-type = ["staticlib"]
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 chardetng = "=1.0.0"
 encoding_rs = "=0.8.44"
+flate2 = "=1.1.11"
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode"] }
 unicode-normalization = "=0.1.26"
 url = "=2.5.9"
