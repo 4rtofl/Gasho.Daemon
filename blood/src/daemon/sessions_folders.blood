@@ -151,13 +151,22 @@ pub fn read_wanted_folders(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gash
     if !gasho.rt.spawn(mut l, move job, folder_work, folder_lost) { d.hub.notes.push("could not start a thread to read a session's folder") }
 }
 
+priv fn has_folder_details(d: gasho.daemon.Daemon, t: u64) -> bool {
+    d.sessions.tracked[t].github.is_some() || d.sessions.tracked[t].repos.is_some() || d.sessions.tracked[t].worktree.is_some()
+}
+
 /// The folders asked for were read: the sessions in them are sent with what was found.
 pub fn folders_read(mut d: gasho.daemon.Daemon, found: Vec<FolderFound>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     keep_folders(mut d, found)
+    // Nothing is sent for a folder that has no such details and had none: Rust has them already in the first list.
+    let changed = false
     for f in found {
         for t in 0..d.sessions.tracked.len() {
-            if d.sessions.tracked[t].cwd == f.cwd { let _ = apply_folder(mut d, t) }
+            if d.sessions.tracked[t].cwd != f.cwd { continue }
+            if has_folder_details(d, t) { changed = true }
+            let _ = apply_folder(mut d, t)
+            if has_folder_details(d, t) { changed = true }
         }
     }
-    emit_sessions(mut d)
+    if changed { emit_sessions(mut d) }
 }

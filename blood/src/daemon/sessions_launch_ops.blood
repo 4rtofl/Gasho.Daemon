@@ -399,6 +399,17 @@ priv fn expired_warning(id: str) -> Option<str> needs { Main } {
     .Some("保存してから 24 時間を過ぎた入力 ${dropped.len()} 件（「$head$more」など）は、送らずに捨てました。必要なら送り直してください。")
 }
 
+/// The text of what a strict base64 decoder says of `clean` (the spaces and the padding taken out).
+priv fn base64_error(clean: str) -> str {
+    let b = std.bytes.of_str(clean)
+    for i in 0..b.len() {
+        let c = b[i]
+        let ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'
+        if !ok { return "Invalid symbol $c, offset $i." }
+    }
+    "Invalid input length: ${b.len()}"
+}
+
 /// Saves files sent with an input into the session's attachment folder; returns their paths.
 pub fn save_attachments(c: Ctx, session_id: str, files: Vec<gasho.proto.InputFile>) -> Result<Vec<str>, str> needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     let dir = gasho.util.join(c.attachments_dir, session_id)
@@ -429,7 +440,7 @@ pub fn save_attachments(c: Ctx, session_id: str, files: Vec<gasho.proto.InputFil
         // Any padding, and trailing bits that are not zero, are accepted.
         let data = match try std.enc.base64_decode_vec_with(std.bytes.of_str(clean), .StandardNoPad, .Lenient) {
             .Ok(d) => move d
-            .Err(_) => { return .Err("Invalid symbol in the file".clone()) }
+            .Err(_) => { return .Err(base64_error(clean)) }
         }
         match try { gasho.fsx.write_new(file, data, 0o600u32)? } {
             .Ok(_) => {}
