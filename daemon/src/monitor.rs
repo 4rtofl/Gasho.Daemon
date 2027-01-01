@@ -187,7 +187,7 @@ impl LoadReader {
             .cpus()
             .iter()
             .take(MAX_CORES)
-            .map(|c| percent(c.cpu_usage()))
+            .map(|c| percent(c.usage()))
             .collect();
         if cores.is_empty() {
             return None;
