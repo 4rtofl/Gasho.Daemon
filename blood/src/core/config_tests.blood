@@ -184,3 +184,7 @@ test "the new url of the server is kept, in the form the TypeScript version wrot
         assert load_of(file).contains("incomplete")
     }
 }
+
+test "lower leaves characters beyond ASCII as they are" {
+    assert lower("✓ ABC ログ") == "✓ abc ログ"
+}
