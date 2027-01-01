@@ -290,7 +290,7 @@ pub fn clean(
         },
         .halted => return "Halted(TimeIsUp)",
         .not_found => return "Say(\"" ++ MISSING ++ "\")",
-        .not_started => |e| return e,
+        .not_started => |e| return try std.fmt.allocPrint(arena, "Log(\"{s}\")", .{e}),
     }
     for (homes) |home| {
         const brain = try std.fs.path.join(arena, &.{ home, ".gemini/antigravity-cli/brain", conversation });

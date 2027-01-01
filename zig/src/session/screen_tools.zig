@@ -161,7 +161,8 @@ pub const ScreenTools = struct {
         const text = try json.stringifyAlloc(a, .{ .object = o });
         const tmp = try fs.tmpWithExtension(a, s.keys_file, "json.tmp");
         fs.replace(s.io, s.keys_file, tmp, text, .{ .remove_on_error = false }) catch |e| {
-            log("could not save {s} {t}", .{ s.keys_file, e });
+            const why = @import("../base/why.zig").osError(a, e) catch @errorName(e);
+            log("could not save {s} {s}", .{ s.keys_file, why });
         };
     }
 

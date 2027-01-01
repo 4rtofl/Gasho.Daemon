@@ -286,12 +286,16 @@ fn sessionsWith(l: *Launched, a: Allocator, files: *std.array_hash_map.String(Fi
             defer l.unlock();
             const pending = l.managed.pendingInputs(m.session_id);
             if (pending > 0) try json.put(a, &o, "pendingInputs", .{ .int = @intCast(pending) });
+        }
+        if (!fs.exists(l.io, m.cwd)) try json.put(a, &o, "cwdMissing", .{ .bool = true });
+        {
+            l.lock();
+            defer l.unlock();
             if (m.launched_by) |lb| {
                 const parent = if (l.managed.find(lb.session_id)) |p| p.session_id else lb.session_id;
                 try json.put(a, &o, "launchedBy", .{ .string = try a.dupe(u8, parent) });
             }
         }
-        if (!fs.exists(l.io, m.cwd)) try json.put(a, &o, "cwdMissing", .{ .bool = true });
         {
             c.mutex.lockUncancelable(c.io);
             const waits = c.awaiting.get(m.session_id);
@@ -443,7 +447,7 @@ fn controlNameWorktree(l: *Launched, a: Allocator, dir: []const u8, name: ?[]con
     var v = try toValue(a, r);
     try json.put(a, &v, "path", .{ .string = top });
     if (ok) if (name) |n| {
-        const t = @import("../base/js.zig").trim(n);
+        const t = @import("../visual/screen.zig").trimWhite(n);
         if (t.len > 0) try json.put(a, &v, "name", .{ .string = t });
     };
     return v;

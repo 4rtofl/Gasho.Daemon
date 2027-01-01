@@ -323,7 +323,7 @@ const Network = struct {
             else => {
                 // Not an answer of the server's: the task stays canceled, or the hub's loop would go on for ever.
                 if (e == error.Canceled) n.io.recancel();
-                return why.fail(n.arena, "fetch failed: {s}", .{try http.errorText(n.arena, e)});
+                return why.fail(n.arena, "fetch failed: {s}", .{try http.errorTextFor(n.arena, e, url)});
             },
         };
         return .{
@@ -513,7 +513,7 @@ pub fn register(
         .ca = &ca,
     }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return why.fail(arena, "fetch failed: {s}", .{try http.errorText(arena, e)}),
+        else => return why.fail(arena, "fetch failed: {s}", .{try http.errorTextFor(arena, e, base)}),
     };
     var diag: json.Diagnostic = .{};
     const data: json.Value = json.parseWith(arena, res.body, &diag) catch |e| switch (e) {

@@ -265,6 +265,13 @@ pub const ManagedSession = struct {
     }
 };
 
+/// Whether two hibernations are the same in all that is kept of them.
+pub fn sameHibernated(a: Allocator, x: Hibernated, y: Hibernated) Allocator.Error!bool {
+    const xs = try json.prettyAlloc(a, try writeStruct(a, Hibernated, x));
+    const ys = try json.prettyAlloc(a, try writeStruct(a, Hibernated, y));
+    return std.mem.eql(u8, xs, ys);
+}
+
 /// The field the inputs waiting for a session are saved in.
 const inputs_key = "inputs";
 

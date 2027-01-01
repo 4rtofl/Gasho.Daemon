@@ -97,6 +97,15 @@ pub fn bundleFromPem(gpa: Allocator, io: Io, pem: []const u8) !Bundle {
     return bundle;
 }
 
+/// errorText for a request to `url`, whose scheme ureq's words name.
+pub fn errorTextFor(arena: Allocator, err: anyerror, url: []const u8) Allocator.Error![]const u8 {
+    if (err == error.UnknownScheme) {
+        const end = std.mem.findScalar(u8, url, ':') orelse url.len;
+        return std.fmt.allocPrint(arena, "bad uri: unknown scheme: {s}", .{url[0..end]});
+    }
+    return errorText(arena, err);
+}
+
 /// ureq's words for the errors that are told apart; else the error's name after "io: ".
 pub fn errorText(arena: Allocator, err: anyerror) Allocator.Error![]const u8 {
     return switch (err) {
@@ -105,9 +114,15 @@ pub fn errorText(arena: Allocator, err: anyerror) Allocator.Error![]const u8 {
         error.HttpsRequired => "configured for https only",
         error.InvalidUrl => "http: invalid format",
         error.BodyTooLarge => "the response body is larger than request limit",
-        error.UnknownHostName => "host not found",
-        error.ConnectionRefused => "io: Connection refused",
-        error.ConnectionResetByPeer => "io: Connection reset by peer",
+        // getaddrinfo's failure as Rust's io::Error words it (glibc's words; macOS's differ).
+        error.UnknownHostName => if (@import("builtin").os.tag == .macos)
+            "io: failed to lookup address information: nodename nor servname provided, or not known"
+        else
+            "io: failed to lookup address information: Name or service not known",
+        error.InvalidAuthority => "http: invalid authority",
+        // io::Error's words carry the number of the OS (ureq's "io: …" is them).
+        error.ConnectionRefused => std.fmt.comptimePrint("io: Connection refused (os error {d})", .{@intFromEnum(std.posix.E.CONNREFUSED)}),
+        error.ConnectionResetByPeer => std.fmt.comptimePrint("io: Connection reset by peer (os error {d})", .{@intFromEnum(std.posix.E.CONNRESET)}),
         else => std.fmt.allocPrint(arena, "io: {t}", .{err}),
     };
 }
@@ -133,13 +148,13 @@ const Answer = struct {
 fn sendNow(arena: Allocator, io: Io, request: Request) anyerror!Response {
     var x: Exchange = .{
         .method = request.method,
-        .uri = Uri.parse(request.url) catch return error.InvalidUrl,
+        .uri = Uri.parse(request.url) catch return if (unclosedBracket(request.url)) error.InvalidAuthority else error.InvalidUrl,
         .headers = request.headers,
         .body = request.body,
     };
     var redirects: u16 = 0;
     while (true) {
-        const protocol = std.http.Client.Protocol.fromUri(x.uri) orelse return error.InvalidUrl;
+        const protocol = std.http.Client.Protocol.fromUri(x.uri) orelse return error.UnknownScheme;
         if (x.uri.host == null) return error.InvalidUrl;
         if (request.https_only and protocol != .tls) return error.HttpsRequired;
         if (protocol == .tls and request.ca == null) return error.NoCertificates;
@@ -179,6 +194,14 @@ fn sendNow(arena: Allocator, io: Io, request: Request) anyerror!Response {
         x.headers = kept.items;
         redirects += 1;
     }
+}
+
+/// An IPv6 address whose bracket is not closed, which http's parser says is an invalid authority.
+fn unclosedBracket(url: []const u8) bool {
+    const at = std.mem.find(u8, url, "://") orelse return false;
+    const rest = url[at + 3 ..];
+    const authority = rest[0 .. std.mem.findAny(u8, rest, "/?#") orelse rest.len];
+    return std.mem.findScalar(u8, authority, '[') != null and std.mem.findScalar(u8, authority, ']') == null;
 }
 
 fn named(a: []const u8, b: []const u8) bool {
@@ -647,7 +670,8 @@ test "limits, time, sink and refusals" {
 
     try testing.expectError(error.HttpsRequired, send(a, io, .{ .url = try s.url(a, "/echo"), .https_only = true }));
     try testing.expectError(error.NoCertificates, send(a, io, .{ .url = "https://127.0.0.1:1/" }));
-    try testing.expectError(error.InvalidUrl, send(a, io, .{ .url = "ftp://x/" }));
+    try testing.expectError(error.UnknownScheme, send(a, io, .{ .url = "ftp://x/" }));
+    try testing.expectEqualStrings("bad uri: unknown scheme: ftp", try errorTextFor(a, error.UnknownScheme, "ftp://x/"));
     try testing.expectError(error.ConnectionRefused, send(a, io, .{ .url = "http://127.0.0.1:1/", .proxy = "" }));
 }
 

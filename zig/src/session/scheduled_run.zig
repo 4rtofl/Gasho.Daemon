@@ -10,7 +10,7 @@ const codex_daemon = @import("../codex/daemon.zig");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const util = @import("../base/util.zig");
-const js = @import("../base/js.zig");
+const screen = @import("../visual/screen.zig");
 const log = @import("../base/log.zig").log;
 const protocol = @import("../proto/protocol.zig");
 const scheduled = @import("scheduled.zig");
@@ -38,7 +38,8 @@ fn typable(l: *Launched, a: Allocator, id: []const u8) Allocator.Error!?[]const 
 pub fn scheduleCreate(l: *Launched, a: Allocator, session_id: []const u8, text: []const u8, send_at: i64) Allocator.Error!CommandResult {
     const now = util.nowMs();
     if (send_at <= now) return failed(scheduled.PAST);
-    if (js.trim(text).len == 0) return failed("入力が空です。");
+    // str::trim: Unicode white space, not JavaScript's.
+    if (screen.trimWhite(text).len == 0) return failed("入力が空です。");
     if (util.jsLen(text) > MAX_INPUT) return failed(TOO_LONG);
     const sid = try typable(l, a, session_id) orelse
         return failed("このセッションには予約できません。予約できるのは、Gasho から入力できるセッションだけです。");

@@ -56,11 +56,21 @@ fn sendSkills(c: *Central, request_id: []const u8, session_id: []const u8) !void
         try x.claudeJson(a, try accounts_area.claudeAccountOf(c.d, a, session_id))
     else
         try std.fs.path.join(a, &.{ util.homeDir(), ".claude.json" });
+    // The sessions Gasho starts load its plugin (session_args.rs).
+    const plugin_dirs: []const []const u8 = dirs: {
+        const l = c.launched orelse break :dirs &.{};
+        l.lock();
+        defer l.unlock();
+        if (!l.managed.has(session_id)) break :dirs &.{};
+        const dir = l.plugin_dir orelse break :dirs &.{};
+        break :dirs try a.dupe([]const u8, &.{dir});
+    };
     const list = try skills.listSkills(a, c.io, .{
         .claude_dir = c.d.cfg.claude_dir,
         .claude_json = claude_json,
         .cwd = info.cwd,
         .worktree = info.worktree,
+        .plugin_dirs = plugin_dirs,
     });
     c.d.hub.send(.{ .@"command.result" = .{ .request_id = request_id, .result = .{ .ok = true, .skills = list } } });
 }

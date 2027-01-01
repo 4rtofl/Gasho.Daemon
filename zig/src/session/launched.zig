@@ -297,6 +297,7 @@ pub const Launched = struct {
         defer l.commands_mutex.unlock(l.io);
         if (l.commands) |x| return x;
         const made = try session_args.sessionCommands(l.commands_arena.allocator(), l.io, l.native_host);
+        log("status lines and hooks run on {s}", .{made.status_line[0]});
         l.commands = made;
         return made;
     }
@@ -473,11 +474,11 @@ pub const Launched = struct {
     /// from Gasho, by any id it has had, and those of a session of Codex's. None for any other session. (The other
     /// agents' join when ported.)
     pub fn attachmentDirs(l: *Launched, a: Allocator, session_id: []const u8) Allocator.Error![]const []const u8 {
+        if (try l.found(a, session_id)) |m| return l.attachmentsOfSession(a, &m);
         if (l.d.codex.sessions) |s| if (s.cwdOf(a, session_id) != null) {
             return a.dupe([]const u8, &.{try l.attachmentsOf(a, session_id)});
         };
-        const m = try l.found(a, session_id) orelse return &.{};
-        return l.attachmentsOfSession(a, &m);
+        return &.{};
     }
 
     /// Removes attachment folders of sessions that are no longer running from Gasho. Codex's sessions keep theirs:
@@ -501,7 +502,8 @@ pub const Launched = struct {
         var it = dir.iterate();
         var gone: std.ArrayList([]const u8) = .empty;
         while (it.next(l.io) catch null) |e| {
-            if (claude_tmp.isSessionId(e.name) and !kept.contains(e.name)) try gone.append(a, try a.dupe(u8, e.name));
+            // A file is left as it is (remove_dir_all removes folders, and a link itself).
+            if (e.kind != .file and claude_tmp.isSessionId(e.name) and !kept.contains(e.name)) try gone.append(a, try a.dupe(u8, e.name));
         }
         for (gone.items) |name| dir.deleteTree(l.io, name) catch {};
     }

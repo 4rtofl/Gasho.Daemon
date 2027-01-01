@@ -313,7 +313,7 @@ pub fn typeText(
     // A paste shows in the box, and an Enter lets go of it, some 10-20 ms after the key.
     const key_step = 50;
     // A command's panel takes the place of the box.
-    const command = std.mem.startsWith(u8, js.trimStart(text), "/");
+    const command = std.mem.startsWith(u8, sc.trimStartWhite(text), "/");
 
     // The prompt box is mostly there already. Right after a picker or a command, Claude Code is still redrawing.
     var ready: Screen = ready: {
@@ -531,6 +531,7 @@ fn hostRunsOnApi(ctx: *anyopaque, id: []const u8) bool {
 fn hostRememberModels(ctx: *anyopaque, a: Allocator, screen: []const u8) (Allocator.Error || Io.Cancelable)!bool {
     const l = of(ctx);
     if (!try l.names.remember(l.io, a, l.d.cfg.state_dir, screen, util.nowMs())) return false;
+    if (try l.names.current(l.io, a)) |models| try l.d.setModels(models);
     l.d.emitCapabilities();
     return true;
 }
@@ -799,7 +800,7 @@ fn told(l: *Launched, a: Allocator, payload: json.Value) !?json.Value {
         const m = l.managed.getPtr(id) orelse return null;
         // Not with the /plan that Gasho types before the message: it does not reach Claude.
         const prompt = util.strOf(payload.get("prompt"));
-        const plan = if (prompt) |p| std.mem.eql(u8, js.trim(p), "/plan") else false;
+        const plan = if (prompt) |p| std.mem.eql(u8, sc.trimWhite(p), "/plan") else false;
         if (!plan) {
             if (m.switched.due()) |due| {
                 m.switched.tell = null;
@@ -825,7 +826,7 @@ pub fn expiredWarning(l: *Launched, a: Allocator, id: []const u8) Allocator.Erro
         break :dropped try l.managed.takeExpired(a, id);
     };
     if (dropped.len == 0) return null;
-    const trimmed = js.trim(dropped[0].text);
+    const trimmed = sc.trimWhite(dropped[0].text);
     var it = std.unicode.Utf8View.initUnchecked(trimmed).iterator();
     var chars: usize = 0;
     var end: usize = 0;
@@ -1197,24 +1198,27 @@ fn switchOrchestration(l: *Launched, id: []const u8, on: bool) bool {
 
 // ---- flushing the queues --------------------------------------------------------------------------------------------
 
-fn spawnFlush(l: *Launched, id: []const u8, comptime message: []const u8) void {
+fn spawnFlush(l: *Launched, id: []const u8, name: []const u8) void {
     const own = l.gpa.dupe(u8, id) catch return;
+    const own_name = l.gpa.dupe(u8, name) catch return l.gpa.free(own);
     const T = struct {
-        fn run(x: *Launched, i: []u8) Io.Cancelable!void {
+        fn run(x: *Launched, i: []u8, n: []u8) Io.Cancelable!void {
             defer x.gpa.free(i);
+            defer x.gpa.free(n);
             var arena: std.heap.ArenaAllocator = .init(x.gpa);
             defer arena.deinit();
             var why: Why = .{};
             _ = flushInputWhy(x, arena.allocator(), i, &why) catch |e| switch (e) {
                 error.Canceled => return error.Canceled,
                 error.OutOfMemory => log("a task failed: {t}", .{e}),
-                else => log(message, .{ i, why.text }),
+                else => log("could not send the waiting input to {s} {s}", .{ n, why.text }),
             };
         }
     };
-    l.d.tasks.concurrent(l.io, T.run, .{ l, own }) catch |e| {
+    l.d.tasks.concurrent(l.io, T.run, .{ l, own, own_name }) catch |e| {
         log("a task failed: {t}", .{e});
         l.gpa.free(own);
+        l.gpa.free(own_name);
     };
 }
 
@@ -1229,19 +1233,24 @@ pub fn flushWaitingInputs(l: *Launched) void {
     var arena: std.heap.ArenaAllocator = .init(l.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    var ids: std.ArrayList([]const u8) = .empty;
+    const Waiting = struct { id: []const u8, name: []const u8 };
+    var ids: std.ArrayList(Waiting) = .empty;
     {
         l.lock();
         defer l.unlock();
         const all = l.managed.all(a) catch return;
         for (all) |m| {
-            if (m.hibernated == null and l.managed.pending(m.session_id) > 0) ids.append(a, m.session_id) catch return;
+            if (m.hibernated == null and l.managed.pending(m.session_id) > 0) {
+                const id = a.dupe(u8, m.session_id) catch return;
+                const name = a.dupe(u8, m.name) catch return;
+                ids.append(a, .{ .id = id, .name = name }) catch return;
+            }
         }
     }
     // A failure leaves the input on the queue for the next try.
-    for (ids.items) |id| {
-        if (isReopening(l, id)) continue;
-        spawnFlush(l, id, "could not send the waiting input to {s} {s}");
+    for (ids.items) |x| {
+        if (isReopening(l, x.id)) continue;
+        spawnFlush(l, x.id, x.name);
     }
 }
 
@@ -1402,7 +1411,8 @@ fn flushIn(l: *Launched, a: Allocator, terminal: []const u8, why: *Why) !?InputO
         if (try tryScreen(l, a, terminal)) |s| asking = try sc.resumeQuestionShown(a, s.plain);
     }
     if (asking) {
-        const answer = try launch.answerResumeQuestion(l, a, terminal);
+        var resume_why: Why = .{};
+        const answer = try launch.answerResumeQuestion(l, a, terminal, &resume_why);
         const answered = answer == .answered;
         const err = answer == .failed;
         if (answered) {
@@ -1417,7 +1427,7 @@ fn flushIn(l: *Launched, a: Allocator, terminal: []const u8, why: *Why) !?InputO
             }
         } else {
             if (err) {
-                log("{s}: could not answer Claude Code's question about resuming", .{name});
+                log("{s}: could not answer Claude Code's question about resuming {s}", .{ name, resume_why.text });
             } else log("{s}: Claude Code asks about resuming in a form gasho-daemon does not answer", .{name});
             // Tried again later, not at every look: each try presses keys.
             settle(l, id, AUTO_RETRY_MS);
@@ -1522,6 +1532,23 @@ fn typeItem(
         if (item.plan) |on| try switching.setPlan(&h, a, terminal, id, on, out, fail);
     }
     return typeText(l, a, terminal, item.text, item.entered, item.auto, held_until, item.as_message, &fail.why);
+}
+
+/// The text up to its first white space (`split_whitespace`: also U+3000 and the like).
+fn firstWord(t: []const u8) []const u8 {
+    var i: usize = 0;
+    while (i < t.len) {
+        const n = @min(std.unicode.utf8ByteSequenceLength(t[i]) catch 1, t.len - i);
+        if (sc.trimStartWhite(t[i..][0..n]).len == 0) break;
+        i += n;
+    }
+    return t[0..i];
+}
+
+test "a command's name ends at any white space, the full-width one too" {
+    try std.testing.expectEqualStrings("/tasks", firstWord("/tasks\u{3000}more"));
+    try std.testing.expectEqualStrings("/add-dir", firstWord("/add-dir /tmp/x"));
+    try std.testing.expectEqualStrings("/clear", firstWord("/clear"));
 }
 
 /// The rest of flushIn, once the session can take an input: while Claude works (`busy`), with its tool calls `held`.
@@ -1685,11 +1712,8 @@ fn flushItem(
             // gasho-daemon's own commands (/rename) open no panel.
             var command: ?[]const u8 = null;
             if (!item.auto) {
-                const t = js.trimStart(item.text);
-                if (std.mem.startsWith(u8, t, "/")) {
-                    var words = std.mem.tokenizeAny(u8, t, " \t\r\n");
-                    command = words.next();
-                }
+                const t = sc.trimStartWhite(item.text);
+                if (std.mem.startsWith(u8, t, "/")) command = firstWord(t);
             }
             const pid: ?i64 = pid: {
                 l.lock();

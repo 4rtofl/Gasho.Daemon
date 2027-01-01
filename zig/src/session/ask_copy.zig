@@ -563,7 +563,7 @@ fn cleanUp(
     if (left.claude_project) |project| {
         // Read back from a file after a crash: only the folder Claude Code would make for this one.
         if (std.mem.eql(u8, project, try projectOf(arena, dir, claude_dir))) {
-            if (!remove(io, project)) done = false;
+            if (!remove(arena, io, project)) done = false;
         } else {
             log("not removing {s}: it is not a copy's", .{project});
         }
@@ -574,7 +574,7 @@ fn cleanUp(
             done = false;
         }
     };
-    if (done or !keep) _ = remove(io, dir);
+    if (done or !keep) _ = remove(arena, io, dir);
 }
 
 /// The folder of ~/.claude/projects/ named after the copy's folder `dir`.
@@ -583,9 +583,10 @@ pub fn projectOf(arena: Allocator, dir: []const u8, claude_dir: []const u8) Allo
 }
 
 /// Removes a folder, without following links: whether it is gone.
-fn remove(io: Io, dir: []const u8) bool {
+fn remove(arena: Allocator, io: Io, dir: []const u8) bool {
     Io.Dir.cwd().deleteTree(io, dir) catch |e| {
-        log("could not remove {s} {t}", .{ dir, e });
+        const why = @import("../base/why.zig").osError(arena, e) catch @errorName(e);
+        log("could not remove {s} {s}", .{ dir, why });
         return false;
     };
     return true;

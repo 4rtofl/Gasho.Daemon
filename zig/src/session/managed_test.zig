@@ -716,3 +716,15 @@ test "a saved record is written byte for byte as the rust one" {
         \\
     , try s.savedText(f.a()));
 }
+
+test "a hibernation is the one that was saved only while nothing of it has changed" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const saved: m.Hibernated = .{ .at = 7, .model = "Haiku 5.5", .permission_mode = "auto" };
+    var now = saved;
+    try testing.expect(try m.sameHibernated(a, now, saved));
+    // Renamed meanwhile: the same time, and yet not the same.
+    now.renamed = true;
+    try testing.expect(!try m.sameHibernated(a, now, saved));
+}

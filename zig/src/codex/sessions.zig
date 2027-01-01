@@ -2771,7 +2771,9 @@ pub const CodexSessions = struct {
             if (eql(method, "thread/status/changed")) {
                 const active = t.active();
                 t.status = map.sessionStatusOf(params.get("status"));
-                flush_ = true;
+                // Decided now, with the status: an input that comes once it shows idle sends itself, and a task for
+                // an empty queue, run late, would take that input from it (Rust's tests run one task at a time).
+                flush_ = t.queue.items.len > 0;
                 save_ = t.active() != active;
             } else if (eql(method, "thread/name/updated")) {
                 const name = strAt(params, "threadName");
@@ -3458,7 +3460,7 @@ pub const CodexSessions = struct {
             const t = s.inner.thread(id, serial) orelse return;
             if (!same or t.turn_id != null or t.status != .busy or status == t.status) return;
             t.status = status;
-            flush_ = status == .idle;
+            flush_ = status == .idle and t.queue.items.len > 0;
         }
         if (flush_) s.flushInBackground(id, serial);
         s.changed();

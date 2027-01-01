@@ -708,3 +708,19 @@ test "the relay passes a hook and its answer with the secret" {
     const probed = try hooks.request(a, io, socket, "GET /", "", null, .fromSeconds(5), &e.why);
     try testing.expectEqual(@as(u16, 404), probed.status);
 }
+
+test "a reply given up while a hook is handled waits for that hook's answer" {
+    var deferred: hooks.Deferred = .{};
+    const reply = try hooks.Reply.create(testing.allocator);
+    hooks.Deferred.current = &deferred;
+    try testing.expect(reply.send(testing.io, null));
+    hooks.Deferred.current = null;
+    try testing.expect(!reply.event.isSet());
+    // The sender's share is still held: this is the connection's.
+    try testing.expectEqual(@as(u8, 2), reply.refs.load(.monotonic));
+    deferred.flush(testing.io, testing.allocator);
+    try testing.expect(reply.event.isSet());
+    try testing.expectEqual(@as(u8, 1), reply.refs.load(.monotonic));
+    reply.refs.store(0, .monotonic);
+    testing.allocator.destroy(reply);
+}

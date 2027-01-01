@@ -631,6 +631,12 @@ fn handOn(d: *Daemon, a: Allocator, id: []const u8, asked: p.SessionHandoff, to:
     const kept = try l.record(a, id);
     var options: managed.StartOptions = .{};
     if (kept) |m| options = .{ .no_screen = m.no_screen, .tables = m.tables, .g2rusl = m.g2rusl };
+    // start_options_of: also what a session of Codex's was started with.
+    if (d.codex.sessions) |s| {
+        options.no_screen = options.no_screen or s.hasNoScreen(id);
+        options.tables = options.tables or s.hasTables(id);
+        options.g2rusl = options.g2rusl or s.hasG2rusl(id);
+    }
     options.orchestration = true;
     var sub = before.keeps(.worktree, offer.agent, null);
     sub.commander = true;

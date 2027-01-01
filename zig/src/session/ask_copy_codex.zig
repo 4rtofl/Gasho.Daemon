@@ -62,7 +62,14 @@ fn mcpServers(job: *Job) Error![]const []const u8 {
     if (ended.code != 0) return whyFailed(job, ended.stderr);
     // Not known: the copy would have their tools, so it does not run.
     return try serverNames(a, ended.stdout) orelse {
-        job.failed = .{ .log = "could not read Codex's MCP servers" };
+        const what = "could not read Codex's MCP servers";
+        var diag: json.Diagnostic = .{};
+        job.failed = .{ .log = if (json.parseWith(a, ended.stdout, &diag)) |_|
+            what
+        else |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Syntax => try std.fmt.allocPrint(a, "{s}: {f}", .{ what, diag }),
+        } };
         return error.Copy;
     };
 }

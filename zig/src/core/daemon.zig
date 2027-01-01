@@ -68,6 +68,8 @@ pub const Daemon = struct {
     /// How many times Codex has been looked for: a read that a later one overtook is left.
     codex_read: std.atomic.Value(u64) = .init(0),
     models: ?machine.Models = null,
+    /// What `models` points to once it is read again (setModels): kept until the end, as it is read without the lock.
+    models_arena: std.heap.ArenaAllocator,
     hook_socket_error: ?[]const u8 = null,
     hook_port_error: ?[]const u8 = null,
     /// Why startHooks returned false.
@@ -97,6 +99,7 @@ pub const Daemon = struct {
             .claude_arena = .init(gpa),
             .codex_arena = .init(gpa),
             .arena = .init(gpa),
+            .models_arena = .init(gpa),
         };
         return d;
     }
@@ -108,6 +111,7 @@ pub const Daemon = struct {
         d.claude_arena.deinit();
         d.codex_arena.deinit();
         d.arena.deinit();
+        d.models_arena.deinit();
         d.gpa.destroy(d);
     }
 
@@ -344,6 +348,13 @@ pub const Daemon = struct {
         defer arena.deinit();
         const memory = machine.readMemory(arena.allocator(), d.io) catch return;
         d.hub.send(.{ .memory = .{ .memory = memory orelse return } });
+    }
+
+    /// The model names read from a /model picker: the capabilities say them from now on.
+    pub fn setModels(d: *Daemon, models: machine.Models) Allocator.Error!void {
+        d.mutex.lockUncancelable(d.io);
+        defer d.mutex.unlock(d.io);
+        d.models = try @import("../base/clone.zig").clone(d.models_arena.allocator(), models);
     }
 
     pub fn emitCapabilities(d: *Daemon) void {

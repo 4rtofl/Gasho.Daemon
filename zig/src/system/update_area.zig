@@ -414,6 +414,7 @@ pub fn onHubMessage(d: *Daemon, in: *hub.Incoming) bool {
 pub fn onControl(d: *Daemon, arena: Allocator, op: []const u8, req: json.Value) ?json.Value {
     if (!std.mem.eql(u8, op, "daemon.update")) return null;
     const version = util.strOf(req.get("version")) orelse "";
+    log("daemon.update to {s} from the control socket", .{version});
     const result = startUpdate(d, arena, version) catch return null;
     return codec.mustToJson(arena, result) catch null;
 }

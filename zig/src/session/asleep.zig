@@ -20,11 +20,13 @@ const util = @import("../base/util.zig");
 const js = @import("../base/js.zig");
 const log = @import("../base/log.zig").log;
 const Why = @import("../base/why.zig").Why;
+const osError = @import("../base/why.zig").osError;
 const protocol = @import("../proto/protocol.zig");
 const screen = @import("../visual/screen.zig");
 const launched = @import("launched.zig");
 const Launched = launched.Launched;
 const CommandResult = protocol.CommandResult;
+const answering = @import("answering.zig");
 const managed = @import("managed.zig");
 const ManagedSession = managed.ManagedSession;
 const hibernate_zig = @import("hibernate.zig");
@@ -107,8 +109,8 @@ pub const Host = struct {
     };
 };
 
-/// `claude agents`: null rows when it failed.
-pub const Listed = struct { rows: ?[]const sessions.AgentRow };
+/// `claude agents`: null rows when it failed, and why.
+pub const Listed = struct { rows: ?[]const sessions.AgentRow, why: []const u8 = "" };
 
 /// A hibernated session being brought back: counted, as the ones that wait for it hold it too.
 pub const Waking = struct {
@@ -252,7 +254,7 @@ pub fn listClaude(l: *Launched, a: Allocator, account: ?[]const u8) !Listed {
     const rows = sessions.listAgents(a, l.io, l.d.cfg.claude_bin, try accounts_area.claudeListEnv(l.d, a, account), &why) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Canceled => return error.Canceled,
-        error.Failed => return .{ .rows = null },
+        error.Failed => return .{ .rows = null, .why = why.text },
     };
     return .{ .rows = rows };
 }
@@ -447,11 +449,11 @@ fn isOwn(l: *Launched, pid: i64) bool {
     return l.own_pids.contains(pid);
 }
 
-/// Whether a Claude Code that is not Gasho's has this hibernated session's conversation open. Fails when
+/// Whether a Claude Code that is not Gasho's has this hibernated session's conversation open. Fails, with `why`, when
 /// `claude agents` does.
-fn openOutside(l: *Launched, a: Allocator, id: []const u8, pid: i64) !bool {
+fn openOutside(l: *Launched, a: Allocator, id: []const u8, pid: i64, why: *Why) !bool {
     const listed = try listClaude(l, a, try claudeAccountOf(l, a, id));
-    const rows = listed.rows orelse return error.Failed;
+    const rows = listed.rows orelse return why.fail(a, "{s}", .{listed.why});
     for (rows) |r| {
         const sid = r.session_id orelse continue;
         const p = r.pid orelse continue;
@@ -611,12 +613,10 @@ fn hibernateFacts(
 ) !HibernateFacts {
     const info = try l.c.info(a, id) orelse b.info;
     const now = util.nowMs();
-    const permission_requests = requests: {
-        l.c.busy.mutex.lockUncancelable(l.io);
-        defer l.c.busy.mutex.unlock(l.io);
-        const list = try l.c.busy.permissions.of(a, id);
-        break :requests if (list) |x| x.len else 0;
-    };
+    // What the screens are shown of it: also a question or permission that no hook holds.
+    var shown = [_]protocol.SessionInfo{info};
+    answering.withPermissionRequests(l, a, &shown);
+    const permission_requests = if (shown[0].permission_requests) |x| x.len else 0;
     const late_picker = l.names.latePickerUntil(l.io, id) != null;
     var pending: usize = 0;
     var operating: bool = late_picker;
@@ -631,7 +631,7 @@ fn hibernateFacts(
         info.last_activity_at,
         info.started_at,
         b.launched_at,
-        if (b.conv.claude_at) |x| @as(i64, @intFromFloat(x)) else null,
+        if (b.conv.claude_at) |x| if (std.math.isNan(x)) 0 else std.math.lossyCast(i64, x) else null,
     });
     return .{
         .zellij = b.zellij,
@@ -762,6 +762,8 @@ fn hibernateWith(l: *Launched, id: []const u8, permission_mode: []const u8, give
         _ = ending.refs.fetchAdd(1, .acq_rel);
     }
     defer ending.release(l.gpa);
+    // Those that wait for it go on once it is all done, also when it failed.
+    defer ending.done.set(l.io);
     const result = endToHibernate(l, a, id, saved);
     {
         l.lock();
@@ -771,7 +773,6 @@ fn hibernateWith(l: *Launched, id: []const u8, permission_mode: []const u8, give
             e.value.release(l.gpa);
         }
     }
-    ending.done.set(l.io);
     try result;
     l.c.emitSessions();
     // Inputs that came in meanwhile, if it went on running after all.
@@ -786,14 +787,14 @@ fn hibernateWith(l: *Launched, id: []const u8, permission_mode: []const u8, give
 fn endToHibernate(l: *Launched, a: Allocator, id: []const u8, saved: managed.Hibernated) !void {
     const m = try l.record(a, id) orelse return;
     l.trySave() catch |e| {
-        log("could not save that {s} ({s}) is hibernated; it goes on running {t}", .{ m.name, id, e });
+        log("could not save that {s} ({s}) is hibernated; it goes on running {s}", .{ m.name, id, try osError(a, e) });
         // Only this hibernation is called off: what it saved meanwhile is the session's.
         const same = same: {
             l.lock();
             defer l.unlock();
             const now = l.managed.get(id) orelse break :same false;
             const h = now.hibernated orelse break :same false;
-            break :same h.at == saved.at;
+            break :same try managed.sameHibernated(a, h, saved);
         };
         if (same) try stayAwake(l, id);
         return;
@@ -913,7 +914,7 @@ fn wakeFailed(l: *Launched, a: Allocator, session_id: []const u8, why_text: []co
     }
     if (hibernated) {
         if (resuming_in) |t| killTerminal(l, a, t);
-        l.trySave() catch |e| log("could not save why {s} did not come back {t}", .{ session_id, e });
+        l.trySave() catch |e| log("could not save why {s} did not come back {s}", .{ session_id, try osError(a, e) });
     }
     log("could not bring {s} back: {s}", .{ session_id, why_text });
     return failed(try a.dupe(u8, why_text));
@@ -978,7 +979,7 @@ fn startHibernated(l: *Launched, a: Allocator, session_id: []const u8) !CommandR
         }
         const listed = try listClaude(l, a, try claudeAccountOf(l, a, session_id));
         const rows = listed.rows orelse {
-            log("could not bring {s} back claude agents failed", .{session_id});
+            log("could not bring {s} back {s}", .{ session_id, listed.why });
             return wakeFailed(l, a, session_id, RESUME_FAILED);
         };
         // A restart cut its end short, and it was not listed then: it goes on, and takes what waits for it.
@@ -992,9 +993,10 @@ fn startHibernated(l: *Launched, a: Allocator, session_id: []const u8) !CommandR
         }
         if (!canLaunch(l)) return wakeFailed(l, a, session_id, NO_TERMINAL);
         if (!isDir(l, m.cwd)) return wakeFailed(l, a, session_id, try std.fmt.allocPrint(a, "会話のフォルダーがありません：{s}", .{m.cwd}));
-        const open = openOutside(l, a, session_id, m.pid) catch |e| switch (e) {
+        var outside: Why = .{};
+        const open = openOutside(l, a, session_id, m.pid, &outside) catch |e| switch (e) {
             error.Failed => {
-                log("could not bring {s} back claude agents failed", .{session_id});
+                log("could not bring {s} back {s}", .{ session_id, outside.text });
                 return wakeFailed(l, a, session_id, RESUME_FAILED);
             },
             else => return e,
