@@ -229,17 +229,19 @@ struct LogoutWork {
     post: gasho.rt.Post<gasho.daemon.Event>
     job: gasho.accounts.LogoutJob
     reply: Reply
+    /// Codex's: how many turns were under way in the app-server that was left.
+    codex_stopped: Option<u64>
 }
 
 priv fn logout_work(move w: LogoutWork) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
-    let LogoutWork { post, job, reply } = move w
+    let LogoutWork { post, job, reply, codex_stopped } = move w
     let ran = provide { std.mem.Arena } { gasho.accounts.run_logout(job) }
-    post_event(post, .LogoutRan { ran: move ran, reply: reply })
+    post_event(post, .LogoutRan { ran: move ran, reply: reply, codex_stopped: codex_stopped })
     gasho.rt.done(move post)
 }
 
 priv fn logout_lost(move w: LogoutWork) {
-    let LogoutWork { post, job: _, reply: _ } = move w
+    let LogoutWork { post, job: _, reply: _, codex_stopped: _ } = move w
     gasho.rt.done(move post)
 }
 
@@ -340,12 +342,30 @@ priv fn catalogs_changed(mut d: gasho.daemon.Daemon) needs { std.sys.Clock } {
 priv fn after_login(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, agent: gasho.accounts.Agent) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     match agent {
         .Claude => gasho.daemon.sessions.refresh_claude(mut d, mut l)
-        _ => refresh_agent(mut d, mut l, agent)
+        .Codex => {
+            refresh_agent(mut d, mut l, agent)
+            d.codex.due.push("codex.detect".clone())
+        }
+        .Antigravity => refresh_agent(mut d, mut l, agent)
+    }
+}
+
+/// Logs Codex's account `account` out once its app-server was left (`stopped` of its turns were under way).
+pub fn logout_codex(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, account: str, stopped: u64, reply: Reply) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    match try { d.accounts.book.logout_begin(.Codex, account)? } {
+        .Ok(job) => {
+            let work = LogoutWork { post: gasho.rt.post(l), job: job, reply: reply.clone(), codex_stopped: .Some(stopped) }
+            let _ = gasho.rt.spawn(mut l, move work, logout_work, logout_lost)
+        }
+        .Err(e) => {
+            d.codex.tasks.push(gasho.daemon.codex.AccountTask.Move { from: account.clone(), to: account.clone() })
+            answer(mut d, reply, error_result(e.message))
+        }
     }
 }
 
 /// Follows a change of `agent`'s default (`changed`): gives how many turns stopped, as the Rust version answers it. Its
-/// state is read again. (Codex's sessions, which Codex's app-server would take with it, are the task "Codex と ACP"'s.)
+/// state is read again. Codex's sessions go on in their accounts' app-servers: the new ones start with the new default.
 priv fn default_changed(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, agent: gasho.accounts.Agent, changed: bool) -> Option<i64> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, gasho.native.Native, gasho.c.C, std.mem.Arena } {
     if changed { after_login(mut d, mut l, agent) }
     if agent == gasho.accounts.Agent.Codex { .Some(0i64) } else { .None }
@@ -425,12 +445,18 @@ pub fn on_account_message(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho
                     if agent == gasho.accounts.Agent.Claude && r.force != .Some(true) && !d.accounts.book.is_api(r.account) {
                         in_use = sessions_with_account(d, r.account)
                     }
+                    if agent == gasho.accounts.Agent.Codex && r.force != .Some(true) {
+                        in_use = gasho.daemon.codex.sessions_with_account(d.codex, r.account)
+                    }
                     if !in_use.is_empty() {
                         answer(mut d, reply, gasho.proto.CommandResult { error: .Some(IN_USE.clone()), ok: false, in_use: .Some(move in_use) })
                     } else {
                         match try { d.accounts.book.logout_begin(agent, r.account)? } {
-                            .Ok(job) => {
-                                let work = LogoutWork { post: gasho.rt.post(l), job: job, reply: reply }
+                            // Codex's app-server of the account is left first, while its folder is there (logout_codex).
+                            .Ok(job) => if agent == gasho.accounts.Agent.Codex {
+                                d.codex.tasks.push(gasho.daemon.codex.AccountTask.Stop { account: r.account.clone(), reply: reply })
+                            } else {
+                                let work = LogoutWork { post: gasho.rt.post(l), job: job, reply: reply, codex_stopped: .None }
                                 let _ = gasho.rt.spawn(mut l, move work, logout_work, logout_lost)
                             }
                             .Err(e) => answer(mut d, reply, error_result(e.message))
@@ -541,8 +567,26 @@ pub fn on_account_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.d
                 }
             }
         }
-        .LogoutRan { ran, reply } => {
+        .LogoutRan { ran, reply, codex_stopped } => {
             let agent = ran.agent
+            let account = ran.id.clone()
+            if codex_stopped is .Some(stopped) {
+                let applied = try { d.accounts.book.logout_apply(ran)? }
+                // Kept when it could not be logged out.
+                let to: str = match applied { .Ok(_) => d.accounts.book.default_id(.Codex), .Err(_) => account.clone() }
+                d.codex.tasks.push(gasho.daemon.codex.AccountTask.Move { from: account.clone(), to: to })
+                match applied {
+                    .Ok(_) => {
+                        tell(mut d)
+                        gasho.daemon.sessions.emit_sessions(mut d)
+                        after_login(mut d, mut l, agent)
+                        let shown: Option<i64> = if stopped > 0 { .Some(stopped.to_i64()) } else { .None }
+                        answer(mut d, reply, gasho.proto.CommandResult { ok: true, stopped_turns: shown })
+                    }
+                    .Err(err) => answer(mut d, reply, error_result(err.message))
+                }
+                return
+            }
             match try { d.accounts.book.logout_apply(ran)? } {
                 .Ok(default_changed_too) => {
                     tell(mut d)

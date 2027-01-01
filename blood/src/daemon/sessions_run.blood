@@ -43,7 +43,12 @@ pub enum AgentOf {
 
 /// The agent of the session `session_id` and the account it runs with, or why it cannot be run.
 pub fn session_agent(mut d: gasho.daemon.Daemon, session_id: str) -> AgentOf {
-    if codex_has(d, session_id) { return .Not("unported: the accounts of Codex (daemon/codex)".clone()) }
+    for i in d.codex.infos {
+        if i.session_id == session_id {
+            let account = match i.account { .Some(a) => a.clone(), .None => d.accounts.book.default_id(.Codex) }
+            return .Found(SessionAgent { agent: .Codex, account: account })
+        }
+    }
     if acp_has(d, session_id) {
         // unported: which ACP agent it is and its account (acp.rs): only Antigravity can be run.
         return .Not("unported: the sessions of ACP agents (daemon/acp)".clone())

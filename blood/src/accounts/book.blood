@@ -25,6 +25,9 @@ pub struct Options {
     /// codex-acp, which Codex's accounts are read and logged in with while the setting codex-acp is on and it is found;
     /// else Codex's app-server.
     pub codex_acp_bin: str
+    /// How long auth/status_update is waited for once codex-acp's auth/status said "unknown" (its check took more than
+    /// 100 ms).
+    pub codex_acp_status_wait_ms: u64 = 10000
 }
 
 /// What was read of the models Claude Code offers an account.

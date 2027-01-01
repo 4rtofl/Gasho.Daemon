@@ -75,7 +75,7 @@ daemon::accounts::tests::an_api_connection_sent_from_gasho_is_added_and_its_key_
 daemon::accounts::tests::the_capabilities_and_a_commands_result_hold_neither_a_login_file_nor_the_code_sent	ported	blood/src/daemon/accounts_tests.blood "the capabilities and a commands result hold neither a login file nor the code sent"
 daemon::accounts::tests::the_capabilities_tell_an_api_connection_by_its_name_and_model	ported	blood/src/daemon/accounts_tests.blood "the capabilities tell an api connection by its name and model"
 daemon::accounts::tests::the_machine_s_claude_code_plan_is_the_name_home_s_claude_json_shows_and_pro_is_pro_whatever_it_shows	ported	blood/src/daemon/accounts_tests.blood "the machine s claude code plan is the name home s claude json shows and pro is pro whatever it shows"
-accounts::tests::with_codex_acp_the_state_of_an_account_is_read_with_auth_status_and_as_now_when_it_tells_none_in_time	unported	codex-acp のプロセス（ACP のクライアント、Codex と ACP の作業）が未移植
+accounts::tests::with_codex_acp_the_state_of_an_account_is_read_with_auth_status_and_as_now_when_it_tells_none_in_time	ported	blood/src/accounts/codex_acp_tests.blood "with codex acp the state of an account is read with auth status and as now when it tells none in time"
 install::versions_as_version_re	ported	blood/src/setup/install_tests.blood "versions as VERSION_RE"
 install::the_layout_is_the_typescript_ones_and_a_release_lies_flat_in_its_folder	ported	blood/src/setup/install_tests.blood "the layout is the TypeScript one's and a release lies flat in its folder"
 install::the_services_copy_is_told_by_its_real_path	ported	blood/src/setup/install_tests.blood "the service's copy is told by its real path"

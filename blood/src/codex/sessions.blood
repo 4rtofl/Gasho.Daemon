@@ -623,6 +623,14 @@ pub fn Sessions.changed(s: Sessions) {
     s.say(Happened.Changed)
 }
 
+/// The accounts whose app-servers can be started, and the default one.
+pub fn Sessions.set_accounts(s: Sessions, move commands: Vec<AccountCommand>, default: str) {
+    s.host.with_mutex { mut h =>
+        h.starter = .Commands(move commands)
+        h.default_account = default.clone()
+    }
+}
+
 pub fn Sessions.default_account(s: Sessions) -> str {
     s.host.with_mutex { mut h => h.default_account.clone() }
 }
