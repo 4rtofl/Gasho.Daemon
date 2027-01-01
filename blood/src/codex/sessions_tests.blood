@@ -187,6 +187,9 @@ priv enum Until {
     Calls(str, u64)
     Limits(str)
     LimitsOf(str, str)
+    AccountOf(str, str)
+    StatusOf(str, gasho.proto.SessionStatus)
+    ResumeErrorOf(str)
 }
 
 priv fn Setup.holds(mut t: Setup, u: Until) -> bool needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
@@ -241,6 +244,9 @@ priv fn Setup.holds(mut t: Setup, u: Until) -> bool needs { std.sys.Fs, std.sys.
             got == want
         }
         .LimitsOf(id, want) => limits_seen(info_by(t.s, id)) == want
+        .AccountOf(id, account) => info_by(t.s, id).account == .Some(account.clone())
+        .StatusOf(id, st) => info_by(t.s, id).status == st
+        .ResumeErrorOf(id) => info_by(t.s, id).resume_error.is_some()
         .Interrupted => {
             t.drain()
             let found = false
@@ -2685,5 +2691,609 @@ test "an accounts app-server stops once no session runs with it and none stops w
         assert t.calls_of("stop ") == 1
         t.close()
         other.stop()
+    }
+}
+
+priv fn accounts_of(t: Setup) -> str {
+    t.s.host.with_mutex { mut h =>
+        let out: Vec<str> = Vec.new()
+        for c in h.calls { if c.starts_with("stop ") { out.push(c.replace("stop ", "")) } }
+        joined(out.clone())
+    }
+}
+
+/// The sessions of a gasho-daemon that started after one that started the app-servers of `accounts`, which run still.
+priv fn Setup.started_before_of(mut t: Setup, accounts: str) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let host = host_of(t.file, t.fake.socket)
+    host.idle_stop_ms = 0i64
+    let all: Vec<str> = accounts.split(",")
+    for a in all { host.started_before.push(a.clone()) }
+    let next = Sessions.new(move host, t.sink.share())
+    let before = std.mem.replace(mut t.s, move next)
+    before.shutdown()
+}
+
+// Rust: the_app_server_an_earlier_gasho_daemon_started_for_an_account_stops_once_no_session_runs_with_it
+test "the app-server an earlier gasho daemon started for an account stops once no session runs with it" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.write_file("[{\"threadId\":\"thread-1\",\"cwd\":\"/work\",\"account\":\"acc-work\",\"hibernated\":{\"at\":1}}]")
+        t.started_before_of("home,acc-work")
+        t.s.load()
+        // A hibernated session runs with it, without a connection.
+        t.s.stop_idle()
+        assert accounts_of(t) == ""
+        let _ = t.s.remove(THREAD)
+        t.s.stop_idle()
+        assert accounts_of(t) == "acc-work"
+        // Once, and not the default's.
+        t.s.stop_idle()
+        assert accounts_of(t) == "acc-work"
+        t.close()
+    }
+}
+
+// Rust: the_app_server_an_earlier_gasho_daemon_started_for_an_account_stops_as_it_is_logged_out
+test "the app-server an earlier gasho daemon started for an account stops as it is logged out" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.started_before_of("acc-work")
+        assert t.s.stop_account(WORK_ACCOUNT) == 0
+        assert accounts_of(t) == "acc-work"
+        // One that no gasho-daemon started is left.
+        assert t.s.stop_account(HOME) == 0
+        assert accounts_of(t) == "acc-work"
+        t.close()
+    }
+}
+
+/// Another account's app-server, and the sessions that reach both.
+priv fn Setup.two_accounts(t: Setup) -> gasho.codex.fake.Fake needs { std.sys.Threads, gasho.c.C } {
+    let other = t.work_server(70)
+    let home_socket = t.fake.socket.clone()
+    let other_socket = other.socket.clone()
+    t.s.host.with_mutex { mut h => h.starter = sockets_of(home_socket, other_socket) }
+    move other
+}
+
+priv fn Setup.busy_work(mut t: Setup) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let _ = t.s.input("thread-w", said("長い作業"))
+    assert info_by(t.s, "thread-w").status == .Busy
+}
+
+// Rust: the_sessions_of_an_account_logged_out_go_on_in_the_default_s_app_server
+test "the sessions of an account logged out go on in the defaults app-server" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        let other = t.two_accounts()
+        t.launch_work()
+        t.busy_work()
+        assert joined(t.s.sessions_with_account(WORK_ACCOUNT)) == "thread-w"
+        assert t.s.stop_account(WORK_ACCOUNT) == 1
+        assert accounts_of(t) == "acc-work"
+        t.s.move_account(WORK_ACCOUNT, HOME)
+        t.until(.Called("thread/resume".clone(), 1))
+        assert t.fake.called("thread/resume")[0].str_at("threadId") == .Some("thread-w".clone())
+        t.until(.AccountOf("thread-w".clone(), "home".clone()))
+        assert t.s.sessions_with_account(WORK_ACCOUNT).is_empty()
+        t.close()
+        other.stop()
+    }
+}
+
+priv fn resumed_ids(mut f: gasho.codex.fake.Fake) -> str {
+    let out: Vec<str> = Vec.new()
+    for p in f.called("thread/resume") {
+        let id: str = match p.str_at("threadId") { .Some(x) => x.clone(), .None => "".clone() }
+        out.push(id.clone())
+    }
+    joined(out.clone())
+}
+
+// Rust: the_sessions_of_an_account_logged_out_go_on_in_the_default_s_app_server_connected_already
+test "the sessions of an account logged out go on in the defaults app-server connected already" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        let other = t.two_accounts()
+        t.launch()
+        t.launch_work()
+        t.busy_work()
+        assert t.s.stop_account(WORK_ACCOUNT) == 1
+        assert info_by(t.s, "thread-w").status == .Unknown
+        t.s.move_account(WORK_ACCOUNT, HOME)
+        t.until(.StatusOf("thread-w".clone(), gasho.proto.SessionStatus.Idle))
+        t.until(.Event("StopFailure".clone(), 1))
+        let told = t.named("StopFailure")[0].clone()
+        assert told.session_id == "thread-w"
+        assert told.summary == .Some(STOPPED_BY_SWITCH.clone())
+        let _ = t.s.input("thread-w", said("続けて"))
+        t.until(.Called("turn/start".clone(), 1))
+        let sent = t.called("turn/start")[0].clone()
+        assert sent.contains("thread-w") && sent.contains("続けて")
+        // Once, and not the session that ran there already.
+        wait_ms(200)
+        assert resumed_ids(mut t.fake) == "thread-w"
+        t.close()
+        other.stop()
+    }
+}
+
+// Rust: a_hibernated_session_with_an_input_waiting_wakes_in_the_connected_app_server_it_is_moved_to
+test "a hibernated session with an input waiting wakes in the connected app-server it is moved to" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        let other = t.two_accounts()
+        t.launch()
+        t.launch_work()
+        let _ = t.s.input("thread-w", said("最初の発言"))
+        other.notify("turn/completed", "{\"threadId\":\"thread-w\",\"turn\":{\"id\":\"turn-1\",\"status\":\"completed\",\"items\":[]}}")
+        other.notify("thread/status/changed", "{\"threadId\":\"thread-w\",\"status\":{\"type\":\"idle\"}}")
+        t.until(.StatusOf("thread-w".clone(), gasho.proto.SessionStatus.Idle))
+        t.s.hibernate_idle(0i64)
+        // It could not come back with its own account: the input stays with it.
+        other.handle("thread/resume", .Error(BUSY_LOADING.clone()))
+        let _ = t.s.input("thread-w", said("戻ってから送る"))
+        t.until(.ResumeErrorOf("thread-w".clone()))
+        assert t.s.stop_account(WORK_ACCOUNT) == 0
+        t.s.move_account(WORK_ACCOUNT, HOME)
+        t.until(.Called("turn/start".clone(), 1))
+        let sent = t.called("turn/start")[0].clone()
+        assert sent.contains("thread-w") && sent.contains("戻ってから送る")
+        let after = info_by(t.s, "thread-w")
+        assert after.hibernation.is_none() && after.resume_error.is_none()
+        assert resumed_ids(mut t.fake) == "thread-w"
+        t.close()
+        other.stop()
+    }
+}
+
+// Rust: sessions_that_keep_their_account_are_not_loaded_again_into_its_connected_app_server
+test "sessions that keep their account are not loaded again into its connected app-server" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        let other = t.two_accounts()
+        t.launch()
+        t.launch_work()
+        // As after a logout that failed, connected again meanwhile: opening the connection loaded them.
+        t.s.move_account(WORK_ACCOUNT, WORK_ACCOUNT)
+        wait_ms(200)
+        assert other.called("thread/resume").is_empty()
+        assert info_by(t.s, "thread-w").account == .Some(WORK_ACCOUNT.clone())
+        t.close()
+        other.stop()
+    }
+}
+
+// ---- chats (chat.rs) ----
+
+/// What a chat's thread/start, thread/resume and thread/fork carry besides their own parameters.
+priv fn with_chat(params: str) -> gasho.json.Value {
+    let v = gasho.codex.fake.parsed(params)
+    gasho.sessions.chat.codex_chat_params(mut v)
+    v
+}
+
+priv fn chat_of() -> Launch {
+    Launch { cwd: "/chat".clone(), chat: true }
+}
+
+priv fn Setup.launch_chat(t: Setup) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    match t.try_launch(chat_of()) {
+        .Ok(l) => { assert l.thread_id == THREAD }
+        .Err(e) => {
+            gasho.util.log(e)
+            assert false
+        }
+    }
+}
+
+priv fn is_chat_profile(p: Option<gasho.proto.SessionProfile>) -> bool {
+    match p { .Some(x) => x == gasho.proto.SessionProfile.Chat, .None => false }
+}
+
+// Rust: a_chat_starts_read_only_never_asking_with_live_web_search_without_the_rule_and_is_marked_and_kept
+test "a chat starts read only never asking with live web search without the rule and is marked and kept" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch_chat()
+        assert t.fake.called("thread/start")[0].same(gasho.codex.fake.parsed("{\"cwd\":\"/chat\",\"sandbox\":\"read-only\",\"approvalPolicy\":\"never\",\"config\":{\"web_search\":\"live\"}}"))
+        assert is_chat_profile(t.info().profile)
+        assert gasho.proto.SessionInfo.write(t.info()).str_at("profile") == .Some("chat".clone())
+        assert t.s.is_chat(THREAD)
+        assert kept_list(t)[0].str_at("profile") == .Some("chat".clone())
+        t.close()
+        // An ordinary session has neither the settings nor the mark.
+        let o = setup()
+        o.launch()
+        assert o.info().profile.is_none()
+        assert kept_list(o)[0].get("profile").is_none()
+        assert o.fake.called("thread/start")[0].get("sandbox").is_none()
+        o.close()
+    }
+}
+
+// Rust: a_chat_runs_no_command_for_the_shell_its_text_goes_to_the_model
+test "a chat runs no command for the shell its text goes to the model" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch_chat()
+        assert t.input(typed("!ls -la")).ok
+        assert t.count("thread/shellCommand") == 0
+        assert t.called("turn/start")[0].contains("!ls -la")
+        t.close()
+    }
+}
+
+// Rust: a_chat_comes_back_after_hibernation_and_a_restart_with_its_settings_and_its_mark
+test "a chat comes back after hibernation and a restart with its settings and its mark" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch_chat()
+        let _ = t.input(said("最初の発言"))
+        t.finish_turn("turn-1")
+        t.s.hibernate_idle(0i64)
+        t.fake.drop_clients()
+        t.start_again()
+        assert is_chat_profile(t.info().profile)
+        assert t.input(said("続き")).queued == .Some(true)
+        t.until(.Called("thread/resume".clone(), 1))
+        assert t.fake.called("thread/resume")[0].same(with_chat("{\"threadId\":\"thread-1\",\"excludeTurns\":true}"))
+        t.until(.Called("turn/start".clone(), 2))
+        assert is_chat_profile(t.info().profile)
+        t.close()
+    }
+}
+
+// Rust: a_fork_of_a_chat_is_a_chat
+test "a fork of a chat is a chat" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch_chat()
+        match try t.s.fork(THREAD, "コピー", .None) {
+            .Ok(id) => { assert id == "fork-1" }
+            .Err(_) => { assert false }
+        }
+        assert t.fake.called("thread/fork")[0].same(with_chat("{\"threadId\":\"thread-1\",\"excludeTurns\":true}"))
+        assert t.s.is_chat("fork-1")
+        t.close()
+    }
+}
+
+// Rust: a_thread_in_a_chats_folder_is_opened_again_as_a_chat_and_never_with_the_persons_settings
+test "a thread in a chats folder is opened again as a chat and never with the persons settings" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        let cwd: str = t.dir.path().clone()
+        let answer = "{\"thread\":{\"id\":\"old\",\"cwd\":\"$cwd\",\"status\":{\"type\":\"idle\"},\"preview\":\"天気\",\"createdAt\":100,\"updatedAt\":200},\"model\":\"gpt-test\"}"
+        t.fake.handle("thread/read", .Result(answer.clone()))
+        let cases: Vec<(str, str)> = [("other".clone(), answer.replace("\"old\"", "\"other\""))]
+        t.fake.handle("thread/resume", .ByThread { cases: move cases, rest: answer.clone() })
+        let set: Set<str> = Set.new()
+        let _ = set.insert(cwd.clone())
+        let folders = gasho.sessions.chat.ChatFolders { file: "".clone(), folders: move set }
+        match try t.s.reopen("old", folders, .None) {
+            .Ok(x) => { assert x == "old" }
+            .Err(_) => { assert false }
+        }
+        assert t.fake.called("thread/read")[0].same(gasho.codex.fake.parsed("{\"threadId\":\"old\"}"))
+        assert t.fake.called("thread/resume")[0].same(with_chat("{\"threadId\":\"old\",\"excludeTurns\":true}"))
+        assert t.s.is_chat("old")
+        // Its folder could not be read first: once opened with the person's settings, it is left again.
+        t.fake.handle("thread/read", .Error("cannot read".clone()))
+        match try t.s.reopen("other", folders, .None) {
+            .Ok(_) => { assert false }
+            .Err(e) => { assert e.message.contains("チャットの設定で開けませんでした") }
+        }
+        assert t.count("thread/unsubscribe") == 1
+        assert t.called("thread/unsubscribe")[0] == w("{\"threadId\":\"other\"}")
+        assert !t.s.has("other")
+        t.close()
+    }
+}
+
+// ---- the figures of a reply (visuals.rs) ----
+
+/// Gasho's MCP server in a thread's config, with the tools `tools` (the words of `--tools`).
+priv fn with_gasho_tools(given: gasho.json.Value, tools: str) -> gasho.json.Value {
+    let params = given.clone()
+    let config: gasho.json.Value = match params.get("config") {
+        .Some(c) => if gasho.json.is_object(c) { move c } else { gasho.json.object_new() }
+        .None => gasho.json.object_new()
+    }
+    config.set("mcp_servers.gasho", gasho.codex.fake.parsed("{\"command\":\"/opt/gasho/current/gasho-daemon\",\"args\":[\"mcp\",\"--tools\",\"$tools\"]}"))
+    params.set("config", move config)
+    params
+}
+
+priv fn rule_of(visuals: bool, steps: bool) -> str {
+    gasho.session_args.codex_instructions(.None, gasho.mcp.Tools { visuals: visuals, steps: steps })
+}
+
+priv fn Setup.mcp(t: Setup, visuals: bool, steps: bool) {
+    t.s.host.with_mutex { mut h => h.mcp_tools = gasho.mcp.Tools { visuals: visuals, steps: steps } }
+}
+
+priv fn started_with(cwd: str, instructions: str) -> gasho.json.Value {
+    let o = gasho.json.object_new()
+    o.set_str("cwd", cwd)
+    o.set_str("developerInstructions", instructions)
+    o
+}
+
+priv fn resume_params() -> gasho.json.Value {
+    gasho.codex.fake.parsed("{\"threadId\":\"thread-1\",\"excludeTurns\":true}")
+}
+
+/// A conversation had, the thread hibernated and gasho-daemon started again; then an input, which loads it.
+priv fn Setup.come_back(mut t: Setup) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let tools = t.s.host.with_mutex { mut h => h.mcp_tools }
+    let _ = t.input(said("最初の発言"))
+    t.finish_turn("turn-1")
+    t.s.hibernate_idle(0i64)
+    t.fake.drop_clients()
+    t.start_again()
+    t.s.host.with_mutex { mut h => h.mcp_tools = tools }
+    assert t.input(said("続き")).queued == .Some(true)
+    t.until(.Called("thread/resume".clone(), 1))
+}
+
+priv fn Setup.forked(t: Setup) needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    match try t.s.fork(THREAD, "コピー", .None) {
+        .Ok(id) => { assert id == "fork-1" }
+        .Err(_) => { assert false }
+    }
+}
+
+// Rust: a_thread_has_gashos_mcp_server_with_the_figures_tools_and_the_paragraph_also_when_kept_without_them
+test "a thread has gashos mcp server with the figures tools and the paragraph also when kept without them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        // Without the figures' tools (as an older gasho-daemon started it): neither.
+        let off = setup()
+        off.launch()
+        assert off.fake.called("thread/start")[0].same(started_with("/work", rule()))
+        assert kept_list(off)[0].get("visuals").is_none()
+
+        let t = setup()
+        t.mcp(true, false)
+        t.launch()
+        assert t.fake.called("thread/start")[0].same(with_gasho_tools(started_with("/work", rule_of(true, false)), "visuals"))
+        assert kept_list(t)[0].bool_at("visuals") == .Some(true)
+        t.close()
+        // The thread kept without them is given them when it is loaded again and in its forks.
+        off.mcp(true, false)
+        off.come_back()
+        assert off.fake.called("thread/resume")[0].same(with_gasho_tools(resume_params(), "visuals"))
+        off.forked()
+        assert off.fake.called("thread/fork")[0].same(with_gasho_tools(resume_params(), "visuals"))
+        off.close()
+    }
+}
+
+// Rust: a_chat_has_gashos_mcp_server_with_the_figures_tools_and_their_paragraph_alone
+test "a chat has gashos mcp server with the figures tools and their paragraph alone" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.mcp(true, false)
+        t.fake.handle("config/read", .Result("{\"config\":{\"developer_instructions\":\"日本語で答える。\"},\"origins\":{}}".clone()))
+        t.launch_chat()
+        let expected = with_gasho_tools(with_chat("{\"cwd\":\"/chat\"}"), "visuals")
+        expected.set_str("developerInstructions", "日本語で答える。\n\n${gasho.mcp.VISUALS_RULE_TEXT}")
+        assert t.fake.called("thread/start")[0].same(expected)
+        t.close()
+    }
+}
+
+// Rust: a_thread_has_set_steps_and_the_paragraph_and_one_kept_with_fewer_tools_is_given_them_again
+test "a thread has set steps and the paragraph and one kept with fewer tools is given them again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.mcp(false, true)
+        t.launch()
+        assert t.fake.called("thread/start")[0].same(with_gasho_tools(started_with("/work", rule_of(false, true)), "steps"))
+        assert kept_list(t)[0].bool_at("steps") == .Some(true)
+        assert kept_list(t)[0].get("visuals").is_none()
+        // Kept with set_steps alone: loaded again and forked with every tool a thread started now has.
+        t.mcp(true, true)
+        t.come_back()
+        assert t.fake.called("thread/resume")[0].same(with_gasho_tools(resume_params(), "visuals,steps"))
+        t.forked()
+        assert t.fake.called("thread/fork")[0].same(with_gasho_tools(resume_params(), "visuals,steps"))
+        t.close()
+        // Both: every tool, and both paragraphs.
+        let both = setup()
+        both.mcp(true, true)
+        both.launch()
+        assert both.fake.called("thread/start")[0].same(with_gasho_tools(started_with("/work", rule_of(true, true)), "visuals,steps"))
+        both.close()
+    }
+}
+
+// Rust: a_chat_has_set_steps_and_its_paragraph_alone
+test "a chat has set steps and its paragraph alone" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.mcp(false, true)
+        t.fake.handle("config/read", .Result("{\"config\":{\"developer_instructions\":\"日本語で答える。\"},\"origins\":{}}".clone()))
+        t.launch_chat()
+        let expected = with_gasho_tools(with_chat("{\"cwd\":\"/chat\"}"), "steps")
+        expected.set_str("developerInstructions", "日本語で答える。\n\n${gasho.sessions.steps.RULE_TEXT}")
+        assert t.fake.called("thread/start")[0].same(expected)
+        t.close()
+    }
+}
+
+// ---- the cards of a reply (4rtofl/Gasho.Daemon#410) ----
+
+priv fn fixture_of(name: str) -> str needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text("../g2rusl/fixtures/good/$name.g2")
+    match text {
+        .Some(x) => x.clone()
+        .None => {
+            assert false
+            "".clone()
+        }
+    }
+}
+
+/// A finished call of g2_check on `server`, as the app-server lists it.
+priv fn checked(id: str, server: str, source: str) -> str needs { std.sys.Fs } {
+    let answer = gasho.g2.answer(source)
+    let args = "{\"source\":${jstr(source)}}"
+    "{\"type\":\"mcpToolCall\",\"id\":\"$id\",\"server\":\"$server\",\"tool\":\"g2_check\",\"status\":\"completed\",\"arguments\":$args,\"result\":{\"content\":[{\"type\":\"text\",\"text\":${jstr(answer.0)}}]}}"
+}
+
+priv fn said_with_card(id: str, source: str) -> str {
+    let reply = "結論です。\n\n${gasho.g2.line_of(source)}\n\n以上です。"
+    "{\"type\":\"agentMessage\",\"id\":\"$id\",\"text\":${jstr(reply)}}"
+}
+
+/// The sources of the cards of the entry `uuid`, joined.
+priv fn sources_of(entries: Vec<gasho.proto.TranscriptEntry>, uuid: str) -> str {
+    let out: Vec<str> = Vec.new()
+    let found = false
+    for e in entries {
+        if e.uuid != uuid || found { continue }
+        found = true
+        for b in e.blocks {
+            match b {
+                .Text(x) => {
+                    match x.cards {
+                        .Some(cards) => { for c in cards { out.push(c.source.clone()) } }
+                        .None => {}
+                    }
+                    break
+                }
+                _ => {}
+            }
+        }
+    }
+    assert found
+    joined(out.clone())
+}
+
+priv fn Setup.page_of(t: Setup, id: str) -> Vec<gasho.proto.TranscriptEntry> needs { std.sys.Fs, std.sys.Threads, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, gasho.native.Native, gasho.c.C } {
+    let p = t.s.page(id, .None, 100i64)
+    assert p.error.is_none()
+    p.entries.clone()
+}
+
+priv fn items_page(turn: str, items: Vec<str>) -> gasho.codex.fake.Reply {
+    let data = ""
+    for it in items {
+        let one = "{\"turnId\":\"$turn\",\"item\":$it}"
+        data = if data.is_empty() { one } else { "$data,$one" }
+    }
+    gasho.codex.fake.Reply.Result("{\"data\":[$data],\"nextCursor\":null}")
+}
+
+// Rust: the_cards_of_a_thread_are_read_from_its_items_live_and_opened_again_and_in_its_forks
+test "the cards of a thread are read from its items live and opened again and in its forks" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let bike = fixture_of("bike")
+        let choose = fixture_of("choose")
+        let t = setup()
+        t.launch()
+        let _ = t.page_of(THREAD)
+        // As they come. Another server's g2_check gives no card.
+        t.fake.notify("item/completed", item(checked("i1", "gasho", bike)))
+        t.fake.notify("item/completed", item(checked("i2", "other", choose)))
+        t.fake.notify("item/completed", item(said_with_card("m1", bike)))
+        t.fake.notify("item/completed", item(said_with_card("m2", choose)))
+        t.until(.Appended("m2".clone()))
+        assert sources_of(t.appended, "m1") == bike
+        assert sources_of(t.appended, "m2") == ""
+        assert sources_of(t.page_of(THREAD), "m1") == bike
+        // Read again from Codex: after a restart, and in a fork.
+        t.fake.handle("thread/turns/list", one_turn())
+        let items: Vec<str> = [checked("i1", "gasho", bike), said_with_card("m1", bike), said_with_card("m2", choose)]
+        t.fake.handle("thread/items/list", items_page("t1", items))
+        t.start_again()
+        let entries = t.page_of(THREAD)
+        assert sources_of(entries, "m1") == bike
+        assert sources_of(entries, "m2") == ""
+        match try t.s.fork(THREAD, "写し", .None) {
+            .Ok(id) => { assert id == "fork-1" }
+            .Err(_) => { assert false }
+        }
+        assert sources_of(t.page_of("fork-1"), "m1") == bike
+        t.close()
+    }
+}
+
+// Rust: a_reply_codex_wrote_while_gasho_daemon_was_away_has_its_cards
+test "a reply Codex wrote while gasho daemon was away has its cards" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let bike = fixture_of("bike")
+        let choose = fixture_of("choose")
+        let t = setup()
+        t.working()
+        t.the_turn_is("completed")
+        let items: Vec<str> = [checked("i1", "gasho", bike), said_with_card("m2", bike), said_with_card("m3", choose)]
+        t.fake.handle("thread/items/list", items_page("turn-1", items))
+        t.started_again()
+        t.until(.Appended("m3".clone()))
+        assert sources_of(t.appended, "m2") == bike
+        assert sources_of(t.appended, "m3") == ""
+        t.close()
+    }
+}
+
+// Rust: a_thread_whose_start_asked_for_the_cards_has_their_tools_and_keeps_them
+test "a thread whose start asked for the cards has their tools and keeps them" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.mcp(true, false)
+        let a = work()
+        a.options = gasho.managed.StartOptions { g2rusl: true }
+        match t.try_launch(a) {
+            .Ok(_) => {}
+            .Err(_) => { assert false }
+        }
+        assert t.fake.called("thread/start")[0].same(with_gasho_tools(started_with("/work", gasho.session_args.codex_instructions(.None, gasho.mcp.Tools { visuals: true, g2rusl: true })), "visuals,g2rusl"))
+        assert kept_list(t)[0].bool_at("g2rusl") == .Some(true)
+        assert t.s.has_g2rusl(THREAD) && !t.s.has_tables(THREAD)
+        t.come_back()
+        assert t.fake.called("thread/resume")[0].same(with_gasho_tools(resume_params(), "visuals,g2rusl"))
+        t.close()
+    }
+}
+
+// ---- 「回答を簡略化」 ----
+
+priv fn simply(text: str, on: Option<bool>) -> CodexInput {
+    CodexInput { text: text.clone(), simplify: on }
+}
+
+// Rust: while_replies_are_to_be_simple_codex_is_told_so_before_each_message_and_the_message_is_as_typed
+test "while replies are to be simple Codex is told so before each message and the message is as typed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C } {
+        let t = setup()
+        t.launch()
+        let _ = t.input(simply("一つめ", .Some(true)))
+        assert t.count("thread/inject_items") == 1
+        let first = t.fake.called("thread/inject_items")[0].clone()
+        assert first.str_at("threadId") == .Some("thread-1".clone())
+        let said_item = gasho.codex.map.list_at(first, "items")[0].clone()
+        assert said_item.str_at("role") == .Some("developer".clone())
+        assert gasho.codex.map.list_at(said_item, "content")[0].str_at("text") == .Some(gasho.g2.TOLD.clone())
+        assert t.called("turn/start")[0].contains("\"一つめ\"")
+        assert t.info().simplify == .Some(true)
+        assert kept_list(t)[0].bool_at("simplify") == .Some(true)
+        t.finish_turn("turn-1")
+        // On until it is turned off.
+        let _ = t.input(simply("二つめ", .None))
+        assert t.count("thread/inject_items") == 2
+        t.finish_turn("turn-2")
+        let _ = t.input(simply("三つめ", .Some(false)))
+        assert t.count("thread/inject_items") == 2
+        assert t.count("turn/start") == 3
+        assert t.info().simplify.is_none()
+        t.finish_turn("turn-3")
+        // A Codex that cannot be told: the message goes, and it does not show as on.
+        t.fake.handle("thread/inject_items", .Error("unknown method".clone()))
+        assert t.input(simply("四つめ", .Some(true))).ok
+        assert t.count("turn/start") == 4
+        assert t.info().simplify.is_none()
+        t.close()
     }
 }
