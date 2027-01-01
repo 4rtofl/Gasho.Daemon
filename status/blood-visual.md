@@ -32,7 +32,7 @@ SPDX-License-Identifier: MPL-2.0
 
 - `codex_map.rs` の `without_note`、`codex_sessions.rs` の `Cards`・`TOLD`・`CHECK`
 - `antigravity.rs` の `note`・`note_of`・`without_note`・`Cards`・`is_check`
-- `mock_agents` の `answer`・`placed`・`line_of`・`attach`
+- `mock_agents` の `answer`・`line_of` などの呼び手は、mock の移植（`blood/src/mock_agents/`）でつないだ
 - `orchestration.rs` の daemon 側（`Tell`・`Delegate`・`Collect` など）
 
 ## Rust 版との違い

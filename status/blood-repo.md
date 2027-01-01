@@ -26,7 +26,6 @@ SPDX-License-Identifier: MPL-2.0
 
 - Codex と ACP のセッションのフォルダーと添付フォルダー（追跡が未移植）
 - プラグインへの GitHub の橋渡し：daemon.js の部分（`ctx.github`）は `blood/src/daemon/plugins_node.blood` で移した。wasm の component の部分（daemon の `wasm_plugins`）も `blood/src/daemon/components/` と `plugins_wasm.blood` で移した（component の `sessions.launch` と `sessions.ask` は、launch.rs と ask_copy.rs が未移植なので `unported:` で断る）
-- `the_files_the_mock_of_claude_code_sends_are_read_whole_and_no_other` の試験（Claude Code の代役が未移植）
 
 ## Rust と違うところ
 

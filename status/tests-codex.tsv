@@ -76,7 +76,7 @@ codex_sessions::the_events_of_a_turn_are_those_the_gasho_server_makes_notificati
 codex_sessions::a_turn_that_codex_ends_at_a_usage_limit_is_known_from_other_failures_until_the_next_one	ported	blood/src/codex/sessions_tests.blood "a turn that Codex ends at a usage limit is known from other failures until the next one"
 codex_sessions::an_interrupted_turn_stops_by_its_id_leaves_its_mark_and_is_no_stop	ported	blood/src/codex/sessions_tests.blood "an interrupted turn stops by its id leaves its mark and is no stop"
 codex_sessions::the_start_and_end_of_a_tool_are_told_as_claude_codes_hooks_tell_them	ported	blood/src/codex/sessions_tests.blood "the start and end of a tool are told as Claude Codes hooks tell them"
-codex_sessions::the_mock_of_codexs_commands_in_the_background_are_listed_until_they_end	unported	mock_agents（モックの Codex の app-server）が Blood 版に無い
+codex_sessions::the_mock_of_codexs_commands_in_the_background_are_listed_until_they_end	ported	blood/src/codex/mock_sessions_tests.blood "the mock of Codex's commands in the background are listed until they end"
 codex_sessions::a_command_still_running_when_its_turn_ends_is_listed_in_the_background_until_it_ends	ported	blood/src/codex/sessions_tests.blood "a command still running when its turn ends is listed in the background until it ends"
 codex_sessions::a_subagent_is_listed_while_it_works_its_tools_are_the_threads_and_stopping_it_interrupts_its_turn	ported	blood/src/codex/sessions_tests.blood "a subagent is listed while it works its tools are the threads and stopping it interrupts its turn"
 codex_sessions::an_approval_shows_until_it_is_answered_and_the_answer_goes_back_to_codex	ported	blood/src/codex/sessions_tests.blood "an approval shows until it is answered and the answer goes back to Codex"

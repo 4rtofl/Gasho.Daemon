@@ -29,37 +29,61 @@ priv fn mk_last(d: gasho.daemon.Daemon, from: u64, kind: str) -> gasho.json.Valu
     found[found.len() - 1].clone()
 }
 
-priv fn mk_nothing() -> LtFake needs { gasho.c.C } {
-    LtFake.Screens(std.sync.Shared.new_mutex(lt_screens()))
+/// lt_daemon, as it is after its first refresh.
+priv fn mk_daemon(f: LtFix) -> gasho.daemon.Daemon needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let d = lt_daemon(f)
+    // As after the first refresh: media.get answers at once.
+    d.sessions.refreshed = true
+    d
+}
+
+/// The main loop for `ms`.
+priv fn mk_pump(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+    gasho.rt.after(mut l, "test.until", "", ms, 0u64)
+    loop {
+        match gasho.rt.next(mut l) {
+            .Event(e) => match move e {
+                .Sessions(x) => on_event(mut d, mut l, move x)
+                .Files(x) => gasho.daemon.files.on_event(mut d, mut l, move x)
+                other => gasho.daemon.drop_event(move other)
+            },
+            .Timer { name, arg } => {
+                if name == "test.until" { break }
+                gasho.daemon.on_timer(mut d, mut l, name, arg)
+            }
+            .Ready(token) => on_fd(mut d, mut l, token)
+            .Signal(_) => {}
+        }
+    }
 }
 
 /// Has `d` follow s1, a session in `cwd`, and waits for the first read of its transcript.
-priv fn mk_follow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, cwd: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+priv fn mk_follow(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, cwd: str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     d.sessions.tracked.push(new_session("s1", cwd))
     follow(mut d, mut l, "s1", gasho.sessions.transcript.ClaudeState {})
     for _ in 0..600u64 {
         if !first_reading(d, "s1") { return }
-        lt_pump(mut d, mut l, fake, 20u64)
+        mk_pump(mut d, mut l, 20u64)
     }
     assert false
 }
 
 /// A message of the Gasho server, and the first message of `kind` it makes the daemon send.
-priv fn mk_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, message: str, kind: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+priv fn mk_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, message: str, kind: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let from = mk_mark(d)
     lt_message(mut d, mut l, message)
     for _ in 0..600u64 {
         let found = mk_sent(d, from, kind)
         if !found.is_empty() { return found[0].clone() }
-        lt_pump(mut d, mut l, fake, 20u64)
+        mk_pump(mut d, mut l, 20u64)
     }
     assert false
     gasho.json.Value.Null
 }
 
-priv fn mk_media(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, path: str, offset: i64) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+priv fn mk_media(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, path: str, offset: i64) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let p = gasho.json.write(gasho.json.text(path))
-    mk_ask(mut d, mut l, fake, "{\"type\":\"media.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",\"path\":$p,\"offset\":$offset,\"length\":1048576}", "media")
+    mk_ask(mut d, mut l, "{\"type\":\"media.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",\"path\":$p,\"offset\":$offset,\"length\":1048576}", "media")
 }
 
 // The mock of Claude Code (mock_agents/claude.rs) sends its sample files as Claude Code does: the files it put in its
@@ -80,9 +104,8 @@ test "the files the mock of Claude Code sends are read whole and no other" {
         gasho.mock.run_for_tests("$projects/s1.jsonl", "s1", work, files, "/mock:files")
         lt_write("$files/other.txt", "x")
 
-        let d = lt_daemon(f)
-        let fake = mk_nothing()
-        mk_follow(mut d, mut l, fake, work)
+        let d = mk_daemon(f)
+        mk_follow(mut d, mut l, work)
         let names: Vec<str> = []
         match try std.sys.Fs.list(files) {
             .Ok(entries) => { for e in entries { if e.name != "other.txt" { names.push(e.name.clone()) } } }
@@ -95,7 +118,7 @@ test "the files the mock of Claude Code sends are read whole and no other" {
             let got: Vec<u8> = []
             let mime = ""
             loop {
-                let m = mk_media(mut d, mut l, fake, "$files/$name", got.len().to_i64())
+                let m = mk_media(mut d, mut l, "$files/$name", got.len().to_i64())
                 let part = m.get("media") ?? gasho.json.Value.Null
                 assert !part.is_null()
                 if part.is_null() { break }
@@ -111,15 +134,14 @@ test "the files the mock of Claude Code sends are read whole and no other" {
             assert got.len() == want.len()
             for i in 0..got.len() { assert got[i] == want[i] }
         }
-        let m = mk_media(mut d, mut l, fake, "$files/other.txt", 0)
-        assert m.get("media") is .Some(.Null)
-        lt_release(move fake)
+        let m = mk_media(mut d, mut l, "$files/other.txt", 0)
+        assert m.get("media") is .None && m.str_at("error").is_some()
     }
 }
 
-priv fn mk_page(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, fake: LtFake, before: Option<i64>) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
+priv fn mk_page(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, before: Option<i64>) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, std.sys.Env, gasho.wasm.Shim } {
     let from: str = match before { .Some(b) => "\"before\":$b,", .None => "".clone() }
-    mk_ask(mut d, mut l, fake, "{\"type\":\"transcript.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",${from}\"limit\":80,\"turns\":true}", "transcript.page")
+    mk_ask(mut d, mut l, "{\"type\":\"transcript.get\",\"requestId\":\"r\",\"sessionId\":\"s1\",${from}\"limit\":80,\"turns\":true}", "transcript.page")
 }
 
 priv fn mk_error(page: gasho.json.Value) -> str {
@@ -146,11 +168,10 @@ test "the older page the mock made fail fails once with the mocks on and not wit
         let prompts: Vec<str> = ["/mock:older-page-error".clone(), "/mock:plain".clone()]
         for prompt in prompts { gasho.mock.run_for_tests("$projects/s1.jsonl", "s1", work, "$home/files", prompt) }
 
-        let d = lt_daemon(f)
+        let d = mk_daemon(f)
         d.cfg.mock_home = .Some(home.clone())
-        let fake = mk_nothing()
-        mk_follow(mut d, mut l, fake, work)
-        let latest = mk_page(mut d, mut l, fake, .None)
+        mk_follow(mut d, mut l, work)
+        let latest = mk_page(mut d, mut l, .None)
         assert mk_error(latest) == ""
         // The first turn begins before the latest page, the second in it: the screen reads back to the first.
         let start = latest.i64_at("start") ?? 0i64
@@ -159,18 +180,17 @@ test "the older page the mock made fail fails once with the mocks on and not wit
         let parsed: Option<i64> = try std.num.parse_i64(lt_at(latest, "turns.1.index"))
         let second = parsed ?? 0i64
         assert second >= start
-        let failed = mk_page(mut d, mut l, fake, .Some(start))
+        let failed = mk_page(mut d, mut l, .Some(start))
         assert mk_error(failed).contains("古いページの読み込みを一度だけ失敗させました")
-        let again = mk_page(mut d, mut l, fake, .Some(start))
+        let again = mk_page(mut d, mut l, .Some(start))
         assert mk_error(again) == "" && again.i64_at("start") == .Some(0i64)
 
         assert gasho.mock.fail_older_page(home, "s1", "x") is .Ok(_)
-        let real = lt_daemon(f)
-        mk_follow(mut real, mut l, fake, work)
-        let page = mk_page(mut real, mut l, fake, .Some(start))
+        let real = mk_daemon(f)
+        mk_follow(mut real, mut l, work)
+        let page = mk_page(mut real, mut l, .Some(start))
         assert mk_error(page) == "" && page.i64_at("start") == .Some(0i64)
         assert gasho.mock.take_older_page_error(home, "s1") == .Some("x".clone())
-        lt_release(move fake)
     }
 }
 
