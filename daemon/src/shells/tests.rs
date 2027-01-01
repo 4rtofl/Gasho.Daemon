@@ -446,24 +446,97 @@ shift
 exec "$@"
 "#;
 
+/// Shells in scopes of their own, by FAKE_SYSTEMD_RUN; and its `units`.
+fn in_scopes(host: PathBuf, state: &tempfile::TempDir, home: &std::path::Path) -> (Fixture, PathBuf) {
+    let bin = state.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    crate::util::write_program(&bin.join("systemd-run"), FAKE_SYSTEMD_RUN);
+    let mut env = env(home);
+    env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
+    let f = Fixture::with(host, state.path().join("shells"), env, true);
+    (f, bin.join("units"))
+}
+
+/// The scopes the shells of `work` were started in, in order: each named after the shell, and after its start.
+fn scopes_of(units: &std::path::Path, work: &tempfile::TempDir) -> Vec<String> {
+    let units = std::fs::read_to_string(units).unwrap();
+    let shell = format!("{}-", shell_name(&folder(work).unwrap()));
+    for u in units.lines() {
+        assert!(u.len() > shell.len() && u.starts_with(&shell), "{u}");
+    }
+    units.lines().map(String::from).collect()
+}
+
 #[test]
 fn a_shell_in_a_scope_of_its_own_that_is_slow_to_answer_is_kept_too() {
     let Some(host) = built_host() else { return };
     rt().block_on(async {
         let state = temp();
         let work = temp();
-        let bin = state.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let systemd_run = bin.join("systemd-run");
-        crate::util::write_program(&systemd_run, FAKE_SYSTEMD_RUN);
-        let mut env = env(work.path());
-        env.insert("PATH".into(), format!("{}:/usr/bin:/bin", bin.display()));
-        let f = Fixture::with(host, state.path().join("shells"), env, true);
+        let (f, units) = in_scopes(host, &state, work.path());
         a_shell_slow_to_answer_is_kept(&f, &work).await;
         // It did run in a scope.
-        let name = shell_name(&folder(&work).unwrap());
-        let units = std::fs::read_to_string(bin.join("units")).unwrap();
-        assert_eq!(units, format!("{name}\n"));
+        assert_eq!(scopes_of(&units, &work).len(), 1);
+    });
+}
+
+// 4rtofl/Gasho.Epic#2200: a scope lasts as long as any process in it, and no other can have its name meanwhile (the
+// fake systemd-run never gives a name twice). Only on Linux, where the scopes are: macOS has no setsid(1).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shell_that_left_a_process_running_in_its_scope_is_started_again_and_the_process_runs_on() {
+    /// The process left running, which nothing but this test ends, also when it fails.
+    struct Left(i64);
+    impl Drop for Left {
+        fn drop(&mut self) {
+            crate::managed::signal(self.0, libc::SIGKILL);
+        }
+    }
+
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let (f, units) = in_scopes(host, &state, work.path());
+        let first = f.open_shell("t1", &work).await;
+        // It tells its PID itself: setsid(1) may fork.
+        let start = "setsid sh -c 'echo $$ > left; exec sleep 120' >/dev/null 2>&1 &\r";
+        f.shells.input("t1", start.into());
+        let pid = || {
+            let said = std::fs::read_to_string(work.path().join("left")).ok()?;
+            said.strip_suffix('\n')?.parse::<i64>().ok()
+        };
+        f.until("the process to leave", |_| pid().is_some()).await;
+        let left = Left(pid().unwrap());
+        f.shells.input("t1", "exit\r".into());
+        f.until("the end", |f| f.exit_of("t1").is_some()).await;
+        assert!(crate::managed::is_alive(left.0));
+
+        assert_ne!(f.open_shell("t2", &work).await, first);
+        assert!(crate::managed::is_alive(left.0));
+        let scopes = scopes_of(&units, &work);
+        assert_eq!(scopes.len(), 2, "{scopes:?}");
+        assert_ne!(scopes[0], scopes[1]);
+        assert_eq!(f.sockets(), 1);
+        f.end_all().await;
+    });
+}
+
+#[test]
+fn a_shell_that_runs_in_a_scope_of_its_own_is_opened_again_as_it_is() {
+    let Some(host) = built_host() else { return };
+    rt().block_on(async {
+        let state = temp();
+        let work = temp();
+        let (f, units) = in_scopes(host, &state, work.path());
+        let shell = f.open_shell("t1", &work).await;
+        assert_eq!(f.open_shell("t2", &work).await, shell);
+        f.shells.close("t1");
+        f.shells.close("t2");
+        assert_eq!(f.open_shell("t3", &work).await, shell);
+        assert_eq!(scopes_of(&units, &work).len(), 1);
+        assert_eq!(f.sockets(), 1);
+        f.end_all().await;
     });
 }
 
