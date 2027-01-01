@@ -354,7 +354,7 @@ pub fn start(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event
     if !d.sessions.can_launch { gasho.util.log("no pseudo-terminal on this machine; sessions cannot be started from Gasho") }
     d.sessions.models = gasho.sessions.models.read_models(d.cfg.state_dir)
     load_managed(mut d)
-    d.sessions.launch.mcp_program = .Some(gasho.terminals.this_release_program())
+    d.sessions.launch.mcp_program = .Some(gasho.terminals.lasting_program())
     d.sessions.launch.plugin_dir = gasho.session_args.plugin_dir()
     if d.sessions.launch.plugin_dir.is_none() {
         d.hub.notes.push("no claude-plugin beside gasho-daemon; sessions start without the skill to launch sessions in worktrees")

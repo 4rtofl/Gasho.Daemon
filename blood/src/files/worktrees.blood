@@ -57,9 +57,14 @@ priv fn head_chars(s: str, max: u64) -> str {
 }
 
 /// The real path of `path`, when it is there.
-priv fn real(path: str) -> Option<str> needs { std.sys.Fs } {
-    match try { std.sys.Fs.resolve(path)? } {
-        .Ok(p) => .Some(p)
+pub fn real(path: str) -> Option<str> needs { std.sys.Fs } {
+    // std.sys.Fs.resolve succeeds for a path that is not there too.
+    let found: str = match try { std.sys.Fs.resolve(path)? } {
+        .Ok(p) => move p
+        .Err(_) => { return .None }
+    }
+    match try std.sys.Fs.stat(found) {
+        .Ok(_) => .Some(move found)
         .Err(_) => .None
     }
 }

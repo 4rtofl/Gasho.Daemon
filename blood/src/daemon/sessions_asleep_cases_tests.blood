@@ -1479,3 +1479,145 @@ test "the conversation from before clear opened again while a refresh runs is no
         std.sync.Shared.release_mutex(move st)
     }
 }
+
+// Rust: when_the_model_names_are_unknown_an_idle_sessions_picker_is_opened_and_closed_again
+test "when the model names are unknown an idle sessions picker is opened and closed again" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        d.sessions.models = .None
+        read_managed_screens(mut d, Only { all: true, ids: Set.new() })
+        run_flushes(mut d, mut l)
+        as_wait_entered(mut d, mut l, x, "/model")
+        // The fake does not open a picker: it was typed, nothing was read, and the next look waits a day.
+        for _ in 0..2000u64 {
+            if !d.sessions.launch.flushing.contains("t1") { break }
+            lt_pump(mut d, mut l, fake, 5u64)
+        }
+        assert as_entered(x.term) == "/model"
+        assert d.sessions.launch.probing.next_models_probe > as_now() + AS_HOUR
+        read_managed_screens(mut d, Only { all: true, ids: Set.new() })
+        run_flushes(mut d, mut l)
+        lt_pump(mut d, mut l, fake, 200u64)
+        assert as_entered(x.term) == "/model"
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: the_question_a_session_was_hibernated_with_is_shown_and_its_answer_brings_the_session_back_and_is_typed
+test "the question a session was hibernated with is shown and its answer brings the session back and is typed" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let first = as_daemon(f)
+        let x = as_setup(mut first, f)
+        let fake = as_fake(x)
+        as_refresh(mut first, mut l, fake)
+        as_idle(mut first, mut l, fake)
+        assert as_hibernated(first)
+        lt_write_agents(f, "[]")
+        // Hibernated with the question open, and gasho-daemon restarted since.
+        lt_records(as_transcript(f), [as_ask_line(as_now() - 4i64 * AS_HOUR)])
+        let d = as_restart(f, as_no_live(), 500u64)
+        as_refresh(mut d, mut l, fake)
+        let card = lt_value(lt_at(as_shown(d), "permissionRequests.0"))
+        assert lt_at(card, "id") == "\"question:toolu_q\""
+        assert lt_at(card, "answerAsMessage") == "true"
+
+        let r = as_ask(mut d, mut l, fake, "permission.answer", AS_SID, ",\"permissionId\":\"question:toolu_q\",\"decision\":\"allow\",\"answers\":[{\"picked\":[1]}]", "r1")
+        assert lt_ok(r)
+        assert lt_at(r, "queued") == "true"
+        // Not answerable twice, and not forgotten over a restart before it is back.
+        assert lt_at(as_shown(d), "permissionRequests") == "null"
+        let saved = lt_value(as_saved(f))
+        assert lt_at(saved, "0.hibernated.answeredQuestion") == "\"toolu_q\""
+        assert lt_at(saved, "0.hibernated.inputs.0.text").contains("「どちらの案で進めますか？」→ B 案")
+
+        as_waked(mut d, mut l, fake)
+        as_wait_entered(mut d, mut l, x, "→ B 案")
+        assert as_entered(x.term).contains("休止したため、再開してから送っています")
+        assert !as_hibernated(d)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: declining_the_question_a_session_was_hibernated_with_only_stops_showing_it_and_does_not_wake_the_session
+test "declining the question a session was hibernated with only stops showing it and does not wake the session" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = as_daemon(f)
+        let x = as_setup(mut d, f)
+        let fake = as_fake(x)
+        as_refresh(mut d, mut l, fake)
+        as_idle(mut d, mut l, fake)
+        lt_write_agents(f, "[]")
+        lt_records(as_transcript(f), [as_ask_line(as_now() - 4i64 * AS_HOUR)])
+        lt_poll(mut d, mut l, fake)
+        emit_sessions(mut d)
+        assert lt_at(as_shown(d), "permissionRequests.0.id") == "\"question:toolu_q\""
+        let r = as_ask(mut d, mut l, fake, "permission.answer", AS_SID, ",\"permissionId\":\"question:toolu_q\",\"decision\":\"deny\"", "r1")
+        assert lt_ok(r)
+        assert lt_at(r, "queued") == "null"
+        assert lt_at(as_shown(d), "permissionRequests") == "null"
+        assert d.sessions.launch.asleep.waking.is_empty()
+        assert as_started(x.term) == 0u64
+        assert d.sessions.managed.pending(AS_SID) == 0
+        lt_release(move fake)
+        as_end(move x)
+    }
+}
+
+// Rust: the_effort_level_shown_above_the_prompt_box_stays_once_it_is_gone_while_the_transcript_records_none_before_the_first_message
+test "the effort level shown above the prompt box stays once it is gone while the transcript records none before the first message" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let first = as_daemon(f)
+        let x = as_setup(mut first, f)
+        let fake = as_fake(x)
+        // Known already; the transcript, read anew by a restart, records none.
+        if first.sessions.managed.index_of(AS_SID) is .Some(k) { first.sessions.managed.list[k].set_effort("high") }
+        save_managed(mut first)
+        lt_write(as_transcript(f), "${as_reply("a1", as_now() - 5i64 * AS_HOUR, f.folder)}\n")
+        let d = as_restart(f, as_live("t1", x.first), 500u64)
+        as_refresh(mut d, mut l, fake)
+        assert as_tracked_info(d, AS_SID).effort.is_none()
+
+        let rule = "─".repeat(50u64)
+        let shown = std.text.join(["● high · /effort".clone(), rule.clone(), "❯ ".clone(), rule, "  ⏵⏵ auto mode on (shift+tab to cycle)".clone(), "".clone()], "\n")
+        as_with(x.term, { mut s => s.screen = .Some(shown.clone()) })
+        read_managed_screens(mut d, Only { all: true, ids: Set.new() })
+        run_flushes(mut d, mut l)
+        lt_pump(mut d, mut l, fake, 100u64)
+        assert as_tracked_info(d, AS_SID).effort == .Some(gasho.proto.EffortLevel.High)
+        // A /model picker opened and closed again takes the line away; the transcript is read again.
+        as_with(x.term, { mut s => s.screen = .None })
+        read_managed_screens(mut d, Only { all: true, ids: Set.new() })
+        run_flushes(mut d, mut l)
+        lt_pump(mut d, mut l, fake, 100u64)
+        lt_records(as_transcript(f), [as_said("続けて", as_now() - 5i64 * AS_HOUR)])
+        lt_poll(mut d, mut l, fake)
+        assert as_tracked_info(d, AS_SID).effort == .Some(gasho.proto.EffortLevel.High)
+        lt_release(move fake)
+        as_end(move x)
+    }
+}

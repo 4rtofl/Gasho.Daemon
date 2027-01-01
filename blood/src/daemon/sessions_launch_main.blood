@@ -13,7 +13,7 @@ const WAITING_TEXT: u64 = 500u64
 pub const ENDED_WITH_INPUTS: str = "再開したあと、発言を入力する前に Claude Code が終了しました。"
 
 priv fn resume_waiting_for(terminal: str) -> str {
-    "会話の再開の確認。ターミナル（gasho-daemon attach $terminal）で選んでください"
+    "会話の再開の確認で止まっています。gasho-daemon attach $terminal でターミナルにつなぎ、Resume を選んでください。待っている入力は、答えたあとに送ります。"
 }
 
 /// The parent a session remembers when it is launched from `id`: its id and folder now.
@@ -101,6 +101,7 @@ pub fn follow_new_ids(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessi
         // unported: the browsers' rekey.
         d.sessions.launch.following_new_ids = true
         if d.sessions.launch.settle_until.remove(from[i].clone()) is .Some(v) { let _ = d.sessions.launch.settle_until.put(to[i].clone(), v) }
+        d.sessions.launch.probing.move_late_picker(from[i], to[i])
         let name = names[i].clone()
         let new_id = to[i].clone()
         let old_id = from[i].clone()
@@ -186,6 +187,7 @@ pub fn after_refresh(mut d: gasho.daemon.Daemon, rows: Vec<gasho.sessions.sessio
         }
         d.sessions.managed.remove(m.session_id)
         let _ = d.sessions.launch.settle_until.remove(m.session_id.clone())
+        d.sessions.launch.probing.forget_late_picker(m.session_id)
         // Its terminal is closed and its attachments removed on a thread.
         d.sessions.launch.forget_wanted.push(m.clone())
         changed = true

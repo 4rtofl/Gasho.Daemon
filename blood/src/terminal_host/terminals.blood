@@ -131,6 +131,39 @@ pub fn this_release_program() -> str needs { gasho.c.C, std.sys.Fs, std.mem.Aren
     real ?? binary
 }
 
+/// The program that stays across updates, which the sessions run Gasho's MCP server by (install.rs lasting_program):
+/// `current`'s for a release installed in `versions/<x.y.z>` of the layout (or the service's copy), else this one.
+pub fn lasting_program() -> str needs { gasho.c.C, std.sys.Fs, std.mem.Arena } {
+    let program = gasho.tn.result_text(gasho.c.C.current_exe())
+    let home = daemon_home()
+    let current = gasho.util.join(gasho.util.join(home, "current"), "gasho-daemon")
+    let copy = gasho.util.join(home, "gasho-daemon")
+    let real_copy: Option<str> = try std.sys.Fs.resolve(copy)
+    if program == copy || (real_copy.is_some() && real_copy == .Some(program.clone())) { return current }
+    let versions = gasho.util.join(home, "versions")
+    let dirs: Vec<str> = [versions.clone()]
+    let real: Option<str> = try std.sys.Fs.resolve(versions)
+    if real is .Some(r) { dirs.push(r.clone()) }
+    for dir in dirs {
+        let under = "$dir/"
+        if !program.starts_with(under) { continue }
+        let parts = std.text.split(program[under.len()..program.len()].clone(), "/")
+        if parts.len() == 2u64 && parts[1] == "gasho-daemon" && is_release_number(parts[0]) { return current }
+    }
+    program
+}
+
+/// Whether `s` is x.y.z, each of 1 to 9 digits (install.rs is_version).
+priv fn is_release_number(s: str) -> bool {
+    let parts = std.text.split(s, ".")
+    if parts.len() != 3u64 { return false }
+    for p in parts {
+        if p.len() < 1u64 || p.len() > 9u64 { return false }
+        for i in 0..p.len() { if p.byte(i) < '0' || p.byte(i) > '9' { return false } }
+    }
+    true
+}
+
 /// The terminal host beside this program. From this program's real path: through the service's `current`, a terminal
 /// would run from the version `current` links to later, and the version that started it could be removed while it runs.
 pub fn native_host() -> str needs { gasho.c.C, std.sys.Fs, std.mem.Arena } {

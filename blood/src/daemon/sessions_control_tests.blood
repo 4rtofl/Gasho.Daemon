@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The tests of control/tests.rs for the server of the control socket, which the main loop serves (control_in.blood):
+// the daemon answers, and a thread asks it as `gasho-daemon session …` does.
+
+namespace gasho.daemon.sessions
+
+/// The daemon has read the list of sessions once, as it has by the time it is asked.
+priv fn ct_started(f: LtFix, mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let fake = LtFake.Starting(std.sync.Shared.new(std.sync.Mutex.new(lt_start_new(f))))
+    lt_refresh(mut d, mut l, fake)
+    lt_release(move fake)
+}
+
+/// One request to the socket, with the main loop serving it (the client's end is watched by the loop too): the answer.
+priv fn ct_ask(f: LtFix, mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, mut control: Vec<gasho.listen.Listener>, file: str, req: str) -> gasho.json.Value needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Unix, std.sys.Random, std.sys.Signals, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+    let got = std.bytes.Bytes.new()
+    match try std.sys.Unix.connect(file) {
+        .Ok(fd) => {
+            let line = "$req\n"
+            let _ = try std.sys.Net.send(fd, std.bytes.of_str(line))
+            let mine = gasho.rt.token(mut l)
+            let _ = gasho.rt.watch(mut l, mine, fd.borrow())
+            gasho.rt.after(mut l, "test.late", "", 10000u64, 0u64)
+            let fake = LtFake.Starting(std.sync.Shared.new(std.sync.Mutex.new(lt_start_new(f))))
+            lt_queued(mut d, mut l, fake)
+            loop {
+                match gasho.rt.next(mut l) {
+                    .Event(e) => match move e {
+                        .Sessions(x) => on_event(mut d, mut l, move x)
+                        other => gasho.daemon.drop_event(move other)
+                    },
+                    .Timer { name, arg } => {
+                        if name == "test.late" { break }
+                        gasho.daemon.on_timer(mut d, mut l, name, arg)
+                    }
+                    .Ready(token) => {
+                        if token != mine {
+                            gasho.daemon.on_control_socket(mut control, mut l, mut d, token)
+                            on_fd(mut d, mut l, token)
+                        } else {
+                            let chunk = std.bytes.Bytes.new()
+                            match try std.sys.Net.recv_upto(fd, mut chunk, 65536) {
+                                .Ok(n) => {
+                                    if n == 0 { break }
+                                }
+                                .Err(_) => break,
+                            }
+                            got.push_bytes(chunk.view_of())
+                        }
+                    }
+                    .Signal(_) => {}
+                }
+                // What is answered later (flush_replies).
+                for r in d.control_replies {
+                    let answer = "${r.body}\n"
+                    for i in 0..control.len() { control[i].answer(mut l, r.id, std.bytes.of_str(answer)) }
+                }
+                d.control_replies.clear()
+                lt_queued(mut d, mut l, fake)
+            }
+            lt_release(move fake)
+            gasho.rt.cancel(mut l, "test.late", "")
+            gasho.rt.unwatch(mut l, fd.borrow())
+            std.sys.Net.close_quiet(move fd)
+        }
+        .Err(_) => assert false
+    }
+    let text = std.text.from_utf8_lossy(got.view_of())
+    assert text.ends_with("\n")
+    lt_value(text.trim())
+}
+
+priv fn ct_close(move control: Vec<gasho.listen.Listener>, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Net, std.sys.Poll } {
+    while control.try_pop() is .Some(s) {
+        s.close(mut l)
+    }
+    match control.into_empty() {
+        .Ok(_) => {}
+        .Err(rest) => rest.drain_with({ move s => s.close(mut l) })
+    }
+}
+
+// Rust: the_control_socket_answers_one_json_line_per_request_only_for_its_owner_and_checks_what_it_is_sent
+test "the control socket answers one json line per request only for its owner and checks what it is sent" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = lt_daemon(f)
+        ct_started(f, mut d, mut l)
+        let file = gasho.control.socket_of(d.cfg.state_dir)
+        let control = gasho.daemon.control_listener(mut l, d.cfg.clone())
+        assert control.len() == 1
+        let mode: u32 = 0u32
+        match try std.sys.Fs.stat(file) {
+            .Ok(m) => mode = m.mode.to_u32()
+            .Err(_) => assert false
+        }
+        assert mode & 0o777u32 == 0o600u32
+        assert lt_at(ct_ask(f, mut d, mut l, mut control, file, "{\"op\":\"session.list\"}"), "ok") == "true"
+        let bad = ct_ask(f, mut d, mut l, mut control, file, "{\"op\":\"session.input\",\"sessionId\":\"s\"}")
+        assert lt_at(bad, "ok") == "false"
+        assert lt_error(bad).contains("text must be a string")
+        assert lt_at(ct_ask(f, mut d, mut l, mut control, file, "{\"op\":\"nope\"}"), "ok") == "false"
+        // Another daemon with the same state folder does not take the socket over.
+        let other = gasho.daemon.control_listener(mut l, d.cfg.clone())
+        assert other.is_empty()
+        assert lt_at(ct_ask(f, mut d, mut l, mut control, file, "{\"op\":\"session.list\"}"), "ok") == "true"
+        ct_close(move other, mut l)
+        ct_close(move control, mut l)
+    }
+}
+
+// Rust: a_socket_left_behind_by_a_daemon_that_ended_is_replaced
+test "a socket left behind by a daemon that ended is replaced" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena } {
+        let tmp = std.test.TempDir.new_in("/tmp", "gs")?
+        defer tmp.close() catch { _ => {} }
+        let l = lt_loop()?
+        defer lt_close(move l)
+        let f = lt_fix(tmp.path())
+        let d = lt_daemon(f)
+        ct_started(f, mut d, mut l)
+        let file = gasho.control.socket_of(d.cfg.state_dir)
+        // A daemon killed while it listened leaves its socket file, which nobody answers on.
+        lt_mkdirs(d.cfg.state_dir)
+        match try std.sys.Unix.listen_with_mode(file, 1, 0o600u32) {
+            .Ok(fd) => std.sys.Net.close_quiet(move fd)
+            .Err(_) => assert false
+        }
+        match try std.sys.Fs.exists(file) {
+            .Ok(there) => assert there
+            .Err(_) => assert false
+        }
+        let control = gasho.daemon.control_listener(mut l, d.cfg.clone())
+        assert control.len() == 1
+        let reply = ct_ask(f, mut d, mut l, mut control, file, "{\"op\":\"session.list\"}")
+        assert lt_at(reply, "ok") == "true"
+        assert lt_at(reply, "sessions") == "[]"
+        ct_close(move control, mut l)
+    }
+}

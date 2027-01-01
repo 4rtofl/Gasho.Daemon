@@ -517,6 +517,7 @@ pub fn serve_ask(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.E
                 if tracked_index(d, id) is .Some(t) { let _ = try d.sessions.tracked.remove(t) }
             }
             let _ = d.sessions.launch.settle_until.remove(id.clone())
+            d.sessions.launch.probing.forget_late_picker(id)
             .Unit
         }
         .TakeStarting(dir) => .Num(d.sessions.launch.starting.begin(dir).to_i64())

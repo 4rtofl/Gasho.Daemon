@@ -346,7 +346,9 @@ pub fn first_read_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.da
     let _ = d.sessions.named.shift_remove(id.clone())
     let waiting = std.mem.replace(mut d.sessions.convs[i].waiting, [])
     apply_conversation(mut d, mut l, i)
-    // A session first seen is sent once it is read (emit_sessions).
+    // A session first seen is sent once it is read (emit_sessions). Its tokens are counted first: the Rust refresh
+    // waits for the first read and counts them in the same list, and a list that only adds tokens waits a while.
+    count_tokens(mut d, .Some(one_of(id)))
     emit_sessions(mut d)
     for w in move waiting { serve(mut d, mut l, move w) }
 }

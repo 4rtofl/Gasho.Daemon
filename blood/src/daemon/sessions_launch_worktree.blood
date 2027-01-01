@@ -175,9 +175,9 @@ pub fn control_remove_worktree_flow(c: Ctx, dir: str, force: bool) -> str needs 
 /// outside any repository by itself).
 pub fn control_name_worktree_flow(dir: str, name: Option<str>) -> str needs { Main, Tty, std.sys.Fs, std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
     if !dir.starts_with("/") { return gasho.control.failure("フォルダーを絶対パスで指定してください。") }
-    let real = match try std.sys.Fs.resolve(dir) {
-        .Ok(p) => p
-        .Err(_) => { return gasho.control.failure("フォルダーがありません：$dir") }
+    let real = match gasho.worktrees.real(dir) {
+        .Some(p) => move p
+        .None => { return gasho.control.failure("フォルダーがありません：$dir") }
     }
     let top = match gasho.worktrees.worktree_of(real) { .Some(w) => w.path.clone(), .None => real.clone() }
     let r = name_worktree_flow(top, name)
