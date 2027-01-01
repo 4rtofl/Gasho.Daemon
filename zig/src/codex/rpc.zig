@@ -95,11 +95,24 @@ pub const Rpc = struct {
     ended: std.atomic.Value(bool) = .init(false),
     closing: std.atomic.Value(bool) = .init(false),
     handler: Handler,
+    /// The requests queued so far.
+    sent: std.atomic.Value(u32) = .init(0),
     out_mutex: Io.Mutex = .init,
     out_cond: Io.Condition = .init,
     out: std.ArrayList(Out) = .empty,
     /// Nothing more is queued; the writing task ends once it has written what is left.
     out_done: bool = false,
+
+    /// Waits until `count` requests were queued on it, 20 ms at most. The Rust version's reads in the background start
+    /// at the caller's next await, so their requests go out after the caller's; this keeps that order.
+    pub fn awaitSent(rpc: *Rpc, count: u32) Io.Cancelable!void {
+        const deadline = (Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(20), .clock = .awake } }).toDeadline(rpc.io);
+        while (rpc.open()) {
+            const sent = rpc.sent.load(.seq_cst);
+            if (sent >= count or deadline.deadline.durationFromNow(rpc.io).raw.nanoseconds <= 0) return;
+            try rpc.io.futexWaitTimeout(u32, &rpc.sent.raw, sent, deadline);
+        }
+    }
 
     /// Connects to the app-server on `socket` and introduces this client. The reading and writing tasks run in
     /// `group`. On a failure the text is in `arena`. The handler may be called (from the reading task) before this
@@ -214,6 +227,8 @@ pub const Rpc = struct {
         try json.put(arena, &m, "method", .{ .string = method });
         try json.put(arena, &m, "params", params);
         rpc.send(arena, m);
+        _ = rpc.sent.fetchAdd(1, .seq_cst);
+        rpc.io.futexWake(u32, &rpc.sent.raw, std.math.maxInt(u32));
         w.done.waitTimeout(rpc.io, .{ .duration = .{ .raw = REQUEST_TIMEOUT, .clock = .awake } }) catch |e| switch (e) {
             error.Canceled => return error.Canceled,
             error.Timeout => {

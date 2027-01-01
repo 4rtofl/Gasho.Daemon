@@ -2265,9 +2265,10 @@ pub const CodexSessions = struct {
         link.connected.store(true, .seq_cst);
         if (!rpc.open()) return failWith(why, "Codex との接続が切れました。");
         // Codex reads them from OpenAI's servers: the threads load meanwhile.
+        const limits_after = rpc.sent.load(.seq_cst) + 1;
         {
             const theirs = rpc.ref();
-            if (!s.spawn(readLimits, .{ s, theirs, connection })) theirs.unref();
+            if (!s.spawn(readLimits, .{ s, theirs, connection, limits_after })) theirs.unref();
         }
         // A hibernated thread stays unloaded, unless an input waits for it.
         const default = s.defaultAccount(a);
@@ -2299,7 +2300,9 @@ pub const CodexSessions = struct {
         s.changed();
         {
             const theirs = rpc.ref();
-            if (!s.spawn(readModelsTask, .{ s, theirs })) theirs.unref();
+            // After the read of the limits, which follows the first request made on the connection.
+            const models_after = limits_after + @as(u32, @intCast(@max(threads.items.len, 1)));
+            if (!s.spawn(readModelsTask, .{ s, theirs, models_after })) theirs.unref();
         }
         return rpc;
     }
@@ -2319,8 +2322,9 @@ pub const CodexSessions = struct {
         }
     }
 
-    fn readModelsTask(s: *CodexSessions, rpc: *Rpc) Io.Cancelable!void {
+    fn readModelsTask(s: *CodexSessions, rpc: *Rpc, after: u32) Io.Cancelable!void {
         defer rpc.unref();
+        try rpc.awaitSent(after);
         try s.readModels(rpc);
     }
 
@@ -2859,8 +2863,9 @@ pub const CodexSessions = struct {
         s.changed();
     }
 
-    fn readLimits(s: *CodexSessions, rpc: *Rpc, connection: u64) Io.Cancelable!void {
+    fn readLimits(s: *CodexSessions, rpc: *Rpc, connection: u64, after: u32) Io.Cancelable!void {
         defer rpc.unref();
+        try rpc.awaitSent(after);
         var arena = s.scratch();
         defer arena.deinit();
         const a = arena.allocator();
