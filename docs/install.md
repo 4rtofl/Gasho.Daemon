@@ -190,3 +190,5 @@ echo GASHO_DAEMON_RELEASES=http://127.0.0.1:17760/daemon >> ~/.config/gasho/daem
 ```
 
 `scripts/check-update.sh` は、これを使って、install.sh で入れた版から `gasho-daemon update` で次の版に更新して戻すまでを確かめます（PR の CI の `darwin-arm64` の update の step）。
+
+<!-- 確かめ用の変更。マージしない -->
