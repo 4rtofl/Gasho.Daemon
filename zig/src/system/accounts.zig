@@ -36,6 +36,7 @@ pub const guard = @import("accounts/guard.zig");
 pub const memory = @import("accounts/memory.zig");
 pub const codex_acp = @import("accounts/codex_acp.zig");
 const again = @import("accounts/again.zig");
+const whyNot = @import("orchestration_state.zig").whyNot;
 const PtyChild = @import("accounts/pty.zig").PtyChild;
 const StdioRpc = @import("accounts/stdio_rpc.zig").StdioRpc;
 
@@ -793,14 +794,14 @@ pub const Accounts = struct {
                 me.saved = try x.cleaned(me.saved_arena.allocator());
             } else |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
-                error.Invalid => log("cannot read {s}; only the accounts of home are used", .{file}),
+                error.Invalid => log("cannot read {s}; only the accounts of home are used {s}", .{ file, try whyNot(s, text, e) }),
             }
         } else |_| {}
         const conv_file = try std.fs.path.join(s, &.{ o.state_dir, API_CONVERSATIONS });
         if (fs.readText(s, io, conv_file)) |text| {
             me.readConversations(s, text) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
-                error.Invalid => log("cannot read " ++ API_CONVERSATIONS, .{}),
+                error.Invalid => log("cannot read " ++ API_CONVERSATIONS ++ " {s}", .{try whyNot(s, text, e)}),
             };
         } else |_| {}
         _ = a;
@@ -1375,6 +1376,14 @@ pub const Accounts = struct {
     }
 
     fn agentAccounts(me: *Accounts, a: Allocator, agent: Agent) Allocator.Error!p.AgentAccounts {
+        // Read before the accounts: keepLogin takes the login off last, so with none here, what is read below has the
+        // account it saved and its state (accounts.rs holds the states' lock over both).
+        var login: ?p.AccountLogin = null;
+        {
+            me.lock();
+            defer me.unlock();
+            if (me.logins[@backingInt(agent)]) |l| login = try clone(a, l.shown);
+        }
         const default = try me.defaultId(a, agent);
         const list = try me.ids(a, agent);
         const out = try a.alloc(p.AgentAccount, list.len);
@@ -1405,12 +1414,6 @@ pub const Accounts = struct {
                 .plan = st.plan,
                 .status = st.status,
             };
-        }
-        var login: ?p.AccountLogin = null;
-        {
-            me.lock();
-            defer me.unlock();
-            if (me.logins[@backingInt(agent)]) |l| login = try clone(a, l.shown);
         }
         return .{ .accounts = out, .login = login };
     }
@@ -1559,6 +1562,15 @@ pub const Accounts = struct {
         const a = scratch.allocator();
         const Read = struct { id: []const u8, state: AccountState };
         var read: std.ArrayList(Read) = .empty;
+        // What was known as the reading began: only that is forgotten for an account not read. One a login saves
+        // meanwhile, with its state, is not in what is read, and keeps it (accounts.rs forgets it: its tests run one
+        // task at a time, and here the read and the login do run at once).
+        var known: std.ArrayList([]const u8) = .empty;
+        {
+            me.lock();
+            defer me.unlock();
+            for (me.states.keys(), me.states.values()) |k, e| if (e.agent == agent) try known.append(a, try a.dupe(u8, k));
+        }
         // An API connection has no login to read.
         for (try me.ids(a, agent)) |id| {
             if (agent == .claude and me.isApi(id)) continue;
@@ -1576,10 +1588,7 @@ pub const Accounts = struct {
             const e = me.states.get(stateKey(&buf, agent, r.id).?);
             if (e == null or !e.?.state.eql(r.state)) changed = true;
         }
-        var i: usize = 0;
-        while (i < me.states.count()) {
-            if (me.states.values()[i].agent == agent) me.removeStateAt(i) else i += 1;
-        }
+        for (known.items) |k| if (me.states.getIndex(k)) |i| me.removeStateAt(i);
         for (read.items) |r| try me.putStateLocked(agent, r.id, r.state);
         return changed;
     }
@@ -2197,6 +2206,9 @@ pub const Accounts = struct {
 
     /// Marks a login failed: it stays listed with why, until it is given up or another starts.
     fn loginFailed(me: *Accounts, agent: Agent, login_id: []const u8, message: []const u8, ended: bool) Allocator.Error!void {
+        // Released once the lock is: releasing waits for the CLI to end.
+        var child: ?*PtyChild = null;
+        defer if (child) |c| c.release();
         {
             me.lock();
             defer me.unlock();
@@ -2207,7 +2219,7 @@ pub const Accounts = struct {
                     l.ended = true;
                     if (l.pty) |c| {
                         c.kill();
-                        c.release();
+                        child = c;
                         l.pty = null;
                     }
                 }

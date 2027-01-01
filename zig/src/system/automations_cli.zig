@@ -357,7 +357,8 @@ pub fn automationCommand(arena: Allocator, args: []const []const u8, cli: *const
         var fields: std.ArrayList(struct { []const u8, json.Value }) = .empty;
         if (o.words.items.len > 0) try fields.append(a, .{ "id", str(o.words.items[0]) });
         if (o.get("limit")) |l| {
-            const n = std.fmt.parseInt(u64, l, 10) catch return why.fail(a, "--limit must be a whole number, not {s}", .{l});
+            // str::parse::<u64> takes no "_" between the digits, which parseInt does.
+            const n = (if (std.mem.findScalar(u8, l, '_') == null) std.fmt.parseInt(u64, l, 10) else error.InvalidCharacter) catch return why.fail(a, "--limit must be a whole number, not {s}", .{l});
             try fields.append(a, .{ "limit", if (n <= std.math.maxInt(i64)) .{ .int = @intCast(n) } else .{ .uint = n } });
         }
         const r = try c.request("automation.runs", fields.items);

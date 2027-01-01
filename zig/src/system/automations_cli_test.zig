@@ -171,6 +171,7 @@ test "wrong options are refused before the daemon is asked" {
         "pause",
         "pause t --limit 3",
         "runs --limit many",
+        "runs --limit 1_0",
         "list --verbose",
     }) |wrong| {
         var d: Made = .init(EMPTY);

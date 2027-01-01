@@ -112,9 +112,10 @@ pub fn read(a: Allocator, io: Io, program: []const u8, repo: []const u8, since: 
             return .{ .err = if (said.len == 0) e.message else said };
         },
     };
-    const v = json.parse(a, out.stdout) catch |e| switch (e) {
+    var diag: json.Diagnostic = .{};
+    const v = json.parseWith(a, out.stdout, &diag) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return .{ .err = try std.fmt.allocPrint(a, "gh の答えを読めません：{t}", .{e}) },
+        error.Syntax => return .{ .err = try std.fmt.allocPrint(a, "gh の答えを読めません：{f}", .{diag}) },
     };
     if (json.Value.asArray(v.get("errors"))) |errors| if (errors.len > 0) {
         var said: std.ArrayList(u8) = .empty;

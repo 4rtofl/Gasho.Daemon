@@ -21,6 +21,7 @@ const json = @import("../base/json.zig");
 const fs = @import("../base/fs.zig");
 const util = @import("../base/util.zig");
 const Why = @import("../base/why.zig").Why;
+const osError = @import("../base/why.zig").osError;
 const log = @import("../base/log.zig").log;
 const Daemon = @import("../core/daemon.zig").Daemon;
 const agents_daemon = @import("../agents/daemon.zig");
@@ -183,7 +184,7 @@ pub const Reroutes = struct {
         r.take(a, text) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid, error.Syntax => {
-                log("could not read {s}; its subtasks stay on their models {t}", .{ r.file, e });
+                log("could not read {s}; its subtasks stay on their models {s}", .{ r.file, try state.whyNot(a, text, e) });
                 r.clear();
             },
         };
@@ -263,7 +264,7 @@ pub const Reroutes = struct {
         var arena: std.heap.ArenaAllocator = .init(r.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        r.write(a) catch |e| log("could not save {s} {t}", .{ r.file, e });
+        r.write(a) catch |e| log("could not save {s} {s}", .{ r.file, osError(a, e) catch "" });
     }
 
     fn write(r: *Reroutes, a: Allocator) !void {

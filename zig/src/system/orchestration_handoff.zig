@@ -14,6 +14,7 @@ const json = @import("../base/json.zig");
 const fs = @import("../base/fs.zig");
 const util = @import("../base/util.zig");
 const Why = @import("../base/why.zig").Why;
+const osError = @import("../base/why.zig").osError;
 const log = @import("../base/log.zig").log;
 const Daemon = @import("../core/daemon.zig").Daemon;
 const agents_daemon = @import("../agents/daemon.zig");
@@ -198,7 +199,7 @@ pub const Handoffs = struct {
         h.kept = read(a, text) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Invalid, error.Syntax => kept: {
-                log("could not read {s}; it is asked again {t}", .{ h.file, e });
+                log("could not read {s}; it is asked again {s}", .{ h.file, try state.whyNot(a, text, e) });
                 break :kept .{};
             },
         };
@@ -244,7 +245,11 @@ pub const Handoffs = struct {
         h.arena = arena;
         h.kept = kept;
         // `a` is of the local `arena`, which has been moved: not to be used from here on.
-        if (changed) h.save() catch |e| log("could not save {s} {t}", .{ h.file, e });
+        if (changed) h.save() catch |e| {
+            var said_in: std.heap.ArenaAllocator = .init(h.gpa);
+            defer said_in.deinit();
+            log("could not save {s} {s}", .{ h.file, osError(said_in.allocator(), e) catch "" });
+        };
         return changed;
     }
 
@@ -513,14 +518,7 @@ fn startedWith(d: *Daemon, a: Allocator, guide: *const profiles.Guide, offered: 
         if (!here and !(agent == .claude and is_api)) return null;
     };
     const api: ?[]const u8 = if (is_api) c.account else null;
-    const default: ?[]const u8 = if (c.model) |m| m else default: {
-        // The default models of the other agents are their areas'.
-        if (c.agent != .claude) break :default null;
-        const l = d.session.launched orelse break :default null;
-        l.lock();
-        defer l.unlock();
-        break :default if (l.launch_defaults.model) |m| try a.dupe(u8, m) else null;
-    };
+    const default: ?[]const u8 = if (c.model) |m| m else try defaultModel(d, a, c.agent);
     var first: ?Offer = null;
     for (offered) |o| {
         if (o.agent != c.agent or !call.sameText(o.account, api)) continue;
@@ -528,6 +526,25 @@ fn startedWith(d: *Daemon, a: Allocator, guide: *const profiles.Guide, offered: 
         if (first == null) first = o;
     }
     return if (c.model != null) null else first;
+}
+
+/// The model the person chose in Gasho for the sessions of `agent` (launch.rs default_model): Claude Code's own, and
+/// of the others that of agent.defaults.
+fn defaultModel(d: *Daemon, a: Allocator, agent: p.AgentKind) Allocator.Error!?[]const u8 {
+    const l = d.session.launched orelse return null;
+    l.lock();
+    defer l.unlock();
+    const model: ?[]const u8 = if (agent == .claude)
+        l.launch_defaults.model
+    else found: {
+        const of_agent = switch (agent) {
+            .codex => l.agent_defaults.codex,
+            .qwen => l.agent_defaults.qwen,
+            else => l.agent_defaults.antigravity,
+        };
+        break :found if (of_agent) |x| x.model else null;
+    };
+    return if (model) |m| try a.dupe(u8, m) else null;
 }
 
 /// The models that can go on with the work of `before`, which runs on `on` of `plan`, the best first: those that are

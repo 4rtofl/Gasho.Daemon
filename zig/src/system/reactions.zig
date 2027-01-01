@@ -16,6 +16,7 @@ const fs = @import("../base/fs.zig");
 const json = @import("../base/json.zig");
 const util = @import("../base/util.zig");
 const log = @import("../base/log.zig").log;
+const osError = @import("../base/why.zig").osError;
 const clone = @import("../base/clone.zig").clone;
 const protocol = @import("../proto/protocol.zig");
 const Daemon = @import("../core/daemon.zig").Daemon;
@@ -361,7 +362,7 @@ pub fn removeAutomation(d: *Daemon, a: Allocator, id: []const u8) Error!Removed 
         const folder = try std.fs.path.join(a, &.{ root, v.id });
         const stat = Io.Dir.cwd().statFile(d.io, folder, .{}) catch continue;
         if (stat.kind != .directory) continue;
-        Io.Dir.cwd().deleteTree(d.io, folder) catch |e| log("could not remove {s}: {t}", .{ folder, e });
+        Io.Dir.cwd().deleteTree(d.io, folder) catch |e| log("could not remove {s}: {s}", .{ folder, try osError(a, e) });
     }
     return .{ .ok = v };
 }
@@ -490,13 +491,13 @@ fn makeFolders(d: *Daemon, a: Allocator, id: []const u8, dir: []const u8, resume
     if (resume_from == null and !std.mem.eql(u8, old, dir) and isDir(d.io, old)) {
         if (fs.rename(d.io, old, dir)) {
             log("moved {s} to {s}", .{ old, dir });
-        } else |e| log("could not move {s} to {s}: {t}", .{ old, dir, e });
+        } else |e| log("could not move {s} to {s}: {s}", .{ old, dir, try osError(a, e) });
     }
     return makeFolder(d, a, dir);
 }
 
 fn makeFolder(d: *Daemon, a: Allocator, path: []const u8) Allocator.Error!?[]const u8 {
-    fs.makeDirs(d.io, path, 0o700) catch |e| return try std.fmt.allocPrint(a, "会話のフォルダーを作れませんでした（{s}）：{t}", .{ path, e });
+    fs.makeDirs(d.io, path, 0o700) catch |e| return try std.fmt.allocPrint(a, "会話のフォルダーを作れませんでした（{s}）：{s}", .{ path, try osError(a, e) });
     return null;
 }
 

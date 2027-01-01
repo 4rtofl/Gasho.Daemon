@@ -19,6 +19,7 @@ const log = @import("../base/log.zig").log;
 const clone = @import("../base/clone.zig").clone;
 const protocol = @import("../proto/protocol.zig");
 const Why = @import("../base/why.zig").Why;
+const osError = @import("../base/why.zig").osError;
 const stopped = @import("../session/stopped.zig");
 pub const schedule = @import("automations_schedule.zig");
 
@@ -771,11 +772,7 @@ pub const Store = struct {
             else => return null,
         };
         var why: Why = .{};
-        const v = json.parse(a, text) catch {
-            log("{s}: cannot read it (not json); starting without it", .{file});
-            return null;
-        };
-        return protocol.fromJsonWhy(T, a, v, &why) catch |e| switch (e) {
+        return protocol.parseWhy(T, a, text, &why) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
                 log("{s}: cannot read it ({s}); starting without it", .{ file, why.text });
@@ -790,9 +787,13 @@ pub const Store = struct {
             error.OutOfMemory => return error.OutOfMemory,
             else => return,
         };
-        const v = json.parse(a, text) catch {
-            log("{s}: cannot read it (not json); starting without it", .{file});
-            return;
+        var diag: json.Diagnostic = .{};
+        const v = json.parseWith(a, text, &diag) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Syntax => {
+                log("{s}: cannot read it ({f}); starting without it", .{ file, diag });
+                return;
+            },
         };
         const o = json.Value.asObject(v) orelse return;
         const Map = struct {
@@ -819,7 +820,7 @@ pub const Store = struct {
     /// one.
     fn writeJson(s: *Store, a: Allocator, name: []const u8, v: json.Value) void {
         const file = std.fs.path.join(a, &.{ s.dir, name }) catch return;
-        s.writeFile(a, file, v) catch |e| log("could not save {s} {t}", .{ file, e });
+        s.writeFile(a, file, v) catch |e| log("could not save {s} {s}", .{ file, osError(a, e) catch "" });
     }
 
     fn writeFile(s: *Store, a: Allocator, file: []const u8, v: json.Value) !void {

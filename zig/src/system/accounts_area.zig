@@ -24,6 +24,7 @@ const protocol = @import("../proto/protocol.zig");
 const busy = @import("../session/busy.zig");
 const accounts = @import("accounts.zig");
 const codex_acp_accounts = @import("../agents/codex_acp_accounts.zig");
+const agents_daemon = @import("../agents/daemon.zig");
 const Accounts = accounts.Accounts;
 const Agent = accounts.Agent;
 const HOME = accounts.HOME;
@@ -390,14 +391,8 @@ fn reread(d: *Daemon, agent: Agent) Io.Cancelable!void {
     switch (agent) {
         .claude => d.refreshClaude() catch |e| if (e == error.Canceled) return error.Canceled,
         .codex => d.refreshCodex() catch |e| if (e == error.Canceled) return error.Canceled,
-        .antigravity => {
-            const x = of(d) orelse return;
-            const moved = x.refresh(.antigravity) catch |e| switch (e) {
-                error.Canceled => return error.Canceled,
-                else => false,
-            };
-            if (moved) d.emitCapabilities();
-        },
+        // agy itself is looked for again too (refresh_antigravity(true)), which reads the accounts.
+        .antigravity => agents_daemon.refreshAntigravity(d, true) catch |e| if (e == error.Canceled) return error.Canceled,
     }
 }
 

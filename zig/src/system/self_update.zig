@@ -712,13 +712,17 @@ pub const Updater = struct {
         if (!i.can_update) return .{ .ok = false, .@"error" = i.reason orelse "Gasho からは更新できません。" };
         if (!install.isVersion(version)) return .{ .ok = false, .@"error" = "版の指定が正しくありません。" };
         if (std.mem.eql(u8, version, u.o.version)) return .{ .ok = false, .@"error" = try std.fmt.allocPrint(arena, "すでに {s} で動いています。", .{version}) };
+        const at = u.now();
         const kept = kept: {
             u.lock();
             defer u.unlock();
             if (u.state.progress) |p| if (p.step != .trial)
                 return .{ .ok = false, .@"error" = try std.fmt.allocPrint(arena, "{s} に更新している途中です。", .{p.version}) };
             u.state.failed = null;
-            break :kept try u.arena.allocator().dupe(u8, version);
+            const kept = try u.arena.allocator().dupe(u8, version);
+            // Under the same lock: a second start, from another thread, is refused from here on.
+            u.state.progress = .{ .at = at, .step = .install, .version = kept };
+            break :kept kept;
         };
         // At once: a second start is refused meanwhile.
         u.step(kept, .install);

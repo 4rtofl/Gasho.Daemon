@@ -127,7 +127,7 @@ pub const PtyChild = struct {
             if (n != @sizeOf(c_int)) break;
             var status: c_int = 0;
             while (std.c.waitpid(pid, &status, 0) < 0 and std.c._errno().* == @backingInt(std.c.E.INTR)) {}
-            return error.FileNotFound;
+            return if (errno == @backingInt(std.c.E.ACCES)) error.AccessDenied else error.FileNotFound;
         }
 
         const me = try gpa.create(PtyChild);

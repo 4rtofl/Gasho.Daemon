@@ -95,6 +95,15 @@ pub fn guide(d: *Daemon, a: Allocator) Allocator.Error!profiles.Guide {
     return profiles.Guide.init(a, settings);
 }
 
+/// Why `text` was not read, for the log: as serde_json words a syntax error, else the name of `e`.
+pub fn whyNot(a: Allocator, text: []const u8, e: anyerror) Allocator.Error![]const u8 {
+    var diag: json.Diagnostic = .{};
+    if (json.parseWith(a, text, &diag)) |_| return @errorName(e) else |x| switch (x) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Syntax => return std.fmt.allocPrint(a, "{f}", .{diag}),
+    }
+}
+
 /// `v` with its texts copied into `a`.
 pub fn copy(a: Allocator, v: json.Value) Allocator.Error!json.Value {
     const text = try json.stringifyAlloc(a, v);
@@ -156,4 +165,12 @@ pub fn Detached(comptime T: type) type {
 /// `ms` from now, for Detached.wait.
 pub fn deadline(io: Io, ms: i64) Io.Clock.Timestamp {
     return Io.Clock.Timestamp.now(io, .awake).addDuration(.{ .raw = .fromMilliseconds(ms), .clock = .awake });
+}
+
+test "a record that is not JSON is said as serde_json says it" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("EOF while parsing an object at line 1 column 1", try whyNot(a, "{", error.Invalid));
+    try std.testing.expectEqualStrings("Invalid", try whyNot(a, "[]", error.Invalid));
 }

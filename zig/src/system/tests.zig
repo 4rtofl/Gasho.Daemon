@@ -36,4 +36,5 @@ test {
     _ = @import("orchestration_test.zig");
     _ = @import("orchestration_rules_test.zig");
     _ = @import("orchestration_daemon_test.zig");
+    _ = @import("orchestration_state.zig");
 }

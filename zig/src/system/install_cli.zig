@@ -14,6 +14,7 @@ const json = @import("../base/json.zig");
 const log = @import("../base/log.zig").log;
 const util = @import("../base/util.zig");
 const Why = @import("../base/why.zig").Why;
+const osError = @import("../base/why.zig").osError;
 const config = @import("../core/config.zig");
 const control = @import("../core/control.zig");
 const hooks = @import("../core/hooks.zig");
@@ -184,7 +185,7 @@ pub fn registerWith(c: Ctx, server: []const u8, code: []const u8, name: ?[]const
     const called = name orelse util.getenv("GASHO_MACHINE") orelse try hostname(a);
     const creds = try config.register(a, c.io, server, code, called, allow_http, c.why);
     const file = try config.credentialsPath(a);
-    config.saveCredentials(a, c.io, file, creds) catch |e| return c.fail("{s}: {t}", .{ file, e });
+    config.saveCredentials(a, c.io, file, creds) catch |e| return c.fail("{s}: {s}", .{ file, try osError(a, e) });
     try c.print("registered \"{s}\" ({s}) with {s}\n", .{ creds.name, creds.machine_id, creds.server });
     try c.print("saved to {s}\n", .{file});
     if (try config.httpNotice(a, creds.server)) |notice| try c.print("{s}\n", .{notice});
@@ -263,7 +264,7 @@ pub fn installRelease(c: Ctx, args: []const []const u8, env_code: ?[]const u8, u
 
     const linked = installer.linkBin(a, io, layout, home) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return c.fail("{s}: {s}", .{ try installer.binDir(a, home), try @import("../base/why.zig").osError(a, e) }),
+        else => return c.fail("{s}: {s}", .{ try installer.binDir(a, home), try osError(a, e) }),
     };
     const current = try install.binaryIn(a, layout.current);
     switch (linked) {
@@ -280,7 +281,7 @@ pub fn installRelease(c: Ctx, args: []const []const u8, env_code: ?[]const u8, u
                 try c.print("{s} puts {s} on PATH already\n", .{ rc.file, bin });
         } else |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => try c.print("could not add {s} to PATH in {s}: {s}\n", .{ bin, rc.file, try @import("../base/why.zig").osError(a, e) }),
+            else => try c.print("could not add {s} to PATH in {s}: {s}\n", .{ bin, rc.file, try osError(a, e) }),
         }
         try c.print("open a new shell to use gasho-daemon (or run: {s})\n", .{rc.line});
     }
@@ -327,7 +328,7 @@ pub fn installRelease(c: Ctx, args: []const []const u8, env_code: ?[]const u8, u
         _ = try installer.writeServiceFile(a, io, file, text, c.why);
         self_update.switchTo(a, io, layout, version) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
-            else => return c.fail("{s}: {s}", .{ layout.current, try @import("../base/why.zig").osError(a, e) }),
+            else => return c.fail("{s}: {s}", .{ layout.current, try osError(a, e) }),
         };
         if (registered) {
             try installer.activate(a, io, file, c.why);
@@ -475,9 +476,9 @@ fn runFromServiceCopy(c: Ctx, layout: Layout, args: []const []const u8) !void {
         if (install.placeServiceCopy(a, io, program, layout)) |placed| {
             if (placed) |copy| {
                 const e = exec(c, &.{copy}, args);
-                log("could not run {s}: {t}; running from the version's folder", .{ copy, e });
+                log("could not run {s}: {s}; running from the version's folder", .{ copy, try osError(a, e) });
             }
-        } else |e| log("could not copy gasho-daemon to {s}: {t}; running from the version's folder", .{ layout.service_copy, e });
+        } else |e| log("could not copy gasho-daemon to {s}: {s}; running from the version's folder", .{ layout.service_copy, try osError(a, e) });
         return;
     }
     switch (try install.copyStart(a, io, layout, version)) {
@@ -485,15 +486,15 @@ fn runFromServiceCopy(c: Ctx, layout: Layout, args: []const []const u8) !void {
         .replace => |current| {
             if (install.placeServiceCopy(a, io, current, layout)) |_| {
                 const e = exec(c, &.{layout.service_copy}, args);
-                log("could not run {s}: {t}", .{ layout.service_copy, e });
-            } else |e| log("could not copy {s} to {s}: {t}", .{ current, layout.service_copy, e });
+                log("could not run {s}: {s}", .{ layout.service_copy, try osError(a, e) });
+            } else |e| log("could not copy {s} to {s}: {s}", .{ current, layout.service_copy, try osError(a, e) });
             // From its version's folder: macOS still takes the copy for the program launchd started.
             const e = exec(c, &.{current}, args);
-            log("could not run {s}: {t}; running {s} as it is", .{ current, e, version });
+            log("could not run {s}: {s}; running {s} as it is", .{ current, try osError(a, e), version });
         },
         .typescript => |cli| {
             const e = exec(c, &.{ try self_update.nodeOf(a, io), cli }, args);
-            log("could not run {s} on Node.js: {t}; running {s} as it is", .{ cli, e, version });
+            log("could not run {s} on Node.js: {s}; running {s} as it is", .{ cli, try osError(a, e), version });
         },
     }
 }
