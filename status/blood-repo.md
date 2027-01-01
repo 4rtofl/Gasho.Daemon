@@ -26,7 +26,7 @@ SPDX-License-Identifier: MPL-2.0
 
 - `worktree.remove` で、中にあるセッションを終了して外すところ（`launch.rs` の end と remove が未移植）。セッションがあるときは `unported:` を返し、何も消さない
 - Codex と ACP のセッションのフォルダーと添付フォルダー（追跡が未移植）
-- プラグインへの GitHub の橋渡し（`github::from_host` はあるが、plugin host が未移植）
+- プラグインへの GitHub の橋渡し：daemon.js の部分（`ctx.github`）は `blood/src/daemon/plugins_node.blood` で移した。wasm の component の部分（daemon の `wasm_plugins`）は未移植
 - `the_files_the_mock_of_claude_code_sends_are_read_whole_and_no_other` の試験（Claude Code の代役が未移植）
 
 ## Rust と違うところ

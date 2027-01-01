@@ -1,0 +1,382 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The daemon parts of plugins (plugins.rs, plugin_host.rs): a whole daemon with its loop and real Node.js processes of
+// the probe built with the SDK (daemon/tests/fixtures/probe), what is sent read from the outbox. Without node on PATH the
+// tests that run a part pass without it.
+
+namespace gasho.daemon.plugins
+
+const V1: str = "0000000000000001"
+const V2: str = "0000000000000002"
+const OLD: str = "00000000000000ff"
+
+priv fn fixtures() -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    // The tests run in blood/.
+    gasho.util.join(gasho.util.current_dir(), "../daemon/tests/fixtures/probe")
+}
+
+priv fn fixture_code(name: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    match try std.sys.Fs.read("${fixtures()}/$name") {
+        .Ok(b) => std.text.from_utf8_lossy(b)
+        .Err(_) => "".clone()
+    }
+}
+
+/// The probe built with SDK 1.32.0, with the part `from` of its definition replaced by `to`.
+priv fn sdk_with(from: str, to: str) -> str needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let code = fixture_code("daemon-sdk-1.32.0.mjs")
+    assert code.contains(from)
+    code.replace(from, to)
+}
+
+priv fn have_node() -> bool needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    find_node().is_some()
+}
+
+priv fn plugins_config(dir: str, enabled: bool) -> gasho.config.DaemonConfig {
+    gasho.config.DaemonConfig {
+        hub_url: "ws://127.0.0.1:1".clone(),
+        server: .None,
+        machine_id: "m".clone(),
+        token: "t".clone(),
+        hook_port: 0u16,
+        hook_secret: .None,
+        claude_dir: "$dir/claude",
+        claude_bin: "/nonexistent/claude".clone(),
+        codex_bin: "$dir/no-codex",
+        agy_bin: "/nonexistent/gasho-test-agy".clone(),
+        qwen_bin: "/nonexistent/gasho-test-qwen".clone(),
+        codex_acp_bin: "/nonexistent/gasho-test-codex-acp".clone(),
+        agy_hooks_file: "$dir/agy-hooks.json",
+        agy_home: "$dir/agy-home",
+        codex_home: .None,
+        accounts_dir: .None,
+        automations_dir: .None,
+        reactions_dir: "$dir/reactions",
+        poll_interval_ms: 60000u64,
+        state_dir: dir.clone(),
+        plugin_data_dir: "$dir/data",
+        plugin_cache_dir: "$dir/cache",
+        run_plugins: enabled,
+        gh_bin: "$dir/gh",
+        attachments_dir: "$dir/attachments",
+        claude_tmp_dir: "$dir/claude-tmp",
+        hibernate_after_ms: .None,
+        mock_home: .None,
+    }
+}
+
+priv struct Probe {
+    d: gasho.daemon.Daemon
+    dir: str
+    /// The messages sent so far.
+    sent: Vec<gasho.json.Value>
+    at: u64
+}
+
+priv fn a_session() -> gasho.proto.SessionInfo {
+    gasho.proto.SessionInfo { cwd: "/w".clone(), pr_links: Vec.new(), rc_mode: .None, session_id: "s1".clone(), status: .Idle }
+}
+
+priv fn probe(dir: str, enabled: bool) -> Probe needs { std.sys.Fs, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    gasho.testhost.write_program("$dir/gh", "#!/bin/sh\nif [ \"$$1\" = fail ]; then echo bad >&2; exit 4; fi\nprintf '%s ' \"$$@\"\n")
+    let cfg = plugins_config(dir, enabled)
+    let d = gasho.daemon.new(move cfg)
+    d.hub.on_event(.Ready, std.sys.Clock.now())
+    d.hub.flush_queued()
+    d.sessions.folders = ["/f".clone()]
+    Probe { d: move d, dir: dir.clone(), sent: Vec.new(), at: 0u64 }
+}
+
+priv fn take_sent(mut p: Probe) {
+    let all = gasho.hub.outbox_of(p.d.hub)
+    while p.at < all.len() {
+        match try gasho.json.parse(all[p.at]) {
+            .Ok(v) => p.sent.push(move v)
+            .Err(_) => {}
+        }
+        p.at += 1
+    }
+}
+
+/// A part of the main loop: handles what comes for `ms`.
+priv fn turn(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, ms: u64) needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    gasho.rt.after(mut l, "test.until", "", ms, 0u64)
+    loop {
+        match gasho.rt.next(mut l) {
+            .Event(e) => match move e {
+                .Plugins(x) => on_event(mut p.d, mut l, move x)
+                other => { let _ = other }
+            },
+            .Timer { name, arg } => {
+                if name == "test.until" { break }
+                on_timer(mut p.d, mut l, name, arg)
+            }
+            .Ready(token) => { let _ = on_fd(mut p.d, mut l, token) }
+            .Signal(_) => {}
+        }
+        tell_folders(mut p.d, mut l)
+    }
+    take_sent(mut p)
+}
+
+/// The first message after `from` of type `kind` whose text has every one of `has`.
+priv fn find(p: Probe, from: u64, kind: str, has: Vec<str>) -> Option<u64> {
+    for i in from..p.sent.len() {
+        if p.sent[i].str_at("type") != .Some(kind.clone()) { continue }
+        let text = gasho.json.write(p.sent[i])
+        let all = true
+        for h in has {
+            if !text.contains(h) { all = false }
+        }
+        if all { return .Some(i) }
+    }
+    .None
+}
+
+/// Runs the loop until such a message was sent (for at most 20 s), and gives its text; "" when none came.
+priv fn next(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, from: u64, kind: str, has: Vec<str>) -> str needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let until = std.sys.Clock.now() + 20000000000u64
+    loop {
+        take_sent(mut p)
+        if find(p, from, kind, has) is .Some(i) { return gasho.json.write(p.sent[i]) }
+        if std.sys.Clock.now() > until { return "".clone() }
+        turn(mut p, mut l, 20u64)
+    }
+    "".clone()
+}
+
+priv fn hub(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, text: str) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let v = match try gasho.json.parse(text) {
+        .Ok(v) => move v
+        .Err(_) => {
+            assert false
+            return
+        }
+    }
+    let m: Option<gasho.proto.HubToDaemon> = match try gasho.proto.HubToDaemon.read(move v) { .Ok(m) => .Some(m.clone()), .Err(_) => .None }
+    match m {
+        .Some(m) => { let _ = on_hub(mut p.d, mut l, move m) }
+        .None => assert false
+    }
+}
+
+priv fn entry(id: str, hash: str, settings: str) -> str {
+    "{\"id\":\"$id\",\"hash\":\"$hash\",\"run\":true,\"sessionStop\":true,\"settings\":$settings}"
+}
+
+priv fn plugins(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, entries: str) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    hub(mut p, mut l, "{\"type\":\"plugins\",\"plugins\":[$entries]}")
+}
+
+/// Hands over `code` as version `hash` once it is asked for.
+priv fn give(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, id: str, hash: str, code: str) needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let asked = next(mut p, mut l, 0u64, "plugin.code.get", ["\"$hash\"", "\"$id\""])
+    assert !asked.is_empty()
+    let m = gasho.json.object_new()
+    m.set("type", gasho.json.text("plugin.code"))
+    m.set("plugin", gasho.json.text(id))
+    m.set("hash", gasho.json.text(hash))
+    m.set("code", gasho.json.text(code))
+    hub(mut p, mut l, gasho.json.write(m))
+}
+
+priv fn runs(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, from: u64, hash: str) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    !next(mut p, mut l, from, "plugin.status", ["\"hash\":\"$hash\"", "\"state\":\"running\""]).is_empty()
+}
+
+/// Calls `method` and gives the plugin.response.
+priv fn ask(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>, method: str, params: str) -> str needs { std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    take_sent(mut p)
+    let from = p.sent.len()
+    let more = if params.is_empty() { "".clone() } else { ",\"params\":$params" }
+    hub(mut p, mut l, "{\"type\":\"plugin.request\",\"requestId\":\"r$from\",\"plugin\":\"probe\",\"method\":\"$method\",\"timeoutMs\":10000$more}")
+    next(mut p, mut l, from, "plugin.response", ["\"r$from\""])
+}
+
+priv fn stop(mut p: Probe, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    stop_all(mut p.d, mut l)
+}
+
+// Rust: plugins_and_versions_that_name_folders
+test "plugins and versions that name folders" {
+    assert valid("github-review", "0123456789abcdef")
+    assert !valid("G", "0123456789abcdef")
+    assert !valid("a", "0123456789abcdef")
+    assert !valid("../x", "0123456789abcdef")
+    assert !valid("ok", "0123456789ABCDEF")
+    assert !valid("ok", "0123")
+}
+
+priv fn said(text: str) -> Option<gasho.proto.PluginStopNotification> {
+    let v: Option<gasho.json.Value> = match try gasho.json.parse(text) { .Ok(v) => .Some(v.clone()), .Err(_) => .None }
+    stop_notification("p", move v)
+}
+
+// Rust: what_a_plugin_says_of_a_stop
+test "what a plugin says of a stop" {
+    let nothing: Option<gasho.json.Value> = .None
+    assert stop_notification("p", move nothing).is_none()
+    assert said("{\"title\":\"  \"}").is_none()
+    assert said("{\"title\":5}").is_none()
+    let long = "".clone()
+    for _ in 0..130 { long.push("あ") }
+    match said("{\"title\":\" $long \",\"body\":\" b \"}") {
+        .Some(n) => {
+            assert gasho.js.utf16_len(n.title) == 120
+            assert n.body == .Some("b".clone())
+            assert n.plugin == "p"
+        }
+        .None => assert false
+    }
+    match said("{\"title\":\"t\",\"body\":\"  \"}") {
+        .Some(n) => assert n.body.is_none()
+        .None => assert false
+    }
+}
+
+// Rust: runs_reloads_restarts_and_stops_a_daemon_part (and a_daemon_js_of_sdk_1_32_answers_over_fd_3's calls)
+test "runs, reloads, restarts and stops a daemon part" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if have_node() {
+            let temp = std.test.TempDir.new_in("/tmp", "gasho-plugins-")?
+            defer temp.close() catch { _ => {} }
+            let dir = gasho.fsx.canonical(temp.path())?
+            let p = probe(dir, true)
+            let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+            let code = fixture_code("daemon-sdk-1.32.0.mjs")
+            plugins(mut p, mut l, entry("probe", V1, "{\"a\":1}"))
+            give(mut p, mut l, "probe", V1, code)
+            assert runs(mut p, mut l, 0u64, V1)
+            assert gasho.fsx.is_file("$dir/cache/probe/$V1/daemon.mjs")
+            // What `start` emitted, with what it was started with.
+            let started = next(mut p, mut l, 0u64, "plugin.event", ["\"started\""])
+            assert started.contains("\"folders\":[\"/f\"]")
+            assert started.contains("\"settings\":{\"a\":1}")
+
+            assert ask(mut p, mut l, "echo", "{\"x\":1}").contains("\"params\":{\"x\":1}")
+            assert ask(mut p, mut l, "echo", "").contains("\"params\":\"undefined\"")
+            assert ask(mut p, mut l, "echo", "null").contains("\"params\":null")
+            assert ask(mut p, mut l, "crash", "").contains(FAILED)
+            assert ask(mut p, mut l, "fail", "").contains("not like this")
+            assert ask(mut p, mut l, "missing", "").contains("probe に missing という処理はありません。")
+            // gh, run here.
+            assert ask(mut p, mut l, "gh", "{\"args\":[\"pr\",\"list\"]}").contains("\"stdout\":\"pr list \"")
+            assert ask(mut p, mut l, "gh", "{\"args\":[\"fail\"]}").contains("\"code\":4")
+            assert ask(mut p, mut l, "ghWriteInRead", "").contains(READ_ONLY)
+
+            // Events: at most one a second for each topic, the last of those in between.
+            let from = p.sent.len()
+            for n in 1..4 { let _ = ask(mut p, mut l, "emit", "{\"topic\":\"t\",\"data\":$n}") }
+            assert !next(mut p, mut l, from, "plugin.event", ["\"topic\":\"t\"", "\"data\":3"]).is_empty()
+            assert find(p, from, "plugin.event", ["\"topic\":\"t\"", "\"data\":2"]).is_none()
+
+            // A new version replaces the old one (hot reload).
+            let from = p.sent.len()
+            plugins(mut p, mut l, entry("probe", V2, "{}"))
+            give(mut p, mut l, "probe", V2, code)
+            assert runs(mut p, mut l, from, V2)
+
+            // One that ends by itself is started again.
+            let from = p.sent.len()
+            assert ask(mut p, mut l, "exit", "").contains("exiting")
+            let gone = next(mut p, mut l, from, "plugin.status", ["\"state\":\"stopped\""])
+            assert !gone.is_empty()
+            let again = find(p, from, "plugin.status", ["\"state\":\"stopped\""]) ?? from
+            assert runs(mut p, mut l, again, V2)
+
+            // A daemon.js of an older SDK fails with its reason; the version before goes on taking the calls.
+            let from = p.sent.len()
+            plugins(mut p, mut l, entry("probe", OLD, "{}"))
+            give(mut p, mut l, "probe", OLD, fixture_code("daemon-sdk-1.31.0.mjs"))
+            assert !next(mut p, mut l, from, "plugin.status", ["\"state\":\"failed\"", OLD_SDK]).is_empty()
+
+            // gasho-daemon stops: the daemon part runs its `stop`.
+            let _ = try std.sys.Fs.remove("$dir/data/probe/stopped")
+            stop(mut p, mut l)
+            assert gasho.fsx.lexists("$dir/data/probe/stopped")
+            gasho.rt.close(move l, { move e => let _ = e })
+        }
+    }
+}
+
+// Rust: turned_off_by_gasho_plugins_none, code_not_handed_over_is_a_failure_tried_again
+test "turned off by GASHO_PLUGINS=none, and code not handed over is a failure tried again" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let temp = std.test.TempDir.new_in("/tmp", "gasho-plugins-")?
+        defer temp.close() catch { _ => {} }
+        let dir = gasho.fsx.canonical(temp.path())?
+        let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+        let off = probe(dir, false)
+        plugins(mut off, mut l, entry("probe", V1, "{}"))
+        assert !next(mut off, mut l, 0u64, "plugin.status", ["\"state\":\"off\""]).is_empty()
+        assert ask(mut off, mut l, "echo", "").contains(NOT_HERE)
+
+        let p = probe(dir, true)
+        plugins(mut p, mut l, entry("probe", V1, "{}"))
+        assert !next(mut p, mut l, 0u64, "plugin.code.get", ["\"$V1\""]).is_empty()
+        hub(mut p, mut l, "{\"type\":\"plugin.code\",\"plugin\":\"probe\",\"hash\":\"$V1\",\"error\":\"gone\"}")
+        assert !next(mut p, mut l, 0u64, "plugin.status", ["\"state\":\"failed\"", "gone"]).is_empty()
+        assert ask(mut p, mut l, "echo", "").contains("このプラグインを動かせません：gone")
+        // The next list asks again.
+        let from = p.sent.len()
+        plugins(mut p, mut l, entry("probe", V1, "{}"))
+        assert !next(mut p, mut l, from, "plugin.code.get", ["\"$V1\""]).is_empty()
+        gasho.rt.close(move l, { move e => let _ = e })
+    }
+}
+
+// Rust: on_session_stops_long_notification_is_cut_before_it_goes_to_the_gasho_server,
+// on_session_stop_that_does_not_answer_in_time_leaves_gashos_own_notification, a_start_that_fails_tells_why
+test "what a part says of a stopped session is passed with the Stop, cut, and not waited for too long" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        if have_node() {
+            let temp = std.test.TempDir.new_in("/tmp", "gasho-plugins-")?
+            defer temp.close() catch { _ => {} }
+            let dir = gasho.fsx.canonical(temp.path())?
+            let l: gasho.rt.Loop<gasho.daemon.Event> = gasho.rt.open(Vec.new())?
+            let on_stop = "\tasync onSessionStop(ctx) {\n\t\treturn {\n\t\t\ttitle: `done $${ctx.session.sessionId}`,\n\t\t\tbody: ctx.session.cwd\n\t\t};\n\t},\n"
+            let long = sdk_with(on_stop, "\tonSessionStop: () => ({ title: \"  \" + \"長\".repeat(1000), body: \"本\".repeat(1000) }),\n")
+            let slow = sdk_with(on_stop, "\tonSessionStop: (ctx) => new Promise((r) => ctx.signal.addEventListener(\"abort\", () => r({ title: \"遅い\" }))),\n")
+
+            let p = probe(dir, true)
+            let s = a_session()
+            p.d.sessions.tracked.push(move s)
+            p.d.sessions.managed.push(gasho.daemon.sessions.Managed { session_id: "s1".clone(), name: "n".clone(), cwd: "/w".clone() })
+            plugins(mut p, mut l, entry("probe", V1, "{}"))
+            give(mut p, mut l, "probe", V1, long)
+            assert runs(mut p, mut l, 0u64, V1)
+            assert hears_session_stop(p.d)
+            let ev = gasho.proto.HookEvent { at: 0i64, event: "Stop".clone(), session_id: "s1".clone() }
+            assert p.d.relay.pass(mut p.d.hub, move ev, true)
+            session_stop(mut p.d, mut l, "s1")
+            let stopped = next(mut p, mut l, 0u64, "hook", ["\"s1\""])
+            let title = "".clone()
+            for _ in 0..120 { title.push("長") }
+            assert stopped.contains("\"title\":\"$title\"")
+
+            let from = p.sent.len()
+            plugins(mut p, mut l, entry("probe", V2, "{}"))
+            give(mut p, mut l, "probe", V2, slow)
+            assert runs(mut p, mut l, from, V2)
+            let from = p.sent.len()
+            let ev = gasho.proto.HookEvent { at: 0i64, event: "Stop".clone(), session_id: "s1".clone() }
+            assert p.d.relay.pass(mut p.d.hub, move ev, true)
+            let at = std.sys.Clock.now()
+            session_stop(mut p.d, mut l, "s1")
+            let stopped = next(mut p, mut l, from, "hook", ["\"s1\""])
+            assert !stopped.is_empty() && !stopped.contains("notification")
+            assert std.sys.Clock.now() - at < 6500000000u64
+
+            // A start that fails tells why.
+            let from = p.sent.len()
+            plugins(mut p, mut l, "${entry("probe", V2, "{}")},${entry("bad", V1, "{\"failStart\":true}")}")
+            give(mut p, mut l, "bad", V1, fixture_code("daemon-sdk-1.32.0.mjs"))
+            assert !next(mut p, mut l, from, "plugin.status", ["\"id\":\"bad\"", "start failed"]).is_empty()
+            stop(mut p, mut l)
+            gasho.rt.close(move l, { move e => let _ = e })
+        }
+    }
+}

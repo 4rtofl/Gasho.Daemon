@@ -215,7 +215,7 @@ pub fn each_of_transcript(jsonl: str) -> Vec<Said> needs { std.sys.Clock } {
     let out: Vec<Said> = []
     for line in jsonl.split("\n") {
         if !line.contains("\"message\"") { continue }
-        let m = match try gasho.json.parse(line) { .Ok(v) => move v, .Err(_) => { continue } }
+        let m = match try gasho.json.parse(gasho.plugins.msg_whole_pairs(line)) { .Ok(v) => move v, .Err(_) => { continue } }
         let role: str = match m.str_at("type") {
             .Some(t) => if t == "user" || t == "assistant" { t.clone() } else { continue }
             .None => { continue }

@@ -1,0 +1,595 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+// The Node.js process of one daemon part (plugin_host.rs): `node daemon.mjs`, which talks JSON lines with this process
+// on the descriptor 3; what it prints goes to the log.
+
+namespace gasho.daemon.plugins
+
+const MAX_OLD_SPACE: str = "--max-old-space-size=512"
+const READY_MS: u64 = 10000u64
+const STOP_MS: u64 = 5000u64
+/// A part replaced by a newer version runs its calls to the end for at most this long.
+const DRAIN_MS: u64 = 130000u64
+const REAP_MS: u64 = 100u64
+
+const STOPPED: str = "プラグインの処理が途中で止まりました。"
+const READ_ONLY: str = "GitHub を変える操作（ctx.github.write）は、gasho-plugin.json の kind が write のメソッドの中でだけできます。"
+const NO_NODE: str = "Node.js（node）が見つかりません。gasho-daemon の PATH から node を起動できるようにしてください。"
+const OLD_SDK: str = "このプラグインの daemon.js は古い SDK でビルドされています。SDK 1.32 以降でビルドし直してください。"
+const RUNS_UNPORTED: str = "unported: ctx.runs (plugin_runs.rs)"
+
+/// Whom a call of a part answers.
+pub enum Who {
+    Request { request_id: str, method: str }
+    SessionStop { stop: u64, index: u64 }
+}
+
+pub struct Pend {
+    pub id: i64
+    /// Whether it may change GitHub (a "write" method).
+    pub write: bool
+    pub who: Who
+}
+
+/// One descriptor of a process, watched by the loop (-1: closed).
+pub struct Pipe {
+    pub fd: i32
+    pub token: u64
+    /// What was read and has no newline yet.
+    pub rx: std.bytes.Bytes
+}
+
+pub struct Proc {
+    pub serial: u64
+    pub plugin: str
+    pub hash: str
+    pub pid: i32
+    pub socket: Pipe
+    pub out: Pipe
+    pub err: Pipe
+    /// Lines not yet written to the socket.
+    pub tx: std.bytes.Bytes
+    pub next_id: i64
+    pub pending: Vec<Pend>
+    pub ready_told: bool
+    pub heard: bool
+    /// The status of waitpid, once it ended.
+    pub exit_status: Option<i64>
+    /// 0: runs. 1: told to stop. 2: SIGTERM. 3: SIGKILL.
+    pub stage: u8
+    /// Replaced: it ends once its calls are done.
+    pub retiring: bool
+}
+
+fn hostname() -> str needs { gasho.c.C } {
+    let buf: Vec<u8> = []
+    for _ in 0..256 { buf.push(0u8) }
+    if gasho.c.C.gethostname(mut buf) != 0 { return "".clone() }
+    let n: u64 = 0
+    while n < buf.len() && buf[n] != 0u8 { n += 1 }
+    std.text.from_utf8_lossy(buf[0..n])
+}
+
+/// `node` on PATH.
+priv fn find_node() -> Option<str> needs { std.sys.Fs, gasho.c.C, std.mem.Arena } {
+    let path = match gasho.c.env("PATH") { .Some(p) => p, .None => { return .None } }
+    for dir in path.split(":") {
+        if dir.is_empty() { continue }
+        let file = "$dir/node"
+        match gasho.fsx.stat_follow(file) {
+            .Some(s) => if s.kind == .File && (s.mode & 0o111) != 0 { return .Some(file) }
+            .None => {}
+        }
+    }
+    .None
+}
+
+/// A connected pair of stream sockets: (ours, the child's), made with a socket file that is gone at once.
+priv fn socket_pair(serial: u64) -> Result<(i32, i32), str> needs { std.sys.Fs, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let base = gasho.c.env_non_empty("TMPDIR") ?? "/tmp".clone()
+    let dir = "$base/gasho-plugin-${std.sys.Process.pid()}-$serial"
+    let made = try { gasho.wasm.make_private_dir(dir)? }
+    match made {
+        .Ok(_) => {}
+        .Err(e) => { return .Err(e.message.clone()) }
+    }
+    let path = "$dir/s"
+    let listener = gasho.c.C.unix_listen(std.bytes.of_str(path))
+    let result: Result<(i32, i32), str> = if listener < 0 {
+        .Err("cannot make a socket: ${gasho.tn.os_error(listener)}")
+    } else {
+        let child = gasho.c.C.unix_connect(std.bytes.of_str(path), 5000u64)
+        let ours = if child < 0 { child } else { gasho.c.C.unix_accept(listener.to_i32()) }
+        gasho.c.C.fd_close(listener.to_i32())
+        if child < 0 || ours < 0 {
+            if child >= 0 { gasho.c.C.fd_close(child.to_i32()) }
+            .Err("cannot make a socket: ${gasho.tn.os_error(ours)}")
+        } else {
+            .Ok((ours.to_i32(), child.to_i32()))
+        }
+    }
+    let _ = try std.sys.Fs.remove_tree(dir)
+    move result
+}
+
+priv fn watch_fd(mut l: gasho.rt.Loop<gasho.daemon.Event>, fd: i32) -> Pipe needs { std.sys.Poll, gasho.c.C } {
+    gasho.c.C.fd_nonblock(fd, 1u8)
+    let token = gasho.rt.token(mut l)
+    let owned = std.os.from_raw(fd)
+    let _ = gasho.rt.watch(mut l, token, owned.borrow())
+    let _ = std.os.into_raw(move owned)
+    Pipe { fd: fd, token: token, rx: std.bytes.Bytes.new() }
+}
+
+priv fn close_fd(mut l: gasho.rt.Loop<gasho.daemon.Event>, fd: i32) needs { std.sys.Poll, gasho.c.C } {
+    if fd < 0 { return }
+    let owned = std.os.from_raw(fd)
+    gasho.rt.unwatch(mut l, owned.borrow())
+    let _ = std.os.into_raw(move owned)
+    gasho.c.C.fd_close(fd)
+}
+
+fn spawn_node(mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, plugin: str, hash: str, code: str) -> Result<Proc, str> needs { std.sys.Poll, std.sys.Fs, std.sys.Process, gasho.c.C, std.mem.Arena } {
+    let node = match find_node() { .Some(n) => n, .None => { return .Err(NO_NODE.clone()) } }
+    let (ours, theirs) = socket_pair(serial)?
+    let out = gasho.c.C.pipe()
+    let err = gasho.c.C.pipe()
+    let out_read = (out & 0xffffffff).to_i32()
+    let out_write = (out >> 32).to_i32()
+    let err_read = (err & 0xffffffff).to_i32()
+    let err_write = (err >> 32).to_i32()
+    let env = gasho.proc.with_env(gasho.c.environment(), ["GASHO_PLUGIN=$plugin"])
+    // The child is given the socket as its standard input; the shell moves it to the descriptor 3.
+    let args: Vec<str> = ["/bin/sh".clone(), "-c".clone(), "exec 3<&0 0</dev/null; exec \"$$0\" \"$$@\"".clone(), node.clone(), MAX_OLD_SPACE.clone(), code.clone()]
+    let spec = gasho.tn.Spec { cwd: "".clone(), failed: "".clone(), paths: ["/bin/sh".clone()], args: move args, env: move env }
+    let pid: i64 = match try spec.encode() {
+        .Ok(bytes) => gasho.c.C.spawn(bytes, theirs, out_write, err_write, 0u8)
+        .Err(_) => -22i64
+    }
+    gasho.c.C.fd_close(theirs)
+    gasho.c.C.fd_close(out_write)
+    gasho.c.C.fd_close(err_write)
+    if pid < 0 {
+        gasho.c.C.fd_close(ours)
+        gasho.c.C.fd_close(out_read)
+        gasho.c.C.fd_close(err_read)
+        return .Err("$node: ${gasho.tn.os_error(pid)}")
+    }
+    let socket = watch_fd(mut l, ours)
+    let stdout = watch_fd(mut l, out_read)
+    let stderr = watch_fd(mut l, err_read)
+    .Ok(Proc { serial: serial, plugin: plugin.clone(), hash: hash.clone(), pid: pid.to_i32(), socket: move socket, out: move stdout, err: move stderr, tx: std.bytes.Bytes.new(), next_id: 1i64, pending: Vec.new(), ready_told: false, heard: false, exit_status: .None, stage: 0u8, retiring: false })
+}
+
+fn close_proc(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, at: u64) needs { std.sys.Poll, gasho.c.C } {
+    close_fd(mut l, d.plugins.procs[at].socket.fd)
+    close_fd(mut l, d.plugins.procs[at].out.fd)
+    close_fd(mut l, d.plugins.procs[at].err.fd)
+    let _ = try d.plugins.procs.remove(at)
+}
+
+// ---- writing --------------------------------------------------------------------------------------------------------
+
+priv fn flush(mut d: gasho.daemon.Daemon, at: u64) needs { gasho.c.C } {
+    let fd = d.plugins.procs[at].socket.fd
+    while fd >= 0 && d.plugins.procs[at].tx.len() > 0 {
+        let n = gasho.c.C.fd_write(fd, d.plugins.procs[at].tx.view_of())
+        if n <= 0 { break }
+        let len = d.plugins.procs[at].tx.len()
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(d.plugins.procs[at].tx.view_of()[n.to_u64()..len])
+        d.plugins.procs[at].tx = move rest
+    }
+}
+
+fn send_value(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, v: gasho.json.Value) needs { std.sys.Poll, gasho.c.C } {
+    let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
+    if d.plugins.procs[at].exit_status.is_some() { return }
+    let line = "${gasho.json.write(v)}\n"
+    d.plugins.procs[at].tx.push_str(line)
+    flush(mut d, at)
+}
+
+fn send_to(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, m: gasho.proto.ToHost) needs { std.sys.Poll, gasho.c.C } {
+    send_value(mut d, mut l, serial, gasho.proto.ToHost.write(m))
+}
+
+fn call(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, move who: Who, method: str, move params: Option<gasho.json.Value>, move session: Option<gasho.proto.SessionWire>, move settings: Map<str, gasho.json.Value>, timeout_ms: u64, write: bool, hook: bool) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let at = match proc_of(d.plugins, serial) {
+        .Some(a) => a
+        .None => {
+            answer(mut d, mut l, "", move who, .Err((NOT_RUNNING.clone(), true)))
+            return
+        }
+    }
+    if d.plugins.procs[at].exit_status.is_some() {
+        let plugin = d.plugins.procs[at].plugin.clone()
+        answer(mut d, mut l, plugin, move who, .Err((NOT_RUNNING.clone(), true)))
+        return
+    }
+    let id = d.plugins.procs[at].next_id
+    d.plugins.procs[at].next_id += 1
+    d.plugins.procs[at].pending.push(Pend { id: id, write: write, who: move who })
+    let given = params.is_some()
+    let hooked: Option<gasho.proto.ToHostHook> = if hook { .Some(.SessionStop) } else { .None }
+    let sent: gasho.json.Value = match move params { .Some(p) => move p, .None => .Null }
+    let m = gasho.proto.ToHost.Call(gasho.proto.ToHostCall { hook: move hooked, id: id, method: method.clone(), params: move sent, session: move session, settings: move settings })
+    let v = gasho.proto.ToHost.write(m)
+    if !given { v.remove_key("params") }
+    send_value(mut d, mut l, serial, v)
+    gasho.rt.after(mut l, "plugins.call", "$serial:$id", timeout_ms, 0u64)
+}
+
+priv fn take_pending(mut d: gasho.daemon.Daemon, at: u64, id: i64) -> Option<Pend> {
+    for i in 0..d.plugins.procs[at].pending.len() {
+        if d.plugins.procs[at].pending[i].id == id {
+            return match try d.plugins.procs[at].pending.remove(i) { .Ok(p) => .Some(move p), .Err(_) => .None }
+        }
+    }
+    .None
+}
+
+/// A call of `serial` ended: its place is free.
+priv fn call_over(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, move p: Pend, move result: Result<Option<gasho.json.Value>, (str, bool)>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, gasho.c.C, std.mem.Arena } {
+    let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
+    let plugin = d.plugins.procs[at].plugin.clone()
+    gasho.rt.cancel(mut l, "plugins.call", "$serial:${p.id}")
+    let counted = match p.who {
+        .Request { request_id: _, method: _ } => true
+        .SessionStop { stop: _, index: _ } => false
+    }
+    answer(mut d, mut l, plugin, move p.who, move result)
+    if slot_of(d.plugins, plugin) is .Some(s) && d.plugins.slots[s].running_proc == .Some(serial) && counted && d.plugins.slots[s].calls > 0 {
+        d.plugins.slots[s].calls -= 1
+    }
+    if proc_of(d.plugins, serial) is .Some(k) && d.plugins.procs[k].retiring && d.plugins.procs[k].pending.is_empty() {
+        stop_proc(mut d, mut l, serial)
+    }
+    pump(mut d, mut l, plugin)
+}
+
+// ---- reading --------------------------------------------------------------------------------------------------------
+
+/// Reads what is there of one descriptor. True at its end.
+priv fn read_pipe(fd: i32, mut rx: std.bytes.Bytes) -> bool needs { gasho.c.C } {
+    let chunk: Vec<u8> = []
+    for _ in 0..65536 { chunk.push(0u8) }
+    let rounds: u64 = 0
+    while rounds < 64 {
+        let n = gasho.c.C.fd_read(fd, mut chunk)
+        if n == 0 { return true }
+        if n < 0 { return n != -11i64 && n != -4i64 }
+        rx.push_bytes(chunk[0..n.to_u64()])
+        rounds += 1
+    }
+    false
+}
+
+/// The complete lines of `rx`, taken out of it.
+priv fn take_lines(mut rx: std.bytes.Bytes) -> Vec<str> {
+    let out: Vec<str> = []
+    let len = rx.len()
+    let from: u64 = 0
+    for i in 0..len {
+        if rx.view_of()[i] == '\n' {
+            out.push(std.text.from_utf8_lossy(rx.view_of()[from..i]))
+            from = i + 1
+        }
+    }
+    if from > 0 {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(rx.view_of()[from..len])
+        rx = move rest
+    }
+    move out
+}
+
+priv fn log_lines(plugin: str, lines: Vec<str>) needs { std.sys.Stdio, std.sys.Clock } {
+    for line in lines {
+        let l: str = line.clone()
+        if !gasho.js.trim(l).is_empty() { log("plugin $plugin: $l") }
+    }
+}
+
+/// A descriptor of a part can be read. True when `token` was one of theirs.
+pub fn on_fd(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, token: u64) -> bool needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    for i in 0..d.plugins.procs.len() {
+        let serial = d.plugins.procs[i].serial
+        if d.plugins.procs[i].socket.token == token {
+            read_socket(mut d, mut l, serial)
+            return true
+        }
+        let out = d.plugins.procs[i].out.token == token
+        if out || d.plugins.procs[i].err.token == token {
+            read_output(mut d, mut l, serial, out)
+            return true
+        }
+    }
+    false
+}
+
+priv fn read_output(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, out: bool) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
+    let fd = if out { d.plugins.procs[at].out.fd } else { d.plugins.procs[at].err.fd }
+    if fd < 0 { return }
+    let ended = if out { read_pipe(fd, mut d.plugins.procs[at].out.rx) } else { read_pipe(fd, mut d.plugins.procs[at].err.rx) }
+    let lines = if out { take_lines(mut d.plugins.procs[at].out.rx) } else { take_lines(mut d.plugins.procs[at].err.rx) }
+    let plugin = d.plugins.procs[at].plugin.clone()
+    log_lines(plugin, lines)
+    if ended {
+        close_fd(mut l, fd)
+        if out { d.plugins.procs[at].out.fd = -1i32 } else { d.plugins.procs[at].err.fd = -1i32 }
+    }
+}
+
+priv fn read_socket(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
+    let fd = d.plugins.procs[at].socket.fd
+    if fd < 0 { return }
+    let ended = read_pipe(fd, mut d.plugins.procs[at].socket.rx)
+    let lines = take_lines(mut d.plugins.procs[at].socket.rx)
+    if ended {
+        close_fd(mut l, fd)
+        d.plugins.procs[at].socket.fd = -1i32
+    }
+    for line in lines { receive(mut d, mut l, serial, line) }
+}
+
+priv fn receive(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, line: str) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
+    d.plugins.procs[at].heard = true
+    let m = match gasho.github.from_host(line) { .Some(m) => move m, .None => { return } }
+    match move m {
+        .Ready => settled(mut d, mut l, serial, .None)
+        .Failed(f) => settled(mut d, mut l, serial, .Some(f.error.clone()))
+        .Result(r) => {
+            let p = match take_pending(mut d, at, r.id) { .Some(p) => move p, .None => { return } }
+            let result: Result<Option<gasho.json.Value>, (str, bool)> = if r.ok {
+                .Ok(r.data.clone())
+            } else {
+                .Err((r.error.clone() ?? "".clone(), r.user == .Some(true)))
+            }
+            call_over(mut d, mut l, serial, move p, move result)
+        }
+        .Github(g) => gh(mut d, mut l, serial, g)
+        .Event(e) => {
+            let n = gasho.js.utf16_len(e.topic)
+            if n > 0 && n <= 100 { part_event(mut d, mut l, serial, e.topic, e.data.clone(), e.retain) }
+        }
+        // unported: ctx.runs (plugin_runs.rs): told at once that the agent did not run.
+        .Run(r) => send_to(mut d, mut l, serial, gasho.proto.ToHost.RunExit(gasho.proto.ToHostRunExit { error: .Some(RUNS_UNPORTED.clone()), id: r.id }))
+        _ => {}
+    }
+}
+
+// ---- ctx.github -----------------------------------------------------------------------------------------------------
+
+struct GhJob {
+    post: gasho.rt.Post<gasho.daemon.Event>
+    gh: str
+    key: str
+    serial: u64
+    write: bool
+    args: Vec<str>
+    timeout_ms: u64
+    max_buffer: u64
+}
+
+priv fn gh_lost(move job: GhJob) {
+    let GhJob { post, gh: _, key: _, serial: _, write: _, args: _, timeout_ms: _, max_buffer: _ } = move job
+    gasho.rt.done(move post)
+}
+
+priv fn gh_thread(move job: GhJob) needs { std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let GhJob { post, gh, key, serial, write, args, timeout_ms, max_buffer } = move job
+    let event: Event = provide { std.mem.Arena } {
+        match gasho.github.exec(gh, args, timeout_ms, max_buffer) {
+            .Ok(o) => Event.Gh { key: key.clone(), serial: serial, write: write, code: .None, number: .None, killed: .None, message: .None, stdout: o.stdout.clone(), stderr: o.stderr.clone() }
+            .Err(e) => {
+                let code: Option<str> = match e.code { .Some(c) => match c { .Name(s) => .Some(s.clone()), .Number(_) => .None }, .None => .None }
+                let number: Option<i64> = match e.code { .Some(c) => match c { .Number(n) => .Some(n), .Name(_) => .None }, .None => .None }
+                Event.Gh { key: key.clone(), serial: serial, write: write, code: move code, number: number, killed: e.killed, message: .Some(e.message.clone()), stdout: e.stdout.clone(), stderr: e.stderr.clone() }
+            }
+        }
+    }
+    let _ = gasho.rt.send(post, gasho.daemon.Event.Plugins(move event), { move e => let _ = e })
+    gasho.rt.done(move post)
+}
+
+priv fn run_gh(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, key: str, serial: u64, write: bool, args: Vec<str>, limits: gasho.github.Limits) needs { std.sys.Threads, std.sys.Process, std.sys.Clock, gasho.c.C } {
+    let job = GhJob { post: gasho.rt.post(l), gh: d.cfg.gh_bin.clone(), key: key.clone(), serial: serial, write: write, args: args.clone(), timeout_ms: limits.timeout_ms, max_buffer: limits.max_buffer }
+    if !gasho.rt.spawn(mut l, move job, gh_thread, gh_lost) { d.hub.notes.push("could not start a thread for a plugin's gh") }
+}
+
+priv fn gh_result(id: i64, ok: bool, stdout: str, stderr: str, move error: Option<str>, move code: Option<gasho.proto.ToHostCode>, killed: Option<bool>, user: bool) -> gasho.proto.ToHost {
+    let for_person: Option<bool> = if user { .Some(true) } else { .None }
+    gasho.proto.ToHost.GithubResult(gasho.proto.ToHostGithubResult { code: move code, error: move error, id: id, killed: killed, ok: ok, stderr: stderr.clone(), stdout: stdout.clone(), user: move for_person })
+}
+
+priv fn gh(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64, g: gasho.proto.FromHostGithub) needs { std.sys.Poll, std.sys.Clock, std.sys.Threads, std.sys.Process, gasho.c.C } {
+    let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
+    let allowed = false
+    match g.call {
+        .Some(c) => {
+            for p in d.plugins.procs[at].pending {
+                if p.id == c && p.write { allowed = true }
+            }
+        }
+        .None => {}
+    }
+    if g.write && !allowed {
+        send_to(mut d, mut l, serial, gh_result(g.id, false, "", "", .Some(READ_ONLY.clone()), .None, .None, true))
+        return
+    }
+    let ask = gasho.github.ask_of(g)
+    if g.write {
+        match gasho.github.write_repo(ask) {
+            .Ok(repo) => {
+                let limits = gasho.github.limits_of(ask)
+                let n = next_serial(mut d)
+                d.plugins.gh_waits.push(GhWait { key: "w$n", proc: serial, id: g.id, write_repo: .Some(repo.clone()) })
+                run_gh(mut d, mut l, "w$n", n, true, ask.args, limits)
+            }
+            .Err(e) => send_to(mut d, mut l, serial, gh_result(g.id, false, e.stdout, e.stderr, .Some(e.message.clone()), .None, e.killed, false))
+        }
+        return
+    }
+    let now = gasho.time.now_ms()
+    match gasho.github.read(mut d.plugins.gh, ask, now) {
+        .Hit { answer } => send_to(mut d, mut l, serial, gh_result(g.id, true, answer.stdout, answer.stderr, .None, .None, .None, false))
+        .Wait { serial: flight } => d.plugins.gh_waits.push(GhWait { key: "r$flight", proc: serial, id: g.id, write_repo: .None })
+        .Run { serial: flight, args, limits } => {
+            d.plugins.gh_waits.push(GhWait { key: "r$flight", proc: serial, id: g.id, write_repo: .None })
+            run_gh(mut d, mut l, "r$flight", flight, false, args, limits)
+        }
+    }
+}
+
+fn gh_done(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, key: str, serial: u64, write: bool, move code: Option<str>, number: Option<i64>, killed: Option<bool>, move message: Option<str>, stdout: str, stderr: str) needs { std.sys.Poll, std.sys.Clock, gasho.c.C } {
+    let ok = message.is_none()
+    if !write {
+        let answer: Result<gasho.github.ExecOutput, gasho.github.ExecError> = match message {
+            .None => .Ok(gasho.github.ExecOutput { stdout: stdout.clone(), stderr: stderr.clone() })
+            .Some(m) => .Err(gasho.github.plain_error(m))
+        }
+        gasho.github.finished(mut d.plugins.gh, serial, answer, gasho.time.now_ms())
+    }
+    let i: u64 = 0
+    while i < d.plugins.gh_waits.len() {
+        if d.plugins.gh_waits[i].key != key {
+            i += 1
+            continue
+        }
+        let w = match try d.plugins.gh_waits.remove(i) { .Ok(w) => move w, .Err(_) => { return } }
+        if w.write_repo is .Some(repo) { gasho.github.written(mut d.plugins.gh, repo) }
+        let told: Option<gasho.proto.ToHostCode> = match code {
+            .Some(s) => .Some(.V1(s.clone()))
+            .None => match number { .Some(n) => .Some(.V0(n)), .None => .None }
+        }
+        send_to(mut d, mut l, w.proc, gh_result(w.id, ok, stdout, stderr, message.clone(), move told, killed, false))
+    }
+}
+
+// ---- stopping -------------------------------------------------------------------------------------------------------
+
+/// Tells the process to stop; SIGTERM and then SIGKILL follow when it does not.
+fn stop_proc(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64) needs { std.sys.Poll, std.sys.Clock, gasho.c.C } {
+    let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
+    if d.plugins.procs[at].stage != 0u8 || d.plugins.procs[at].exit_status.is_some() { return }
+    d.plugins.procs[at].stage = 1u8
+    send_to(mut d, mut l, serial, .Stop)
+    gasho.rt.after(mut l, "plugins.stop", "$serial", STOP_MS, 0u64)
+}
+
+/// Stops it once the calls it runs are done.
+fn retire(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, serial: u64) needs { std.sys.Poll, std.sys.Clock, gasho.c.C } {
+    let at = match proc_of(d.plugins, serial) { .Some(a) => a, .None => { return } }
+    if d.plugins.procs[at].pending.is_empty() {
+        stop_proc(mut d, mut l, serial)
+        return
+    }
+    d.plugins.procs[at].retiring = true
+    gasho.rt.after(mut l, "plugins.drain", "$serial", DRAIN_MS, 0u64)
+}
+
+/// Looks for the processes that ended, while there are any.
+fn watch_reap(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Clock } {
+    if d.plugins.reaping { return }
+    d.plugins.reaping = true
+    gasho.rt.after(mut l, "plugins.reap", "", REAP_MS, 0u64)
+}
+
+priv fn reap(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    d.plugins.reaping = false
+    let done: Vec<(u64, i64)> = []
+    for i in 0..d.plugins.procs.len() {
+        let status = gasho.c.C.waitpid(d.plugins.procs[i].pid, 0u8)
+        if status != -2i64 { done.push((d.plugins.procs[i].serial, status)) }
+    }
+    for x in done {
+        let (serial, status) = x
+        // What it said before it ended comes first.
+        read_output(mut d, mut l, serial, true)
+        read_output(mut d, mut l, serial, false)
+        read_socket(mut d, mut l, serial)
+        if proc_of(d.plugins, serial) is .Some(at) { d.plugins.procs[at].exit_status = .Some(status) }
+        // A signal gives no exit code.
+        let code: Option<i64> = if status >= 0i64 && status < 65536i64 { .Some(status) } else { .None }
+        ended(mut d, mut l, serial, code)
+    }
+    for i in 0..d.plugins.procs.len() { flush(mut d, i) }
+    if !d.plugins.procs.is_empty() { watch_reap(mut d, mut l) }
+}
+
+fn on_process_timer(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>, name: str, arg: str) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Threads, std.sys.Random, gasho.c.C, std.mem.Arena } {
+    if name == "plugins.reap" {
+        reap(mut d, mut l)
+        return
+    }
+    if name == "plugins.call" {
+        for i in 0..d.plugins.procs.len() {
+            let serial = d.plugins.procs[i].serial
+            for k in 0..d.plugins.procs[i].pending.len() {
+                let id = d.plugins.procs[i].pending[k].id
+                if "$serial:$id" != arg { continue }
+                let p = match take_pending(mut d, i, id) { .Some(p) => move p, .None => { return } }
+                send_to(mut d, mut l, serial, gasho.proto.ToHost.Abort(gasho.proto.ToHostAbort { id: id }))
+                call_over(mut d, mut l, serial, move p, .Err((NO_ANSWER.clone(), true)))
+                return
+            }
+        }
+        return
+    }
+    for i in 0..d.plugins.procs.len() {
+        let serial = d.plugins.procs[i].serial
+        if "$serial" != arg { continue }
+        if name == "plugins.ready" {
+            settled(mut d, mut l, serial, .Some("${READY_MS / 1000}秒たっても動き始めませんでした。"))
+        } else if name == "plugins.drain" {
+            stop_proc(mut d, mut l, serial)
+        } else if name == "plugins.stop" {
+            let stage = d.plugins.procs[i].stage
+            if stage == 1u8 {
+                let _ = gasho.c.C.kill(d.plugins.procs[i].pid, 15i32)
+                d.plugins.procs[i].stage = 2u8
+                gasho.rt.after(mut l, "plugins.stop", arg, STOP_MS, 0u64)
+            } else if stage == 2u8 {
+                let _ = gasho.c.C.kill(d.plugins.procs[i].pid, 9i32)
+                d.plugins.procs[i].stage = 3u8
+            }
+        }
+        return
+    }
+}
+
+/// Before gasho-daemon ends: every part is told to stop and waited for, then killed.
+pub fn stop_all(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>) needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, gasho.c.C } {
+    d.plugins.closed = true
+    let serials: Vec<u64> = []
+    for p in d.plugins.procs { serials.push(p.serial) }
+    for n in serials { send_to(mut d, mut l, n, .Stop) }
+    for signal in [0i32, 15i32, 9i32] {
+        if signal != 0i32 {
+            for p in d.plugins.procs {
+                if p.exit_status.is_none() { let _ = gasho.c.C.kill(p.pid, signal) }
+            }
+        }
+        let until = std.sys.Clock.now() + STOP_MS * 1000000
+        loop {
+            let left = false
+            for i in 0..d.plugins.procs.len() {
+                if d.plugins.procs[i].exit_status.is_some() { continue }
+                read_output(mut d, mut l, d.plugins.procs[i].serial, true)
+                read_output(mut d, mut l, d.plugins.procs[i].serial, false)
+                flush(mut d, i)
+                let status = gasho.c.C.waitpid(d.plugins.procs[i].pid, 0u8)
+                if status == -2i64 { left = true } else { d.plugins.procs[i].exit_status = .Some(status) }
+            }
+            if !left { return }
+            if std.sys.Clock.now() >= until { break }
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+    }
+}

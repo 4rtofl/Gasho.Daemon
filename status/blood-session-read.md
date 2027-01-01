@@ -17,7 +17,7 @@ SPDX-License-Identifier: MPL-2.0
 - `sh build.sh release`：通り
 - Rust の試験：299 件すべてを `status/tests-session-read.tsv` に記録した。表の行は土台から引き継いだ分を含めて 303（ported 253、unported 47、skipped 3）。`ported` のうち一部は、打ち込みや `managed.json` の保存を確かめていない（3 列目に書いた）
 - 突き合わせ：関わる 54 場面を流し、そのまま通るのは 2。残りの差の多くは、ほかの作業の部分による
-  - `plugin.status`（プラグイン）、`scheduledMessages`（起動）、capabilities の `accounts` と `claude auth status`（アカウント）
+  - `plugin.status`（移した。`wasmApi` と component の状態だけ未移植）、`scheduledMessages`（起動）、capabilities の `accounts` と `claude auth status`（アカウント）
   - `session.launch`・`session.fork` が要る場面（起動）
   - hooks/50 は `hooks print`（導入と更新）、skills/17 は worktree の判定（git）
   - 起動の担当が入ったら、もう一度流して確かめる
@@ -36,7 +36,7 @@ SPDX-License-Identifier: MPL-2.0
 | git・GitHub・ファイル | `repos.rs`、worktree と GitHub の判定。`dir.get`・`file.get`・`media.get`・git graph・`github.refs`・`file.write` は土台の分担どおり `files.blood` が持つ |
 | アカウント・自動処理 | アカウントごとの環境・使用量・モデル一覧、capabilities の `accounts`・`modelCatalog`・`update`、`automations` |
 | Codex・ACP・Antigravity | 一覧、ページ、過去の会話、使用量 |
-| プラグイン・画面・オーケストレーション | `plugin.status`、Stop の問い合わせ、返答のカード、screen・browser・subtask・reroute |
+| プラグイン・画面・オーケストレーション | 返答のカード、wasm の component の `plugin.status` と Stop の問い合わせ（daemon.js の分は移した）、screen・browser・subtask・reroute |
 
 `managed.json` を読む処理が無いので、起動の担当が `d.sessions.managed` を埋めるまで、Gasho が起動したセッションの題・トークン・`session.list` は空になる。
 

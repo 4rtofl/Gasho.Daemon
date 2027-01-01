@@ -146,11 +146,15 @@ pub fn run(move cfg: gasho.config.DaemonConfig) -> u8 needs { std.sys.Net, std.s
                 gasho.daemon.on_control_socket(mut control, mut l, mut state.daemon, token)
                 gasho.daemon.shells.on_fd(mut state.daemon, mut l, token)
                 gasho.daemon.sessions.on_fd(mut state.daemon, mut l, token)
+                let _ = gasho.daemon.plugins.on_fd(mut state.daemon, mut l, token)
             }
         }
+        gasho.daemon.plugins.tell_folders(mut state.daemon, mut l)
         gasho.daemon.flush_replies(mut hooks, mut control, mut l, mut state.daemon)
         link.flush(mut state.daemon.hub)
     }
+    // The plugins' daemon parts run their `stop` before this process ends.
+    gasho.daemon.plugins.stop_all(mut state.daemon, mut l)
     link.flush(mut state.daemon.hub)
     // As the Rust version (std::process::exit): the connection's thread may be waiting for a server that does not
     // answer, and is not waited for. What follows releases the rest and is never reached.

@@ -1,0 +1,265 @@
+// SPDX-FileCopyrightText: 2026 4rtofl
+//
+// SPDX-License-Identifier: MPL-2.0
+
+namespace gasho.plugins
+
+priv fn repo_write(path: str, text: str) needs { std.sys.Fs } {
+    let b = std.bytes.of_str(path)
+    let i = b.len()
+    while i > 0 && b[i - 1] != '/' { i -= 1 }
+    let _ = try std.sys.Fs.make_dir_all(path[0..i - 1].clone())
+    let _ = try std.sys.write_text(path, text)
+}
+
+/// A git folder, as `git init` makes one.
+priv fn repo_git_folder(git: str) needs { std.sys.Fs } {
+    repo_write("$git/HEAD", "ref: refs/heads/main\n")
+    let _ = try std.sys.Fs.make_dir_all("$git/objects")
+}
+
+/// A home folder with a repository `repo` (a worktree and a submodule of it beside it, their git folders in its own),
+/// and a file outside of it.
+priv fn repo_make_home(home: str) needs { std.sys.Fs } {
+    let repo = "$home/repo"
+    repo_git_folder("$repo/.git")
+    repo_write("$repo/src/a.txt", "こんにちは")
+    let of_worktree = "$repo/.git/worktrees/w"
+    repo_write("$of_worktree/HEAD", "ref: refs/heads/w\n")
+    repo_write("$of_worktree/commondir", "../..\n")
+    repo_write("$home/w/.git", "gitdir: $of_worktree\n")
+    repo_write("$home/w/b.txt", "worktree")
+    repo_git_folder("$repo/.git/modules/m")
+    repo_write("$repo/m/.git", "gitdir: ../.git/modules/m\n")
+    repo_write("$repo/m/c.txt", "submodule")
+    repo_write("$home/secret.txt", "secret")
+    repo_write("$home/private/key", "key")
+}
+
+priv fn repo_read_ok(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+    match f.read_text(p) {
+        .Ok(t) => t
+        .Err(e) => "error: $e"
+    }
+}
+
+priv fn repo_read_err(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+    match f.read_text(p) {
+        .Ok(_) => "read".clone()
+        .Err(e) => e
+    }
+}
+
+priv fn repo_folder_err(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+    match f.read_folder(p) {
+        .Ok(_) => "read".clone()
+        .Err(e) => e
+    }
+}
+
+priv fn repo_real_of(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+    match f.real_path(p) {
+        .Ok(t) => t
+        .Err(e) => e
+    }
+}
+
+/// The kind told of `p`; "none" where nothing is; else the words of the refusal.
+priv fn repo_told(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+    match f.stat(p) {
+        .Ok(found) => match found {
+            .Some(i) => match i.kind {
+                .File => "file".clone()
+                .Folder => "folder".clone()
+                .Link => "link".clone()
+                .Other => "other".clone()
+            }
+            .None => "none".clone()
+        }
+        .Err(e) => e
+    }
+}
+
+priv fn repo_stamp(f: RepoFiles, p: str) -> str needs { std.sys.Fs } {
+    match f.stat(p) {
+        .Ok(found) => match found { .Some(i) => i.stamp.clone(), .None => "".clone() }
+        .Err(e) => e
+    }
+}
+
+/// That `p` is refused in every way, with words that say nothing of it.
+priv fn repo_refused(f: RepoFiles, p: str) -> bool needs { std.sys.Fs } {
+    repo_read_err(f, p) == FILES_OUTSIDE && repo_folder_err(f, p) == FILES_OUTSIDE && repo_real_of(f, p) == FILES_OUTSIDE
+}
+
+// Rust: the_files_of_a_repository_a_worktree_a_submodule_and_their_git_folders_are_read
+test "the files of a repository, a worktree, a submodule and their git folders are read" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-files-")?
+        defer dir.close() catch { _ => {} }
+        let home = "${gasho.fsx.canonical(dir.path())?}/home"
+        repo_make_home(home)
+        let f = repo_files(home)
+        let paths: Vec<str> = ["repo/src/a.txt", "w/b.txt", "repo/m/c.txt", "repo/.git/HEAD", "repo/.git/worktrees/w/HEAD", "repo/.git/modules/m/HEAD"]
+        let texts: Vec<str> = ["こんにちは", "worktree", "submodule", "ref: refs/heads/main\n", "ref: refs/heads/w\n", "ref: refs/heads/main\n"]
+        for i in 0..paths.len() {
+            let p = "$home/${paths[i]}"
+            assert repo_read_ok(f, p) == texts[i]
+            match f.stat(p) {
+                .Ok(found) => match found {
+                    .Some(info) => {
+                        assert info.kind == .File
+                        assert info.size == texts[i].len()
+                        assert info.modified > 1600000000000
+                    }
+                    .None => assert false
+                }
+                .Err(_) => assert false
+            }
+        }
+        match f.read_folder("$home/repo") {
+            .Ok(items) => {
+                assert items.len() == 3
+                assert items[0].name == ".git" && items[0].kind == .Folder
+                assert items[1].name == "m" && items[1].kind == .Folder
+                assert items[2].name == "src" && items[2].kind == .Folder
+            }
+            .Err(_) => assert false
+        }
+        assert repo_told(f, "$home/repo") == "folder"
+        // ".." is followed as the system follows it.
+        assert repo_real_of(f, "$home/repo/src/../m/c.txt") == "$home/repo/m/c.txt"
+    }
+}
+
+// Rust: nothing_is_told_of_the_files_outside_but_whether_they_are_there
+test "nothing is told of the files outside but whether they are there" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-files-")?
+        defer dir.close() catch { _ => {} }
+        let home = "${gasho.fsx.canonical(dir.path())?}/home"
+        repo_make_home(home)
+        let f = repo_files(home)
+        let outside: Vec<str> = ["secret.txt", "private", "private/key", "repo/../secret.txt", "."]
+        for p in outside {
+            assert repo_refused(f, "$home/$p")
+            assert repo_told(f, "$home/$p") == FILES_OUTSIDE
+        }
+        // Where nothing is: none, in a repository or not.
+        let absent: Vec<str> = ["none", "private/none/x", "repo/none", "repo/src/a.txt/x"]
+        for p in absent {
+            assert repo_told(f, "$home/$p") == "none"
+            assert repo_read_err(f, "$home/$p") == FILES_NOTHING
+        }
+        assert repo_read_err(f, "repo/src/a.txt") == FILES_NOT_ABSOLUTE
+        assert repo_told(f, "") == FILES_NOT_ABSOLUTE
+    }
+}
+
+// Rust: a_link_that_leads_out_of_the_repository_is_refused_and_told_as_a_link
+test "a link that leads out of the repository is refused and told as a link" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-files-")?
+        defer dir.close() catch { _ => {} }
+        let home = "${gasho.fsx.canonical(dir.path())?}/home"
+        repo_make_home(home)
+        let f = repo_files(home)
+        std.os.symlink("$home/secret.txt", "$home/repo/out")?
+        std.os.symlink("$home/private", "$home/repo/out-folder")?
+        std.os.symlink("src/a.txt", "$home/repo/in")?
+        std.os.symlink("$home/repo", "$home/to-repo")?
+        std.os.symlink("nowhere", "$home/repo/broken")?
+        assert repo_refused(f, "$home/repo/out")
+        assert repo_refused(f, "$home/repo/out-folder")
+        assert repo_refused(f, "$home/repo/out-folder/key")
+        assert repo_told(f, "$home/repo/out-folder/key") == FILES_OUTSIDE
+        // The link itself is in the repository.
+        let links: Vec<str> = ["repo/out", "repo/out-folder", "repo/in", "repo/broken"]
+        for p in links { assert repo_told(f, "$home/$p") == "link" }
+        assert repo_read_ok(f, "$home/repo/in") == "こんにちは"
+        assert repo_real_of(f, "$home/repo/in") == "$home/repo/src/a.txt"
+        // From outside into it: what it leads to counts, but the link itself is outside.
+        assert repo_read_ok(f, "$home/to-repo/src/a.txt") == "こんにちは"
+        assert repo_told(f, "$home/to-repo") == FILES_OUTSIDE
+    }
+}
+
+// Rust: a_repository_as_wide_as_the_home_folder_gives_only_its_git_folder
+test "a repository as wide as the home folder gives only its git folder" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-files-")?
+        defer dir.close() catch { _ => {} }
+        let top = gasho.fsx.canonical(dir.path())?
+        let home = "$top/home"
+        repo_make_home(home)
+        let f = repo_files(home)
+        repo_git_folder("$home/.git")
+        assert repo_refused(f, "$home/secret.txt")
+        assert repo_refused(f, "$home/private/key")
+        assert repo_read_ok(f, "$home/.git/HEAD") == "ref: refs/heads/main\n"
+        assert repo_read_ok(f, "$home/repo/src/a.txt") == "こんにちは"
+        // One above it.
+        repo_git_folder("$top/.git")
+        assert repo_refused(f, "$home/secret.txt")
+    }
+}
+
+// Rust: a_folder_named_git_that_is_no_git_folder_makes_no_repository
+test "a folder named .git that is no git folder makes no repository" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-files-")?
+        defer dir.close() catch { _ => {} }
+        let home = "${gasho.fsx.canonical(dir.path())?}/home"
+        repo_make_home(home)
+        let f = repo_files(home)
+        std.sys.Fs.make_dir_all("$home/private/.git")?
+        assert repo_refused(f, "$home/private/key")
+        let _ = try std.sys.Fs.remove_tree("$home/private/.git")
+        repo_write("$home/private/.git", "not a git file")
+        assert repo_refused(f, "$home/private/key")
+    }
+}
+
+// Rust: a_file_larger_than_1_mb_and_what_is_no_file_are_not_read
+test "a file larger than 1 MB and what is no file are not read" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-files-")?
+        defer dir.close() catch { _ => {} }
+        let home = "${gasho.fsx.canonical(dir.path())?}/home"
+        repo_make_home(home)
+        let f = repo_files(home)
+        let most = "a".clone()
+        for _ in 0..20 { most = "$most$most" }
+        repo_write("$home/repo/most", most)
+        repo_write("$home/repo/more", "${most}a")
+        assert repo_read_ok(f, "$home/repo/most").len() == 1048576
+        assert repo_read_err(f, "$home/repo/more") == FILES_TOO_LARGE
+        assert repo_read_err(f, "$home/repo/src") == FILES_NOT_A_FILE
+        assert repo_folder_err(f, "$home/repo/most") == FILES_NOT_A_FOLDER
+        // One that would wait for a writer.
+        let made = try { gasho.proc.run("mkfifo".clone(), ["$home/repo/pipe"], gasho.proc.Run {})? }
+        assert made.is_ok()
+        assert repo_read_err(f, "$home/repo/pipe") == FILES_NOT_A_FILE
+        assert repo_told(f, "$home/repo/pipe") == "other"
+    }
+}
+
+// Rust: a_file_written_anew_or_replaced_has_another_stamp
+test "a file written anew or replaced has another stamp" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.os.Libc, gasho.c.C, std.mem.Arena } {
+        let dir = std.test.TempDir.new_in("/tmp", "gasho-files-")?
+        defer dir.close() catch { _ => {} }
+        let home = "${gasho.fsx.canonical(dir.path())?}/home"
+        repo_make_home(home)
+        let f = repo_files(home)
+        let p = "$home/repo/src/a.txt"
+        let first = repo_stamp(f, p)
+        assert repo_stamp(f, p) == first
+        repo_write(p, "another text")
+        let second = repo_stamp(f, p)
+        assert second != first
+        repo_write("$home/repo/new", "another text")
+        std.sys.Fs.rename("$home/repo/new", p)?
+        assert repo_stamp(f, p) != second
+    }
+}

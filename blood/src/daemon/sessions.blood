@@ -413,8 +413,8 @@ pub fn hook(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Event>
         automation_turn_ended(mut d, session_id, p)
         note_ended_turn(mut d, session_id, p)
     }
-    // unported: asking the plugins' daemon parts about a Stop (plugins)
-    let _ = d.relay.pass(mut d.hub, move ev, false)
+    let asks = gasho.daemon.plugins.hears_session_stop(d)
+    if d.relay.pass(mut d.hub, move ev, asks) { gasho.daemon.plugins.session_stop(mut d, mut l, session_id) }
     // Hooks often mean the status changed: the states are read again soon.
     schedule_states(mut d, mut l, .Some(session_id.clone()))
     let name = p.str_at("hook_event_name") ?? "".clone()

@@ -240,8 +240,9 @@ pub fn forget_stopped_turn(mut d: gasho.daemon.Daemon, session_id: str) {
     note_unported(mut d, "forget_stopped_turn (daemon/stopped.rs)")
 }
 
+/// The parts are told with the next turn of the loop: this is called where there is no loop at hand.
 pub fn plugins_folders_changed(mut d: gasho.daemon.Daemon) {
-    note_unported(mut d, "plugins.folders_changed")
+    d.plugins.folders_dirty = true
 }
 
 // ---- git, folders and repositories (the files' part) ------------------------------------------------------------
