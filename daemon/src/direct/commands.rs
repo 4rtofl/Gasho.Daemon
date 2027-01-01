@@ -19,9 +19,10 @@ const MAX_FILES: usize = 5;
 const MAX_FILES_BYTES: usize = 10 << 20;
 const MAX_WRITE_BYTES: usize = 1 << 20;
 
-/// The commands passed on to gasho-daemon. Not daemon.update (relay.rs says why) and the grants of Senjus' screens, of
-/// which a screen connected directly is told none.
-const COMMANDS: [&str; 44] = [
+/// The commands passed on to gasho-daemon. Not the grants of Senjus' screens, of which a screen connected directly is told
+/// none.
+const COMMANDS: [&str; 45] = [
+    "daemon.update",
     "session.launch",
     "session.input",
     "session.cancelInput",
@@ -256,6 +257,9 @@ pub fn check(kind: &str, cmd: &Value, request: &Value) -> Result<(), String> {
             cmd.get("name").map_or(Ok(()), folder_name)
         }
         "repo.register" | "repo.unregister" => folder(&cmd["path"]),
+        "daemon.update" if !cmd["version"].as_str().is_some_and(crate::install::is_version) => {
+            Err("版の指定が正しくありません。".into())
+        }
         "session.input" => input(cmd),
         "schedule.create" => input(cmd),
         "session.rename" => line(&cmd["name"], "名前", MAX_NAME).map(|_| ()),
@@ -396,6 +400,11 @@ pub fn summary(kind: &str, cmd: &Value, machine: &Value) -> String {
             text("name").into(),
         ],
         "repo.register" | "repo.unregister" => vec![cut(text("path"), 300)],
+        "daemon.update" => vec![
+            machine["daemonVersion"].as_str().unwrap_or("?").into(),
+            "→".into(),
+            text("version").into(),
+        ],
         "worktree.remove" => vec![
             cut(text("path"), 300),
             tag("branch"),

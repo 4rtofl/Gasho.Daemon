@@ -47,11 +47,25 @@ HTTP/1.1 と WebSocket で、gasho-hub と同じ形です（型は `protocol/sch
 | `GET /media/<マシン>/<セッション>?path=…` | 会話で送られたファイル |
 | `POST /api/direct/register` | gasho-hub に登録して引き継ぐ（`DirectRegisterRequest`・`DirectRegisterResponse`）。引き継いだときは、マシンの新しい ID（`machine`）と前の ID（`machineBefore`）も返し、画面のアプリが自分の覚えている ID を置き換える |
 
-次のものは、最初の版では使えません。頼まれたら、わけを添えて断ります。
+次のものは使えません。頼まれたら、わけを添えて断ります。
 
-- プラグイン、Senju、ターミナル
+- プラグイン、Senju
 - Web Push（画面が開いているあいだの通知は届く）
-- gasho-hub と gasho-daemon の更新
+- gasho-hub の更新
+
+### ターミナル
+
+`terminal.*` を、gasho-hub と同じ形と決まりで中継します（Gasho.Hub の `docs/terminal.md`、ここでは `direct/relay/terminals.rs`）。違うのは、プラグインの権限を確かめないことだけです。直接の通り道にはプラグインが無く、つなげるのは同じ利用者だけだからです。
+
+- 使えるかは、マシンの `canTerminal` で分かります。4rtofl/Gasho.Daemon#642 より前の gasho-daemon は、直接の通り道では送りません
+- ターミナルは、開いた画面のものです。ほかの画面からは打てず、出力も届きません。画面が切れると閉じますが、シェルは続き、もう一度開くと、前の画面から続けられます。gasho-daemon が起動し直しても同じです
+- 画面の書き残りが 8 MB を超えると、その端末の出力を捨て、減ってから描き直します
+- 操作の記録に残すのは、開く・閉じる・終えるだけです。打った文字は残しません
+
+### gasho-daemon の更新
+
+- 更新できるかと進み具合は、マシンの `update` で届きます。頼むのは `daemon.update` で、中身は gasho-hub につないでいるときと同じです（`self_update.rs`）。新しい版が起動しなければ、前の版に戻り、直接の通り道も開き直します
+- 最新の版は、`snapshot` の `latest` と `latest` で届きます（`direct/relay/latest.rs`）。画面がつながっているあいだだけ、更新の取り先（`GASHO_DAEMON_RELEASES`）の `latest.json` を 30 分ごとに読みます。`latest.check` で頼まれたときも読みますが、前から 15 秒たつまでは、前の答えを返します。`GASHO_LATEST_CHECK=off` なら読まず、`latest` も送りません
 
 ## 残すもの
 
