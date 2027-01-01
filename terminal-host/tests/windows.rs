@@ -77,7 +77,11 @@ impl Host {
     }
 
     fn shows(&self, text: &str) {
-        until(text, || self.screen().contains(text).then_some(()));
+        let end = Instant::now() + Duration::from_secs(60);
+        while !self.screen().contains(text) {
+            assert!(Instant::now() < end, "no {text:?} on the screen: {:?}", self.screen());
+            thread::sleep(Duration::from_millis(50));
+        }
     }
 
     /// Shows the terminal to a viewer of this size, as `gasho-daemon attach` does, types `text`, and waits for `shown`.
@@ -148,7 +152,8 @@ fn are_gone(pids: [i32; 2]) {
 fn what_is_typed_reaches_the_program_and_what_it_draws_is_on_the_screen() {
     let h = script(
         "Write-Host \"tty:$(-not [Console]::IsInputRedirected) term:$env:TERM\"\n\
-         while ($true) { $l = [Console]::ReadLine(); Write-Host \"got:<$l> $([Console]::WindowWidth)x$([Console]::WindowHeight)\" }",
+         while ($true) { \
+           $l = ''; while (($k = [Console]::ReadKey($true).KeyChar) -ne \"`r\") { $l += $k }; Write-Host \"got:<$l> $([Console]::WindowWidth)x$([Console]::WindowHeight)\" }",
     );
     h.shows("tty:True term:xterm-256color");
     // The size is the viewer's while it is there.

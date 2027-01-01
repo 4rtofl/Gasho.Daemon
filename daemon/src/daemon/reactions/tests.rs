@@ -569,7 +569,7 @@ async fn chat_answers_its_session_follows_it_and_opens_its_conversation_again() 
     .await;
     assert_eq!(r["sessionId"], "chat4");
     assert_eq!(listed(&d, &cli)["chatSessionId"], "chat4");
-    assert!(chats(&d)[3].0.ends_with(&format!("reactions/{cli}")));
+    assert!(Path::new(&chats(&d)[3].0).ends_with(Path::new("reactions").join(&cli)));
     let (r, _) = ask(
         &d,
         &mut sent,

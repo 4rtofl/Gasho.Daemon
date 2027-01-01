@@ -75,6 +75,10 @@ impl Machine {
             .env("GASHO_HOOK_PORT", hooks.to_string())
             .env("GASHO_PLUGINS", "none")
             .stdin(Stdio::null());
+        // Without it, nothing of Windows connects.
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            c.env("SystemRoot", root).env("USERPROFILE", &self.home);
+        }
         for agent in ["CLAUDE", "CODEX", "AGY", "QWEN", "CODEX_ACP", "GH"] {
             c.env(format!("GASHO_{agent}_BIN"), "/nonexistent");
         }

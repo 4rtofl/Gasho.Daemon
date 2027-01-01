@@ -377,8 +377,29 @@ impl Machine {
     }
 }
 
+impl Machine {
+    /// Prints what the terminals of the sessions show, for a test that failed.
+    fn show_screens(&self) {
+        for socket in walk(&self.home) {
+            let of_terminal = socket.parent().is_some_and(|d| d.ends_with("terminals"));
+            if !of_terminal || socket.extension().is_none_or(|e| e != "sock") {
+                continue;
+            }
+            let mut line = String::new();
+            if let Ok(mut c) = LocalStream::connect(&socket) {
+                let _ = c.write_all(b"{\"op\":\"screen\"}\n");
+                let _ = BufReader::new(c).read_line(&mut line);
+            }
+            println!("the screen of {}: {line}", socket.display());
+        }
+    }
+}
+
 impl Drop for Machine {
     fn drop(&mut self) {
+        if thread::panicking() {
+            self.show_screens();
+        }
         // The hosts of the sessions go on without gasho-daemon: each is told to end.
         for e in walk(&self.home) {
             if e.extension().is_some_and(|e| e == "json")
@@ -505,21 +526,17 @@ fn the_files_and_the_history_of_a_folder_with_spaces_and_japanese_are_shown() {
     };
     let (top, names) = dir("");
     assert!(names.contains(&"中 の フォルダー".to_string()), "{top}: {names:?}");
-    // A folder is asked for as the app makes it of the listing's path, with a "/", and as Windows writes it.
-    for path in [
-        "中 の フォルダー".to_string(),
-        work.join("中 の フォルダー").to_string_lossy().into_owned(),
+    // What is in the session's folder is asked for from there, with "/" on every system (rel_path_problem).
+    assert_eq!(dir("中 の フォルダー").1, ["読む もの.txt"]);
+    let f = hub.ask(json!({ "type": "file.get", "sessionId": id, "path": "中 の フォルダー/読む もの.txt" }));
+    assert_eq!(f["file"]["content"], "ここに\n", "{f}");
+    for outside in [
+        work.join("中 の フォルダー").to_string_lossy().as_ref(),
+        r"..\gasho",
+        "C:x",
     ] {
-        assert_eq!(dir(&path).1, ["読む もの.txt"], "{path}");
-    }
-    for path in [
-        "中 の フォルダー/読む もの.txt".to_string(),
-        work.join(r"中 の フォルダー\読む もの.txt")
-            .to_string_lossy()
-            .into_owned(),
-    ] {
-        let f = hub.ask(json!({ "type": "file.get", "sessionId": id, "path": path }));
-        assert_eq!(f["file"]["content"], "ここに\n", "{f}");
+        let d = hub.ask(json!({ "type": "dir.get", "sessionId": id, "path": outside }));
+        assert!(d["error"].is_string(), "{outside}: {d}");
     }
     let g = hub.ask(json!({ "type": "git.graph.get", "sessionId": id }));
     assert_eq!(g["graph"]["commits"][0]["subject"], "はじめの一歩", "{g}");
@@ -567,7 +584,9 @@ fn a_terminal_takes_what_is_typed_follows_its_size_and_ends_with_all_it_started(
         file.display()
     );
     types(&hub, "t1", &format!("{started}; echo ('star' + 'ted')"), "started");
-    let pid: i32 = std::fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+    let pid: i32 = until("the process the terminal started", || {
+        std::fs::read_to_string(&file).ok()?.trim().parse().ok()
+    });
     assert!(process::is_alive(pid));
     hub.send(json!({ "type": "terminal.end", "terminal": "t1" }));
     until("the end of what the terminal started", || {

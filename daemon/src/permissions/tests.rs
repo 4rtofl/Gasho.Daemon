@@ -726,7 +726,7 @@ fn the_dialogs_text_tells_which_of_the_calls_without_a_result_it_is_about_or_not
     assert_eq!(
         shown_id(
             &[edit.clone(), other],
-            &editing.replace(" notes.txt\n", " sub/notes.txt\n")
+            &editing.replace(" notes.txt\n", &format!(" {}\n", gasho_os::fs::native("sub/notes.txt")))
         )
         .as_deref(),
         Some("toolu_11")

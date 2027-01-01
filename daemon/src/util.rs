@@ -148,6 +148,16 @@ pub const SAY_HELD: &str = "i=3; while [ $i -lt 100 ]; do if [ -e /dev/fd/$i ]; 
     if [ -p /dev/fd/$i ]; then echo $i p; elif [ -t $i ]; then echo $i t; else echo $i o; fi; \
     fi; i=$((i+1)); done";
 
+/// `path`, written as an absolute one of Unix, as an absolute one of this system, for the tests.
+#[cfg(test)]
+pub fn here(path: &str) -> String {
+    if cfg!(windows) {
+        gasho_os::fs::native(&format!("C:{path}"))
+    } else {
+        path.into()
+    }
+}
+
 /// The soft limit of open files that the daemon runs with. launchd starts a service with 256, and the pipes of the
 /// agents' commands started at once go past it now and then; setting it here raises it under a plist written before.
 #[cfg(unix)]

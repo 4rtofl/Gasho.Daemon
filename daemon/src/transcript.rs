@@ -1624,6 +1624,7 @@ pub async fn find_transcript(claude_dir: &Path, session_id: &str) -> Option<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::here;
     use serde_json::json;
 
     fn parse(records: &[Value]) -> (Vec<TranscriptEntry>, TranscriptMeta) {
@@ -1872,15 +1873,6 @@ mod tests {
         assert_eq!(ids(st("waiting", None), None), ["s", "m", "a", "w", "old"]);
         assert_eq!(ids(st("idle", Some(1500.0)), Some(1000)), ["s", "m", "a", "w"]);
         assert!(ids(st("idle", Some(2500.0)), Some(1000)).is_empty());
-    }
-
-    /// `path` as an absolute one of this system.
-    fn here(path: &str) -> String {
-        if cfg!(windows) {
-            gasho_os::fs::native(&format!("C:{path}"))
-        } else {
-            path.into()
-        }
     }
 
     #[test]

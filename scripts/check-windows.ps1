@@ -43,7 +43,8 @@ function Wait-For([string]$what, [scriptblock]$is, [int]$seconds = 60) {
 }
 function Processes { @(Get-CimInstance Win32_Process -Filter "Name like 'gasho-%'" | Where-Object ExecutablePath -Like "$root\*") }
 function Current { Split-Path -Leaf ([string](Get-Item (Join-Path $root 'current')).Target) }
-function Registered { (Get-ItemProperty $runKey).PSObject.Properties[$runName]?.Value }
+# A user who never signed in has no such key yet.
+function Registered { if (Test-Path $runKey) { (Get-Item $runKey).GetValue($runName) } }
 function OnPath { @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains (Join-Path $root 'current') }
 function Answers { & $bin session list *> $null; $LASTEXITCODE -eq 0 }
 function Said { [string](& $bin version) }

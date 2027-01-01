@@ -57,7 +57,7 @@ fn another_user_of_the_machine_is_refused() {
     };
     let other = sign_in(&name, &password);
     // Where everybody may read what is made.
-    let public = std::env::var_os("PUBLIC").unwrap();
+    let public = std::env::var_os("ProgramData").unwrap();
     let dir = tempfile::Builder::new().prefix("gasho-").tempdir_in(public).unwrap();
     let read = |f: &Path| as_user(&other, || std::fs::read(f).map_err(|e| e.kind()));
     let denied = Err(io::ErrorKind::PermissionDenied);
