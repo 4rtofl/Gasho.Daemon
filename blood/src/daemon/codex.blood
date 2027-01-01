@@ -767,6 +767,7 @@ enum Work {
     Rename { request_id: str, session_id: str, name: str }
     Interrupt { request_id: str, session_id: str }
     ModelsFor(str)
+    TitleTurns { session_id: str, reply: str }
     Read { request_id: str, session_id: str }
     Fork { request_id: str, session_id: str, name: Option<str>, account: Option<str> }
     Resume { request_id: str, thread_id: str, account: Option<str>, folders: gasho.sessions.chat.ChatFolders }
@@ -914,6 +915,11 @@ priv fn run_work(post: gasho.rt.Post<gasho.daemon.Event>, s: gasho.codex.session
             let r = success(.None)
             r.history = .Some(move found)
             result_of(post, request_id, move r)
+        }
+        .TitleTurns { session_id, reply } => {
+            if s.turns(session_id) is .Some(turns) {
+                if !turns.is_empty() { tell(post, Event.TitleTurns { session_id: session_id.clone(), turns: turns.clone(), reply: reply.clone() }) }
+            }
         }
         .ModelsFor(request_id) => {
             match try s.read_models_now() {
@@ -1125,6 +1131,8 @@ pub enum Event {
     Detected(Option<gasho.proto.AgentInfo>)
     /// A folder where a chat was started.
     ChatFolder(str)
+    /// The turns of a thread whose turn ended, read for its title.
+    TitleTurns { session_id: str, turns: Vec<gasho.proto.TranscriptTurn>, reply: str }
     /// The app-server of an account to be logged out was left; `stopped` of its turns were under way.
     Stopped { account: str, stopped: u64, reply: gasho.daemon.accounts.Reply }
 }
@@ -1164,6 +1172,10 @@ pub fn on_event(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Ev
             }
         }
         .ChatFolder(dir) => gasho.daemon.sessions.add_chat_folder(mut d, dir)
+        .TitleTurns { session_id, turns, reply } => {
+            let _ = d.codex.turns.put(session_id.clone(), turns.clone())
+            provide { std.mem.Arena } { gasho.daemon.sessions.title_agent_turn(mut d, mut l, session_id, reply) }
+        }
         .Stopped { account, stopped, reply } => gasho.daemon.accounts.logout_codex(mut d, mut l, account, stopped, reply.clone())
     }
 }
@@ -1188,8 +1200,13 @@ priv fn heard(mut d: gasho.daemon.Daemon, mut l: gasho.rt.Loop<gasho.daemon.Even
         .Append { id, entries } => d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptAppend(gasho.proto.DaemonToHubTranscriptAppend { entries: move entries, session_id: move id }))
         .Turn { id, turn } => d.hub.send_gained(gasho.proto.DaemonToHub.TranscriptTurn(gasho.proto.DaemonToHubTranscriptTurn { session_id: move id, turn: move turn }))
         .TurnEnded { id, reply } => {
-            if c.sessions.known_turns(id) is .Some(turns) { let _ = d.codex.turns.put(id.clone(), turns.clone()) }
-            provide { std.mem.Arena } { gasho.daemon.sessions.title_agent_turn(mut d, mut l, id, reply) }
+            // A conversation no page was asked of is read first, on a thread.
+            if c.sessions.known_turns(id) is .Some(turns) {
+                let _ = d.codex.turns.put(id.clone(), turns.clone())
+                provide { std.mem.Arena } { gasho.daemon.sessions.title_agent_turn(mut d, mut l, id, reply) }
+            } else if gasho.daemon.sessions.can_title(d, reply) {
+                run_job(mut d, mut l, c, .TitleTurns { session_id: id, reply: reply })
+            }
         }
         .Command { id, command } => gasho.daemon.sessions.command_started(mut d, id, command)
         .ModelsChanged => d.codex.models_changed = true
