@@ -1857,6 +1857,8 @@ impl Daemon {
             can_senju: Some(true),
             can_switch_account: Some(true),
             can_browser: Some(true),
+            // Said once it takes monitor.set.
+            can_monitor: None,
             can_launch_tables: Some(true),
             can_launch_g2rusl: Some(true),
             can_launch_agent_model: Some(true),
@@ -2097,6 +2099,8 @@ impl Daemon {
             | H::BrowserControl { .. }
             | H::BrowserInstall { .. }
             | H::BrowserRefused { .. } => return,
+            // Not taken yet: not sent to one that does not say canMonitor.
+            H::MonitorSet { .. } => return,
             // Answered by on_view_message.
             H::PluginViewRender { .. }
             | H::PluginViewContributions { .. }
