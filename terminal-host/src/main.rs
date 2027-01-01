@@ -13,20 +13,19 @@
 //
 // One runs for each session, and goes on while gasho-daemon is updated or restarted. So it uses neither gasho-daemon's
 // code nor gasho-protocol, and is reached by the socket protocol alone: with them, a terminal would answer only the
-// version of gasho-daemon that started it.
+// version of gasho-daemon that started it. What it asks of the system (gasho-os) is no exception: on Windows, where the
+// socket is a file that names a pipe, both sides read and write that file the same way in every version.
 mod chat_read;
 mod prompt_hook;
 mod pty;
 mod question_hook;
 mod screen;
+mod shell;
 mod statusline_relay;
 mod worktree_guard;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -38,6 +37,8 @@ use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::{self, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Processor, Timeout};
+use gasho_os::ipc::blocking::{LocalListener, LocalStream};
+use pty::Exit;
 use serde_json::{Value, json};
 
 const PROTOCOL: u32 = 1;
@@ -174,12 +175,6 @@ impl Dimensions for Size {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Exit {
-    code: i32,
-    signal: i32,
-}
-
 impl Exit {
     fn json(self) -> Value {
         if self.signal != 0 {
@@ -216,8 +211,7 @@ struct Host {
     cfg: Config,
     config_file: PathBuf,
     started_at: u64,
-    pid: libc::pid_t,
-    master: OwnedFd,
+    program: pty::Spawned,
     /// What is typed into the program, in order; nothing is once it has exited.
     to_program: Sender<Vec<u8>>,
     /// Set once the program has exited. This and `viewers` are apart from `state`, which is held while much output is
@@ -255,8 +249,7 @@ impl Host {
         Arc::new(Host {
             config_file,
             started_at,
-            pid: program.pid,
-            master: program.master,
+            program,
             to_program,
             exited: OnceLock::new(),
             viewers: AtomicUsize::new(0),
@@ -289,7 +282,7 @@ impl Host {
             "ok": true,
             "version": PROTOCOL,
             "name": self.cfg.name,
-            "pid": self.pid,
+            "pid": self.program.pid(),
             "hostPid": std::process::id(),
             "cwd": self.cfg.cwd,
             "startedAt": self.started_at,
@@ -319,7 +312,7 @@ impl Host {
             rows: rows.into(),
         });
         if self.exited.get().is_none() {
-            pty::resize(self.master.as_raw_fd(), cols, rows);
+            self.program.resize(cols, rows);
         }
     }
 
@@ -360,7 +353,7 @@ fn js_string(v: Option<&Value>) -> String {
 }
 
 /// Writes the lines for one viewer, so that a slow one holds up nothing else.
-fn viewer_writer(mut c: UnixStream, rx: Receiver<ToViewer>) {
+fn viewer_writer(mut c: LocalStream, rx: Receiver<ToViewer>) {
     for m in rx {
         match m {
             ToViewer::Line(l) => {
@@ -377,7 +370,7 @@ fn viewer_writer(mut c: UnixStream, rx: Receiver<ToViewer>) {
     }
 }
 
-fn attach(host: &Host, c: &UnixStream, m: &Value) -> Option<(u64, Sender<ToViewer>)> {
+fn attach(host: &Host, c: &LocalStream, m: &Value) -> Option<(u64, Sender<ToViewer>)> {
     let (tx, rx) = mpsc::channel();
     let w = c.try_clone().ok()?;
     thread::spawn(move || viewer_writer(w, rx));
@@ -429,7 +422,7 @@ fn viewer_input(host: &Host, id: u64, m: &Value) {
 }
 
 /// Answers one request; None when the answer has been sent already.
-fn handle(host: &Arc<Host>, c: &mut UnixStream, m: &Value) -> Result<Option<Value>, String> {
+fn handle(host: &Arc<Host>, c: &mut LocalStream, m: &Value) -> Result<Option<Value>, String> {
     let exited = || {
         if host.exited.get().is_some() {
             Err("the program has exited".to_string())
@@ -479,7 +472,7 @@ fn handle(host: &Arc<Host>, c: &mut UnixStream, m: &Value) -> Result<Option<Valu
     }
 }
 
-fn serve(host: Arc<Host>, mut c: UnixStream) {
+fn serve(host: Arc<Host>, mut c: LocalStream) {
     let Ok(read) = c.try_clone() else { return };
     let mut viewer: Option<(u64, Sender<ToViewer>)> = None;
     // One request at a time per connection, in order.
@@ -551,8 +544,7 @@ fn decode(carry: &mut Vec<u8>, bytes: &[u8]) -> String {
 }
 
 fn read_program(host: Arc<Host>) {
-    let Ok(fd) = host.master.try_clone() else { return };
-    let mut from = fs::File::from(fd);
+    let Ok(mut from) = host.program.output() else { return };
     let mut buf = vec![0u8; 64 * 1024];
     let mut carry = Vec::new();
     loop {
@@ -580,8 +572,7 @@ fn read_program(host: Arc<Host>) {
 }
 
 fn write_program(host: Arc<Host>, rx: Receiver<Vec<u8>>) {
-    let Ok(fd) = host.master.try_clone() else { return };
-    let mut to = fs::File::from(fd);
+    let Ok(mut to) = host.program.input() else { return };
     for bytes in rx {
         if host.exited.get().is_some() {
             continue;
@@ -591,28 +582,7 @@ fn write_program(host: Arc<Host>, rx: Receiver<Vec<u8>>) {
 }
 
 fn wait_program(host: Arc<Host>) {
-    let mut status = 0;
-    loop {
-        // SAFETY: status is a valid place for the status.
-        let r = unsafe { libc::waitpid(host.pid, &mut status, 0) };
-        if r == host.pid {
-            break;
-        }
-        if r < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-            break;
-        }
-    }
-    let exit = if libc::WIFSIGNALED(status) {
-        Exit {
-            code: 0,
-            signal: libc::WTERMSIG(status),
-        }
-    } else {
-        Exit {
-            code: libc::WEXITSTATUS(status),
-            signal: 0,
-        }
-    };
+    let exit = host.program.wait();
     _ = host.exited.set(exit);
     // shutdown looks at `exited` with the lock held, then waits to be told: it is not told between the two.
     drop(host.lock());
@@ -665,8 +635,7 @@ fn shutdown(host: &Arc<Host>, reason: &str) {
     if host.exited.get().is_some() {
         end();
     }
-    // SAFETY: a signal to the program's PID.
-    unsafe { libc::kill(host.pid, libc::SIGHUP) };
+    host.program.hang_up();
     let st = host.lock();
     let (st, waited) = host
         .changed
@@ -676,15 +645,14 @@ fn shutdown(host: &Arc<Host>, reason: &str) {
     if !waited.timed_out() {
         end();
     }
-    // SAFETY: as above.
-    unsafe { libc::kill(host.pid, libc::SIGKILL) };
+    host.program.kill();
     std::process::exit(0);
 }
 
 fn listen(host: &Arc<Host>) {
     // A socket left behind by a host that died: gasho-daemon starts no terminal under a name that a host listens on.
     _ = fs::remove_file(&host.cfg.socket);
-    let listener = match UnixListener::bind(&host.cfg.socket) {
+    let listener = match LocalListener::bind(&host.cfg.socket) {
         Ok(l) => l,
         Err(e) => {
             host.log(&format!("cannot listen: {e}"));
@@ -692,7 +660,7 @@ fn listen(host: &Arc<Host>) {
             return;
         }
     };
-    _ = fs::set_permissions(&host.cfg.socket, fs::Permissions::from_mode(0o600));
+    _ = gasho_os::fs::make_private(&host.cfg.socket);
     host.log(&format!("listening on {}", host.cfg.socket.display()));
     let host = host.clone();
     thread::spawn(move || {
@@ -749,16 +717,8 @@ fn main() {
     });
 
     // SIGTERM ends the session; SIGHUP does nothing (the host has no terminal of its own: gasho-daemon starts it in a
-    // session of its own). Both are taken by sigwait below, so they are blocked in every thread from here.
-    // SAFETY: a set made empty first, then given two signals.
-    let signals = unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        libc::sigaddset(&mut set, libc::SIGHUP);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
-    };
+    // session of its own). Both are blocked in every thread from here.
+    let told = gasho_os::process::Telling::new();
 
     let (to_program, typed) = mpsc::channel();
     let host = Host::new(cfg, config_file, started_at, spawned, to_program);
@@ -766,7 +726,7 @@ fn main() {
         "started {} {} (pid {}) in {}",
         host.cfg.file,
         host.cfg.args.join(" "),
-        host.pid,
+        host.program.pid(),
         host.cfg.cwd
     ));
     for run in [read_program as fn(Arc<Host>), wait_program] {
@@ -779,12 +739,16 @@ fn main() {
     }
     listen(&host);
 
-    loop {
-        let mut sig = 0;
-        // SAFETY: signals is the set blocked above.
-        if unsafe { libc::sigwait(&signals, &mut sig) } == 0 && sig == libc::SIGTERM {
+    match told {
+        Ok(told) => {
+            told.wait();
             shutdown(&host, "SIGTERM");
         }
+        Err(e) => host.log(&format!("cannot be told to end: {e}")),
+    }
+    // The process ends in shutdown, here or on another thread.
+    loop {
+        thread::park();
     }
 }
 
@@ -794,6 +758,7 @@ mod tests {
     use super::*;
 
     // 4rtofl/Gasho.Epic#1366: gasho-daemon took a host that was slow to answer for one that is gone.
+    #[cfg(unix)]
     #[test]
     fn hello_is_answered_while_the_screen_is_held_for_much_output() {
         let cfg = Config {
@@ -815,7 +780,7 @@ mod tests {
         let host = Host::new(cfg, "/nonexistent/gasho-busy.json".into(), 0, program, to_program);
         // As read_program holds it while it draws what the program wrote.
         let _held = host.lock();
-        let (theirs, mut ours) = UnixStream::pair().unwrap();
+        let (theirs, mut ours) = LocalStream::pair().unwrap();
         let serving = host.clone();
         thread::spawn(move || serve(serving, theirs));
         ours.set_read_timeout(Some(Duration::from_secs(5))).unwrap();

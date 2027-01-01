@@ -6,22 +6,75 @@
 // 4rtofl/Gasho.Legacy's apps/daemon/src): the same terminal settings, TERM and PWD added to its environment, and a
 // program that cannot be run ends with code 1.
 use std::ffi::CString;
+use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr;
+
+use super::{Exit, Program};
 
 pub struct Spawned {
     pub master: OwnedFd,
     pub pid: libc::pid_t,
 }
 
-pub struct Program<'a> {
-    pub file: &'a str,
-    pub args: &'a [String],
-    pub cwd: &'a str,
-    pub env: &'a [(String, String)],
-    pub cols: u16,
-    pub rows: u16,
+impl Spawned {
+    pub fn pid(&self) -> i64 {
+        self.pid.into()
+    }
+
+    /// What is typed into the program goes here.
+    pub fn input(&self) -> io::Result<File> {
+        self.master.try_clone().map(File::from)
+    }
+
+    /// What the program draws comes from here. The end is an error on Linux (EIO).
+    pub fn output(&self) -> io::Result<File> {
+        self.master.try_clone().map(File::from)
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        let ws = winsize(cols, rows);
+        // SAFETY: ws is a valid winsize; a closed terminal only makes the call fail.
+        unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ as _, &ws) };
+    }
+
+    /// Waits for the program's end.
+    pub fn wait(&self) -> Exit {
+        let mut status = 0;
+        loop {
+            // SAFETY: status is a valid place for the status.
+            let r = unsafe { libc::waitpid(self.pid, &mut status, 0) };
+            if r == self.pid {
+                break;
+            }
+            if r < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+        if libc::WIFSIGNALED(status) {
+            Exit {
+                code: 0,
+                signal: libc::WTERMSIG(status),
+            }
+        } else {
+            Exit {
+                code: libc::WEXITSTATUS(status),
+                signal: 0,
+            }
+        }
+    }
+
+    /// Tells the program that its terminal goes (SIGHUP).
+    pub fn hang_up(&self) {
+        // SAFETY: a signal to the program's PID.
+        unsafe { libc::kill(self.pid, libc::SIGHUP) };
+    }
+
+    pub fn kill(&self) {
+        // SAFETY: as above.
+        unsafe { libc::kill(self.pid, libc::SIGKILL) };
+    }
 }
 
 fn cstring(s: &str) -> io::Result<CString> {
@@ -170,10 +223,4 @@ pub fn spawn(p: &Program) -> io::Result<Spawned> {
     }
     drop(slave);
     Ok(Spawned { master, pid })
-}
-
-pub fn resize(master: RawFd, cols: u16, rows: u16) {
-    let ws = winsize(cols, rows);
-    // SAFETY: ws is a valid winsize; a closed terminal only makes the call fail.
-    unsafe { libc::ioctl(master, libc::TIOCSWINSZ as _, &ws) };
 }
