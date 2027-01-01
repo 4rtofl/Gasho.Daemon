@@ -313,8 +313,16 @@ fn g2_tools() -> [Value; 2] {
         json!({
             "name": g2::GUIDE,
             "title": "動くカードの書き方を読む",
-            "description": "返答に置く G2RUSL の動くカード（利用者が値を動かす・選ぶ・印を付ける部品、絵・立体・音）の書き方の全文を返す。宣言と式、部品と属性の一覧、関数、上限、決まり、例。1 つの会話で 1 度読めばよい。",
-            "inputSchema": { "type": "object", "properties": {} },
+            "description": "返答に置く G2RUSL の動くカード（利用者が値を動かす・選ぶ・印を付ける部品、絵・立体・音）の書き方を返す。about を省くと、基本の書き方（宣言と式、関数、見せる・値を動かす・選ぶ・送る・くり返す部品、上限、決まり、例）と、about に渡せる項目の一覧を返す。絵・立体・音・live・図を使うなら、about にその名前を渡して、続きの書き方と例も読む。同じものは、1 つの会話で 1 度読めばよい。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "about": {
+                        "type": "string",
+                        "description": "続きを読む項目：絵・立体・音・live・図・すべて。「絵、live」のように、いくつでも渡せる。省けば、基本の書き方"
+                    }
+                }
+            },
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
         }),
         json!({
@@ -410,7 +418,10 @@ fn call(on: Tools, params: &Value) -> Result<Value, (i64, String)> {
                 true,
             )),
         },
-        g2::GUIDE => Ok(text_result(g2::guide::guide(), false)),
+        g2::GUIDE => {
+            let about = args.get("about").and_then(Value::as_str);
+            Ok(text_result(g2::guide::read(about), false))
+        }
         g2::CHECK => match args.get("source").and_then(Value::as_str) {
             Some(source) => {
                 let (text, told) = g2::check::answer(source);
