@@ -73,6 +73,11 @@ pub const Re = struct {
         return made;
     }
 
+    /// The compiled pattern, for matchWith from another place than the start.
+    pub fn compiledPattern(r: *Re) *GsRegex {
+        return r.get();
+    }
+
     /// The first match, with its groups.
     pub fn match(r: *Re, text: []const u8) ?Match {
         return matchWith(r.get(), text, 0);
