@@ -45,7 +45,7 @@ HTTP/1.1 と WebSocket で、gasho-hub と同じ形です（型は `protocol/sch
 | `GET /api/me` | いつも同じ名前の画面 |
 | `GET /ws/client` | 画面の WebSocket。`?operations=latest` も同じ |
 | `GET /media/<マシン>/<セッション>?path=…` | 会話で送られたファイル |
-| `POST /api/direct/register` | gasho-hub に登録して引き継ぐ（`DirectRegisterRequest`・`DirectRegisterResponse`） |
+| `POST /api/direct/register` | gasho-hub に登録して引き継ぐ（`DirectRegisterRequest`・`DirectRegisterResponse`）。引き継いだときは、マシンの新しい ID（`machine`）と前の ID（`machineBefore`）も返し、画面のアプリが自分の覚えている ID を置き換える |
 
 次のものは、最初の版では使えません。頼まれたら、わけを添えて断ります。
 
