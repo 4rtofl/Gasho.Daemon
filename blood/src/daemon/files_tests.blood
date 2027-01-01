@@ -369,6 +369,40 @@ test "a file of the session's folder is read, off the main loop, in the encoding
     }
 }
 
+priv fn git_in(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Clock, gasho.c.C, std.mem.Arena } {
+    let all: Vec<str> = ["-C".clone(), dir.clone()]
+    for x in args { all.push(x.clone()) }
+    let o = gasho.proc.Run { timeout_ms: 20000u64 }
+    let ok = match try gasho.proc.run("git", all, o) { .Ok(_) => true, .Err(_) => false }
+    assert ok
+}
+
+test "a git graph has the origin's repository for five minutes, as the sessions' folders do" {
+    provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
+        let tmp = test_folder()?
+        defer tmp.close() catch { _ => {} }
+        let dir = std.sys.Fs.resolve(tmp.path())?
+        let work = "$dir/work"
+        make_dirs(work)
+        git_in(work, ["init".clone(), "-q".clone()])
+        git_in(work, ["remote".clone(), "add".clone(), "origin".clone(), "https://github.com/o/one".clone()])
+        let d = daemon(dir, "/bin/false")
+        let l = open_loop()?
+        track(mut d, "s1", work)
+        d.sessions.refreshed = true
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"git.graph.get\",\"requestId\":\"r\",\"sessionId\":\"s1\"}")
+        let first = wait_one(mut d, mut l, from, "git.graph")
+        assert at(first, "graph.github.name") == "\"one\""
+        git_in(work, ["remote".clone(), "set-url".clone(), "origin".clone(), "https://github.com/o/two".clone()])
+        let from = mark(d)
+        ask(mut d, mut l, "{\"type\":\"git.graph.get\",\"requestId\":\"r\",\"sessionId\":\"s1\"}")
+        let second = wait_one(mut d, mut l, from, "git.graph")
+        assert at(second, "graph.github.name") == "\"one\""
+        close_loop(move l)
+    }
+}
+
 // Rust: daemon::reads::tests::github_s_issues_and_pull_requests_are_read_and_said
 test "GitHub's issues and pull requests are read and said" {
     provide { std.sys.Host, std.sys.Threads.Live, gasho.native.Native, gasho.c.C, std.mem.Arena, std.os.Libc, gasho.wasm.Sys, gasho.wasm.Shim } {
