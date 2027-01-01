@@ -167,16 +167,22 @@ impl Log {
 
     /// Writes a line, without its secrets. `from` is the part of the program that says it, written as it is.
     pub fn write(&self, level: Level, from: &str, text: &str) {
-        self.log(level, from, text, false);
+        self.log(level, from, text, None, false);
+    }
+
+    /// Writes `text` to the files, and shows `shown` on the mirror in its place: for a line with a part that is not to be
+    /// kept, as what was said in a conversation, whose secrets cannot be told.
+    pub fn write_as(&self, level: Level, from: &str, text: &str, shown: &str) {
+        self.log(level, from, text, Some(shown), false);
     }
 
     /// Writes the line of the start of the program, with its version: a mirror shows it even with `all: false`.
     pub fn start(&self, text: &str) {
-        self.log(Level::Info, "start", text, true);
+        self.log(Level::Info, "start", text, None, true);
     }
 
-    /// Shows a line on the mirror as `write` does, and keeps it out of the files: for what came from outside, as a
-    /// plugin's output, whose secrets cannot be told.
+    /// Shows a line on the mirror as `write` does, and writes none to the files: for one that came from outside whole, as
+    /// a plugin's output.
     pub fn only_mirror(&self, level: Level, text: &str) {
         let of = &self.0.options;
         if level <= of.min_level {
@@ -184,14 +190,15 @@ impl Log {
         }
     }
 
-    fn log(&self, level: Level, from: &str, text: &str, always: bool) {
+    fn log(&self, level: Level, from: &str, text: &str, shown: Option<&str>, always: bool) {
         let of = &self.0.options;
         if level > of.min_level {
             return;
         }
         let now = of.clock.now_ms();
         let text = of.redactor.redact(text);
-        self.0.show(now, level, &text, always);
+        let shown = shown.map_or_else(|| text.clone(), |s| of.redactor.redact(s));
+        self.0.show(now, level, &shown, always);
         let mut writer = lock(&self.0.writer);
         let (switched, lost) = self.0.put(&mut writer, now, level, from, &text);
         drop(writer);
@@ -461,7 +468,7 @@ impl Inner {
 impl Open {
     fn of(key: Key, path: PathBuf, file: File, now: i64) -> io::Result<Open> {
         let size = file.metadata()?.len();
-        let mut last = [b'\n'];
+        let mut last = *b"\n";
         if size > 0 {
             (&file).seek(SeekFrom::End(-1))?;
             (&file).read_exact(&mut last)?;
@@ -471,7 +478,7 @@ impl Open {
             path,
             file: Arc::new(file),
             size,
-            torn: last != [b'\n'],
+            torn: last != *b"\n",
             failed_at: None,
             seen_at: now,
         })

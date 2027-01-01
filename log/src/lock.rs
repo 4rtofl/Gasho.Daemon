@@ -42,7 +42,8 @@ mod os {
     pub(crate) fn is_at(file: &File, path: &Path) -> bool {
         use std::os::unix::fs::MetadataExt;
         let id = |m: std::fs::Metadata| (m.dev(), m.ino());
-        matches!((file.metadata(), std::fs::metadata(path)), (Ok(a), Ok(b)) if id(a) == id(b))
+        let there = std::fs::metadata(path).ok().map(id);
+        there.is_some() && there == file.metadata().ok().map(id)
     }
 
     #[cfg(not(unix))]
