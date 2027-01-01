@@ -212,9 +212,34 @@ fn a_subtask_over_acp_is_put_in_a_mode_that_goes_no_further_than_its_giver() {
         (AgentKind::Codex, ["read-only", "read-only", "agent", "agent"]),
     ] {
         for (access, mode) in ALL.into_iter().zip(modes) {
-            assert_eq!(subtask(access, Isolation::Worktree, false).acp_mode(agent), mode);
+            assert_eq!(subtask(access, Isolation::Worktree, false).acp_mode(agent, false), mode);
             // To change nothing, it asks about each change.
-            assert_eq!(subtask(access, Isolation::Read, false).acp_mode(agent), modes[0]);
+            assert_eq!(subtask(access, Isolation::Read, false).acp_mode(agent, false), modes[0]);
+        }
+    }
+}
+
+// 4rtofl/Gasho.Daemon#610
+#[test]
+fn a_subtask_of_antigravity_that_changes_nothing_goes_as_far_as_its_giver_in_auto_once_its_writes_are_refused() {
+    for foreign in [false, true] {
+        let reads = subtask(Access::Auto, Isolation::Read, foreign);
+        assert!(reads.writes_refused(AgentKind::Antigravity));
+        assert_eq!(reads.acp_mode(AgentKind::Antigravity, true), "auto");
+    }
+    // No other has them refused.
+    for agent in [
+        AgentKind::Antigravity,
+        AgentKind::Qwen,
+        AgentKind::Codex,
+        AgentKind::Claude,
+    ] {
+        for access in ALL {
+            assert!(!subtask(access, Isolation::Worktree, false).writes_refused(agent));
+            if (agent, access) != (AgentKind::Antigravity, Access::Auto) {
+                let reads = subtask(access, Isolation::Read, false);
+                assert!(!reads.writes_refused(agent), "{agent:?} {access:?}");
+            }
         }
     }
 }

@@ -439,11 +439,11 @@ async fn it_can_be_handed_on_again_with_what_the_work_was_for_at_first() {
 
 #[tokio::test]
 async fn the_new_session_asks_the_person_about_all_that_the_one_before_asked_about() {
-    for (mode, kept) in [
-        ("auto", "auto"),
-        ("accept-edits", "accept-edits"),
-        ("default", "default"),
-        ("plan", "default"),
+    for (mode, kept, looks) in [
+        ("auto", "auto", "auto"),
+        ("accept-edits", "accept-edits", "default"),
+        ("default", "default", "default"),
+        ("plan", "default", "default"),
     ] {
         let mut f = Fixture::new();
         let (d, mut sent, old, _) = commander(&mut f).await;
@@ -458,7 +458,7 @@ async fn the_new_session_asks_the_person_about_all_that_the_one_before_asked_abo
         let task = json!([{ "prompt": "調べる", "isolation": "read", "role": "コード調査" }]);
         let t = delegated(&d, &key, task).await;
         let subtask = f.agy.conversation(t[0]["session"].as_str().unwrap()).unwrap();
-        assert_eq!(subtask.mode, "default", "{mode}");
+        assert_eq!(subtask.mode, looks, "{mode}");
     }
 }
 
