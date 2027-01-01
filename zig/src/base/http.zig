@@ -105,9 +105,9 @@ pub fn errorText(arena: Allocator, err: anyerror) Allocator.Error![]const u8 {
         error.HttpsRequired => "configured for https only",
         error.InvalidUrl => "http: invalid format",
         error.BodyTooLarge => "the response body is larger than request limit",
-        error.UnknownHostName => "host not found",
-        error.ConnectionRefused => "io: Connection refused",
-        error.ConnectionResetByPeer => "io: Connection reset by peer",
+        // std::io::Error's words, with the number the system gives.
+        error.UnknownHostName => std.fmt.allocPrint(arena, "io: failed to lookup address information: {s}", .{std.mem.span(std.c.gai_strerror(.NONAME))}),
+        error.ConnectionRefused, error.ConnectionResetByPeer => std.fmt.allocPrint(arena, "io: {s}", .{try @import("why.zig").osError(arena, err)}),
         else => std.fmt.allocPrint(arena, "io: {t}", .{err}),
     };
 }

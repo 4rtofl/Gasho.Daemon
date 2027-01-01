@@ -505,6 +505,12 @@ pub fn register(
         error.Unrecognized => unreachable,
     };
     const ca = try bundle(arena, io, why);
+    // ureq's words, which name the scheme.
+    if (std.mem.find(u8, base, "://")) |end| {
+        const scheme = base[0..end];
+        if (!std.ascii.eqlIgnoreCase(scheme, "http") and !std.ascii.eqlIgnoreCase(scheme, "https"))
+            return why.fail(arena, "fetch failed: bad uri: unknown scheme: {s}", .{scheme});
+    }
     const res = http.send(arena, io, .{
         .method = .POST,
         .url = try std.fmt.allocPrint(arena, "{s}/api/pair", .{base}),
