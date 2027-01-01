@@ -6,6 +6,7 @@
 //! nothing of the app-server. The strings of a thread are `gpa`'s; what is handed out is copied into a caller's arena.
 
 const std = @import("std");
+const isWhitespace = @import("../system/automations.zig").isWhitespace;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const json = @import("../base/json.zig");
@@ -989,15 +990,27 @@ pub fn onTurnEnd(gpa: Allocator, arena: Allocator, t: *Thread, turn: Value) Said
 /// only files attached (`@path`).
 pub fn nameLine(text: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, text, '\n');
+    // Blanks are Unicode's (str::trim and split_whitespace), as U+3000 typed between words is one.
     while (lines.next()) |raw| {
-        const l = js.trim(raw);
-        if (l.len == 0 or l[0] == '/' or l[0] == '!') continue;
-        var words = std.mem.tokenizeAny(u8, l, &std.ascii.whitespace);
+        var view: std.unicode.Utf8Iterator = .{ .bytes = if (std.unicode.utf8ValidateSlice(raw)) raw else "", .i = 0 };
+        var start: ?usize = null;
+        var end: usize = 0;
+        var in_word = false;
         var all_files = true;
-        while (words.next()) |w| {
-            if (w[0] != '@') all_files = false;
+        while (true) {
+            const at = view.i;
+            const c = view.nextCodepoint() orelse break;
+            if (isWhitespace(c)) {
+                in_word = false;
+                continue;
+            }
+            if (!in_word and c != '@') all_files = false;
+            in_word = true;
+            if (start == null) start = at;
+            end = view.i;
         }
-        if (all_files) continue;
+        const l = raw[start orelse continue .. end];
+        if (l[0] == '/' or l[0] == '!' or all_files) continue;
         return l;
     }
     return null;

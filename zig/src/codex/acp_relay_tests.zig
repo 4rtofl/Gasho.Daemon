@@ -37,6 +37,8 @@ pub const FakeLaunch = struct {
     speaks: Speaks,
     group: Io.Group = .init,
     arena: std.heap.ArenaAllocator,
+    /// The relay launched last, while it runs.
+    serving: ?*relay.Serving = null,
 
     pub fn init(agy: *FakeAgy) FakeLaunch {
         return .{ .agy = agy, .speaks = .this(), .arena = .init(testing.allocator) };
@@ -65,6 +67,7 @@ pub const FakeLaunch = struct {
             _ = std.c.close(p.fd);
             return why.fail(a, "{t}", .{e});
         };
+        f.serving = serving;
         f.group.concurrent(io, run, .{ serving, own, p }) catch @panic("a task could not start");
         return null;
     }
@@ -133,6 +136,13 @@ const When = struct {
     }
     fn closed(h: *Heard) bool {
         return h.closed();
+    }
+    /// The relay has read the agent's request, and so all the agent wrote before it. tokio's tests run the relay on
+    /// their one thread, which has read all that by the time they see the agent asked; here it is a thread of its own.
+    fn relayHasTheRequest(s: *relay.Serving) bool {
+        s.mutex.lockUncancelable(s.io);
+        defer s.mutex.unlock(s.io);
+        return s.state.asks.count() == 1;
     }
     fn agentAsked(agy: *FakeAgy) bool {
         agy.lock();
@@ -438,6 +448,8 @@ test "past what it keeps only updates are left out and the next connection is to
     for (0..50) |i| f.agy.say(r.session, try std.fmt.allocPrint(a, "出力{d:0>2}。", .{i}));
     f.agy.release();
     try until(io, f.agy, When.agentAsked);
+    // Only then is all of it past what the relay keeps, not said to the next connection.
+    try until(io, f.fake.serving.?, When.relayHasTheRequest);
 
     const heard = f.hearing();
     var attached = try f.attach(r.name, heard);

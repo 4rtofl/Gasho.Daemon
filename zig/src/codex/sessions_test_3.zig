@@ -345,6 +345,10 @@ test "a_session_is_named_after_the_first_line_of_its_message_that_says_something
     try expectEqualStrings("本文", nameLine("/review\n!ls\n本文").?);
     try expect(nameLine("@/a/attachments/1-x.png") == null);
     try expect(nameLine("/compact") == null);
+    // Blanks are those of Unicode (str::trim and split_whitespace): U+3000, typed in Japanese, is one.
+    try expectEqualStrings("@a　これを見て", nameLine("　@a　これを見て　").?);
+    try expectEqualStrings("本文", nameLine("　\n　/review\n本文").?);
+    try expect(nameLine("@a　@b") == null);
 }
 
 test "a_saved_input_is_read_without_the_fields_an_older_version_did_not_save_and_keeps_them_when_it_has_them" {
