@@ -196,6 +196,7 @@ const World = struct {
     fn startReading(w: *World) !void {
         try w.t.d.tasks.concurrent(io, state.Central.refreshLoop, .{w.t.c});
         try w.t.d.tasks.concurrent(io, state.Central.statesLoop, .{w.t.c});
+        try w.t.d.tasks.concurrent(io, state.Central.screensLoop, .{w.t.c});
     }
 
     fn hook(w: *World, event: []const u8, call: ?[]const u8) !void {

@@ -1248,6 +1248,7 @@ test "a read of one sessions state keeps what another sessions file said of clea
     try t.write(try t.path("claude/sessions/{d}.json", .{other_pid}), "{\"pid\":4000000,\"sessionId\":\"after-clear\",\"status\":\"idle\"}");
     try t.d.tasks.concurrent(io, state.Central.refreshLoop, .{t.c});
     try t.d.tasks.concurrent(io, state.Central.statesLoop, .{t.c});
+    try t.d.tasks.concurrent(io, state.Central.screensLoop, .{t.c});
     t.c.scheduleStates(null);
     const end = deadline(10_000);
     while (try agentsRuns(&t, runs) != 1) try tick(end);
