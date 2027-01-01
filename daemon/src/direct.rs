@@ -408,7 +408,7 @@ impl Direct {
 
 fn registered_with(server: &str) -> String {
     format!(
-        "このマシンは gasho-hub（{server}）に登録済みです。gasho-hub を通さないつなぎ方は、登録していないマシンで使えます。"
+        "このマシンは中継サーバー（{server}）に登録済みです。中継サーバーを通さないつなぎ方は、登録していないマシンで使えます。"
     )
 }
 
@@ -424,19 +424,19 @@ fn give(c: &Credentials, body: &str) -> Result<(), String> {
         .header("content-type", "application/json")
         .header("authorization", &format!("Bearer {}.{}", c.machine_id, c.token))
         .send(body)
-        .map_err(|e| format!("gasho-hub（{}）につながりませんでした：{e}", c.server))?;
+        .map_err(|e| format!("中継サーバー（{}）につながりませんでした：{e}", c.server))?;
     let status = res.status();
     if status.is_success() {
         return Ok(());
     }
     if status.as_u16() == 404 {
-        return Err("この gasho-hub は古いため、設定を引き継げません。gasho-hub を更新してください。".into());
+        return Err("この中継サーバーは古いため、設定を引き継げません。中継サーバーを更新してください。".into());
     }
     let text = res.body_mut().read_to_string().unwrap_or_default();
     let said: Value = serde_json::from_str(&text).unwrap_or_default();
     let why = said["error"].as_str().or(status.canonical_reason()).unwrap_or_default();
     Err(format!(
-        "gasho-hub が設定の引き継ぎを受け取りませんでした（{}）：{why}",
+        "中継サーバーが設定の引き継ぎを受け取りませんでした（{}）：{why}",
         status.as_u16()
     ))
 }

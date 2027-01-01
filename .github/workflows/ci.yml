@@ -346,6 +346,21 @@ jobs:
         run: |
           launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
           tail -n 80 ~/Library/Logs/gasho-daemon.log || true
+      # The same two versions without a registration, for a screen connected directly (docs/direct-connection.md,
+      # scripts/check-direct-update.ts): it has launchd's gasho-daemon update itself, which goes back when the new version
+      # is killed on its trial, and stays when it is not; the session and the terminal go on through both.
+      - if: ${{ !cancelled() && steps.releases.outcome == 'success' }}
+        id: unregistered
+        name: a machine without gasho-daemon once more
+        run: sh scripts/ci-darwin-reset.sh
+      - if: ${{ !cancelled() && steps.unregistered.outcome == 'success' }}
+        name: update and terminals of the direct way
+        run: node scripts/check-direct-update.ts dist/releases "$FROM" "$TO"
+      - if: ${{ always() && steps.unregistered.outcome == 'success' }}
+        name: the launchd agent and its log (the direct way)
+        run: |
+          launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
+          tail -n 80 ~/Library/Logs/gasho-daemon.log || true
 
   # Everything of Windows in one job (4rtofl/Gasho.Epic#1565): the lints and the tests, on the one machine of CI that
   # shows what Windows does. In a draft too: Windows' runners are not few, as macOS's are. Not a required check yet, so

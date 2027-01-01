@@ -20,7 +20,7 @@ curl -fsSL https://gasho.4rtofl.org/daemon/install.sh | sh -s -- --server http:/
 
 ## install.sh がすること
 
-1. このマシンの tarball（`gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz`）を、`https://gasho.4rtofl.org/daemon/<版>/` から一時フォルダーに取る
+1. このマシンの tarball（`gasho-daemon-darwin-arm64.tar.gz`・`gasho-daemon-linux-x64.tar.gz`）を、`https://gasho.4rtofl.org/daemon/<版>/` から一時フォルダーに取る。一時フォルダーは、`TMPDIR` を指定していればその中、無ければ `/tmp` に作る。`/tmp` でプログラムを実行できないマシン（noexec で mount したサーバーなど）では、入れる先の隣（`~/.local/share/gasho/`）に作る。`TMPDIR` を指定していて、そこで実行できないときは、ほかの場所は使わず、そう伝えて 1 で終わる
 2. install.sh に書き込まれた SHA-256 と合うかを確かめる。合わなければ、何も変えずに 1 で終わる
 3. 展開して、中の `gasho-daemon install` に引数を渡して流す。終わったら一時フォルダーを消す
 
@@ -189,4 +189,4 @@ node scripts/serve-releases.ts dist/releases --port 17760   # http://127.0.0.1:1
 echo GASHO_DAEMON_RELEASES=http://127.0.0.1:17760/daemon >> ~/.config/gasho/daemon.env
 ```
 
-`scripts/check-update.sh` は、これを使って、install.sh で入れた版から `gasho-daemon update` で次の版に更新して戻すまでを確かめます（PR の CI の `darwin-arm64` の update の step）。
+`scripts/check-update.sh` は、これを使って、install.sh で入れた版から `gasho-daemon update` で次の版に更新して戻すまでを確かめます（PR の CI の `darwin-arm64` の update の step）。`scripts/check-direct-update.ts` は、登録していないマシンで、直接の通り道（[direct-connection.md](direct-connection.md)）につないだ画面から更新し、途中で止めた新しい版が前の版に戻ること、セッションとターミナルが続くことを確かめます。

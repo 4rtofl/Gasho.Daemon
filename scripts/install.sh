@@ -17,6 +17,9 @@
 # writes its version and the SHA-256 of each tarball below (scripts/pack.ts). GASHO_DAEMON_RELEASES changes where it
 # downloads from (to try a release from elsewhere); the tarball is <GASHO_DAEMON_RELEASES>/<version>/<file>.
 #
+# The temporary folder is in TMPDIR when that is given, else in /tmp. Where programs cannot run in /tmp (some servers
+# mount it noexec), it is beside the folder gasho-daemon is installed in.
+#
 # Beside what POSIX sh has, it uses curl, tar, uname, mktemp and sha256sum (shasum -a 256 on macOS) only.
 set -eu
 
@@ -59,6 +62,11 @@ sha256() {
   fi
 }
 
+# Whether programs in the folder $1 can run: not where it is mounted noexec.
+runs_programs() {
+  printf '#!/bin/sh\nexit 0\n' >"$1/probe" && chmod 700 "$1/probe" && "$1/probe" 2>/dev/null
+}
+
 main() {
   # The registration code of the environment is for gasho-daemon install below, not for what else is run here.
   registration_code=${GASHO_CODE:-}
@@ -84,6 +92,19 @@ main() {
   trap 'rm -rf "$tmp"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  if ! runs_programs "$tmp"; then
+    if [ -n "${TMPDIR:-}" ]; then
+      fail "programs cannot run in $TMPDIR (is it mounted noexec?), so nothing was changed: set TMPDIR to a folder where they can"
+    fi
+    rm -rf "$tmp"
+    # Where GASHO_DAEMON_HOME is (layout_of in daemon/src/install.rs): gasho-daemon is to run there in any case.
+    beside=$(dirname "${GASHO_DAEMON_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/gasho/daemon}")
+    mkdir -p "$beside" && tmp=$(mktemp -d "$beside/.gasho-daemon.XXXXXX") ||
+      fail "programs cannot run in /tmp (is it mounted noexec?), and no folder could be made in $beside"
+    runs_programs "$tmp" ||
+      fail "programs can run neither in /tmp nor in $beside (are they mounted noexec?), so gasho-daemon cannot be installed there"
+    say "programs cannot run in /tmp, so the release is unpacked in $beside"
+  fi
 
   say "downloading gasho-daemon $VERSION for $p from $url"
   curl -fsSL -o "$tmp/$file" "$url" || fail "could not download $url"

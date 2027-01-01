@@ -513,7 +513,8 @@ fn run_from_service_copy(layout: &Layout) {
     }
 }
 
-/// Takes the state folder for this gasho-daemon until its process ends, however it ends: the lock of a file there,
+/// Takes the state folder, made when it is not there (no registration made it), for this gasho-daemon until its process
+/// ends, however it ends: the lock of a file there,
 /// which stays when gasho-daemon ends (removed, two started at once could each lock a file of their own). What
 /// gasho-daemon starts does not get the file (std opens it close-on-exec). Err: another gasho-daemon has the folder.
 /// Where it cannot be locked, gasho-daemon goes on without, and says so in the log. A version before the lock is found
@@ -522,13 +523,16 @@ fn lock_state(state_dir: &Path) -> Result<(), String> {
     use gasho_os::fs::OpenPrivate;
     use std::fs::TryLockError;
     let path = state_dir.join("daemon.lock");
-    let locked = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .private()
-        .open(&path)
+    let locked = gasho_os::fs::create_private_dir_all(state_dir)
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .private()
+                .open(&path)
+        })
         .map_err(TryLockError::Error)
         .and_then(|file| file.try_lock().map(|()| file));
     match locked {
