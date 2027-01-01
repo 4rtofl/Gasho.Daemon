@@ -347,6 +347,50 @@ jobs:
           launchctl print "gui/$(id -u)/local.gasho.daemon" | head -n 30 || true
           tail -n 80 ~/Library/Logs/gasho-daemon.log || true
 
+  # Everything of Windows in one job (4rtofl/Gasho.Epic#1565): the lints and the tests, on the one machine of CI that
+  # shows what Windows does. In a draft too: Windows' runners are not few, as macOS's are. Not a required check yet, so
+  # that the whole job is skipped when light.
+  windows:
+    name: windows-x64
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.light != 'true' }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      # A failure of the system said in English, as the tests read it.
+      LC_ALL: C.UTF-8
+    steps:
+      # The files as they are in the repository: the tests compare texts with them.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: |
+            .
+            wasm-host/probe
+            plugin-host/probe
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+      # Another user of the machine, for the tests that it is refused (os/tests/other_user.rs). Its password lives for
+      # the run alone.
+      - if: ${{ !cancelled() }}
+        name: another user
+        shell: pwsh
+        run: |
+          $password = 'Aa1!' + [guid]::NewGuid().ToString('N')
+          Write-Output "::add-mask::$password"
+          New-LocalUser -Name gasho-other -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          Add-Content -Path $env:GITHUB_ENV -Value "GASHO_OTHER_USER=gasho-other", "GASHO_OTHER_PASSWORD=$password"
+      - if: ${{ !cancelled() }}
+        name: the tests' components
+        run: sh scripts/probes.sh >>"$GITHUB_ENV"
+      - if: ${{ !cancelled() }}
+        name: test
+        run: cargo test --workspace --locked --no-fail-fast -- --test-threads=8
+
   # The files of a release, as the release builds them: gasho-daemon and gasho-terminal-host for each machine, built on
   # a runner of its own (scripts/native.ts; for darwin-arm64, in the job darwin), then packed into a tarball each with
   # manifest.json (scripts/pack.ts), and checked as install.sh and an update read them, running Linux's
